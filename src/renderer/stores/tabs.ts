@@ -1441,10 +1441,24 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						rememberedSplits: forgetSplitTab(current.rememberedSplits, tab.id),
 					}));
 					deleteSessionRuntime(tab.id);
-					const replacement = await get()
-						.openTab({ work: true, placeholder: true })
-						.catch(() => null);
-					if (replacement === null) await get().reconcileTabs();
+					let spawnError: unknown = null;
+					const openReplacement = () =>
+						get()
+							.openTab({ work: true, placeholder: true })
+							.catch((error: unknown) => {
+								spawnError ??= error;
+								return null;
+							});
+					if ((await openReplacement()) === null) {
+						await get().reconcileTabs();
+						if (get().tabs.length === 0 && (await openReplacement()) === null && get().tabs.length === 0) {
+							toastError({
+								title: translate("tabs.newFailed"),
+								error: spawnError ?? new Error("Failed to open replacement tab"),
+							});
+							return false;
+						}
+					}
 				}
 			} else {
 				closedTabIds.add(tab.id);

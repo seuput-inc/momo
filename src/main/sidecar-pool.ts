@@ -2201,6 +2201,18 @@ export class SidecarPool {
 		this.#call("notePrompted", { tab: tabId });
 	}
 
+	/** Mark an in-flight prompt submission before `agent_start` fires; returns a canceller for rejected sends. */
+	beginPendingStart(tabId: string): () => void {
+		const recorded = this.#call<boolean>("pendingStart", { tab: tabId, active: true });
+		if (!recorded) return () => {};
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			this.#call("pendingStart", { tab: tabId, active: false });
+		};
+	}
+
 	/** A command that may move this tab (`TOUCH_COMMANDS`) goes out; call the result once its answer was counted (`trackMove`). */
 	beginMove(tabId: string): () => void {
 		// A continuation whose check found no move on its way and whose command the core already wrote is sent first

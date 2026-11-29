@@ -35,11 +35,28 @@ pub(crate) struct RunState {
     pub compacting: Option<bool>,
     /// When the current turn started, kept while background work follows it; absent while no run is on.
     pub since: Option<i64>,
+    /// Prompts submitted to this tab that have not yet produced `agent_start` (or been rejected).
+    pub pending_starts: u32,
 }
 
 impl RunState {
     pub(crate) fn busy(&self) -> bool {
-        self.running || self.compacting == Some(true)
+        self.running || self.compacting == Some(true) || self.pending_starts > 0
+    }
+
+    /// Record an in-flight prompt submission waiting for `agent_start`. Returns false when a foreground
+    /// turn is already active (steers/queued messages need not emit a fresh `agent_start`).
+    pub(crate) fn begin_pending_start(&mut self) -> bool {
+        if self.turn {
+            return false;
+        }
+        self.pending_starts = self.pending_starts.saturating_add(1);
+        true
+    }
+
+    /// Release one previously recorded pending start after a rejected prompt send.
+    pub(crate) fn cancel_pending_start(&mut self) {
+        self.pending_starts = self.pending_starts.saturating_sub(1);
     }
 
     /// The run is on only because stock reports background work: its turn ended.
@@ -109,6 +126,7 @@ impl RunState {
                 Some(elapsed) => now - elapsed,
                 None => kept.and_then(|kept| kept.since).unwrap_or(now),
             }),
+            pending_starts: 0,
         }
     }
 
@@ -132,6 +150,7 @@ impl RunState {
                 self.running = true;
                 self.turn = true;
                 self.since = Some(now);
+                self.pending_starts = 0;
                 false
             }
             Some("agent_end") => {

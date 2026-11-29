@@ -396,7 +396,7 @@ export interface HostServicesDeps {
 		| "notePrompted"
 		| "beginMove"
 	> &
-		Partial<Pick<SidecarPool, "targetAnswer">> & {
+		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart">> & {
 			/** Counts the tabs a device runs here among those waiting on one provider (model-wait-count.ts). */
 			modelWait?: Pick<ModelWaitTracker, "observe" | "forget" | "snapshot">;
 		};
@@ -607,7 +607,10 @@ const ObservedBotMail = ObservedBotHome.extend({ journaled: z.boolean(), queued:
 const Scope = z.enum(["local", "global"]);
 
 const RtabParams = z.object({ rtab: Rtab });
-const CloseParams = RtabParams.extend({ expectedTurn: HostCloseTurnSchema.nullable().optional() });
+const CloseParams = RtabParams.extend({
+	expectedTurn: HostCloseTurnSchema.nullable().optional(),
+	rejectIfBusy: z.boolean().optional(),
+});
 
 function sameLocalSession(file: string | undefined, target: string, canonicalTarget: string): boolean {
 	return file !== undefined && (file === target || canonicalLocalPath(file) === canonicalTarget);
@@ -1561,6 +1564,7 @@ export class LocalHostServices implements HostServices {
 					this.#closeTab(key);
 					return true;
 				}
+				if (close.rejectIfBusy === true) return this.#closeTabIfIdle(key);
 				if (this.#opening.has(key) && (!this.#tabs.has(key) || ItemTab.safeParse(close.rtab).success))
 					this.#closedWhileOpening.add(key);
 				this.#closeTab(key);
@@ -1568,25 +1572,7 @@ export class LocalHostServices implements HostServices {
 			}
 			case "tab.closeIfIdle": {
 				const { rtab } = parse(RtabParams, method, params);
-				const key = this.#key(peer.deviceId, rtab);
-				const tab = this.#tabs.get(key);
-				if (this.#opening.has(key)) return false;
-				if (!tab) return true;
-				if (
-					tab.awaitingStarts?.size ||
-					runBusy(tab.run) ||
-					tab.run.saga ||
-					tab.retry ||
-					tab.asks.size ||
-					tab.scheduledRetry ||
-					tab.resuming ||
-					tab.awaitingConnection ||
-					this.#resume?.relaunchContinuation(tab.resumeId) === "after_restore" ||
-					(tab.viewing && tab.sessionFile && this.#deps.localTabs.sessionRunning(tab.sessionFile, undefined))
-				)
-					return false;
-				this.#closeTab(key);
-				return true;
+				return this.#closeTabIfIdle(this.#key(peer.deviceId, rtab));
 			}
 			case "host.item.command":
 			case "tab.command": {
@@ -2776,7 +2762,12 @@ export class LocalHostServices implements HostServices {
 		if (sessionDeleteInProgress(sessionPath)) throw codedError("session_running", "Session is being deleted");
 	}
 
-	async #open(peer: PeerInfo, params: z.infer<typeof OpenParams>, conn: HostConnection): Promise<TabOpenResult> {
+	async #open(
+		peer: PeerInfo,
+		params: z.infer<typeof OpenParams>,
+		conn: HostConnection,
+		attempt = 0,
+	): Promise<TabOpenResult> {
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
@@ -2921,7 +2912,14 @@ export class LocalHostServices implements HostServices {
 		// A concurrent open for the same rtab, or for the same session under another rtab, may have
 		// finished while this one awaited: take that tab (or its refusal) instead of a second omp.
 		const raced = this.#tabs.get(key);
-		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) return this.#open(peer, params, conn);
+		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) {
+			if (attempt >= 3) {
+				const existing = raced ?? (params.sessionPath ? this.#holder(params.sessionPath) : undefined);
+				if (existing) throw heldBy(existing);
+				throw codedError("session_open_in_tab", "Session is already open on the host");
+			}
+			return this.#open(peer, params, conn, attempt + 1);
+		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
 		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
@@ -2942,8 +2940,9 @@ export class LocalHostServices implements HostServices {
 	 */
 	#adopt(peer: PeerInfo, params: z.infer<typeof OpenParams>, conn: HostConnection): HostTab | undefined {
 		if (!params.sessionPath) return undefined;
+		const canonical = canonicalLocalPath(params.sessionPath);
 		const tab = [...this.#tabs.values()].find(
-			entry => entry.sessionFile === params.sessionPath && entry.peerId === peer.deviceId,
+			entry => sameLocalSession(entry.sessionFile, params.sessionPath!, canonical) && entry.peerId === peer.deviceId,
 		);
 		if (!tab) return undefined;
 		if (tab.itemTab) this.#requireItemPeer(peer, conn);
@@ -3008,11 +3007,12 @@ export class LocalHostServices implements HostServices {
 	 * session here (its open, a relaunch reviving its turn) asks this first.
 	 */
 	#holderView(peer: PeerInfo, sessionPath: string): { sidecar: SidecarLike; of: HostTab | "window" } | null {
-		const window = this.#deps.localTabs.viewForDevice(
-			sessionPath,
-			{ deviceId: peer.deviceId, name: peer.name },
-			this.#deps.hostName(),
-		);
+		const device = { deviceId: peer.deviceId, name: peer.name };
+		const host = this.#deps.hostName();
+		const canonical = canonicalLocalPath(sessionPath);
+		const window =
+			this.#deps.localTabs.viewForDevice(sessionPath, device, host) ??
+			(canonical !== sessionPath ? this.#deps.localTabs.viewForDevice(canonical, device, host) : null);
 		if (window) return { sidecar: window, of: "window" };
 		const runner = this.#runner(sessionPath);
 		return runner ? { sidecar: this.#viewTab(runner, peer), of: runner } : null;
@@ -3673,9 +3673,16 @@ export class LocalHostServices implements HostServices {
 			};
 			beforeSend();
 		}
+		const isPromptSubmission = command.type === "prompt" || command.type === "follow_up" || command.type === "steer";
+		const hostStartReject = isPromptSubmission ? expectHostStart(runs ?? tab) : undefined;
+		const localStartReject =
+			isPromptSubmission && viewed ? this.#deps.localTabs.beginPendingStart?.(viewed.tabId) : undefined;
 		const rejected =
-			runs && (command.type === "prompt" || command.type === "follow_up" || command.type === "steer")
-				? expectHostStart(runs)
+			hostStartReject || localStartReject
+				? (error?: unknown) => {
+						hostStartReject?.(error);
+						if (!(error instanceof RpcTimeoutError)) localStartReject?.();
+					}
 				: undefined;
 		try {
 			const response = await trackMove(command.type, tracker, () =>
@@ -4018,6 +4025,28 @@ export class LocalHostServices implements HostServices {
 	#fsRoot(peer: PeerInfo, rtab: string | undefined, cwd: string | undefined): string | null {
 		const tab = rtab ? this.#tabs.get(this.#key(peer.deviceId, rtab)) : undefined;
 		return tab?.sidecar.cwd ?? cwd ?? null;
+	}
+
+	#closeTabIfIdle(key: string): boolean {
+		const tab = this.#tabs.get(key);
+		if (this.#opening.has(key)) return false;
+		if (!tab) return true;
+		if (
+			tab.awaitingStarts?.size ||
+			(typeof tab.viewing === "object" && tab.viewing.awaitingStarts?.size) ||
+			runBusy(tab.run) ||
+			tab.run.saga ||
+			tab.retry ||
+			tab.asks.size ||
+			tab.scheduledRetry ||
+			tab.resuming ||
+			tab.awaitingConnection ||
+			this.#resume?.relaunchContinuation(tab.resumeId) === "after_restore" ||
+			(tab.viewing && tab.sessionFile && this.#deps.localTabs.sessionRunning(tab.sessionFile, undefined))
+		)
+			return false;
+		this.#closeTab(key);
+		return true;
 	}
 
 	#closeTab(key: string): void {

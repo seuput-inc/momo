@@ -1295,11 +1295,14 @@ describe("tabs store close", () => {
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0"]);
 		expect(useTabsStore.getState().activeTabId).toBe("t0");
 
-		// Case 3: Last-tab close succeeds, then placeholder openTab rejects -> already-released tab is still
-		// removed cleanly and reconcileTabs runs instead of throwing an unhandled error or leaving a zombie tab.
+		// Case 3: Last-tab close succeeds, then placeholder openTab fails transiently -> retry recovers a valid tab.
 		omp.tabs.close.mockReset();
 		omp.tabs.close.mockResolvedValueOnce(true);
-		omp.tabs.spawn.mockRejectedValueOnce(new Error("spawn failed"));
+		omp.tabs.spawn.mockReset();
+		omp.tabs.spawn.mockRejectedValueOnce(new Error("spawn failed")).mockResolvedValueOnce({
+			tabId: "recovered",
+			cwd: "/work",
+		});
 		omp.tabs.list.mockResolvedValue([]);
 		useTabsStore.setState({
 			tabs: [
@@ -1318,8 +1321,34 @@ describe("tabs store close", () => {
 		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t0", { rejectIfBusy: true })).toBe(
 			true,
 		);
-		expect(useTabsStore.getState().tabs.some(tab => tab.id === "t0")).toBe(false);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["recovered"]);
 		expect(isTabClosed("t0")).toBe(true);
+
+		// Case 4: Persistent placeholder spawn failure -> surfaces error toast and does NOT silently claim success.
+		useToastStore.setState({ toasts: [] });
+		omp.tabs.close.mockReset();
+		omp.tabs.close.mockResolvedValueOnce(true);
+		omp.tabs.spawn.mockReset();
+		omp.tabs.spawn.mockRejectedValue(new Error("permanent spawn failure"));
+		omp.tabs.list.mockResolvedValue([]);
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t9",
+					cwd: "/alpha",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/alpha.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t9",
+			split: null,
+		});
+		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t9", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(useToastStore.getState().toasts.map(toast => toast.title)).toContain(translate("tabs.newFailed"));
 	});
 
 	it("keeps a deleted session's tab whose unsaved Files edits ask first, so nothing may be deleted", async () => {

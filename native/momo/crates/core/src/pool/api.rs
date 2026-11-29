@@ -1671,9 +1671,8 @@ impl Ctx {
     pub(super) fn view_target(&self, path: &str) -> Value {
         self.with(|pool| {
             let entry = pool
-                .session_owners
-                .get(&path.to_string())
-                .and_then(|owner| pool.entry(&owner.tab_id))
+                .find_owner(None, path)
+                .and_then(|(_, owner)| pool.entry(&owner.tab_id))
                 .filter(|entry| !entry.hosted_view && entry.device.is_none());
             opt(entry.map(|entry| entry.tab_id.clone()))
         })

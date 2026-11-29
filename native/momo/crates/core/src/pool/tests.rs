@@ -1346,6 +1346,11 @@ async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlin
             .await["tabId"],
         "t-alias"
     );
+    assert_eq!(
+        main.call("viewTarget", json!({"path": canonical_path}))
+            .await,
+        "t-alias"
+    );
     main.call(
         "closeSessionTab",
         json!({"token": 1, "path": canonical_path}),
@@ -1358,4 +1363,54 @@ async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlin
         .expect("closeSessionTab settled");
     assert_eq!(settled["ok"], true);
     assert_eq!(settled["value"], false);
+}
+
+#[tokio::test]
+async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-submit", "kind": "agent", "sessionPath": "/s/submit.jsonl"}),
+    )
+    .await;
+
+    // Prompt submitted, awaiting agent_start: tab is busy for sessionRunning and rejectIfBusy release.
+    assert_eq!(
+        main.call("pendingStart", json!({"tab": "t-submit", "active": true}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+
+    // Rejected prompt releases its pending start so the idle tab can close.
+    assert_eq!(
+        main.call("pendingStart", json!({"tab": "t-submit", "active": false}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        false
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        true
+    );
 }
