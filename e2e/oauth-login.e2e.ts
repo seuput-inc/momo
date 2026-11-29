@@ -115,7 +115,7 @@ globalThis.__loginFixtureGuard = true;
 async function openAnthropicRow(page: Page, language: Language) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-	await settings.locator('[data-settings-section="models"]').click();
+	await settings.locator('[data-settings-section="accounts"]').click();
 	// Providers to connect sit behind "Add a provider" once one (the fixture) is connected.
 	await settings.getByRole("button", { name: tr(language, "providers.add") }).click();
 	// The sign-in panel is one block under the list, whichever provider started it.
@@ -182,7 +182,7 @@ for (const first of ["subscription", "key"] as const) {
 				if (index === 1) {
 					await expect(firstRun).toHaveCount(0);
 					await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-					await settings.locator('[data-settings-section="models"]').click();
+					await settings.locator('[data-settings-section="accounts"]').click();
 				}
 				const enter =
 					index === 0
@@ -247,7 +247,7 @@ for (const first of ["subscription", "key"] as const) {
 			const again = await running.firstWindow();
 			const reopenedSettings = again.locator("[data-settings-page]");
 			await pressShortcutUntilVisible(again, "ControlOrMeta+Comma", reopenedSettings);
-			await reopenedSettings.locator('[data-settings-section="models"]').click();
+			await reopenedSettings.locator('[data-settings-section="accounts"]').click();
 			await expect(reopenedSettings.locator('[data-provider-row="anthropic"]')).toBeVisible();
 			await expect(
 				reopenedSettings.locator(`[data-provider-row="anthropic"] [data-provider-account="${keyId}"]`),

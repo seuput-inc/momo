@@ -29,6 +29,7 @@ export function parseIpcAgentBackendId(value: unknown): IpcAgentBackendId | unde
 		kind === "direct_api" &&
 		(provider === "anthropic" ||
 			provider === "open_ai" ||
+			provider === "google" ||
 			provider === "open_router" ||
 			provider === "open_ai_compatible")
 	) {

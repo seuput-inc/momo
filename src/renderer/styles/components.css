@@ -4379,13 +4379,6 @@ button.omp-children-at-work-row:hover {
 	display: inline-flex;
 }
 
-.omp-backend-mark {
-	position: relative;
-	display: inline-flex;
-	align-items: center;
-	gap: var(--sc-space-1-5);
-}
-
 .omp-composer-chip[data-model-standin] .omp-model-mark::after {
 	content: "";
 	position: absolute;
@@ -4515,22 +4508,6 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 
 	.omp-composer-fold-4 :is(.omp-composer-model-label, .omp-composer-chevron) {
 		display: none;
-	}
-
-	.omp-composer-fold-4 :is(.omp-composer-backend-label, .omp-composer-backend-badge) {
-		display: none;
-	}
-
-	.omp-composer-fold-4 .omp-backend-mark {
-		gap: 0;
-	}
-
-	.omp-composer-fold-4 .omp-backend-mark-dot {
-		position: absolute;
-		top: -1px;
-		right: -2px;
-		width: 6px;
-		height: 6px;
 	}
 
 	.omp-composer-toolbar {

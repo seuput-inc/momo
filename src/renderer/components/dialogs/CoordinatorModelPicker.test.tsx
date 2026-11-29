@@ -1,0 +1,170 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../../shared/accounts";
+import { emptyOrchestrationConfig } from "../../../shared/orchestration";
+import { I18nProvider } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
+import { useOrchestrationStore } from "../../stores/orchestration";
+import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
+import { useUiStore } from "../../stores/ui";
+import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
+
+const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis as Record<string, unknown>, {
+	document,
+	window,
+	Event,
+	HTMLElement,
+	Node,
+	Element,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+let container: HTMLElement | null = null;
+let root: Root | null = null;
+
+afterEach(async () => {
+	if (root) {
+		await act(async () => root?.unmount());
+		root = null;
+	}
+	container?.remove();
+	container = null;
+	document.body.innerHTML = "";
+	Reflect.deleteProperty(window, "omp");
+	useAccountsStore.getState().reset();
+	useOrchestrationStore.getState().reset();
+	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
+	useSessionStore.setState({ isStreaming: false });
+});
+
+function mount() {
+	container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container);
+	return act(async () => {
+		root?.render(
+			<I18nProvider>
+				<CoordinatorModelPicker />
+			</I18nProvider>,
+		);
+	});
+}
+
+const ACCOUNTS: RegisteredAccount[] = [
+	{
+		id: "acct_personal",
+		kind: "provider_cli",
+		backend: { kind: "provider_cli", provider: "claude_code" },
+		label: "Claude Personal",
+		enabled: true,
+		identity: { email: "personal@example.com" },
+		storage: { kind: "managed_cli_home", isolated: true },
+		customBaseUrl: null,
+		cachedModels: [
+			{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic", contextWindow: 200_000 },
+		],
+		status: { state: "ready" },
+		createdAtMs: 1,
+		updatedAtMs: 1,
+		lastVerifiedAtMs: 1,
+	},
+	{
+		id: "acct_work",
+		kind: "provider_cli",
+		backend: { kind: "provider_cli", provider: "claude_code" },
+		label: "Claude Work",
+		enabled: true,
+		identity: { email: "work@example.com" },
+		storage: { kind: "managed_cli_home", isolated: true },
+		customBaseUrl: null,
+		cachedModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic", contextWindow: 200_000 }],
+		status: { state: "ready" },
+		createdAtMs: 2,
+		updatedAtMs: 2,
+		lastVerifiedAtMs: 2,
+	},
+	{
+		id: "acct_disabled",
+		kind: "direct_api",
+		backend: { kind: "direct_api", provider: "google" },
+		label: "Disabled Gemini",
+		enabled: false,
+		identity: null,
+		storage: { kind: "encrypted_secret" },
+		customBaseUrl: null,
+		cachedModels: [{ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google" }],
+		status: { state: "ready" },
+		createdAtMs: 3,
+		updatedAtMs: 3,
+		lastVerifiedAtMs: 3,
+	},
+];
+
+describe("CoordinatorModelPicker", () => {
+	it("shows clean 0-account empty state and navigates to accounts:add", async () => {
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })) },
+			tabs: { setSelection: vi.fn(async () => ({ ok: true })) },
+		});
+		useUiStore.setState({ modelPickerOpen: true });
+
+		await mount();
+		await act(async () => {});
+
+		expect(document.body.textContent).toContain("No accounts connected yet");
+		const addBtn = document.body.querySelector("[data-picker-add-account]") as HTMLButtonElement | null;
+		expect(addBtn).not.toBeNull();
+		await act(async () => {
+			addBtn?.click();
+		});
+		expect(useUiStore.getState().destination).toBe("settings");
+		expect(useUiStore.getState().settingsTab).toBe("accounts:add");
+	});
+
+	it("hides disabled accounts, blocks cross-account switches while streaming, and navigates footer actions", async () => {
+		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: ACCOUNTS, revision: 1 })) },
+			orchestration: {
+				get: vi.fn(async () => ({
+					config: {
+						...emptyOrchestrationConfig(),
+						defaultCoordinator: { accountId: "acct_personal", modelId: "claude-sonnet-4-6", subProvider: null },
+					},
+					revision: 1,
+				})),
+			},
+			tabs: { setSelection },
+		});
+		useTabsStore.setState({ activeTabId: "tab-1" });
+		useSessionStore.setState({ isStreaming: true });
+		useUiStore.setState({ modelPickerOpen: true });
+
+		await mount();
+		await act(async () => {});
+
+		// Disabled account must not appear.
+		expect(document.body.querySelector('[data-account-model-group="acct_disabled"]')).toBeNull();
+		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
+
+		// Cross-account option is disabled while streaming.
+		const workOption = document.body.querySelector('[data-model-account-id="acct_work"]') as HTMLButtonElement | null;
+		expect(workOption).not.toBeNull();
+		expect(workOption?.disabled).toBe(true);
+		expect(setSelection).not.toHaveBeenCalled();
+
+		// Footer Orchestration button navigates to settings orchestration.
+		const orchBtn = document.body.querySelector("[data-model-picker-orchestration]") as HTMLButtonElement | null;
+		expect(orchBtn).not.toBeNull();
+		await act(async () => {
+			orchBtn?.click();
+		});
+		expect(useUiStore.getState().destination).toBe("settings");
+		expect(useUiStore.getState().settingsTab).toBe("orchestration");
+	});
+});

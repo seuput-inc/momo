@@ -1,0 +1,186 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../../../shared/accounts";
+import { I18nProvider } from "../../../lib/i18n";
+import { useAccountsStore } from "../../../stores/accounts";
+import { useOrchestrationStore } from "../../../stores/orchestration";
+import { SettingsNavigationProvider } from "../settings-navigation";
+import { AccountsSection } from "./AccountsSection";
+
+const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis as Record<string, unknown>, {
+	document,
+	window,
+	Event,
+	HTMLElement,
+	Node,
+	Element,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+let container: HTMLElement | null = null;
+let root: Root | null = null;
+
+afterEach(async () => {
+	if (root) {
+		await act(async () => root?.unmount());
+		root = null;
+	}
+	container?.remove();
+	container = null;
+	document.body.innerHTML = "";
+	Reflect.deleteProperty(window, "omp");
+	useAccountsStore.getState().reset();
+	useOrchestrationStore.getState().reset();
+});
+
+function mount(node: React.ReactNode) {
+	container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container);
+	return act(async () => {
+		root?.render(
+			<I18nProvider>
+				<SettingsNavigationProvider value={() => {}}>{node}</SettingsNavigationProvider>
+			</I18nProvider>,
+		);
+	});
+}
+
+describe("AccountsSection", () => {
+	it("renders clean 0-account empty state with no auto System default row and opens wizard", async () => {
+		const list = vi.fn(async () => ({ accounts: [], revision: 1 }));
+		const probeHost = vi.fn(async () => ({
+			clis: [
+				{
+					backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+					installed: true,
+					version: "2.0.0",
+					hasExistingHostLogin: true,
+				},
+			],
+			ompInstalled: false,
+			ompVersion: null,
+		}));
+		const addApi = vi.fn(async () => ({
+			ok: true,
+			account: {
+				id: "acct_gemini",
+				kind: "direct_api" as const,
+				backend: { kind: "direct_api" as const, provider: "google" as const },
+				label: "Gemini Work",
+				enabled: true,
+				identity: null,
+				storage: { kind: "encrypted_secret" as const },
+				customBaseUrl: null,
+				cachedModels: [
+					{
+						id: "gemini-2.5-pro",
+						name: "Gemini 2.5 Pro",
+						provider: "google",
+						reasoning: true,
+						contextWindow: 1_000_000,
+					},
+				],
+				status: { state: "ready" as const },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				lastVerifiedAtMs: 1,
+			},
+			error: null,
+		}));
+
+		Reflect.set(window, "omp", {
+			accounts: { list, probeHost, addApi },
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+
+		expect(container?.textContent).toContain("No accounts connected");
+		expect(container?.textContent).not.toContain("System default");
+		// Passive probe is NOT called until user opens the wizard.
+		expect(probeHost).not.toHaveBeenCalled();
+
+		const addBtn = container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null;
+		expect(addBtn).not.toBeNull();
+		await act(async () => {
+			addBtn?.click();
+		});
+		await act(async () => {});
+		expect(probeHost).toHaveBeenCalledTimes(1);
+		expect(document.body.querySelector('[data-add-account-step="category"]')).not.toBeNull();
+	});
+
+	it("groups 1:N registered accounts by runtime kind and disambiguates duplicate backends", async () => {
+		const sample: RegisteredAccount[] = [
+			{
+				id: "acct_1",
+				kind: "provider_cli",
+				backend: { kind: "provider_cli", provider: "claude_code" },
+				label: "Claude Personal",
+				enabled: true,
+				identity: { email: "personal@example.com" },
+				storage: { kind: "managed_cli_home", isolated: true },
+				customBaseUrl: null,
+				cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				lastVerifiedAtMs: 1,
+			},
+			{
+				id: "acct_2",
+				kind: "provider_cli",
+				backend: { kind: "provider_cli", provider: "claude_code" },
+				label: "Claude Work",
+				enabled: true,
+				identity: { email: "work@example.com" },
+				storage: { kind: "managed_cli_home", isolated: true },
+				customBaseUrl: null,
+				cachedModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic" }],
+				status: { state: "ready" },
+				createdAtMs: 2,
+				updatedAtMs: 2,
+				lastVerifiedAtMs: 2,
+			},
+			{
+				id: "acct_3",
+				kind: "direct_api",
+				backend: { kind: "direct_api", provider: "google" },
+				label: "Gemini API",
+				enabled: true,
+				identity: null,
+				storage: { kind: "encrypted_secret" },
+				customBaseUrl: null,
+				cachedModels: [{ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google" }],
+				status: { state: "ready" },
+				createdAtMs: 3,
+				updatedAtMs: 3,
+				lastVerifiedAtMs: 3,
+			},
+		];
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(async () => ({ accounts: sample, revision: 1 })),
+				update: vi.fn(async () => ({ ok: true, account: { ...sample[0], enabled: false }, error: null })),
+				verify: vi.fn(async () => ({ ok: true, account: sample[0], error: null })),
+				remove: vi.fn(async () => ({ ok: true, clearedRoles: [], error: null })),
+			},
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+
+		expect(container?.querySelectorAll("[data-account-card]").length).toBe(3);
+		expect(container?.querySelector('[data-account-group="provider_cli"]')).not.toBeNull();
+		expect(container?.querySelector('[data-account-group="direct_api"]')).not.toBeNull();
+		expect(container?.textContent).toContain("Claude Personal");
+		expect(container?.textContent).toContain("Claude Work");
+		expect(container?.textContent).toContain("Gemini API");
+	});
+});

@@ -16,6 +16,31 @@ import {
 	todoDriftState,
 } from "../../../resources/gui-bridge/todo-drift-core";
 import {
+	ACCOUNTS_ADD_API,
+	ACCOUNTS_ADD_CLI_CANCEL,
+	ACCOUNTS_ADD_CLI_START,
+	ACCOUNTS_ADD_OMP,
+	ACCOUNTS_LIST,
+	ACCOUNTS_PROBE_HOST,
+	ACCOUNTS_REMOVE,
+	ACCOUNTS_UPDATE,
+	ACCOUNTS_VERIFY,
+	ipcBackendDisplayName,
+	ORCHESTRATION_GET,
+	ORCHESTRATION_UPDATE,
+	TABS_SET_SELECTION,
+} from "../../shared/account-channels";
+import type {
+	AccountsAddApiRequest,
+	AccountsAddCliStartRequest,
+	AccountsAddOmpRequest,
+	AccountsRemoveRequest,
+	AccountsTabSelectionRequest,
+	AccountsUpdateRequest,
+	AccountsVerifyRequest,
+	RegisteredAccount,
+} from "../../shared/accounts";
+import {
 	BOTS_COMMAND,
 	type BotsRequest,
 	type BotsState,
@@ -44,6 +69,12 @@ import type { LaunchProfile } from "../../shared/launch-profile";
 import { MAIL_ACCOUNTS_COMMAND } from "../../shared/mail-accounts";
 import { MOBILE_WEB_COMMAND, MOBILE_WEB_GET_STATE, WEB_BLOCKS_LIST, WEB_DEVICES_LIST } from "../../shared/mobile-web";
 import type { OmpTransport } from "../../shared/omp-api";
+import {
+	emptyOrchestrationConfig,
+	type OrchestrationConfig,
+	type OrchestrationUpdateRequest,
+	pruneAccountFromOrchestration,
+} from "../../shared/orchestration";
 import {
 	EMPTY_PREVIEW,
 	PREVIEW_COMMAND,
@@ -765,6 +796,148 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 	let researchPick: string | null = null;
 	let creditSpend = false;
 	let remoteState = REMOTE_STATE;
+
+	const emptyAccountsParam =
+		typeof window !== "undefined" && new URLSearchParams(window.location.search).get("accounts") === "empty";
+	const nowMs = Date.now();
+	let accountsRevision = 1;
+	const fixtureAccounts: RegisteredAccount[] = emptyAccountsParam
+		? []
+		: [
+				{
+					id: "acct_claude_personal",
+					kind: "provider_cli",
+					backend: { kind: "provider_cli", provider: "claude_code" },
+					label: "Claude Code (개인)",
+					enabled: true,
+					identity: { email: "personal@example.com" },
+					storage: { kind: "managed_cli_home", isolated: true },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+						{
+							id: "claude-opus-4-6",
+							name: "Claude Opus 4.6",
+							provider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: nowMs - 86_400_000,
+					updatedAtMs: nowMs - 3_600_000,
+					lastVerifiedAtMs: nowMs - 3_600_000,
+				},
+				{
+					id: "acct_claude_work",
+					kind: "provider_cli",
+					backend: { kind: "provider_cli", provider: "claude_code" },
+					label: "Claude Code (회사)",
+					enabled: true,
+					identity: { email: "work@example.com", orgName: "Acme Corp" },
+					storage: { kind: "managed_cli_home", isolated: true },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "claude-opus-4-6",
+							name: "Claude Opus 4.6",
+							provider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: nowMs - 43_200_000,
+					updatedAtMs: nowMs - 1_800_000,
+					lastVerifiedAtMs: nowMs - 1_800_000,
+				},
+				{
+					id: "acct_codex_main",
+					kind: "provider_cli",
+					backend: { kind: "provider_cli", provider: "codex" },
+					label: "Codex CLI",
+					enabled: true,
+					identity: { email: "dev@example.com" },
+					storage: { kind: "managed_cli_home", isolated: true },
+					customBaseUrl: null,
+					cachedModels: [
+						{ id: "gpt-5.4", name: "GPT-5.4", provider: "openai", reasoning: true, contextWindow: 200_000 },
+						{
+							id: "gpt-5.4-mini",
+							name: "GPT-5.4 Mini",
+							provider: "openai",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: nowMs - 21_600_000,
+					updatedAtMs: nowMs - 1_200_000,
+					lastVerifiedAtMs: nowMs - 1_200_000,
+				},
+				{
+					id: "acct_gemini_api",
+					kind: "direct_api",
+					backend: { kind: "direct_api", provider: "google" },
+					label: "Google Gemini API",
+					enabled: true,
+					identity: null,
+					storage: { kind: "encrypted_secret" },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "gemini-2.5-pro",
+							name: "Gemini 2.5 Pro",
+							provider: "google",
+							reasoning: true,
+							contextWindow: 1_000_000,
+						},
+						{
+							id: "gemini-2.5-flash",
+							name: "Gemini 2.5 Flash",
+							provider: "google",
+							reasoning: true,
+							contextWindow: 1_000_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: nowMs - 7_200_000,
+					updatedAtMs: nowMs - 600_000,
+					lastVerifiedAtMs: nowMs - 600_000,
+				},
+			];
+	let orchestrationRevision = 1;
+	let fixtureOrchestration: OrchestrationConfig = emptyAccountsParam
+		? emptyOrchestrationConfig()
+		: {
+				defaultCoordinator: { accountId: "acct_claude_personal", modelId: "claude-sonnet-4-6", subProvider: null },
+				worker: { accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
+				review: { accountId: "acct_claude_work", modelId: "claude-opus-4-6", subProvider: null },
+				fastHelper: { accountId: "acct_gemini_api", modelId: "gemini-2.5-flash", subProvider: null },
+				fallback: {
+					enabled: true,
+					triggers: ["rate_limit", "quota_exhausted", "overloaded"],
+					defaultChain: [
+						{ accountId: "acct_claude_work", modelId: "claude-sonnet-4-6", subProvider: null },
+						{ accountId: "acct_codex_main", modelId: "gpt-5.4", subProvider: null },
+						{ accountId: "acct_gemini_api", modelId: "gemini-2.5-pro", subProvider: null },
+					],
+					roleChains: {},
+				},
+			};
 	const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
 		calls.push({ channel, args: channel === IPC_COMMANDS.MODELS_PROVIDER_UPSERT ? [] : args });
 		// Each case reads the one payload shape its channel carries.
@@ -779,6 +952,186 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return true;
 			case IPC_COMMANDS.SET_TAB_BACKEND:
 				return true;
+			case TABS_SET_SELECTION: {
+				const req = payload as AccountsTabSelectionRequest;
+				const account = fixtureAccounts.find(item => item.id === req?.accountId);
+				if (!account?.enabled) return { ok: false, error: "Account unavailable" };
+				return { ok: true, error: null };
+			}
+			case ACCOUNTS_LIST:
+				return { accounts: fixtureAccounts.map(item => ({ ...item })), revision: accountsRevision };
+			case ACCOUNTS_PROBE_HOST:
+				return {
+					clis: [
+						{
+							backend: { kind: "provider_cli", provider: "claude_code" },
+							installed: true,
+							version: "1.0.50",
+							hasExistingHostLogin: true,
+						},
+						{
+							backend: { kind: "provider_cli", provider: "codex" },
+							installed: true,
+							version: "0.24.0",
+							hasExistingHostLogin: true,
+						},
+						{
+							backend: { kind: "provider_cli", provider: "antigravity" },
+							installed: false,
+							version: null,
+							hasExistingHostLogin: false,
+						},
+					],
+					ompInstalled: true,
+					ompVersion: "19.2.0",
+				};
+			case ACCOUNTS_ADD_CLI_START: {
+				const req = payload as AccountsAddCliStartRequest;
+				const ts = Date.now();
+				const account: RegisteredAccount = {
+					id: `acct_cli_${ts}`,
+					kind: "provider_cli",
+					backend: req.backend,
+					label: req.label || ipcBackendDisplayName(req.backend),
+					enabled: true,
+					identity: null,
+					storage: { kind: "managed_cli_home", isolated: req.mode === "fresh_login" },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: ts,
+					updatedAtMs: ts,
+					lastVerifiedAtMs: ts,
+				};
+				fixtureAccounts.push(account);
+				accountsRevision += 1;
+				return { loginId: `login_${ts}`, account, authUrl: null, status: "completed", error: null };
+			}
+			case ACCOUNTS_ADD_CLI_CANCEL:
+				return { ok: true };
+			case ACCOUNTS_ADD_API: {
+				const req = payload as AccountsAddApiRequest;
+				const ts = Date.now();
+				const account: RegisteredAccount = {
+					id: `acct_api_${ts}`,
+					kind: "direct_api",
+					backend: req.backend,
+					label: req.label || ipcBackendDisplayName(req.backend),
+					enabled: true,
+					identity: null,
+					storage: { kind: "encrypted_secret" },
+					customBaseUrl: req.customBaseUrl ?? null,
+					cachedModels: [
+						{
+							id: "gemini-2.5-pro",
+							name: "Gemini 2.5 Pro",
+							provider: "google",
+							reasoning: true,
+							contextWindow: 1_000_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: ts,
+					updatedAtMs: ts,
+					lastVerifiedAtMs: ts,
+				};
+				fixtureAccounts.push(account);
+				accountsRevision += 1;
+				return { ok: true, account, error: null };
+			}
+			case ACCOUNTS_ADD_OMP: {
+				const req = payload as AccountsAddOmpRequest;
+				const ts = Date.now();
+				const account: RegisteredAccount = {
+					id: `acct_omp_${ts}`,
+					kind: "omp",
+					backend: { kind: "omp" },
+					label: req.label || "OMP",
+					enabled: true,
+					identity: null,
+					storage: { kind: "omp_profile", isolated: req.mode === "isolated" },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "omp",
+							subProvider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: ts,
+					updatedAtMs: ts,
+					lastVerifiedAtMs: ts,
+				};
+				fixtureAccounts.push(account);
+				accountsRevision += 1;
+				return { ok: true, account, error: null };
+			}
+			case ACCOUNTS_UPDATE: {
+				const req = payload as AccountsUpdateRequest;
+				const idx = fixtureAccounts.findIndex(item => item.id === req.id);
+				if (idx < 0) return { ok: false, error: "Not found" };
+				const next: RegisteredAccount = {
+					...fixtureAccounts[idx],
+					label: req.label ?? fixtureAccounts[idx].label,
+					enabled: req.enabled ?? fixtureAccounts[idx].enabled,
+					customBaseUrl: req.customBaseUrl !== undefined ? req.customBaseUrl : fixtureAccounts[idx].customBaseUrl,
+					updatedAtMs: Date.now(),
+				};
+				fixtureAccounts[idx] = next;
+				accountsRevision += 1;
+				return { ok: true, account: next, error: null };
+			}
+			case ACCOUNTS_VERIFY: {
+				const req = payload as AccountsVerifyRequest;
+				const idx = fixtureAccounts.findIndex(item => item.id === req.id);
+				if (idx < 0) return { ok: false, error: "Not found" };
+				const ts = Date.now();
+				const next: RegisteredAccount = {
+					...fixtureAccounts[idx],
+					status: { state: "ready" },
+					updatedAtMs: ts,
+					lastVerifiedAtMs: ts,
+				};
+				fixtureAccounts[idx] = next;
+				accountsRevision += 1;
+				return { ok: true, account: next, error: null };
+			}
+			case ACCOUNTS_REMOVE: {
+				const req = payload as AccountsRemoveRequest;
+				const idx = fixtureAccounts.findIndex(item => item.id === req.id);
+				if (idx < 0) return { ok: false, error: "Not found" };
+				fixtureAccounts.splice(idx, 1);
+				accountsRevision += 1;
+				const pruned = pruneAccountFromOrchestration(fixtureOrchestration, req.id);
+				fixtureOrchestration = pruned.config;
+				orchestrationRevision += 1;
+				return { ok: true, clearedRoles: pruned.clearedRoles, error: null };
+			}
+			case ORCHESTRATION_GET:
+				return { config: structuredClone(fixtureOrchestration), revision: orchestrationRevision };
+			case ORCHESTRATION_UPDATE: {
+				const req = payload as OrchestrationUpdateRequest;
+				fixtureOrchestration = structuredClone(req.config);
+				orchestrationRevision += 1;
+				return {
+					ok: true,
+					config: structuredClone(fixtureOrchestration),
+					revision: orchestrationRevision,
+					error: null,
+				};
+			}
 			case IPC_COMMANDS.SET_TAB_VIEW:
 				activeTabId = (payload as ViewPayload).focusedTabId;
 				return true;

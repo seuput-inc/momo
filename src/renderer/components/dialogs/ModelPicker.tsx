@@ -28,6 +28,7 @@ import { listboxTarget } from "../../lib/listbox-nav";
 import { runManualMaintenance } from "../../lib/messages";
 import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-group";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -57,6 +58,7 @@ import { ThinkingLevelField } from "../layout/composer/ThinkingControl";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
 import { compactModelLabels, groupModelsByProvider } from "../settings/providers/provider-marks";
+import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
 
 /** Rows in the Recent group (stock's `/models` hub keeps 15; a dialog wants a glance). */
 const RECENT_LIMIT = 5;
@@ -73,6 +75,13 @@ interface PickerGroup {
 }
 
 export function ModelPicker() {
+	if (hasAccountsApi()) {
+		return <CoordinatorModelPicker />;
+	}
+	return <LegacyOmpModelPicker />;
+}
+
+function LegacyOmpModelPicker() {
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const t = useT();
@@ -503,7 +512,7 @@ export function ModelPicker() {
 			anchor={anchor}
 			ariaLabel={t("modelPicker.searchLabel")}
 			backdrop={false}
-			bodyClassName="p-0"
+			bodyClassName="p-0 [html:not([data-shell=phone])_&]:flex [html:not([data-shell=phone])_&]:flex-col [html:not([data-shell=phone])_&]:overflow-hidden"
 			chromeless
 			onClose={close}
 			open={open}

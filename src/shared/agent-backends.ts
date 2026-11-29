@@ -17,9 +17,9 @@ export type ProviderCliKind = z.infer<typeof ProviderCliKindSchema>;
 
 /**
  * Serde `#[serde(rename_all = "snake_case")]` wire values for Rust `DirectApiProvider`
- * (`Anthropic`, `OpenAi`, `OpenRouter`, `OpenAiCompatible`).
+ * (`Anthropic`, `OpenAi`, `Google`, `OpenRouter`, `OpenAiCompatible`).
  */
-export const DIRECT_API_PROVIDERS = ["anthropic", "open_ai", "open_router", "open_ai_compatible"] as const;
+export const DIRECT_API_PROVIDERS = ["anthropic", "open_ai", "google", "open_router", "open_ai_compatible"] as const;
 export const DirectApiProviderSchema = z.enum(DIRECT_API_PROVIDERS);
 export type DirectApiProvider = z.infer<typeof DirectApiProviderSchema>;
 
@@ -257,6 +257,7 @@ export type CanonicalBackendName =
 	| "omp"
 	| "anthropic"
 	| "openai"
+	| "google"
 	| "openrouter"
 	| "openai_compatible";
 
@@ -268,6 +269,7 @@ export const DEFAULT_PREFERENCE_ORDER: readonly BackendId[] = [
 	{ kind: "provider_cli", provider: "antigravity" },
 	{ kind: "direct_api", provider: "anthropic" },
 	{ kind: "direct_api", provider: "open_ai" },
+	{ kind: "direct_api", provider: "google" },
 	{ kind: "direct_api", provider: "open_router" },
 	{ kind: "direct_api", provider: "open_ai_compatible" },
 	{ kind: "provider_cli", provider: "generic_pty" },
@@ -343,6 +345,14 @@ export const BACKEND_DISPLAY_META: Readonly<Record<CanonicalBackendName, Backend
 		providerMarkId: "openai",
 		runtimeHint: "OPENAI_API_KEY",
 	},
+	google: {
+		id: { kind: "direct_api", provider: "google" },
+		canonicalName: "google",
+		displayName: "Google Gemini API",
+		kind: "direct_api",
+		providerMarkId: "google",
+		runtimeHint: "GEMINI_API_KEY",
+	},
 	openrouter: {
 		id: { kind: "direct_api", provider: "open_router" },
 		canonicalName: "openrouter",
@@ -374,6 +384,8 @@ export function backendKey(id: BackendId): CanonicalBackendName {
 					return "anthropic";
 				case "open_ai":
 					return "openai";
+				case "google":
+					return "google";
 				case "open_router":
 					return "openrouter";
 				case "open_ai_compatible":

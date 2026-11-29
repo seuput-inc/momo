@@ -524,7 +524,12 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // 38,757 bytes), beside the paired page's host sheets and the composer's history and skill pickers. items-v2 now uses
 // `zod/mini`, and the sheets (`web/host-ui/HostPromptSheet.tsx`) and the pickers load on first open: 2,251,242
 // bytes, inside the budget, which stays.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_260_334;
+// Account-First multi-account & orchestration (30 Nov 2026, momo/58-ui-accounts-orchestration): `shared/account-channels.ts`
+// (zero-dep channel constants + backend helpers), `omp-api.ts` `accounts`/`orchestration`/`tabs.setSelection`, the
+// first-screen `stores/accounts.ts` & `stores/orchestration.ts` read by `ComposerToolbar.tsx` and `FirstRunGate.tsx`
+// (Settings › Accounts, Settings › Orchestration, AddAccountModal, CoordinatorModelPicker, and zod/mini schemas all
+// stay lazy): measured 2,267,427 bytes on local production build, +83 bytes headroom.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_267_510;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

@@ -1,0 +1,207 @@
+/**
+ * Wire-contract types and `zod/mini` schemas for Momo's Account-First multi-account
+ * registry (`crates/core/src/accounts/**` <-> TypeScript).
+ *
+ * Every field name and discriminated-union tag matches the frozen wire contract verbatim
+ * (`serde(rename_all = "camelCase")`, enum variants `snake_case`).
+ */
+
+import { z } from "zod/mini";
+import { type AccountRuntimeKind, ipcBackendKey } from "./account-channels";
+import { type BackendId, BackendIdSchema } from "./agent-backends";
+
+export type { AccountRuntimeKind } from "./account-channels";
+
+export const ACCOUNT_RUNTIME_KINDS = ["provider_cli", "direct_api", "omp"] as const;
+export const AccountRuntimeKindSchema = z.enum(ACCOUNT_RUNTIME_KINDS);
+
+export const AccountStatusSchema = z.discriminatedUnion("state", [
+	z.object({ state: z.literal("ready") }),
+	z.object({ state: z.literal("needs_auth") }),
+	z.object({ state: z.literal("binary_missing") }),
+	z.object({ state: z.literal("error"), message: z.string() }),
+]);
+export type AccountStatus = z.infer<typeof AccountStatusSchema>;
+
+export const AccountIdentitySchema = z.object({
+	email: z.optional(z.nullable(z.string())),
+	orgName: z.optional(z.nullable(z.string())),
+	orgId: z.optional(z.nullable(z.string())),
+	subject: z.optional(z.nullable(z.string())),
+});
+export type AccountIdentity = z.infer<typeof AccountIdentitySchema>;
+
+export const AccountModelDescriptorSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	provider: z.string(),
+	subProvider: z.optional(z.nullable(z.string())),
+	reasoning: z.optional(z.boolean()),
+	contextWindow: z.optional(z.nullable(z.number())),
+});
+export type AccountModelDescriptor = z.infer<typeof AccountModelDescriptorSchema>;
+
+export const AccountStorageSummarySchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("managed_cli_home"), isolated: z.boolean() }),
+	z.object({ kind: z.literal("encrypted_secret") }),
+	z.object({ kind: z.literal("omp_profile"), isolated: z.boolean() }),
+]);
+export type AccountStorageSummary = z.infer<typeof AccountStorageSummarySchema>;
+
+export const RegisteredAccountSchema = z.object({
+	id: z.string(),
+	kind: AccountRuntimeKindSchema,
+	backend: BackendIdSchema,
+	label: z.string(),
+	enabled: z.boolean(),
+	identity: z.optional(z.nullable(AccountIdentitySchema)),
+	storage: AccountStorageSummarySchema,
+	customBaseUrl: z.optional(z.nullable(z.string())),
+	cachedModels: z.array(AccountModelDescriptorSchema),
+	status: AccountStatusSchema,
+	createdAtMs: z.number(),
+	updatedAtMs: z.number(),
+	lastVerifiedAtMs: z.optional(z.nullable(z.number())),
+});
+export type RegisteredAccount = z.infer<typeof RegisteredAccountSchema>;
+
+export const HostCliProbeItemSchema = z.object({
+	backend: BackendIdSchema,
+	installed: z.boolean(),
+	version: z.optional(z.nullable(z.string())),
+	hasExistingHostLogin: z.boolean(),
+});
+export type HostCliProbeItem = z.infer<typeof HostCliProbeItemSchema>;
+
+export const AccountsListResponseSchema = z.object({
+	accounts: z.array(RegisteredAccountSchema),
+	revision: z.number(),
+});
+export type AccountsListResponse = z.infer<typeof AccountsListResponseSchema>;
+
+export const AccountsProbeHostResponseSchema = z.object({
+	clis: z.array(HostCliProbeItemSchema),
+	ompInstalled: z.boolean(),
+	ompVersion: z.optional(z.nullable(z.string())),
+});
+export type AccountsProbeHostResponse = z.infer<typeof AccountsProbeHostResponseSchema>;
+
+export interface AccountsAddCliStartRequest {
+	backend: BackendId;
+	label: string;
+	mode: "fresh_login" | "import_host";
+}
+
+export const AccountsAddCliStartResponseSchema = z.object({
+	loginId: z.string(),
+	account: z.optional(z.nullable(RegisteredAccountSchema)),
+	authUrl: z.optional(z.nullable(z.string())),
+	status: z.enum(["pending", "completed", "error"]),
+	error: z.optional(z.nullable(z.string())),
+});
+export type AccountsAddCliStartResponse = z.infer<typeof AccountsAddCliStartResponseSchema>;
+
+export interface AccountsAddCliCancelRequest {
+	loginId: string;
+}
+
+export interface AccountsAddCliCancelResponse {
+	ok: boolean;
+}
+
+export interface AccountsAddApiRequest {
+	backend: BackendId;
+	label: string;
+	apiKey: string;
+	customBaseUrl?: string | null;
+}
+
+export interface AccountsAddOmpRequest {
+	label: string;
+	mode: "isolated" | "existing_host";
+}
+
+export interface AccountsUpdateRequest {
+	id: string;
+	label?: string;
+	enabled?: boolean;
+	customBaseUrl?: string | null;
+}
+
+export interface AccountsVerifyRequest {
+	id: string;
+}
+
+export interface AccountsRemoveRequest {
+	id: string;
+}
+
+export const AccountMutationResponseSchema = z.object({
+	ok: z.boolean(),
+	account: z.optional(z.nullable(RegisteredAccountSchema)),
+	error: z.optional(z.nullable(z.string())),
+});
+export type AccountMutationResponse = z.infer<typeof AccountMutationResponseSchema>;
+
+export const AccountsRemoveResponseSchema = z.object({
+	ok: z.boolean(),
+	clearedRoles: z.optional(z.array(z.string())),
+	error: z.optional(z.nullable(z.string())),
+});
+export type AccountsRemoveResponse = z.infer<typeof AccountsRemoveResponseSchema>;
+
+export interface AccountsTabSelectionRequest {
+	tabId: string;
+	accountId: string;
+	modelId: string;
+	subProvider?: string | null;
+}
+
+export interface AccountsTabSelectionResponse {
+	ok: boolean;
+	error?: string | null;
+}
+
+/** True when multiple accounts share the same backend (1:N disambiguation needed). */
+export function hasMultipleAccountsForBackend(accounts: readonly RegisteredAccount[], backend: BackendId): boolean {
+	const key = ipcBackendKey(backend);
+	let count = 0;
+	for (const account of accounts) {
+		if (ipcBackendKey(account.backend) === key) {
+			count += 1;
+			if (count > 1) return true;
+		}
+	}
+	return false;
+}
+
+/** Group registered accounts into the 3 display sections in stable order. */
+export function groupAccountsByRuntimeKind(
+	accounts: readonly RegisteredAccount[],
+): ReadonlyArray<{ kind: AccountRuntimeKind; accounts: RegisteredAccount[] }> {
+	return ACCOUNT_RUNTIME_KINDS.map(kind => ({
+		kind,
+		accounts: accounts.filter(account => account.kind === kind),
+	}));
+}
+
+/** Accounts eligible to serve models in Coordinator/Orchestration pickers. */
+export function enabledAccounts(accounts: readonly RegisteredAccount[]): RegisteredAccount[] {
+	return accounts.filter(account => account.enabled);
+}
+
+/** Format a compact disambiguated identity subtitle for an account row. */
+export function accountIdentitySubtitle(account: RegisteredAccount): string | null {
+	const parts: string[] = [];
+	if (account.identity?.email) parts.push(account.identity.email);
+	if (account.identity?.orgName) parts.push(account.identity.orgName);
+	if (account.customBaseUrl) {
+		try {
+			const url = new URL(account.customBaseUrl);
+			parts.push(url.host);
+		} catch {
+			parts.push(account.customBaseUrl);
+		}
+	}
+	return parts.length > 0 ? parts.join(" · ") : null;
+}

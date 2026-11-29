@@ -10,7 +10,8 @@ export const SETTINGS_SECTION_IDS = [
 	"general",
 	"appearance",
 	"keyboard",
-	"models",
+	"accounts",
+	"orchestration",
 	"agent",
 	"memory",
 	"tools",
@@ -32,7 +33,10 @@ export interface SettingsNavGroup {
 /** Left sub-nav: flat, always fully visible, grouped by who the setting is for. */
 export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
 	{ id: "app", items: ["general", "appearance", "keyboard"] },
-	{ id: "agent", items: ["models", "agent", "memory", "tools", "permissions", "workspace", "schedules", "bots"] },
+	{
+		id: "agent",
+		items: ["accounts", "orchestration", "agent", "memory", "tools", "permissions", "workspace", "schedules", "bots"],
+	},
 	{ id: "system", items: ["connections", "updates", "advanced"] },
 ];
 
@@ -45,7 +49,8 @@ export const SECTION_SCOPE: Record<SettingsSectionId, "app" | "host" | "mixed"> 
 	general: "app",
 	appearance: "app",
 	keyboard: "app",
-	models: "host",
+	accounts: "host",
+	orchestration: "host",
 	permissions: "host",
 	agent: "host",
 	tools: "host",
@@ -72,11 +77,17 @@ export interface SettingsTarget {
 	sub?: string;
 }
 
-/** Canonical deep links use section ids with an optional editor/group anchor. */
+const LEGACY_ORCHESTRATION_SUBS = new Set(["roles", "fallback", "setup", "compare"]);
+
+/** Canonical deep links use section ids with an optional editor/group anchor (plus legacy `models:*` aliases). */
 export function resolveSettingsTarget(target: string | null | undefined): SettingsTarget {
 	const [head = "", ...rest] = (target ?? "").split(":");
 	const sub = rest.length > 0 ? rest.join(":") : undefined;
 	if ((SETTINGS_SECTION_IDS as readonly string[]).includes(head)) return { section: head as SettingsSectionId, sub };
+	if (head === "models") {
+		if (sub && LEGACY_ORCHESTRATION_SUBS.has(sub)) return { section: "orchestration", sub };
+		return { section: "accounts", sub };
+	}
 	return { section: "general" };
 }
 
@@ -87,7 +98,7 @@ export const CURATED_SCHEMA_ROWS: Readonly<Record<string, SettingsSectionId>> = 
 	interruptMode: "agent",
 	"compaction.enabled": "agent",
 	"tui.renderMermaid": "agent",
-	defaultThinkingLevel: "models",
+	defaultThinkingLevel: "orchestration",
 	"retry.maxRetries": "agent",
 	"tools.approvalMode": "permissions",
 	"tools.approval": "permissions",
@@ -103,12 +114,12 @@ export const CURATED_SCHEMA_ROWS: Readonly<Record<string, SettingsSectionId>> = 
 export const CUSTOM_SCHEMA_EDITORS: Readonly<
 	Record<string, { section: SettingsSectionId; sub: string; rowId: string }>
 > = {
-	modelRoles: { section: "models", sub: "roles", rowId: "settings-models-roles" },
-	"task.agentAccountPools": { section: "models", sub: "account-pools", rowId: "settings-models-account-pools" },
+	modelRoles: { section: "orchestration", sub: "roles", rowId: "settings-orchestration-roles" },
+	"task.agentAccountPools": { section: "accounts", sub: "account-pools", rowId: "settings-models-account-pools" },
 	"compaction.modelThresholds": { section: "agent", sub: "context", rowId: "settings-models-compaction-limits" },
-	"retry.fallbackChains": { section: "models", sub: "fallback", rowId: "settings-models-fallback" },
-	"retry.fallbackOn": { section: "models", sub: "fallback", rowId: "settings-models-fallback" },
-	"retry.modelFallback": { section: "models", sub: "fallback", rowId: "settings-models-fallback" },
+	"retry.fallbackChains": { section: "orchestration", sub: "fallback", rowId: "settings-orchestration-fallback" },
+	"retry.fallbackOn": { section: "orchestration", sub: "fallback", rowId: "settings-orchestration-fallback" },
+	"retry.modelFallback": { section: "orchestration", sub: "fallback", rowId: "settings-orchestration-fallback" },
 	disabledExtensions: { section: "tools", sub: "other-extensions", rowId: "settings-tools-other-extensions" },
 };
 
@@ -119,7 +130,8 @@ export function schemaSettingsOwner(entry: { path: string; tab?: string; group?:
 	if (custom) return custom.section;
 	const curated = CURATED_SCHEMA_ROWS[path];
 	if (curated) return curated;
-	if (/^(codexResets|claudeResets|providers)\./.test(path) || path === "modelRoleStorage") return "models";
+	if (/^(codexResets|claudeResets|providers)\./.test(path)) return "accounts";
+	if (path === "modelRoleStorage") return "orchestration";
 	if (/^(tools\.approval|secrets\.|security\.)/.test(path)) return "permissions";
 	if (/^(workspace|git|worktree)\./.test(path)) return "workspace";
 	if (/^(update|power)\./.test(path)) return "updates";
@@ -139,9 +151,9 @@ export function schemaSettingsOwner(entry: { path: string; tab?: string; group?:
 	if (entry.tab === "tasks" && entry.group === "Commands & Skills") return "tools";
 	switch (entry.tab) {
 		case "model":
-			return "models";
+			return "orchestration";
 		case "providers":
-			return "models";
+			return "accounts";
 		case "appearance":
 			return "agent";
 		case "interaction":
@@ -461,16 +473,24 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "roles",
-		section: "models",
+		section: "orchestration",
 		sub: "roles",
-		rowId: "settings-models-roles",
-		labelKey: "settings.models.roles",
+		rowId: "settings-orchestration-roles",
+		labelKey: "orchestration.roles.title",
 		aliases:
-			"modelRoles advisor slow fast default plan task commit memory tiny vision image web speech dictation judge conversation agent work input output 모델 역할 어드바이저 대화 에이전트 작업 입력 출력",
+			"orchestration coordinator worker review fastHelper modelRoles advisor slow fast default plan task commit memory tiny vision image web speech dictation judge conversation agent work input output 오케스트레이션 조율 워커 리뷰 빠른 보조 모델 역할",
+	},
+	{
+		id: "fallback",
+		section: "orchestration",
+		sub: "fallback",
+		rowId: "settings-orchestration-fallback",
+		labelKey: "orchestration.fallback.title",
+		aliases: "fallback failover rate limit quota exhausted overloaded retry chain 폴백 페일오버 자동 전환 한도",
 	},
 	{
 		id: "pools",
-		section: "models",
+		section: "accounts",
 		sub: "account-pools",
 		rowId: "settings-models-account-pools",
 		labelKey: "accountPools.title",
@@ -478,7 +498,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "rotation",
-		section: "models",
+		section: "accounts",
 		sub: "rotation",
 		rowId: "settings-models-rotation",
 		labelKey: "providers.rotation.label",
@@ -486,7 +506,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "creditSpend",
-		section: "models",
+		section: "accounts",
 		sub: "rotation",
 		rowId: "setting-models-creditSpend",
 		labelKey: "providers.creditSpend.label",
@@ -494,7 +514,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "reset-passes",
-		section: "models",
+		section: "accounts",
 		sub: "reset-passes",
 		rowId: "settings-models-reset-passes",
 		labelKey: "resetPasses.use",
@@ -502,7 +522,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "setup",
-		section: "models",
+		section: "orchestration",
 		sub: "setup",
 		rowId: "settings-models-setup",
 		labelKey: "modelSetup.title",
@@ -552,15 +572,16 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "accounts",
-		section: "models",
+		section: "accounts",
 		sub: "accounts",
-		rowId: "settings-models-accounts",
-		labelKey: "settings.models.providers",
-		aliases: "provider account login credentials OAuth API key 프로바이더 계정 로그인 인증",
+		rowId: "settings-accounts-list",
+		labelKey: "accounts.section.title",
+		aliases:
+			"provider account login credentials OAuth API key claude code codex gemini omp 프로바이더 계정 로그인 인증",
 	},
 	{
 		id: "custom",
-		section: "models",
+		section: "accounts",
 		sub: "custom",
 		rowId: "settings-models-custom",
 		labelKey: "settings.models.custom",
@@ -569,7 +590,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "localEngines",
-		section: "models",
+		section: "accounts",
 		sub: "custom",
 		rowId: "setting-models-localEngines",
 		labelKey: "settings.models.localEngines",
@@ -578,7 +599,7 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 	},
 	{
 		id: "modelOverrides",
-		section: "models",
+		section: "accounts",
 		sub: "custom",
 		rowId: "settings-models-overrides",
 		labelKey: "modelOverrides.title",

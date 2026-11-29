@@ -57,7 +57,7 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 
 		const settings = a.locator("[data-settings-page]");
 		await a.keyboard.press("ControlOrMeta+Comma");
-		await settings.locator('[data-settings-section="models"]').click();
+		await settings.locator('[data-settings-section="accounts"]').click();
 		await settings.getByRole("button", { name: "Add a provider" }).click();
 		const panel = settings.locator("[data-login-panel]");
 		await settings.locator('button[data-provider-connect="anthropic"]').click();

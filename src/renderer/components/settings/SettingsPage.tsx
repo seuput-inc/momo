@@ -16,13 +16,13 @@
 
 import {
 	Blocks,
-	Bot,
 	BotMessageSquare,
 	Brain,
 	CalendarClock,
 	FolderOpen,
 	HardDriveDownload,
 	Keyboard,
+	KeyRound,
 	type LucideIcon,
 	MonitorSmartphone,
 	Palette,
@@ -30,6 +30,7 @@ import {
 	ShieldCheck,
 	SlidersHorizontal,
 	Sparkles,
+	Workflow,
 	Wrench,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -56,6 +57,7 @@ import { HostScoped, ThisDeviceTag } from "../remote/HostScope";
 import { AgentSection } from "./AgentSection";
 import { AgentWorktreesRows } from "./AgentWorktreesRow";
 import { AppearanceSection } from "./AppearanceSection";
+import { AccountsSection } from "./accounts/AccountsSection";
 import { BotsSection } from "./BotsSection";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { GeneralSection } from "./GeneralSection";
@@ -63,10 +65,10 @@ import { KeyboardSection } from "./KeyboardSection";
 import { LaunchProfileSection } from "./LaunchSettings";
 import { MachineSetupSection } from "./MachineSetupSection";
 import { MobileWebSection } from "./MobileWebSection";
-import { ModelsSection } from "./ModelsSection";
 import { MemorySection } from "./memory/MemorySection";
 import { OtherExtensionIds } from "./OtherExtensionIds";
 import { AdvancedSchemaSettings, OwnedSchemaSettings, ownedSchemaGroups } from "./OwnedSchemaSettings";
+import { OrchestrationSection } from "./orchestration/OrchestrationSection";
 import { PermissionsSection } from "./PermissionsSection";
 import { RemoteSection } from "./RemoteSection";
 import { SchedulesSection } from "./SchedulesSection";
@@ -97,7 +99,8 @@ const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 	general: SlidersHorizontal,
 	appearance: Palette,
 	keyboard: Keyboard,
-	models: Bot,
+	accounts: KeyRound,
+	orchestration: Workflow,
 	permissions: ShieldCheck,
 	agent: Sparkles,
 	tools: Blocks,
@@ -113,7 +116,6 @@ const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 /** Sections whose content comes from the agent: they explain a missing omp connection. */
 const AGENT_SECTIONS: Partial<Record<SettingsSectionId, true>> = {
 	agent: true,
-	models: true,
 	permissions: true,
 	tools: true,
 	advanced: true,
@@ -329,8 +331,10 @@ export function SettingsPage() {
 				return <AppearanceSection />;
 			case "keyboard":
 				return <KeyboardSection query={query} />;
-			case "models":
-				return <ModelsSection sub={sub} />;
+			case "accounts":
+				return <AccountsSection sub={sub} />;
+			case "orchestration":
+				return <OrchestrationSection sub={sub} />;
 			case "permissions":
 				return (
 					<>

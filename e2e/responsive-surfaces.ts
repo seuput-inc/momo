@@ -923,7 +923,7 @@ async function resetSidebarOptions(page: Page): Promise<void> {
 async function openSettingsModels(page: Page, look: Look): Promise<void> {
 	await openDrawer(page, look);
 	await page.locator('[data-destination="settings"]').first().click();
-	const nav = page.locator('[data-settings-section="models"]');
+	const nav = page.locator('[data-settings-section="accounts"]');
 	await nav.waitFor({ state: "visible", timeout: 15_000 });
 	await nav.click();
 	const row = page.locator("[data-settings-page] [data-local-engine-detect]");

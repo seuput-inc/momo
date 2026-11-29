@@ -37,7 +37,7 @@ export function ownedSchemaGroups(
 			!isSettingSupportedInGui(entry)
 		)
 			continue;
-		if (section === "models" && /^(codexResets|claudeResets)\./.test(entry.path) !== resetPolicies) continue;
+		if (section === "accounts" && /^(codexResets|claudeResets)\./.test(entry.path) !== resetPolicies) continue;
 		if (group && agentSettingsGroup(entry) !== group) continue;
 		const title = entry.group ?? entry.tab ?? "";
 		const entries = groups.get(title) ?? [];

@@ -204,7 +204,7 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 		const settings = a.locator("[data-settings-page]");
 		const openModels = async () => {
 			await a.keyboard.press("ControlOrMeta+Comma");
-			await settings.locator('[data-settings-section="models"]').click();
+			await settings.locator('[data-settings-section="accounts"]').click();
 		};
 		await openModels();
 		await expect(a.locator(`[data-settings-device-banner="${deviceId}"]`)).toContainText(

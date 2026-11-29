@@ -90,6 +90,7 @@ import {
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
 import { accountRotationDeps } from "./account-rotation";
+import { AccountsStore } from "./accounts-store";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
@@ -1121,10 +1122,23 @@ const appStartup = app.whenReady().then(async () => {
 		scratch: sessionScratch,
 		endSpinning: () => prefsStore().get(END_SPINNING_ON_CLOSED_OUTPUT_PREF) !== false,
 	});
+	const accountsStore = new AccountsStore({
+		userDataDir: app.getPath("userData"),
+		legacyPrefs: () => ({
+			[DEFAULT_AGENT_BACKEND_PREF]: prefsStore().get(DEFAULT_AGENT_BACKEND_PREF),
+			firstRunComplete: prefsStore().get("firstRunComplete"),
+		}),
+	});
 	const createLocalSidecar = localSidecarFactory({
 		bridgeDir,
-		defaultBackend: () => parseIpcAgentBackendId(prefsStore().get(DEFAULT_AGENT_BACKEND_PREF)),
-		awaitDetectedDefaultBackend: () => awaitInitialBackendDetection(),
+		hasRegisteredAccounts: () => accountsStore.hasEnabledAccounts(),
+		defaultBackend: () =>
+			accountsStore.defaultCoordinatorBackend() ??
+			(accountsStore.hasEnabledAccounts()
+				? parseIpcAgentBackendId(prefsStore().get(DEFAULT_AGENT_BACKEND_PREF))
+				: undefined),
+		awaitDetectedDefaultBackend: () =>
+			accountsStore.hasEnabledAccounts() ? awaitInitialBackendDetection() : Promise.resolve(undefined),
 		...(process.platform === "win32"
 			? {
 					wslProfile: app.getPath("userData"),
@@ -1930,7 +1944,12 @@ const appStartup = app.whenReady().then(async () => {
 				const usable = followSetupState(setup);
 				if (!usable) {
 					const detected = detectedDefaultAgentBackend();
-					if (detected && detected.kind !== "omp" && !setup.ompReady) {
+					if (
+						detected &&
+						detected.kind !== "omp" &&
+						!setup.ompReady &&
+						accountsStore.hasEnabledBackend(detected)
+					) {
 						for (const sidecar of sidecarPool.allSidecars()) {
 							if (sidecar.device === undefined) sidecar.adoptDefaultBackend?.(detected);
 						}
@@ -2729,6 +2748,7 @@ const appStartup = app.whenReady().then(async () => {
 		read: (target, tabId) => sidecarPool.fileEdits(target, tabId),
 	});
 	registerIpcHandlers({
+		accountsStore,
 		openPageExternal,
 		removeFromComputer,
 		admitNotification,

@@ -1,0 +1,229 @@
+/**
+ * Settings › Accounts (`계정`): dedicated Account-First 1:N multi-account registry.
+ *
+ * Hard invariants:
+ * - Fresh install with 0 accounts renders a clean empty state with `+ 계정 추가` CTA
+ *   (NEVER fabricates a `"System default"` row).
+ * - Accounts are grouped by runtime kind (`CLI 도구` / `직접 API` / `OMP`).
+ * - When an OMP account is registered (or in legacy OMP-only test harnesses without
+ *   the accounts API), OMP's provider/quota/rotation/custom-endpoint tools stay accessible.
+ */
+
+import { Plus, UserPlus } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+	groupAccountsByRuntimeKind,
+	hasMultipleAccountsForBackend,
+	type RegisteredAccount,
+} from "../../../../shared/accounts";
+import { useT } from "../../../lib/i18n";
+import { hasAccountsApi, useAccountsStore } from "../../../stores/accounts";
+import { useOrchestrationStore } from "../../../stores/orchestration";
+import { toast, toastError } from "../../../stores/toast";
+import { Banner, Button, Card, EmptyState, SkeletonRows } from "../../common";
+import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
+import { ProvidersSection } from "../providers/ProvidersSection";
+import { SettingsSection } from "../SettingsLayout";
+import { AccountCard } from "./AccountCard";
+import { AddAccountModal } from "./AddAccountModal";
+
+const KIND_TITLE_KEY = {
+	provider_cli: "accounts.kind.providerCli",
+	direct_api: "accounts.kind.directApi",
+	omp: "accounts.kind.omp",
+} as const;
+
+export function AccountsSection({ sub }: { sub?: string }) {
+	const t = useT();
+	const accountsApiAvailable = hasAccountsApi();
+	const accounts = useAccountsStore(state => state.accounts);
+	const loaded = useAccountsStore(state => state.loaded);
+	const loading = useAccountsStore(state => state.loading);
+	const error = useAccountsStore(state => state.error);
+	const load = useAccountsStore(state => state.load);
+	const updateAccount = useAccountsStore(state => state.updateAccount);
+	const verifyAccount = useAccountsStore(state => state.verifyAccount);
+	const removeAccount = useAccountsStore(state => state.removeAccount);
+	const reloadOrchestration = useOrchestrationStore(state => state.load);
+
+	const [wizardOpen, setWizardOpen] = useState(sub === "add");
+	const [busyId, setBusyId] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (accountsApiAvailable) {
+			void load();
+		}
+	}, [accountsApiAvailable, load]);
+
+	useEffect(() => {
+		if (sub === "add") setWizardOpen(true);
+	}, [sub]);
+
+	const handleToggleEnabled = async (account: RegisteredAccount, enabled: boolean) => {
+		setBusyId(account.id);
+		try {
+			const res = await updateAccount({ id: account.id, enabled });
+			if (!res.ok) toastError({ title: t("accounts.error.updateFailed"), error: res.error ?? "" });
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleRename = async (account: RegisteredAccount, label: string) => {
+		setBusyId(account.id);
+		try {
+			const res = await updateAccount({ id: account.id, label });
+			if (!res.ok) toastError({ title: t("accounts.error.updateFailed"), error: res.error ?? "" });
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleVerify = async (account: RegisteredAccount) => {
+		setBusyId(account.id);
+		try {
+			const res = await verifyAccount(account.id);
+			if (res.ok) {
+				toast({ variant: "success", message: t("accounts.verified", { label: account.label }) });
+			} else {
+				toastError({ title: t("accounts.error.verifyFailed"), error: res.error ?? "" });
+			}
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const handleRemove = async (account: RegisteredAccount) => {
+		setBusyId(account.id);
+		try {
+			const res = await removeAccount(account.id);
+			if (res.ok) {
+				void reloadOrchestration(true);
+				const clearedCount = res.clearedRoles?.length ?? 0;
+				toast({
+					variant: "info",
+					title: t("accounts.removed", { label: account.label }),
+					message:
+						clearedCount > 0
+							? t("accounts.removedClearedRoles", { count: clearedCount })
+							: t("accounts.removed", { label: account.label }),
+				});
+			} else {
+				toastError({ title: t("accounts.error.removeFailed"), error: res.error ?? "" });
+			}
+		} finally {
+			setBusyId(null);
+		}
+	};
+
+	const grouped = groupAccountsByRuntimeKind(accounts).filter(group => group.accounts.length > 0);
+	const hasOmpAccount = accounts.some(account => account.kind === "omp");
+	// In legacy OMP-only test harnesses where `window.omp.accounts` is absent, show the OMP ProvidersSection directly.
+	const showOmpProviders = !accountsApiAvailable || hasOmpAccount;
+
+	return (
+		<div className="flex flex-col gap-6" data-accounts-section="true" id="settings-accounts">
+			{accountsApiAvailable && (
+				<SettingsSection
+					actions={
+						<Button
+							data-add-account-button
+							icon={<Plus />}
+							onClick={() => setWizardOpen(true)}
+							size="sm"
+							variant="primary"
+						>
+							{t("accounts.add")}
+						</Button>
+					}
+					description={t("accounts.section.description")}
+					id="settings-accounts-list"
+					title={t("accounts.section.title")}
+				>
+					{error && (
+						<Banner
+							actions={
+								<Button onClick={() => void load(true)} size="sm" variant="secondary">
+									{t("common.retry")}
+								</Button>
+							}
+							live
+							variant="danger"
+						>
+							{error}
+						</Banner>
+					)}
+
+					{loading && !loaded ? (
+						<SkeletonRows className="py-2" label={t("accounts.loading")} widths={[60, 48, 56]} />
+					) : accounts.length === 0 ? (
+						<Card padding="md" radius="lg">
+							<EmptyState
+								actions={
+									<Button
+										data-add-account-empty-cta
+										icon={<UserPlus />}
+										onClick={() => setWizardOpen(true)}
+										variant="primary"
+									>
+										{t("accounts.add")}
+									</Button>
+								}
+								description={t("accounts.empty.description")}
+								size="md"
+								title={t("accounts.empty.title")}
+							/>
+						</Card>
+					) : (
+						<div className="flex flex-col gap-4">
+							{grouped.map(group => (
+								<div className="flex flex-col gap-1.5" data-account-group={group.kind} key={group.kind}>
+									<h3 className="px-1 text-sc-xs font-medium text-(--sc-text-subtle)">
+										{t(KIND_TITLE_KEY[group.kind])}
+									</h3>
+									<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+										{group.accounts.map(account => (
+											<AccountCard
+												account={account}
+												busy={busyId === account.id}
+												disambiguate={hasMultipleAccountsForBackend(accounts, account.backend)}
+												key={account.id}
+												onRemove={handleRemove}
+												onRename={handleRename}
+												onToggleEnabled={handleToggleEnabled}
+												onVerify={handleVerify}
+											/>
+										))}
+									</Card>
+								</div>
+							))}
+						</div>
+					)}
+				</SettingsSection>
+			)}
+
+			{showOmpProviders && (
+				<div data-omp-providers-section="true" id="settings-models-accounts">
+					<ProvidersSection
+						advancedSettings={
+							<>
+								<OwnedSchemaSettings section="accounts" />
+								<div id="settings-models-reset-passes">
+									<OwnedSchemaSettings resetPolicies section="accounts" />
+								</div>
+							</>
+						}
+					/>
+				</div>
+			)}
+
+			<AddAccountModal
+				onAdded={() => {
+					void reloadOrchestration(true);
+				}}
+				onClose={() => setWizardOpen(false)}
+				open={wizardOpen}
+			/>
+		</div>
+	);
+}

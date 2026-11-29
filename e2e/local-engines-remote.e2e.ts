@@ -58,7 +58,7 @@ test("a host's local engine comes and goes in a paired computer's open provider 
 
 		await a.keyboard.press("ControlOrMeta+Comma");
 		const settings = a.locator("[data-settings-page]");
-		await settings.locator('[data-settings-section="models"]').click();
+		await settings.locator('[data-settings-section="accounts"]').click();
 		await expect(a.locator(`[data-settings-device-banner="${deviceId}"]`)).toBeVisible();
 		const row = settings.locator(`#settings-models-custom [data-custom-provider="${PROVIDER}"]`);
 		await expect(settings.locator("[data-local-engine-detect]")).toBeVisible();

@@ -96,7 +96,7 @@ test("real omp: a local engine that answers lists its models by itself, and leav
 		const customRow = page.locator(`#settings-models-custom [data-custom-provider="${PROVIDER}"]`);
 		const openSettings = async () => {
 			await page.locator('[data-destination="settings"]').first().click();
-			await page.locator('[data-settings-section="models"]').click();
+			await page.locator('[data-settings-section="accounts"]').click();
 			await expect(page.locator("[data-local-engine-detect]")).toBeVisible();
 			await page.locator("[data-local-engine-detect]").scrollIntoViewIfNeeded();
 		};

@@ -28,9 +28,9 @@ export function ModelsSection({ sub }: { sub?: string }) {
 		<ProvidersSection
 			advancedSettings={
 				<>
-					<OwnedSchemaSettings section="models" />
+					<OwnedSchemaSettings section="accounts" />
 					<div id="settings-models-reset-passes">
-						<OwnedSchemaSettings section="models" resetPolicies />
+						<OwnedSchemaSettings section="accounts" resetPolicies />
 					</div>
 				</>
 			}

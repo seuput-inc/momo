@@ -29,34 +29,39 @@ import {
 	Plus,
 	Sparkles,
 	Square,
+	UserPlus,
 } from "lucide-react";
 import {
 	type ChangeEvent,
-	lazy,
 	type MouseEvent,
 	memo,
 	type ReactNode,
 	type RefObject,
-	Suspense,
+	useEffect,
 	useId,
 	useMemo,
 	useRef,
 	useState,
 } from "react";
+import { ipcBackendDisplayName, ipcBackendKey, ipcBackendProviderMarkId } from "../../../../shared/account-channels";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { useT } from "../../../lib/i18n";
 import type { ComposerInputMode } from "../../../lib/input-modes";
 import { actionKbd } from "../../../lib/keymap";
 import { modelProviderGroup } from "../../../lib/model-provider-group";
+import { hasAccountsApi, useAccountsStore } from "../../../stores/accounts";
 import { useComposerStore } from "../../../stores/composer";
 import { useFirstRunStore } from "../../../stores/first-run";
 import { chosenModelOf, useModelStore } from "../../../stores/model";
+import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
+import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import {
 	anchorFromEvent,
 	Badge,
+	BrandMark,
 	Button,
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -78,7 +83,6 @@ import { useThinkingSelector } from "./ThinkingControl";
 
 /** Settings row of the stock `stt.enabled` switch; the + menu's Dictation item opens it while dictation is off (stock owns the setting, nothing here writes it). */
 const STT_SETTING_TARGET = "agent:setting-stt.enabled";
-const LazyComposerBackendSelector = lazy(() => import("./ComposerBackendSelector"));
 
 /**
  * The mic's press (`lib/dictation-press.ts`): a pointer press goes down and up (a tap toggles, a held press records
@@ -198,6 +202,40 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const standIn = useModelStore(s => (s.chosenModel ? s.model : null));
 	const settingUp = useFirstRunStore(s => s.phase !== "idle");
 	const openModelPicker = useUiStore(s => s.openModelPicker);
+	const openAccounts = useUiStore(s => s.openAccounts);
+	const accountsApi = hasAccountsApi();
+	const accounts = useAccountsStore(s => s.accounts);
+	const accountsLoaded = useAccountsStore(s => s.loaded);
+	const selectionByTab = useAccountsStore(s => s.selectionByTab);
+	const defaultCoordinator = useOrchestrationStore(s => s.config.defaultCoordinator);
+	const activeTabId = useTabsStore(s => s.activeTabId);
+
+	useEffect(() => {
+		if (!accountsApi) return;
+		if (!useAccountsStore.getState().loaded) void useAccountsStore.getState().load();
+		if (!useOrchestrationStore.getState().loaded) void useOrchestrationStore.getState().load();
+	}, [accountsApi]);
+
+	const enabledRegistered = useMemo(() => accounts.filter(account => account.enabled), [accounts]);
+	const noRegisteredAccounts = accountsApi && accountsLoaded && enabledRegistered.length === 0;
+	const activeCoordinator = useMemo(() => {
+		if (!accountsApi || enabledRegistered.length === 0) return null;
+		const tabRef = activeTabId ? selectionByTab[activeTabId] : undefined;
+		const candidateRef = tabRef ?? defaultCoordinator ?? null;
+		const matchedAccount =
+			(candidateRef ? enabledRegistered.find(account => account.id === candidateRef.accountId) : undefined) ??
+			enabledRegistered[0];
+		if (!matchedAccount) return null;
+		const matchedModel =
+			(candidateRef && candidateRef.accountId === matchedAccount.id
+				? matchedAccount.cachedModels.find(item => item.id === candidateRef.modelId)
+				: undefined) ?? matchedAccount.cachedModels[0];
+		const backendKey = ipcBackendKey(matchedAccount.backend);
+		const disambiguate =
+			enabledRegistered.filter(account => ipcBackendKey(account.backend) === backendKey).length > 1;
+		return { account: matchedAccount, model: matchedModel ?? null, disambiguate };
+	}, [accountsApi, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
+
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
 	const sttEnabled = useSettingsStore(s => s.sttEnabled);
 	/** Phone: model, mode, approval, delegation and context live in the ⋯ sheet inside the box (`ComposerRunMenu`). */
@@ -212,17 +250,56 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
 	// While first-run setup runs, the live model is whatever omp fell back to
 	// (e.g. a tiny on-device model); show the neutral prompt instead.
-	const modelLabel = model && !settingUp ? model.name || model.id : t("input.chooseModel");
+	const modelLabel = activeCoordinator
+		? activeCoordinator.model?.name || activeCoordinator.model?.id || activeCoordinator.account.label
+		: model && !settingUp
+			? model.name || model.id
+			: t("input.chooseModel");
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
 	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
-	const chipProvider = model && !settingUp ? { id: model.provider, name: model.provider } : null;
-	const apiKeyRoute = chipProvider && modelProviderGroup(chipProvider.id) === "anthropic-api-key";
-	const chipLabel = chipProvider
+	const chipProvider = activeCoordinator
+		? (() => {
+				const markId = ipcBackendProviderMarkId(activeCoordinator.account.backend);
+				return markId ? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) } : null;
+			})()
+		: model && !settingUp
+			? { id: model.provider, name: model.provider }
+			: null;
+	const apiKeyRoute =
+		!activeCoordinator && chipProvider && modelProviderGroup(chipProvider.id) === "anthropic-api-key";
+	const rawChipLabel = chipProvider
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;
-	const routeLabel = apiKeyRoute ? t("modelPicker.apiModel", { model: modelLabel }) : modelLabel;
+	const chipLabel = activeCoordinator?.disambiguate
+		? `${activeCoordinator.account.label} · ${rawChipLabel}`
+		: rawChipLabel;
+	const routeLabel = activeCoordinator
+		? `${activeCoordinator.account.label} · ${modelLabel}`
+		: apiKeyRoute
+			? t("modelPicker.apiModel", { model: modelLabel })
+			: modelLabel;
+	const hasActiveModel = Boolean(activeCoordinator || (model && !settingUp));
 	const thinking = useThinkingSelector();
 	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
+	const chipIcon: ReactNode | null = noRegisteredAccounts ? (
+		<UserPlus aria-hidden className="size-(--sc-icon-md)" />
+	) : activeCoordinator?.account.backend.kind === "omp" ? (
+		<span className="omp-model-mark">
+			<BrandMark size={14} />
+		</span>
+	) : chipProvider ? (
+		<span className="omp-model-mark">
+			{apiKeyRoute ? (
+				<KeyRound aria-hidden className="size-(--sc-icon-md)" />
+			) : (
+				<ProviderMark className="size-(--sc-icon-md)" provider={chipProvider} />
+			)}
+		</span>
+	) : activeCoordinator?.account.backend.kind === "direct_api" ? (
+		<span className="omp-model-mark">
+			<KeyRound aria-hidden className="size-(--sc-icon-md)" />
+		</span>
+	) : null;
 	/** Said in the chip's tooltip and name while a fallback answers: the turn runs on it, the person's model stays. */
 	const standInLine =
 		standIn && !settingUp
@@ -231,6 +308,23 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					chosen: modelLabel,
 				})
 			: null;
+	const modelTooltipContent = noRegisteredAccounts
+		? t("accounts.empty.description")
+		: activeCoordinator
+			? supportsThinking
+				? t("input.modelTooltipThinking", {
+						name: routeLabel,
+						id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
+						level: thinkingName,
+					})
+				: routeLabel
+			: model
+				? settingUp
+					? t("input.modelTooltip", { id: model.id })
+					: [t("input.modelTooltipThinking", { name: routeLabel, id: model.id, level: thinkingName }), standInLine]
+							.filter(Boolean)
+							.join(" · ")
+				: t("input.model");
 	const slot = sendSlot({
 		// From the press on, not from the mic's opening: the finger's own mousedown follows on this button.
 		recording: dictationPhase === "starting" || dictationPhase === "recording",
@@ -451,62 +545,50 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			<div className="flex-1" />
 
 			<div className="omp-composer-send-cluster flex shrink-0 items-center gap-1">
-				{!phone && typeof window !== "undefined" && window.omp?.agentBackends && (
-					<Suspense fallback={null}>
-						<LazyComposerBackendSelector disabled={!routeReady} />
-					</Suspense>
-				)}
 				<Tooltip
-					content={
-						model
-							? settingUp
-								? t("input.modelTooltip", { id: model.id })
-								: [
-										t("input.modelTooltipThinking", { name: routeLabel, id: model.id, level: thinkingName }),
-										standInLine,
-									]
-										.filter(Boolean)
-										.join(" · ")
-							: t("input.model")
-					}
-					shortcut={actionKbd("model.select", keymapOverrides)}
+					content={modelTooltipContent}
+					shortcut={noRegisteredAccounts ? undefined : actionKbd("model.select", keymapOverrides)}
 				>
 					<Button
 						className="omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64"
 						data-model-chip
+						data-model-chip-empty={noRegisteredAccounts ? "true" : undefined}
 						data-model-standin={standInLine ? "" : undefined}
-						icon={
-							chipProvider ? (
-								<span className="omp-model-mark">
-									{apiKeyRoute ? (
-										<KeyRound aria-hidden className="size-(--sc-icon-md)" />
-									) : (
-										<ProviderMark className="size-(--sc-icon-md)" provider={chipProvider} />
-									)}
-								</span>
-							) : (
-								<Cpu aria-hidden />
+						icon={chipIcon ?? <Cpu aria-hidden />}
+						onClick={() => (noRegisteredAccounts ? openAccounts("add") : openModelPicker())}
+						size="sm"
+						trailingIcon={
+							noRegisteredAccounts ? undefined : (
+								<ChevronDown aria-hidden className="omp-composer-chevron text-(--sc-text-subtle)" />
 							)
 						}
-						onClick={() => openModelPicker()}
-						size="sm"
-						trailingIcon={<ChevronDown aria-hidden className="omp-composer-chevron text-(--sc-text-subtle)" />}
-						variant="ghost"
+						variant={noRegisteredAccounts ? "secondary" : "ghost"}
 					>
 						<span aria-hidden className="omp-composer-model-label truncate">
-							{apiKeyRoute ? t("modelPicker.apiModel", { model: chipLabel }) : chipLabel}
+							{noRegisteredAccounts
+								? t("input.connectAccount")
+								: apiKeyRoute
+									? t("modelPicker.apiModel", { model: chipLabel })
+									: chipLabel}
 						</span>
-						{model && !settingUp && (
+						{!noRegisteredAccounts && hasActiveModel && supportsThinking && (
 							<span aria-hidden className="omp-composer-effort shrink-0 font-normal text-(--sc-text-subtle)">
 								· {chipThinking}
 							</span>
 						)}
 						<span className="sr-only">
-							{model && !settingUp
-								? [t("input.modelLabelThinking", { model: routeLabel, level: thinkingName }), standInLine]
-										.filter(Boolean)
-										.join(". ")
-								: t("input.modelLabel", { model: modelLabel })}
+							{noRegisteredAccounts
+								? t("input.connectAccount")
+								: hasActiveModel
+									? [
+											supportsThinking
+												? t("input.modelLabelThinking", { model: routeLabel, level: thinkingName })
+												: t("input.modelLabel", { model: routeLabel }),
+											standInLine,
+										]
+											.filter(Boolean)
+											.join(". ")
+									: t("input.modelLabel", { model: modelLabel })}
 						</span>
 					</Button>
 				</Tooltip>

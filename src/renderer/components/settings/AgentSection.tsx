@@ -1,4 +1,3 @@
-import { lazy, Suspense } from "react";
 import { useT } from "../../lib/i18n";
 import { AgentModes } from "./AgentModes";
 import { AutoChangesRow, AutoPreviewRow } from "./AutoPanelRows";
@@ -18,8 +17,6 @@ import { SettingsAdvanced, SettingsSection } from "./SettingsLayout";
 import type { AgentSettingsGroup } from "./settings-catalog";
 import { useSettingsData } from "./settings-data";
 import { isSettingVisibleInGui } from "./settings-schema-utils";
-
-const LazyAgentBackendsSection = lazy(() => import("./AgentBackendsSection"));
 
 const MESSAGE_PATHS = ["steeringMode", "followUpMode", "interruptMode", "retry.maxRetries", "tui.renderMermaid"];
 
@@ -51,11 +48,6 @@ export function AgentSection() {
 		schema.entries.some(entry => MESSAGE_PATHS.includes(entry.path) && isSettingVisibleInGui(entry, values));
 	return (
 		<>
-			{typeof window !== "undefined" && window.omp?.agentBackends && (
-				<Suspense fallback={null}>
-					<LazyAgentBackendsSection />
-				</Suspense>
-			)}
 			{hasMessages && (
 				<SettingsSection id="settings-agent-messages" title={t("settings.agent.messages")}>
 					{MESSAGE_PATHS.map(path => (

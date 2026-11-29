@@ -335,7 +335,11 @@ interface UiStore {
 	openSettings: (tab?: string) => void;
 	/** Switch the Settings page section (SettingsPage navigation; no destination change). */
 	setSettingsSection: (tab: string) => void;
-	/** Settings › Models & providers. */
+	/** Settings › Accounts (`계정`). */
+	openAccounts: (sub?: string) => void;
+	/** Settings › Orchestration (`오케스트레이션`). */
+	openOrchestration: (sub?: string) => void;
+	/** Settings › Models & providers (routes to Accounts). */
 	openProviders: () => void;
 	/** Settings › Models & accounts › Providers & accounts, scrolled to that provider's card. */
 	focusProvider: (id: string) => void;
@@ -665,6 +669,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			})),
 		),
 	setSettingsSection: tab => transitionView(() => set({ settingsTab: tab })),
+	openAccounts: sub => {
+		set({ providerForm: null });
+		get().openSettings(sub ? `accounts:${sub}` : "accounts");
+	},
+	openOrchestration: sub => {
+		set({ providerForm: null });
+		get().openSettings(sub ? `orchestration:${sub}` : "orchestration");
+	},
 	openProviders: () => {
 		set({ providerForm: null });
 		get().openSettings("models:accounts");

@@ -1,0 +1,159 @@
+/**
+ * Renderer Zustand store for Orchestration roles (Coordinator, Worker, Review, Fast Helper)
+ * and Multi-Account Failover chains.
+ */
+
+import { create } from "zustand";
+import { emptyOrchestrationConfig } from "../../shared/account-channels";
+import type {
+	AccountModelRef,
+	FallbackTrigger,
+	OrchestrationConfig,
+	OrchestrationRoleKey,
+	OrchestrationUpdateResponse,
+} from "../../shared/orchestration";
+
+export interface OrchestrationStoreState {
+	config: OrchestrationConfig;
+	revision: number;
+	loaded: boolean;
+	loading: boolean;
+	saving: boolean;
+	error: string | null;
+	load(force?: boolean): Promise<OrchestrationConfig>;
+	save(config: OrchestrationConfig): Promise<OrchestrationUpdateResponse>;
+	setRole(role: OrchestrationRoleKey, ref: AccountModelRef | null): Promise<OrchestrationUpdateResponse>;
+	setFallbackEnabled(enabled: boolean): Promise<OrchestrationUpdateResponse>;
+	toggleFallbackTrigger(trigger: FallbackTrigger): Promise<OrchestrationUpdateResponse>;
+	setDefaultFallbackChain(chain: AccountModelRef[]): Promise<OrchestrationUpdateResponse>;
+	setRoleFallbackChain(role: string, chain: AccountModelRef[]): Promise<OrchestrationUpdateResponse>;
+	reset(): void;
+}
+
+function orchestrationApi() {
+	return typeof window !== "undefined" ? window.omp?.orchestration : undefined;
+}
+
+export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) => ({
+	config: emptyOrchestrationConfig(),
+	revision: 0,
+	loaded: false,
+	loading: false,
+	saving: false,
+	error: null,
+
+	load: async (force = false) => {
+		const api = orchestrationApi();
+		if (!api) {
+			set({ loaded: true, loading: false });
+			return get().config;
+		}
+		if (get().loaded && !force && !get().error) {
+			return get().config;
+		}
+		set({ loading: true, error: null });
+		try {
+			const res = await api.get();
+			set({
+				config: res.config,
+				revision: res.revision,
+				loaded: true,
+				loading: false,
+				error: null,
+			});
+			return res.config;
+		} catch (cause) {
+			set({
+				loaded: true,
+				loading: false,
+				error: cause instanceof Error ? cause.message : String(cause),
+			});
+			return get().config;
+		}
+	},
+
+	save: async nextConfig => {
+		const api = orchestrationApi();
+		if (!api) return { ok: false, error: "Orchestration API unavailable" };
+		set({ saving: true, error: null });
+		try {
+			const res = await api.update({ config: nextConfig });
+			if (res.ok && res.config) {
+				set({
+					config: res.config,
+					revision: res.revision ?? get().revision + 1,
+					saving: false,
+					error: null,
+				});
+			} else {
+				set({
+					saving: false,
+					error: res.error ?? "Failed to update orchestration settings",
+				});
+			}
+			return res;
+		} catch (cause) {
+			const message = cause instanceof Error ? cause.message : String(cause);
+			set({ saving: false, error: message });
+			return { ok: false, error: message };
+		}
+	},
+
+	setRole: (role, ref) => {
+		const current = get().config;
+		return get().save({ ...current, [role]: ref });
+	},
+
+	setFallbackEnabled: enabled => {
+		const current = get().config;
+		return get().save({
+			...current,
+			fallback: { ...current.fallback, enabled },
+		});
+	},
+
+	toggleFallbackTrigger: trigger => {
+		const current = get().config;
+		const exists = current.fallback.triggers.includes(trigger);
+		const nextTriggers = exists
+			? current.fallback.triggers.filter(item => item !== trigger)
+			: [...current.fallback.triggers, trigger];
+		return get().save({
+			...current,
+			fallback: { ...current.fallback, triggers: nextTriggers },
+		});
+	},
+
+	setDefaultFallbackChain: chain => {
+		const current = get().config;
+		return get().save({
+			...current,
+			fallback: { ...current.fallback, defaultChain: chain },
+		});
+	},
+
+	setRoleFallbackChain: (role, chain) => {
+		const current = get().config;
+		const nextRoleChains = { ...current.fallback.roleChains };
+		if (chain.length === 0) {
+			delete nextRoleChains[role];
+		} else {
+			nextRoleChains[role] = chain;
+		}
+		return get().save({
+			...current,
+			fallback: { ...current.fallback, roleChains: nextRoleChains },
+		});
+	},
+
+	reset: () => {
+		set({
+			config: emptyOrchestrationConfig(),
+			revision: 0,
+			loaded: false,
+			loading: false,
+			saving: false,
+			error: null,
+		});
+	},
+}));

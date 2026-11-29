@@ -59,7 +59,7 @@ async function openModels(page: Page, phone: boolean): Promise<void> {
 	}
 	const settings = page.locator("[data-settings-page]");
 	await expect(settings).toBeVisible();
-	await page.locator('[data-settings-section="models"]').click();
+	await page.locator('[data-settings-section="accounts"]').click();
 	await expect(page.locator("[data-provider-list]")).toBeVisible();
 }
 

@@ -148,9 +148,20 @@ describe("Settings for a tab on a paired host", () => {
 			"This device",
 		);
 		expect(
-			["models", "agent", "tools", "permissions", "workspace", "connections", "updates", "advanced"].some(navTag),
+			[
+				"accounts",
+				"orchestration",
+				"agent",
+				"tools",
+				"permissions",
+				"workspace",
+				"connections",
+				"updates",
+				"advanced",
+			].some(navTag),
 		).toBe(false);
-		expect(query('[data-settings-nav="models"]')?.getAttribute("data-settings-scope")).toBe("host");
+		expect(query('[data-settings-nav="accounts"]')?.getAttribute("data-settings-scope")).toBe("host");
+		expect(query('[data-settings-nav="orchestration"]')?.getAttribute("data-settings-scope")).toBe("host");
 		// The section header says whose settings these are only while a paired host's tab is focused.
 		expect(query("[data-settings-section-scope]")?.getAttribute("data-settings-section-scope")).toBe("app");
 		// An app section renders as usual, with no offline notice.

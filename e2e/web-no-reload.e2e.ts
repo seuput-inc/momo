@@ -279,7 +279,7 @@ for (const engine of ENGINES)
 			await phone.getByRole("button", { name: "Open menu" }).click();
 			await phone.locator('[data-destination="settings"]').click();
 			try {
-				await phone.locator('[data-settings-section="models"]').click();
+				await phone.locator('[data-settings-section="accounts"]').click();
 			} catch (error) {
 				await test.info().attach("phone-assets.txt", { body: assets.join("\n") });
 				await test.info().attach("settings.png", { body: await phone.screenshot(), contentType: "image/png" });

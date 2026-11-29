@@ -10,6 +10,20 @@
  * unchanged; `transform` = the host rewrites it for a web page; `client` = the page makes it itself.
  */
 import {
+	ACCOUNTS_ADD_API,
+	ACCOUNTS_ADD_CLI_CANCEL,
+	ACCOUNTS_ADD_CLI_START,
+	ACCOUNTS_ADD_OMP,
+	ACCOUNTS_LIST,
+	ACCOUNTS_PROBE_HOST,
+	ACCOUNTS_REMOVE,
+	ACCOUNTS_UPDATE,
+	ACCOUNTS_VERIFY,
+	ORCHESTRATION_GET,
+	ORCHESTRATION_UPDATE,
+	TABS_SET_SELECTION,
+} from "../../shared/account-channels";
+import {
 	AGENT_DETECT_BACKENDS,
 	AGENT_HEALTH_CHECK,
 	AGENT_LIST_BACKENDS,
@@ -127,7 +141,19 @@ export type IpcChannel =
 	| typeof AGENT_LIST_BACKENDS
 	| typeof AGENT_DETECT_BACKENDS
 	| typeof AGENT_RESOLVE_BACKEND
-	| typeof AGENT_HEALTH_CHECK;
+	| typeof AGENT_HEALTH_CHECK
+	| typeof ACCOUNTS_LIST
+	| typeof ACCOUNTS_PROBE_HOST
+	| typeof ACCOUNTS_ADD_CLI_START
+	| typeof ACCOUNTS_ADD_CLI_CANCEL
+	| typeof ACCOUNTS_ADD_API
+	| typeof ACCOUNTS_ADD_OMP
+	| typeof ACCOUNTS_UPDATE
+	| typeof ACCOUNTS_VERIFY
+	| typeof ACCOUNTS_REMOVE
+	| typeof ORCHESTRATION_GET
+	| typeof ORCHESTRATION_UPDATE
+	| typeof TABS_SET_SELECTION;
 
 type RequestDirection = "invoke" | "send";
 
@@ -688,4 +714,17 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[AGENT_DETECT_BACKENDS]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[AGENT_RESOLVE_BACKEND]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[AGENT_HEALTH_CHECK]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	// Account-First multi-account registry, orchestration, and atomic per-tab selection.
+	[ACCOUNTS_LIST]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[ACCOUNTS_PROBE_HOST]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[ACCOUNTS_ADD_CLI_START]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_ADD_CLI_CANCEL]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_ADD_API]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_ADD_OMP]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_UPDATE]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_VERIFY]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_REMOVE]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ORCHESTRATION_GET]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[ORCHESTRATION_UPDATE]: { dir: "invoke", permission: "settings-write", mode: "pass" },
+	[TABS_SET_SELECTION]: { dir: "invoke", permission: "workspace", mode: "pass" },
 };

@@ -23,7 +23,7 @@ test("two Claude keys share the subscription heading, list their own models and 
 		await ready(page);
 		const settings = page.locator("[data-settings-page]");
 		await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-		await settings.locator('[data-settings-section="models"]').click();
+		await settings.locator('[data-settings-section="accounts"]').click();
 		for (const key of keys) {
 			await settings.locator('[data-provider-add="anthropic"]').click();
 			await page

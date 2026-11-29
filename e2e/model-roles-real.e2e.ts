@@ -252,7 +252,7 @@ for (const language of ["en", "ko"] as const)
 					await page.keyboard.press("Meta+,");
 					const settings = page.locator("[data-settings-page]");
 					await expect(settings).toBeVisible();
-					await settings.locator('[data-settings-section="models"]').click();
+					await settings.locator('[data-settings-section="orchestration"]').click();
 					const roles = settings.locator("#settings-models-roles");
 					await expect(roles.locator("[data-setting-row]").first()).toBeVisible();
 					// Account state and quota arrive a moment after the rows.

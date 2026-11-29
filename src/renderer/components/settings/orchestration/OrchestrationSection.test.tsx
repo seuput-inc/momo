@@ -1,0 +1,153 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../../../shared/accounts";
+import { emptyOrchestrationConfig, type OrchestrationConfig } from "../../../../shared/orchestration";
+import { I18nProvider } from "../../../lib/i18n";
+import { useAccountsStore } from "../../../stores/accounts";
+import { useOrchestrationStore } from "../../../stores/orchestration";
+import { SettingsNavigationProvider } from "../settings-navigation";
+import { OrchestrationSection } from "./OrchestrationSection";
+
+const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis as Record<string, unknown>, {
+	document,
+	window,
+	Event,
+	HTMLElement,
+	Node,
+	Element,
+	IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+let container: HTMLElement | null = null;
+let root: Root | null = null;
+
+afterEach(async () => {
+	if (root) {
+		await act(async () => root?.unmount());
+		root = null;
+	}
+	container?.remove();
+	container = null;
+	document.body.innerHTML = "";
+	Reflect.deleteProperty(window, "omp");
+	useAccountsStore.getState().reset();
+	useOrchestrationStore.getState().reset();
+});
+
+function mount(node: React.ReactNode, onNavigate = vi.fn()) {
+	container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container);
+	return act(async () => {
+		root?.render(
+			<I18nProvider>
+				<SettingsNavigationProvider value={onNavigate}>{node}</SettingsNavigationProvider>
+			</I18nProvider>,
+		);
+	});
+}
+
+const SAMPLE_ACCOUNTS: RegisteredAccount[] = [
+	{
+		id: "acct_claude",
+		kind: "provider_cli",
+		backend: { kind: "provider_cli", provider: "claude_code" },
+		label: "Claude Personal",
+		enabled: true,
+		identity: null,
+		storage: { kind: "managed_cli_home", isolated: true },
+		customBaseUrl: null,
+		cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+		status: { state: "ready" },
+		createdAtMs: 1,
+		updatedAtMs: 1,
+		lastVerifiedAtMs: 1,
+	},
+	{
+		id: "acct_codex",
+		kind: "provider_cli",
+		backend: { kind: "provider_cli", provider: "codex" },
+		label: "Codex CLI",
+		enabled: true,
+		identity: null,
+		storage: { kind: "managed_cli_home", isolated: true },
+		customBaseUrl: null,
+		cachedModels: [{ id: "gpt-5.4", name: "GPT-5.4", provider: "openai" }],
+		status: { state: "ready" },
+		createdAtMs: 2,
+		updatedAtMs: 2,
+		lastVerifiedAtMs: 2,
+	},
+];
+
+describe("OrchestrationSection", () => {
+	it("shows Connect account banner when 0 accounts exist and navigates to accounts", async () => {
+		const navigate = vi.fn();
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [], revision: 1 })) },
+			orchestration: {
+				get: vi.fn(async () => ({ config: emptyOrchestrationConfig(), revision: 1 })),
+				update: vi.fn(async ({ config }: { config: OrchestrationConfig }) => ({ ok: true, config, revision: 2 })),
+			},
+		});
+
+		await mount(<OrchestrationSection />, navigate);
+		await act(async () => {});
+
+		expect(container?.textContent).toContain("Connect an account first");
+		const cta = container?.querySelector("[data-orchestration-connect-cta]") as HTMLButtonElement | null;
+		expect(cta).not.toBeNull();
+		await act(async () => {
+			cta?.click();
+		});
+		expect(navigate).toHaveBeenCalledWith("accounts");
+	});
+
+	it("renders Coordinator/Worker/Review roles and persists failover trigger toggles", async () => {
+		let savedConfig: OrchestrationConfig = {
+			defaultCoordinator: { accountId: "acct_claude", modelId: "claude-sonnet-4-6", subProvider: null },
+			worker: { accountId: "acct_codex", modelId: "gpt-5.4", subProvider: null },
+			review: null,
+			fastHelper: null,
+			fallback: {
+				enabled: true,
+				triggers: ["rate_limit", "quota_exhausted"],
+				defaultChain: [{ accountId: "acct_codex", modelId: "gpt-5.4", subProvider: null }],
+				roleChains: {},
+			},
+		};
+		const update = vi.fn(async ({ config }: { config: OrchestrationConfig }) => {
+			savedConfig = config;
+			return { ok: true, config, revision: 2 };
+		});
+
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 })) },
+			orchestration: {
+				get: vi.fn(async () => ({ config: savedConfig, revision: 1 })),
+				update,
+			},
+		});
+
+		await mount(<OrchestrationSection />);
+		await act(async () => {});
+
+		expect(container?.querySelector('[data-orchestration-role="defaultCoordinator"]')).not.toBeNull();
+		expect(container?.querySelector('[data-orchestration-role="worker"]')).not.toBeNull();
+		expect(container?.querySelector('[data-orchestration-role="review"]')).not.toBeNull();
+		expect(container?.querySelectorAll("[data-fallback-step]").length).toBe(1);
+
+		const overloadedBtn = container?.querySelector(
+			'[data-fallback-trigger="overloaded"]',
+		) as HTMLButtonElement | null;
+		expect(overloadedBtn).not.toBeNull();
+		await act(async () => {
+			overloadedBtn?.click();
+		});
+		expect(update).toHaveBeenCalled();
+		expect(savedConfig.fallback.triggers).toContain("overloaded");
+	});
+});

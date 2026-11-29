@@ -5,6 +5,23 @@
 
 import type { AccountRotationMode, AccountRotationState } from "./account-rotation";
 import type {
+	AccountMutationResponse,
+	AccountsAddApiRequest,
+	AccountsAddCliCancelRequest,
+	AccountsAddCliCancelResponse,
+	AccountsAddCliStartRequest,
+	AccountsAddCliStartResponse,
+	AccountsAddOmpRequest,
+	AccountsListResponse,
+	AccountsProbeHostResponse,
+	AccountsRemoveRequest,
+	AccountsRemoveResponse,
+	AccountsTabSelectionRequest,
+	AccountsTabSelectionResponse,
+	AccountsUpdateRequest,
+	AccountsVerifyRequest,
+} from "./accounts";
+import type {
 	BackendId,
 	DetectBackendsRequest,
 	DetectBackendsResponse,
@@ -50,6 +67,11 @@ import type { MailAccountsApi } from "./mail-accounts";
 import type { MobileWebApi } from "./mobile-web";
 import type { ModelSetupPlan, ModelSetupRequest, ModelSetupResearchPick, ModelSetupStatus } from "./model-setup";
 import type { OmpUpdatedNotice, OmpUpdateState } from "./omp-update";
+import type {
+	OrchestrationGetResponse,
+	OrchestrationUpdateRequest,
+	OrchestrationUpdateResponse,
+} from "./orchestration";
 import type { PreviewApi } from "./preview";
 import type { ProjectOrigin } from "./project-origin";
 import type { SessionRpcClient } from "./rpc-client";
@@ -1925,7 +1947,7 @@ export interface AutoCloseTurn {
 export type IpcAgentBackendId =
 	| { kind: "omp" }
 	| { kind: "provider_cli"; provider: "claude_code" | "codex" | "antigravity" | "generic_pty" }
-	| { kind: "direct_api"; provider: "anthropic" | "open_ai" | "open_router" | "open_ai_compatible" };
+	| { kind: "direct_api"; provider: "anthropic" | "open_ai" | "google" | "open_router" | "open_ai_compatible" };
 
 export interface IpcSetTabBackendPayload {
 	tabId: string;
@@ -1943,6 +1965,8 @@ export interface IpcTabInfo {
 	backend?: IpcAgentBackendId;
 	/** Backend-neutral resume handle the core holds for this tab (`ResumeHandle`); Reopen Closed Tab hands it back. */
 	resumeHandle?: unknown;
+	/** Registered account id currently bound to this tab, when selected via accounts. */
+	accountId?: string;
 	/** Present on GET_TABS for the tab main currently routes as active. */
 	active?: boolean;
 	/** Present on GET_TABS for the one or two tabs whose full stream is visible. */
@@ -2858,6 +2882,8 @@ export interface OmpApi {
 		setActive(tabId: string): Promise<boolean>;
 		/** Switch this tab's execution backend and persist it in the window's tab layout. */
 		setBackend(tabId: string, backend: IpcAgentBackendId): Promise<boolean>;
+		/** Atomically switch a tab's registered account + coordinator model (`error: "busy"` while streaming). */
+		setSelection(request: AccountsTabSelectionRequest): Promise<AccountsTabSelectionResponse>;
 		/** Set the focused tab plus up to four tabs rendered by the window. */
 		setView(
 			focusedTabId: string,
@@ -3103,5 +3129,22 @@ export interface OmpApi {
 		detect(request?: DetectBackendsRequest): Promise<DetectBackendsResponse>;
 		resolve(request?: ResolveBackendRequest): Promise<ResolveBackendResponse>;
 		healthCheck(backend: BackendId): Promise<HealthCheckResponse>;
+	};
+	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
+	accounts: {
+		list(): Promise<AccountsListResponse>;
+		probeHost(): Promise<AccountsProbeHostResponse>;
+		addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
+		addCliCancel(request: AccountsAddCliCancelRequest): Promise<AccountsAddCliCancelResponse>;
+		addApi(request: AccountsAddApiRequest): Promise<AccountMutationResponse>;
+		addOmp(request: AccountsAddOmpRequest): Promise<AccountMutationResponse>;
+		update(request: AccountsUpdateRequest): Promise<AccountMutationResponse>;
+		verify(request: AccountsVerifyRequest): Promise<AccountMutationResponse>;
+		remove(request: AccountsRemoveRequest): Promise<AccountsRemoveResponse>;
+	};
+	/** Multi-account orchestration role assignments & failover chains (direct `Route::Core` after Rust merge). */
+	orchestration: {
+		get(): Promise<OrchestrationGetResponse>;
+		update(request: OrchestrationUpdateRequest): Promise<OrchestrationUpdateResponse>;
 	};
 }

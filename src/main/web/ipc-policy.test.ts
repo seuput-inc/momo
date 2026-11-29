@@ -5,6 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import * as accountChannels from "../../shared/account-channels";
 import * as botConnectors from "../../shared/bot-connector-channels";
 import * as bots from "../../shared/bots";
 import * as bridgeHealth from "../../shared/bridge-health";
@@ -29,6 +30,7 @@ const CORE_IPC = JSON.parse(
 	fs.readFileSync(path.join(MAIN, "../../native/momo/crates/core/src/ipc/channels.json"), "utf8"),
 ) as { invoke: string[]; send: string[] };
 const NAMED: Record<string, unknown> = {
+	...accountChannels,
 	...botConnectors,
 	...bots,
 	...bridgeHealth,

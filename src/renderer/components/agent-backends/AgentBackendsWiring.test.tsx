@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RegisteredAccount } from "../../../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF } from "../../../shared/agent-backend-channels";
 import type {
 	AgentCapabilities,
@@ -13,8 +14,12 @@ import type {
 	ResolveBackendResponse,
 } from "../../../shared/agent-backends";
 import { I18nProvider } from "../../lib/i18n";
+import { useAccountsStore } from "../../stores/accounts";
+import { useOrchestrationStore } from "../../stores/orchestration";
+import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
-import ComposerBackendSelector from "../layout/composer/ComposerBackendSelector";
+import { useUiStore } from "../../stores/ui";
+import { ModelPicker } from "../dialogs/ModelPicker";
 import AgentBackendsSection from "../settings/AgentBackendsSection";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
@@ -94,6 +99,10 @@ afterEach(async () => {
 	container = null;
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
+	useAccountsStore.getState().reset();
+	useOrchestrationStore.getState().reset();
+	useUiStore.setState({ modelPickerOpen: false, destination: "session", settingsTab: "general" });
+	useSessionStore.setState({ isStreaming: false });
 });
 
 function installMockOmp() {
@@ -191,8 +200,74 @@ describe("Stage 3B UI IPC wiring", () => {
 		expect(mocks.prefsSet).toHaveBeenCalledWith(DEFAULT_AGENT_BACKEND_PREF, DIRECT_ID);
 	});
 
-	it("wires ComposerBackendSelector to list, resolve, per-tab setBackend, and preference persistence", async () => {
-		const mocks = installMockOmp();
+	it("wires unified Coordinator ModelPicker to registered accounts and atomic tabs.setSelection", async () => {
+		const sampleAccounts: RegisteredAccount[] = [
+			{
+				id: "acct_claude_1",
+				kind: "provider_cli",
+				backend: CLAUDE_ID,
+				label: "Claude Personal",
+				enabled: true,
+				identity: { email: "personal@example.com" },
+				storage: { kind: "managed_cli_home", isolated: true },
+				customBaseUrl: null,
+				cachedModels: [
+					{
+						id: "claude-sonnet-4-6",
+						name: "Claude Sonnet 4.6",
+						provider: "anthropic",
+						reasoning: true,
+						contextWindow: 200_000,
+					},
+				],
+				status: { state: "ready" },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				lastVerifiedAtMs: 1,
+			},
+			{
+				id: "acct_api_1",
+				kind: "direct_api",
+				backend: DIRECT_ID,
+				label: "Anthropic Work API",
+				enabled: true,
+				identity: null,
+				storage: { kind: "encrypted_secret" },
+				customBaseUrl: null,
+				cachedModels: [
+					{
+						id: "claude-opus-4-6",
+						name: "Claude Opus 4.6",
+						provider: "anthropic",
+						reasoning: true,
+						contextWindow: 200_000,
+					},
+				],
+				status: { state: "ready" },
+				createdAtMs: 2,
+				updatedAtMs: 2,
+				lastVerifiedAtMs: 2,
+			},
+		];
+		const listAccounts = vi.fn(async () => ({ accounts: sampleAccounts, revision: 1 }));
+		const getOrch = vi.fn(async () => ({
+			config: {
+				defaultCoordinator: { accountId: "acct_claude_1", modelId: "claude-sonnet-4-6", subProvider: null },
+				worker: null,
+				review: null,
+				fastHelper: null,
+				fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+			},
+			revision: 1,
+		}));
+		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
+
+		Reflect.set(window, "omp", {
+			accounts: { list: listAccounts },
+			orchestration: { get: getOrch },
+			tabs: { setSelection },
+		});
+
 		useTabsStore.setState({
 			activeTabId: "tab-42",
 			tabs: [
@@ -206,6 +281,8 @@ describe("Stage 3B UI IPC wiring", () => {
 				},
 			],
 		});
+		useUiStore.setState({ modelPickerOpen: true });
+
 		container = document.createElement("div") as unknown as HTMLElement;
 		document.body.appendChild(container as never);
 		root = createRoot(container as unknown as Element);
@@ -213,43 +290,33 @@ describe("Stage 3B UI IPC wiring", () => {
 		await act(async () => {
 			root?.render(
 				<I18nProvider>
-					<ComposerBackendSelector />
+					<ModelPicker />
 				</I18nProvider>,
 			);
 		});
 		await act(async () => {});
 
-		expect(mocks.list).toHaveBeenCalledTimes(1);
-		expect(mocks.resolve).toHaveBeenCalledWith({
-			preferred: CLAUDE_ID,
-			requireInstalled: true,
-			allowFallback: true,
-		});
+		expect(listAccounts).toHaveBeenCalledTimes(1);
+		expect(document.body.querySelector("[data-coordinator-model-picker]")).not.toBeNull();
+		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
 
-		const trigger = container.querySelector("[data-backend-selector-trigger]") as HTMLButtonElement | null;
-		expect(trigger).not.toBeNull();
-		expect(trigger?.textContent).toContain("Claude Code");
-		expect(trigger?.classList.contains("omp-composer-fold-4")).toBe(true);
-		expect(trigger?.getAttribute("aria-label")).toContain("Claude Code");
-
-		// Open popover and choose Anthropic Direct API
+		// Pick the Anthropic Work API model option
+		const apiOption = document.body.querySelector('[data-model-account-id="acct_api_1"]') as HTMLButtonElement | null;
+		expect(apiOption).not.toBeNull();
 		await act(async () => {
-			trigger?.click();
-		});
-		const directOption = document.body.querySelector(
-			'[data-selector-option="anthropic"]',
-		) as HTMLButtonElement | null;
-		expect(directOption).not.toBeNull();
-		await act(async () => {
-			directOption?.click();
+			apiOption?.click();
 		});
 
-		expect(mocks.resolve).toHaveBeenLastCalledWith({
-			preferred: DIRECT_ID,
-			requireInstalled: true,
-			allowFallback: true,
+		expect(setSelection).toHaveBeenCalledWith({
+			tabId: "tab-42",
+			accountId: "acct_api_1",
+			modelId: "claude-opus-4-6",
+			subProvider: null,
 		});
-		expect(mocks.setTabBackend).toHaveBeenCalledWith("tab-42", DIRECT_ID);
-		expect(mocks.prefsSet).toHaveBeenCalledWith(DEFAULT_AGENT_BACKEND_PREF, DIRECT_ID);
+		expect(useAccountsStore.getState().selectionByTab["tab-42"]).toEqual({
+			accountId: "acct_api_1",
+			modelId: "claude-opus-4-6",
+			subProvider: null,
+		});
 	});
 });

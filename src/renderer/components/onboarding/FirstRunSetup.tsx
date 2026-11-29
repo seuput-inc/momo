@@ -10,7 +10,7 @@
  */
 
 import { ArrowLeft, CheckCircle2, Plus, Sparkles } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelInfo } from "../../../shared/rpc-types";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { formatTokens } from "../../lib/format";
@@ -18,6 +18,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { modelSelector } from "../../lib/model-usage";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { hasAccountsApi, useAccountsStore } from "../../stores/accounts";
 import { type FirstRunPhase, useFirstRunStore } from "../../stores/first-run";
 import { useModelStore } from "../../stores/model";
 import { focusedTabDevice } from "../../stores/remote";
@@ -38,6 +39,11 @@ import {
 	SkeletonRows,
 } from "../common";
 import { useProviderConnection } from "../settings/providers/ClaudeConnection";
+
+const LazyAddAccountModal = lazy(() =>
+	import("../settings/accounts/AddAccountModal").then(module => ({ default: module.AddAccountModal })),
+);
+
 import { CustomProviderForm } from "../settings/providers/CustomProviderForm";
 import { type ProviderCatalog, useProviderCatalog } from "../settings/providers/ProviderList";
 import { ProviderLoginPanel } from "../settings/providers/ProviderLogin";
@@ -76,7 +82,54 @@ function revealSetup(): void {
 	document.querySelector("[data-first-run-step]")?.scrollIntoView?.({ block: "start" });
 }
 
+function AccountFirstConnectStep() {
+	const t = useT();
+	const setPhase = useFirstRunStore(state => state.setPhase);
+	const [wizardOpen, setWizardOpen] = useState(false);
+
+	return (
+		<div className="mt-6 flex flex-col gap-4" data-first-run-accounts="true">
+			<Card padding="md" radius="lg">
+				<EmptyState
+					actions={
+						<Button icon={<Plus />} onClick={() => setWizardOpen(true)} variant="primary">
+							{t("accounts.add")}
+						</Button>
+					}
+					description={t("accounts.empty.description")}
+					size="md"
+					title={t("accounts.empty.title")}
+				/>
+			</Card>
+			<div className="mt-2 flex justify-end border-t border-(--sc-divider) pt-4">
+				<Button onClick={() => setPhase("idle")} variant="secondary">
+					{t("setup.later")}
+				</Button>
+			</div>
+			{wizardOpen && (
+				<Suspense fallback={null}>
+					<LazyAddAccountModal
+						onAdded={() => {
+							void useAccountsStore.getState().load(true);
+							setPhase("idle", null);
+						}}
+						onClose={() => setWizardOpen(false)}
+						open={wizardOpen}
+					/>
+				</Suspense>
+			)}
+		</div>
+	);
+}
+
 function ConnectStep() {
+	if (hasAccountsApi()) {
+		return <AccountFirstConnectStep />;
+	}
+	return <LegacyOmpConnectStep />;
+}
+
+function LegacyOmpConnectStep() {
 	const t = useT();
 	const tabRpc = useTabRpc();
 	const setPhase = useFirstRunStore(state => state.setPhase);

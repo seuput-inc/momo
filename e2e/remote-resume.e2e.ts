@@ -596,7 +596,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 		// Settings follow the focused tab: B's models. The sign-in runs on B's omp, A only shows it.
 		const settings = a.locator("[data-settings-page]");
 		await a.keyboard.press("ControlOrMeta+Comma");
-		await settings.locator('[data-settings-section="models"]').click();
+		await settings.locator('[data-settings-section="accounts"]').click();
 		await settings.getByRole("button", { name: "Add a provider" }).click();
 		const anthropic = settings.locator("[data-login-panel]");
 		await settings.locator('button[data-provider-connect="anthropic"]').click();
@@ -635,7 +635,7 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 
 		// Settings open again: the panel shows the sign-in that survived the link, the paste open for B's callback.
 		await a.keyboard.press("ControlOrMeta+Comma");
-		await settings.locator('[data-settings-section="models"]').click();
+		await settings.locator('[data-settings-section="accounts"]').click();
 		await settings.getByRole("button", { name: "Add a provider" }).click();
 		await expect(anthropic.locator("[data-login-progress]")).toHaveText(en["providerList.login.inProgress"] ?? "", {
 			timeout: 30_000,

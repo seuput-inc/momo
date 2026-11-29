@@ -4,7 +4,38 @@
  * only `fs.pathForFile` (a dropped file's local path) stays with the preload, because only Electron knows it.
  */
 
+import {
+	ACCOUNTS_ADD_API,
+	ACCOUNTS_ADD_CLI_CANCEL,
+	ACCOUNTS_ADD_CLI_START,
+	ACCOUNTS_ADD_OMP,
+	ACCOUNTS_LIST,
+	ACCOUNTS_PROBE_HOST,
+	ACCOUNTS_REMOVE,
+	ACCOUNTS_UPDATE,
+	ACCOUNTS_VERIFY,
+	ORCHESTRATION_GET,
+	ORCHESTRATION_UPDATE,
+	TABS_SET_SELECTION,
+} from "./account-channels";
 import type { AccountRotationMode, AccountRotationState } from "./account-rotation";
+import type {
+	AccountMutationResponse,
+	AccountsAddApiRequest,
+	AccountsAddCliCancelRequest,
+	AccountsAddCliCancelResponse,
+	AccountsAddCliStartRequest,
+	AccountsAddCliStartResponse,
+	AccountsAddOmpRequest,
+	AccountsListResponse,
+	AccountsProbeHostResponse,
+	AccountsRemoveRequest,
+	AccountsRemoveResponse,
+	AccountsTabSelectionRequest,
+	AccountsTabSelectionResponse,
+	AccountsUpdateRequest,
+	AccountsVerifyRequest,
+} from "./accounts";
 import {
 	AGENT_DETECT_BACKENDS,
 	AGENT_HEALTH_CHECK,
@@ -163,6 +194,11 @@ import {
 } from "./mobile-web";
 import type { ModelSetupRequest, ModelSetupResearchPick, ModelSetupStatus } from "./model-setup";
 import type { OmpUpdatedNotice, OmpUpdateState } from "./omp-update";
+import type {
+	OrchestrationGetResponse,
+	OrchestrationUpdateRequest,
+	OrchestrationUpdateResponse,
+} from "./orchestration";
 import {
 	PREVIEW_COMMAND,
 	PREVIEW_DEVICE,
@@ -757,6 +793,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 			setBackend: (tabId: string, backend) =>
 				transport.invoke<boolean>(IPC_COMMANDS.SET_TAB_BACKEND, { tabId, backend }),
+			setSelection: (request: AccountsTabSelectionRequest) =>
+				transport.invoke<AccountsTabSelectionResponse>(TABS_SET_SELECTION, request),
 			setView: async (
 				focusedTabId: string,
 				visibleTabIds: string[],
@@ -1032,6 +1070,31 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(AGENT_RESOLVE_BACKEND, request) as Promise<ResolveBackendResponse>,
 			healthCheck: (backend: BackendId) =>
 				transport.invoke(AGENT_HEALTH_CHECK, backend) as Promise<HealthCheckResponse>,
+		},
+
+		accounts: {
+			list: () => transport.invoke(ACCOUNTS_LIST) as Promise<AccountsListResponse>,
+			probeHost: () => transport.invoke(ACCOUNTS_PROBE_HOST) as Promise<AccountsProbeHostResponse>,
+			addCliStart: (request: AccountsAddCliStartRequest) =>
+				transport.invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,
+			addCliCancel: (request: AccountsAddCliCancelRequest) =>
+				transport.invoke(ACCOUNTS_ADD_CLI_CANCEL, request) as Promise<AccountsAddCliCancelResponse>,
+			addApi: (request: AccountsAddApiRequest) =>
+				transport.invoke(ACCOUNTS_ADD_API, request) as Promise<AccountMutationResponse>,
+			addOmp: (request: AccountsAddOmpRequest) =>
+				transport.invoke(ACCOUNTS_ADD_OMP, request) as Promise<AccountMutationResponse>,
+			update: (request: AccountsUpdateRequest) =>
+				transport.invoke(ACCOUNTS_UPDATE, request) as Promise<AccountMutationResponse>,
+			verify: (request: AccountsVerifyRequest) =>
+				transport.invoke(ACCOUNTS_VERIFY, request) as Promise<AccountMutationResponse>,
+			remove: (request: AccountsRemoveRequest) =>
+				transport.invoke(ACCOUNTS_REMOVE, request) as Promise<AccountsRemoveResponse>,
+		},
+
+		orchestration: {
+			get: () => transport.invoke(ORCHESTRATION_GET) as Promise<OrchestrationGetResponse>,
+			update: (request: OrchestrationUpdateRequest) =>
+				transport.invoke(ORCHESTRATION_UPDATE, request) as Promise<OrchestrationUpdateResponse>,
 		},
 	};
 }

@@ -1,0 +1,495 @@
+/**
+ * Unified Account-First Coordinator model selector popover (`[data-model-chip]` -> `ModelPicker`).
+ *
+ * Shows ONLY models from enabled registered accounts (grouped by account with 1:N
+ * disambiguation, active account first), switches atomically via `tabs:set-selection`
+ * (refusing cross-account switches while a turn is streaming), keeps Thinking Effort
+ * pinned in the footer, and links straight to `+ 계정 추가` and `오케스트레이션`.
+ */
+
+import { Check, Plus, RefreshCw, Workflow } from "lucide-react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	useCallback,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { ipcBackendDisplayName, ipcBackendProviderMarkId } from "../../../shared/account-channels";
+import {
+	type AccountModelDescriptor,
+	accountIdentitySubtitle,
+	enabledAccounts,
+	type RegisteredAccount,
+} from "../../../shared/accounts";
+import { cx, formatTokens } from "../../lib/format";
+import { useT } from "../../lib/i18n";
+import { isImeKeyEvent } from "../../lib/ime";
+import { listboxTarget } from "../../lib/listbox-nav";
+import { useAccountsStore } from "../../stores/accounts";
+import { useModelStore } from "../../stores/model";
+import { useOrchestrationStore } from "../../stores/orchestration";
+import { useSessionStore } from "../../stores/session";
+import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
+import { toast, toastError } from "../../stores/toast";
+import { useUiStore } from "../../stores/ui";
+import { BackendMark } from "../agent-backends/BackendMark";
+import {
+	Badge,
+	Button,
+	EmptyState,
+	IconButton,
+	InlineNotice,
+	KeyHints,
+	Modal,
+	type ModalAnchor,
+	OptionGroup,
+	OptionRow,
+	SearchField,
+	SkeletonRows,
+	Spinner,
+} from "../common";
+import { ThinkingLevelField } from "../layout/composer/ThinkingControl";
+import { ProviderMark } from "../settings/providers/ProviderMark";
+
+const DESKTOP_FLEX_BODY =
+	"p-0 [html:not([data-shell=phone])_&]:flex [html:not([data-shell=phone])_&]:flex-col [html:not([data-shell=phone])_&]:overflow-hidden";
+
+const KIND_BADGE_KEY = {
+	provider_cli: "accounts.kind.providerCli",
+	direct_api: "accounts.kind.directApi",
+	omp: "accounts.kind.omp",
+} as const;
+
+interface CoordinatorOption {
+	key: string;
+	account: RegisteredAccount;
+	model: AccountModelDescriptor;
+}
+
+export function CoordinatorModelPicker() {
+	const t = useT();
+	const runtimeTabId = useRuntimeTabId();
+	const activeTabId = useTabsStore(state => state.activeTabId);
+	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
+
+	const open = useUiStore(state => state.modelPickerOpen);
+	const close = useUiStore(state => state.closeModelPicker);
+	const openAccounts = useUiStore(state => state.openAccounts);
+	const openOrchestration = useUiStore(state => state.openOrchestration);
+
+	const accounts = useAccountsStore(state => state.accounts);
+	const loaded = useAccountsStore(state => state.loaded);
+	const loading = useAccountsStore(state => state.loading);
+	const error = useAccountsStore(state => state.error);
+	const loadAccounts = useAccountsStore(state => state.load);
+	const selectionByTab = useAccountsStore(state => state.selectionByTab);
+	const recordTabSelection = useAccountsStore(state => state.recordTabSelection);
+
+	const defaultCoordinator = useOrchestrationStore(state => state.config.defaultCoordinator);
+	const loadOrchestration = useOrchestrationStore(state => state.load);
+	const isStreaming = useSessionStore(state => state.isStreaming);
+	const supportsThinking = useModelStore(state => state.availableThinkingLevels.length > 0);
+
+	const [query, setQuery] = useState("");
+	const [activeIndex, setActiveIndex] = useState(0);
+	const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+	const [refreshing, setRefreshing] = useState(false);
+
+	const inputRef = useRef<HTMLInputElement>(null);
+	const listRef = useRef<HTMLDivElement>(null);
+	const listboxId = useId();
+	const detailId = `${listboxId}-detail`;
+
+	useEffect(() => {
+		if (!open) return;
+		setQuery("");
+		setActiveIndex(0);
+		globalThis.requestAnimationFrame?.(() => inputRef.current?.focus());
+		void loadAccounts(false);
+		void loadOrchestration(false);
+	}, [open, loadAccounts, loadOrchestration]);
+
+	const [anchor, setAnchor] = useState<ModalAnchor | null>(null);
+	useLayoutEffect(() => {
+		if (!open) return undefined;
+		const measure = () => {
+			const box = document
+				.querySelector('.omp-session-pane[data-active="true"] .omp-composer-box')
+				?.getBoundingClientRect();
+			setAnchor(box && box.width > 0 && box.height > 0 ? { top: box.top, right: box.right } : null);
+		};
+		measure();
+		window.addEventListener("resize", measure);
+		return () => window.removeEventListener("resize", measure);
+	}, [open]);
+
+	const activeAccounts = useMemo(() => enabledAccounts(accounts), [accounts]);
+	const currentSelection = useMemo(() => {
+		const tabRef = selectionByTab[effectiveTabId];
+		if (tabRef && activeAccounts.some(a => a.id === tabRef.accountId)) return tabRef;
+		if (defaultCoordinator && activeAccounts.some(a => a.id === defaultCoordinator.accountId)) {
+			return defaultCoordinator;
+		}
+		const first = activeAccounts[0];
+		const firstModel = first?.cachedModels[0];
+		if (first && firstModel) {
+			return { accountId: first.id, modelId: firstModel.id, subProvider: firstModel.subProvider ?? null };
+		}
+		return null;
+	}, [selectionByTab, effectiveTabId, activeAccounts, defaultCoordinator]);
+
+	const grouped = useMemo(() => {
+		const q = query.trim().toLowerCase();
+		const sortedAccounts = [...activeAccounts].sort((a, b) => {
+			const aCurrent = currentSelection?.accountId === a.id ? 0 : 1;
+			const bCurrent = currentSelection?.accountId === b.id ? 0 : 1;
+			return aCurrent - bCurrent;
+		});
+		const groups: Array<{ account: RegisteredAccount; models: AccountModelDescriptor[] }> = [];
+		for (const account of sortedAccounts) {
+			const backendName = ipcBackendDisplayName(account.backend).toLowerCase();
+			const accountHaystack = `${account.label} ${backendName} ${account.identity?.email ?? ""}`.toLowerCase();
+			const models = account.cachedModels.filter(model => {
+				if (!q) return true;
+				return (
+					accountHaystack.includes(q) ||
+					model.id.toLowerCase().includes(q) ||
+					model.name.toLowerCase().includes(q) ||
+					model.provider.toLowerCase().includes(q) ||
+					(model.subProvider?.toLowerCase().includes(q) ?? false)
+				);
+			});
+			if (models.length > 0) groups.push({ account, models });
+		}
+		return groups;
+	}, [activeAccounts, currentSelection?.accountId, query]);
+
+	const flatOptions = useMemo<CoordinatorOption[]>(
+		() =>
+			grouped.flatMap(({ account, models }) =>
+				models.map(model => ({
+					key: `${account.id}:${model.id}`,
+					account,
+					model,
+				})),
+			),
+		[grouped],
+	);
+	const indexByKey = useMemo(() => new Map(flatOptions.map((opt, idx) => [opt.key, idx])), [flatOptions]);
+
+	useEffect(() => {
+		setActiveIndex(index => Math.min(index, Math.max(0, flatOptions.length - 1)));
+	}, [flatOptions.length]);
+
+	useEffect(() => {
+		listRef.current?.querySelector(`[data-option-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
+	}, [activeIndex]);
+
+	const selectOption = useCallback(
+		async (option: CoordinatorOption) => {
+			const crossAccount = currentSelection != null && currentSelection.accountId !== option.account.id;
+			if (isStreaming && crossAccount) {
+				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
+				return;
+			}
+			setSwitchingKey(option.key);
+			try {
+				const res = await window.omp.tabs.setSelection({
+					tabId: effectiveTabId,
+					accountId: option.account.id,
+					modelId: option.model.id,
+					subProvider: option.model.subProvider ?? null,
+				});
+				if (!res.ok) {
+					if (res.error === "busy") {
+						toast({ variant: "warning", message: t("modelPicker.switchBusy") });
+					} else {
+						toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
+					}
+					return;
+				}
+				recordTabSelection(effectiveTabId, {
+					accountId: option.account.id,
+					modelId: option.model.id,
+					subProvider: option.model.subProvider ?? null,
+				});
+				useModelStore.setState({
+					model: {
+						id: option.model.id,
+						name: option.model.name,
+						provider: option.model.subProvider ?? option.model.provider,
+						contextWindow: option.model.contextWindow ?? undefined,
+					},
+					chosenModel: null,
+				});
+				close();
+			} catch (cause) {
+				toastError({ title: t("modelPicker.failed"), error: cause });
+			} finally {
+				setSwitchingKey(null);
+			}
+		},
+		[close, currentSelection, effectiveTabId, isStreaming, recordTabSelection, t],
+	);
+
+	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+		if (isImeKeyEvent(event)) return;
+		const target = listboxTarget(event.key, activeIndex, flatOptions.length, { wrap: false });
+		if (target !== null) {
+			event.preventDefault();
+			setActiveIndex(target);
+			return;
+		}
+		if (event.key === "Enter") {
+			event.preventDefault();
+			const option = flatOptions[activeIndex];
+			if (option) void selectOption(option);
+		}
+	};
+
+	const highlighted = flatOptions[activeIndex];
+	const highlightedBackendName = highlighted ? ipcBackendDisplayName(highlighted.account.backend) : null;
+	const activeDetail = highlighted
+		? [
+				highlighted.account.label,
+				highlightedBackendName && !highlighted.account.label.includes(highlightedBackendName)
+					? highlightedBackendName
+					: null,
+				highlighted.model.id,
+				highlighted.model.contextWindow ? formatTokens(highlighted.model.contextWindow, { trimZero: true }) : null,
+			]
+				.filter(Boolean)
+				.join(" · ")
+		: "";
+
+	const showBusyHint = isStreaming && activeAccounts.length > 1;
+	const waiting = loading && !loaded && activeAccounts.length === 0;
+
+	return (
+		<Modal
+			anchor={anchor}
+			ariaLabel={t("modelPicker.coordinatorTitle")}
+			backdrop={false}
+			bodyClassName={DESKTOP_FLEX_BODY}
+			chromeless
+			onClose={close}
+			open={open}
+			placement={anchor ? "above" : "top"}
+			size="picker-compact"
+		>
+			<div className="flex h-full min-h-0 flex-col" data-coordinator-model-picker="true">
+				<div className="flex shrink-0 items-center justify-between gap-2 border-b border-(--sc-divider) px-3 py-2">
+					<span className="text-sc-xs font-semibold tracking-(--sc-tracking-tight) text-(--sc-text-secondary)">
+						{t("modelPicker.coordinatorTitle")}
+					</span>
+					<IconButton
+						data-model-refresh
+						icon={<RefreshCw />}
+						label={t("modelPicker.refresh")}
+						loading={refreshing}
+						onClick={() => {
+							setRefreshing(true);
+							void loadAccounts(true).finally(() => setRefreshing(false));
+						}}
+						size="sm"
+						variant="ghost"
+					/>
+				</div>
+
+				<div className="shrink-0 border-b border-(--sc-divider) p-1.5">
+					<SearchField
+						aria-describedby={activeDetail ? detailId : undefined}
+						controlSize="sm"
+						label={t("modelPicker.searchLabel")}
+						listbox={{
+							id: listboxId,
+							activeId: flatOptions.length > 0 ? `${listboxId}-option-${activeIndex}` : undefined,
+						}}
+						onKeyDown={onKeyDown}
+						onValueChange={setQuery}
+						placeholder={t("modelPicker.placeholder")}
+						ref={inputRef}
+						value={query}
+					/>
+				</div>
+
+				{showBusyHint && (
+					<div className="shrink-0 border-b border-(--sc-divider) px-2 py-1">
+						<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />
+					</div>
+				)}
+
+				<div
+					className="min-h-0 flex-1 overflow-y-auto p-1"
+					id={listboxId}
+					ref={listRef}
+					role={flatOptions.length > 0 ? "listbox" : undefined}
+				>
+					{error ? (
+						<InlineNotice
+							action={
+								<Button onClick={() => void loadAccounts(true)} size="sm">
+									{t("common.retry")}
+								</Button>
+							}
+							className="px-2"
+							detail={error}
+							title={t("modelPicker.notResponding")}
+							tone="danger"
+						/>
+					) : waiting ? (
+						<SkeletonRows className="py-2" label={t("modelPicker.loading")} widths={[60, 44, 70, 52]} />
+					) : activeAccounts.length === 0 ? (
+						<EmptyState
+							actions={
+								<Button
+									data-picker-add-account
+									icon={<Plus />}
+									onClick={() => {
+										close();
+										openAccounts("add");
+									}}
+									size="sm"
+									variant="primary"
+								>
+									{t("modelPicker.addAccount")}
+								</Button>
+							}
+							description={t("modelPicker.noAccountsDesc")}
+							size="sm"
+							title={t("modelPicker.noAccountsTitle")}
+						/>
+					) : grouped.length === 0 ? (
+						<EmptyState size="sm" title={t("modelPicker.noMatch", { query })} />
+					) : (
+						grouped.map(({ account, models }) => {
+							const identity = accountIdentitySubtitle(account);
+							const groupLabel = identity ? `${account.label} · ${identity}` : account.label;
+							const crossAccountLocked =
+								isStreaming && currentSelection != null && currentSelection.accountId !== account.id;
+							return (
+								<OptionGroup
+									action={<Badge variant="default">{t(KIND_BADGE_KEY[account.kind])}</Badge>}
+									data-account-model-group={account.id}
+									key={account.id}
+									label={groupLabel}
+								>
+									{models.map(model => {
+										const key = `${account.id}:${model.id}`;
+										const optionIndex = indexByKey.get(key);
+										const isActive = optionIndex !== undefined && optionIndex === activeIndex;
+										const isCurrent =
+											currentSelection?.accountId === account.id && currentSelection.modelId === model.id;
+										const subMarkId = model.subProvider ?? ipcBackendProviderMarkId(account.backend);
+										return (
+											<OptionRow
+												active={isActive}
+												data-model-account-id={account.id}
+												data-model-option
+												data-option-index={optionIndex}
+												disabled={switchingKey !== null || crossAccountLocked}
+												id={optionIndex === undefined ? undefined : `${listboxId}-option-${optionIndex}`}
+												key={key}
+												onClick={() => void selectOption({ key, account, model })}
+												onMouseEnter={() => {
+													if (optionIndex !== undefined) setActiveIndex(optionIndex);
+												}}
+												pointerMoves
+												selected={isCurrent}
+												size="xs"
+											>
+												{account.kind === "omp" && subMarkId ? (
+													<ProviderMark
+														className="size-4"
+														provider={{ id: subMarkId, name: model.subProvider ?? model.provider }}
+													/>
+												) : (
+													<BackendMark backend={account.backend} className="size-4" />
+												)}
+												<span
+													className={cx(
+														"flex min-w-0 flex-1 items-baseline gap-1.5 text-sc-sm",
+														isCurrent ? "font-medium text-(--sc-text)" : "text-(--sc-text)",
+													)}
+												>
+													<span className="min-w-0 truncate">{model.name || model.id}</span>
+												</span>
+												{model.contextWindow != null && (
+													<span className="shrink-0 text-sc-2xs text-(--sc-text-muted) tabular-nums">
+														{formatTokens(model.contextWindow, { trimZero: true })}
+													</span>
+												)}
+												{switchingKey === key && <Spinner size="sm" spin />}
+												{isCurrent && (
+													<Check
+														aria-label={t("modelPicker.current")}
+														className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-secondary)"
+													/>
+												)}
+											</OptionRow>
+										);
+									})}
+								</OptionGroup>
+							);
+						})
+					)}
+				</div>
+
+				{activeDetail && (
+					<p
+						className="shrink-0 truncate whitespace-nowrap border-t border-(--sc-divider) px-3 py-1.5 text-sc-xs text-(--sc-text-muted) [html[data-input=touch]_&]:hidden"
+						data-model-picker-detail
+						id={detailId}
+					>
+						{activeDetail}
+					</p>
+				)}
+
+				{supportsThinking && activeAccounts.length > 0 && (
+					<div className="shrink-0 border-t border-(--sc-divider) px-3 py-2" data-model-picker-thinking>
+						<ThinkingLevelField variant="segmented" />
+					</div>
+				)}
+
+				<KeyHints
+					className="shrink-0"
+					data-model-picker-footer
+					hints={[
+						{ keys: ["↑", "↓"], label: t("modelPicker.keys.move") },
+						{ keys: ["↵"], label: t("modelPicker.keys.pick") },
+					]}
+				>
+					<Button
+						data-model-picker-add-account
+						icon={<Plus />}
+						onClick={() => {
+							close();
+							openAccounts("add");
+						}}
+						size="sm"
+						variant="ghost"
+					>
+						{t("modelPicker.addAccount")}
+					</Button>
+					<Button
+						data-model-picker-orchestration
+						icon={<Workflow />}
+						onClick={() => {
+							close();
+							openOrchestration();
+						}}
+						size="sm"
+						variant="ghost"
+					>
+						{t("modelPicker.orchestrationSettings")}
+					</Button>
+				</KeyHints>
+			</div>
+		</Modal>
+	);
+}

@@ -108,8 +108,8 @@ test("@smoke Model roles lists every purpose with its use, and a role is set thr
 		const { page } = launched;
 		const settings = page.locator("[data-settings-page]");
 		await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-		await settings.locator('[data-settings-section="models"]').click();
-		const roles = settings.locator("#settings-models-roles");
+		await settings.locator('[data-settings-section="orchestration"]').click();
+		const roles = settings.locator("#settings-orchestration-roles, #settings-models-roles");
 		await expect(roles.locator("[data-setting-row]").first()).toBeVisible();
 		for (const group of ["Conversation", "Agent work"])
 			await expect(roles.getByRole("group", { name: group })).toBeVisible();

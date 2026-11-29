@@ -17,7 +17,7 @@ const TRIGGER = "[role=dialog] [data-model-setup-evidence] [aria-haspopup=listbo
 async function openWizard(page: Page): Promise<void> {
 	const settings = page.locator("[data-settings-page]");
 	if (!(await settings.isVisible())) await page.keyboard.press("ControlOrMeta+Comma");
-	await settings.locator('[data-settings-section="models"]').click();
+	await settings.locator('[data-settings-section="orchestration"]').click();
 	await settings.locator("#settings-models-setup [data-model-setup-open]").click();
 	await expect(page.locator(TRIGGER)).toBeVisible({ timeout: 30_000 });
 }

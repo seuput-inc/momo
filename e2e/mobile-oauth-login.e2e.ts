@@ -38,7 +38,7 @@ test("a phone signs in on its host through the provider URL and paste, including
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
 		await phone.locator("header button:has(svg.lucide-menu)").click();
 		await phone.locator('[data-destination="settings"]').click();
-		await phone.locator('[data-settings-section="models"]').click();
+		await phone.locator('[data-settings-section="accounts"]').click();
 		await phone.getByRole("button", { name: "Add a provider" }).click();
 		const connect = phone.locator('button[data-provider-connect="anthropic"]');
 		await connect.click();
@@ -62,7 +62,7 @@ test("a phone signs in on its host through the provider URL and paste, including
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
 		await phone.locator("header button:has(svg.lucide-menu)").click();
 		await phone.locator('[data-destination="settings"]').click();
-		await phone.locator('[data-settings-section="models"]').click();
+		await phone.locator('[data-settings-section="accounts"]').click();
 		await expect(paste).toBeVisible();
 		await phone.screenshot({ path: test.info().outputPath("phone-login-paste.png") });
 		await paste.fill("abc");

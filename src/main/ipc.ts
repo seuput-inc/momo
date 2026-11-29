@@ -151,6 +151,8 @@ import { hostedSummaries, type SummariesChanged } from "../shared/session-summar
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
+import { registerAccountsIpc } from "./accounts-ipc";
+import type { AccountsStore } from "./accounts-store";
 import {
 	findChromiumBrowsers,
 	installRelayExtension,
@@ -365,6 +367,8 @@ export interface IpcDeps {
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
+	/** Account-First 1:N multi-account & orchestration store. */
+	accountsStore: AccountsStore;
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
 	/** The owner's mail accounts for email routines, created with the Schedules service: read per use. */
@@ -615,6 +619,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
 	registerSshToolsIpc();
+	registerAccountsIpc(ipc, { accountsStore: deps.accountsStore, sidecarPool: deps.sidecarPool });
 	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/sidecar.rs`).
 	const wslProjectIpc = createWslProjectIpc(deps, process.platform === "win32" ? app.getPath("userData") : null);

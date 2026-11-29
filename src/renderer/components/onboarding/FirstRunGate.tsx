@@ -11,6 +11,7 @@ import type { CustomProviderView } from "../../../shared/ipc-types";
 import type { ProviderInfo } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { hasAccountsApi, useAccountsStore } from "../../stores/accounts";
 import { FIRST_RUN_STEP_PREF, isResumableFirstRunStep, useFirstRunStore } from "../../stores/first-run";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { chosenModelOf, useModelStore } from "../../stores/model";
@@ -60,6 +61,7 @@ export function FirstRunGate() {
 	// of after omp's boot (≈3.6 s for the real omp on macOS), settled by the check below like the one above.
 	// A paired host's tab, a saved later step or an answer after the check leaves it to that check.
 	useEffect(() => {
+		if (hasAccountsApi()) return;
 		const device = focusedTabDevice();
 		if (device !== undefined) return;
 		let cancelled = false;
@@ -84,6 +86,25 @@ export function FirstRunGate() {
 		let cancelled = false;
 		window.omp.runtime.startupMark("first-run-check");
 		void (async () => {
+			// Account-First clean-slate gating: when the multi-account registry API is active,
+			// NEVER auto-activate host CLIs, OMP, or env-var API keys when 0 accounts are registered.
+			if (hasAccountsApi()) {
+				const registered = await useAccountsStore.getState().load(false);
+				if (cancelled) return;
+				const enabled = registered.filter(account => account.enabled);
+				if (enabled.length === 0) {
+					checkedThisLaunch.current = true;
+					const early = useFirstRunStore.getState();
+					if (early.provisional) early.setPhase("idle", null);
+					return;
+				}
+				if (!enabled.some(account => account.kind === "omp")) {
+					checkedThisLaunch.current = true;
+					const early = useFirstRunStore.getState();
+					if (early.provisional) early.setPhase("idle", null);
+					return;
+				}
+			}
 			// models.yml's endpoints come through the stock helper, which answered 10 to 30 s late on a busy runner
 			// (G22): asked now, awaited only when omp's catalog cannot decide alone, so it never holds the provider
 			// step of a computer where nothing can serve, nor flashes it where a signed-in provider does.

@@ -133,6 +133,11 @@ export interface LocalSidecarDeps {
 	tuning?: SidecarOptions["tuning"];
 	/** Saved default execution backend for new local tabs when none is specified explicitly. */
 	defaultBackend?: () => IpcAgentBackendId | undefined;
+	/**
+	 * When supplied and returning `false` (0 registered accounts on a fresh install),
+	 * never auto-adopt host-detected CLIs or ambient backends.
+	 */
+	hasRegisteredAccounts?: () => boolean;
 	/** Unified detected default backend from machine setup when no explicit user pref is set. */
 	detectedDefaultBackend?: () => IpcAgentBackendId | undefined;
 	/**
@@ -192,10 +197,12 @@ export function resolveEffectiveBackend(
 		botChat?: BotChatSpawn;
 		savedDefault?: IpcAgentBackendId;
 		detectedDefault?: IpcAgentBackendId;
+		hasRegisteredAccounts?: boolean;
 	},
 ): IpcAgentBackendId | undefined {
 	if (explicit) return explicit;
 	if (!opts.fresh || opts.origin || opts.web || opts.botChat) return undefined;
+	if (opts.hasRegisteredAccounts === false) return undefined;
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 
@@ -204,8 +211,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 	let reportedPriorityFailure = false;
 	return (cwd, kind, fresh, origin, web, botChat, itemWorkerTab, parent, restoredWslTag, backend, resumeHandle) => {
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
+		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
 		const savedDefault = deps.defaultBackend?.();
-		const detectedDefault = (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
+		const detectedDefault =
+			hasRegisteredAccounts === false ? undefined : (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
 		const effectiveBackend = resolveEffectiveBackend(backend, {
 			fresh,
 			origin,
@@ -213,9 +222,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			botChat,
 			savedDefault,
 			detectedDefault,
+			hasRegisteredAccounts,
 		});
 		const resolveInitialBackend =
 			effectiveBackend === undefined &&
+			hasRegisteredAccounts !== false &&
 			fresh &&
 			!origin &&
 			!web &&

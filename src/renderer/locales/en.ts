@@ -1,4 +1,5 @@
 import { PRODUCT_REPO } from "../../shared/product-repo";
+import { accountsOrchestrationEn } from "./accounts-orchestration";
 import { botAutonomyEn } from "./bot-autonomy";
 import { botItemsEn } from "./bot-items";
 import { memoryEn } from "./memory";
@@ -8713,4 +8714,5 @@ export const en: Record<string, string> = {
 	...trackersEn,
 	...botItemsEn,
 	...botAutonomyEn,
+	...accountsOrchestrationEn,
 };

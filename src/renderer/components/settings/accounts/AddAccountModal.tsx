@@ -1,0 +1,462 @@
+/**
+ * 2-step Account Creation Wizard (`+ 계정 추가`).
+ *
+ * Passively probes the host ONLY when opened (`accounts:probe-host`), NEVER
+ * auto-registering any account. Supports:
+ * - Provider CLI (Claude Code, Codex CLI, Antigravity CLI): fresh isolated login
+ *   primary action + explicit secondary opt-in to import existing host login.
+ * - Direct LLM API (Anthropic, OpenAI, Google Gemini, OpenRouter, OpenAI-Compatible):
+ *   custom label + encrypted API key + optional/required base URL.
+ * - OMP runtime: isolated profile or existing host OMP config.
+ */
+
+import { ArrowLeft, Cpu, Download, KeyRound, ShieldCheck, Terminal } from "lucide-react";
+import { useEffect, useState } from "react";
+import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
+import type { AccountsProbeHostResponse } from "../../../../shared/accounts";
+import type { BackendId } from "../../../../shared/agent-backends";
+import { useT } from "../../../lib/i18n";
+import { useAccountsStore } from "../../../stores/accounts";
+import { toast } from "../../../stores/toast";
+import { BackendMark } from "../../agent-backends/BackendMark";
+import { Badge, Banner, Button, Card, Input, ListRow, Modal } from "../../common";
+
+export interface AddAccountModalProps {
+	open: boolean;
+	onClose: () => void;
+	onAdded?: (accountId: string) => void;
+}
+
+const CLI_BACKENDS: readonly BackendId[] = [
+	{ kind: "provider_cli", provider: "claude_code" },
+	{ kind: "provider_cli", provider: "codex" },
+	{ kind: "provider_cli", provider: "antigravity" },
+];
+
+const API_BACKENDS: readonly BackendId[] = [
+	{ kind: "direct_api", provider: "anthropic" },
+	{ kind: "direct_api", provider: "open_ai" },
+	{ kind: "direct_api", provider: "google" },
+	{ kind: "direct_api", provider: "open_router" },
+	{ kind: "direct_api", provider: "open_ai_compatible" },
+];
+
+export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps) {
+	const t = useT();
+	const probeHost = useAccountsStore(state => state.probeHost);
+	const addCliStart = useAccountsStore(state => state.addCliStart);
+	const addApi = useAccountsStore(state => state.addApi);
+	const addOmp = useAccountsStore(state => state.addOmp);
+
+	const [step, setStep] = useState<"category" | "configure">("category");
+	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
+	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
+	const [label, setLabel] = useState("");
+	const [apiKey, setApiKey] = useState("");
+	const [customBaseUrl, setCustomBaseUrl] = useState("");
+	const [ompMode, setOmpMode] = useState<"isolated" | "existing_host">("isolated");
+	const [probe, setProbe] = useState<AccountsProbeHostResponse | null>(null);
+	const [submitting, setSubmitting] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!open) return;
+		setStep("category");
+		setError(null);
+		setLabel("");
+		setApiKey("");
+		setCustomBaseUrl("");
+		setOmpMode("isolated");
+		let cancelled = false;
+		void probeHost()
+			.then(result => {
+				if (!cancelled && result) setProbe(result);
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, [open, probeHost]);
+
+	const chooseCategory = (next: AccountRuntimeKind) => {
+		setCategory(next);
+		setError(null);
+		if (next === "provider_cli") {
+			setSelectedBackend(CLI_BACKENDS[0]);
+			setLabel("");
+		} else if (next === "direct_api") {
+			setSelectedBackend(API_BACKENDS[0]);
+			setLabel("");
+		} else {
+			setSelectedBackend({ kind: "omp" });
+			setLabel("");
+		}
+		setStep("configure");
+	};
+
+	const activeCliProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, selectedBackend));
+	const needsBaseUrl = selectedBackend.kind === "direct_api" && selectedBackend.provider === "open_ai_compatible";
+
+	const submitCli = async (mode: "fresh_login" | "import_host") => {
+		setSubmitting(true);
+		setError(null);
+		try {
+			const res = await addCliStart({
+				backend: selectedBackend,
+				label: label.trim() || ipcBackendDisplayName(selectedBackend),
+				mode,
+			});
+			if (res.status === "error" || !res.account) {
+				setError(res.error ?? t("accounts.wizard.addFailed"));
+				return;
+			}
+			toast({ variant: "success", message: t("accounts.wizard.added", { label: res.account.label }) });
+			onAdded?.(res.account.id);
+			onClose();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	const submitApi = async () => {
+		if (!apiKey.trim()) {
+			setError(t("accounts.wizard.apiKeyRequired"));
+			return;
+		}
+		if (needsBaseUrl && !customBaseUrl.trim()) {
+			setError(t("accounts.wizard.baseUrlRequired"));
+			return;
+		}
+		setSubmitting(true);
+		setError(null);
+		try {
+			const res = await addApi({
+				backend: selectedBackend,
+				label: label.trim() || ipcBackendDisplayName(selectedBackend),
+				apiKey: apiKey.trim(),
+				customBaseUrl: customBaseUrl.trim() || null,
+			});
+			if (!res.ok || !res.account) {
+				setError(res.error ?? t("accounts.wizard.addFailed"));
+				return;
+			}
+			toast({ variant: "success", message: t("accounts.wizard.added", { label: res.account.label }) });
+			onAdded?.(res.account.id);
+			onClose();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	const submitOmp = async () => {
+		setSubmitting(true);
+		setError(null);
+		try {
+			const res = await addOmp({
+				label: label.trim() || "OMP",
+				mode: ompMode,
+			});
+			if (!res.ok || !res.account) {
+				setError(res.error ?? t("accounts.wizard.addFailed"));
+				return;
+			}
+			toast({ variant: "success", message: t("accounts.wizard.added", { label: res.account.label }) });
+			onAdded?.(res.account.id);
+			onClose();
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		} finally {
+			setSubmitting(false);
+		}
+	};
+
+	return (
+		<Modal
+			footer={
+				step === "configure" ? (
+					<>
+						<Button
+							disabled={submitting}
+							icon={<ArrowLeft />}
+							onClick={() => {
+								setStep("category");
+								setError(null);
+							}}
+							variant="ghost"
+						>
+							{t("common.back")}
+						</Button>
+						<span className="flex-1" />
+						<Button disabled={submitting} onClick={onClose} variant="ghost">
+							{t("common.cancel")}
+						</Button>
+						{category === "provider_cli" ? (
+							<Button
+								data-wizard-submit-cli-fresh
+								loading={submitting}
+								onClick={() => void submitCli("fresh_login")}
+								variant="primary"
+							>
+								{t("accounts.wizard.cliFreshLogin")}
+							</Button>
+						) : category === "direct_api" ? (
+							<Button
+								data-wizard-submit-api
+								disabled={!apiKey.trim() || (needsBaseUrl && !customBaseUrl.trim())}
+								loading={submitting}
+								onClick={() => void submitApi()}
+								variant="primary"
+							>
+								{t("accounts.wizard.saveApiAccount")}
+							</Button>
+						) : (
+							<Button
+								data-wizard-submit-omp
+								loading={submitting}
+								onClick={() => void submitOmp()}
+								variant="primary"
+							>
+								{t("accounts.wizard.addOmpAction")}
+							</Button>
+						)}
+					</>
+				) : (
+					<Button onClick={onClose} variant="ghost">
+						{t("common.cancel")}
+					</Button>
+				)
+			}
+			onClose={onClose}
+			open={open}
+			size="md"
+			title={t("accounts.wizard.title")}
+		>
+			{step === "category" ? (
+				<div className="flex flex-col gap-2" data-add-account-step="category">
+					<p className="text-sc-sm text-(--sc-text-secondary)">{t("accounts.wizard.chooseType")}</p>
+					<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">
+						<ListRow
+							buttonProps={{ "data-wizard-category": "provider_cli" }}
+							description={t("accounts.wizard.cliDesc")}
+							leading={<Terminal aria-hidden className="text-(--sc-accent)" />}
+							onClick={() => chooseCategory("provider_cli")}
+							title={t("accounts.kind.providerCli")}
+						/>
+						<ListRow
+							buttonProps={{ "data-wizard-category": "direct_api" }}
+							description={t("accounts.wizard.apiDesc")}
+							leading={<KeyRound aria-hidden className="text-(--sc-accent)" />}
+							onClick={() => chooseCategory("direct_api")}
+							title={t("accounts.kind.directApi")}
+						/>
+						<ListRow
+							buttonProps={{ "data-wizard-category": "omp" }}
+							description={t("accounts.wizard.ompDesc")}
+							leading={<Cpu aria-hidden className="text-(--sc-accent)" />}
+							meta={
+								probe?.ompInstalled ? (
+									<Badge variant="success">{t("accounts.wizard.installed")}</Badge>
+								) : undefined
+							}
+							onClick={() => chooseCategory("omp")}
+							title={t("accounts.kind.omp")}
+						/>
+					</Card>
+				</div>
+			) : (
+				<div className="flex flex-col gap-3.5" data-add-account-step="configure">
+					{error && (
+						<Banner live variant="danger">
+							{error}
+						</Banner>
+					)}
+
+					{category === "provider_cli" && (
+						<>
+							<div className="flex flex-col gap-1.5">
+								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
+									{t("accounts.wizard.selectCli")}
+								</span>
+								<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+									{CLI_BACKENDS.map(backend => {
+										const itemProbe = probe?.clis.find(item => ipcBackendsEqual(item.backend, backend));
+										const selected = ipcBackendsEqual(selectedBackend, backend);
+										const name = ipcBackendDisplayName(backend);
+										return (
+											<ListRow
+												buttonProps={{
+													"data-wizard-backend":
+														backend.kind === "provider_cli" ? backend.provider : backend.kind,
+												}}
+												key={name}
+												leading={<BackendMark backend={backend} className="size-4" />}
+												meta={
+													itemProbe ? (
+														<Badge variant={itemProbe.installed ? "success" : "default"}>
+															{itemProbe.installed
+																? t("accounts.wizard.installed")
+																: t("accounts.wizard.notInstalled")}
+														</Badge>
+													) : undefined
+												}
+												onClick={() => setSelectedBackend(backend)}
+												selected={selected}
+												size="sm"
+												title={name}
+											/>
+										);
+									})}
+								</Card>
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-cli-label">
+									{t("accounts.field.label")}
+								</label>
+								<Input
+									id="wizard-cli-label"
+									onChange={event => setLabel(event.target.value)}
+									placeholder={t("accounts.wizard.cliLabelPlaceholder", {
+										name: ipcBackendDisplayName(selectedBackend),
+									})}
+									value={label}
+								/>
+							</div>
+
+							<Card className="flex flex-col gap-2" padding="sm" radius="md">
+								<div className="flex items-center gap-1.5 text-sc-xs font-medium text-(--sc-text)">
+									<ShieldCheck className="size-3.5 text-(--sc-accent)" />
+									<span>{t("accounts.wizard.isolatedNoteTitle")}</span>
+								</div>
+								<p className="text-sc-xs text-(--sc-text-muted)">{t("accounts.wizard.isolatedNoteDesc")}</p>
+								{activeCliProbe?.hasExistingHostLogin && (
+									<div className="mt-1 flex items-center justify-between gap-2 border-t border-(--sc-divider) pt-2">
+										<span className="text-sc-xs text-(--sc-text-secondary)">
+											{t("accounts.wizard.existingHostDetected")}
+										</span>
+										<Button
+											data-wizard-submit-cli-import
+											disabled={submitting}
+											icon={<Download />}
+											onClick={() => void submitCli("import_host")}
+											size="sm"
+											variant="secondary"
+										>
+											{t("accounts.wizard.cliImportHost")}
+										</Button>
+									</div>
+								)}
+							</Card>
+						</>
+					)}
+
+					{category === "direct_api" && (
+						<>
+							<div className="flex flex-col gap-1.5">
+								<span className="text-sc-xs font-medium text-(--sc-text-secondary)">
+									{t("accounts.wizard.selectProvider")}
+								</span>
+								<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+									{API_BACKENDS.map(backend => {
+										const selected = ipcBackendsEqual(selectedBackend, backend);
+										const name = ipcBackendDisplayName(backend);
+										return (
+											<ListRow
+												buttonProps={{
+													"data-wizard-backend":
+														backend.kind === "direct_api" ? backend.provider : backend.kind,
+												}}
+												key={name}
+												leading={<BackendMark backend={backend} className="size-4" />}
+												onClick={() => setSelectedBackend(backend)}
+												selected={selected}
+												size="sm"
+												title={name}
+											/>
+										);
+									})}
+								</Card>
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-label">
+									{t("accounts.field.label")}
+								</label>
+								<Input
+									id="wizard-api-label"
+									onChange={event => setLabel(event.target.value)}
+									placeholder={t("accounts.wizard.apiLabelPlaceholder", {
+										name: ipcBackendDisplayName(selectedBackend),
+									})}
+									value={label}
+								/>
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-key">
+									{t("accounts.field.apiKey")}
+								</label>
+								<Input
+									autoComplete="off"
+									id="wizard-api-key"
+									onChange={event => setApiKey(event.target.value)}
+									placeholder={t("accounts.wizard.apiKeyPlaceholder")}
+									type="password"
+									value={apiKey}
+								/>
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-api-url">
+									{needsBaseUrl ? t("accounts.field.baseUrlRequired") : t("accounts.field.baseUrlOptional")}
+								</label>
+								<Input
+									id="wizard-api-url"
+									onChange={event => setCustomBaseUrl(event.target.value)}
+									placeholder="https://api.example.com/v1"
+									value={customBaseUrl}
+								/>
+							</div>
+						</>
+					)}
+
+					{category === "omp" && (
+						<>
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sc-xs font-medium text-(--sc-text-secondary)" htmlFor="wizard-omp-label">
+									{t("accounts.field.label")}
+								</label>
+								<Input
+									id="wizard-omp-label"
+									onChange={event => setLabel(event.target.value)}
+									placeholder={t("accounts.wizard.ompLabelPlaceholder")}
+									value={label}
+								/>
+							</div>
+							<Card className="divide-y divide-(--sc-divider)" padding="none" radius="md">
+								<ListRow
+									description={t("accounts.wizard.ompIsolatedDesc")}
+									onClick={() => setOmpMode("isolated")}
+									selected={ompMode === "isolated"}
+									size="sm"
+									title={t("accounts.wizard.ompIsolatedTitle")}
+								/>
+								<ListRow
+									description={t("accounts.wizard.ompExistingDesc")}
+									onClick={() => setOmpMode("existing_host")}
+									selected={ompMode === "existing_host"}
+									size="sm"
+									title={t("accounts.wizard.ompExistingTitle")}
+								/>
+							</Card>
+						</>
+					)}
+				</div>
+			)}
+		</Modal>
+	);
+}

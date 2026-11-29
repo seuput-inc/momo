@@ -1,4 +1,5 @@
 import { PRODUCT_REPO } from "../../shared/product-repo";
+import { accountsOrchestrationKo } from "./accounts-orchestration";
 import { botAutonomyKo } from "./bot-autonomy";
 import { botItemsKo } from "./bot-items";
 import { memoryKo } from "./memory";
@@ -8679,4 +8680,5 @@ export const ko: Record<string, string> = {
 	...trackersKo,
 	...botItemsKo,
 	...botAutonomyKo,
+	...accountsOrchestrationKo,
 };

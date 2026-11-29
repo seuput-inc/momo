@@ -40,8 +40,8 @@ test.afterEach(async () => {
 async function openBlock(page: Page) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
-	await settings.locator('[data-settings-section="models"]').click();
-	const block = page.locator("#settings-models-fallback");
+	await settings.locator('[data-settings-section="orchestration"]').click();
+	const block = page.locator("#settings-orchestration-fallback, #settings-models-fallback");
 	await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 	await block.scrollIntoViewIfNeeded();
 	return block;
@@ -176,8 +176,8 @@ test("fallback models on the paired phone page: stacked, inside the screen, 44 p
 
 		await phone.locator("button:visible:has(svg.lucide-menu)").first().tap();
 		await phone.locator('[data-destination="settings"]').first().tap();
-		await phone.locator('[data-settings-section="models"]').tap();
-		const block = phone.locator("#settings-models-fallback");
+		await phone.locator('[data-settings-section="orchestration"]').tap();
+		const block = phone.locator("#settings-orchestration-fallback, #settings-models-fallback");
 		await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 		await expect(phone.locator("html")).toHaveAttribute("data-input", "touch");
 
