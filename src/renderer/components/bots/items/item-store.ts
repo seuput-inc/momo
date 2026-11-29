@@ -101,19 +101,20 @@ function clearAnsweredInboxDraft(item: ItemTarget, question: number): void {
 	});
 }
 
-// Cross-window / cross-device sync: prune inbox drafts whose exact question has an explicit "answered" event.
-// Bot replacements and withdrawals carry no "answered" event, preserving QuestionInbox's stale-draft receipts.
+// Cross-window / cross-device sync (V1 full items and V2 summary snapshots without `events`):
+// prune any inbox draft whose item is no longer pending (`needs_you` with an open question), so "Send (1)"
+// never stays enabled after another window answered. Replacements keep status "needs_you" + a question (new id),
+// preserving QuestionInbox's "changed" banner and stale-draft receipts; mid-flight batch sends finish their own receipts.
 useBotsStore.subscribe(({ state }) => {
-	const drafts = useItemsUi.getState().inboxDrafts;
-	if (!drafts.length) return;
+	const { inboxDrafts, inboxSending } = useItemsUi.getState();
+	if (inboxSending || !inboxDrafts.length) return;
 	const allItems = [...state.items, ...(state.remote?.flatMap(host => host.items) ?? [])];
-	const remaining = drafts.filter(draft => {
-		if (draft.question.id === undefined) return true;
+	const remaining = inboxDrafts.filter(draft => {
 		const match = allItems.find(entry => entry.id === draft.itemId && entry.device === draft.device);
-		if (!match || !("events" in match)) return true;
-		return !match.events.some(event => event.kind === "answered" && event.question === draft.question.id);
+		if (!match) return false;
+		return match.status === "needs_you" && Boolean(match.question) && !match.closedAt;
 	});
-	if (remaining.length !== drafts.length) useItemsUi.setState({ inboxDrafts: remaining });
+	if (remaining.length !== inboxDrafts.length) useItemsUi.setState({ inboxDrafts: remaining });
 });
 
 async function post(item: ItemTarget, entry: PendingComment): Promise<void> {

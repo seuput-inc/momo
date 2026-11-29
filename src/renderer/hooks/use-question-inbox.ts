@@ -75,24 +75,10 @@ export function useSessionQuestions(tabId: string | null): QuestionRow[] {
 				if ("session" in row && row.localTabId) return row.localTabId === tabId;
 				if (!tab || row.device !== tab.device) return false;
 				const path = tab.sessionPath ?? unsavedSessionKey(tab.id);
-				if (row.source === "item") {
-					if (row.item.session) return row.item.session === path;
-					return row.bot !== undefined && botChatHome(row.bot) === path;
-				}
+				if (row.source === "item") return (row.item.session || (row.bot ? botChatHome(row.bot) : null)) === path;
 				if (row.source === "access") return botChatHome(row.bot) === path;
 				return row.session.sessionPath === path;
 			}),
 		[rows, tab, tabId],
-	);
-}
-
-/** Pending bot item & access questions belonging to this chat (rendered inline above the composer). */
-export type SessionInlineQuestionRow = Extract<QuestionRow, { source: "item" | "access" }>;
-
-export function useSessionInlineQuestions(tabId: string | null): SessionInlineQuestionRow[] {
-	const rows = useSessionQuestions(tabId);
-	return useMemo(
-		() => rows.filter((row): row is SessionInlineQuestionRow => row.source === "item" || row.source === "access"),
-		[rows],
 	);
 }

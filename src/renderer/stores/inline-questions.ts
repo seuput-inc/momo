@@ -5,6 +5,9 @@ interface InlineQuestionsUi {
 	collapsedByTab: Record<string, boolean>;
 	focusNonceByTab: Record<string, number>;
 	loadFailedByTab: Record<string, boolean>;
+	seenRevisionsByTab: Record<string, string[]>;
+	/** True while the outer `SessionQuestionsCard` chunk failed to load. */
+	chunkFailed: boolean;
 }
 
 export const useInlineQuestionsUi = create<InlineQuestionsUi>()(() => ({
@@ -12,6 +15,8 @@ export const useInlineQuestionsUi = create<InlineQuestionsUi>()(() => ({
 	collapsedByTab: {},
 	focusNonceByTab: {},
 	loadFailedByTab: {},
+	seenRevisionsByTab: {},
+	chunkFailed: false,
 }));
 
 export function selectInlineQuestion(tabId: string, key: string | null, focus = false): void {
@@ -22,20 +27,6 @@ export function selectInlineQuestion(tabId: string, key: string | null, focus = 
 	}));
 }
 
-export function setInlineQuestionsCollapsed(tabId: string, collapsed: boolean): void {
-	useInlineQuestionsUi.setState(s => ({ collapsedByTab: { ...s.collapsedByTab, [tabId]: collapsed } }));
-}
-
-export function setInlineQuestionsLoadFailed(tabId: string, failed: boolean): void {
-	useInlineQuestionsUi.setState(s =>
-		(s.loadFailedByTab[tabId] ?? false) === failed
-			? s
-			: { loadFailedByTab: { ...s.loadFailedByTab, [tabId]: failed } },
-	);
-}
-
-export function clearInlineQuestionFocus(tabId: string): void {
-	useInlineQuestionsUi.setState(s =>
-		(s.focusNonceByTab[tabId] ?? 0) === 0 ? s : { focusNonceByTab: { ...s.focusNonceByTab, [tabId]: 0 } },
-	);
+export function setInlineQuestionsChunkFailed(chunkFailed: boolean): void {
+	useInlineQuestionsUi.setState({ chunkFailed });
 }

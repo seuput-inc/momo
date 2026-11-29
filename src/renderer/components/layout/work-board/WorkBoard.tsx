@@ -441,7 +441,8 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 			kind: questionAttentionKind(row) === "approval" ? "approval" : "ask",
 			open: function open() {
 				if (!sessionAsk) {
-					if (tabId && !useInlineQuestionsUi.getState().loadFailedByTab[tabId]) {
+					const inline = useInlineQuestionsUi.getState();
+					if (tabId && !inline.chunkFailed && !inline.loadFailedByTab[tabId]) {
 						selectInlineQuestion(tabId, row.key, true);
 						requestAnimationFrame(() => focusPrompt(pane));
 						return;

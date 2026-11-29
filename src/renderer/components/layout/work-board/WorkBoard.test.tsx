@@ -875,7 +875,7 @@ describe("WorkBoard sections", () => {
 
 	it("falls back to opening the bot item page from Needs you when the inline question card chunk failed to load", async () => {
 		const { useBotsStore } = await import("../../../stores/bots");
-		const { setInlineQuestionsLoadFailed, useInlineQuestionsUi } = await import("../../../stores/inline-questions");
+		const { setInlineQuestionsChunkFailed, useInlineQuestionsUi } = await import("../../../stores/inline-questions");
 		const { useUiStore } = await import("../../../stores/ui");
 		const prevBots = useBotsStore.getState();
 		const prevUi = useUiStore.getState();
@@ -934,7 +934,7 @@ describe("WorkBoard sections", () => {
 						],
 					},
 				});
-				setInlineQuestionsLoadFailed("t1", true);
+				setInlineQuestionsChunkFailed(true);
 			});
 			await click('[data-board-waiting="item-fallback"]');
 			await vi.waitFor(() => expect(useUiStore.getState().destination).toBe("bots"));
@@ -944,6 +944,8 @@ describe("WorkBoard sections", () => {
 				collapsedByTab: {},
 				focusNonceByTab: {},
 				loadFailedByTab: {},
+				seenRevisionsByTab: {},
+				chunkFailed: false,
 			});
 			useBotsStore.setState(prevBots);
 			useUiStore.setState(prevUi);

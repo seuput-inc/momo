@@ -287,6 +287,8 @@ afterEach(async () => {
 		collapsedByTab: {},
 		focusNonceByTab: {},
 		loadFailedByTab: {},
+		seenRevisionsByTab: {},
+		chunkFailed: false,
 	});
 	storage.clear();
 	await loadLocale("en");
@@ -779,7 +781,7 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 		expect(document.querySelector('[data-pane="chat-home"] [data-inline-access-allow]')).not.toBeNull();
 	});
 
-	it("P1-2: collapsed SessionQuestionsCard does not suppress blocking ChildAsks", async () => {
+	it("P1-2: blocking ChildAsks takes priority over expanded SessionQuestionsCard and inline card returns once answered", async () => {
 		await loadLocale("en");
 		setLanguageOverride("en");
 		const q1 = makeItem("q-parent", 1, { title: "Parent question" });
@@ -828,17 +830,20 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 			</TabRuntimeProvider>,
 		);
 
-		// Expanded parent inline question takes priority first.
-		expect(document.querySelector(".omp-ask-dock [data-session-question='q-parent']")).not.toBeNull();
-		expect(document.querySelector("[data-prompt-from-child]")).toBeNull();
-
-		// Collapsing the parent inline question immediately reveals the hidden child's blocking card.
-		await click(document.querySelector("[data-inline-question-collapse]"));
-		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		// Blocking child approval takes priority immediately — never hidden behind an expanded item question.
 		expect(document.querySelector("[data-prompt-from-child]")).not.toBeNull();
 		expect(document.querySelector(".omp-ask-dock [data-prompt-card]")?.textContent).toContain(
 			"Approve child deploy?",
 		);
+		expect(document.querySelector(".omp-ask-dock [data-session-question='q-parent']")).toBeNull();
+
+		// Once the child's blocking approval is answered/removed, the parent's inline item question reappears.
+		await act(async () => {
+			childUi.getState().removeRequest("child-approval");
+		});
+		await flush(4);
+		expect(document.querySelector("[data-prompt-from-child]")).toBeNull();
+		expect(document.querySelector(".omp-ask-dock [data-session-question='q-parent']")).not.toBeNull();
 	});
 
 	it("P1-3: validates combined multi-decision answer length against ITEM_TEXT_MAX before submitting", async () => {
@@ -948,20 +953,22 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 		expect(useItemsUi.getState().inboxDrafts).toHaveLength(1);
 		expect(useItemsUi.getState().inboxDrafts[0]?.requestId).toBe("draft-keep");
 
-		// Cross-window answer event in useBotsStore prunes the stale draft cleanly.
+		// Cross-window V2 summary snapshot (no `events` array!) where the item is no longer pending prunes the draft.
+		const { events: _events, links: _links, ...summaryFields } = q1;
 		await act(async () => {
 			useBotsStore.setState({
 				state: {
 					bots: [bot],
 					items: [
 						{
-							...q1,
+							...summaryFields,
 							status: "working",
 							question: undefined,
-							events: [
-								...q1.events,
-								{ id: 99, at: AT, actor: "owner", kind: "answered", question: 71, text: "Staging" },
-							],
+							touched: Date.now(),
+							sessionLinks: [],
+							lastEvent: 100,
+							othersLast: 71,
+							askedAt: null,
 						},
 					],
 				},
@@ -971,14 +978,18 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 		expect(useItemsUi.getState().inboxDrafts).toEqual([]);
 	});
 
-	it("P2-5 & P2-6: Open in chat expands & focuses the inline card; question revision and 0->1 refill auto-expand", async () => {
+	it("P2-2, P2-4 & P2-5: Open in chat skips disabled Prev button when focusing; tab switch keeps collapsed state while revision & 0->1 refill auto-expand", async () => {
 		await loadLocale("en");
 		setLanguageOverride("en");
 		const q1 = makeItem("q-rev", 1, {
 			title: "Revision target",
 			question: { id: 81, text: "Original wording?", options: ["A", "B"] },
 		});
-		setupHost({ bots: [bot], items: [q1] });
+		const q2 = makeItem("q-rev-2", 2, {
+			title: "Second target",
+			question: { id: 82, text: "Second question?", options: ["X", "Y"] },
+		});
+		setupHost({ bots: [bot], items: [q1, q2] });
 		const switchTab = vi.fn(async (id: string) => {
 			useTabsStore.setState({ activeTabId: id });
 		});
@@ -1008,25 +1019,46 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 			</>,
 		);
 
-		// Collapse the inline card first, then click Open in chat from QuestionInbox.
+		// Collapse on question 1 of 2 (where Prev button is disabled), then click Open in chat for q1.
 		await click(document.querySelector("[data-inline-question-collapse]"));
 		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
-		const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
-		await click(document.querySelector("[data-question-inbox] [data-inbox-open-chat]"));
+		const focusedElements: Element[] = [];
+		const focusSpy = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+			focusedElements.push(this as unknown as Element);
+		});
+		await click(document.querySelector('[data-question-inbox] [data-item-id="q-rev"] [data-inbox-open-chat]'));
 		await flush(4);
 		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
 		expect(document.querySelector("[data-session-question='q-rev']")).not.toBeNull();
-		expect(focusSpy).toHaveBeenCalled();
+		// Focus must land on an enabled choice button, NEVER the disabled Prev button!
+		const lastFocused = focusedElements.at(-1) as HTMLButtonElement | undefined;
+		expect(lastFocused).toBeDefined();
+		expect(lastFocused?.disabled).toBeFalsy();
+		expect(lastFocused?.getAttribute("data-choice")).toBe("A");
 		focusSpy.mockRestore();
 
-		// P2-6a: Collapse again, then replace the question on the SAME item (id 81 -> 82): must auto-expand!
+		// P2-4: Collapse, unmount (simulate switching tabs away and back) with the same unchanged question: must STAY collapsed!
 		await click(document.querySelector("[data-inline-question-collapse]"));
 		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		await act(async () => {
+			root?.unmount();
+		});
+		container?.remove();
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		expect(document.querySelector("[data-session-question='q-rev']")).toBeNull();
+
+		// Same item gets a revised question (id 81 -> 85): must auto-expand!
 		await act(async () => {
 			useBotsStore.setState({
 				state: {
 					bots: [bot],
-					items: [{ ...q1, question: { id: 82, text: "Updated wording?", options: ["C", "D"] } }],
+					items: [{ ...q1, question: { id: 85, text: "Updated wording?", options: ["C", "D"] } }, q2],
 				},
 			});
 		});
@@ -1034,7 +1066,7 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
 		expect(document.querySelector("[data-session-question='q-rev']")?.textContent).toContain("Updated wording?");
 
-		// P2-6b: Collapse, empty queue (1 -> 0), then refill (0 -> 1): must start expanded!
+		// Collapse, empty queue (2 -> 0), then refill (0 -> 1): must start expanded!
 		await click(document.querySelector("[data-inline-question-collapse]"));
 		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
 		await act(async () => {
@@ -1043,7 +1075,7 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 		await flush(3);
 		await act(async () => {
 			useBotsStore.setState({
-				state: { bots: [bot], items: [makeItem("q-after-empty", 2, { title: "Fresh question" })] },
+				state: { bots: [bot], items: [makeItem("q-after-empty", 3, { title: "Fresh question" })] },
 			});
 		});
 		await flush(4);

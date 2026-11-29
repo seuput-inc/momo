@@ -11,16 +11,10 @@ import {
 import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ITEM_TEXT_MAX } from "../../../shared/bots";
-import type { SessionInlineQuestionRow } from "../../hooks/use-question-inbox";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
-import {
-	clearInlineQuestionFocus,
-	selectInlineQuestion,
-	setInlineQuestionsCollapsed,
-	useInlineQuestionsUi,
-} from "../../stores/inline-questions";
+import { selectInlineQuestion, useInlineQuestionsUi } from "../../stores/inline-questions";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { ItemAnswerEditor } from "../bots/items/ItemAnswerEditor";
@@ -36,6 +30,7 @@ import {
 } from "../bots/items/item-store";
 import { Badge, Button, IconButton, InlineNotice, StatusDot, Tabs } from "../common";
 import { PromptCard } from "./PromptCard";
+import type { SessionInlineQuestionRow } from "./SessionQuestionsCard";
 
 type ItemRow = Extract<SessionInlineQuestionRow, { source: "item" }>;
 type AccessRow = Extract<SessionInlineQuestionRow, { source: "access" }>;
@@ -459,10 +454,15 @@ export function SessionQuestionsCardBody({
 			const card = dock.querySelector<HTMLElement>("[data-prompt-card][data-session-question]");
 			if (!card) return;
 			card.scrollIntoView?.({ block: "nearest" });
-			(
-				card.querySelector<HTMLElement>("textarea, input, button[data-choice], button, [tabindex]") ?? card
-			).focus?.();
-			clearInlineQuestionFocus(tabId);
+			const target =
+				card.querySelector<HTMLElement>("button[data-choice]:not(:disabled)") ??
+				card.querySelector<HTMLElement>("textarea:not(:disabled), input:not(:disabled)") ??
+				card.querySelector<HTMLElement>("button:not(:disabled)") ??
+				card;
+			target.focus?.();
+			useInlineQuestionsUi.setState(s =>
+				(s.focusNonceByTab[tabId] ?? 0) === 0 ? s : { focusNonceByTab: { ...s.focusNonceByTab, [tabId]: 0 } },
+			);
 		});
 		return () => {
 			if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
@@ -470,6 +470,9 @@ export function SessionQuestionsCardBody({
 	}, [focusNonce, collapsed, dock, tabId, activeKey]);
 
 	if (!active) return null;
+
+	const setCollapsed = (next: boolean) =>
+		useInlineQuestionsUi.setState(s => ({ collapsedByTab: { ...s.collapsedByTab, [tabId]: next } }));
 
 	if (collapsed) {
 		const summary =
@@ -486,7 +489,7 @@ export function SessionQuestionsCardBody({
 				<Button
 					data-inline-question-expand
 					icon={<ChevronUp />}
-					onClick={() => setInlineQuestionsCollapsed(tabId, false)}
+					onClick={() => setCollapsed(false)}
 					size="sm"
 					variant="ghost"
 				>
@@ -498,7 +501,7 @@ export function SessionQuestionsCardBody({
 	}
 
 	const onSelect = (key: string) => selectInlineQuestion(tabId, key);
-	const onCollapse = () => setInlineQuestionsCollapsed(tabId, true);
+	const onCollapse = () => setCollapsed(true);
 
 	if (active.source === "access") {
 		return (
