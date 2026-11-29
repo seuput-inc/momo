@@ -360,6 +360,8 @@ pub(super) struct Pool {
     pub max_former_tab_ids: usize,
     /// How long `stopSession` waits for the run to end (`STOP_SESSION_WAIT_MS`, main's one definition).
     pub stop_wait_ms: u64,
+    /// Optional per-pool account registry override (when `accountsDir` was passed to `hub.open`).
+    pub accounts_override: Option<std::sync::Arc<crate::accounts::AccountRegistry>>,
 }
 
 impl Pool {
@@ -651,6 +653,16 @@ impl Pool {
         }
         if entry.session_held && status == "error" {
             payload.insert("sessionHeld".into(), Value::from(true));
+        }
+        if let Some(code) = entry
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.get("code"))
+        {
+            payload.insert("code".into(), code.clone());
+            if code.as_str() == Some("needs_account") {
+                payload.insert("needsAccount".into(), Value::from(true));
+            }
         }
         if let Some(message) = entry
             .failure

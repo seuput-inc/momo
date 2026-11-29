@@ -370,6 +370,7 @@ pub enum Msg {
         custom_base_url: Option<String>,
         reply: oneshot::Sender<Result<(), Fault>>,
     },
+    IsBusy(oneshot::Sender<bool>),
 }
 
 /// What a test sets apart from the app's lanes (`sidecar.open`'s `tuning`).
@@ -432,15 +433,21 @@ pub struct OpenParams {
     /// Optional Direct LLM API configuration when `backend` is `BackendId::DirectApi(_)`.
     #[serde(default)]
     pub direct_api: Option<DirectApiConfig>,
+    /// Optional explicit `<userData>` directory for account-guard checks (falls back to the
+    /// process-wide configured profile from `ipc.start` when omitted).
+    #[serde(default)]
+    pub accounts_dir: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
 struct Detail {
+    code: Option<&'static str>,
     message: Option<String>,
     restart: Option<(u32, u32)>,
     model_fallback: Option<String>,
     session_ended: bool,
     session_held: bool,
+    needs_account: bool,
     slow: bool,
     queued: bool,
 }
@@ -453,12 +460,36 @@ impl Detail {
         }
     }
 
+    fn needs_account() -> Detail {
+        Detail {
+            code: Some("needs_account"),
+            message: Some("No account configured. Add an account to start a session.".to_owned()),
+            needs_account: true,
+            ..Detail::default()
+        }
+    }
+
     fn payload(&self, status: &str, cwd: &str) -> Value {
         let mut payload = Map::new();
         payload.insert("status".into(), json!(status));
         payload.insert("cwd".into(), json!(cwd));
+        if let Some(code) = self.code {
+            payload.insert("code".into(), json!(code));
+        }
         if let Some(message) = &self.message {
             payload.insert("message".into(), json!(message));
+        }
+        if self.needs_account {
+            payload.insert(
+                "failure".into(),
+                json!({
+                    "code": self.code.unwrap_or("needs_account"),
+                    "message": self
+                        .message
+                        .as_deref()
+                        .unwrap_or("No account configured. Add an account to start a session."),
+                }),
+            );
         }
         if let Some((attempt, max)) = self.restart {
             payload.insert(
@@ -472,6 +503,7 @@ impl Detail {
         for (key, on) in [
             ("sessionEnded", self.session_ended),
             ("sessionHeld", self.session_held),
+            ("needsAccount", self.needs_account),
             ("slow", self.slow),
             ("queued", self.queued),
         ] {
@@ -705,6 +737,10 @@ pub struct Lane {
     ready: Option<ReadyProgress>,
     /// What main reads of the frames (`stream.rs`).
     stream: Stream,
+    /// Whether an OMP turn (`agent_start` .. `agent_end`) is currently active on this lane.
+    omp_turn_active: bool,
+    /// Optional per-lane account registry override (when `accountsDir` was passed to `sidecar.open`).
+    accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     /// Multi-backend runtime state (defaults to `BackendId::Omp` for legacy sidecar path).
     agent: AgentBackend,
 }
@@ -840,6 +876,12 @@ impl Lane {
             asks: Vec::new(),
             ready: None,
             stream: Stream::default(),
+            omp_turn_active: false,
+            accounts_override: params
+                .accounts_dir
+                .as_deref()
+                .map(std::path::Path::new)
+                .map(crate::accounts::registry_for_dir),
             agent: AgentBackend::new(
                 backend,
                 params.model,
@@ -1296,6 +1338,9 @@ impl Lane {
                 );
                 let _ = reply.send(outcome);
             }
+            Msg::IsBusy(reply) => {
+                let _ = reply.send(self.is_busy());
+            }
         }
         false
     }
@@ -1323,6 +1368,10 @@ impl Lane {
         }
     }
 
+    fn is_busy(&self) -> bool {
+        self.agent.is_streaming() || self.omp_turn_active || self.held.is_some()
+    }
+
     fn on_set_selection(
         &mut self,
         account_id: String,
@@ -1332,7 +1381,7 @@ impl Lane {
         isolated_env: BTreeMap<String, String>,
         custom_base_url: Option<String>,
     ) -> Result<(), Fault> {
-        if self.agent.is_streaming() {
+        if self.is_busy() {
             return Err(Fault::new(
                 "busy",
                 "Cannot switch account or model while a turn is actively running.",
@@ -1632,6 +1681,24 @@ impl Lane {
     fn start(&mut self) {
         if self.disposed || self.quit {
             return;
+        }
+        // Zero-auto-login guard: when a profile is configured and this lane has no bound accountId
+        // and no enabled account exists for its target backend (e.g. 0 accounts on fresh install),
+        // refuse to auto-spawn stock OMP against host ~/.omp or an unbound backend.
+        if self.agent.account_id.is_none() {
+            let has_custom_registry = !self.agent.is_omp() && self.agent.registry.is_some();
+            let target_backend = self.agent.backend;
+            let blocked = if let Some(reg) = &self.accounts_override {
+                !has_custom_registry && !reg.has_enabled_account_for(target_backend)
+            } else if crate::accounts::is_profile_configured() {
+                !has_custom_registry && !crate::accounts::has_enabled_account_for(target_backend)
+            } else {
+                false
+            };
+            if blocked {
+                self.set_status("error", Detail::needs_account());
+                return;
+            }
         }
         if self.start_seq != 0 {
             self.revoke_bot();
@@ -2789,6 +2856,9 @@ impl Lane {
         let ty = frame.ty.clone().unwrap_or_default();
         if ty != "response" {
             match ty.as_str() {
+                "agent_start" => {
+                    self.omp_turn_active = true;
+                }
                 "message_end" => {
                     if let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&frame.raw)
                         && let Some(message) = map.remove("message")
@@ -2798,6 +2868,7 @@ impl Lane {
                     }
                 }
                 "agent_end" => {
+                    self.omp_turn_active = false;
                     let delivered = self.run_messages.take_all();
                     if self.running.is_some()
                         && let Ok(mut event) = serde_json::from_slice::<Value>(&frame.raw)
@@ -3643,6 +3714,7 @@ impl Lane {
             });
         }
         self.stream.reset();
+        self.omp_turn_active = false;
         self.generation += 1;
         self.slow_epoch += 1;
         self.slow = false;
@@ -3783,7 +3855,7 @@ impl Lane {
             self.start();
         }
         WakeResult {
-            woke: can_wake,
+            woke: can_wake && self.status != "error",
             status: self.status,
             session_path: self.session_path.clone(),
             cwd: self.cwd.clone(),

@@ -2236,3 +2236,33 @@ async fn when_exited_racing_dispose_confirms_exit_for_direct_tabs() {
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
 }
+
+#[tokio::test]
+async fn zero_accounts_lane_refuses_to_auto_spawn_stock_omp() {
+    let profile = tempfile::tempdir().unwrap();
+    let _empty_reg = crate::accounts::registry_for_dir(profile.path());
+
+    let mut rig = Rig::new("zero-acct-lane", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path().to_string_lossy());
+    let _open = rig.post("sidecar.open", params);
+
+    // Starting an unbound lane when 0 accounts exist MUST NOT resolve/spawn stock OMP;
+    // it emits `error` with `needs_account` metadata immediately.
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    let event = rig.status("error").await;
+    let payload = &event.data["payload"];
+    assert_eq!(payload["code"], "needs_account");
+    assert_eq!(payload["needsAccount"], true);
+    assert_eq!(payload["failure"]["code"], "needs_account");
+    assert!(
+        !rig.seen
+            .iter()
+            .any(|e| e.name == "sidecar.spawned" || e.name == "sidecar.resolve"),
+        "0-account lane must never resolve or spawn stock OMP; saw {:?}",
+        rig.names()
+    );
+
+    finish(rig).await;
+}

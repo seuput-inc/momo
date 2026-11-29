@@ -118,6 +118,38 @@ impl Ctx {
         if facts[tab]["status"].as_str() != Some("asleep") {
             return Ok(());
         }
+        // Zero-auto-login guard: when the profile is configured and this local tab has no bound
+        // accountId and no enabled account exists for its backend (e.g. 0 accounts on fresh
+        // install), refuse to auto-spawn stock OMP against host ~/.omp.
+        let needs_account = self.with(|pool| {
+            let Some(entry) = pool.entry(tab) else {
+                return false;
+            };
+            if entry.device.is_some() || entry.hosted_view || entry.account_id.is_some() {
+                return false;
+            }
+            let target_backend = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
+            if let Some(reg) = &pool.accounts_override {
+                !reg.has_enabled_account_for(target_backend)
+            } else if crate::accounts::is_profile_configured() {
+                !crate::accounts::has_enabled_account_for(target_backend)
+            } else {
+                false
+            }
+        });
+        if needs_account {
+            self.with(|pool| {
+                if let Some(entry) = pool.entry_mut(tab) {
+                    entry.status = "error".to_owned();
+                    entry.failure = Some(json!({
+                        "code": "needs_account",
+                        "message": "No account configured. Add an account to start a session.",
+                    }));
+                }
+            });
+            self.forward_status(tab).await?;
+            return Ok(());
+        }
         let session_file =
             self.with(|pool| pool.entry(tab).and_then(|entry| entry.session_file.clone()));
         self.ask("start", json!({"tab": tab, "sessionFile": session_file}))

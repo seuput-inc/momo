@@ -305,6 +305,18 @@ pub(crate) fn has_live_lane(tab: &str) -> bool {
     inbox_of(tab).is_some()
 }
 
+/// Returns `true` when `tab` has a live sidecar lane that is currently mid-turn.
+pub(crate) async fn is_lane_busy(tab: &str) -> bool {
+    let Some(inbox) = inbox_of(tab) else {
+        return false;
+    };
+    let (reply, answer) = oneshot::channel();
+    if inbox.send(Msg::IsBusy(reply)).is_err() {
+        return false;
+    }
+    answer.await.unwrap_or(false)
+}
+
 /// Atomically updates `(account_id, backend, model_id, sub_provider)` on a live sidecar lane.
 pub(crate) async fn set_tab_selection(
     tab: &str,

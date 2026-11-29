@@ -109,6 +109,10 @@ fn open(id: u64, opts: &RawValue, out: Out) -> Result<(), Fault> {
             .and_then(|max| usize::try_from(max).ok())
             .unwrap_or(8),
         stop_wait_ms: opts["stopSessionWaitMs"].as_u64().unwrap_or(60_000),
+        accounts_override: opts["accountsDir"]
+            .as_str()
+            .map(std::path::Path::new)
+            .map(crate::accounts::registry_for_dir),
         ..Pool::default()
     };
     let ctx = Ctx {

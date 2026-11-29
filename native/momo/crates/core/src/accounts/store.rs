@@ -215,7 +215,8 @@ pub struct AccountRegistry {
 struct RegistryState {
     accounts_doc: AccountsDocument,
     orchestration_doc: OrchestrationDocument,
-    loaded: bool,
+    accounts_loaded: bool,
+    orchestration_loaded: bool,
 }
 
 impl AccountRegistry {
@@ -228,7 +229,8 @@ impl AccountRegistry {
             state: StdMutex::new(RegistryState {
                 accounts_doc: AccountsDocument::default(),
                 orchestration_doc: OrchestrationDocument::default(),
-                loaded: false,
+                accounts_loaded: false,
+                orchestration_loaded: false,
             }),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
             discovery_env_override: None,
@@ -263,24 +265,46 @@ impl AccountRegistry {
     }
 
     /// Read-only load of stored accounts from `<userData>/accounts.json` without creating files
-    /// or auto-registering anything. Returns an empty list on a fresh install.
+    /// or auto-registering anything. Returns an empty list on a fresh install or corrupt file
+    /// (never mutating disk).
     pub fn load_accounts_readonly(user_data: &Path) -> Vec<RegisteredAccount> {
-        let doc = read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME));
-        doc.accounts.iter().map(StoredAccount::to_wire).collect()
+        read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME))
+            .map(|doc| doc.accounts.iter().map(StoredAccount::to_wire).collect())
+            .unwrap_or_default()
     }
 
-    /// Read-only load of `<userData>/orchestration.json`. Returns defaults when absent.
+    /// Read-only load of `<userData>/orchestration.json`. Returns defaults when absent or corrupt
+    /// (never mutating disk).
     pub fn load_orchestration_readonly(user_data: &Path) -> OrchestrationConfig {
-        read_orchestration_doc(&user_data.join(ORCHESTRATION_FILE_NAME)).config
+        read_orchestration_doc(&user_data.join(ORCHESTRATION_FILE_NAME))
+            .map(|doc| doc.config)
+            .unwrap_or_default()
     }
 
-    fn ensure_loaded(&self, guard: &mut RegistryState) {
-        if guard.loaded {
-            return;
+    fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
+        if guard.accounts_loaded {
+            return Ok(());
         }
-        guard.accounts_doc = read_accounts_doc(&self.accounts_file());
-        guard.orchestration_doc = read_orchestration_doc(&self.orchestration_file());
-        guard.loaded = true;
+        guard.accounts_doc = read_accounts_doc(&self.accounts_file())?;
+        guard.accounts_loaded = true;
+        Ok(())
+    }
+
+    fn ensure_orchestration_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
+        if guard.orchestration_loaded {
+            return Ok(());
+        }
+        guard.orchestration_doc = read_orchestration_doc(&self.orchestration_file())?;
+        guard.orchestration_loaded = true;
+        Ok(())
+    }
+
+    fn verify_accounts_store_readable(&self) -> Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_accounts_loaded(&mut guard)
     }
 
     fn persist_accounts(&self, doc: &AccountsDocument) -> Result<(), String> {
@@ -317,14 +341,15 @@ impl AccountRegistry {
             .or_else(detect_host_home_dir)
     }
 
-    /// Lists all registered accounts. NEVER auto-populates on a fresh install!
-    pub fn list(&self) -> AccountsListResponse {
+    /// Lists all registered accounts. NEVER auto-populates on a fresh install and fails closed
+    /// on corrupt `accounts.json` (never silently treating it as empty).
+    pub fn list(&self) -> Result<AccountsListResponse, String> {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
-        AccountsListResponse {
+        self.ensure_accounts_loaded(&mut guard)?;
+        Ok(AccountsListResponse {
             accounts: guard
                 .accounts_doc
                 .accounts
@@ -332,7 +357,7 @@ impl AccountRegistry {
                 .map(StoredAccount::to_wire)
                 .collect(),
             revision: guard.accounts_doc.revision,
-        }
+        })
     }
 
     /// Passive wizard-only host environment probe. NEVER writes to `accounts.json` or registers accounts.
@@ -359,12 +384,26 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if self.ensure_accounts_loaded(&mut guard).is_err() {
+            return false;
+        }
         guard
             .accounts_doc
             .accounts
             .iter()
             .any(|acct| acct.enabled && acct.backend == backend)
+    }
+
+    /// Returns `true` when at least one enabled account is registered for any backend.
+    pub fn has_any_enabled_account(&self) -> bool {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.ensure_accounts_loaded(&mut guard).is_err() {
+            return false;
+        }
+        guard.accounts_doc.accounts.iter().any(|acct| acct.enabled)
     }
 
     /// Looks up a single registered account by ID (wire representation).
@@ -373,7 +412,7 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        self.ensure_accounts_loaded(&mut guard).ok()?;
         guard
             .accounts_doc
             .accounts
@@ -389,7 +428,7 @@ impl AccountRegistry {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.ensure_loaded(&mut guard);
+            self.ensure_accounts_loaded(&mut guard).ok()?;
             let acct = guard
                 .accounts_doc
                 .accounts
@@ -406,14 +445,14 @@ impl AccountRegistry {
 
     /// Resolves isolation environment and custom base URL for launching a session on `account_id`.
     ///
-    /// Fails closed if the account is unknown, disabled, or has an invalid isolation directory.
+    /// Fails closed if the store is corrupt, the account is unknown/disabled, or its isolation dir is invalid.
     pub fn resolve_session(&self, account_id: &str) -> Result<ResolvedAccountSession, String> {
         let stored = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.ensure_loaded(&mut guard);
+            self.ensure_accounts_loaded(&mut guard)?;
             guard
                 .accounts_doc
                 .accounts
@@ -475,6 +514,15 @@ impl AccountRegistry {
 
     /// Starts onboarding a Provider CLI account (`fresh_login` or explicit `import_host`).
     pub async fn add_cli_start(self: &Arc<Self>, req: AddCliStartRequest) -> AddCliStartResponse {
+        if let Err(err) = self.verify_accounts_store_readable() {
+            return AddCliStartResponse {
+                login_id: None,
+                account: None,
+                auth_url: None,
+                status: "error".to_owned(),
+                error: Some(redact_secrets(&err)),
+            };
+        }
         let BackendId::ProviderCli(cli_kind) = req.backend else {
             return AddCliStartResponse {
                 login_id: None,
@@ -907,6 +955,13 @@ impl AccountRegistry {
 
     /// Registers a Direct API account, storing its `apiKey` ONLY in the encrypted `0600` vault.
     pub fn add_api(&self, req: AddApiRequest) -> AccountMutationResponse {
+        if let Err(err) = self.verify_accounts_store_readable() {
+            return AccountMutationResponse {
+                ok: false,
+                account: None,
+                error: Some(redact_secrets(&err)),
+            };
+        }
         let BackendId::DirectApi(provider) = req.backend else {
             return AccountMutationResponse {
                 ok: false,
@@ -1007,6 +1062,13 @@ impl AccountRegistry {
 
     /// Registers an OMP account (`isolated` profile dir or explicit `existing_host` opt-in).
     pub fn add_omp(&self, req: AddOmpRequest) -> AccountMutationResponse {
+        if let Err(err) = self.verify_accounts_store_readable() {
+            return AccountMutationResponse {
+                ok: false,
+                account: None,
+                error: Some(redact_secrets(&err)),
+            };
+        }
         let label = match sanitize_label(&req.label) {
             Ok(label) => label,
             Err(err) => {
@@ -1114,7 +1176,13 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
+            return AccountMutationResponse {
+                ok: false,
+                account: None,
+                error: Some(redact_secrets(&err)),
+            };
+        }
 
         let Some(pos) = guard
             .accounts_doc
@@ -1194,7 +1262,13 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
+            return AccountMutationResponse {
+                ok: false,
+                account: None,
+                error: Some(redact_secrets(&err)),
+            };
+        }
 
         let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
             return AccountMutationResponse {
@@ -1296,7 +1370,20 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: Vec::new(),
+                error: Some(redact_secrets(&err)),
+            };
+        }
+        if let Err(err) = self.ensure_orchestration_loaded(&mut guard) {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: Vec::new(),
+                error: Some(redact_secrets(&err)),
+            };
+        }
 
         let Some(pos) = guard.accounts_doc.accounts.iter().position(|a| a.id == id) else {
             return RemoveAccountResponse {
@@ -1356,16 +1443,17 @@ impl AccountRegistry {
     }
 
     /// Reads the persisted [`OrchestrationConfig`] and its monotonic revision.
-    pub fn orchestration_get(&self) -> OrchestrationGetResponse {
+    /// Fails closed on corrupt `orchestration.json` (never silently treating it as empty).
+    pub fn orchestration_get(&self) -> Result<OrchestrationGetResponse, String> {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
-        OrchestrationGetResponse {
+        self.ensure_orchestration_loaded(&mut guard)?;
+        Ok(OrchestrationGetResponse {
             config: guard.orchestration_doc.config.clone(),
             revision: guard.orchestration_doc.revision,
-        }
+        })
     }
 
     /// Validates all referenced `accountId`s against `AccountRegistry` and atomically persists
@@ -1375,7 +1463,22 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if let Err(err) = self.ensure_accounts_loaded(&mut guard) {
+            return OrchestrationUpdateResponse {
+                ok: false,
+                config: None,
+                revision: guard.orchestration_doc.revision,
+                error: Some(redact_secrets(&err)),
+            };
+        }
+        if let Err(err) = self.ensure_orchestration_loaded(&mut guard) {
+            return OrchestrationUpdateResponse {
+                ok: false,
+                config: None,
+                revision: guard.orchestration_doc.revision,
+                error: Some(redact_secrets(&err)),
+            };
+        }
 
         if let Err(err) = validate_orchestration_refs(&config, &guard.accounts_doc.accounts) {
             return OrchestrationUpdateResponse {
@@ -1412,7 +1515,7 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        self.ensure_accounts_loaded(&mut guard)?;
         let mut next_doc = guard.accounts_doc.clone();
         next_doc.accounts.push(account);
         next_doc.revision = next_doc.revision.saturating_add(1);
@@ -1426,7 +1529,9 @@ impl AccountRegistry {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_loaded(&mut guard);
+        if self.ensure_accounts_loaded(&mut guard).is_err() {
+            return;
+        }
         let Some(pos) = guard
             .accounts_doc
             .accounts
@@ -1449,17 +1554,27 @@ impl AccountRegistry {
     }
 }
 
-fn read_accounts_doc(path: &Path) -> AccountsDocument {
+fn read_accounts_doc(path: &Path) -> Result<AccountsDocument, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => AccountsDocument::default(),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|err| format!("corrupt accounts.json (refusing to overwrite): {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AccountsDocument::default()),
+        Err(err) => Err(format!(
+            "failed to read accounts.json (refusing to overwrite): {err}"
+        )),
     }
 }
 
-fn read_orchestration_doc(path: &Path) -> OrchestrationDocument {
+fn read_orchestration_doc(path: &Path) -> Result<OrchestrationDocument, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => OrchestrationDocument::default(),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|err| format!("corrupt orchestration.json (refusing to overwrite): {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(OrchestrationDocument::default())
+        }
+        Err(err) => Err(format!(
+            "failed to read orchestration.json (refusing to overwrite): {err}"
+        )),
     }
 }
 

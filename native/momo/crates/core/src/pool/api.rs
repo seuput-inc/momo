@@ -208,15 +208,15 @@ impl Ctx {
             if !entry.shown_in(win) {
                 return None;
             }
-            let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
-            if current == backend {
-                return Some(Ok(None));
-            }
             if entry.busy() {
                 return Some(Err(super::state::fault(
                     "busy",
                     "Cannot switch backend while a turn is actively running.",
                 )));
+            }
+            let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
+            if current == backend {
+                return Some(Ok(None));
             }
             Some(Ok(Some(entry.seq)))
         });
@@ -260,8 +260,10 @@ impl Ctx {
 
     /// Atomically updates a tab's `(account_id, backend, model_id, sub_provider)` selection.
     ///
+    /// - Rejects missing/unshown tabs with `"tab_not_found"` (never silently returning `true`).
+    /// - Rejects with `"busy"` if a turn is actively running BEFORE any no-op short-circuit or
+    ///   account resolution.
     /// - Validates that `account_id` is registered and enabled in [`crate::accounts::AccountRegistry`].
-    /// - Rejects with `"busy"` if a turn is actively running.
     /// - When `account_id` and `backend` are unchanged, performs a fast in-lane `set_model`
     ///   without resetting the session or clearing `resume_handle`.
     /// - When `account_id` or `backend` changed, asks main to switch the tab's backend/account,
@@ -282,8 +284,30 @@ impl Ctx {
                 "`modelId` must not be empty",
             ));
         }
-        let resolved = crate::accounts::resolve_session_isolation(account_id)
-            .map_err(|msg| super::state::fault("invalid_account", msg))?;
+
+        // Guard ordering: check tab existence and active-turn busy state BEFORE account
+        // resolution and BEFORE any same-selection no-op short-circuit.
+        let accounts_override = self.with(|pool| {
+            let Some(entry) = pool.entry(tab).filter(|e| e.shown_in(win)) else {
+                return Err(super::state::fault(
+                    "tab_not_found",
+                    format!("Tab `{tab}` not found."),
+                ));
+            };
+            if entry.busy() {
+                return Err(super::state::fault(
+                    "busy",
+                    "Cannot switch account or model while a turn is actively running.",
+                ));
+            }
+            Ok(pool.accounts_override.clone())
+        })?;
+
+        let resolved = match accounts_override {
+            Some(reg) => reg.resolve_session(account_id),
+            None => crate::accounts::resolve_session_isolation(account_id),
+        }
+        .map_err(|msg| super::state::fault("invalid_account", msg))?;
         let target_backend = resolved.backend;
 
         enum Plan {
@@ -292,16 +316,18 @@ impl Ctx {
             SwitchAccount { entry_seq: u64 },
         }
 
-        let check = self.with(|pool| {
-            let entry = pool.entry(tab)?;
-            if !entry.shown_in(win) {
-                return None;
-            }
+        let plan = self.with(|pool| {
+            let Some(entry) = pool.entry(tab).filter(|e| e.shown_in(win)) else {
+                return Err(super::state::fault(
+                    "tab_not_found",
+                    format!("Tab `{tab}` not found."),
+                ));
+            };
             if entry.busy() {
-                return Some(Err(super::state::fault(
+                return Err(super::state::fault(
                     "busy",
                     "Cannot switch account or model while a turn is actively running.",
-                )));
+                ));
             }
             let same_account = entry.account_id.as_deref() == Some(account_id)
                 && entry.backend == Some(target_backend);
@@ -309,21 +335,18 @@ impl Ctx {
                 if entry.model_id.as_deref() == Some(model_id)
                     && entry.sub_provider.as_deref() == sub_provider
                 {
-                    return Some(Ok(Plan::Noop));
+                    return Ok(Plan::Noop);
                 }
-                return Some(Ok(Plan::FastModel {
+                return Ok(Plan::FastModel {
                     entry_seq: entry.seq,
-                }));
+                });
             }
-            Some(Ok(Plan::SwitchAccount {
+            Ok(Plan::SwitchAccount {
                 entry_seq: entry.seq,
-            }))
-        });
+            })
+        })?;
 
-        let Some(check) = check else {
-            return Ok(false);
-        };
-        match check? {
+        match plan {
             Plan::Noop => Ok(true),
             Plan::FastModel { entry_seq } => {
                 if crate::sidecar::has_live_lane(tab) {
@@ -398,6 +421,18 @@ impl Ctx {
                     entry.model_id = Some(model_id.to_owned());
                     entry.sub_provider = sub_provider.map(str::to_owned);
                     entry.resume_handle = None;
+                    if entry
+                        .failure
+                        .as_ref()
+                        .and_then(|f| f.get("code"))
+                        .and_then(Value::as_str)
+                        == Some("needs_account")
+                    {
+                        entry.failure = None;
+                        if entry.status == "error" {
+                            entry.status = "asleep".to_owned();
+                        }
+                    }
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
@@ -1456,7 +1491,17 @@ impl Ctx {
             return Ok(false);
         }
         self.ensure_started(tab).await?;
-        Ok(true)
+        let blocked = self.with(|pool| {
+            pool.entry(tab).is_some_and(|entry| {
+                entry
+                    .failure
+                    .as_ref()
+                    .and_then(|f| f.get("code"))
+                    .and_then(Value::as_str)
+                    == Some("needs_account")
+            })
+        });
+        Ok(!blocked)
     }
 
     /// Close the tabs on `device` that a relaunch restored and nobody has shown since whose folder is in `folders`.

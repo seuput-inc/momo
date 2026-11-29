@@ -113,7 +113,7 @@ async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers
         .with_host_home(host_home.path());
 
     // Fresh install MUST return 0 accounts and NOT write accounts.json.
-    let initial = reg.list();
+    let initial = reg.list().unwrap();
     assert!(initial.accounts.is_empty());
     assert_eq!(initial.revision, 0);
     assert!(!reg.accounts_file().exists());
@@ -138,7 +138,7 @@ async fn fresh_install_returns_zero_accounts_and_probe_host_never_auto_registers
     assert!(codex_probe.has_existing_host_login);
 
     // ...and MUST NEVER auto-register any account!
-    let after_probe = reg.list();
+    let after_probe = reg.list().unwrap();
     assert!(after_probe.accounts.is_empty());
     assert_eq!(after_probe.revision, 0);
     assert!(!reg.accounts_file().exists());
@@ -275,7 +275,7 @@ async fn multi_account_1_to_n_isolation_and_explicit_host_import() {
         AccountStorageSummary::OmpProfile { isolated: false }
     );
 
-    assert_eq!(reg.list().accounts.len(), 6);
+    assert_eq!(reg.list().unwrap().accounts.len(), 6);
 }
 
 #[tokio::test]
@@ -313,7 +313,7 @@ async fn codex_fresh_login_cancel_cleans_up_reauth_staging_without_corrupting_st
     let cancelled = reg.add_cli_cancel(&login_id);
     assert!(cancelled.ok);
     assert!(!reg.add_cli_cancel(&login_id).ok);
-    assert!(reg.list().accounts.is_empty());
+    assert!(reg.list().unwrap().accounts.is_empty());
     let staging = profile
         .path()
         .join("accounts")
@@ -498,7 +498,7 @@ fn direct_api_secret_vault_never_leaks_to_accounts_json_and_supports_google_dire
     assert!(!raw_accounts_json.contains(canary_google));
 
     // Wire serialization of `accounts:list` MUST NOT contain either API key!
-    let wire_json = serde_json::to_string(&reg.list()).unwrap();
+    let wire_json = serde_json::to_string(&reg.list().unwrap()).unwrap();
     assert!(!wire_json.contains(canary_anthropic));
     assert!(!wire_json.contains(canary_google));
 
@@ -610,7 +610,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let reg = AccountRegistry::new(profile.path());
 
     // Initial orchestration state is empty with revision 0.
-    let init = reg.orchestration_get();
+    let init = reg.orchestration_get().unwrap();
     assert_eq!(init.revision, 0);
     assert!(init.config.default_coordinator.is_none());
 
@@ -713,7 +713,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
 
     // Reload from disk in a brand-new registry instance to prove atomic persistence.
     let reg_reloaded = AccountRegistry::new(profile.path());
-    assert_eq!(reg_reloaded.orchestration_get().config, cfg);
+    assert_eq!(reg_reloaded.orchestration_get().unwrap().config, cfg);
 
     // Removing `a1` deletes its vault secret and cleans EVERY dangling ref across roles & fallback chains!
     let removed = reg_reloaded.remove(&a1.id);
@@ -737,7 +737,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     assert!(!removed.cleared_roles.contains(&"worker".to_owned()));
     assert!(!reg_reloaded.vault().has_secret(&a1.id));
 
-    let post = reg_reloaded.orchestration_get();
+    let post = reg_reloaded.orchestration_get().unwrap();
     assert!(post.config.default_coordinator.is_none());
     assert!(post.config.review.is_none());
     assert_eq!(post.config.worker.as_ref().unwrap().account_id, a2.id);
@@ -892,6 +892,7 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     .unwrap()
     .unwrap();
     assert_eq!(sel_no_tab["ok"], false);
+    assert_eq!(sel_no_tab["error"], "tab_not_found");
 
     // 12. accounts:remove clears defaultCoordinator!
     let removed = ipc_accounts_remove(ctx(), vec![json!({ "id": acct_id })])
@@ -900,4 +901,102 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
         .unwrap();
     assert_eq!(removed["ok"], true);
     assert_eq!(removed["clearedRoles"], json!(["defaultCoordinator"]));
+}
+
+#[tokio::test]
+async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let ctx = || test_ctx(profile.path().to_path_buf());
+
+    // 1. Corrupt `accounts.json`: MUST fail closed on read AND on every write, leaving the exact
+    // corrupt bytes untouched on disk (never silently treating it as `[]` and overwriting!).
+    let corrupt_accounts = b"{ \"version\": 1, \"accounts\": [ CORRUPT_JSON";
+    fs::write(reg.accounts_file(), corrupt_accounts).unwrap();
+
+    let list_err = reg.list().unwrap_err();
+    assert!(list_err.contains("corrupt accounts.json"));
+    let ipc_list_err = ipc_accounts_list(ctx(), vec![]).await.unwrap_err();
+    assert_eq!(ipc_list_err.code, "corrupt_accounts_store");
+
+    let add_api_res = reg.add_api(AddApiRequest {
+        backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+        label: "Should Fail".into(),
+        api_key: "sk-ant-corrupt-guard-123456".into(),
+        custom_base_url: None,
+    });
+    assert!(!add_api_res.ok);
+    assert!(
+        add_api_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("corrupt accounts.json")
+    );
+
+    let add_omp_res = reg.add_omp(AddOmpRequest {
+        label: "Should Fail OMP".into(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(!add_omp_res.ok);
+
+    let add_cli_res = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Should Fail CLI".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert_eq!(add_cli_res.status, "error");
+
+    let update_res = reg.update(UpdateAccountRequest {
+        id: "acc_any".into(),
+        label: Some("Nope".into()),
+        enabled: None,
+        custom_base_url: None,
+    });
+    assert!(!update_res.ok);
+
+    let verify_res = reg.verify("acc_any");
+    assert!(!verify_res.ok);
+
+    let remove_res = reg.remove("acc_any");
+    assert!(!remove_res.ok);
+
+    let orch_upd_res = reg.orchestration_update(OrchestrationConfig::default());
+    assert!(!orch_upd_res.ok);
+
+    // Exact corrupt bytes MUST remain untouched on disk.
+    assert_eq!(fs::read(reg.accounts_file()).unwrap(), corrupt_accounts);
+
+    // 2. Corrupt `orchestration.json` (with valid `accounts.json`): MUST fail closed without overwriting.
+    fs::remove_file(reg.accounts_file()).unwrap();
+    let reg2 = Arc::new(AccountRegistry::new(profile.path()));
+    let added = reg2.add_api(AddApiRequest {
+        backend: BackendId::DirectApi(DirectApiProvider::Google),
+        label: "Valid Account".into(),
+        api_key: "AIzaSyValidAccountForOrchCorrupt123".into(),
+        custom_base_url: None,
+    });
+    assert!(added.ok);
+    let acct_id = added.account.unwrap().id;
+
+    let corrupt_orch = b"{ \"version\": 1, \"config\": { BROKEN";
+    fs::write(reg2.orchestration_file(), corrupt_orch).unwrap();
+
+    let reg3 = AccountRegistry::new(profile.path());
+    let orch_err = reg3.orchestration_get().unwrap_err();
+    assert!(orch_err.contains("corrupt orchestration.json"));
+    let ipc_orch_err = ipc_orchestration_get(ctx(), vec![]).await.unwrap_err();
+    assert_eq!(ipc_orch_err.code, "corrupt_orchestration_store");
+
+    let upd_orch = reg3.orchestration_update(OrchestrationConfig::default());
+    assert!(!upd_orch.ok);
+    let rem_acct = reg3.remove(&acct_id);
+    assert!(!rem_acct.ok);
+
+    // Exact corrupt `orchestration.json` bytes MUST remain untouched on disk, and valid account preserved!
+    assert_eq!(fs::read(reg3.orchestration_file()).unwrap(), corrupt_orch);
+    assert_eq!(reg3.list().unwrap().accounts.len(), 1);
+    let _ = super::raw_profile_configured_flag();
 }

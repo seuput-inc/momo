@@ -1237,12 +1237,26 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
         "codex-thread-42"
     );
 
-    // R2-P1-6: Attempting to switch while a turn is actively running is explicitly rejected as busy.
+    // R2-P1-6: Attempting to switch while a turn is actively running is explicitly rejected as busy,
+    // including when re-selecting the already-active backend (busy guard runs BEFORE no-op check!).
     main.call(
         "feed",
         json!({"tab": "t-guard", "event": "events", "payload": [{"type": "agent_start"}]}),
     )
     .await;
+    let busy_same_reply = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabBackend",
+                "params": {"win": 1, "tab": "t-guard", "backend": codex, "now": 995}
+            }),
+        )
+        .await;
+    assert_eq!(busy_same_reply["ok"], false);
+    assert_eq!(busy_same_reply["error"]["code"], "busy");
+
     let busy_reply = main
         .exchange(
             "hub.call",
@@ -1296,9 +1310,8 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
 #[tokio::test]
 async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fast_in_lane_model_switch()
  {
-    let _lock = crate::ipc::TEST_LOCK.lock().await;
     let profile = tempfile::tempdir().unwrap();
-    let reg = std::sync::Arc::new(crate::accounts::AccountRegistry::new(profile.path()));
+    let reg = crate::accounts::registry_for_dir(profile.path());
     let acct1 = reg
         .add_api(crate::accounts::AddApiRequest {
             backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
@@ -1317,9 +1330,11 @@ async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fa
         })
         .account
         .unwrap();
-    crate::accounts::set_shared_registry_for_test(Some(std::sync::Arc::clone(&reg)));
 
-    let mut main = Main::start(json!({})).await;
+    let mut main = Main::start(json!({
+        "accountsDir": profile.path().to_string_lossy(),
+    }))
+    .await;
     let anthropic = json!({"kind": "direct_api", "provider": "anthropic"});
     let google = json!({"kind": "direct_api", "provider": "google"});
 
@@ -1350,6 +1365,26 @@ async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fa
         }),
     )
     .await;
+
+    // Missing tab is rejected explicitly with `tab_not_found` (never silently returns true).
+    let missing_tab = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabSelection",
+                "params": {
+                    "win": 1,
+                    "tab": "t-does-not-exist",
+                    "accountId": acct1.id,
+                    "modelId": "claude-opus-4-6",
+                    "now": 990
+                }
+            }),
+        )
+        .await;
+    assert_eq!(missing_tab["ok"], false);
+    assert_eq!(missing_tab["error"]["code"], "tab_not_found");
 
     // Unregistered account is rejected.
     let bad_acct = main
@@ -1404,12 +1439,51 @@ async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fa
         "direct:t-sel-1"
     );
 
-    // Busy-turn guard rejects switching while streaming.
+    // Busy-turn guard rejects switching while streaming — INCLUDING re-selecting the EXACT SAME
+    // (accountId, modelId) AND even when given an unknown account (busy runs BEFORE no-op & lookup!).
     main.call(
         "feed",
         json!({"tab": "t-sel", "event": "events", "payload": [{"type": "agent_start"}]}),
     )
     .await;
+    let busy_same = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabSelection",
+                "params": {
+                    "win": 1,
+                    "tab": "t-sel",
+                    "accountId": acct1.id,
+                    "modelId": "claude-opus-4-6",
+                    "now": 1_005
+                }
+            }),
+        )
+        .await;
+    assert_eq!(busy_same["ok"], false);
+    assert_eq!(busy_same["error"]["code"], "busy");
+
+    let busy_unknown = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabSelection",
+                "params": {
+                    "win": 1,
+                    "tab": "t-sel",
+                    "accountId": "acc_unknown",
+                    "modelId": "claude-opus-4-6",
+                    "now": 1_008
+                }
+            }),
+        )
+        .await;
+    assert_eq!(busy_unknown["ok"], false);
+    assert_eq!(busy_unknown["error"]["code"], "busy");
+
     let busy_res = main
         .exchange(
             "hub.call",
@@ -1452,8 +1526,82 @@ async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fa
     assert_eq!(layout_switched["tabs"][0]["backend"], google);
     assert_eq!(layout_switched["tabs"][0]["modelId"], "gemini-2.5-pro");
     assert!(layout_switched["tabs"][0].get("resumeHandle").is_none());
+}
 
-    crate::accounts::set_shared_registry_for_test(None);
+#[tokio::test]
+async fn zero_accounts_never_auto_spawns_stock_omp_and_emits_needs_account() {
+    let profile = tempfile::tempdir().unwrap();
+    let empty_reg = crate::accounts::registry_for_dir(profile.path());
+
+    let mut main = Main::start(json!({
+        "accountsDir": profile.path().to_string_lossy(),
+    }))
+    .await;
+    // Acquire an unbound tab (no backend, no accountId) with 0 registered accounts.
+    main.call(
+        "acquire",
+        json!({
+            "cwd": "/repo",
+            "win": 1,
+            "tab": "t-zero",
+            "kind": "agent",
+            "fresh": true,
+        }),
+    )
+    .await;
+
+    // MUST NEVER ask host to `"start"` (spawn stock OMP against host `~/.omp`).
+    assert_eq!(
+        main.asked.iter().filter(|(q, _)| q == "start").count(),
+        0,
+        "0-account profile must never auto-spawn stock OMP"
+    );
+
+    // Explicit `startTab` ALSO refuses to spawn stock OMP and returns `false`.
+    let started = main.call("startTab", json!({"tab": "t-zero"})).await;
+    assert_eq!(started, false);
+    assert_eq!(main.asked.iter().filter(|(q, _)| q == "start").count(), 0);
+
+    // Tab status/failure reports `needs_account`.
+    let status_pushed = main
+        .items
+        .iter()
+        .rev()
+        .find(|p| {
+            p["k"] == "send" && p["channel"] == "TAB_STATUS" && p["data"]["tabId"] == "t-zero"
+        })
+        .expect("TAB_STATUS emitted");
+    assert_eq!(status_pushed["data"]["status"], "error");
+    assert_eq!(status_pushed["data"]["code"], "needs_account");
+    assert_eq!(status_pushed["data"]["needsAccount"], true);
+
+    // Once the user explicitly registers an account and binds it to the tab via `setTabSelection`,
+    // `needs_account` clears and `startTab` proceeds normally!
+    let acct = empty_reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Google),
+            label: "Gemini".into(),
+            api_key: "AIzaSyZeroAccountUnlockTest12345".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let bound = main
+        .call(
+            "setTabSelection",
+            json!({
+                "win": 1,
+                "tab": "t-zero",
+                "accountId": acct.id,
+                "modelId": "gemini-2.5-pro",
+            }),
+        )
+        .await;
+    assert_eq!(bound, true);
+
+    let started_after = main.call("startTab", json!({"tab": "t-zero"})).await;
+    assert_eq!(started_after, true);
+    assert_eq!(main.asked.iter().filter(|(q, _)| q == "start").count(), 1);
 }
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {

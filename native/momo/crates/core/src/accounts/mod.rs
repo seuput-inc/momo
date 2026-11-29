@@ -9,8 +9,10 @@ pub mod store;
 mod tests;
 pub mod types;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 
 use crate::agent::types::BackendId;
 
@@ -34,6 +36,9 @@ pub use types::{
 
 static REGISTRY: LazyLock<RwLock<Option<Arc<AccountRegistry>>>> =
     LazyLock::new(|| RwLock::new(None));
+static BY_DIR: LazyLock<RwLock<HashMap<PathBuf, Weak<AccountRegistry>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+static PROFILE_CONFIGURED: AtomicBool = AtomicBool::new(false);
 
 /// Default `<userData>` directory when `ipc.start` has not yet configured one.
 pub fn default_user_data_dir() -> PathBuf {
@@ -60,22 +65,70 @@ pub fn default_user_data_dir() -> PathBuf {
     std::env::temp_dir().join("momo-accounts")
 }
 
+/// Returns the shared [`AccountRegistry`] for a specific `<userData>` directory, reusing any live
+/// instance for the same path so pool, lane, and IPC callers stay coherent without leaking temp dirs.
+pub fn registry_for_dir(user_data: &Path) -> Arc<AccountRegistry> {
+    if let Some(existing) = BY_DIR
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(user_data)
+        .and_then(Weak::upgrade)
+    {
+        return existing;
+    }
+    let mut map = BY_DIR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = map.get(user_data).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let reg = Arc::new(AccountRegistry::new(user_data));
+    map.insert(user_data.to_path_buf(), Arc::downgrade(&reg));
+    reg
+}
+
 /// Configures the shared process-wide [`AccountRegistry`] rooted at `<userData>`.
 pub fn configure_profile_dir(user_data: &Path) {
-    let reg = Arc::new(AccountRegistry::new(user_data));
+    let reg = registry_for_dir(user_data);
     let mut guard = REGISTRY
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *guard = Some(reg);
+    PROFILE_CONFIGURED.store(true, Ordering::Release);
 }
 
 /// Replaces the shared [`AccountRegistry`] (used by tests requiring an isolated temp profile).
+/// Does not flip `PROFILE_CONFIGURED` so unrelated parallel tests in the same binary are unaffected.
 #[cfg(test)]
 pub fn set_shared_registry_for_test(registry: Option<Arc<AccountRegistry>>) {
     let mut guard = REGISTRY
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *guard = registry;
+}
+
+/// Returns `true` once a profile `<userData>` directory has been explicitly configured
+/// via `ipc.start` and should enforce the zero-account OMP auto-spawn guard by default.
+///
+/// Under `#[cfg(test)]`, unrelated unit tests (such as `draft_pictures::tests`) call `ipc.start`
+/// with a temporary `userData` inside the shared test binary while legacy `pool::tests` and
+/// `sidecar::tests` run concurrently; tests that exercise the account guard opt in per-instance
+/// via `accountsDir` (`accounts_override`) without racing on process-global state.
+pub fn is_profile_configured() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        PROFILE_CONFIGURED.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn raw_profile_configured_flag() -> bool {
+    PROFILE_CONFIGURED.load(Ordering::Acquire)
 }
 
 /// Returns the shared process-wide [`AccountRegistry`].
@@ -96,6 +149,11 @@ pub fn shared_registry() -> Arc<AccountRegistry> {
 /// Returns `true` when an enabled account is registered in the active profile for `backend`.
 pub fn has_enabled_account_for(backend: BackendId) -> bool {
     shared_registry().has_enabled_account_for(backend)
+}
+
+/// Returns `true` when at least one enabled account is registered for any backend.
+pub fn has_any_enabled_account() -> bool {
+    shared_registry().has_any_enabled_account()
 }
 
 /// Resolves the decrypted API key for a registered, enabled Direct API account.

@@ -57,11 +57,7 @@ impl OrchestrationUpdateArg {
 
 fn registry_for(user_data: Option<&Path>) -> Arc<AccountRegistry> {
     if let Some(dir) = user_data {
-        let shared = super::shared_registry();
-        if shared.user_data() == dir {
-            return shared;
-        }
-        return Arc::new(AccountRegistry::new(dir));
+        return super::registry_for_dir(dir);
     }
     super::shared_registry()
 }
@@ -117,7 +113,10 @@ pub fn register(registry: &mut Registry) {
 pub(crate) fn ipc_accounts_list(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.list())
+        let list = reg
+            .list()
+            .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+        to_ipc_value(&list)
     })
 }
 
@@ -192,7 +191,10 @@ pub(crate) fn ipc_accounts_remove(ctx: IpcContext, args: Vec<Value>) -> Handled 
 pub(crate) fn ipc_orchestration_get(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.orchestration_get())
+        let orch = reg
+            .orchestration_get()
+            .map_err(|err| Fault::new("corrupt_orchestration_store", err))?;
+        to_ipc_value(&orch)
     })
 }
 
@@ -240,6 +242,24 @@ pub async fn apply_tab_selection(
         };
     }
 
+    let has_lane = crate::sidecar::has_live_lane(&req.tab_id);
+    let can_forward = ctx.is_some() && crate::ipc::tabs::is_connected();
+
+    if !has_lane && !can_forward {
+        return SetTabSelectionResponse {
+            ok: false,
+            error: Some("tab_not_found".to_owned()),
+        };
+    }
+
+    // Check busy state BEFORE resolving accounts or performing any no-op short-circuit.
+    if has_lane && crate::sidecar::is_lane_busy(&req.tab_id).await {
+        return SetTabSelectionResponse {
+            ok: false,
+            error: Some("busy".to_owned()),
+        };
+    }
+
     let resolved = match reg.resolve_session(&req.account_id) {
         Ok(resolved) => resolved,
         Err(err) => {
@@ -251,7 +271,7 @@ pub async fn apply_tab_selection(
     };
 
     let mut applied = false;
-    if crate::sidecar::has_live_lane(&req.tab_id) {
+    if has_lane {
         match crate::sidecar::set_tab_selection(
             &req.tab_id,
             resolved.account_id.clone(),
@@ -308,6 +328,12 @@ pub async fn apply_tab_selection(
                     error: Some("busy".to_owned()),
                 };
             }
+            Err(fault) if fault.code == "tab_not_found" => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("tab_not_found".to_owned()),
+                };
+            }
             Err(fault) if !applied => {
                 return SetTabSelectionResponse {
                     ok: false,
@@ -321,7 +347,7 @@ pub async fn apply_tab_selection(
     if !applied {
         return SetTabSelectionResponse {
             ok: false,
-            error: Some(format!("tab `{}` not found", req.tab_id)),
+            error: Some("tab_not_found".to_owned()),
         };
     }
 
@@ -334,7 +360,12 @@ pub async fn apply_tab_selection(
 // ---- core JSON-RPC methods ----
 
 fn rpc_accounts_list(_call: Call) -> Answer {
-    Box::pin(async move { Reply::json(&super::shared_registry().list()) })
+    Box::pin(async move {
+        let list = super::shared_registry()
+            .list()
+            .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
+        Reply::json(&list)
+    })
 }
 
 fn rpc_accounts_probe_host(call: Call) -> Answer {
@@ -410,7 +441,12 @@ fn rpc_accounts_remove(call: Call) -> Answer {
 }
 
 fn rpc_orchestration_get(_call: Call) -> Answer {
-    Box::pin(async move { Reply::json(&super::shared_registry().orchestration_get()) })
+    Box::pin(async move {
+        let orch = super::shared_registry()
+            .orchestration_get()
+            .map_err(|err| Fault::new("corrupt_orchestration_store", err))?;
+        Reply::json(&orch)
+    })
 }
 
 fn rpc_orchestration_update(call: Call) -> Answer {
