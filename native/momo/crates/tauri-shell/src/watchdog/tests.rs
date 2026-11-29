@@ -41,10 +41,12 @@ fn blocked_node_leaves_a_sampled_marker_before_it_can_recover() {
                 const { gate, path } = require('node:worker_threads').workerData;
                 const fs = require('node:fs');
                 const watcher = fs.watch(require('node:path').dirname(path), inspect);
+                const timer = setInterval(inspect, 100);
                 function inspect() {
                     let marker;
                     try { marker = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { return; }
                     if (!marker.machine) return;
+                    clearInterval(timer);
                     watcher.close();
                     Atomics.store(gate, 0, 1);
                     Atomics.notify(gate, 0);

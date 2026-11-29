@@ -12,6 +12,9 @@ inputs:
   components:
     description: Rust components to prepare before compiling.
     default: rustfmt, clippy
+  shared-key:
+    description: "Optional Swatinem/rust-cache shared-key so jobs compiling the same workspace and profile reuse one dependency cache."
+    default: ""
 
 runs:
   using: composite
@@ -36,3 +39,5 @@ runs:
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: ${{ inputs.workspaces }}
+        shared-key: ${{ inputs.shared-key }}
+        cache-on-failure: true

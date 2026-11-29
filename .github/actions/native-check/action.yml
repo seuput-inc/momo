@@ -5,20 +5,30 @@
 name: Check Momo's Rust
 description: cargo fmt (Linux), clippy with warnings denied and the workspace's tests, in native/momo.
 
-inputs:
-  test-cache-key:
-    description: "Exact key for rustc's test compilation state. Empty keeps the dependency-only cache."
-    default: ""
-outputs:
-  unsaved-test-cache-key:
-    description: "Key the caller may save after the tests pass on a miss."
-    value: ${{ steps.test-cache.outputs.cache-hit != 'true' && inputs.test-cache-key || '' }}
-
 runs:
   using: composite
   steps:
+    # Panic file:line locations come from `Location::caller()` at compile time (not DWARF), and no native/momo test
+    # inspects DWARF backtrace line tables. Disabling debuginfo and incremental builds eliminates 4+ GiB incremental
+    # state bloat and macOS DWARF/dSYM linker overhead with zero test or lint coverage loss.
+    # Windows MSVC only supports `split-debuginfo=packed`, so `split-debuginfo=off` is only set on non-Windows runners.
+    - name: Configure fast CI Cargo profiles
+      shell: bash
+      run: |
+        {
+          echo "CARGO_INCREMENTAL=0"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_PROFILE_TEST_DEBUG=0"
+          if [ "${RUNNER_OS:-}" != "Windows" ]; then
+            echo "CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off"
+            echo "CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off"
+          fi
+        } >> "$GITHUB_ENV"
+
     - id: toolchain
       uses: ./.github/actions/native-toolchain
+      with:
+        shared-key: native-check-debug0
 
     - name: cargo fmt
       if: runner.os == 'Linux'
@@ -32,19 +42,8 @@ runs:
       working-directory: native/momo
       run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-    # rust-cache restores dependencies but drops workspace crates. Keep only rustc's incremental state,
-    # never Cargo fingerprints, linked executables or test results. Cargo still builds and runs every test.
-    - id: test-cache
-      if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.test-cache-key != '' }}
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: native/momo/target/debug/incremental
-        key: ${{ inputs.test-cache-key }}
-
     - name: cargo test
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
       shell: bash
       working-directory: native/momo
-      env:
-        CARGO_INCREMENTAL: ${{ inputs.test-cache-key != '' && '1' || '0' }}
       run: cargo test --locked --workspace

@@ -1683,6 +1683,55 @@ describe("workflows", () => {
 		expect(pruneScript).not.toContain("jq -er '.keep | keys[]'");
 		expect(pruneScript).toContain("jq -r '.keep | keys[]'");
 	});
+
+	it("keeps native-check and native-toolchain configured for fast, zero-coverage-loss Rust CI", () => {
+		const nativeCheckText = actions.find(entry => entry.name === "actions/native-check")?.text ?? "";
+		const nativeCheck = parse(nativeCheckText) as {
+			runs: { steps: { name?: string; uses?: string; run?: string; with?: Record<string, unknown> }[] };
+		};
+		const steps = nativeCheck.runs.steps;
+		const profileIdx = steps.findIndex(step => step.name === "Configure fast CI Cargo profiles");
+		const toolchainIdx = steps.findIndex(step => step.uses === "./.github/actions/native-toolchain");
+		expect(profileIdx).toBeGreaterThan(-1);
+		expect(toolchainIdx).toBeGreaterThan(profileIdx);
+		const profileRun = steps[profileIdx]?.run ?? "";
+		expect(profileRun).toContain("CARGO_INCREMENTAL=0");
+		expect(profileRun).toContain("CARGO_PROFILE_DEV_DEBUG=0");
+		expect(profileRun).toContain("CARGO_PROFILE_TEST_DEBUG=0");
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion matched as written
+		expect(profileRun).toContain('if [ "${RUNNER_OS:-}" != "Windows" ]; then');
+		expect(profileRun).toContain("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off");
+		expect(profileRun).toContain("CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off");
+		expect(steps[toolchainIdx]?.with?.["shared-key"]).toBe("native-check-debug0");
+		// Full fmt, clippy, and workspace test coverage remains intact.
+		const runs = steps.map(step => step.run ?? "");
+		expect(runs).toContain("cargo fmt --all --check");
+		expect(runs).toContain("cargo clippy --locked --workspace --all-targets -- -D warnings");
+		expect(runs).toContain("cargo test --locked --workspace");
+
+		const nativeToolchainText = actions.find(entry => entry.name === "actions/native-toolchain")?.text ?? "";
+		const nativeToolchain = parse(nativeToolchainText) as {
+			inputs?: Record<string, unknown>;
+			runs: { steps: { uses?: string; with?: Record<string, unknown> }[] };
+		};
+		expect(nativeToolchain.inputs).toHaveProperty("shared-key");
+		const rustCache = nativeToolchain.runs.steps.find(step => step.uses?.startsWith("Swatinem/rust-cache@"));
+		expect(rustCache?.with?.["cache-on-failure"]).toBe(true);
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched as written
+		expect(rustCache?.with?.["shared-key"]).toBe("${{ inputs.shared-key }}");
+
+		// mac-checks.yml delegates cleanly to native-check without forcing CARGO_INCREMENTAL=1.
+		const macChecks = parse(workflows.find(entry => entry.name === "mac-checks.yml")?.text ?? "") as {
+			jobs: Record<
+				string,
+				{ env?: Record<string, string>; steps?: { uses?: string; with?: Record<string, unknown> }[] }
+			>;
+		};
+		expect(macChecks.jobs.native?.env).toBeUndefined();
+		const nativeStep = macChecks.jobs.native?.steps?.find(step => step.uses === "./.github/actions/native-check");
+		expect(nativeStep).toBeDefined();
+		expect(nativeStep?.with).toBeUndefined();
+	});
 });
 
 /**

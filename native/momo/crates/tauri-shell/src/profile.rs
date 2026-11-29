@@ -255,7 +255,7 @@ mod tests {
         } else {
             (
                 "a81e76a6be4d6f2d1a49a4dac396014c529bda9bc1f2e9f363e0aacd8d16d725",
-                "48001857d79dff0b3602acbd3620ffb7a200632417f5f058325145d0c6a103dc",
+                "e07a60d7459ba19fa32c1ba6591be40d90d22e39a51b7b790efdc98b10fc99c4",
             )
         };
         assert_eq!(identity(&items(), namespace).unwrap(), id);

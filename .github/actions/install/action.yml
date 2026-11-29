@@ -138,6 +138,8 @@ runs:
 
     - if: (inputs.native || inputs.electron) == 'true' && (steps.native-cache.outputs.cache-hit != 'true' || steps.policy-cache.outputs.cache-hit != 'true')
       uses: ./.github/actions/native-toolchain
+      with:
+        shared-key: native-bin
 
     - name: Prepare the shell policy fixture for Vitest
       if: (inputs.native || inputs.electron) == 'true'

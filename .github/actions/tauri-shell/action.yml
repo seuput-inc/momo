@@ -27,6 +27,7 @@ runs:
         workspaces: |
           native/momo/crates/tauri-shell
           native/momo/crates/shell-preview
+        shared-key: tauri-shell
     - name: Build the Tauri shell and rollback launcher
       if: steps.shell-cache.outputs.cache-hit != 'true'
       shell: bash
