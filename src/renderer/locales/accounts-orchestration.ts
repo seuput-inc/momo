@@ -84,6 +84,11 @@ export const accountsOrchestrationEn = {
 	"accounts.wizard.baseUrlRequired": "Enter a base URL for this OpenAI-compatible endpoint.",
 	"accounts.wizard.addFailed": "Couldn't add account",
 	"accounts.wizard.added": "Added {label}",
+	"accounts.wizard.pendingTitle": "Waiting for sign-in",
+	"accounts.wizard.pendingDesc": "Complete sign-in for {label} in your browser or terminal, then return here.",
+	"accounts.wizard.openAuthUrl": "Open sign-in page",
+	"accounts.wizard.cancelLogin": "Cancel sign-in",
+	"accounts.wizard.loginCancelled": "Sign-in cancelled",
 
 	"orchestration.loading": "Loading orchestration settings",
 	"orchestration.roles.title": "Model roles",
@@ -131,8 +136,8 @@ export const accountsOrchestrationEn = {
 	"modelPicker.noAccountsDesc": "Connect a CLI, API key, or OMP account to choose a Coordinator model.",
 	"modelPicker.addAccount": "Add account",
 	"modelPicker.orchestrationSettings": "Orchestration",
-	"modelPicker.busySwitchHint": "Finish or stop the running turn before switching accounts.",
-	"modelPicker.switchBusy": "Can't switch accounts while a turn is running",
+	"modelPicker.busySwitchHint": "Finish or stop the running turn before changing models.",
+	"modelPicker.switchBusy": "Can't change models while a turn is running",
 	"input.connectAccount": "Connect account",
 } as const;
 
@@ -214,6 +219,11 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"accounts.wizard.baseUrlRequired": "OpenAI 호환 엔드포인트의 기본 URL을 입력해 주세요.",
 	"accounts.wizard.addFailed": "계정을 추가하지 못했어요",
 	"accounts.wizard.added": "{label} 계정을 추가했어요",
+	"accounts.wizard.pendingTitle": "로그인을 기다리고 있어요",
+	"accounts.wizard.pendingDesc": "브라우저나 터미널에서 {label} 로그인을 마친 뒤 여기로 돌아와 주세요.",
+	"accounts.wizard.openAuthUrl": "로그인 페이지 열기",
+	"accounts.wizard.cancelLogin": "로그인 취소",
+	"accounts.wizard.loginCancelled": "로그인을 취소했어요",
 
 	"orchestration.loading": "오케스트레이션 설정을 불러오는 중이에요",
 	"orchestration.roles.title": "역할별 모델",
@@ -259,7 +269,7 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"modelPicker.noAccountsDesc": "조율 모델을 고르려면 CLI, API 키 또는 OMP 계정을 먼저 연결해 주세요.",
 	"modelPicker.addAccount": "계정 추가",
 	"modelPicker.orchestrationSettings": "오케스트레이션",
-	"modelPicker.busySwitchHint": "계정을 바꾸려면 진행 중인 턴이 끝나거나 중단한 뒤 다시 시도해 주세요.",
-	"modelPicker.switchBusy": "턴이 진행 중일 때는 계정을 바꿀 수 없어요",
+	"modelPicker.busySwitchHint": "실행 중인 턴을 마치거나 중단한 뒤에 모델을 바꿀 수 있어요.",
+	"modelPicker.switchBusy": "턴이 진행 중일 때는 모델을 바꿀 수 없어요",
 	"input.connectAccount": "계정 연결하기",
 };

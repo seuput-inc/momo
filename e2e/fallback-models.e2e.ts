@@ -41,7 +41,11 @@ async function openBlock(page: Page) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 	await settings.locator('[data-settings-section="orchestration"]').click();
-	const block = page.locator("#settings-orchestration-fallback, #settings-models-fallback");
+	const advanced = settings.locator("#settings-orchestration details").first();
+	if ((await advanced.count()) > 0 && !(await advanced.evaluate(el => (el as HTMLDetailsElement).open))) {
+		await advanced.locator("summary").click();
+	}
+	const block = page.locator("#settings-models-fallback");
 	await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 	await block.scrollIntoViewIfNeeded();
 	return block;

@@ -119,6 +119,12 @@ describe("agent-backends shared wire contract", () => {
 				label: "OpenAI API",
 			},
 			{
+				wire: { kind: "direct_api", provider: "google" },
+				id: { kind: "direct_api", provider: "google" },
+				canonical: "google",
+				label: "Google Gemini API",
+			},
+			{
 				wire: { kind: "direct_api", provider: "open_router" },
 				id: { kind: "direct_api", provider: "open_router" },
 				canonical: "openrouter",

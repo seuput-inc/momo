@@ -1122,16 +1122,27 @@ const appStartup = app.whenReady().then(async () => {
 		scratch: sessionScratch,
 		endSpinning: () => prefsStore().get(END_SPINNING_ON_CLOSED_OUTPUT_PREF) !== false,
 	});
+	const secretBox: SecretBox = {
+		available: () => safeStorage.isEncryptionAvailable(),
+		blocked: () => (keychainWouldAskForTests ? KEYCHAIN_WOULD_ASK : safeStorageUnavailableReason()),
+		encrypt: text => safeStorage.encryptString(text),
+		decrypt: data => safeStorage.decryptString(data),
+	};
 	const accountsStore = new AccountsStore({
 		userDataDir: app.getPath("userData"),
+		secretBox,
 		legacyPrefs: () => ({
 			[DEFAULT_AGENT_BACKEND_PREF]: prefsStore().get(DEFAULT_AGENT_BACKEND_PREF),
 			firstRunComplete: prefsStore().get("firstRunComplete"),
+			lastSeenVersion: prefsStore().get("lastSeenVersion"),
+			sidebar: prefsStore().get(SIDEBAR_PREFS_KEY),
 		}),
+		hasPriorMomoHistory: () => readSavedTabLayouts().length > 0,
 	});
 	const createLocalSidecar = localSidecarFactory({
 		bridgeDir,
 		hasRegisteredAccounts: () => accountsStore.hasEnabledAccounts(),
+		defaultCoordinatorSelection: () => accountsStore.defaultCoordinatorSelection(),
 		defaultBackend: () =>
 			accountsStore.defaultCoordinatorBackend() ??
 			(accountsStore.hasEnabledAccounts()
@@ -2352,12 +2363,6 @@ const appStartup = app.whenReady().then(async () => {
 		},
 		remember: (device, reservationId) => devices.remember(device, reservationId),
 	});
-	const secretBox: SecretBox = {
-		available: () => safeStorage.isEncryptionAvailable(),
-		blocked: () => (keychainWouldAskForTests ? KEYCHAIN_WOULD_ASK : safeStorageUnavailableReason()),
-		encrypt: text => safeStorage.encryptString(text),
-		decrypt: data => safeStorage.decryptString(data),
-	};
 	// The owner's mailboxes for email routines; each password is kept encrypted by the OS keystore (mail-accounts.ts).
 	mailAccounts = new MailAccounts({
 		dir: app.getPath("userData"),

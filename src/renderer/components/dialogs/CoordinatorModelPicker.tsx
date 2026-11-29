@@ -71,6 +71,10 @@ interface CoordinatorOption {
 	model: AccountModelDescriptor;
 }
 
+function optionKeyFor(accountId: string, model: AccountModelDescriptor): string {
+	return `${accountId}:${model.subProvider ?? ""}:${model.id}`;
+}
+
 export function CoordinatorModelPicker() {
 	const t = useT();
 	const runtimeTabId = useRuntimeTabId();
@@ -173,7 +177,7 @@ export function CoordinatorModelPicker() {
 		() =>
 			grouped.flatMap(({ account, models }) =>
 				models.map(model => ({
-					key: `${account.id}:${model.id}`,
+					key: optionKeyFor(account.id, model),
 					account,
 					model,
 				})),
@@ -192,8 +196,7 @@ export function CoordinatorModelPicker() {
 
 	const selectOption = useCallback(
 		async (option: CoordinatorOption) => {
-			const crossAccount = currentSelection != null && currentSelection.accountId !== option.account.id;
-			if (isStreaming && crossAccount) {
+			if (isStreaming) {
 				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
 				return;
 			}
@@ -234,7 +237,7 @@ export function CoordinatorModelPicker() {
 				setSwitchingKey(null);
 			}
 		},
-		[close, currentSelection, effectiveTabId, isStreaming, recordTabSelection, t],
+		[close, effectiveTabId, isStreaming, recordTabSelection, t],
 	);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -267,7 +270,7 @@ export function CoordinatorModelPicker() {
 				.join(" · ")
 		: "";
 
-	const showBusyHint = isStreaming && activeAccounts.length > 1;
+	const showBusyHint = isStreaming && activeAccounts.length > 0;
 	const waiting = loading && !loaded && activeAccounts.length === 0;
 
 	return (
@@ -370,8 +373,6 @@ export function CoordinatorModelPicker() {
 						grouped.map(({ account, models }) => {
 							const identity = accountIdentitySubtitle(account);
 							const groupLabel = identity ? `${account.label} · ${identity}` : account.label;
-							const crossAccountLocked =
-								isStreaming && currentSelection != null && currentSelection.accountId !== account.id;
 							return (
 								<OptionGroup
 									action={<Badge variant="default">{t(KIND_BADGE_KEY[account.kind])}</Badge>}
@@ -380,19 +381,22 @@ export function CoordinatorModelPicker() {
 									label={groupLabel}
 								>
 									{models.map(model => {
-										const key = `${account.id}:${model.id}`;
+										const key = optionKeyFor(account.id, model);
 										const optionIndex = indexByKey.get(key);
 										const isActive = optionIndex !== undefined && optionIndex === activeIndex;
 										const isCurrent =
-											currentSelection?.accountId === account.id && currentSelection.modelId === model.id;
+											currentSelection?.accountId === account.id &&
+											currentSelection.modelId === model.id &&
+											(currentSelection.subProvider ?? null) === (model.subProvider ?? null);
 										const subMarkId = model.subProvider ?? ipcBackendProviderMarkId(account.backend);
 										return (
 											<OptionRow
 												active={isActive}
 												data-model-account-id={account.id}
 												data-model-option
+												data-model-sub-provider={model.subProvider ?? undefined}
 												data-option-index={optionIndex}
-												disabled={switchingKey !== null || crossAccountLocked}
+												disabled={switchingKey !== null || isStreaming}
 												id={optionIndex === undefined ? undefined : `${listboxId}-option-${optionIndex}`}
 												key={key}
 												onClick={() => void selectOption({ key, account, model })}

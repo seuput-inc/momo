@@ -48,6 +48,10 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly cwd: string;
 	readonly kind: "agent" | "chat";
 	readonly backend?: IpcAgentBackendId;
+	/** Registered account id currently bound to this tab, when selected via accounts. */
+	readonly accountId?: string;
+	/** True while the tab is deferred waiting for the user to register a first account (0 accounts). */
+	readonly needsAccount?: boolean;
 	readonly wslTabTag?: string;
 	readonly rpcClient: Pick<RpcClient, "command"> | null;
 	readonly processAlive: boolean;
@@ -72,6 +76,20 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	restart(cwd?: string, resumeSessionPath?: string): void;
 	/** Local sidecars only: switch execution backend and reopen the core lane on the new backend. */
 	switchBackend?(backend: IpcAgentBackendId): void;
+	/**
+	 * Local sidecars only: apply a full `(accountId, backend, model, isolated env)` selection.
+	 * Reopens/starts the lane when deferred, switching backends, or changing accounts; updates
+	 * selection metadata in place when already live on the same account and backend.
+	 * Returns `true` when the lane was reopened/started (`set_model` does not need to run separately).
+	 */
+	applyAccountSelection?(selection: {
+		accountId: string;
+		backend: IpcAgentBackendId;
+		model?: string;
+		env?: Record<string, string>;
+		/** Set false to stage metadata before `sidecarPool.setTabBackend` triggers `switchBackend`. */
+		reopen?: boolean;
+	}): boolean;
 	/** Local sidecars only: adopt a newly detected non-OMP default backend if this fresh tab was waiting on OMP. */
 	adoptDefaultBackend?(backend: IpcAgentBackendId): boolean;
 	/** Local sidecars only: stop the omp of an idle tab and read asleep; the next start resumes its session (`idle-release.ts`). */

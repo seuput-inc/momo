@@ -253,6 +253,10 @@ for (const language of ["en", "ko"] as const)
 					const settings = page.locator("[data-settings-page]");
 					await expect(settings).toBeVisible();
 					await settings.locator('[data-settings-section="orchestration"]').click();
+					const advanced = settings.locator("#settings-orchestration details").first();
+					if ((await advanced.count()) > 0 && !(await advanced.evaluate(el => (el as HTMLDetailsElement).open))) {
+						await advanced.locator("summary").click();
+					}
 					const roles = settings.locator("#settings-models-roles");
 					await expect(roles.locator("[data-setting-row]").first()).toBeVisible();
 					// Account state and quota arrive a moment after the rows.

@@ -142,26 +142,22 @@ describe("Settings for a tab on a paired host", () => {
 		expect(
 			query(`[data-settings-device-switch] [data-settings-device="${HOST_ID}"]`)?.getAttribute("aria-selected"),
 		).toBe("true");
-		expect(["general", "appearance", "keyboard"].map(navTag)).toEqual([true, true, true]);
+		expect(["general", "appearance", "keyboard", "accounts", "orchestration"].map(navTag)).toEqual([
+			true,
+			true,
+			true,
+			true,
+			true,
+		]);
 		// The narrow nav keeps its labels whole: the tag there is the device icon, named for screen readers.
 		expect(query('[data-settings-nav="appearance"] [data-this-device-tag]')?.getAttribute("aria-label")).toBe(
 			"This device",
 		);
-		expect(
-			[
-				"accounts",
-				"orchestration",
-				"agent",
-				"tools",
-				"permissions",
-				"workspace",
-				"connections",
-				"updates",
-				"advanced",
-			].some(navTag),
-		).toBe(false);
-		expect(query('[data-settings-nav="accounts"]')?.getAttribute("data-settings-scope")).toBe("host");
-		expect(query('[data-settings-nav="orchestration"]')?.getAttribute("data-settings-scope")).toBe("host");
+		expect(["agent", "tools", "permissions", "workspace", "connections", "updates", "advanced"].some(navTag)).toBe(
+			false,
+		);
+		expect(query('[data-settings-nav="accounts"]')?.getAttribute("data-settings-scope")).toBe("app");
+		expect(query('[data-settings-nav="orchestration"]')?.getAttribute("data-settings-scope")).toBe("app");
 		// The section header says whose settings these are only while a paired host's tab is focused.
 		expect(query("[data-settings-section-scope]")?.getAttribute("data-settings-section-scope")).toBe("app");
 		// An app section renders as usual, with no offline notice.
@@ -170,12 +166,12 @@ describe("Settings for a tab on a paired host", () => {
 
 	it("shows an offline notice in place of the host's sections, without the omp connection banner", async () => {
 		focusTab(HOST_ID, "offline");
-		await openSettings("models");
+		await openSettings("agent");
 		const notice = query("[data-host-offline]");
 		expect(notice?.textContent).toContain("Studio is offline");
 		expect(notice?.textContent).toContain("These settings live on Studio. They show again once it reconnects.");
 		expect(query("[data-settings-connection-notice]")).toBeNull();
-		expect(query("#settings-models-accounts")).toBeNull();
+		expect(query("#setting-steeringMode")).toBeNull();
 	});
 
 	it("names the scope of each group in a mixed section", async () => {

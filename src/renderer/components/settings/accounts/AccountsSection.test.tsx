@@ -183,4 +183,112 @@ describe("AccountsSection", () => {
 		expect(container?.textContent).toContain("Claude Work");
 		expect(container?.textContent).toContain("Gemini API");
 	});
+
+	it("handles pending CLI sign-in with authUrl and Cancel calling accounts:add-cli-cancel", async () => {
+		const openExternal = vi.fn(async () => {});
+		const addCliStart = vi.fn(async () => ({
+			loginId: "login_pending_42",
+			account: null,
+			authUrl: "https://example.invalid/oauth/start",
+			status: "pending" as const,
+			error: null,
+		}));
+		const addCliCancel = vi.fn(async () => ({ ok: true }));
+		Reflect.set(window, "omp", {
+			system: { openExternal },
+			accounts: {
+				list: vi.fn(async () => ({ accounts: [], revision: 1 })),
+				probeHost: vi.fn(async () => ({
+					clis: [
+						{
+							backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+							installed: true,
+							version: "2.0.0",
+							hasExistingHostLogin: false,
+						},
+					],
+					ompInstalled: false,
+					ompVersion: null,
+				})),
+				addCliStart,
+				addCliCancel,
+			},
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+
+		// Open Add Account modal -> choose Provider CLI -> click Fresh Login.
+		(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+		(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+		(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+
+		expect(addCliStart).toHaveBeenCalledTimes(1);
+		const pendingEl = document.body.querySelector('[data-add-account-step="pending"]');
+		expect(pendingEl).not.toBeNull();
+		expect(pendingEl?.getAttribute("data-pending-login-id")).toBe("login_pending_42");
+		expect(document.body.querySelector("[data-wizard-auth-url-text]")?.textContent).toBe(
+			"https://example.invalid/oauth/start",
+		);
+
+		// Open authUrl button calls system.openExternal.
+		(document.body.querySelector("[data-wizard-open-auth-url]") as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+		expect(openExternal).toHaveBeenCalledWith("https://example.invalid/oauth/start");
+
+		// Cancel button calls addCliCancel with loginId and exits pending state.
+		(document.body.querySelector("[data-wizard-cancel-pending]") as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+		expect(addCliCancel).toHaveBeenCalledWith({ loginId: "login_pending_42" });
+		expect(document.body.querySelector('[data-add-account-step="pending"]')).toBeNull();
+	});
+
+	it("applies cross-window accounts:changed push events and prunes disabled accounts", async () => {
+		let onChangedCb: ((payload: { accounts: RegisteredAccount[]; revision: number }) => void) | null = null;
+		const acct: RegisteredAccount = {
+			id: "acct_sync_1",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "google" },
+			label: "Gemini Sync",
+			enabled: true,
+			identity: null,
+			storage: { kind: "encrypted_secret" },
+			customBaseUrl: null,
+			cachedModels: [{ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google" }],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(async () => ({ accounts: [acct], revision: 1 })),
+				onChanged: vi.fn((cb: (payload: { accounts: RegisteredAccount[]; revision: number }) => void) => {
+					onChangedCb = cb;
+					return () => {};
+				}),
+			},
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+		useAccountsStore.getState().recordTabSelection("tab-1", {
+			accountId: "acct_sync_1",
+			modelId: "gemini-2.5-pro",
+			subProvider: null,
+		});
+		expect(useAccountsStore.getState().selectionByTab["tab-1"]?.accountId).toBe("acct_sync_1");
+
+		// Another window disables the account and main broadcasts `accounts:changed`.
+		await act(async () => {
+			onChangedCb?.({ accounts: [{ ...acct, enabled: false }], revision: 2 });
+		});
+		expect(useAccountsStore.getState().accounts[0]?.enabled).toBe(false);
+		expect(useAccountsStore.getState().selectionByTab["tab-1"]).toBeUndefined();
+	});
 });

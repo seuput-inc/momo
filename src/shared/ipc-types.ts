@@ -3141,10 +3141,14 @@ export interface OmpApi {
 		update(request: AccountsUpdateRequest): Promise<AccountMutationResponse>;
 		verify(request: AccountsVerifyRequest): Promise<AccountMutationResponse>;
 		remove(request: AccountsRemoveRequest): Promise<AccountsRemoveResponse>;
+		/** Cross-window sync push when accounts change in any window. */
+		onChanged?(callback: (payload: AccountsListResponse) => void): () => void;
 	};
 	/** Multi-account orchestration role assignments & failover chains (direct `Route::Core` after Rust merge). */
 	orchestration: {
 		get(): Promise<OrchestrationGetResponse>;
 		update(request: OrchestrationUpdateRequest): Promise<OrchestrationUpdateResponse>;
+		/** Cross-window sync push when orchestration config changes in any window. */
+		onChanged?(callback: (payload: OrchestrationGetResponse) => void): () => void;
 	};
 }

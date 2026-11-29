@@ -10,8 +10,8 @@
  * - OMP runtime: isolated profile or existing host OMP config.
  */
 
-import { ArrowLeft, Cpu, Download, KeyRound, ShieldCheck, Terminal } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowLeft, Cpu, Download, ExternalLink, KeyRound, ShieldCheck, Terminal } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { type AccountRuntimeKind, ipcBackendDisplayName, ipcBackendsEqual } from "../../../../shared/account-channels";
 import type { AccountsProbeHostResponse } from "../../../../shared/accounts";
 import type { BackendId } from "../../../../shared/agent-backends";
@@ -19,7 +19,15 @@ import { useT } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { toast } from "../../../stores/toast";
 import { BackendMark } from "../../agent-backends/BackendMark";
-import { Badge, Banner, Button, Card, Input, ListRow, Modal } from "../../common";
+import { Badge, Banner, Button, Card, Input, ListRow, Modal, Spinner } from "../../common";
+
+interface PendingCliLoginState {
+	loginId: string;
+	authUrl: string | null;
+	label: string;
+	backend: BackendId;
+	knownAccountIds: ReadonlySet<string>;
+}
 
 export interface AddAccountModalProps {
 	open: boolean;
@@ -43,12 +51,15 @@ const API_BACKENDS: readonly BackendId[] = [
 
 export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps) {
 	const t = useT();
+	const accounts = useAccountsStore(state => state.accounts);
+	const loadAccounts = useAccountsStore(state => state.load);
 	const probeHost = useAccountsStore(state => state.probeHost);
 	const addCliStart = useAccountsStore(state => state.addCliStart);
+	const addCliCancel = useAccountsStore(state => state.addCliCancel);
 	const addApi = useAccountsStore(state => state.addApi);
 	const addOmp = useAccountsStore(state => state.addOmp);
 
-	const [step, setStep] = useState<"category" | "configure">("category");
+	const [step, setStep] = useState<"category" | "configure" | "pending">("category");
 	const [category, setCategory] = useState<AccountRuntimeKind>("provider_cli");
 	const [selectedBackend, setSelectedBackend] = useState<BackendId>(CLI_BACKENDS[0]);
 	const [label, setLabel] = useState("");
@@ -56,6 +67,8 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const [customBaseUrl, setCustomBaseUrl] = useState("");
 	const [ompMode, setOmpMode] = useState<"isolated" | "existing_host">("isolated");
 	const [probe, setProbe] = useState<AccountsProbeHostResponse | null>(null);
+	const [pendingLogin, setPendingLogin] = useState<PendingCliLoginState | null>(null);
+	const [cancellingLogin, setCancellingLogin] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -67,6 +80,8 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		setApiKey("");
 		setCustomBaseUrl("");
 		setOmpMode("isolated");
+		setPendingLogin(null);
+		setCancellingLogin(false);
 		let cancelled = false;
 		void probeHost()
 			.then(result => {
@@ -77,6 +92,62 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			cancelled = true;
 		};
 	}, [open, probeHost]);
+
+	// While an interactive CLI sign-in is pending, watch the store (and poll) for completion.
+	useEffect(() => {
+		if (!open || !pendingLogin) return;
+		const completed = accounts.find(
+			account =>
+				!pendingLogin.knownAccountIds.has(account.id) &&
+				ipcBackendsEqual(account.backend, pendingLogin.backend) &&
+				account.label === pendingLogin.label,
+		);
+		if (completed) {
+			setPendingLogin(null);
+			toast({ variant: "success", message: t("accounts.wizard.added", { label: completed.label }) });
+			onAdded?.(completed.id);
+			onClose();
+			return;
+		}
+		const timer = setInterval(() => {
+			void loadAccounts(true);
+		}, 1500);
+		return () => clearInterval(timer);
+	}, [accounts, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
+
+	const cancelPendingLogin = useCallback(
+		async (closeAfter: boolean) => {
+			if (!pendingLogin) {
+				if (closeAfter) onClose();
+				return;
+			}
+			const loginId = pendingLogin.loginId;
+			setCancellingLogin(true);
+			try {
+				await addCliCancel(loginId);
+			} catch {
+				// Best-effort cancel; always unblock the modal.
+			} finally {
+				setCancellingLogin(false);
+				setPendingLogin(null);
+				if (closeAfter) {
+					onClose();
+				} else {
+					setStep("configure");
+					toast({ variant: "info", message: t("accounts.wizard.loginCancelled") });
+				}
+			}
+		},
+		[addCliCancel, onClose, pendingLogin, t],
+	);
+
+	const handleClose = useCallback(() => {
+		if (pendingLogin) {
+			void cancelPendingLogin(true);
+			return;
+		}
+		onClose();
+	}, [cancelPendingLogin, onClose, pendingLogin]);
 
 	const chooseCategory = (next: AccountRuntimeKind) => {
 		setCategory(next);
@@ -100,12 +171,25 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const submitCli = async (mode: "fresh_login" | "import_host") => {
 		setSubmitting(true);
 		setError(null);
+		const resolvedLabel = label.trim() || ipcBackendDisplayName(selectedBackend);
+		const knownAccountIds = new Set(useAccountsStore.getState().accounts.map(account => account.id));
 		try {
 			const res = await addCliStart({
 				backend: selectedBackend,
-				label: label.trim() || ipcBackendDisplayName(selectedBackend),
+				label: resolvedLabel,
 				mode,
 			});
+			if (res.status === "pending") {
+				setPendingLogin({
+					loginId: res.loginId,
+					authUrl: res.authUrl ?? null,
+					label: resolvedLabel,
+					backend: selectedBackend,
+					knownAccountIds,
+				});
+				setStep("pending");
+				return;
+			}
 			if (res.status === "error" || !res.account) {
 				setError(res.error ?? t("accounts.wizard.addFailed"));
 				return;
@@ -177,7 +261,16 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	return (
 		<Modal
 			footer={
-				step === "configure" ? (
+				step === "pending" ? (
+					<Button
+						data-wizard-cancel-pending
+						loading={cancellingLogin}
+						onClick={() => void cancelPendingLogin(false)}
+						variant="secondary"
+					>
+						{t("accounts.wizard.cancelLogin")}
+					</Button>
+				) : step === "configure" ? (
 					<>
 						<Button
 							disabled={submitting}
@@ -191,7 +284,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 							{t("common.back")}
 						</Button>
 						<span className="flex-1" />
-						<Button disabled={submitting} onClick={onClose} variant="ghost">
+						<Button disabled={submitting} onClick={handleClose} variant="ghost">
 							{t("common.cancel")}
 						</Button>
 						{category === "provider_cli" ? (
@@ -225,17 +318,56 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 						)}
 					</>
 				) : (
-					<Button onClick={onClose} variant="ghost">
+					<Button onClick={handleClose} variant="ghost">
 						{t("common.cancel")}
 					</Button>
 				)
 			}
-			onClose={onClose}
+			onClose={handleClose}
 			open={open}
 			size="md"
 			title={t("accounts.wizard.title")}
 		>
-			{step === "category" ? (
+			{step === "pending" && pendingLogin ? (
+				<div
+					className="flex flex-col gap-3.5"
+					data-add-account-step="pending"
+					data-pending-login-id={pendingLogin.loginId}
+				>
+					<Card className="flex flex-col items-center gap-3 text-center" padding="lg" radius="lg">
+						<Spinner size="md" />
+						<div className="flex flex-col gap-1">
+							<p className="text-sc-sm font-medium text-(--sc-text)">{t("accounts.wizard.pendingTitle")}</p>
+							<p className="text-sc-xs text-(--sc-text-secondary)">
+								{t("accounts.wizard.pendingDesc", { label: pendingLogin.label })}
+							</p>
+						</div>
+						{pendingLogin.authUrl && (
+							<div className="flex w-full flex-col items-center gap-2 pt-1">
+								<Button
+									data-wizard-open-auth-url
+									icon={<ExternalLink />}
+									onClick={() => {
+										if (pendingLogin.authUrl) {
+											void window.omp?.system?.openExternal?.(pendingLogin.authUrl)?.catch(() => undefined);
+										}
+									}}
+									size="sm"
+									variant="primary"
+								>
+									{t("accounts.wizard.openAuthUrl")}
+								</Button>
+								<code
+									className="max-w-full truncate rounded-md bg-(--sc-bg-elevated) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
+									data-wizard-auth-url-text
+								>
+									{pendingLogin.authUrl}
+								</code>
+							</div>
+						)}
+					</Card>
+				</div>
+			) : step === "category" ? (
 				<div className="flex flex-col gap-2" data-add-account-step="category">
 					<p className="text-sc-sm text-(--sc-text-secondary)">{t("accounts.wizard.chooseType")}</p>
 					<Card className="divide-y divide-(--sc-divider)" padding="none" radius="lg">

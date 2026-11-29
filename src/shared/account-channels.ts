@@ -22,6 +22,10 @@ export const ORCHESTRATION_GET = "orchestration:get";
 export const ORCHESTRATION_UPDATE = "orchestration:update";
 export const TABS_SET_SELECTION = "tabs:set-selection";
 
+/** Main → renderer cross-window sync push channels. */
+export const ACCOUNTS_CHANGED = "accounts:changed";
+export const ORCHESTRATION_CHANGED = "orchestration:changed";
+
 export const ACCOUNT_IPC_CHANNELS = [
 	ACCOUNTS_LIST,
 	ACCOUNTS_PROBE_HOST,
@@ -36,6 +40,8 @@ export const ACCOUNT_IPC_CHANNELS = [
 	ORCHESTRATION_UPDATE,
 	TABS_SET_SELECTION,
 ] as const;
+
+export const ACCOUNT_IPC_EVENTS = [ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED] as const;
 
 export type AccountRuntimeKind = "provider_cli" | "direct_api" | "omp";
 

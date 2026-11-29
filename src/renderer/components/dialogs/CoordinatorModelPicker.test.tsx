@@ -152,9 +152,14 @@ describe("CoordinatorModelPicker", () => {
 		expect(document.body.querySelector('[data-account-model-group="acct_disabled"]')).toBeNull();
 		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
 
-		// Cross-account option is disabled while streaming.
+		// ALL options (same-account AND cross-account) are disabled while streaming.
+		const personalOption = document.body.querySelector(
+			'[data-model-account-id="acct_personal"]',
+		) as HTMLButtonElement | null;
 		const workOption = document.body.querySelector('[data-model-account-id="acct_work"]') as HTMLButtonElement | null;
+		expect(personalOption).not.toBeNull();
 		expect(workOption).not.toBeNull();
+		expect(personalOption?.disabled).toBe(true);
 		expect(workOption?.disabled).toBe(true);
 		expect(setSelection).not.toHaveBeenCalled();
 
@@ -166,5 +171,69 @@ describe("CoordinatorModelPicker", () => {
 		});
 		expect(useUiStore.getState().destination).toBe("settings");
 		expect(useUiStore.getState().settingsTab).toBe("orchestration");
+	});
+
+	it("disambiguates two OMP sub-providers sharing the same model id", async () => {
+		const setSelection = vi.fn(async () => ({ ok: true, error: null }));
+		const ompAccount: RegisteredAccount = {
+			id: "acct_omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			label: "OMP Main",
+			enabled: true,
+			identity: null,
+			storage: { kind: "omp_profile", isolated: true },
+			customBaseUrl: null,
+			cachedModels: [
+				{
+					id: "claude-sonnet-4-6",
+					name: "Claude Sonnet 4.6",
+					provider: "omp",
+					subProvider: "anthropic",
+					contextWindow: 200_000,
+				},
+				{
+					id: "claude-sonnet-4-6",
+					name: "Claude Sonnet 4.6",
+					provider: "omp",
+					subProvider: "bedrock",
+					contextWindow: 200_000,
+				},
+			],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [ompAccount], revision: 1 })) },
+			orchestration: {
+				get: vi.fn(async () => ({
+					config: {
+						...emptyOrchestrationConfig(),
+						defaultCoordinator: {
+							accountId: "acct_omp",
+							modelId: "claude-sonnet-4-6",
+							subProvider: "bedrock",
+						},
+					},
+					revision: 1,
+				})),
+			},
+			tabs: { setSelection },
+		});
+		useTabsStore.setState({ activeTabId: "tab-omp" });
+		useUiStore.setState({ modelPickerOpen: true });
+
+		await mount();
+		await act(async () => {});
+
+		const options = [...document.body.querySelectorAll("[data-model-option]")] as HTMLElement[];
+		expect(options).toHaveLength(2);
+		expect(options[0]?.getAttribute("data-model-sub-provider")).toBe("anthropic");
+		expect(options[1]?.getAttribute("data-model-sub-provider")).toBe("bedrock");
+		expect(options[0]?.id).not.toBe(options[1]?.id);
+		expect(options[0]?.getAttribute("aria-selected")).toBe("false");
+		expect(options[1]?.getAttribute("aria-selected")).toBe("true");
 	});
 });

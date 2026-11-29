@@ -14,11 +14,13 @@ import {
 	ACCOUNTS_ADD_CLI_CANCEL,
 	ACCOUNTS_ADD_CLI_START,
 	ACCOUNTS_ADD_OMP,
+	ACCOUNTS_CHANGED,
 	ACCOUNTS_LIST,
 	ACCOUNTS_PROBE_HOST,
 	ACCOUNTS_REMOVE,
 	ACCOUNTS_UPDATE,
 	ACCOUNTS_VERIFY,
+	ORCHESTRATION_CHANGED,
 	ORCHESTRATION_GET,
 	ORCHESTRATION_UPDATE,
 	TABS_SET_SELECTION,
@@ -153,7 +155,9 @@ export type IpcChannel =
 	| typeof ACCOUNTS_REMOVE
 	| typeof ORCHESTRATION_GET
 	| typeof ORCHESTRATION_UPDATE
-	| typeof TABS_SET_SELECTION;
+	| typeof TABS_SET_SELECTION
+	| typeof ACCOUNTS_CHANGED
+	| typeof ORCHESTRATION_CHANGED;
 
 type RequestDirection = "invoke" | "send";
 
@@ -727,4 +731,6 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[ORCHESTRATION_GET]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ORCHESTRATION_UPDATE]: { dir: "invoke", permission: "settings-write", mode: "pass" },
 	[TABS_SET_SELECTION]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[ACCOUNTS_CHANGED]: { dir: "push", mode: "pass" },
+	[ORCHESTRATION_CHANGED]: { dir: "push", mode: "pass" },
 };

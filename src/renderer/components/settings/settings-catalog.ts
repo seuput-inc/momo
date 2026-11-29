@@ -49,8 +49,9 @@ export const SECTION_SCOPE: Record<SettingsSectionId, "app" | "host" | "mixed"> 
 	general: "app",
 	appearance: "app",
 	keyboard: "app",
-	accounts: "host",
-	orchestration: "host",
+	// Accounts and orchestration live on this computer until remote host account routing exists.
+	accounts: "app",
+	orchestration: "app",
 	permissions: "host",
 	agent: "host",
 	tools: "host",

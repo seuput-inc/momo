@@ -12,7 +12,9 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { formatShortcut } from "../../../lib/keymap";
+import { useAccountsStore } from "../../../stores/accounts";
 import { useModelStore } from "../../../stores/model";
+import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
@@ -329,6 +331,74 @@ describe("model chip", () => {
 		expect(chip().hasAttribute("data-model-standin")).toBe(false);
 		expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Fable 5.2");
 		expect(chip().querySelector(".sr-only")?.textContent).not.toContain("GPT-6.1 SOL");
+	});
+
+	it("does not flash stale host/OMP models while accounts are loading and shows model name first when disambiguating 1:N accounts", async () => {
+		const prevOmp = (window as unknown as { omp: Record<string, unknown> }).omp;
+		let resolveList: ((value: { accounts: unknown[]; revision: number }) => void) | null = null;
+		const listPromise = new Promise<{ accounts: unknown[]; revision: number }>(resolve => {
+			resolveList = resolve;
+		});
+		const twoClaudeAccounts = [
+			{
+				id: "acct_personal",
+				kind: "provider_cli" as const,
+				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+				label: "Claude Personal",
+				enabled: true,
+				identity: null,
+				storage: { kind: "managed_cli_home" as const, isolated: true },
+				customBaseUrl: null,
+				cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+				status: { state: "ready" as const },
+				createdAtMs: 1,
+				updatedAtMs: 1,
+				lastVerifiedAtMs: 1,
+			},
+			{
+				id: "acct_work",
+				kind: "provider_cli" as const,
+				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+				label: "Claude Work",
+				enabled: true,
+				identity: null,
+				storage: { kind: "managed_cli_home" as const, isolated: true },
+				customBaseUrl: null,
+				cachedModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic" }],
+				status: { state: "ready" as const },
+				createdAtMs: 2,
+				updatedAtMs: 2,
+				lastVerifiedAtMs: 2,
+			},
+		];
+		Reflect.set(window, "omp", {
+			...prevOmp,
+			accounts: { list: vi.fn(() => listPromise) },
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+		useAccountsStore.getState().reset();
+		useOrchestrationStore.getState().reset();
+		// Stale model sitting in useModelStore before accounts resolve must NOT flash.
+		useModelStore.setState({
+			model: { provider: "anthropic", id: "claude-fable-5-2", name: "Claude Fable 5.2" },
+			availableThinkingLevels: [],
+		});
+		try {
+			await render();
+			const chip = () => container.querySelector("button[data-model-chip]") as unknown as HTMLElement;
+			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe(translate("input.chooseModel"));
+
+			// Resolve accounts: pill renders model name FIRST before account label (`Sonnet 4.6 · Claude Personal`).
+			await act(async () => {
+				resolveList?.({ accounts: twoClaudeAccounts, revision: 1 });
+				await listPromise;
+			});
+			expect(chip().querySelector(".omp-composer-model-label")?.textContent).toBe("Sonnet 4.6 · Claude Personal");
+		} finally {
+			Reflect.set(window, "omp", prevOmp);
+			useAccountsStore.getState().reset();
+			useOrchestrationStore.getState().reset();
+		}
 	});
 });
 

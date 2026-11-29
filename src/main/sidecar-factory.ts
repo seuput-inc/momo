@@ -134,8 +134,21 @@ export interface LocalSidecarDeps {
 	/** Saved default execution backend for new local tabs when none is specified explicitly. */
 	defaultBackend?: () => IpcAgentBackendId | undefined;
 	/**
+	 * Resolved Coordinator default selection (`accountId`, `backend`, `modelSpec`, isolated `env`)
+	 * from `AccountsStore` / `OrchestrationConfig` for new local tabs.
+	 */
+	defaultCoordinatorSelection?: () =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				env: Record<string, string>;
+		  }
+		| undefined;
+	/**
 	 * When supplied and returning `false` (0 registered accounts on a fresh install),
-	 * never auto-adopt host-detected CLIs or ambient backends.
+	 * never auto-adopt host-detected CLIs or ambient backends, and defer sidecar startup
+	 * (`needs_account`) until the user registers an account.
 	 */
 	hasRegisteredAccounts?: () => boolean;
 	/** Unified detected default backend from machine setup when no explicit user pref is set. */
@@ -212,7 +225,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 	return (cwd, kind, fresh, origin, web, botChat, itemWorkerTab, parent, restoredWslTag, backend, resumeHandle) => {
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
 		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
-		const savedDefault = deps.defaultBackend?.();
+		const coordinatorSelection =
+			hasRegisteredAccounts === false || !fresh || origin || web || botChat || backend
+				? undefined
+				: deps.defaultCoordinatorSelection?.();
+		const savedDefault = coordinatorSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault =
 			hasRegisteredAccounts === false ? undefined : (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
 		const effectiveBackend = resolveEffectiveBackend(backend, {
@@ -224,7 +241,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			detectedDefault,
 			hasRegisteredAccounts,
 		});
+		const deferUntilAccount =
+			hasRegisteredAccounts === false && !effectiveBackend && fresh && !origin && !web && !botChat;
 		const resolveInitialBackend =
+			!deferUntilAccount &&
 			effectiveBackend === undefined &&
 			hasRegisteredAccounts !== false &&
 			fresh &&
@@ -265,6 +285,14 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			: deps.sessionFree;
 		const sc: SidecarManager = new SidecarManager({
 			...(effectiveBackend ? { backend: effectiveBackend } : {}),
+			...(deferUntilAccount ? { deferUntilAccount: true } : {}),
+			...(coordinatorSelection
+				? {
+						accountId: coordinatorSelection.accountId,
+						model: coordinatorSelection.modelSpec,
+						accountEnv: coordinatorSelection.env,
+					}
+				: {}),
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined ? { resumeHandle } : {}),
 			itemWorkerTab,
@@ -286,7 +314,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					: { ...resolution, error: ompFailureText(resolution.reason) };
 			},
 			bridgeDir,
-			...hostOptionsFor(effectiveBackend, restoredWslTag),
+			...(deferUntilAccount ? {} : hostOptionsFor(effectiveBackend, restoredWslTag)),
 			recomputeHostOptions: nextBackend => hostOptionsFor(nextBackend),
 			builtinMcp: async () => {
 				// The control tools' skill loads with them; the tools themselves follow the switch live (hostTools).

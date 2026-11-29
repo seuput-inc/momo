@@ -9,11 +9,13 @@ import {
 	ACCOUNTS_ADD_CLI_CANCEL,
 	ACCOUNTS_ADD_CLI_START,
 	ACCOUNTS_ADD_OMP,
+	ACCOUNTS_CHANGED,
 	ACCOUNTS_LIST,
 	ACCOUNTS_PROBE_HOST,
 	ACCOUNTS_REMOVE,
 	ACCOUNTS_UPDATE,
 	ACCOUNTS_VERIFY,
+	ORCHESTRATION_CHANGED,
 	ORCHESTRATION_GET,
 	ORCHESTRATION_UPDATE,
 	TABS_SET_SELECTION,
@@ -1089,12 +1091,16 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(ACCOUNTS_VERIFY, request) as Promise<AccountMutationResponse>,
 			remove: (request: AccountsRemoveRequest) =>
 				transport.invoke(ACCOUNTS_REMOVE, request) as Promise<AccountsRemoveResponse>,
+			onChanged: (callback: (payload: AccountsListResponse) => void) =>
+				subscribe<AccountsListResponse>(ACCOUNTS_CHANGED, callback),
 		},
 
 		orchestration: {
 			get: () => transport.invoke(ORCHESTRATION_GET) as Promise<OrchestrationGetResponse>,
 			update: (request: OrchestrationUpdateRequest) =>
 				transport.invoke(ORCHESTRATION_UPDATE, request) as Promise<OrchestrationUpdateResponse>,
+			onChanged: (callback: (payload: OrchestrationGetResponse) => void) =>
+				subscribe<OrchestrationGetResponse>(ORCHESTRATION_CHANGED, callback),
 		},
 	};
 }

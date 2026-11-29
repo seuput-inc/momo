@@ -283,6 +283,15 @@ export interface SidecarOptions {
 	fresh?: boolean;
 	/** Execution backend for this tab; omitted defaults to stock OMP in Rust `sidecar.open`. */
 	backend?: IpcAgentBackendId;
+	/** Registered account id bound to this tab (Account-First multi-account isolation). */
+	accountId?: string;
+	/** Per-account isolated environment overrides merged into spawn env (never sent over IPC). */
+	accountEnv?: Record<string, string>;
+	/**
+	 * When true (clean-slate 0 registered accounts), refuse to open a lane or spawn stock OMP
+	 * against the host environment; hold in `waiting` (`needs_account`) until an account is bound.
+	 */
+	deferUntilAccount?: boolean;
 	/** Backend-neutral resume handle persisted across hibernation and restarts. */
 	resumeHandle?: unknown;
 	/** Optional model identifier for non-OMP backends. */
@@ -853,6 +862,9 @@ export class SidecarManager extends EventEmitter {
 	#pendingDefaultBackend: boolean;
 	#resolvingDefaultBackend = false;
 	#resolveBackendToken = 0;
+	#deferUntilAccount: boolean;
+	#accountId: string | undefined;
+	#accountEnv: Record<string, string> | undefined;
 	/** The user's own environment turned stock's automatic titles off for this spawn (see AutoTitleSettings). */
 	#titleSuppressed = false;
 	/** Last session identity `get_state` reported; null when a session change made it unknown. */
@@ -880,7 +892,11 @@ export class SidecarManager extends EventEmitter {
 				this.#botLaunch = { id: botChatId, port: botChatPort, path: botChatSessionPath ?? null };
 		} else this.#options = options;
 		this.#isNew = options.fresh === true;
-		this.#pendingDefaultBackend = options.backend === undefined && options.resolveInitialBackend !== undefined;
+		this.#deferUntilAccount = options.deferUntilAccount === true;
+		this.#accountId = options.accountId;
+		this.#accountEnv = options.accountEnv ? { ...options.accountEnv } : undefined;
+		this.#pendingDefaultBackend =
+			!this.#deferUntilAccount && options.backend === undefined && options.resolveInitialBackend !== undefined;
 		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
 		listen();
 	}
@@ -910,8 +926,58 @@ export class SidecarManager extends EventEmitter {
 		return this.#options.backend;
 	}
 
+	get accountId(): string | undefined {
+		return this.#accountId;
+	}
+
+	get needsAccount(): boolean {
+		return this.#deferUntilAccount;
+	}
+
+	applyAccountSelection(selection: {
+		accountId: string;
+		backend: IpcAgentBackendId;
+		model?: string;
+		env?: Record<string, string>;
+		reopen?: boolean;
+	}): boolean {
+		if (this.#disposed) return false;
+		const wasDeferred = this.#deferUntilAccount;
+		const prevBackend = this.#options.backend;
+		const backendChanged =
+			prevBackend === undefined ||
+			prevBackend.kind !== selection.backend.kind ||
+			(prevBackend.kind !== "omp" &&
+				selection.backend.kind !== "omp" &&
+				prevBackend.provider !== selection.backend.provider);
+		const accountChanged = this.#accountId !== undefined && this.#accountId !== selection.accountId;
+		const nextEnv = selection.env ? { ...selection.env } : undefined;
+
+		this.#accountId = selection.accountId;
+		this.#accountEnv = nextEnv;
+		this.#options = {
+			...this.#options,
+			accountId: selection.accountId,
+			accountEnv: nextEnv,
+			...(selection.model !== undefined ? { model: selection.model } : {}),
+		};
+		if (selection.reopen === false) {
+			return false;
+		}
+		this.#deferUntilAccount = false;
+
+		if (wasDeferred || backendChanged || accountChanged || !this.#opened) {
+			this.switchBackend(selection.backend);
+			if (!this.#opened) this.start();
+			return true;
+		}
+		return false;
+	}
+
 	switchBackend(backend: IpcAgentBackendId): void {
 		if (this.#disposed) return;
+		const wasDeferred = this.#deferUntilAccount;
+		this.#deferUntilAccount = false;
 		const wasResolving = this.#resolvingDefaultBackend;
 		this.#pendingDefaultBackend = false;
 		if (this.#resolvingDefaultBackend) {
@@ -926,6 +992,7 @@ export class SidecarManager extends EventEmitter {
 		this.#options = {
 			...this.#options,
 			backend,
+			deferUntilAccount: false,
 			resumeHandle: undefined,
 			wslProject: hostOptions.wslProject,
 			wslFallbackText: hostOptions.wslFallbackText,
@@ -937,7 +1004,7 @@ export class SidecarManager extends EventEmitter {
 		if (!this.#opened) {
 			this.#openGen += 1;
 			this.#lifecycleGen += 1;
-			if (wasResolving || this.#status === "starting") this.start();
+			if (wasResolving || wasDeferred || this.#status === "starting") this.start();
 			return;
 		}
 		const oldTab = this.#tab;
@@ -966,7 +1033,7 @@ export class SidecarManager extends EventEmitter {
 	 * backend detection settled and ended up waiting/errored without OMP installed.
 	 */
 	adoptDefaultBackend(backend: IpcAgentBackendId): boolean {
-		if (this.#disposed || backend.kind === "omp") return false;
+		if (this.#disposed || this.#deferUntilAccount || backend.kind === "omp") return false;
 		if (this.#options.backend !== undefined || !this.#isNew || this.#alive) return false;
 		if (this.#status !== "waiting" && this.#status !== "error") return false;
 		this.switchBackend(backend);
@@ -996,6 +1063,11 @@ export class SidecarManager extends EventEmitter {
 
 	start(): void {
 		if (this.#disposed) return;
+		if (this.#deferUntilAccount) {
+			// Strict clean-slate gate: 0 registered accounts must NEVER open a lane or spawn stock OMP.
+			this.#setStatus("waiting", { message: "needs_account" });
+			return;
+		}
 		if (this.#resolvingDefaultBackend) return;
 		if (this.#pendingDefaultBackend && this.#options.resolveInitialBackend) {
 			const resolve = this.#options.resolveInitialBackend;
@@ -1817,6 +1889,7 @@ export class SidecarManager extends EventEmitter {
 				),
 				...owned,
 				...this.#options.controlEnv?.(),
+				...(this.#accountEnv ?? {}),
 				// Stock sets it for the agent's tool calls only; one inherited from the shell Momo was started in (a dev
 				// run from a session's shell) would make the person's `!` commands look like an agent's to the gh guard.
 				PI_TOOL_CALL_ID: "",
@@ -2216,6 +2289,10 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (cwd) this.#options = { ...this.#options, cwd };
 		if (this.#disposed) return;
+		if (this.#deferUntilAccount && !resumeSessionPath) {
+			this.#setStatus("waiting", { message: "needs_account" });
+			return;
+		}
 		this.#pendingDefaultBackend = false;
 		if (this.#resolvingDefaultBackend) {
 			this.#resolvingDefaultBackend = false;
@@ -2283,6 +2360,10 @@ export class SidecarManager extends EventEmitter {
 	 */
 	async wake(): Promise<{ woke: boolean; status: SidecarStatus; sessionPath?: string; cwd: string } | null> {
 		if (this.#disposed) return null;
+		if (this.#deferUntilAccount) {
+			this.#setStatus("waiting", { message: "needs_account" });
+			return { woke: false, status: "waiting", cwd: this.#options.cwd };
+		}
 		this.#ensureOpen();
 		const openGen = this.#openGen;
 		const wakeGen = ++this.#lifecycleGen;

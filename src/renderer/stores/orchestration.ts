@@ -1,6 +1,6 @@
 /**
  * Renderer Zustand store for Orchestration roles (Coordinator, Worker, Review, Fast Helper)
- * and Multi-Account Failover chains.
+ * and Multi-Account Failover chains, with cross-window live sync.
  */
 
 import { create } from "zustand";
@@ -9,6 +9,7 @@ import type {
 	AccountModelRef,
 	FallbackTrigger,
 	OrchestrationConfig,
+	OrchestrationGetResponse,
 	OrchestrationRoleKey,
 	OrchestrationUpdateResponse,
 } from "../../shared/orchestration";
@@ -21,6 +22,8 @@ export interface OrchestrationStoreState {
 	saving: boolean;
 	error: string | null;
 	load(force?: boolean): Promise<OrchestrationConfig>;
+	/** Apply a fresh snapshot pushed from main (cross-window sync). */
+	applySnapshot(snapshot: OrchestrationGetResponse): void;
 	save(config: OrchestrationConfig): Promise<OrchestrationUpdateResponse>;
 	setRole(role: OrchestrationRoleKey, ref: AccountModelRef | null): Promise<OrchestrationUpdateResponse>;
 	setFallbackEnabled(enabled: boolean): Promise<OrchestrationUpdateResponse>;
@@ -34,6 +37,20 @@ function orchestrationApi() {
 	return typeof window !== "undefined" ? window.omp?.orchestration : undefined;
 }
 
+let boundOnChanged: NonNullable<ReturnType<typeof orchestrationApi>>["onChanged"] | undefined;
+let unsubscribeOrchestrationSync: (() => void) | null = null;
+
+function ensureOrchestrationSync(): void {
+	const onChanged = orchestrationApi()?.onChanged;
+	if (!onChanged) return;
+	if (boundOnChanged === onChanged && unsubscribeOrchestrationSync) return;
+	unsubscribeOrchestrationSync?.();
+	boundOnChanged = onChanged;
+	unsubscribeOrchestrationSync = onChanged(snapshot => {
+		useOrchestrationStore.getState().applySnapshot(snapshot);
+	});
+}
+
 export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) => ({
 	config: emptyOrchestrationConfig(),
 	revision: 0,
@@ -42,25 +59,30 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 	saving: false,
 	error: null,
 
+	applySnapshot: snapshot => {
+		set({
+			config: snapshot.config,
+			revision: snapshot.revision,
+			loaded: true,
+			loading: false,
+			error: null,
+		});
+	},
+
 	load: async (force = false) => {
 		const api = orchestrationApi();
 		if (!api) {
 			set({ loaded: true, loading: false });
 			return get().config;
 		}
+		ensureOrchestrationSync();
 		if (get().loaded && !force && !get().error) {
 			return get().config;
 		}
 		set({ loading: true, error: null });
 		try {
 			const res = await api.get();
-			set({
-				config: res.config,
-				revision: res.revision,
-				loaded: true,
-				loading: false,
-				error: null,
-			});
+			get().applySnapshot(res);
 			return res.config;
 		} catch (cause) {
 			set({
@@ -75,6 +97,7 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 	save: async nextConfig => {
 		const api = orchestrationApi();
 		if (!api) return { ok: false, error: "Orchestration API unavailable" };
+		ensureOrchestrationSync();
 		set({ saving: true, error: null });
 		try {
 			const res = await api.update({ config: nextConfig });
@@ -147,6 +170,9 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 	},
 
 	reset: () => {
+		unsubscribeOrchestrationSync?.();
+		unsubscribeOrchestrationSync = null;
+		boundOnChanged = undefined;
 		set({
 			config: emptyOrchestrationConfig(),
 			revision: 0,

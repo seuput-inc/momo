@@ -2,8 +2,10 @@
  * Wire-contract types and `zod/mini` schemas for Momo's Account-First multi-account
  * registry (`crates/core/src/accounts/**` <-> TypeScript).
  *
- * Every field name and discriminated-union tag matches the frozen wire contract verbatim
- * (`serde(rename_all = "camelCase")`, enum variants `snake_case`).
+ * Every field name and discriminated-union tag matches the frozen Rust serde wire contract
+ * verbatim (`serde(rename_all = "camelCase")`, enum variants `snake_case`, and `BackendId`
+ * adjacent tagging `#[serde(tag = "kind", content = "provider", rename_all = "snake_case")]`
+ * including `{ kind: "direct_api", provider: "google" }` and unit `{ kind: "omp" }`).
  */
 
 import { z } from "zod/mini";
@@ -204,4 +206,29 @@ export function accountIdentitySubtitle(account: RegisteredAccount): string | nu
 		}
 	}
 	return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** Validate a wire `accounts:list` response against the exact Rust serde schema. */
+export function parseAccountsListResponse(raw: unknown): AccountsListResponse {
+	return AccountsListResponseSchema.parse(raw);
+}
+
+/** Validate a wire `accounts:probe-host` response against the exact Rust serde schema. */
+export function parseAccountsProbeHostResponse(raw: unknown): AccountsProbeHostResponse {
+	return AccountsProbeHostResponseSchema.parse(raw);
+}
+
+/** Validate a wire `accounts:add-cli-start` response against the exact Rust serde schema. */
+export function parseAccountsAddCliStartResponse(raw: unknown): AccountsAddCliStartResponse {
+	return AccountsAddCliStartResponseSchema.parse(raw);
+}
+
+/** Validate a wire account mutation response against the exact Rust serde schema. */
+export function parseAccountMutationResponse(raw: unknown): AccountMutationResponse {
+	return AccountMutationResponseSchema.parse(raw);
+}
+
+/** Validate a wire `accounts:remove` response against the exact Rust serde schema. */
+export function parseAccountsRemoveResponse(raw: unknown): AccountsRemoveResponse {
+	return AccountsRemoveResponseSchema.parse(raw);
 }

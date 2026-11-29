@@ -1,6 +1,6 @@
 /**
  * Renderer Zustand store for Account-First 1:N registered accounts and
- * per-tab Coordinator account/model selections.
+ * per-tab Coordinator account/model selections, with cross-window live sync.
  */
 
 import { create } from "zustand";
@@ -10,6 +10,7 @@ import type {
 	AccountsAddCliStartRequest,
 	AccountsAddCliStartResponse,
 	AccountsAddOmpRequest,
+	AccountsListResponse,
 	AccountsProbeHostResponse,
 	AccountsRemoveResponse,
 	AccountsUpdateRequest,
@@ -27,6 +28,8 @@ export interface AccountsStoreState {
 	selectionByTab: Record<string, AccountModelRef>;
 	/** Load registered accounts once (or force refresh). */
 	load(force?: boolean): Promise<RegisteredAccount[]>;
+	/** Apply a fresh snapshot pushed from main (cross-window sync), pruning selections for disabled/removed accounts. */
+	applySnapshot(snapshot: AccountsListResponse): void;
 	probeHost(): Promise<AccountsProbeHostResponse | null>;
 	addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
 	addCliCancel(loginId: string): Promise<boolean>;
@@ -48,6 +51,37 @@ export function hasAccountsApi(): boolean {
 	return Boolean(accountsApi());
 }
 
+function pruneSelectionByTab(
+	selectionByTab: Record<string, AccountModelRef>,
+	accounts: readonly RegisteredAccount[],
+): Record<string, AccountModelRef> {
+	const enabledIds = new Set(accounts.filter(account => account.enabled).map(account => account.id));
+	let changed = false;
+	const next: Record<string, AccountModelRef> = {};
+	for (const [tabId, ref] of Object.entries(selectionByTab)) {
+		if (enabledIds.has(ref.accountId)) {
+			next[tabId] = ref;
+		} else {
+			changed = true;
+		}
+	}
+	return changed ? next : selectionByTab;
+}
+
+let boundOnChanged: NonNullable<ReturnType<typeof accountsApi>>["onChanged"] | undefined;
+let unsubscribeAccountsSync: (() => void) | null = null;
+
+function ensureAccountsSync(): void {
+	const onChanged = accountsApi()?.onChanged;
+	if (!onChanged) return;
+	if (boundOnChanged === onChanged && unsubscribeAccountsSync) return;
+	unsubscribeAccountsSync?.();
+	boundOnChanged = onChanged;
+	unsubscribeAccountsSync = onChanged(snapshot => {
+		useAccountsStore.getState().applySnapshot(snapshot);
+	});
+}
+
 export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	accounts: [],
 	revision: 0,
@@ -56,25 +90,31 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	error: null,
 	selectionByTab: {},
 
+	applySnapshot: snapshot => {
+		set(state => ({
+			accounts: snapshot.accounts,
+			revision: snapshot.revision,
+			loaded: true,
+			loading: false,
+			error: null,
+			selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
+		}));
+	},
+
 	load: async (force = false) => {
 		const api = accountsApi();
 		if (!api) {
 			set({ loaded: true, loading: false });
 			return get().accounts;
 		}
+		ensureAccountsSync();
 		if (get().loaded && !force && !get().error) {
 			return get().accounts;
 		}
 		set({ loading: true, error: null });
 		try {
 			const result = await api.list();
-			set({
-				accounts: result.accounts,
-				revision: result.revision,
-				loaded: true,
-				loading: false,
-				error: null,
-			});
+			get().applySnapshot(result);
 			return result.accounts;
 		} catch (cause) {
 			set({
@@ -95,6 +135,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	addCliStart: async request => {
 		const api = accountsApi();
 		if (!api) return { loginId: "", status: "error", error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.addCliStart(request);
 		if (response.account) {
 			await get().load(true);
@@ -112,6 +153,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	addApi: async request => {
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.addApi(request);
 		if (response.ok) {
 			await get().load(true);
@@ -122,6 +164,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	addOmp: async request => {
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.addOmp(request);
 		if (response.ok) {
 			await get().load(true);
@@ -132,13 +175,18 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	updateAccount: async request => {
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.update(request);
 		if (response.ok && response.account) {
 			const updated = response.account;
-			set(state => ({
-				accounts: state.accounts.map(item => (item.id === updated.id ? updated : item)),
-				revision: state.revision + 1,
-			}));
+			set(state => {
+				const nextAccounts = state.accounts.map(item => (item.id === updated.id ? updated : item));
+				return {
+					accounts: nextAccounts,
+					revision: state.revision + 1,
+					selectionByTab: pruneSelectionByTab(state.selectionByTab, nextAccounts),
+				};
+			});
 		}
 		return response;
 	},
@@ -146,6 +194,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	verifyAccount: async id => {
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.verify({ id });
 		if (response.ok && response.account) {
 			const verified = response.account;
@@ -160,17 +209,15 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	removeAccount: async id => {
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		ensureAccountsSync();
 		const response = await api.remove({ id });
 		if (response.ok) {
 			set(state => {
-				const nextSelectionByTab: Record<string, AccountModelRef> = {};
-				for (const [tabId, ref] of Object.entries(state.selectionByTab)) {
-					if (ref.accountId !== id) nextSelectionByTab[tabId] = ref;
-				}
+				const nextAccounts = state.accounts.filter(item => item.id !== id);
 				return {
-					accounts: state.accounts.filter(item => item.id !== id),
+					accounts: nextAccounts,
 					revision: state.revision + 1,
-					selectionByTab: nextSelectionByTab,
+					selectionByTab: pruneSelectionByTab(state.selectionByTab, nextAccounts),
 				};
 			});
 		}
@@ -184,6 +231,9 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	},
 
 	reset: () => {
+		unsubscribeAccountsSync?.();
+		unsubscribeAccountsSync = null;
+		boundOnChanged = undefined;
 		set({
 			accounts: [],
 			revision: 0,

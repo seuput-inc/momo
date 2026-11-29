@@ -619,7 +619,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
 	registerSshToolsIpc();
-	registerAccountsIpc(ipc, { accountsStore: deps.accountsStore, sidecarPool: deps.sidecarPool });
+	registerAccountsIpc(ipc, {
+		accountsStore: deps.accountsStore,
+		sidecarPool: deps.sidecarPool,
+		broadcast: (channel, data) => {
+			broadcast(windowManager, channel, data);
+			for (const page of deps.webPages?.() ?? []) if (!page.isDestroyed()) page.webContents.send(channel, data);
+		},
+	});
 	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/sidecar.rs`).
 	const wslProjectIpc = createWslProjectIpc(deps, process.platform === "win32" ? app.getPath("userData") : null);

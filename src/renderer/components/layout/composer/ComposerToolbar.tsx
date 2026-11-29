@@ -217,9 +217,10 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	}, [accountsApi]);
 
 	const enabledRegistered = useMemo(() => accounts.filter(account => account.enabled), [accounts]);
+	const accountsPending = accountsApi && !accountsLoaded;
 	const noRegisteredAccounts = accountsApi && accountsLoaded && enabledRegistered.length === 0;
 	const activeCoordinator = useMemo(() => {
-		if (!accountsApi || enabledRegistered.length === 0) return null;
+		if (!accountsApi || !accountsLoaded || enabledRegistered.length === 0) return null;
 		const tabRef = activeTabId ? selectionByTab[activeTabId] : undefined;
 		const candidateRef = tabRef ?? defaultCoordinator ?? null;
 		const matchedAccount =
@@ -228,13 +229,17 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		if (!matchedAccount) return null;
 		const matchedModel =
 			(candidateRef && candidateRef.accountId === matchedAccount.id
-				? matchedAccount.cachedModels.find(item => item.id === candidateRef.modelId)
+				? (matchedAccount.cachedModels.find(
+						item =>
+							item.id === candidateRef.modelId &&
+							(item.subProvider ?? null) === (candidateRef.subProvider ?? null),
+					) ?? matchedAccount.cachedModels.find(item => item.id === candidateRef.modelId))
 				: undefined) ?? matchedAccount.cachedModels[0];
 		const backendKey = ipcBackendKey(matchedAccount.backend);
 		const disambiguate =
 			enabledRegistered.filter(account => ipcBackendKey(account.backend) === backendKey).length > 1;
 		return { account: matchedAccount, model: matchedModel ?? null, disambiguate };
-	}, [accountsApi, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
+	}, [accountsApi, accountsLoaded, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
 
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
 	const sttEnabled = useSettingsStore(s => s.sttEnabled);
@@ -248,40 +253,47 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const thinkingName = useThinkingName();
 	const micPress = useMicPress(onMic, onMicDown, onMicUp);
 	const supportsThinking = useModelStore(s => s.availableThinkingLevels.length > 0);
-	// While first-run setup runs, the live model is whatever omp fell back to
-	// (e.g. a tiny on-device model); show the neutral prompt instead.
-	const modelLabel = activeCoordinator
-		? activeCoordinator.model?.name || activeCoordinator.model?.id || activeCoordinator.account.label
-		: model && !settingUp
-			? model.name || model.id
-			: t("input.chooseModel");
+	// While first-run setup runs or the accounts registry is still loading, never flash a stale
+	// host/OMP model; show the neutral prompt until the registry resolves.
+	const modelLabel = accountsPending
+		? t("input.chooseModel")
+		: activeCoordinator
+			? activeCoordinator.model?.name || activeCoordinator.model?.id || activeCoordinator.account.label
+			: model && !settingUp && !accountsApi
+				? model.name || model.id
+				: t("input.chooseModel");
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
 	// alone, not the effort Auto picked; the tooltip, the accessible name and the picker keep both in full.
-	const chipProvider = activeCoordinator
-		? (() => {
-				const markId = ipcBackendProviderMarkId(activeCoordinator.account.backend);
-				return markId ? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) } : null;
-			})()
-		: model && !settingUp
-			? { id: model.provider, name: model.provider }
-			: null;
+	const chipProvider = accountsPending
+		? null
+		: activeCoordinator
+			? (() => {
+					const markId = ipcBackendProviderMarkId(activeCoordinator.account.backend);
+					return markId ? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) } : null;
+				})()
+			: model && !settingUp && !accountsApi
+				? { id: model.provider, name: model.provider }
+				: null;
 	const apiKeyRoute =
-		!activeCoordinator && chipProvider && modelProviderGroup(chipProvider.id) === "anthropic-api-key";
+		!activeCoordinator && !accountsApi && chipProvider && modelProviderGroup(chipProvider.id) === "anthropic-api-key";
 	const rawChipLabel = chipProvider
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;
+	// Show the model name FIRST so long account labels never truncate the active model in the closed pill.
 	const chipLabel = activeCoordinator?.disambiguate
-		? `${activeCoordinator.account.label} · ${rawChipLabel}`
+		? `${rawChipLabel} · ${activeCoordinator.account.label}`
 		: rawChipLabel;
 	const routeLabel = activeCoordinator
-		? `${activeCoordinator.account.label} · ${modelLabel}`
+		? `${modelLabel} · ${activeCoordinator.account.label}`
 		: apiKeyRoute
 			? t("modelPicker.apiModel", { model: modelLabel })
 			: modelLabel;
-	const hasActiveModel = Boolean(activeCoordinator || (model && !settingUp));
+	const hasActiveModel = Boolean(!accountsPending && (activeCoordinator || (model && !settingUp && !accountsApi)));
 	const thinking = useThinkingSelector();
 	const chipThinking = thinking === "auto" && supportsThinking ? t("input.thinking.name.auto") : thinkingName;
-	const chipIcon: ReactNode | null = noRegisteredAccounts ? (
+	const chipIcon: ReactNode | null = accountsPending ? (
+		<Cpu aria-hidden className="size-(--sc-icon-md)" />
+	) : noRegisteredAccounts ? (
 		<UserPlus aria-hidden className="size-(--sc-icon-md)" />
 	) : activeCoordinator?.account.backend.kind === "omp" ? (
 		<span className="omp-model-mark">
@@ -302,29 +314,34 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	) : null;
 	/** Said in the chip's tooltip and name while a fallback answers: the turn runs on it, the person's model stays. */
 	const standInLine =
-		standIn && !settingUp
+		standIn && !settingUp && !accountsPending
 			? t(isStreaming ? "input.modelStandIn" : "input.modelStoodIn", {
 					model: standIn.name || standIn.id,
 					chosen: modelLabel,
 				})
 			: null;
-	const modelTooltipContent = noRegisteredAccounts
-		? t("accounts.empty.description")
-		: activeCoordinator
-			? supportsThinking
-				? t("input.modelTooltipThinking", {
-						name: routeLabel,
-						id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
-						level: thinkingName,
-					})
-				: routeLabel
-			: model
-				? settingUp
-					? t("input.modelTooltip", { id: model.id })
-					: [t("input.modelTooltipThinking", { name: routeLabel, id: model.id, level: thinkingName }), standInLine]
-							.filter(Boolean)
-							.join(" · ")
-				: t("input.model");
+	const modelTooltipContent = accountsPending
+		? t("accounts.loading")
+		: noRegisteredAccounts
+			? t("accounts.empty.description")
+			: activeCoordinator
+				? supportsThinking
+					? t("input.modelTooltipThinking", {
+							name: routeLabel,
+							id: activeCoordinator.model?.id ?? activeCoordinator.account.id,
+							level: thinkingName,
+						})
+					: routeLabel
+				: model && !accountsApi
+					? settingUp
+						? t("input.modelTooltip", { id: model.id })
+						: [
+								t("input.modelTooltipThinking", { name: routeLabel, id: model.id, level: thinkingName }),
+								standInLine,
+							]
+								.filter(Boolean)
+								.join(" · ")
+					: t("input.model");
 	const slot = sendSlot({
 		// From the press on, not from the mic's opening: the finger's own mousedown follows on this button.
 		recording: dictationPhase === "starting" || dictationPhase === "recording",
