@@ -5200,42 +5200,24 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 		siblingPrep.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
 
-		// Deferred prompt_result with agentInvoked: false clears ONLY the matching dispatched token
-		// (or at most one when no id is present), preserving a second dispatched token AND preparing siblings.
-		const dispatchedOne = pool.beginPendingStart("tab-pending");
-		dispatchedOne.dispatch();
-		dispatchedOne.bind("gui-101");
-		const dispatchedTwo = pool.beginPendingStart("tab-pending");
-		dispatchedTwo.dispatch();
-		dispatchedTwo.bind("gui-102");
+		// Deferred prompt_result with agentInvoked: false clears ONLY a dispatched token whose bound
+		// request id exactly matches — never removing another dispatched token or falling back on missing/unmatched ids.
+		const dispatchedA = pool.beginPendingStart("tab-pending");
+		dispatchedA.dispatch("gui-m-101");
+		const dispatchedB = pool.beginPendingStart("tab-pending");
+		dispatchedB.dispatch("gui-m-102");
 		const stillPreparing = pool.beginPendingStart("tab-pending");
 
-		// Deliver 1 delayed prompt_result(agentInvoked=false) for gui-101 -> dispatchedTwo STILL blocks close!
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-101", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
-
-		// Stale/unrelated id must not clear dispatchedTwo (bound to gui-102).
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-stale", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
-
-		// Cancel stillPreparing first, then verify dispatchedTwo STILL blocks until its own prompt_result arrives.
+		// Deliver B's early prompt_result(agentInvoked=false) plus id-less and unmatched frames -> A stays protected!
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-102", agentInvoked: false });
+		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
 		stillPreparing.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
 		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
-		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-102", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
 
-		// Also verify id-less prompt_result(agentInvoked=false) with 2 dispatched tokens removes at most ONE.
-		const anonOne = pool.beginPendingStart("tab-pending");
-		anonOne.dispatch();
-		const anonTwo = pool.beginPendingStart("tab-pending");
-		anonTwo.dispatch();
-		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
-		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
-		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
 		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
 	});

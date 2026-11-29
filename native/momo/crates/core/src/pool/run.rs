@@ -94,16 +94,6 @@ impl RunState {
         }
     }
 
-    /// Bind an existing pending-start token to its wire RPC request id once the response carries it.
-    pub(crate) fn bind_pending_start(&mut self, token: u64, request_id: String) -> bool {
-        if let Some(entry) = self.pending_starts.get_mut(&token) {
-            entry.request_id = Some(request_id);
-            true
-        } else {
-            false
-        }
-    }
-
     /// Release only the specific pending-start token for a settled/rejected request.
     pub(crate) fn cancel_pending_start(&mut self, token: u64) -> bool {
         self.pending_starts.remove(&token).is_some()
@@ -114,25 +104,17 @@ impl RunState {
         self.pending_starts.retain(|_, entry| !entry.dispatched);
     }
 
-    /// Clear AT MOST ONE dispatched pending start for a delayed `prompt_result(agentInvoked=false)`:
-    /// matches `request_id` when bound, otherwise removes at most one unbound/oldest dispatched token — never all.
+    /// Clear ONLY a dispatched pending start whose bound `request_id` exactly equals `request_id`.
+    /// Never falls back to removing an arbitrary/oldest token when `request_id` is absent or unmatched.
     pub(crate) fn clear_prompt_no_agent(&mut self, request_id: Option<&str>) -> bool {
-        let target = if let Some(id) = request_id {
-            self.pending_starts
-                .iter()
-                .find(|(_, entry)| entry.dispatched && entry.request_id.as_deref() == Some(id))
-                .or_else(|| {
-                    self.pending_starts
-                        .iter()
-                        .find(|(_, entry)| entry.dispatched && entry.request_id.is_none())
-                })
-                .map(|(&token, _)| token)
-        } else {
-            self.pending_starts
-                .iter()
-                .find(|(_, entry)| entry.dispatched)
-                .map(|(&token, _)| token)
+        let Some(id) = request_id.filter(|id| !id.is_empty()) else {
+            return false;
         };
+        let target = self
+            .pending_starts
+            .iter()
+            .find(|(_, entry)| entry.dispatched && entry.request_id.as_deref() == Some(id))
+            .map(|(&token, _)| token);
         target.is_some_and(|token| self.pending_starts.remove(&token).is_some())
     }
 
@@ -738,23 +720,23 @@ mod tests {
         assert!(!run.busy(), "pending start must not flip real busy()");
         assert!(run.reject_close_busy());
 
-        // Dispatch two prompts with distinct request IDs while sibling_prep remains in async preparation.
-        assert!(run.dispatch_pending_start(token1, Some("gui-1".into())));
-        assert!(run.dispatch_pending_start(token2_dispatched, Some("gui-2".into())));
+        // Dispatch two prompts with distinct request IDs at send time while sibling_prep remains in async preparation.
+        assert!(run.dispatch_pending_start(token1, Some("gui-m-1".into())));
+        assert!(run.dispatch_pending_start(token2_dispatched, Some("gui-m-2".into())));
 
-        // A delayed prompt_result(agentInvoked=false) for gui-2 removes ONLY token2_dispatched,
-        // preserving BOTH dispatched token1 (gui-1) AND preparing sibling_prep.
-        assert!(run.clear_prompt_no_agent(Some("gui-2")));
+        // A delayed prompt_result(agentInvoked=false) for gui-m-2 removes ONLY token2_dispatched,
+        // preserving BOTH dispatched token1 (gui-m-1) AND preparing sibling_prep.
+        assert!(run.clear_prompt_no_agent(Some("gui-m-2")));
         assert!(!run.cancel_pending_start(token2_dispatched));
         assert!(run.reject_close_busy());
 
-        // A stale/unmatched request id does not remove token1 (bound to gui-1).
-        assert!(!run.clear_prompt_no_agent(Some("gui-stale")));
+        // An id-less or unmatched prompt_result(agentInvoked=false) NEVER removes an unrelated token.
+        assert!(!run.clear_prompt_no_agent(None));
+        assert!(!run.clear_prompt_no_agent(Some("gui-m-stale")));
         assert!(run.reject_close_busy());
 
-        // An id-less prompt_result(agentInvoked=false) removes at most ONE dispatched token (token1),
-        // still preserving preparing sibling_prep.
-        assert!(run.clear_prompt_no_agent(None));
+        // Matching gui-m-1 removes token1 while still preserving preparing sibling_prep.
+        assert!(run.clear_prompt_no_agent(Some("gui-m-1")));
         assert!(!run.cancel_pending_start(token1));
         assert!(run.reject_close_busy());
 

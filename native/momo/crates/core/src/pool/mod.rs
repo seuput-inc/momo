@@ -518,15 +518,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry_mut(tab)) else {
                 return Value::Null;
             };
-            if p.0["bind"].as_bool() == Some(true) {
-                let bound = p.0["token"]
-                    .as_u64()
-                    .zip(p.0["requestId"].as_str().filter(|id| !id.is_empty()))
-                    .is_some_and(|(token, id)| {
-                        entry.tracking.run.bind_pending_start(token, id.to_string())
-                    });
-                Value::Bool(bound)
-            } else if p.0["dispatch"].as_bool() == Some(true) {
+            if p.0["dispatch"].as_bool() == Some(true) {
                 let request_id = p.0["requestId"]
                     .as_str()
                     .filter(|id| !id.is_empty())

@@ -1524,9 +1524,9 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         false
     );
 
-    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY the matching
-    // dispatched token (or at most ONE when no request id is given) — never a second dispatched
-    // prompt or a sibling still in async preparation.
+    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY a dispatched
+    // token whose bound request id exactly matches — never removing another dispatched prompt or
+    // falling back on missing/unmatched ids.
     let dispatched_first = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
         .await
@@ -1535,15 +1535,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_first})
-        )
-        .await,
-        true
-    );
-    assert_eq!(
-        main.call(
-            "pendingStart",
-            json!({"tab": "t-submit", "bind": true, "token": dispatched_first, "requestId": "gui-10"})
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_first, "requestId": "gui-m-10"})
         )
         .await,
         true
@@ -1556,29 +1548,32 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_second})
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_second, "requestId": "gui-m-11"})
         )
         .await,
         true
     );
-    assert_eq!(
-        main.call(
-            "pendingStart",
-            json!({"tab": "t-submit", "bind": true, "token": dispatched_second, "requestId": "gui-11"})
-        )
-        .await,
-        true
-    );
-    // Deliver 1 promptNoAgent for gui-10 -> ONLY dispatched_first is cleared; dispatched_second stays protected!
+    // Deliver B's early promptNoAgent (gui-m-11) plus an id-less and an unmatched promptNoAgent:
+    // ONLY dispatched_second is cleared; dispatched_first (gui-m-10) stays protected!
     main.call(
         "feed",
-        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-10"}}),
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-11"}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-unmatched"}}),
     )
     .await;
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "active": false, "token": dispatched_first})
+            json!({"tab": "t-submit", "active": false, "token": dispatched_second})
         )
         .await,
         false
@@ -1596,7 +1591,7 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .await,
         false
     );
-    // Deliver id-less promptNoAgent -> removes ONLY dispatched_second (1 token), leaving a preparing sibling intact.
+    // Exact match for gui-m-10 clears dispatched_first while still preserving a preparing sibling.
     let sibling_still_preparing = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
         .await
@@ -1604,13 +1599,13 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .expect("sibling still preparing");
     main.call(
         "feed",
-        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-10"}}),
     )
     .await;
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "active": false, "token": dispatched_second})
+            json!({"tab": "t-submit", "active": false, "token": dispatched_first})
         )
         .await,
         false

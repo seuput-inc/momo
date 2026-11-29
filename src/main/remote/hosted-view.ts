@@ -40,7 +40,13 @@ import type {
 	SidecarStatusPayload,
 	SubagentSubscriptionLevel,
 } from "../../shared/rpc-types";
-import { type PendingStartGuard, promptDidNotInvokeAgent, type RpcClient, RpcTimeoutError } from "../rpc-client";
+import {
+	nextRpcRequestId,
+	type PendingStartGuard,
+	promptDidNotInvokeAgent,
+	type RpcClient,
+	RpcTimeoutError,
+} from "../rpc-client";
 import type { RunReading } from "../sidecar-run-state";
 import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
 import { STOP_COMMANDS } from "../turn-stop-log";
@@ -275,15 +281,17 @@ export class HostedTabView extends EventEmitter implements SidecarLike {
 			}
 			if (STOP_COMMANDS[command.type]) this.#port.stopped();
 			// The tab's omp holds one level for every viewer: the device's counts with the windows' (the highest wins).
+			const requestId = pending ? nextRpcRequestId() : undefined;
 			const sent =
 				command.type === "set_subagent_subscription"
 					? { ...command, level: this.#port.subagentLevel(command.level) }
-					: command;
-			pending?.dispatch();
+					: requestId
+						? { ...command, id: requestId }
+						: command;
+			pending?.dispatch(requestId);
 			keepPending = true;
 			const response = await client.command(sent, timeoutMs);
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
-			else if (typeof response.id === "string" && response.id) pending?.bind(response.id);
 			if (command.type !== "get_transcript_page" || !response.success) return response;
 			return { ...response, data: this.#port.labelTranscript(response.data) };
 		} catch (error) {

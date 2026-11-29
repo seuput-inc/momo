@@ -1451,7 +1451,6 @@ describe("LocalHostServices", () => {
 			let done = false;
 			return {
 				dispatch: () => {},
-				bind: () => {},
 				cancel: () => {
 					if (done) return;
 					done = true;
@@ -1588,25 +1587,55 @@ describe("LocalHostServices", () => {
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(true);
 		expect(tab2.disposed).toBe(true);
 
-		// Two dispatched prompts on a hosted tab: a single delayed prompt_result(agentInvoked=false)
-		// clears ONLY its matching request (or at most one), never the second dispatched prompt.
+		// Two dispatched prompts on a hosted tab bound at send time: delivering B's early prompt_result(agentInvoked=false)
+		// BEFORE either response settles plus an id-less and an unmatched prompt_result preserves A's token until A settles.
 		await services.call(x.peer, "tab.open", { rtab: "h3", cwd: workDir }, x);
 		const tab3 = sidecars[2];
 		if (!tab3) throw new Error("expected third sidecar");
 		tab3.setStatus("ready");
 		const origCommand3 = tab3.rpcClient.command.bind(tab3.rpcClient);
-		let promptSeq = 0;
-		vi.spyOn(tab3.rpcClient, "command").mockImplementation(cmd =>
-			cmd.type === "prompt"
-				? Promise.resolve({ id: `gui-${++promptSeq}`, type: "response", command: "prompt", success: true })
-				: origCommand3(cmd),
+		const sentPromptIds: string[] = [];
+		const replyA = Promise.withResolvers<RpcResponse>();
+		const replyB = Promise.withResolvers<RpcResponse>();
+		vi.spyOn(tab3.rpcClient, "command").mockImplementation(cmd => {
+			if (cmd.type === "prompt") {
+				if (typeof cmd.id !== "string" || !cmd.id.startsWith("gui-m-")) {
+					throw new Error(`expected wire gui-m-* id at send time, got ${String(cmd.id)}`);
+				}
+				sentPromptIds.push(cmd.id);
+				return sentPromptIds.length === 1 ? replyA.promise : replyB.promise;
+			}
+			return origCommand3(cmd);
+		});
+		const submitEarlyA = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "h3", command: { type: "prompt", message: "first" } },
+			x,
 		);
-		await services.call(x.peer, "tab.command", { rtab: "h3", command: { type: "prompt", message: "first" } }, x);
-		await services.call(x.peer, "tab.command", { rtab: "h3", command: { type: "prompt", message: "second" } }, x);
-		tab3.emit("promptResult", { type: "prompt_result", id: "gui-1", agentInvoked: false });
+		const submitEarlyB = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "h3", command: { type: "prompt", message: "second" } },
+			x,
+		);
+		await vi.waitFor(() => expect(sentPromptIds).toHaveLength(2));
+		const [reqIdA, reqIdB] = sentPromptIds as [string, string];
+
+		// Deliver B's early prompt_result(agentInvoked=false) BEFORE A or B resolves, plus id-less & unmatched frames.
+		tab3.emit("promptResult", { type: "prompt_result", id: reqIdB, agentInvoked: false });
+		tab3.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		tab3.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
+		replyB.resolve({ id: reqIdB, type: "response", command: "prompt", success: true });
+		await submitEarlyB;
+		// A is still in flight / waiting for agent_start -> close must STILL be rejected!
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(false);
 		expect(tab3.disposed).toBe(false);
-		tab3.emit("promptResult", { type: "prompt_result", id: "gui-2", agentInvoked: false });
+
+		replyA.resolve({ id: reqIdA, type: "response", command: "prompt", success: true });
+		await submitEarlyA;
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(false);
+		tab3.emit("promptResult", { type: "prompt_result", id: reqIdA, agentInvoked: false });
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(true);
 		expect(tab3.disposed).toBe(true);
 	});
@@ -4592,7 +4621,7 @@ describe("LocalHostServices for this computer's own windows", () => {
 		await view.rpcClient?.command({ type: "prompt", message: "hi" });
 		expect(sidecar.commands).toEqual([
 			{ type: "prompt_origin_set", origin: { deviceId: "host", name: "Host B" }, text: "hi" },
-			{ type: "prompt", message: "hi" },
+			{ type: "prompt", message: "hi", id: expect.stringMatching(/^gui-m-/) },
 		]);
 		// A paired web page viewing this window's tab named its own device first: that origin stands.
 		sidecar.commands.length = 0;
@@ -4601,7 +4630,7 @@ describe("LocalHostServices for this computer's own windows", () => {
 		await view.rpcClient?.command({ type: "steer", message: "yo" });
 		expect(sidecar.commands).toEqual([
 			{ type: "prompt_origin_set", origin: phone, text: "yo" },
-			{ type: "steer", message: "yo" },
+			{ type: "steer", message: "yo", id: expect.stringMatching(/^gui-m-/) },
 		]);
 
 		// Leaving takes only the window's listeners: the device's tab and its stream go on.
@@ -5032,7 +5061,7 @@ describe("LocalHostServices: a device opening a session another device's tab run
 			sidecar.commands.filter(command => command.type === "prompt_origin_set" || command.type === "prompt"),
 		).toEqual([
 			{ type: "prompt_origin_set", origin: { deviceId: "device-y", name: "device-y" }, text: "from y" },
-			{ type: "prompt", message: "from y" },
+			{ type: "prompt", message: "from y", id: expect.stringMatching(/^gui-m-/) },
 		]);
 		// The holder's tab is the one this computer lists, resumes and restarts; the view is none of those.
 		expect(services.summarySources().map(source => source.facts()?.openFor)).toEqual(["device-x"]);

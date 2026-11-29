@@ -118,7 +118,7 @@ import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
-import { type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
+import { nextRpcRequestId, type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
 import { SessionListShare } from "../session-list-share";
 import {
@@ -3683,9 +3683,9 @@ export class LocalHostServices implements HostServices {
 		let keepPending = false;
 		const onDispatch =
 			hostStart || localStart
-				? () => {
-						hostStart?.dispatch();
-						localStart?.dispatch();
+				? (wireRequestId: string) => {
+						hostStart?.dispatch(wireRequestId);
+						localStart?.dispatch(wireRequestId);
 						keepPending = true;
 					}
 				: undefined;
@@ -3706,10 +3706,6 @@ export class LocalHostServices implements HostServices {
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
-			else if (typeof response.id === "string" && response.id) {
-				hostStart?.bind(response.id);
-				localStart?.bind(response.id);
-			}
 			if (!response.success) signInError = response.error ?? "";
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
@@ -3768,7 +3764,7 @@ export class LocalHostServices implements HostServices {
 		command: RpcCommand,
 		timeoutMs: number | undefined,
 		beforeSend?: () => void,
-		onDispatch?: () => void,
+		onDispatch?: (wireRequestId: string) => void,
 	): Promise<RpcResponse> {
 		// Another device's tab here answers for its view: its run, its omp.
 		const runs = typeof tab.viewing === "object" ? tab.viewing : tab;
@@ -3793,7 +3789,11 @@ export class LocalHostServices implements HostServices {
 		// prompt that goes in (one past the device's daily limit never reaches this).
 		await noteTypedPrompt(client, command, () => runs.run.running);
 		beforeSend?.();
-		onDispatch?.();
+		if (onDispatch) {
+			const wireRequestId = nextRpcRequestId();
+			onDispatch(wireRequestId);
+			return client.command({ ...command, id: wireRequestId }, timeoutMs);
+		}
 		return client.command(command, timeoutMs);
 	}
 
@@ -4115,28 +4115,17 @@ function clearDispatchedStarts(tab: HostTab): void {
 	if (starts.size === 0) tab.awaitingStarts = undefined;
 }
 
-/** Clear at most ONE dispatched pending start on delayed `prompt_result(agentInvoked=false)` (matching `requestId` when bound). */
+/** Clear ONLY a dispatched pending start whose bound `requestId` exactly equals `requestId`. */
 function clearOneDispatchedStart(tab: HostTab, requestId?: string): void {
+	if (!requestId) return;
 	const starts = tab.awaitingStarts;
 	if (!starts) return;
-	let target: symbol | undefined;
-	if (requestId) {
-		for (const [ticket, entry] of starts) {
-			if (entry.dispatched && entry.requestId === requestId) {
-				target = ticket;
-				break;
-			}
-			if (target === undefined && entry.dispatched && entry.requestId === undefined) target = ticket;
-		}
-	} else {
-		for (const [ticket, entry] of starts) {
-			if (entry.dispatched) {
-				target = ticket;
-				break;
-			}
+	for (const [ticket, entry] of starts) {
+		if (entry.dispatched && entry.requestId === requestId) {
+			starts.delete(ticket);
+			break;
 		}
 	}
-	if (target !== undefined) starts.delete(target);
 	if (starts.size === 0) tab.awaitingStarts = undefined;
 }
 
@@ -4164,11 +4153,6 @@ function expectHostStart(tab: HostTab): PendingStartGuard {
 				existing.dispatched = true;
 				if (requestId) existing.requestId = requestId;
 			}
-		},
-		bind(requestId) {
-			if (done || !requestId) return;
-			const existing = starts.get(ticket);
-			if (existing) existing.requestId = requestId;
 		},
 		cancel(error) {
 			if (done) return;

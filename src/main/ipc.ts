@@ -215,7 +215,7 @@ import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
 import { RemoteImageReads } from "./remote/image-reads";
-import { promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
+import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
 import { normalizeRuntimeErrorReport } from "./runtime-log-core";
 import { fileNameOf, readRemoteFile, type SaveCopyRemote, saveCopy } from "./save-copy";
@@ -1359,7 +1359,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 				// Every Stop leaves one line naming who asked (turn-stop-log.ts); omp gets it without that origin, while a
 				// paired host's tab gets it with, so the host logs it too.
-				const outgoing = dispatchedCommand({ ...cmd, id: _id } as RpcCommand, {
+				const requestId = pendingStart ? nextRpcRequestId() : undefined;
+				const outgoing = dispatchedCommand({ ...cmd, id: requestId ?? _id } as RpcCommand, {
 					tab: issuerTabId ?? "none",
 					session: issuerTabId ? sidecarPool.sessionFileOf(issuerTabId) : undefined,
 					window: win.webContents.id,
@@ -1369,7 +1370,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				});
 				// A session or branch move is marked in flight until its answer was counted (`touched`), a timeout included: a
 				// connection wait or a scheduled retry of the old session ends and never runs between its send and its answer.
-				pendingStart?.dispatch();
+				pendingStart?.dispatch(requestId);
 				keepPendingStart = true;
 				let response = await trackMove(
 					cmd.type,
@@ -1382,7 +1383,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					() => client.command(outgoing, payload.timeoutMs),
 				);
 				if (promptDidNotInvokeAgent(response)) keepPendingStart = false;
-				else if (typeof response.id === "string" && response.id) pendingStart?.bind(response.id);
 				if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
 					response = { ...response, data: localizeTranscript(response.data, win) };
 				}
