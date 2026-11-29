@@ -61,6 +61,9 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		const missing = path.join(sessionsRoot, "-p", "missing.jsonl");
 		expect(await owned(missing)).toBe(false);
 		expect(await owned(missing, true)).toBe(true);
+		const singleLine = path.join(sessionsRoot, "-p", "2026-10-23T00-00-01-000Z_single-1.jsonl");
+		await fs.writeFile(singleLine, JSON.stringify({ type: "session", id: "single-1", cwd: dir }));
+		expect(await owned(singleLine, true)).toBe(false);
 
 		// Another omp's hold, the way stock takes it when a session is opened (`FileSessionStorage.claimSession`).
 		const storage = path.join(stockRoot ?? "", "src", "session", "session-storage.ts");

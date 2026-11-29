@@ -331,11 +331,40 @@ impl AgentControl {
                     fields.remove("peerCreate");
                     fields.insert("itemReceipts".into(), Value::Bool(true));
                     fields.remove("chatPins");
-                    if let Some(home) = bot.chat_pins.iter().find(|pin| {
-                        state.deleted_at_path(&pin.path, None).is_none()
-                            && state.deleted_at_id(&pin.id).is_none()
-                    }) {
+                    let pruned_paths: HashSet<&str> = bot
+                        .chat_pins
+                        .iter()
+                        .filter(|pin| {
+                            state.deleted_at_path(&pin.path, None).is_some()
+                                || state.deleted_at_id(&pin.id).is_some()
+                        })
+                        .map(|pin| pin.path.as_str())
+                        .collect();
+                    let live_pin = bot
+                        .chat_pins
+                        .iter()
+                        .find(|pin| !pruned_paths.contains(pin.path.as_str()));
+                    if let Some(home) = live_pin {
                         fields.insert("chatHome".into(), json!(home.path));
+                    }
+                    let live_sessions: Vec<&String> = bot
+                        .sessions
+                        .iter()
+                        .filter(|path| {
+                            !pruned_paths.contains(path.as_str())
+                                && state.deleted_at_path(path, None).is_none()
+                        })
+                        .collect();
+                    if live_sessions.len() != bot.sessions.len() {
+                        fields.insert("sessions".into(), json!(live_sessions));
+                    }
+                    if bot.home.as_deref().is_some_and(|home| {
+                        pruned_paths.contains(home) || state.deleted_at_path(home, None).is_some()
+                    }) {
+                        let replacement = live_pin
+                            .map(|pin| pin.path.as_str())
+                            .or_else(|| live_sessions.first().map(|path| path.as_str()));
+                        fields.insert("home".into(), json!(replacement));
                     }
                     if let Some(peer) = &bot.peer_create {
                         let pending = if bot.home.is_none() {
@@ -892,7 +921,9 @@ impl AgentControl {
         {
             let mut bots = self.bots();
             for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
-                if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) {
+                if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
+                    && state.deleted_at_path(path, None).is_none()
+                {
                     changed |= bots.observe(&tab.cwd, path);
                 }
             }

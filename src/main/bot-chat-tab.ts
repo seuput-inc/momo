@@ -11,7 +11,8 @@ const request = z.object({ botId: z.string().min(1), sessionPath: z.string().min
 
 interface BotChatTabs {
 	resolve: AgentControlRuntime["botChatLaunch"];
-	pool: Pick<SidecarPool, "sessionOwner" | "sidecarOf" | "attachViewer" | "pendingBotChat" | "acquireBotChat">;
+	pool: Pick<SidecarPool, "sessionOwner" | "sidecarOf" | "attachViewer" | "pendingBotChat" | "acquireBotChat"> &
+		Partial<Pick<SidecarPool, "whenSessionExited" | "sessionOwnerIsLive" | "releaseTab" | "announceClosed">>;
 	hosted(path: string): boolean;
 	ownedElsewhere(path: string): Promise<boolean>;
 	legacy(win: ClientWindow, cwd: string, sessionPath: string): Promise<Result>;
@@ -29,7 +30,39 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 		if (win.isDestroyed()) return null;
 		if (botId === null) return sessionPath ? legacy(win, cwd, sessionPath) : null;
 		if (sessionPath) {
-			const held = () => pool.sessionOwner(sessionPath)?.tabId;
+			const ownerOf = () => pool.sessionOwner(sessionPath);
+			const held = () => ownerOf()?.tabId;
+			const existing = ownerOf();
+			if (existing) {
+				const sidecar = pool.sidecarOf(existing.tabId);
+				const live = await sidecar?.currentBotChatId?.();
+				if (win.isDestroyed()) return null;
+				if (
+					live === botId &&
+					pool.sidecarOf(existing.tabId) === sidecar &&
+					held() === existing.tabId &&
+					!hosted(sessionPath)
+				)
+					return show(win, existing.tabId, cwd);
+				// A restored-from-layout or hibernated sleeping tab has no live omp process and can never
+				// regain a bot grant on wake: release that dormant shell in this window so a fresh dedicated
+				// bot launch can take over after verifying the stock lease. A live ordinary tab stays refused.
+				if (
+					sidecar?.status === "asleep" &&
+					existing.winId === win.webContents.id &&
+					pool.sessionOwnerIsLive?.(sessionPath) === false &&
+					!hosted(sessionPath) &&
+					pool.releaseTab?.(existing.tabId)
+				) {
+					pool.announceClosed?.(win, existing.tabId);
+				} else {
+					return occupied;
+				}
+			}
+			// Wait for any recently closed tab of this app on the same session to finish exiting so its
+			// releasing OS lease is not mistaken for an external omp process.
+			await pool.whenSessionExited?.(sessionPath);
+			if (win.isDestroyed()) return null;
 			const first = held();
 			// A tab acquired during the lease probe also wins. No await between the last owner check and acquire.
 			const external = !first && (await ownedElsewhere(sessionPath).catch(() => true));

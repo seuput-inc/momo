@@ -1132,7 +1132,10 @@ const appStartup = app.whenReady().then(async () => {
 				}
 			: {}),
 		builtinDir,
-		botSessionFree: async path => ((await sessionIndex.ownedElsewhere(path, true)) ? "owned" : "free"),
+		botSessionFree: async path => {
+			await sidecarPool.whenSessionExited(path);
+			return (await sessionIndex.ownedElsewhere(path, true)) ? "owned" : "free";
+		},
 		sessionFree: async sessionPath => {
 			const started = Date.now();
 			const outcome = await whenSessionFree(sessionPath, {

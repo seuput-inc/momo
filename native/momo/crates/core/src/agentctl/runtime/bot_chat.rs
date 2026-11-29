@@ -94,11 +94,12 @@ fn valid_path(path: &str) -> bool {
 }
 
 // Accepted paths are absolute and contain no parent traversal. Compare to main's normalized
-// tombstones without resolving a path or reading the filesystem during an effect check.
+// tombstones without reading the filesystem during an effect check.
 fn deleted_path(state: &HostState, path: &str) -> bool {
-    state.deleted.by_path.iter().any(|tombstone| {
-        tombstone.device.is_none() && Path::new(&tombstone.path) == Path::new(path)
-    })
+    state.deleted_at_path(path, None).is_some()
+        || state.deleted.by_path.iter().any(|tombstone| {
+            tombstone.device.is_none() && Path::new(&tombstone.path) == Path::new(path)
+        })
 }
 
 fn journal(path: &str) -> Option<File> {

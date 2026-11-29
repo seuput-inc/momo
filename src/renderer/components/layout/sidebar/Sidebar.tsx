@@ -125,7 +125,7 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { startInstall, useInstallOffered } from "../../../web/install-ui";
-import { openBotDialog } from "../../bots/bot-launch";
+import { openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
 	botChatFolders,
@@ -1215,6 +1215,16 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		);
 		if (owner) {
 			void useTabsStore.getState().switchTab(owner.id);
+			return;
+		}
+		// A local bot's chat opens through the bot-chat entry point so it receives a dedicated bot lane
+		// instead of an ordinary tab (which later Bot/BotChats opens refuse as occupied).
+		const localBot =
+			reopened.device === undefined
+				? (botOfSession(localBots, reopened.path) ?? botOfFolder(localBots, reopened.cwd))
+				: undefined;
+		if (localBot) {
+			void openBotChat(localBot, reopened.path).catch(() => {});
 			return;
 		}
 		if (how === "reroot") {

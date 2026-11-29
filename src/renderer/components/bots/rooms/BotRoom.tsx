@@ -38,6 +38,7 @@ import {
 import { BotAvatar } from "../BotAvatar";
 import { openBotChat, openBotDialog } from "../bot-launch";
 import { useBotPage } from "../bot-page";
+import { botChatHome } from "../bot-view";
 import { ItemsPane } from "../items/ItemsPane";
 import { GroupFaces, roomBots } from "./room-faces";
 
@@ -236,7 +237,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 									: t("bots.groups.needsAnswer", { name: bot.name })}
 							</span>
 							<Button
-								onClick={() => void openBotChat(bot, bot.home).catch(() => {})}
+								onClick={() => void openBotChat(bot, botChatHome(bot)).catch(() => {})}
 								size="sm"
 								variant="secondary"
 							>

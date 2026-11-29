@@ -346,6 +346,52 @@ describe("local Bots tab acquisition", () => {
 			expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
 		expect(launches).toEqual([]);
 	});
+
+	it("waits for a just-closed tab's exiting omp before probing stock's lease so reopen never falsely reports occupied", async () => {
+		const { pool, api, ownedElsewhere } = setup();
+		const win = fakeWindow(1).win;
+		const first = await api(win).openBotChat("bot", "/home");
+		if (!first?.tabId) throw new Error("Expected first bot tab");
+		const firstSidecar = pool.sidecarOf(first.tabId) as unknown as FakeSidecar;
+		expect(pool.releaseTab(first.tabId)).toBe(true);
+		expect(pool.sessionOwner("/home")).toBeNull();
+
+		ownedElsewhere.mockClear();
+		let leaseHeld = true;
+		ownedElsewhere.mockImplementation(async () => leaseHeld);
+		const reopening = api(win).openBotChat("bot", "/home");
+		// While the closed tab's omp is still exiting, openBotChat waits before probing stock.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ownedElsewhere).not.toHaveBeenCalled();
+
+		leaseHeld = false;
+		firstSidecar.exited.resolve();
+		const reopened = await reopening;
+		expect(reopened).toEqual({ tabId: expect.any(String), cwd: "/bot" });
+		expect(reopened?.tabId).not.toBe(first.tabId);
+		expect(ownedElsewhere).toHaveBeenCalledTimes(1);
+	});
+
+	it("replaces a dormant asleep tab in the same window with a fresh dedicated bot chat instead of reporting occupied", async () => {
+		const { pool, api, ownedElsewhere, launches } = setup();
+		const win = fakeWindow(1).win;
+		// Restored deferred tab (deferStart = true -> status stays "asleep", no live process).
+		pool.acquire("/bot", win, "restored", "/home", "agent", undefined, false, false, true);
+		const restored = pool.sidecarOf("restored") as unknown as FakeSidecar;
+		expect(restored.status).toBe("asleep");
+		expect(pool.sessionOwnerIsLive("/home")).toBe(false);
+		// A real asleep SidecarManager has no running omp process, so whenExited() resolves immediately.
+		restored.exited.resolve();
+
+		const opened = await api(win).openBotChat("bot", "/home");
+		expect(opened).toEqual({ tabId: expect.any(String), cwd: "/bot" });
+		expect(opened?.tabId).not.toBe("restored");
+		expect(pool.sidecarOf("restored")).toBeNull();
+		expect(pool.sessionOwner("/home")?.tabId).toBe(opened?.tabId);
+		expect(ownedElsewhere).toHaveBeenCalledWith("/home");
+		expect(launches).toEqual([undefined, { botChatId: "bot", botChatPort: 123, botChatSessionPath: "/home" }]);
+	});
 });
 
 describe("SidecarPool session kind", () => {

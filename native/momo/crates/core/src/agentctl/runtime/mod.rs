@@ -309,11 +309,22 @@ impl Runtime {
     }
 
     /// Drops the closed record of every deleted session (`forgetDeleted`): a deleted session never comes back, and its
-    /// record kept it in its opener's family. The ids its opener was given keep naming the deleted session
-    /// (`session-fates`); main keeps the list, so the rest goes back to it.
+    /// record kept it in its opener's family. Also prunes deleted chats from `bots.json` so a deleted bot chat never
+    /// stays pinned as `home`/`chatHome` or listed in `sessions`. The ids its opener was given keep naming the deleted
+    /// session (`session-fates`); main keeps the list, so the rest goes back to it.
     pub fn forget_deleted(&self) {
         use super::journal::session_fates::{FatedSession, fate_by};
         let state = self.host().state();
+        let bots_pruned = {
+            let mut bots = self.control.bots();
+            bots.forget_sessions(|path, stock_id| {
+                state.deleted_at_path(path, None).is_some()
+                    || stock_id.is_some_and(|id| state.deleted_at_id(id).is_some())
+            })
+        };
+        if bots_pruned {
+            self.control.bots_changed();
+        }
         let (gone, kept): (Vec<&ClosedChild>, Vec<&ClosedChild>) =
             state.closed_children.iter().partition(|row| {
                 state

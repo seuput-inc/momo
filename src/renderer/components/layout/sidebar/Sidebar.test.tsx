@@ -4032,6 +4032,13 @@ describe("Sidebar device sections", () => {
 			expect(project(home)).toBeNull();
 			await fire(project(manual)?.querySelector("button") ?? null, "onClick");
 			expect(selected()).toEqual([project(manual)?.querySelector("button")]);
+			if (!paired) {
+				const sideChat = container.querySelector(
+					`[data-bot-chats="ada"] [data-session-path="${home.path}"] button`,
+				);
+				await fire(sideChat, "onClick");
+				expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
+			}
 			await fire(nested()?.querySelector("button") ?? null, "onClick");
 			expect(omp.tabs.spawn).toHaveBeenCalledWith(
 				expect.objectContaining({ cwd: worker.cwd, sessionPath: worker.path, ...(device ? { device } : {}) }),

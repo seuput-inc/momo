@@ -178,6 +178,7 @@ import { startControlSocket } from "./control-socket/index";
 import { CorePort, type PortHandlers } from "./core/ports";
 import { core } from "./core/process";
 import { defaultWorkspace } from "./default-workspace";
+import { deletedSessions } from "./deleted-sessions";
 import { deliverOnce } from "./delivery-ledger";
 import { DesktopSlotHost } from "./desktop-slot-host";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
@@ -2065,6 +2066,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const sessionPath = typeof payload?.sessionPath === "string" ? payload.sessionPath : undefined;
 			const device = deviceOf(payload?.device);
 			if (sessionPath) {
+				if (deletedSessions().has(sessionPath, device)) return false;
 				const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
 				if (owner && deps.windowManager.focusWindowById(owner.winId)) return true;
 			}
@@ -2557,6 +2559,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// The core dropped this computer's session's links with its tombstone (prefs/session_links.rs): every window, page
 		// and paired device reads them again. A paired host's file keeps its links there, and its own delete drops them.
 		if (!device) {
+			sessionIndex.relist();
 			everywhere(IPC_EVENTS.SESSION_LINKS_CHANGED, {} satisfies IpcSessionLinksChanged);
 			remoteDevices.hostSessionLinksChanged();
 		}

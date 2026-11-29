@@ -245,3 +245,91 @@ async fn registered_non_hex_bot_id_opens_legacy_and_fresh_chats_while_names_and_
     assert!(request(7_605, "courier", None).is_err());
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn deleting_bot_chats_evicts_pins_sessions_and_home_and_allows_fresh_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let first = dir.path().join("first.jsonl").to_str().unwrap().to_owned();
+    let second = dir.path().join("second.jsonl").to_str().unwrap().to_owned();
+    let files = Files {
+        bots: Some(dir.path().join("bots.json")),
+        ..Files::default()
+    };
+    let (control, _, _) = rig(7_607, json!({}), files, |_, _| Ok(Value::Null));
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        ..BotRecord::default()
+    });
+    let port = request(7_607, ADA, None).unwrap()["botChatPort"]
+        .as_u64()
+        .unwrap();
+    header(&first, cwd, "stock-first");
+    header(&second, cwd, "stock-second");
+    control.bots().observe(cwd, &first);
+    control.bots().observe(cwd, &second);
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &first,
+        "stock-first"
+    ));
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &second,
+        "stock-second"
+    ));
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], first);
+    assert_eq!(control.bots_state()["bots"][0]["home"], first);
+
+    // Tombstone the first chat: metadata immediately promotes the second chat even before forget_deleted.
+    let state = json!({"deleted":{"byPath":[{"path": first, "at": 10}]}});
+    crate::ports::apply_state(control.host.port(), 1, &state.to_string()).unwrap();
+    let snap = control.bots_state();
+    assert_eq!(snap["bots"][0]["chatHome"], second);
+    assert_eq!(snap["bots"][0]["home"], second);
+    assert_eq!(snap["bots"][0]["sessions"], json!([second]));
+    // Re-observing a racing tab for the deleted chat must not resurrect it in bots.json.
+    let racing = json!({
+        "deleted": {"byPath": [{"path": first, "at": 10}]},
+        "tabs": [{"tabId": "t1", "cwd": cwd, "status": "ready", "sessionPath": first}]
+    });
+    crate::ports::apply_state(control.host.port(), 2, &racing.to_string()).unwrap();
+    let runtime = runtime_of(7_607).unwrap();
+    runtime.forget_deleted();
+    control.observe_bots();
+    {
+        let bots = control.bots();
+        let bot = bots.find(ADA).unwrap();
+        assert_eq!(bot.home.as_deref(), Some(second.as_str()));
+        assert_eq!(bot.sessions, vec![second.clone()]);
+        assert_eq!(bot.chat_pins.len(), 1);
+        assert_eq!(bot.chat_pins[0].path, second);
+    }
+
+    // Tombstone the second chat by stock id alone: forget_deleted clears home/chatHome/sessions so
+    // clicking the bot starts a fresh chat cleanly instead of failing on a deleted path.
+    let state = json!({
+        "deleted": {
+            "byPath": [{"path": first, "at": 10}],
+            "byId": {"stock-second": 20}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 3, &state.to_string()).unwrap();
+    runtime.forget_deleted();
+    let snap = control.bots_state();
+    assert!(snap["bots"][0]["home"].is_null());
+    assert!(snap["bots"][0].get("chatHome").is_none());
+    assert_eq!(snap["bots"][0]["sessions"], json!([]));
+    assert!(request(7_607, ADA, Some(&first)).is_err());
+    assert!(request(7_607, ADA, Some(&second)).is_err());
+    assert_eq!(request(7_607, ADA, None).unwrap()["botId"], ADA);
+    control.host.port().close();
+}

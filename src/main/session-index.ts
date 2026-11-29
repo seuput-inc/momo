@@ -7,7 +7,8 @@
  * session id, which rows are kept, and search text and excerpts. Main asks stock for the list and applies tombstones
  * and the window's folder filter. The shared numbered copy uses the same order and diff as the page.
  */
-import { join, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
@@ -37,6 +38,22 @@ const kindAnswer = z.object({ chat: z.boolean().nullable() });
 const wslRegistration = z.object({ cwd: z.string().min(1) });
 
 let indexes = 0;
+
+function isWithinSessionsRoot(sessionPath: string, sessionsDir: string): boolean {
+	const target = resolve(sessionPath);
+	const win = process.platform === "win32";
+	const endsJsonl = win ? target.toLowerCase().endsWith(".jsonl") : target.endsWith(".jsonl");
+	if (!endsJsonl) return false;
+	const root = `${resolve(sessionsDir)}${sep}`;
+	if (win ? target.toLowerCase().startsWith(root.toLowerCase()) : target.startsWith(root)) return true;
+	try {
+		const realRoot = `${realpathSync(sessionsDir)}${sep}`;
+		const realParent = `${realpathSync(dirname(target))}${sep}`;
+		return win ? realParent.toLowerCase().startsWith(realRoot.toLowerCase()) : realParent.startsWith(realRoot);
+	} catch {
+		return false;
+	}
+}
 
 export class SessionIndex {
 	/** This index's name in the core, which holds its watch and the chat flags it read. */
@@ -395,8 +412,7 @@ export class SessionIndex {
 	async ownedElsewhere(sessionPath: string, requireFreeLease = false): Promise<boolean> {
 		requireFileSession(sessionPath);
 		const target = resolve(sessionPath);
-		const root = `${resolve(this.#sessionsDir)}${sep}`;
-		if (!target.startsWith(root) || !target.endsWith(".jsonl")) return requireFreeLease;
+		if (!isWithinSessionsRoot(target, this.#sessionsDir)) return requireFreeLease;
 		return this.#store.owned(target, requireFreeLease);
 	}
 
@@ -413,8 +429,7 @@ export class SessionIndex {
 	#stockFile(sessionPath: string): string {
 		requireFileSession(sessionPath);
 		const target = resolve(sessionPath);
-		const root = `${resolve(this.#sessionsDir)}${sep}`;
-		if (!target.startsWith(root) || !target.endsWith(".jsonl")) {
+		if (!isWithinSessionsRoot(target, this.#sessionsDir)) {
 			throw codedError("invalid_session_path", "Invalid session path");
 		}
 		return target;
