@@ -414,12 +414,17 @@ async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_
         ..Default::default()
     };
     assert_eq!(
-        state.deleted_at_path("c:/users/alice/.omp/./sessions/chat.jsonl", None),
+        state.deleted_at_path("c:/Users/Alice/.omp/./sessions/chat.jsonl", None),
         Some(50.0)
     );
     assert_eq!(
         state.deleted_at_path(r"C:\Users\Alice\..\Alice\.omp\sessions\chat.jsonl", None),
         Some(50.0)
+    );
+    // Distinct directory casing is NOT blindly lowercased, preserving case-sensitive NTFS directories.
+    assert_eq!(
+        state.deleted_at_path(r"C:\Users\Alice\.omp\Sessions\chat.jsonl", None),
+        None
     );
     #[cfg(unix)]
     {

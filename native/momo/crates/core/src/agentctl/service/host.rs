@@ -1268,7 +1268,9 @@ fn strip_windows_verbatim_prefix(path: &str) -> String {
 }
 
 /// Normalize a Windows drive or UNC path lexically: strips `\\?\`, normalizes `/` to `\`, collapses
-/// `.` and `..` dot-segments (without popping past the drive or share root), and ASCII-lowercases.
+/// `.` and `..` dot-segments (without popping past the drive or share root), and normalizes ONLY the
+/// Windows drive letter to ASCII uppercase (matching `GetFinalPathNameByHandleW` / `session-path.ts`)
+/// without case-folding directory or file names so case-sensitive NTFS directories never collide.
 fn normalize_windows_path(path: &str) -> String {
     let stripped = strip_windows_verbatim_prefix(path).replace('/', "\\");
     let (prefix, rest) = if let Some(unc) = stripped.strip_prefix(r"\\") {
@@ -1281,12 +1283,12 @@ fn normalize_windows_path(path: &str) -> String {
             _ => (r"\\".to_owned(), Vec::new()),
         }
     } else if is_windows_drive_path(&stripped) {
-        let drive = &stripped[..2];
+        let drive = stripped[..2].to_ascii_uppercase();
         let tail: Vec<&str> = stripped[2..]
             .split('\\')
             .filter(|part| !part.is_empty())
             .collect();
-        (drive.to_owned(), tail)
+        (drive, tail)
     } else {
         let tail: Vec<&str> = stripped
             .split('\\')
@@ -1304,14 +1306,13 @@ fn normalize_windows_path(path: &str) -> String {
             other => stack.push(other),
         }
     }
-    let out = if prefix.is_empty() {
+    if prefix.is_empty() {
         stack.join(r"\")
     } else if stack.is_empty() {
         format!(r"{prefix}\")
     } else {
         format!(r"{prefix}\{}", stack.join(r"\"))
-    };
-    out.to_ascii_lowercase()
+    }
 }
 
 fn canonicalize_existing_ancestor(resolved: &str) -> String {

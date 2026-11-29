@@ -1294,6 +1294,32 @@ describe("tabs store close", () => {
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0"]);
 		expect(useTabsStore.getState().activeTabId).toBe("t0");
+
+		// Case 3: Last-tab close succeeds, then placeholder openTab rejects -> already-released tab is still
+		// removed cleanly and reconcileTabs runs instead of throwing an unhandled error or leaving a zombie tab.
+		omp.tabs.close.mockReset();
+		omp.tabs.close.mockResolvedValueOnce(true);
+		omp.tabs.spawn.mockRejectedValueOnce(new Error("spawn failed"));
+		omp.tabs.list.mockResolvedValue([]);
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t0",
+					cwd: "/alpha",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/alpha.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t0",
+			split: null,
+		});
+		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t0", { rejectIfBusy: true })).toBe(
+			true,
+		);
+		expect(useTabsStore.getState().tabs.some(tab => tab.id === "t0")).toBe(false);
+		expect(isTabClosed("t0")).toBe(true);
 	});
 
 	it("keeps a deleted session's tab whose unsaved Files edits ask first, so nothing may be deleted", async () => {

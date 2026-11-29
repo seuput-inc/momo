@@ -68,11 +68,11 @@ export async function deleteSession(
 	const candidates = ownerPathCandidates(sessionPath, device);
 	deleting.set(key, (deleting.get(key) ?? 0) + 1);
 	try {
-		const tellDeviceFns: Array<() => void> = [];
+		if (candidates.some(candidate => tabs.sessionRunning(candidate, device)))
+			throw codedError("session_running", "Session is currently running");
+		let tellDevices: (() => void) | undefined;
 		if (deviceTabs) {
-			if (candidates.some(candidate => tabs.sessionRunning(candidate, device)))
-				throw codedError("session_running", "Session is currently running");
-			for (const candidate of candidates) tellDeviceFns.push(await deviceTabs.closeSessionTabs(candidate));
+			tellDevices = await deviceTabs.closeSessionTabs(sessionPath);
 		}
 		for (const candidate of candidates) {
 			if (!(await tabs.closeSessionTab(candidate, device)))
@@ -81,7 +81,7 @@ export async function deleteSession(
 		await deleteStored();
 		deletedSessions().add(sessionPath, device);
 		for (const listener of deletedListeners) listener(sessionPath, device);
-		for (const tell of tellDeviceFns) tell();
+		tellDevices?.();
 	} finally {
 		const remaining = (deleting.get(key) ?? 1) - 1;
 		if (remaining === 0) deleting.delete(key);
@@ -317,16 +317,7 @@ export async function handOffSession(
 		if (!folder) throw codedError("handoff_project_missing", `That computer has no folder for ${fileName(cwd)}`);
 		if (candidates.some(candidate => tabs.sessionRunning(candidate, undefined)))
 			throw codedError("session_running", "Session is currently running");
-		const tellDeviceFns: Array<() => void> = [];
-		if (deviceTabs) {
-			for (const candidate of candidates) tellDeviceFns.push(await deviceTabs.closeSessionTabs(candidate));
-		}
-		const tellDevices =
-			tellDeviceFns.length > 0
-				? () => {
-						for (const tell of tellDeviceFns) tell();
-					}
-				: undefined;
+		const tellDevices = deviceTabs ? await deviceTabs.closeSessionTabs(sessionPath) : undefined;
 		for (const candidate of candidates) {
 			if (!(await tabs.closeSessionTab(candidate, undefined)))
 				throw codedError("session_running", "Session is currently running");

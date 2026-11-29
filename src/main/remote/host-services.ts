@@ -46,6 +46,7 @@ import {
 	requireBotHome,
 } from "../../../resources/gui-bridge/modes/bots-contracts";
 import { PROMPT_ORIGIN_HOST_ID, type PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
+import { canonicalLocalPath } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
@@ -606,10 +607,11 @@ const ObservedBotMail = ObservedBotHome.extend({ journaled: z.boolean(), queued:
 const Scope = z.enum(["local", "global"]);
 
 const RtabParams = z.object({ rtab: Rtab });
-const CloseParams = RtabParams.extend({
-	expectedTurn: HostCloseTurnSchema.nullable().optional(),
-	rejectIfBusy: z.boolean().optional(),
-});
+const CloseParams = RtabParams.extend({ expectedTurn: HostCloseTurnSchema.nullable().optional() });
+
+function sameLocalSession(file: string | undefined, target: string, canonicalTarget: string): boolean {
+	return file !== undefined && (file === target || canonicalLocalPath(file) === canonicalTarget);
+}
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
@@ -1559,19 +1561,32 @@ export class LocalHostServices implements HostServices {
 					this.#closeTab(key);
 					return true;
 				}
-				if (close.rejectIfBusy === true) {
-					const tab = this.#tabs.get(key);
-					if (this.#opening.has(key)) return false;
-					if (!tab) return true;
-					if (runBusy(tab.run) || tab.run.saga || tab.retry || tab.resuming || tab.awaitingConnection)
-						return false;
-					this.#closeTab(key);
-					return true;
-				}
 				if (this.#opening.has(key) && (!this.#tabs.has(key) || ItemTab.safeParse(close.rtab).success))
 					this.#closedWhileOpening.add(key);
 				this.#closeTab(key);
 				return null;
+			}
+			case "tab.closeIfIdle": {
+				const { rtab } = parse(RtabParams, method, params);
+				const key = this.#key(peer.deviceId, rtab);
+				const tab = this.#tabs.get(key);
+				if (this.#opening.has(key)) return false;
+				if (!tab) return true;
+				if (
+					tab.awaitingStarts?.size ||
+					runBusy(tab.run) ||
+					tab.run.saga ||
+					tab.retry ||
+					tab.asks.size ||
+					tab.scheduledRetry ||
+					tab.resuming ||
+					tab.awaitingConnection ||
+					this.#resume?.relaunchContinuation(tab.resumeId) === "after_restore" ||
+					(tab.viewing && tab.sessionFile && this.#deps.localTabs.sessionRunning(tab.sessionFile, undefined))
+				)
+					return false;
+				this.#closeTab(key);
+				return true;
 			}
 			case "host.item.command":
 			case "tab.command": {
@@ -2973,13 +2988,16 @@ export class LocalHostServices implements HostServices {
 
 	/** The host tab on `sessionPath` (or about to be, once started), its own omp or a view of another's. */
 	#holder(sessionPath: string): HostTab | undefined {
-		for (const tab of this.#tabs.values()) if (tab.sessionFile === sessionPath) return tab;
+		const canonical = canonicalLocalPath(sessionPath);
+		for (const tab of this.#tabs.values()) if (sameLocalSession(tab.sessionFile, sessionPath, canonical)) return tab;
 		return undefined;
 	}
 
 	/** The host tab whose own omp is on `sessionPath` (or will be, once started): never a view. */
 	#runner(sessionPath: string): HostTab | undefined {
-		for (const tab of this.#tabs.values()) if (tab.sessionFile === sessionPath && !tab.viewing) return tab;
+		const canonical = canonicalLocalPath(sessionPath);
+		for (const tab of this.#tabs.values())
+			if (sameLocalSession(tab.sessionFile, sessionPath, canonical) && !tab.viewing) return tab;
 		return undefined;
 	}
 
@@ -3834,8 +3852,9 @@ export class LocalHostServices implements HostServices {
 
 	/** The host tab holding `sessionPath` with a process that has it in memory. */
 	#liveOwner(sessionPath: string): HostTab | undefined {
+		const canonical = canonicalLocalPath(sessionPath);
 		for (const tab of this.#tabs.values()) {
-			if (tab.sessionFile === sessionPath && tab.sidecar.processAlive) return tab;
+			if (sameLocalSession(tab.sessionFile, sessionPath, canonical) && tab.sidecar.processAlive) return tab;
 		}
 		return undefined;
 	}
@@ -3846,8 +3865,11 @@ export class LocalHostServices implements HostServices {
 	 * ended (the tab's run events, never a timer). `by` is the paired device that asked, if any.
 	 */
 	async stopSessionTurns(sessionPath: string, by?: string): Promise<void> {
+		const canonical = canonicalLocalPath(sessionPath);
 		const busy = () =>
-			[...this.#tabs.values()].filter(tab => tab.sessionFile === sessionPath && !tab.viewing && runBusy(tab.run));
+			[...this.#tabs.values()].filter(
+				tab => sameLocalSession(tab.sessionFile, sessionPath, canonical) && !tab.viewing && runBusy(tab.run),
+			);
 		const window = this.#deps.localTabs.stopSession(sessionPath);
 		const held = busy();
 		for (const tab of held) {
@@ -3890,20 +3912,35 @@ export class LocalHostServices implements HostServices {
 	 * (`session_deleted`).
 	 */
 	async closeSessionTabs(sessionPath: string): Promise<() => void> {
-		const held = [...this.#tabs.values()].filter(tab => tab.sessionFile === sessionPath);
-		if (held.some(tab => runBusy(tab.run)))
+		const canonical = canonicalLocalPath(sessionPath);
+		const held = [...this.#tabs.values()].filter(tab => sameLocalSession(tab.sessionFile, sessionPath, canonical));
+		if (held.some(tab => runBusy(tab.run) || Boolean(tab.awaitingStarts?.size)))
 			throw codedError("session_running", "A paired device is running this session");
 		// `#closeTab` forgets each tab's link: keep where to tell it.
-		const told = held.flatMap(tab => (tab.conn ? [{ conn: tab.conn, rtab: tab.rtab }] : []));
+		const told = held.flatMap(tab => (tab.conn ? [{ conn: tab.conn, rtab: tab.rtab, file: tab.sessionFile }] : []));
+		const exitingKeys = new Set<string>([sessionPath]);
+		const deletedPaths = new Set<string>([sessionPath]);
 		for (const tab of held) {
+			if (tab.sessionFile) {
+				exitingKeys.add(tab.sessionFile);
+				deletedPaths.add(tab.sessionFile);
+			}
 			this.#emit(tab, "status", this.#goneStatus(tab, "This session was closed on the host"));
 			this.#closeTab(this.#key(tab.peerId, tab.rtab));
 		}
-		await this.#exiting.get(sessionPath);
+		for (const key of this.#exiting.keys()) {
+			if (sameLocalSession(key, sessionPath, canonical)) exitingKeys.add(key);
+		}
+		await Promise.all([...exitingKeys].map(key => this.#exiting.get(key)));
+		const noticePaths = [...deletedPaths];
 		return () => {
-			for (const { conn, rtab } of told)
-				emitSafely(conn, TAB_EVENT, { rtab, name: "sessionDeleted", arg: sessionPath } satisfies TabEventMessage);
-			for (const conn of this.#conns) emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: [sessionPath] });
+			for (const { conn, rtab, file } of told)
+				emitSafely(conn, TAB_EVENT, {
+					rtab,
+					name: "sessionDeleted",
+					arg: file ?? sessionPath,
+				} satisfies TabEventMessage);
+			for (const conn of this.#conns) emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: noticePaths });
 		};
 	}
 

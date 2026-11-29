@@ -1436,12 +1436,15 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					}
 				} else {
 					closedTabIds.add(tab.id);
-					await get().openTab({ work: true, placeholder: true });
 					set(current => ({
 						tabs: current.tabs.filter(entry => entry.id !== tab.id),
 						rememberedSplits: forgetSplitTab(current.rememberedSplits, tab.id),
 					}));
 					deleteSessionRuntime(tab.id);
+					const replacement = await get()
+						.openTab({ work: true, placeholder: true })
+						.catch(() => null);
+					if (replacement === null) await get().reconcileTabs();
 				}
 			} else {
 				closedTabIds.add(tab.id);

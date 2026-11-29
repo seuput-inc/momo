@@ -1098,28 +1098,45 @@ describe("RemoteSidecar", () => {
 			);
 		});
 
-		it("closeHostIfIdle sends rejectIfBusy=true, keeps the tab callable on refusal, and suppresses duplicate close on dispose", async () => {
+		it("closeHostIfIdle uses dedicated tab.closeIfIdle, fails closed on legacy hosts, allows idle viewing tabs, and suppresses duplicate close", async () => {
 			const { link, sidecar, disposed, deferredCloses } = setup();
 			sidecar.start();
 			await settle();
 			sidecar.handleEvent(hostStatus("ready", { omp: expectedTurn.omp }));
 
-			link.handlers["tab.close"] = () => false;
+			// Legacy/older host that does not support tab.closeIfIdle rejects with `unsupported`: fail closed!
+			link.handlers["tab.closeIfIdle"] = () => {
+				throw codedError("unsupported", "Unknown method tab.closeIfIdle");
+			};
 			expect(await sidecar.closeHostIfIdle()).toBe(false);
-			expect(link.sent.at(-1)?.params).toEqual({ rtab: "tab-1", rejectIfBusy: true });
+			expect(link.sent.at(-1)?.method).toBe("tab.closeIfIdle");
 			expect(await sidecar.rpcClient?.command({ type: "get_state" })).toMatchObject({ success: true });
+
+			// Non-true answers (null/false) also fail closed so nothing is closed without explicit acceptance.
+			link.handlers["tab.closeIfIdle"] = () => null;
+			expect(await sidecar.closeHostIfIdle()).toBe(false);
+			link.handlers["tab.closeIfIdle"] = () => false;
+			expect(await sidecar.closeHostIfIdle()).toBe(false);
 			expect(disposed).toEqual([]);
 
-			link.handlers["tab.close"] = () => true;
+			link.handlers["tab.closeIfIdle"] = () => true;
 			expect(await sidecar.closeHostIfIdle()).toBe(true);
 			expect(sidecar.rpcClient).toBeNull();
 			sidecar.dispose();
 			expect(disposed).toEqual([1]);
-			expect(link.sent.filter(r => r.method === "tab.close").map(r => r.params)).toEqual([
-				{ rtab: "tab-1", rejectIfBusy: true },
-				{ rtab: "tab-1", rejectIfBusy: true },
-			]);
+			expect(link.sent.filter(r => r.method === "tab.close")).toEqual([]);
 			expect(deferredCloses).toEqual([]);
+
+			// Viewing an idle host-window tab (`viewing: true`) also succeeds via tab.closeIfIdle.
+			const viewed = setup();
+			viewed.link.handlers["tab.open"] = () => ({ cwd: "/repo", kind: "agent", attached: false, viewing: true });
+			viewed.sidecar.start();
+			await settle();
+			expect(viewed.sidecar.shared).toBe(true);
+			viewed.link.handlers["tab.closeIfIdle"] = () => true;
+			expect(await viewed.sidecar.closeHostIfIdle()).toBe(true);
+			viewed.sidecar.dispose();
+			expect(viewed.link.sent.filter(r => r.method === "tab.close")).toEqual([]);
 		});
 
 		it("does not retry a dropped or offline close when the link returns", async () => {

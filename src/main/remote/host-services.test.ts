@@ -1384,25 +1384,91 @@ describe("LocalHostServices", () => {
 		expect(await services.call(x.peer, "tab.close", { rtab: "t", expectedTurn }, x)).toBe(true);
 	});
 
-	it("tab.close with rejectIfBusy rejects while running or compacting on the host and closes once idle", async () => {
-		const { services, sidecars } = setup();
+	it("tab.closeIfIdle rejects during in-flight prompt submission, active turn, compaction, or busy viewed host tab, and closes once idle", async () => {
+		const { services, sidecars, local } = setup();
 		const x = new FakeConnection(peer("owner"));
 		await services.call(x.peer, "tab.open", { rtab: "t", cwd: workDir }, x);
 		const tab = sidecars[0];
 		if (!tab) throw new Error("expected a sidecar");
 		tab.setStatus("ready");
 
+		// In-flight prompt submission (before agent_start fires) must be rejected.
+		const promptReply = Promise.withResolvers<RpcResponse>();
+		vi.spyOn(tab.rpcClient, "command").mockImplementationOnce(() => promptReply.promise);
+		const submitting = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "prompt", message: "hi" } },
+			x,
+		);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+		promptReply.resolve({ type: "response", command: "prompt", success: true });
+		await submitting;
+
+		// Active turn -> rejected.
 		tab.emit("events", [{ type: "agent_start" }]);
-		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
 		expect(tab.disposed).toBe(false);
 
+		// Active compaction -> rejected.
 		tab.emit("events", [{ type: "agent_end", messages: [] }, { type: "auto_compaction_start" }]);
-		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
 		expect(tab.disposed).toBe(false);
 
+		// Idle -> closes cleanly.
 		tab.emit("events", [{ type: "auto_compaction_end" }]);
-		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(true);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(true);
 		expect(tab.disposed).toBe(true);
+
+		// Viewed host-window tab (`viewing: true`): rejected while host session is running, detaches cleanly when idle.
+		const viewedPath = join(workDir, "viewed-host.jsonl");
+		const hostViewSidecar = new FakeHostSidecar(workDir, "agent");
+		hostViewSidecar.setStatus("ready");
+		vi.spyOn(local.localTabs, "viewForDevice").mockReturnValueOnce(hostViewSidecar as never);
+		let hostRunning = true;
+		vi.spyOn(local.localTabs, "sessionRunning").mockImplementation(path => path === viewedPath && hostRunning);
+		const opened = await services.call(x.peer, "tab.open", { rtab: "v", cwd: workDir, sessionPath: viewedPath }, x);
+		expect(opened).toMatchObject({ viewing: true });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "v" }, x)).toBe(false);
+		expect(hostViewSidecar.disposed).toBe(false);
+		hostRunning = false;
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "v" }, x)).toBe(true);
+		expect(hostViewSidecar.disposed).toBe(true);
+	});
+
+	it("closeSessionTabs matches device tabs across symlink alias paths before closing or deleting", async () => {
+		const { services, sidecars } = setup();
+		const realDir = join(workDir, "real-s");
+		const aliasDir = join(workDir, "alias-s");
+		mkdirSync(realDir, { recursive: true });
+		symlinkSync(realDir, aliasDir, "dir");
+		const realFile = join(realDir, "s.jsonl");
+		writeFileSync(realFile, "{}\n");
+		const canonicalFile = realpathSync(realFile);
+		const aliasFile = join(aliasDir, "s.jsonl");
+
+		const x = new FakeConnection(peer("owner"));
+		await services.call(x.peer, "tab.open", { rtab: "t-alias", cwd: workDir, sessionPath: aliasFile }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+		tab.emit("session", { sessionId: "s-alias", sessionFile: aliasFile });
+		tab.emit("events", [{ type: "agent_start" }]);
+
+		// Deleting via canonical path sees the running device tab opened under the symlink alias.
+		const refused = await services.closeSessionTabs(canonicalFile).catch((error: unknown) => error);
+		expect(ipcErrorCode(refused)).toBe("session_running");
+		expect(tab.disposed).toBe(false);
+
+		// Once idle, closeSessionTabs via canonical path closes the alias-opened device tab cleanly.
+		tab.emit("events", [{ type: "agent_end", messages: [] }]);
+		const closing = services.closeSessionTabs(canonicalFile);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(tab.disposed).toBe(true);
+		tab.exited.resolve();
+		const tell = await closing;
+		tell();
 	});
 
 	it("a rejected window prompt releases its own pending start, never a newer one", async () => {
