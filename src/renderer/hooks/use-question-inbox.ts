@@ -76,14 +76,10 @@ export function useSessionQuestions(tabId: string | null): QuestionRow[] {
 				if (!tab || row.device !== tab.device) return false;
 				const path = tab.sessionPath ?? unsavedSessionKey(tab.id);
 				if (row.source === "item") {
-					return (
-						row.item.session === path ||
-						(row.bot !== undefined &&
-							botChatHome(row.bot) === path &&
-							(!row.item.session || row.item.session === row.bot.home))
-					);
+					if (row.item.session) return row.item.session === path;
+					return row.bot !== undefined && botChatHome(row.bot) === path;
 				}
-				if (row.source === "access") return row.bot.home === path || botChatHome(row.bot) === path;
+				if (row.source === "access") return botChatHome(row.bot) === path;
 				return row.session.sessionPath === path;
 			}),
 		[rows, tab, tabId],

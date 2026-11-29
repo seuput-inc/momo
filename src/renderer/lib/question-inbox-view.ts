@@ -86,14 +86,14 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 		? tabs.tabs.find(entry => entry.device === row.device && entry.sessionPath === sessionPath)
 		: undefined;
 	if (existing) {
-		selectInlineQuestion(existing.id, row.key);
+		selectInlineQuestion(existing.id, row.key, true);
 		useUiStore.getState().closeDestination();
 		await tabs.switchTab(existing.id);
 		return;
 	}
 	if (row.bot && sessionPath) {
 		const tabId = await openBotChat(row.bot, sessionPath);
-		if (tabId) selectInlineQuestion(tabId, row.key);
+		if (tabId) selectInlineQuestion(tabId, row.key, true);
 		return;
 	}
 	if (sessionPath) {
@@ -104,7 +104,7 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 			kind: "agent",
 			device: row.device,
 		});
-		if (tabId) selectInlineQuestion(tabId, row.key);
+		if (tabId) selectInlineQuestion(tabId, row.key, true);
 		return;
 	}
 	await openInboxRow(row);

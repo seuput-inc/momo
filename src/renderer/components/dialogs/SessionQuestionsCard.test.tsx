@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
+import { type Bot, type BotsRequest, type BotsState, ITEM_TEXT_MAX, type Item } from "../../../shared/bots";
 import type { ItemsV2Request } from "../../../shared/items-v2";
 import type { Schedule, SchedulesState } from "../../../shared/schedules";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
@@ -11,12 +11,14 @@ import { useBotsStore } from "../../stores/bots";
 import type { useExtensionUiStore } from "../../stores/extension-ui";
 import { useInlineQuestionsUi } from "../../stores/inline-questions";
 import { deleteSessionRuntime, sessionRuntimeStore } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { useItemsUi } from "../bots/items/item-store";
 import { QuestionInbox } from "../bots/QuestionInbox";
 import { InboxCount } from "../layout/sidebar/InboxCount";
 import { AskDockSlot } from "./ask-dock";
+import { ChildAsks } from "./ChildAsks";
 import { SessionQuestionsCard } from "./SessionQuestionsCard";
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, HTMLButtonElement, Node } =
@@ -32,6 +34,7 @@ globals.HTMLButtonElement = HTMLButtonElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.cancelAnimationFrame = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
 globals.CSS ??= { escape: (value: string) => value };
 const storage = new Map<string, string>();
 globals.localStorage = {
@@ -264,6 +267,9 @@ afterEach(async () => {
 	container?.remove();
 	container = null;
 	deleteSessionRuntime(TAB_ID);
+	deleteSessionRuntime("tab-home");
+	deleteSessionRuntime("tab-chat-home");
+	deleteSessionRuntime("tab-child");
 	useBotsStore.setState(initialBots);
 	useTabsStore.setState(initialTabs);
 	useUiStore.setState(initialUi);
@@ -276,7 +282,12 @@ afterEach(async () => {
 		inboxReceipts: [],
 		inboxSending: false,
 	});
-	useInlineQuestionsUi.setState({ selectedByTab: {}, collapsedByTab: {} });
+	useInlineQuestionsUi.setState({
+		selectedByTab: {},
+		collapsedByTab: {},
+		focusNonceByTab: {},
+		loadFailedByTab: {},
+	});
 	storage.clear();
 	await loadLocale("en");
 	setLanguageOverride("en");
@@ -687,5 +698,402 @@ describe("SessionQuestionsCard (inline chat questions) & QuestionInbox sync", ()
 			allow: true,
 		});
 		expect(document.querySelector(".omp-ask-dock [data-session-question]")).toBeNull();
+	});
+
+	it("P1-1: scopes explicit item.session strictly to that chat and access requests strictly to botChatHome without duplicating across two homes", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const dualHomeBot: Bot = {
+			...bot,
+			home: "/work/momo/old-home.jsonl",
+			chatHome: "/work/momo/chat-home.jsonl",
+			sessions: ["/work/momo/old-home.jsonl", "/work/momo/chat-home.jsonl"],
+		};
+		const explicitItem = makeItem("q-explicit", 1, {
+			session: "/work/momo/old-home.jsonl",
+			title: "Explicit session question",
+		});
+		const schedule: Schedule = {
+			id: "sched-dual",
+			cwd: dualHomeBot.folder,
+			name: "Slack",
+			prompt: "triage",
+			enabled: true,
+			model: null,
+			autoApprove: false,
+			createdAt: AT,
+			frequency: { kind: "event", event: { source: "slack", account: "acct", from: [] } },
+		};
+		setupHost(
+			{ bots: [dualHomeBot], items: [explicitItem] },
+			{
+				...EMPTY_SCHEDULES,
+				schedules: [schedule],
+				asking: { "sched-dual": [{ name: "Ada", person: "u-ada", place: "Slack", at: AT }] },
+			},
+		);
+		useTabsStore.setState({
+			activeTabId: "tab-home",
+			tabs: [
+				{
+					id: "tab-home",
+					cwd: dualHomeBot.folder,
+					kind: "agent",
+					sessionPath: "/work/momo/old-home.jsonl",
+					status: "ready",
+					unreadDone: false,
+				},
+				{
+					id: "tab-chat-home",
+					cwd: dualHomeBot.folder,
+					kind: "agent",
+					sessionPath: "/work/momo/chat-home.jsonl",
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+		});
+
+		await mountTree(
+			<>
+				<div data-pane="old-home">
+					<TabRuntimeProvider tabId="tab-home">
+						<AskDockSlot />
+						<SessionQuestionsCard tabId="tab-home" />
+					</TabRuntimeProvider>
+				</div>
+				<div data-pane="chat-home">
+					<TabRuntimeProvider tabId="tab-chat-home">
+						<AskDockSlot />
+						<SessionQuestionsCard tabId="tab-chat-home" />
+					</TabRuntimeProvider>
+				</div>
+			</>,
+		);
+
+		// Explicit item.session matches ONLY old-home, NOT chat-home.
+		expect(document.querySelector('[data-pane="old-home"] [data-session-question="q-explicit"]')).not.toBeNull();
+		expect(document.querySelector('[data-pane="chat-home"] [data-session-question="q-explicit"]')).toBeNull();
+		// Access request matches ONLY botChatHome (chat-home), NOT old-home.
+		expect(document.querySelector('[data-pane="old-home"] [data-inline-access-allow]')).toBeNull();
+		expect(document.querySelector('[data-pane="chat-home"] [data-inline-access-allow]')).not.toBeNull();
+	});
+
+	it("P1-2: collapsed SessionQuestionsCard does not suppress blocking ChildAsks", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const q1 = makeItem("q-parent", 1, { title: "Parent question" });
+		setupHost({ bots: [bot], items: [q1] });
+		useTabsStore.setState({
+			activeTabId: TAB_ID,
+			split: null,
+			tabs: [
+				{
+					id: TAB_ID,
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: SESSION_PATH,
+					status: "ready",
+					unreadDone: false,
+				},
+				{
+					id: "tab-child",
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: "/work/momo/child.jsonl",
+					status: "ready",
+					unreadDone: false,
+					openedBy: TAB_ID,
+					title: "Worker child",
+				},
+			],
+		});
+		const childRuntime = ensureTabRuntime("tab-child");
+		const childUi = childRuntime.stores.get("extensionUi") as unknown as typeof useExtensionUiStore;
+		await act(async () => {
+			childUi.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "child-approval",
+				method: "confirm",
+				title: "Approve child deploy?",
+				message: "",
+			});
+		});
+
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+				<ChildAsks openerTabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+
+		// Expanded parent inline question takes priority first.
+		expect(document.querySelector(".omp-ask-dock [data-session-question='q-parent']")).not.toBeNull();
+		expect(document.querySelector("[data-prompt-from-child]")).toBeNull();
+
+		// Collapsing the parent inline question immediately reveals the hidden child's blocking card.
+		await click(document.querySelector("[data-inline-question-collapse]"));
+		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		expect(document.querySelector("[data-prompt-from-child]")).not.toBeNull();
+		expect(document.querySelector(".omp-ask-dock [data-prompt-card]")?.textContent).toContain(
+			"Approve child deploy?",
+		);
+	});
+
+	it("P1-3: validates combined multi-decision answer length against ITEM_TEXT_MAX before submitting", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const qMulti = makeItem("q-long", 1, {
+			title: "Detailed decisions",
+			question: {
+				id: 61,
+				text: "Provide details for both steps.",
+				options: [],
+				decisions: [
+					{ question: "First step", options: [] },
+					{ question: "Second step", options: [] },
+				],
+			},
+		});
+		const { answered } = setupHost({ bots: [bot], items: [qMulti] });
+		useTabsStore.setState({
+			activeTabId: TAB_ID,
+			tabs: [
+				{
+					id: TAB_ID,
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: SESSION_PATH,
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+		});
+
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+
+		const textareas = [
+			...document.querySelectorAll<HTMLTextAreaElement>("[data-session-question='q-long'] textarea"),
+		];
+		expect(textareas).toHaveLength(2);
+		await typeText(textareas[0]!, "a".repeat(4500));
+		await typeText(textareas[1]!, "b".repeat(4500));
+
+		// Combined serialized answer exceeds ITEM_TEXT_MAX (8000): shows inline warning and blocks submission.
+		expect(document.querySelector("[data-inline-question-too-long]")?.textContent).toContain(String(ITEM_TEXT_MAX));
+		const sendButton = document.querySelector<HTMLButtonElement>("[data-inline-question-send]");
+		expect(sendButton?.disabled).toBe(true);
+		await pressKey(textareas[1]!, "Enter", { metaKey: true });
+		expect(answered).toHaveLength(0);
+
+		// Shortening below the limit clears the warning and allows submission.
+		await typeText(textareas[1]!, "short");
+		expect(document.querySelector("[data-inline-question-too-long]")).toBeNull();
+		expect(sendButton?.disabled).toBe(false);
+		await click(sendButton);
+		expect(answered).toHaveLength(1);
+	});
+
+	it("P2-4: preserves inbox draft on failed inline submit and clears it after confirmed delivery or cross-window answer", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const q1 = makeItem("q-fail", 1, {
+			title: "Fail then succeed",
+			question: { id: 71, text: "Choose target", options: ["Staging", "Prod"], recommended: 0 },
+		});
+		const { botsCommand } = setupHost({ bots: [bot], items: [q1] });
+		useTabsStore.setState({
+			activeTabId: TAB_ID,
+			tabs: [
+				{
+					id: TAB_ID,
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: SESSION_PATH,
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+		});
+		useItemsUi.setState({
+			inboxDrafts: [
+				{
+					key: JSON.stringify([undefined, "item", "q-fail"]),
+					itemId: "q-fail",
+					bot: bot.id,
+					label: "momo · Maple · Fail then succeed",
+					question: q1.question!,
+					answers: [["Prod"]],
+					requestId: "draft-keep",
+				},
+			],
+		});
+
+		// First attempt fails: inboxDraft must be preserved!
+		botsCommand.mockRejectedValueOnce(new Error("Host offline"));
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+
+		await click(document.querySelector('[data-session-question="q-fail"] [data-choice="Staging"]'));
+		expect(useItemsUi.getState().inboxDrafts).toHaveLength(1);
+		expect(useItemsUi.getState().inboxDrafts[0]?.requestId).toBe("draft-keep");
+
+		// Cross-window answer event in useBotsStore prunes the stale draft cleanly.
+		await act(async () => {
+			useBotsStore.setState({
+				state: {
+					bots: [bot],
+					items: [
+						{
+							...q1,
+							status: "working",
+							question: undefined,
+							events: [
+								...q1.events,
+								{ id: 99, at: AT, actor: "owner", kind: "answered", question: 71, text: "Staging" },
+							],
+						},
+					],
+				},
+			});
+		});
+		await flush();
+		expect(useItemsUi.getState().inboxDrafts).toEqual([]);
+	});
+
+	it("P2-5 & P2-6: Open in chat expands & focuses the inline card; question revision and 0->1 refill auto-expand", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const q1 = makeItem("q-rev", 1, {
+			title: "Revision target",
+			question: { id: 81, text: "Original wording?", options: ["A", "B"] },
+		});
+		setupHost({ bots: [bot], items: [q1] });
+		const switchTab = vi.fn(async (id: string) => {
+			useTabsStore.setState({ activeTabId: id });
+		});
+		useTabsStore.setState({
+			activeTabId: TAB_ID,
+			switchTab,
+			tabs: [
+				{
+					id: TAB_ID,
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: SESSION_PATH,
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+		});
+		useUiStore.setState({ destination: "questions" });
+
+		await mountTree(
+			<>
+				<TabRuntimeProvider tabId={TAB_ID}>
+					<AskDockSlot />
+					<SessionQuestionsCard tabId={TAB_ID} />
+				</TabRuntimeProvider>
+				<QuestionInbox />
+			</>,
+		);
+
+		// Collapse the inline card first, then click Open in chat from QuestionInbox.
+		await click(document.querySelector("[data-inline-question-collapse]"));
+		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
+		await click(document.querySelector("[data-question-inbox] [data-inbox-open-chat]"));
+		await flush(4);
+		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
+		expect(document.querySelector("[data-session-question='q-rev']")).not.toBeNull();
+		expect(focusSpy).toHaveBeenCalled();
+		focusSpy.mockRestore();
+
+		// P2-6a: Collapse again, then replace the question on the SAME item (id 81 -> 82): must auto-expand!
+		await click(document.querySelector("[data-inline-question-collapse]"));
+		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		await act(async () => {
+			useBotsStore.setState({
+				state: {
+					bots: [bot],
+					items: [{ ...q1, question: { id: 82, text: "Updated wording?", options: ["C", "D"] } }],
+				},
+			});
+		});
+		await flush(4);
+		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
+		expect(document.querySelector("[data-session-question='q-rev']")?.textContent).toContain("Updated wording?");
+
+		// P2-6b: Collapse, empty queue (1 -> 0), then refill (0 -> 1): must start expanded!
+		await click(document.querySelector("[data-inline-question-collapse]"));
+		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
+		await act(async () => {
+			useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		});
+		await flush(3);
+		await act(async () => {
+			useBotsStore.setState({
+				state: { bots: [bot], items: [makeItem("q-after-empty", 2, { title: "Fresh question" })] },
+			});
+		});
+		await flush(4);
+		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
+		expect(document.querySelector("[data-session-question='q-after-empty']")).not.toBeNull();
+	});
+
+	it("P2-7: surfaces Retry when the lazy inline card chunk fails to load and recovers cleanly", async () => {
+		await loadLocale("en");
+		setLanguageOverride("en");
+		const q1 = makeItem("q-chunk", 1, { title: "Chunk test" });
+		setupHost({ bots: [bot], items: [q1] });
+		useTabsStore.setState({
+			activeTabId: TAB_ID,
+			tabs: [
+				{
+					id: TAB_ID,
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: SESSION_PATH,
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+		});
+
+		let shouldFail = true;
+		const loadBody = vi.fn(async () => {
+			if (shouldFail) throw new Error("Failed to fetch dynamically imported module");
+			const mod = await import("./SessionQuestionsCardBody");
+			return mod.SessionQuestionsCardBody;
+		});
+
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard loadBody={loadBody} tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+
+		expect(useInlineQuestionsUi.getState().loadFailedByTab[TAB_ID]).toBe(true);
+		expect(document.querySelector("[data-session-question-load-error]")).not.toBeNull();
+		const retryBtn = document.querySelector("[data-inline-question-retry]");
+		expect(retryBtn).not.toBeNull();
+
+		shouldFail = false;
+		await click(retryBtn);
+		await flush(4);
+		expect(useInlineQuestionsUi.getState().loadFailedByTab[TAB_ID]).toBe(false);
+		expect(document.querySelector("[data-session-question-load-error]")).toBeNull();
+		expect(document.querySelector("[data-session-question='q-chunk']")).not.toBeNull();
 	});
 });

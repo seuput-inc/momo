@@ -1,41 +1,41 @@
 import { create } from "zustand";
 
 interface InlineQuestionsUi {
-	/** Per tab: the QuestionRow.key currently active in the inline chat question card. */
 	selectedByTab: Record<string, string | null>;
-	/** Per tab: whether the user temporarily collapsed the inline chat question card. */
 	collapsedByTab: Record<string, boolean>;
-	select: (tabId: string, key: string | null) => void;
-	setCollapsed: (tabId: string, collapsed: boolean) => void;
-	clearTab: (tabId: string) => void;
+	focusNonceByTab: Record<string, number>;
+	loadFailedByTab: Record<string, boolean>;
 }
 
-export const useInlineQuestionsUi = create<InlineQuestionsUi>()(set => ({
+export const useInlineQuestionsUi = create<InlineQuestionsUi>()(() => ({
 	selectedByTab: {},
 	collapsedByTab: {},
-	select: (tabId, key) =>
-		set(state => ({
-			selectedByTab: { ...state.selectedByTab, [tabId]: key },
-			collapsedByTab: { ...state.collapsedByTab, [tabId]: false },
-		})),
-	setCollapsed: (tabId, collapsed) =>
-		set(state => ({
-			collapsedByTab: { ...state.collapsedByTab, [tabId]: collapsed },
-		})),
-	clearTab: tabId =>
-		set(state => {
-			const selectedByTab = { ...state.selectedByTab };
-			const collapsedByTab = { ...state.collapsedByTab };
-			delete selectedByTab[tabId];
-			delete collapsedByTab[tabId];
-			return { selectedByTab, collapsedByTab };
-		}),
+	focusNonceByTab: {},
+	loadFailedByTab: {},
 }));
 
-export function selectInlineQuestion(tabId: string, key: string | null): void {
-	useInlineQuestionsUi.getState().select(tabId, key);
+export function selectInlineQuestion(tabId: string, key: string | null, focus = false): void {
+	useInlineQuestionsUi.setState(s => ({
+		selectedByTab: { ...s.selectedByTab, [tabId]: key },
+		collapsedByTab: { ...s.collapsedByTab, [tabId]: false },
+		...(focus ? { focusNonceByTab: { ...s.focusNonceByTab, [tabId]: (s.focusNonceByTab[tabId] ?? 0) + 1 } } : {}),
+	}));
 }
 
 export function setInlineQuestionsCollapsed(tabId: string, collapsed: boolean): void {
-	useInlineQuestionsUi.getState().setCollapsed(tabId, collapsed);
+	useInlineQuestionsUi.setState(s => ({ collapsedByTab: { ...s.collapsedByTab, [tabId]: collapsed } }));
+}
+
+export function setInlineQuestionsLoadFailed(tabId: string, failed: boolean): void {
+	useInlineQuestionsUi.setState(s =>
+		(s.loadFailedByTab[tabId] ?? false) === failed
+			? s
+			: { loadFailedByTab: { ...s.loadFailedByTab, [tabId]: failed } },
+	);
+}
+
+export function clearInlineQuestionFocus(tabId: string): void {
+	useInlineQuestionsUi.setState(s =>
+		(s.focusNonceByTab[tabId] ?? 0) === 0 ? s : { focusNonceByTab: { ...s.focusNonceByTab, [tabId]: 0 } },
+	);
 }

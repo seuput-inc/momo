@@ -6,7 +6,6 @@ import { ChangelogDialog, WhatsNewNotice } from "./components/dialogs/ChangelogD
 import { ChildAsks } from "./components/dialogs/ChildAsks";
 import { ExtensionDialog } from "./components/dialogs/ExtensionDialog";
 import { ModelRestoreDialog } from "./components/dialogs/ModelRestoreDialog";
-import { SessionQuestionsCard } from "./components/dialogs/SessionQuestionsCard";
 import { TabSwitcher, useTabSwitcherStore } from "./components/dialogs/TabSwitcher";
 import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
 import { WebPairingDialog } from "./components/dialogs/WebPairingDialog";
@@ -113,6 +112,9 @@ const MacosRequirementNotice = lazyChunk(() =>
 );
 const LaunchIncidentNotice = lazyChunk(() =>
 	import("./components/dialogs/LaunchIncidentNotice").then(m => ({ default: m.LaunchIncidentNotice })),
+);
+const SessionQuestionsCard = lazyChunk(() =>
+	import("./components/dialogs/SessionQuestionsCard").then(m => ({ default: m.SessionQuestionsCard })),
 );
 // Loaded when a getting-started step's tour or a surface's first-visit tour starts.
 const StarterTour = lazyChunk(() =>
@@ -957,7 +959,9 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				{visibleTabIds({ activeTabId, split }).map(tabId => (
 					<TabRuntimeProvider key={tabId} tabId={tabId}>
 						<ExtensionDialog />
-						<SessionQuestionsCard tabId={tabId} />
+						<Suspense fallback={null}>
+							<SessionQuestionsCard tabId={tabId} />
+						</Suspense>
 						<ChildAsks openerTabId={tabId} />
 					</TabRuntimeProvider>
 				))}

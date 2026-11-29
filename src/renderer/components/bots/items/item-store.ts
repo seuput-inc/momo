@@ -92,6 +92,30 @@ export function postItemAnswer(item: ItemTarget, question: number, text: string,
 	});
 }
 
+function clearAnsweredInboxDraft(item: ItemTarget, question: number): void {
+	useItemsUi.setState(state => {
+		const remaining = state.inboxDrafts.filter(
+			draft => !(draft.itemId === item.id && draft.device === item.device && draft.question.id === question),
+		);
+		return remaining.length === state.inboxDrafts.length ? state : { inboxDrafts: remaining };
+	});
+}
+
+// Cross-window / cross-device sync: prune inbox drafts whose exact question has an explicit "answered" event.
+// Bot replacements and withdrawals carry no "answered" event, preserving QuestionInbox's stale-draft receipts.
+useBotsStore.subscribe(({ state }) => {
+	const drafts = useItemsUi.getState().inboxDrafts;
+	if (!drafts.length) return;
+	const allItems = [...state.items, ...(state.remote?.flatMap(host => host.items) ?? [])];
+	const remaining = drafts.filter(draft => {
+		if (draft.question.id === undefined) return true;
+		const match = allItems.find(entry => entry.id === draft.itemId && entry.device === draft.device);
+		if (!match || !("events" in match)) return true;
+		return !match.events.some(event => event.kind === "answered" && event.question === draft.question.id);
+	});
+	if (remaining.length !== drafts.length) useItemsUi.setState({ inboxDrafts: remaining });
+});
+
 async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	const key = itemUiKey(item);
 	const device = item.device ?? null;
@@ -130,6 +154,8 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	if (replaced) {
 		toast({ variant: "warning", message: translate("bots.items.ask.replaced") });
 		if (!useItemsUi.getState().drafts[key]?.trim()) setDraft(key, entry.text);
+	} else if (entry.question !== undefined) {
+		clearAnsweredInboxDraft(item, entry.question);
 	}
 }
 
@@ -143,14 +169,6 @@ export function sendComment(item: ItemTarget, text: string, question?: number): 
 		...(question === undefined ? {} : { question }),
 	};
 	setPending(itemUiKey(item), list => [...list, entry]);
-	if (question !== undefined) {
-		useItemsUi.setState(state => {
-			const remaining = state.inboxDrafts.filter(
-				draft => !(draft.itemId === item.id && draft.device === item.device && draft.question.id === question),
-			);
-			return remaining.length === state.inboxDrafts.length ? state : { inboxDrafts: remaining };
-		});
-	}
 	void post(item, entry);
 }
 

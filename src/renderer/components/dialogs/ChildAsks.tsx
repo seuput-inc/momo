@@ -12,6 +12,7 @@ import { useT } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import type { ExtensionUiStore } from "../../stores/extension-ui";
 import { useExtensionUiStore } from "../../stores/extension-ui";
+import { useInlineQuestionsUi } from "../../stores/inline-questions";
 import { onSessionRuntimesChange, sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore, visibleTabIds } from "../../stores/tabs";
 import { ForeignPrompt } from "./ask-dock";
@@ -54,6 +55,9 @@ export function ChildAsks({ openerTabId }: { openerTabId: string }) {
 	const t = useT();
 	const ownCard = useExtensionUiStore(state => state.pendingRequests.some(isDialogRequest));
 	const ownInlineQuestions = useSessionInlineQuestions(openerTabId);
+	const inlineCollapsed = useInlineQuestionsUi(state => state.collapsedByTab[openerTabId] === true);
+	const inlineLoadFailed = useInlineQuestionsUi(state => state.loadFailedByTab[openerTabId] === true);
+	const ownInlineActive = ownInlineQuestions.length > 0 && !inlineCollapsed && !inlineLoadFailed;
 	const children = useTabsStore(state => {
 		const shown = visibleTabIds(state);
 		return state.tabs
@@ -68,7 +72,7 @@ export function ChildAsks({ openerTabId }: { openerTabId: string }) {
 		return tab?.title || tab?.task || t("sidebar.untitled");
 	});
 	const foreign = useMemo(() => ({ dockTabId: openerTabId, from: title }), [openerTabId, title]);
-	if (!asking || ownCard || ownInlineQuestions.length > 0) return null;
+	if (!asking || ownCard || ownInlineActive) return null;
 	return (
 		<ForeignPrompt.Provider value={foreign}>
 			<TabRuntimeProvider tabId={asking}>

@@ -8,13 +8,19 @@ import {
 	MessageCircleQuestion,
 	ShieldQuestion,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { ITEM_TEXT_MAX } from "../../../shared/bots";
 import type { SessionInlineQuestionRow } from "../../hooks/use-question-inbox";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
-import { selectInlineQuestion, setInlineQuestionsCollapsed, useInlineQuestionsUi } from "../../stores/inline-questions";
+import {
+	clearInlineQuestionFocus,
+	selectInlineQuestion,
+	setInlineQuestionsCollapsed,
+	useInlineQuestionsUi,
+} from "../../stores/inline-questions";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { ItemAnswerEditor } from "../bots/items/ItemAnswerEditor";
@@ -108,14 +114,17 @@ function InlineItemQuestion({
 		holdAnswers(key, qid, next);
 	};
 
+	const serialized = answersText(question, answers);
+	const tooLong = serialized !== null && serialized.length > ITEM_TEXT_MAX;
+
 	const send = (picked: readonly DecisionAnswer[] = answers) => {
 		const text = answersText(question, picked);
-		if (!text || question.id === undefined || pending) return;
+		if (!text || text.length > ITEM_TEXT_MAX || question.id === undefined || pending) return;
 		sendComment(item, text, question.id);
 		hold(decisions.map(() => null));
 	};
 
-	const canSend = answersText(question, answers) !== null;
+	const canSend = serialized !== null && !tooLong;
 	const answeredCount = answers.filter(answer => (Array.isArray(answer) ? answer.length > 0 : Boolean(answer))).length;
 	const singleDecision = decisions.length === 1 ? decisions[0] : undefined;
 	const digitOptions = singleDecision?.options.length ? singleDecision.options : undefined;
@@ -246,6 +255,11 @@ function InlineItemQuestion({
 					onSubmit={() => send()}
 					question={question}
 				/>
+				{tooLong && (
+					<div className="mt-2" data-inline-question-too-long>
+						<InlineNotice live title={t("inbox.result.tooLong", { limit: ITEM_TEXT_MAX })} tone="warning" />
+					</div>
+				)}
 				{failedEntry && (
 					<div className="mt-2">
 						<InlineNotice
@@ -433,23 +447,28 @@ export function SessionQuestionsCardBody({
 	const totalInboxCount = useQuestionInbox().length;
 	const selectedKey = useInlineQuestionsUi(s => s.selectedByTab[tabId] ?? null);
 	const collapsed = useInlineQuestionsUi(s => s.collapsedByTab[tabId] === true);
-	const seenKeysRef = useRef<Set<string>>(new Set(rows.map(row => row.key)));
-
-	// Auto-expand whenever a brand-new question arrives in this chat so it is never hidden behind an older collapse.
-	useEffect(() => {
-		const seen = seenKeysRef.current;
-		let arrived = false;
-		for (const row of rows) {
-			if (!seen.has(row.key)) arrived = true;
-		}
-		seenKeysRef.current = new Set(rows.map(row => row.key));
-		if (arrived && useInlineQuestionsUi.getState().collapsedByTab[tabId]) {
-			setInlineQuestionsCollapsed(tabId, false);
-		}
-	}, [rows, tabId]);
+	const focusNonce = useInlineQuestionsUi(s => s.focusNonceByTab[tabId] ?? 0);
 
 	const activeIndex = Math.max(0, selectedKey ? rows.findIndex(row => row.key === selectedKey) : 0);
 	const active = rows[activeIndex] ?? rows[0];
+	const activeKey = active?.key ?? null;
+
+	useEffect(() => {
+		if (focusNonce === 0 || collapsed || !activeKey) return;
+		const frame = requestAnimationFrame(() => {
+			const card = dock.querySelector<HTMLElement>("[data-prompt-card][data-session-question]");
+			if (!card) return;
+			card.scrollIntoView?.({ block: "nearest" });
+			(
+				card.querySelector<HTMLElement>("textarea, input, button[data-choice], button, [tabindex]") ?? card
+			).focus?.();
+			clearInlineQuestionFocus(tabId);
+		});
+		return () => {
+			if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+		};
+	}, [focusNonce, collapsed, dock, tabId, activeKey]);
+
 	if (!active) return null;
 
 	if (collapsed) {

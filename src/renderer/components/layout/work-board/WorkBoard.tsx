@@ -38,12 +38,13 @@ import { useTabRpc } from "../../../lib/tab-rpc";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
 import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import type { ExtensionUiStore } from "../../../stores/extension-ui";
-import { selectInlineQuestion } from "../../../stores/inline-questions";
+import { selectInlineQuestion, useInlineQuestionsUi } from "../../../stores/inline-questions";
 import { useMessagesStore } from "../../../stores/messages";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabsStore } from "../../../stores/tabs";
+import { toastError } from "../../../stores/toast";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { type ToolEntry, useToolsStore } from "../../../stores/tools";
 import { useUiStore } from "../../../stores/ui";
@@ -440,9 +441,21 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 			kind: questionAttentionKind(row) === "approval" ? "approval" : "ask",
 			open: function open() {
 				if (!sessionAsk) {
-					if (tabId) selectInlineQuestion(tabId, row.key);
-					requestAnimationFrame(() => focusPrompt(pane));
-					return;
+					if (tabId && !useInlineQuestionsUi.getState().loadFailedByTab[tabId]) {
+						selectInlineQuestion(tabId, row.key, true);
+						requestAnimationFrame(() => focusPrompt(pane));
+						return;
+					}
+					return void import("../../../lib/question-inbox-view")
+						.then(view => view.openInboxRow(row))
+						.catch(error =>
+							toastError({
+								title: `${t("inbox.openFailed")}: ${row.title}`,
+								error,
+								durationMs: Infinity,
+								action: { label: t("common.retry"), run: open },
+							}),
+						);
 				}
 				const store = sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi");
 				if (row.requestId && store && store.getState().selectedRequestId !== row.requestId) {
