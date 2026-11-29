@@ -298,6 +298,8 @@ export interface MailAnswer {
 export interface Tombstones {
 	byPath: { path: string; device?: string; at: number }[];
 	byId: Record<string, number>;
+	/** Saved ids deleted on this computer only (excludes remote/paired host tombstones). */
+	localById?: Record<string, number>;
 }
 
 /** The Schedules service of one computer (`ScheduleService`'s `command` and `create`, or a paired host's over the link). */
@@ -1234,7 +1236,7 @@ export class AgentControl {
 			checkoutPeers,
 			summaries,
 			stopping,
-			deleted: host.tombstones?.() ?? { byPath: [], byId: {} },
+			deleted: host.tombstones?.() ?? { byPath: [], byId: {}, localById: {} },
 			scheduleDevices: ["", ...devices.map(device => device.id)].filter(
 				device => host.hasSchedules?.(device === "" ? undefined : device) === true,
 			),

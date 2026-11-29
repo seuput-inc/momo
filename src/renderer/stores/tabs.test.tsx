@@ -1178,7 +1178,7 @@ describe("tabs store close", () => {
 
 		expect(await useTabsStore.getState().closeDeletedSession("/s/beta.jsonl", "t1")).toBe(true);
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t2"]);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t1");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t1", undefined, { rejectIfBusy: true });
 		// No session takes its place, and ⇧⌘T cannot bring the deleted one back.
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().closedTabs.map(tab => tab.sessionPath)).toEqual(["/s/kept.jsonl"]);
@@ -1200,7 +1200,155 @@ describe("tabs store close", () => {
 		const state = useTabsStore.getState();
 		expect(state.tabs).toEqual([expect.objectContaining({ id: "start", placeholder: true })]);
 		expect(state.activeTabId).toBe("start");
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
+	});
+
+	it("refuses deletion when main rejects tabs.close(rejectIfBusy) because a turn started in flight", async () => {
+		seedTabs("t0");
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => (tab.id === "t1" ? { ...tab, sessionPath: "/s/beta.jsonl" } : tab)),
+		}));
+		omp.tabs.close.mockResolvedValueOnce(false);
+		omp.tabs.list.mockResolvedValue([
+			tabInfo("t0", "/alpha"),
+			{ ...tabInfo("t1", "/beta"), sessionPath: "/s/beta.jsonl", status: "running" },
+			tabInfo("t2", "/gamma"),
+		]);
+
+		expect(await useTabsStore.getState().closeDeletedSession("/s/beta.jsonl", "t1", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(omp.tabs.close).toHaveBeenCalledWith("t1", undefined, { rejectIfBusy: true });
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.status).toBe("running");
+		expect(isTabClosed("t1")).toBe(false);
+	});
+
+	it("leaves split layout, active focus, and last-tab state 100% untouched when rejectIfBusy refuses close", async () => {
+		// Case 1: Active tab in a split layout is rejected as busy -> split & focus stay intact.
+		seedTabs("t1");
+		const split: SplitLayout = {
+			axis: "columns",
+			ratio: 0.5,
+			first: { tabId: "t0" },
+			second: { tabId: "t1" },
+		};
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => (tab.id === "t1" ? { ...tab, sessionPath: "/s/beta.jsonl" } : tab)),
+			split,
+			activeTabId: "t1",
+		}));
+		omp.tabs.close.mockResolvedValueOnce(false);
+		omp.tabs.list.mockResolvedValue([
+			{ ...tabInfo("t0", "/alpha"), visible: true, split },
+			{
+				...tabInfo("t1", "/beta"),
+				sessionPath: "/s/beta.jsonl",
+				status: "running",
+				active: true,
+				visible: true,
+				split,
+			},
+			tabInfo("t2", "/gamma"),
+		]);
+
+		expect(await useTabsStore.getState().closeDeletedSession("/s/beta.jsonl", "t1", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(useTabsStore.getState().split).toEqual(split);
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(omp.tabs.setActive).not.toHaveBeenCalled();
+		// Never called removePane (any reconcileTabs setView keeps the exact original split intact).
+		for (const call of omp.tabs.setView.mock.calls) {
+			expect(call[0]).toBe("t1");
+			expect(call[1]).toEqual(["t0", "t1"]);
+			expect(call[2]).toEqual(split);
+		}
+
+		// Case 2: Window's single last tab is rejected as busy -> NO placeholder tab is spawned!
+		omp.tabs.spawn.mockClear();
+		omp.tabs.close.mockReset();
+		omp.tabs.close.mockResolvedValueOnce(false);
+		omp.tabs.list.mockResolvedValue([{ ...tabInfo("t0", "/alpha"), sessionPath: "/s/alpha.jsonl" }]);
+		await useTabsStore.getState().reconcileTabs();
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t0",
+					cwd: "/alpha",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/alpha.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t0",
+			split: null,
+		});
+		omp.tabs.list.mockResolvedValue([
+			{ ...tabInfo("t0", "/alpha"), sessionPath: "/s/alpha.jsonl", status: "running" },
+		]);
+
+		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t0", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0"]);
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+
+		// Case 3: Last-tab close succeeds, then placeholder openTab fails transiently -> retry recovers a valid tab.
+		omp.tabs.close.mockReset();
+		omp.tabs.close.mockResolvedValueOnce(true);
+		omp.tabs.spawn.mockReset();
+		omp.tabs.spawn.mockRejectedValueOnce(new Error("spawn failed")).mockResolvedValueOnce({
+			tabId: "recovered",
+			cwd: "/work",
+		});
+		omp.tabs.list.mockResolvedValue([]);
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t0",
+					cwd: "/alpha",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/alpha.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t0",
+			split: null,
+		});
+		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t0", { rejectIfBusy: true })).toBe(
+			true,
+		);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["recovered"]);
+		expect(isTabClosed("t0")).toBe(true);
+
+		// Case 4: Persistent placeholder spawn failure -> surfaces error toast and does NOT silently claim success.
+		useToastStore.setState({ toasts: [] });
+		omp.tabs.close.mockReset();
+		omp.tabs.close.mockResolvedValueOnce(true);
+		omp.tabs.spawn.mockReset();
+		omp.tabs.spawn.mockRejectedValue(new Error("permanent spawn failure"));
+		omp.tabs.list.mockResolvedValue([]);
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t9",
+					cwd: "/alpha",
+					status: "ready",
+					kind: "agent",
+					sessionPath: "/s/alpha.jsonl",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t9",
+			split: null,
+		});
+		expect(await useTabsStore.getState().closeDeletedSession("/s/alpha.jsonl", "t9", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(useToastStore.getState().toasts.map(toast => toast.title)).toContain(translate("tabs.newFailed"));
 	});
 
 	it("keeps a deleted session's tab whose unsaved Files edits ask first, so nothing may be deleted", async () => {

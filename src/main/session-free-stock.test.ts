@@ -61,6 +61,49 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		const missing = path.join(sessionsRoot, "-p", "missing.jsonl");
 		expect(await owned(missing)).toBe(false);
 		expect(await owned(missing, true)).toBe(true);
+		const singleLine = path.join(sessionsRoot, "-p", "2026-10-23T00-00-01-000Z_single-1.jsonl");
+		await fs.writeFile(singleLine, JSON.stringify({ type: "session", id: "single-1", cwd: dir }));
+		expect(await owned(singleLine, true)).toBe(false);
+		const outside = path.join(dir, "outside.jsonl");
+		await fs.writeFile(outside, JSON.stringify({ type: "session", id: "outside-1", cwd: dir }));
+		const escaped = path.join(sessionsRoot, "-p", "escaped.jsonl");
+		await fs.symlink(outside, escaped);
+		await expect(owned(escaped, true)).rejects.toThrow("Invalid session path");
+
+		// sessions.delete rejects both a symlinked target and a real target with a symlinked companion artifact dir.
+		const del = async (file: string): Promise<unknown> => {
+			const reply = once(lines, "line");
+			helper.stdin.write(
+				`${JSON.stringify({ id: ++id, method: "sessions.delete", params: { sessionsRoot, sessionPath: file } })}\n`,
+			);
+			const [line] = await reply;
+			const answer = JSON.parse(String(line)) as { result?: unknown; error?: unknown };
+			if (answer.error) throw new Error(String(answer.error));
+			return answer.result;
+		};
+		await expect(del(escaped)).rejects.toThrow("Invalid session path");
+		const outsideDir = path.join(dir, "outside-artifacts");
+		await fs.mkdir(outsideDir, { recursive: true });
+		const outsideKeep = path.join(outsideDir, "keep.txt");
+		await fs.writeFile(outsideKeep, "precious");
+		const poisoned = path.join(sessionsRoot, "-p", "poisoned.jsonl");
+		await fs.writeFile(poisoned, `${JSON.stringify({ type: "session", id: "poisoned-1", cwd: dir })}\n`);
+		await fs.symlink(outsideDir, path.join(sessionsRoot, "-p", "poisoned"), "dir");
+		await expect(del(poisoned)).rejects.toThrow("Invalid session artifact path");
+		expect(await fs.readFile(outsideKeep, "utf8")).toBe("precious");
+		expect(await fs.readFile(poisoned, "utf8")).toContain("poisoned-1");
+
+		// sessions.delete also refuses empty-stem `.jsonl` (would target project dir) and regular-file companion paths.
+		const emptyStem = path.join(sessionsRoot, "-p", ".jsonl");
+		await fs.writeFile(emptyStem, `${JSON.stringify({ type: "session", id: "empty-stem", cwd: dir })}\n`);
+		await expect(del(emptyStem)).rejects.toThrow("Invalid session artifact path");
+		expect(await fs.readFile(emptyStem, "utf8")).toContain("empty-stem");
+		const withRegularCompanion = path.join(sessionsRoot, "-p", "has-regular.jsonl");
+		const regularCompanion = path.join(sessionsRoot, "-p", "has-regular");
+		await fs.writeFile(withRegularCompanion, `${JSON.stringify({ type: "session", id: "reg-1", cwd: dir })}\n`);
+		await fs.writeFile(regularCompanion, "keep-me");
+		await expect(del(withRegularCompanion)).rejects.toThrow("Invalid session artifact path");
+		expect(await fs.readFile(regularCompanion, "utf8")).toBe("keep-me");
 
 		// Another omp's hold, the way stock takes it when a session is opened (`FileSessionStorage.claimSession`).
 		const storage = path.join(stockRoot ?? "", "src", "session", "session-storage.ts");

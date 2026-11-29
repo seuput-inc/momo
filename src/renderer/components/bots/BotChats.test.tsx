@@ -1,0 +1,179 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot } from "../../../shared/bots";
+import type { SessionInfo } from "../../../shared/ipc-types";
+import { I18nProvider, translate } from "../../lib/i18n";
+import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
+import { type SessionTab, useTabsStore } from "../../stores/tabs";
+import { useToastStore } from "../../stores/toast";
+import { BotChats } from "./BotChats";
+
+function reactProps<T extends object>(node: Element | null): T {
+	if (!node) throw new Error("Missing element");
+	const key = Object.keys(node).find(name => name.startsWith("__reactProps$"));
+	if (!key) throw new Error("Missing React props");
+	return (node as unknown as Record<string, T>)[key] as T;
+}
+
+const bot: Bot = {
+	id: "ada",
+	name: "Ada",
+	folder: "/bots/ada",
+	home: "/s/home.jsonl",
+	sessions: ["/s/home.jsonl", "/s/side.jsonl"],
+	paused: false,
+	model: null,
+	autoApprove: false,
+	reach: [],
+	staleDays: null,
+	lookAround: null,
+	tidy: null,
+	quiet: [],
+	createdAt: "2026-11-01T00:00:00Z",
+};
+
+const sessions: SessionInfo[] = [
+	{
+		id: "home",
+		path: "/s/home.jsonl",
+		cwd: "/bots/ada",
+		title: "Home",
+		firstMessage: "Hello",
+		messageCount: 2,
+		modified: "2026-11-20T00:00:00Z",
+		created: "2026-11-20T00:00:00Z",
+		size: 100,
+		status: "complete",
+	},
+	{
+		id: "side",
+		path: "/s/side.jsonl",
+		cwd: "/bots/ada",
+		title: "Side chat",
+		firstMessage: "Question",
+		messageCount: 2,
+		modified: "2026-11-21T00:00:00Z",
+		created: "2026-11-21T00:00:00Z",
+		size: 100,
+		status: "complete",
+	},
+];
+
+let root: Root;
+let deleteRpc: ReturnType<typeof vi.fn>;
+let closeDeletedSession: ReturnType<typeof vi.fn>;
+let originalCloseDeleted: typeof useTabsStore.getState extends () => infer S
+	? S extends { closeDeletedSession: infer F }
+		? F
+		: never
+	: never;
+
+beforeEach(() => {
+	const { window, document, HTMLElement, Event, Node } = parseHTML("<html><body></body></html>");
+	for (const [key, value] of Object.entries({
+		window,
+		document,
+		HTMLElement,
+		Event,
+		Node,
+		IS_REACT_ACT_ENVIRONMENT: true,
+	})) {
+		vi.stubGlobal(key, value);
+	}
+	deleteRpc = vi.fn(async () => undefined);
+	Reflect.set(window, "omp", {
+		sessions: {
+			list: vi.fn(async () => sessions),
+			listShared: vi.fn(async () => ({ version: "1.1", sessions })),
+			delete: deleteRpc,
+			rename: vi.fn(async () => undefined),
+			onChanged: () => () => {},
+		},
+		events: {
+			onSessionsChanged: () => () => {},
+		},
+	});
+	resetSessionListFeeds();
+	sessionListFeed("global").store.setState({ sessions, isLoading: false, live: true, error: null });
+	originalCloseDeleted = useTabsStore.getState().closeDeletedSession;
+	closeDeletedSession = vi.fn(async () => true);
+	useTabsStore.setState({
+		tabs: [
+			{
+				id: "t-side",
+				cwd: "/bots/ada",
+				status: "ready",
+				kind: "agent",
+				sessionPath: "/s/side.jsonl",
+				unreadDone: false,
+			} satisfies SessionTab,
+		],
+		closeDeletedSession: closeDeletedSession as unknown as typeof originalCloseDeleted,
+	});
+	useToastStore.setState({ toasts: [] });
+	root = createRoot(globalThis.document.body);
+});
+
+afterEach(async () => {
+	await act(async () => root.unmount());
+	useTabsStore.setState({ tabs: [], closeDeletedSession: originalCloseDeleted });
+	useToastStore.setState({ toasts: [] });
+	resetSessionListFeeds();
+	vi.unstubAllGlobals();
+});
+
+describe("BotChats delete guard", () => {
+	it("refuses to close or delete a tab that became busy after the confirmation dialog opened", async () => {
+		await act(async () => {
+			root.render(
+				<I18nProvider>
+					<BotChats bot={bot} />
+				</I18nProvider>,
+			);
+		});
+		const sideRow = [...globalThis.document.querySelectorAll(".omp-list-row")].find(row =>
+			row.textContent?.includes("Side chat"),
+		);
+		const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
+		expect(menuBtn).not.toBeNull();
+		await act(async () => {
+			reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
+				menuBtn,
+			).onClick({
+				currentTarget: {
+					getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect,
+				},
+			});
+		});
+		const deleteItem = [...globalThis.document.querySelectorAll<HTMLButtonElement>("[role='menu'] button")].find(
+			btn => btn.textContent?.includes(translate("bots.chats.delete")),
+		);
+		expect(deleteItem).toBeDefined();
+		await act(async () => {
+			reactProps<{ onClick: (event: { altKey: boolean }) => void }>(deleteItem!).onClick({ altKey: false });
+		});
+
+		// Simulate the tab starting an active turn AFTER the confirmation dialog opened.
+		act(() => {
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(tab => (tab.id === "t-side" ? { ...tab, status: "running" } : tab)),
+			}));
+		});
+
+		const confirmBtn = [
+			...globalThis.document.querySelectorAll<HTMLButtonElement>(
+				"[role='alertdialog'] button, [role='dialog'] button",
+			),
+		].find(btn => btn.textContent?.trim() === translate("bots.chats.delete"));
+		expect(confirmBtn).toBeDefined();
+		await act(async () => {
+			reactProps<{ onClick: () => void }>(confirmBtn!).onClick();
+		});
+
+		expect(closeDeletedSession).not.toHaveBeenCalled();
+		expect(deleteRpc).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.running"));
+	});
+});

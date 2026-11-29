@@ -7,8 +7,9 @@
  * session id, which rows are kept, and search text and excerpts. Main asks stock for the list and applies tombstones
  * and the window's folder filter. The shared numbered copy uses the same order and diff as the page.
  */
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
+import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError } from "../shared/ipc-error-codes";
 import type { SessionContentMatch, SessionInfo, SessionKind } from "../shared/ipc-types";
 import type { AgentMessage } from "../shared/rpc-types";
@@ -395,8 +396,7 @@ export class SessionIndex {
 	async ownedElsewhere(sessionPath: string, requireFreeLease = false): Promise<boolean> {
 		requireFileSession(sessionPath);
 		const target = resolve(sessionPath);
-		const root = `${resolve(this.#sessionsDir)}${sep}`;
-		if (!target.startsWith(root) || !target.endsWith(".jsonl")) return requireFreeLease;
+		if (!isWithinSessionsRoot(target, this.#sessionsDir)) return requireFreeLease;
 		return this.#store.owned(target, requireFreeLease);
 	}
 
@@ -413,8 +413,7 @@ export class SessionIndex {
 	#stockFile(sessionPath: string): string {
 		requireFileSession(sessionPath);
 		const target = resolve(sessionPath);
-		const root = `${resolve(this.#sessionsDir)}${sep}`;
-		if (!target.startsWith(root) || !target.endsWith(".jsonl")) {
+		if (!isWithinSessionsRoot(target, this.#sessionsDir)) {
 			throw codedError("invalid_session_path", "Invalid session path");
 		}
 		return target;

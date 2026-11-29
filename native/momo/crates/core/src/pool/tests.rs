@@ -1252,3 +1252,389 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
         "codex-thread-42"
     );
 }
+
+#[tokio::test]
+async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-busy", "kind": "agent", "fresh": true}),
+    )
+    .await;
+
+    // Active turn: releaseTab with rejectIfBusy=true refuses and keeps the tab alive.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        false
+    );
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"].as_array().map(Vec::len), Some(1));
+
+    // Active compaction (even after agent_end): releaseTab with rejectIfBusy=true still refuses.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [
+            {"type": "agent_end", "messages": [], "isTerminal": true},
+            {"type": "auto_compaction_start"}
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        false
+    );
+
+    // Once compaction ends and the tab is idle, releaseTab with rejectIfBusy=true succeeds.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [{"type": "auto_compaction_end"}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        true
+    );
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(layout.is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlink_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    let alias_dir = dir.path().join("alias");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, &alias_dir).unwrap();
+    let real_file = real_dir.join("chat.jsonl");
+    std::fs::write(&real_file, "{}\n").unwrap();
+    let alias_path = alias_dir.join("chat.jsonl").to_string_lossy().into_owned();
+    let canonical_path = std::fs::canonicalize(&real_file)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_ne!(alias_path, canonical_path);
+
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-alias", "kind": "agent", "sessionPath": alias_path}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-alias", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+
+    // Querying via canonical path matches the owner registered under the symlink alias.
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": canonical_path}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionOwner", json!({"path": canonical_path}))
+            .await["tabId"],
+        "t-alias"
+    );
+    assert_eq!(
+        main.call("viewTarget", json!({"path": canonical_path}))
+            .await,
+        "t-alias"
+    );
+    main.call(
+        "closeSessionTab",
+        json!({"token": 1, "path": canonical_path}),
+    )
+    .await;
+    let settled = main
+        .items
+        .iter()
+        .find(|item| item["k"] == "settle" && item["token"] == 1)
+        .expect("closeSessionTab settled");
+    assert_eq!(settled["ok"], true);
+    assert_eq!(settled["value"], false);
+}
+
+#[tokio::test]
+async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_before_agent_start() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-submit", "kind": "agent", "sessionPath": "/s/submit.jsonl"}),
+    )
+    .await;
+
+    // Prompt submitted, awaiting agent_start: reject_close_busy blocks close/delete while real busy() stays false.
+    let token1 = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("token 1");
+    assert_eq!(
+        main.call("tabFacts", json!({"tab": "t-submit"})).await["busy"],
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+    // closeSessionTab must also respect pending_starts tokens during delete teardown (P1-2).
+    main.call(
+        "closeSessionTab",
+        json!({"token": 101, "path": "/s/submit.jsonl"}),
+    )
+    .await;
+    let blocked_close = main
+        .items
+        .iter()
+        .find(|item| item["k"] == "settle" && item["token"] == 101)
+        .expect("closeSessionTab settled while pending");
+    assert_eq!(blocked_close["ok"], true);
+    assert_eq!(blocked_close["value"], false);
+
+    // Sidecar transitioning through starting -> ready while token1 is still preparing preserves token1.
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "status", "payload": {"status": "starting"}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "status", "payload": {"status": "ready"}}),
+    )
+    .await;
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+
+    // Dispatch token1 and open a sibling preparing token: agent_start clears ONLY dispatched token1.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": token1})
+        )
+        .await,
+        true
+    );
+    let sibling_prep = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("sibling prep token");
+
+    // agent_start still fires the real idle -> busy notification transition (onRunningChange + announce busy).
+    let running_before = main.asks("onRunningChange");
+    let busy_before = main
+        .asked
+        .iter()
+        .filter(|(q, a)| {
+            q == "announce"
+                && a["activity"]["type"] == "busy"
+                && a["activity"]["tabId"] == "t-submit"
+        })
+        .count();
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("tabFacts", json!({"tab": "t-submit"})).await["busy"],
+        true
+    );
+    assert!(
+        main.asks("onRunningChange") > running_before,
+        "agent_start must notify onRunningChange"
+    );
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, a)| {
+                q == "announce"
+                    && a["activity"]["type"] == "busy"
+                    && a["activity"]["tabId"] == "t-submit"
+            })
+            .count(),
+        busy_before + 1,
+        "agent_start must announce busy transition"
+    );
+
+    // Finish first turn: sibling_prep (never dispatched) must STILL block close until cancelled/dispatched!
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    // Stale cancel for token1 must not clear sibling_prep.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": token1})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+
+    // Cancelling sibling_prep releases it so sessionRunning becomes false.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": sibling_prep})
+        )
+        .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        false
+    );
+
+    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY a dispatched
+    // token whose bound request id exactly matches — never removing another dispatched prompt or
+    // falling back on missing/unmatched ids.
+    let dispatched_first = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("dispatched first token");
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_first, "requestId": "gui-m-10"})
+        )
+        .await,
+        true
+    );
+    let dispatched_second = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("dispatched second token");
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_second, "requestId": "gui-m-11"})
+        )
+        .await,
+        true
+    );
+    // Deliver B's early promptNoAgent (gui-m-11) plus an id-less and an unmatched promptNoAgent:
+    // ONLY dispatched_second is cleared; dispatched_first (gui-m-10) stays protected!
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-11"}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-unmatched"}}),
+    )
+    .await;
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": dispatched_second})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+    // Exact match for gui-m-10 clears dispatched_first while still preserving a preparing sibling.
+    let sibling_still_preparing = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("sibling still preparing");
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-m-10"}}),
+    )
+    .await;
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": dispatched_first})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    // Cancel sibling_still_preparing -> now idle and closeable.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": sibling_still_preparing})
+        )
+        .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        false
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        true
+    );
+}

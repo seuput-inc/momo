@@ -245,3 +245,207 @@ async fn registered_non_hex_bot_id_opens_legacy_and_fresh_chats_while_names_and_
     assert!(request(7_605, "courier", None).is_err());
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn deleting_bot_chats_evicts_pins_sessions_and_home_and_allows_fresh_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let first = dir.path().join("first.jsonl").to_str().unwrap().to_owned();
+    let second = dir.path().join("second.jsonl").to_str().unwrap().to_owned();
+    let files = Files {
+        bots: Some(dir.path().join("bots.json")),
+        ..Files::default()
+    };
+    let (control, _, _) = rig(7_607, json!({}), files, |_, _| Ok(Value::Null));
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        ..BotRecord::default()
+    });
+    let port = request(7_607, ADA, None).unwrap()["botChatPort"]
+        .as_u64()
+        .unwrap();
+    header(&first, cwd, "stock-first");
+    header(&second, cwd, "stock-second");
+    control.bots().observe(cwd, &first);
+    control.bots().observe(cwd, &second);
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &first,
+        "stock-first"
+    ));
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &second,
+        "stock-second"
+    ));
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], first);
+    assert_eq!(control.bots_state()["bots"][0]["home"], first);
+
+    // Tombstone the first chat: metadata immediately promotes the second chat even before forget_deleted.
+    let state = json!({"deleted":{"byPath":[{"path": first, "at": 10}]}});
+    crate::ports::apply_state(control.host.port(), 1, &state.to_string()).unwrap();
+    let snap = control.bots_state();
+    assert_eq!(snap["bots"][0]["chatHome"], second);
+    assert_eq!(snap["bots"][0]["home"], second);
+    assert_eq!(snap["bots"][0]["sessions"], json!([second]));
+    // Re-observing a racing tab for the deleted chat must not resurrect it in bots.json.
+    let racing = json!({
+        "deleted": {"byPath": [{"path": first, "at": 10}]},
+        "tabs": [{"tabId": "t1", "cwd": cwd, "status": "ready", "sessionPath": first}]
+    });
+    crate::ports::apply_state(control.host.port(), 2, &racing.to_string()).unwrap();
+    let runtime = runtime_of(7_607).unwrap();
+    runtime.forget_deleted();
+    control.observe_bots();
+    {
+        let bots = control.bots();
+        let bot = bots.find(ADA).unwrap();
+        assert_eq!(bot.home.as_deref(), Some(second.as_str()));
+        assert_eq!(bot.sessions, vec![second.clone()]);
+        assert_eq!(bot.chat_pins.len(), 1);
+        assert_eq!(bot.chat_pins[0].path, second);
+    }
+
+    // Tombstone the second chat by local stock id: forget_deleted clears home/chatHome/sessions so
+    // clicking the bot starts a fresh chat cleanly instead of failing on a deleted path.
+    let state = json!({
+        "deleted": {
+            "byPath": [{"path": first, "at": 10}],
+            "byId": {"stock-second": 20},
+            "localById": {"stock-second": 20}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 3, &state.to_string()).unwrap();
+    runtime.forget_deleted();
+    let snap = control.bots_state();
+    assert!(snap["bots"][0]["home"].is_null());
+    assert!(snap["bots"][0].get("chatHome").is_none());
+    assert_eq!(snap["bots"][0]["sessions"], json!([]));
+    assert!(request(7_607, ADA, Some(&first)).is_err());
+    assert!(request(7_607, ADA, Some(&second)).is_err());
+    assert_eq!(request(7_607, ADA, None).unwrap()["botId"], ADA);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_paths_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let local_chat = dir
+        .path()
+        .join("2026-11-30T00-00-00Z_shared-id.jsonl")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let (control, _, _) = rig(7_609, json!({}), Files::default(), |_, _| Ok(Value::Null));
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        ..BotRecord::default()
+    });
+    let port = request(7_609, ADA, None).unwrap()["botChatPort"]
+        .as_u64()
+        .unwrap();
+    header(&local_chat, cwd, "shared-id");
+    control.bots().observe(cwd, &local_chat);
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &local_chat,
+        "shared-id"
+    ));
+
+    // A paired/remote computer deleted its copy of `shared-id`: byId contains it, but localById does not.
+    let remote_only = json!({
+        "deleted": {
+            "byPath": [{"path": "/remote/2026-11-30T00-00-00Z_shared-id.jsonl", "device": "peer-1", "at": 100}],
+            "byId": {"shared-id": 100},
+            "localById": {}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 1, &remote_only.to_string()).unwrap();
+    let runtime = runtime_of(7_609).unwrap();
+    runtime.forget_deleted();
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], local_chat);
+    assert_eq!(control.bots_state()["bots"][0]["home"], local_chat);
+    assert_eq!(
+        request(7_609, ADA, Some(&local_chat)).unwrap()["botId"],
+        ADA
+    );
+
+    // Even when a legacy caller omits localById, a remote byPath entry for the id does not wipe local state.
+    let remote_legacy = json!({
+        "deleted": {
+            "byPath": [{"path": "/remote/2026-11-30T00-00-00Z_shared-id.jsonl", "device": "peer-1", "at": 100}],
+            "byId": {"shared-id": 100}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 2, &remote_legacy.to_string()).unwrap();
+    runtime.forget_deleted();
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], local_chat);
+    assert_eq!(
+        request(7_609, ADA, Some(&local_chat)).unwrap()["botId"],
+        ADA
+    );
+
+    // Canonical path comparison matches Windows drive-case, dot-segments, verbatim prefixes, and
+    // macOS/POSIX symlink aliases via the cached canonical tombstone index.
+    let state = HostState {
+        deleted: crate::agentctl::service::host::Tombstones::new(
+            vec![crate::agentctl::service::host::DeletedPath {
+                path: r"\\?\C:\Users\Alice\.omp\sessions\sub\..\.\chat.jsonl".into(),
+                device: None,
+                at: 50.0,
+            }],
+            Default::default(),
+            None,
+        ),
+        ..Default::default()
+    };
+    assert_eq!(
+        state.deleted_at_path("c:/Users/Alice/.omp/./sessions/chat.jsonl", None),
+        Some(50.0)
+    );
+    assert_eq!(
+        state.deleted_at_path(r"C:\Users\Alice\..\Alice\.omp\sessions\chat.jsonl", None),
+        Some(50.0)
+    );
+    // Distinct directory casing is NOT blindly lowercased, preserving case-sensitive NTFS directories.
+    assert_eq!(
+        state.deleted_at_path(r"C:\Users\Alice\.omp\Sessions\chat.jsonl", None),
+        None
+    );
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let aliased = alias
+            .join("2026-11-30T00-00-00Z_shared-id.jsonl")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let local_delete = json!({
+            "deleted": {
+                "byPath": [{"path": aliased, "at": 200}],
+                "byId": {},
+                "localById": {}
+            }
+        });
+        crate::ports::apply_state(control.host.port(), 3, &local_delete.to_string()).unwrap();
+        runtime.forget_deleted();
+        assert!(control.bots_state()["bots"][0]["home"].is_null());
+        assert_eq!(control.bots_state()["bots"][0]["sessions"], json!([]));
+    }
+    control.host.port().close();
+}

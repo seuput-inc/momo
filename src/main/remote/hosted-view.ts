@@ -40,7 +40,13 @@ import type {
 	SidecarStatusPayload,
 	SubagentSubscriptionLevel,
 } from "../../shared/rpc-types";
-import type { RpcClient } from "../rpc-client";
+import {
+	type PendingStartGuard,
+	promptDidNotInvokeAgent,
+	type RpcClient,
+	RpcTimeoutError,
+	wireRpcRequestId,
+} from "../rpc-client";
 import type { RunReading } from "../sidecar-run-state";
 import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
 import { STOP_COMMANDS } from "../turn-stop-log";
@@ -83,8 +89,8 @@ export interface HostedTabPort {
 	answer(frame: object): void;
 	/** The user pressed Stop here: nothing continues this turn after a crash. */
 	stopped(): void;
-	/** Fence the holder's automatic close before forwarding a window prompt; release it on rejection. */
-	prompting?(): ((error?: unknown) => void) | undefined;
+	/** Fence the holder's automatic close before forwarding a window prompt; transition on dispatch and release on rejection/no-agent. */
+	prompting?(): PendingStartGuard | undefined;
 	/** The user's Cancel on the tab's "waiting for the connection" row, or on its scheduled retry. */
 	cancelWait(): void;
 	/** The device's Continue or Dismiss on the tab's cut-off row. */
@@ -258,30 +264,42 @@ export class HostedTabView extends EventEmitter implements SidecarLike {
 	async #command(command: RpcCommand, timeoutMs?: number): Promise<RpcResponse> {
 		const client = this.#port.sidecar.rpcClient;
 		if (!client) throw codedError("sidecar_not_connected", "Sidecar not connected");
-		let rejected: ((error?: unknown) => void) | undefined;
-		if (command.type === "prompt_origin_set") this.#namedOrigin = command.text;
-		else if (command.type === "prompt" || command.type === "steer" || command.type === "follow_up") {
-			rejected = this.#port.prompting?.();
-			const named = this.#namedOrigin === command.message;
-			this.#namedOrigin = undefined;
-			if (!named) {
-				const origin = this.#port.promptOrigin;
-				await client.command({ type: "prompt_origin_set", origin, text: command.message }).catch(() => undefined);
+		const isPromptSubmission = command.type === "prompt" || command.type === "steer" || command.type === "follow_up";
+		const pending = isPromptSubmission ? this.#port.prompting?.() : undefined;
+		let keepPending = false;
+		try {
+			if (command.type === "prompt_origin_set") this.#namedOrigin = command.text;
+			else if (isPromptSubmission) {
+				const named = this.#namedOrigin === command.message;
+				this.#namedOrigin = undefined;
+				if (!named) {
+					const origin = this.#port.promptOrigin;
+					await client
+						.command({ type: "prompt_origin_set", origin, text: command.message })
+						.catch(() => undefined);
+				}
 			}
-		}
-		if (STOP_COMMANDS[command.type]) this.#port.stopped();
-		// The tab's omp holds one level for every viewer: the device's counts with the windows' (the highest wins).
-		const sent =
-			command.type === "set_subagent_subscription"
-				? { ...command, level: this.#port.subagentLevel(command.level) }
-				: command;
-		const response = await client.command(sent, timeoutMs).catch((error: unknown) => {
-			rejected?.(error);
+			if (STOP_COMMANDS[command.type]) this.#port.stopped();
+			// The tab's omp holds one level for every viewer: the device's counts with the windows' (the highest wins).
+			const requestId = pending ? wireRpcRequestId(command.id) : undefined;
+			const sent =
+				command.type === "set_subagent_subscription"
+					? { ...command, level: this.#port.subagentLevel(command.level) }
+					: requestId
+						? { ...command, id: requestId }
+						: command;
+			pending?.dispatch(requestId);
+			keepPending = true;
+			const response = await client.command(sent, timeoutMs);
+			if (promptDidNotInvokeAgent(response)) keepPending = false;
+			if (command.type !== "get_transcript_page" || !response.success) return response;
+			return { ...response, data: this.#port.labelTranscript(response.data) };
+		} catch (error) {
+			if (!keepPending || !(error instanceof RpcTimeoutError)) keepPending = false;
 			throw error;
-		});
-		if (!response.success) rejected?.();
-		if (command.type !== "get_transcript_page" || !response.success) return response;
-		return { ...response, data: this.#port.labelTranscript(response.data) };
+		} finally {
+			if (!keepPending) pending?.cancel();
+		}
 	}
 }
 

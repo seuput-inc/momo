@@ -2345,7 +2345,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(
 			expect.objectContaining({ defaultWorkspace: true, placeholder: true }),
 		);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
 		expect(omp.sessions.delete).toHaveBeenCalledWith("/work/alpha/one.jsonl");
 		expect(omp.tabs.close.mock.invocationCallOrder[0]).toBeLessThan(
 			omp.sessions.delete.mock.invocationCallOrder[0] ?? 0,
@@ -2404,7 +2404,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(
 			expect.objectContaining({ defaultWorkspace: true, placeholder: true }),
 		);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t-new"]);
 		// Sessions first, then the project: one Delete, the project is gone from the list as well.
 		expect(omp.sidebarProjects.command).toHaveBeenCalledWith({ action: "remove", path: "/work/alpha" }, undefined);
@@ -4032,6 +4032,31 @@ describe("Sidebar device sections", () => {
 			expect(project(home)).toBeNull();
 			await fire(project(manual)?.querySelector("button") ?? null, "onClick");
 			expect(selected()).toEqual([project(manual)?.querySelector("button")]);
+			if (!paired) {
+				const sideChat = container.querySelector(
+					`[data-bot-chats="ada"] [data-session-path="${home.path}"] button`,
+				);
+				// Even if a restored dormant (`asleep`) tab already exists for the registered bot chat,
+				// clicking it in the sidebar routes through openBotChat instead of waking an ordinary tab.
+				act(() => {
+					useTabsStore.setState(state => ({
+						tabs: [
+							...state.tabs.filter(tab => tab.sessionPath !== home.path),
+							{
+								id: "t-dormant-home",
+								cwd: bot.folder,
+								status: "asleep",
+								kind: "agent",
+								sessionPath: home.path,
+								unreadDone: false,
+							},
+						],
+					}));
+				});
+				omp.tabs.openBotChat.mockClear();
+				await fire(sideChat, "onClick");
+				expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
+			}
 			await fire(nested()?.querySelector("button") ?? null, "onClick");
 			expect(omp.tabs.spawn).toHaveBeenCalledWith(
 				expect.objectContaining({ cwd: worker.cwd, sessionPath: worker.path, ...(device ? { device } : {}) }),
@@ -4089,6 +4114,48 @@ describe("Sidebar device sections", () => {
 			expect(project(worker)).toBeNull();
 		},
 	);
+
+	it("opens an unregistered local session in a bot folder via ordinary tabs.spawn, not openBotChat", async () => {
+		const home = session("/bots/ada/home.jsonl", "/bots/ada", { id: "ada-home", title: "Home" });
+		const stray = session("/bots/ada/unregistered.jsonl", "/bots/ada", {
+			id: "ada-unregistered",
+			title: "Unregistered folder chat",
+		});
+		const bot = {
+			id: "ada",
+			name: "Ada",
+			folder: "/bots/ada",
+			home: home.path,
+			sessions: [home.path],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: 7,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: home.created,
+		};
+		const omp = installMockOmp([home, stray]);
+		seedStores();
+		useSessionStore.setState({ isStreaming: true });
+		const { available } = useBotsFeature.getState();
+		onTestFinished(() => useBotsFeature.setState({ available }));
+		useBotsFeature.setState({ available: true });
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		useBotsView.getState().setOpen(bot.id, true);
+		useSidebarFolds.getState().setGroupsFolded([bot.folder], false);
+		await mount(<Sidebar />);
+
+		const strayButton = container.querySelector(`[data-bot-chats="ada"] [data-session-path="${stray.path}"] button`);
+		expect(strayButton).not.toBeNull();
+		omp.tabs.openBotChat.mockClear();
+		omp.tabs.spawn.mockClear();
+		await fire(strayButton, "onClick");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: stray.cwd, sessionPath: stray.path }));
+	});
 
 	const emptyLayout: SidebarLayout = {
 		pinnedSessions: [],

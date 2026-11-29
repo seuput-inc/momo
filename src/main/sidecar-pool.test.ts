@@ -346,6 +346,123 @@ describe("local Bots tab acquisition", () => {
 			expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
 		expect(launches).toEqual([]);
 	});
+
+	it("waits for a just-closed tab's exiting omp before probing stock's lease so reopen never falsely reports occupied", async () => {
+		const { pool, api, ownedElsewhere } = setup();
+		const win = fakeWindow(1).win;
+		const first = await api(win).openBotChat("bot", "/home");
+		if (!first?.tabId) throw new Error("Expected first bot tab");
+		const firstSidecar = pool.sidecarOf(first.tabId) as unknown as FakeSidecar;
+		expect(pool.releaseTab(first.tabId)).toBe(true);
+		expect(pool.sessionOwner("/home")).toBeNull();
+
+		ownedElsewhere.mockClear();
+		let leaseHeld = true;
+		ownedElsewhere.mockImplementation(async () => leaseHeld);
+		const reopening = api(win).openBotChat("bot", "/home");
+		// While the closed tab's omp is still exiting, openBotChat waits before probing stock.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(ownedElsewhere).not.toHaveBeenCalled();
+
+		leaseHeld = false;
+		firstSidecar.exited.resolve();
+		const reopened = await reopening;
+		expect(reopened).toEqual({ tabId: expect.any(String), cwd: "/bot" });
+		expect(reopened?.tabId).not.toBe(first.tabId);
+		expect(ownedElsewhere).toHaveBeenCalledTimes(1);
+	});
+
+	it("replaces a dormant asleep tab in the same window with a fresh dedicated bot chat instead of reporting occupied", async () => {
+		const { pool, api, ownedElsewhere, launches } = setup();
+		const win = fakeWindow(1).win;
+		// Restored deferred tab (deferStart = true -> status stays "asleep", no live process).
+		pool.acquire("/bot", win, "restored", "/home", "agent", undefined, false, false, true);
+		const restored = pool.sidecarOf("restored") as unknown as FakeSidecar;
+		expect(restored.status).toBe("asleep");
+		expect(pool.sessionOwnerIsLive("/home")).toBe(false);
+		// A real asleep SidecarManager has no running omp process, so whenExited() resolves immediately.
+		restored.exited.resolve();
+
+		const opened = await api(win).openBotChat("bot", "/home");
+		expect(opened).toEqual({ tabId: expect.any(String), cwd: "/bot" });
+		expect(opened?.tabId).not.toBe("restored");
+		expect(pool.sidecarOf("restored")).toBeNull();
+		expect(pool.sessionOwner("/home")?.tabId).toBe(opened?.tabId);
+		expect(ownedElsewhere).toHaveBeenCalledWith("/home");
+		expect(launches).toEqual([undefined, { botChatId: "bot", botChatPort: 123, botChatSessionPath: "/home" }]);
+	});
+
+	it("checks the external lease before replacing a dormant asleep tab so an external owner never destroys it", async () => {
+		const { pool, api, ownedElsewhere, launches } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "restored", "/home", "agent", undefined, false, false, true);
+		expect(pool.sidecarOf("restored")?.status).toBe("asleep");
+
+		ownedElsewhere.mockResolvedValueOnce(true);
+		expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
+		// The dormant tab stays intact because the external lease check failed first.
+		expect(pool.sidecarOf("restored")).not.toBeNull();
+		expect(pool.sessionOwner("/home")?.tabId).toBe("restored");
+		expect(launches).toEqual([undefined]);
+	});
+
+	it("bounds whenSessionExited, propagates early rejections, and never leaks unhandled rejections after timeout", async () => {
+		const { pool } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "wedged", "/home");
+		const wedgedSidecar = pool.sidecarOf("wedged") as unknown as FakeSidecar;
+		expect(pool.releaseTab("wedged")).toBe(true);
+		// Bounded timeout settles promptly; a late rejection after timeout must NOT trigger unhandledRejection.
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const started = Date.now();
+			await pool.whenSessionExited("/home", undefined, 30);
+			expect(Date.now() - started).toBeLessThan(1_000);
+			wedgedSidecar.exited.reject(new Error("late exit error"));
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(unhandled).toEqual([]);
+
+			// An early rejection before the timeout propagates truthfully instead of being swallowed.
+			pool.acquire("/bot", win, "failing", "/home");
+			const failingSidecar = pool.sidecarOf("failing") as unknown as FakeSidecar;
+			expect(pool.releaseTab("failing")).toBe(true);
+			const waiting = pool.whenSessionExited("/home", undefined, 1_000);
+			failingSidecar.exited.reject(new Error("exit boom"));
+			await expect(waiting).rejects.toThrow("exit boom");
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
+	it("rejects releaseTab atomically when rejectIfBusy is true while a turn or compaction is active", () => {
+		const { pool } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "busy-tab", "/home");
+		const sidecar = pool.sidecarOf("busy-tab") as unknown as FakeSidecar;
+
+		// Active turn -> rejected atomically, tab stays owned.
+		sidecar.emit("events", [{ type: "agent_start" }]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
+		expect(pool.sessionOwner("/home")?.tabId).toBe("busy-tab");
+
+		// Active compaction after turn end -> still rejected atomically.
+		sidecar.emit("events", [
+			{ type: "agent_end", messages: [], isTerminal: true },
+			{ type: "auto_compaction_start" },
+		]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
+
+		// Once idle -> release succeeds.
+		sidecar.emit("events", [{ type: "auto_compaction_end" }]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(true);
+		expect(pool.sidecarOf("busy-tab")).toBeNull();
+	});
 });
 
 describe("SidecarPool session kind", () => {
@@ -5036,5 +5153,72 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 		} finally {
 			off();
 		}
+	});
+
+	it("keeps two-phase pendingStart tokens per-request, protects closeSessionTab, preserves preparing siblings and busy transitions, and clears dispatched tokens on promptResult agentInvoked:false", async () => {
+		const { pool, sidecars } = fakePool();
+		const win = fakeWindow(910).win;
+		pool.acquire("/repo", win, "tab-pending", "/s/pending.jsonl");
+		const sidecar = sidecars[0]!;
+		sidecar.emitStatus("ready");
+
+		const activities: TabActivity[] = [];
+		let runningChanges = 0;
+		pool.observeTabs(activity => activities.push(activity));
+		pool.onRunningChange = () => {
+			runningChanges++;
+		};
+
+		// Preparing token blocks releaseTab(rejectIfBusy), sessionRunning, and closeSessionTab while real busy() stays false.
+		const first = pool.beginPendingStart("tab-pending");
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
+
+		// Sidecar starting -> ready while preparing must not wipe the preparing token.
+		sidecar.emitStatus("starting");
+		sidecar.emitStatus("ready");
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+
+		// Dispatch first while a sibling stays in async prep; agent_start clears only dispatched first and fires busy transition.
+		first.dispatch();
+		const siblingPrep = pool.beginPendingStart("tab-pending");
+		const beforeChanges = runningChanges;
+		sidecar.emitEvents([{ type: "agent_start" }]);
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(true);
+		expect(runningChanges).toBeGreaterThan(beforeChanges);
+		expect(activities).toContainEqual({ type: "busy", tabId: "tab-pending" });
+
+		// Finish first turn: siblingPrep (still preparing) must survive agent_start and stale first.cancel().
+		sidecar.emitEvents([{ type: "agent_end", messages: [] }]);
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
+		first.cancel();
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
+		siblingPrep.cancel();
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+
+		// Deferred prompt_result with agentInvoked: false clears ONLY a dispatched token whose bound
+		// request id exactly matches — never removing another dispatched token or falling back on missing/unmatched ids.
+		const dispatchedA = pool.beginPendingStart("tab-pending");
+		dispatchedA.dispatch("gui-m-101");
+		const dispatchedB = pool.beginPendingStart("tab-pending");
+		dispatchedB.dispatch("gui-m-102");
+		const stillPreparing = pool.beginPendingStart("tab-pending");
+
+		// Deliver B's early prompt_result(agentInvoked=false) plus id-less and unmatched frames -> A stays protected!
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-102", agentInvoked: false });
+		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
+		stillPreparing.cancel();
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+
+		// Once A's matching prompt_result(agentInvoked=false) arrives, the tab becomes idle and closeable.
+		sidecar.emit("promptResult", { type: "prompt_result", id: "gui-m-101", agentInvoked: false });
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
 	});
 });

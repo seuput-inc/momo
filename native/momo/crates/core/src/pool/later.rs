@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use super::routes::{ESCALATED_PREFIX, stop_settled};
-use super::state::{Ctx, R, owner_key};
+use super::state::{Ctx, Entry, R, owner_key};
 
 impl Ctx {
     /// `stopSession`: the person's Stop of the turn the tab holding `path` runs, in any window. Settles once that
@@ -81,23 +81,39 @@ impl Ctx {
         path: &str,
         device: Option<&str>,
     ) -> R<()> {
-        let key = owner_key(device, path);
+        let fallback_key = owner_key(device, path);
         let found = self.with(|pool| {
-            pool.session_owners
-                .get(&key)
-                .and_then(|owner| pool.entry(&owner.tab_id))
-                .map(|entry| (entry.tab_id.clone(), entry.win_id, entry.busy()))
+            pool.find_owner(device, path)
+                .and_then(|(matched_key, owner)| {
+                    pool.entry(&owner.tab_id).map(|entry| {
+                        (
+                            matched_key,
+                            entry.tab_id.clone(),
+                            entry.win_id,
+                            entry.reject_close_busy(),
+                        )
+                    })
+                })
         });
-        if let Some((tab, win, busy)) = found {
+        let key = if let Some((matched_key, tab, win, busy)) = found {
             if busy {
                 self.settle_ok(token, Value::from(false));
                 return Ok(());
             }
-            self.release(&tab).await?;
-            self.notify_window_tabs_changed(win).await?;
-            self.send_tab_list(win, Some(std::slice::from_ref(&tab)), None)
-                .await?;
-        }
+            if self.release_entry(&tab, None, None, true).await?.is_none() {
+                if self.with(|pool| pool.entry(&tab).is_some_and(Entry::reject_close_busy)) {
+                    self.settle_ok(token, Value::from(false));
+                    return Ok(());
+                }
+            } else {
+                self.notify_window_tabs_changed(win).await?;
+                self.send_tab_list(win, Some(std::slice::from_ref(&tab)), None)
+                    .await?;
+            }
+            matched_key
+        } else {
+            fallback_key
+        };
         let ctx = self.clone();
         super::spawn(async move {
             let waited = ctx.out.ask_later("exiting", &json!({"key": key})).await;

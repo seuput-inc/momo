@@ -125,7 +125,7 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { startInstall, useInstallOffered } from "../../../web/install-ui";
-import { openBotDialog } from "../../bots/bot-launch";
+import { openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
 	botChatFolders,
@@ -1214,6 +1214,14 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 			session,
 			owner,
 		);
+		// Registered local bot chats route through the bot-chat entry point when unopened or dormant
+		// (`asleep`), so clicking them gets a dedicated bot lane instead of waking an ordinary tab.
+		// Unregistered sessions that only share the bot's folder fall through to ordinary tab open.
+		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
+		if (localBot && (!owner || owner.status === "asleep")) {
+			void openBotChat(localBot, reopened.path).catch(() => {});
+			return;
+		}
 		if (owner) {
 			void useTabsStore.getState().switchTab(owner.id);
 			return;

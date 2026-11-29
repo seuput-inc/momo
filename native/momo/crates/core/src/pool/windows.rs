@@ -480,21 +480,26 @@ impl Ctx {
     // ---- releasing ----------------------------------------------------------------------------------------------
 
     pub(super) async fn release(&self, tab: &str) -> R<()> {
-        self.release_entry(tab, None, None).await.map(|_| ())
+        self.release_entry(tab, None, None, false).await.map(|_| ())
     }
 
     /// Remove the entry before notifying or disposing anything. Return its window only if it was removed.
     /// `unless_dirty`: an agent's release of a paired page's tab is refused while a live connection of that page
     /// names it dirty, checked under the router's lock in the same step that removes it (`NoLateDirtyRelease`).
+    /// `reject_if_busy`: refuse release atomically under the pool lock while a turn or compaction is active.
     pub(super) async fn release_entry(
         &self,
         tab: &str,
         expected: Option<AutoCloseTurn>,
         unless_dirty: Option<&FileEditGuard>,
+        reject_if_busy: bool,
     ) -> R<Option<i64>> {
         let removed = self.with(|pool| {
             let mut remove = || {
                 let at = pool.index(tab)?;
+                if reject_if_busy && pool.entries[at].reject_close_busy() {
+                    return None;
+                }
                 if let Some(expected) = &expected
                     && !pool.can_release(&pool.entries[at], expected)
                 {

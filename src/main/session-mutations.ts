@@ -9,6 +9,7 @@
  * `/move`. Callers keep their own path validation, device routing and peer
  * ownership checks.
  */
+import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
 import { requireFileSession } from "../shared/wsl-session-ref";
@@ -34,9 +35,20 @@ export interface DeviceSessionTabs {
 
 const deleting = new Map<string, number>();
 
+function deleteLockKey(sessionPath: string, device: string | undefined): string {
+	const normalized = device === undefined ? canonicalLocalPath(sessionPath) : sessionPath;
+	return JSON.stringify([device ?? null, normalized]);
+}
+
+function ownerPathCandidates(sessionPath: string, device: string | undefined): string[] {
+	if (device !== undefined) return [sessionPath];
+	const canonical = canonicalLocalPath(sessionPath);
+	return canonical === sessionPath ? [sessionPath] : [sessionPath, canonical];
+}
+
 /** A transient refusal for opens; unlike a tombstone, a failed delete releases it. */
 export function sessionDeleteInProgress(sessionPath: string, device?: string): boolean {
-	return deleting.has(JSON.stringify([device ?? null, sessionPath]));
+	return deleting.has(deleteLockKey(sessionPath, device));
 }
 
 /**
@@ -52,17 +64,20 @@ export async function deleteSession(
 	deviceTabs?: DeviceSessionTabs,
 ): Promise<void> {
 	requireFileSession(sessionPath);
-	const key = JSON.stringify([device ?? null, sessionPath]);
+	const key = deleteLockKey(sessionPath, device);
+	const candidates = ownerPathCandidates(sessionPath, device);
 	deleting.set(key, (deleting.get(key) ?? 0) + 1);
 	try {
+		if (candidates.some(candidate => tabs.sessionRunning(candidate, device)))
+			throw codedError("session_running", "Session is currently running");
 		let tellDevices: (() => void) | undefined;
 		if (deviceTabs) {
-			if (tabs.sessionRunning(sessionPath, device))
-				throw codedError("session_running", "Session is currently running");
 			tellDevices = await deviceTabs.closeSessionTabs(sessionPath);
 		}
-		if (!(await tabs.closeSessionTab(sessionPath, device)))
-			throw codedError("session_running", "Session is currently running");
+		for (const candidate of candidates) {
+			if (!(await tabs.closeSessionTab(candidate, device)))
+				throw codedError("session_running", "Session is currently running");
+		}
 		await deleteStored();
 		deletedSessions().add(sessionPath, device);
 		for (const listener of deletedListeners) listener(sessionPath, device);
@@ -285,7 +300,8 @@ export async function handOffSession(
 	deviceTabs?: DeviceSessionTabs,
 ): Promise<{ sessionPath: string; cwd: string }> {
 	requireFileSession(sessionPath);
-	const key = JSON.stringify([null, sessionPath]);
+	const key = deleteLockKey(sessionPath, undefined);
+	const candidates = ownerPathCandidates(sessionPath, undefined);
 	deleting.set(key, (deleting.get(key) ?? 0) + 1);
 	const session = fileName(sessionPath);
 	try {
@@ -299,11 +315,13 @@ export async function handOffSession(
 			origin,
 		});
 		if (!folder) throw codedError("handoff_project_missing", `That computer has no folder for ${fileName(cwd)}`);
-		if (tabs.sessionRunning(sessionPath, undefined))
+		if (candidates.some(candidate => tabs.sessionRunning(candidate, undefined)))
 			throw codedError("session_running", "Session is currently running");
 		const tellDevices = deviceTabs ? await deviceTabs.closeSessionTabs(sessionPath) : undefined;
-		if (!(await tabs.closeSessionTab(sessionPath, undefined)))
-			throw codedError("session_running", "Session is currently running");
+		for (const candidate of candidates) {
+			if (!(await tabs.closeSessionTab(candidate, undefined)))
+				throw codedError("session_running", "Session is currently running");
+		}
 		const pending: PendingHandoff = { path: sessionPath, id: crypto.randomUUID(), device: host };
 		deletedSessions().beginHandoff(pending.path, pending.id, host);
 		settling.add(pending.id);

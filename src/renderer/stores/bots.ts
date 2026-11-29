@@ -318,7 +318,11 @@ export function botOfSession(
 	device?: string,
 ): Bot | undefined {
 	return session
-		? bots.find(bot => bot.device === device && (bot.home === session || bot.sessions.includes(session)))
+		? bots.find(
+				bot =>
+					bot.device === device &&
+					(bot.home === session || bot.chatHome === session || bot.sessions.includes(session)),
+			)
 		: undefined;
 }
 

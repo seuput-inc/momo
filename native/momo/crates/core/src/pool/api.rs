@@ -8,9 +8,7 @@ use super::AutoCloseTurn;
 use super::split::{
     SplitNode, as_split_layout, read_remembered_splits, read_split_node, split_tab_ids,
 };
-use super::state::{
-    Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level, owner_key,
-};
+use super::state::{Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level};
 use super::windows::FileEditGuard;
 
 fn opt(value: Option<String>) -> Value {
@@ -94,7 +92,10 @@ impl Ctx {
     }
 
     pub(super) fn session_running(&self, path: &str, device: Option<&str>) -> bool {
-        self.with(|pool| pool.owner_entry(device, path).is_some_and(Entry::busy))
+        self.with(|pool| {
+            pool.owner_entry(device, path)
+                .is_some_and(Entry::reject_close_busy)
+        })
     }
 
     pub(super) fn is_shared(&self, tab: &str) -> bool {
@@ -385,9 +386,9 @@ impl Ctx {
 
     pub(super) fn session_owner(&self, path: &str, device: Option<&str>) -> Value {
         self.with(|pool| {
-            pool.session_owners.get(&owner_key(device, path)).map_or(
+            pool.find_owner(device, path).map_or(
                 Value::Null,
-                |owner| json!({"tabId": owner.tab_id, "winId": owner.win_id}),
+                |(_, owner)| json!({"tabId": owner.tab_id, "winId": owner.win_id}),
             )
         })
     }
@@ -415,8 +416,8 @@ impl Ctx {
             let device = tab
                 .and_then(|tab| pool.entry(tab))
                 .and_then(|entry| entry.device.clone());
-            match pool.session_owners.get(&owner_key(device.as_deref(), path)) {
-                Some(owner) if Some(owner.tab_id.as_str()) != tab => {
+            match pool.find_owner(device.as_deref(), path) {
+                Some((_, owner)) if Some(owner.tab_id.as_str()) != tab => {
                     json!({"tabId": owner.tab_id, "winId": owner.win_id})
                 }
                 _ => Value::Null,
@@ -1444,8 +1445,12 @@ impl Ctx {
         tab: &str,
         expected: Option<AutoCloseTurn>,
         unless_dirty: Option<&FileEditGuard>,
+        reject_if_busy: bool,
     ) -> R<bool> {
-        let Some(win) = self.release_entry(tab, expected, unless_dirty).await? else {
+        let Some(win) = self
+            .release_entry(tab, expected, unless_dirty, reject_if_busy)
+            .await?
+        else {
             return Ok(false);
         };
         self.notify_window_tabs_changed(win).await?;
@@ -1669,9 +1674,8 @@ impl Ctx {
     pub(super) fn view_target(&self, path: &str) -> Value {
         self.with(|pool| {
             let entry = pool
-                .session_owners
-                .get(&path.to_string())
-                .and_then(|owner| pool.entry(&owner.tab_id))
+                .find_owner(None, path)
+                .and_then(|(_, owner)| pool.entry(&owner.tab_id))
                 .filter(|entry| !entry.hosted_view && entry.device.is_none());
             opt(entry.map(|entry| entry.tab_id.clone()))
         })
@@ -1867,7 +1871,10 @@ impl Ctx {
             let path = tab["sessionPath"].as_str().filter(|path| !path.is_empty());
             let device = tab["device"].as_str().filter(|device| !device.is_empty());
             let owner: Option<Owner> = path.and_then(|path| {
-                self.with(|pool| pool.session_owners.get(&owner_key(device, path)).cloned())
+                self.with(|pool| {
+                    pool.find_owner(device, path)
+                        .map(|(_, owner)| owner.clone())
+                })
             });
             let mut tab_id: Option<String> = None;
             if let Some(owner) = owner {

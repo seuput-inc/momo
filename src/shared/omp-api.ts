@@ -739,10 +739,16 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(IPC_COMMANDS.SPAWN_TAB, payload) as Promise<IpcSpawnTabResult | null>,
 			openBotChat: (botId, sessionPath) =>
 				transport.invoke<IpcSpawnTabResult | null>(IPC_COMMANDS.OPEN_BOT_CHAT, { botId, sessionPath }),
-			close: (tabId: string, expectedTurn?: AutoCloseTurn) =>
+			close: (tabId: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }) =>
 				transport.invoke<boolean>(
 					IPC_COMMANDS.CLOSE_TAB,
-					expectedTurn === undefined ? { tabId } : { tabId, expectedTurn },
+					expectedTurn === undefined && !options?.rejectIfBusy
+						? { tabId }
+						: {
+								tabId,
+								...(expectedTurn === undefined ? {} : { expectedTurn }),
+								...(options?.rejectIfBusy ? { rejectIfBusy: true } : {}),
+							},
 				),
 			setActive: async (tabId: string) => {
 				const switched = await transport.invoke<boolean>(IPC_COMMANDS.SET_ACTIVE_TAB, { tabId });

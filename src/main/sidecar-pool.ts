@@ -42,6 +42,7 @@ import {
 	type PromptOrigin,
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import {
 	AGENT_CONTROL_REVIEW,
 	type AgentReviewEvent,
@@ -98,6 +99,7 @@ import type { WindowTabFact } from "./quit-guard";
 import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
 import { HostedTabView } from "./remote/hosted-view";
 import type { TabHolder } from "./remote/protocol";
+import { type PendingStartGuard, RpcTimeoutError } from "./rpc-client";
 import type { SessionSummaries, SummaryFacts, SummarySource } from "./session-summaries";
 import type { SettleWatch } from "./settle-watch";
 import type { BotCallSource, SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
@@ -1116,6 +1118,7 @@ export class SidecarPool {
 			});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
+			if (frame.agentInvoked === false && frame.id) feed("promptNoAgent", { id: frame.id });
 			if (typeof frame.sessionSettled === "boolean")
 				feed("settle", { settled: frame.sessionSettled, frame: "prompt_result" });
 		});
@@ -1770,6 +1773,50 @@ export class SidecarPool {
 		return this.#exitingTabs.get(tabId) ?? Promise.resolve();
 	}
 
+	/**
+	 * Resolves once any recently closed tab's omp for `sessionPath` has exited (at once when none is exiting),
+	 * bounded by `timeoutMs` so a wedged child process can never hang a reopen indefinitely. Propagates any
+	 * exit-wait rejection that lands before `timeoutMs` and never leaves an unhandled rejection behind.
+	 */
+	whenSessionExited(sessionPath: string, device?: string, timeoutMs = 5_000): Promise<void> {
+		const key = device ? `${device}\0${sessionPath}` : sessionPath;
+		let pending = this.#exiting.get(key);
+		if (!pending && !device) {
+			const target = canonicalLocalPath(sessionPath);
+			for (const [exitingKey, promise] of this.#exiting) {
+				if (!exitingKey.includes("\0") && canonicalLocalPath(exitingKey) === target) {
+					pending = promise;
+					break;
+				}
+			}
+		}
+		if (!pending) return Promise.resolve();
+		if (timeoutMs <= 0) return pending;
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
+				resolve();
+			}, timeoutMs);
+			timer.unref?.();
+			pending.then(
+				() => {
+					clearTimeout(timer);
+					if (settled) return;
+					settled = true;
+					resolve();
+				},
+				error => {
+					clearTimeout(timer);
+					if (settled) return;
+					settled = true;
+					reject(error);
+				},
+			);
+		});
+	}
+
 	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn): boolean {
 		return this.#call<boolean>("canReleaseTab", { tab: tabId, expectedTurn });
 	}
@@ -1777,9 +1824,20 @@ export class SidecarPool {
 	/**
 	 * An automatic close releases only the same idle entry and turn. `unlessDirty`: an agent's release of a paired
 	 * page's tab, refused while a live connection of that page names it dirty, checked in the core step that removes it.
+	 * `rejectIfBusy`: refuse release atomically in core while a turn or compaction is active.
 	 */
-	releaseTab(tabId: string, expectedTurn?: AutoCloseTurn, unlessDirty?: FileEditTarget): boolean {
-		return this.#call<boolean>("releaseTab", { tab: tabId, expectedTurn, unlessDirty });
+	releaseTab(
+		tabId: string,
+		expectedTurn?: AutoCloseTurn,
+		unlessDirty?: FileEditTarget,
+		rejectIfBusy?: boolean,
+	): boolean {
+		return this.#call<boolean>("releaseTab", {
+			tab: tabId,
+			expectedTurn,
+			unlessDirty,
+			...(rejectIfBusy ? { rejectIfBusy: true } : {}),
+		});
 	}
 
 	/** What `target`'s live connections report of `tabId`'s Files edits (the core's web router keeps them). */
@@ -2143,6 +2201,27 @@ export class SidecarPool {
 	/** The person sent this tab a prompt of their own (`personsPrompt`): a run it starts is theirs, never a continuation's. */
 	notePrompted(tabId: string): void {
 		this.#call("notePrompted", { tab: tabId });
+	}
+
+	/** Mark an in-flight prompt submission before `agent_start` fires; returns a two-phase per-token guard. */
+	beginPendingStart(tabId: string): PendingStartGuard {
+		const token = this.#call<number | null>("pendingStart", { tab: tabId, active: true });
+		if (typeof token !== "number") return { dispatch: () => {}, cancel: () => {} };
+		let dispatched = false;
+		let done = false;
+		return {
+			dispatch: requestId => {
+				if (done || dispatched) return;
+				dispatched = true;
+				this.#call("pendingStart", { tab: tabId, dispatch: true, token, ...(requestId ? { requestId } : {}) });
+			},
+			cancel: error => {
+				if (done) return;
+				if (dispatched && error instanceof RpcTimeoutError) return;
+				done = true;
+				this.#call("pendingStart", { tab: tabId, active: false, token });
+			},
+		};
 	}
 
 	/** A command that may move this tab (`TOUCH_COMMANDS`) goes out; call the result once its answer was counted (`trackMove`). */

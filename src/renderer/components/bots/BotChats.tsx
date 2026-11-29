@@ -11,11 +11,27 @@ import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle, sessionHasContent } from "../../lib/session-title";
+import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import type { SessionStore } from "../../stores/session";
+import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { toastError } from "../../stores/toast";
+import { toast, toastError } from "../../stores/toast";
 import { Badge, Button, ConfirmDialog, EmptyState, Input, ListRow, MenuButton, SearchField, TimeAgo } from "../common";
 import { openBotChat } from "./bot-launch";
 import { botChatHome } from "./bot-view";
+
+function isChatBusy(sessionPath: string, device: string | undefined): boolean {
+	const tab = useTabsStore.getState().tabs.find(entry => entry.sessionPath === sessionPath && entry.device === device);
+	if (tab) {
+		if (tab.status === "running" || tab.compacting === true) return true;
+		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();
+		if (runtime?.isStreaming || runtime?.isCompacting) return true;
+	}
+	const summary = summariesOf(useHostedSessionsStore.getState(), device).find(
+		entry => entry.sessionPath === sessionPath,
+	);
+	return summary?.status === "running";
+}
 
 export function BotChats({ bot }: { bot: Bot }) {
 	const t = useT();
@@ -110,7 +126,11 @@ export function BotChats({ bot }: { bot: Bot }) {
 											label: t("bots.chats.delete"),
 											icon: Trash2,
 											danger: true,
-											disabled: home || session.path === bot.home || tab?.status === "running",
+											disabled:
+												home ||
+												session.path === bot.home ||
+												tab?.status === "running" ||
+												tab?.compacting === true,
 											disabledReason:
 												home || session.path === bot.home
 													? t("bots.chats.homeStays")
@@ -148,10 +168,31 @@ export function BotChats({ bot }: { bot: Bot }) {
 				onConfirm={() => {
 					const target = deleting;
 					setDeleting(null);
-					if (target)
-						void deleteSession(target.path).catch((error: unknown) =>
-							toastError({ title: t("bots.chats.deleteFailed"), error }),
-						);
+					if (!target) return;
+					if (target.path === botChatHome(bot) || target.path === bot.home) {
+						toast({ variant: "warning", message: t("bots.chats.homeStays") });
+						return;
+					}
+					if (isChatBusy(target.path, bot.device)) {
+						toast({ variant: "warning", message: t("bots.chats.running") });
+						return;
+					}
+					const tabId = useTabsStore
+						.getState()
+						.tabs.find(entry => entry.sessionPath === target.path && entry.device === bot.device)?.id;
+					void useTabsStore
+						.getState()
+						.closeDeletedSession(target.path, tabId, { rejectIfBusy: true })
+						.then(closed => {
+							if (!closed) {
+								if (isChatBusy(target.path, bot.device)) {
+									toast({ variant: "warning", message: t("bots.chats.running") });
+								}
+								return;
+							}
+							return deleteSession(target.path);
+						})
+						.catch((error: unknown) => toastError({ title: t("bots.chats.deleteFailed"), error }));
 				}}
 				open={deleting !== null}
 				title={t("bots.chats.deleteTitle")}

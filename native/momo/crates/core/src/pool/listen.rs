@@ -35,6 +35,15 @@ impl Ctx {
             "openAsks" => self.feed_open_asks(tab, payload).await,
             "signIn" => self.feed_sign_in(tab, payload),
             "signInRelay" => self.feed_sign_in_relay(tab, payload),
+            "promptNoAgent" => {
+                let request_id = payload["id"].as_str();
+                self.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        entry.tracking.run.clear_prompt_no_agent(request_id);
+                    }
+                });
+                Ok(())
+            }
             "settle" => {
                 let settled = payload["settled"].as_bool().unwrap_or(true);
                 let frame = payload["frame"]
@@ -146,7 +155,7 @@ impl Ctx {
                     if status == "restarting" {
                         entry.exits += 1;
                     }
-                    entry.tracking.run = RunState::default();
+                    entry.tracking.run.reset_preserving_preparing();
                     entry.run_across_link = false;
                 }
                 if !from_link {
@@ -166,7 +175,7 @@ impl Ctx {
             } else if entry.run_across_link && !from_link {
                 // An older host re-sends no run state: its turn may have ended unseen, so it reads as over.
                 entry.run_across_link = false;
-                entry.tracking.run = RunState::default();
+                entry.tracking.run.reset_preserving_preparing();
             }
             (seq, owned, host_sign_in)
         });

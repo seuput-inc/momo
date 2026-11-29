@@ -331,11 +331,42 @@ impl AgentControl {
                     fields.remove("peerCreate");
                     fields.insert("itemReceipts".into(), Value::Bool(true));
                     fields.remove("chatPins");
-                    if let Some(home) = bot.chat_pins.iter().find(|pin| {
-                        state.deleted_at_path(&pin.path, None).is_none()
-                            && state.deleted_at_id(&pin.id).is_none()
-                    }) {
+                    let pruned_keys: HashSet<String> = bot
+                        .chat_pins
+                        .iter()
+                        .filter(|pin| {
+                            state.deleted_at_path(&pin.path, None).is_some()
+                                || state.deleted_local_id(&pin.id).is_some()
+                        })
+                        .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
+                        .collect();
+                    let live_pin = bot.chat_pins.iter().find(|pin| {
+                        !pruned_keys
+                            .contains(&super::super::host::canonical_local_path_key(&pin.path))
+                    });
+                    if let Some(home) = live_pin {
                         fields.insert("chatHome".into(), json!(home.path));
+                    }
+                    let live_sessions: Vec<&String> = bot
+                        .sessions
+                        .iter()
+                        .filter(|path| {
+                            !pruned_keys
+                                .contains(&super::super::host::canonical_local_path_key(path))
+                                && state.deleted_at_path(path, None).is_none()
+                        })
+                        .collect();
+                    if live_sessions.len() != bot.sessions.len() {
+                        fields.insert("sessions".into(), json!(live_sessions));
+                    }
+                    if bot.home.as_deref().is_some_and(|home| {
+                        pruned_keys.contains(&super::super::host::canonical_local_path_key(home))
+                            || state.deleted_at_path(home, None).is_some()
+                    }) {
+                        let replacement = live_pin
+                            .map(|pin| pin.path.as_str())
+                            .or_else(|| live_sessions.first().map(|path| path.as_str()));
+                        fields.insert("home".into(), json!(replacement));
                     }
                     if let Some(peer) = &bot.peer_create {
                         let pending = if bot.home.is_none() {
@@ -886,13 +917,18 @@ impl AgentControl {
     /// home); a tab a bot's chat opened (or was handed: its opener is the bot's home chat) is that bot's worker; an
     /// item's session link that names a tab names its session file once the tab has one.
     pub(crate) fn observe_bots(&self) {
-        let state = self.host.state();
         let since = crate::aimemory::value::iso(self.now().max(0.0) as u64);
         let mut changed = false;
-        {
+        let state = {
             let mut bots = self.bots();
+            // Re-read the host snapshot under the bots lock so a concurrent delete/forget_deleted
+            // cannot be overwritten by a stale pre-lock tab snapshot.
+            let state = self.host.state();
             for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
-                if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) {
+                if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
+                    && state.deleted_at_path(path, None).is_none()
+                    && !crate::sessions::deleted::has(path, None)
+                {
                     changed |= bots.observe(&tab.cwd, path);
                 }
             }
@@ -919,7 +955,8 @@ impl AgentControl {
                     worker_seen(tab, Some(file), &since, None),
                 );
             }
-        }
+            state
+        };
         changed |= self.settle_item_links(&state);
         if changed {
             self.bots_changed();

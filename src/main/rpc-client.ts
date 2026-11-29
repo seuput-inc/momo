@@ -17,6 +17,33 @@ export class RpcTimeoutError extends Error {
 	}
 }
 
+let nextWireRequestId = 0;
+
+/** Allocate a process-wide unique wire RPC request id (`gui-m-N`), disjoint from lane-internal `gui-N` ids. */
+export function nextRpcRequestId(): string {
+	return `gui-m-${++nextWireRequestId}`;
+}
+
+/** Reuse a caller-allocated wire RPC request id (`gui-m-*`) when present, else allocate a fresh one. */
+export function wireRpcRequestId(existing?: unknown): string {
+	return typeof existing === "string" && existing.startsWith("gui-m-") ? existing : nextRpcRequestId();
+}
+
+/** Per-request two-phase guard for an in-flight prompt submission (preparing -> dispatched -> settled/cancelled). */
+export interface PendingStartGuard {
+	/** Mark the prompt as dispatched to omp with its wire RPC request id (drops immediately if a foreground turn is already active). */
+	dispatch(requestId?: string): void;
+	/** Release only this request's pending start token (no-op on RPC timeout after dispatch). */
+	cancel(error?: unknown): void;
+}
+
+/** True when a prompt/follow_up/steer response failed or settled locally without starting an agent turn. */
+export function promptDidNotInvokeAgent(response: RpcResponse): boolean {
+	if (!response.success) return true;
+	const data: unknown = response.data;
+	return data !== null && typeof data === "object" && "agentInvoked" in data && data.agentInvoked === false;
+}
+
 export interface RpcClientOptions {
 	/** Sends a stock command to omp and resolves with its response; `Number.POSITIVE_INFINITY`: no deadline. */
 	send: (command: RpcCommand, timeoutMs: number) => Promise<RpcResponse>;
@@ -45,8 +72,8 @@ export class RpcClient {
 	 * `Number.POSITIVE_INFINITY`: no deadline, for a GUI-side handler as for omp.
 	 */
 	command(cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> {
-		// Always a fresh id: renderer-chosen ids are only unique per window.
-		const id = `gui-${++this.#nextId}`;
+		// Always a fresh id: renderer-chosen ids are only unique per window, except caller-allocated wire `gui-m-*` ids.
+		const id = typeof cmd.id === "string" && cmd.id.startsWith("gui-m-") ? cmd.id : `gui-${++this.#nextId}`;
 		const local = this.#local?.({ ...cmd, id });
 		if (!local) return this.stock(cmd, timeoutMs);
 		const timeout = timeoutMs ?? this.#timeout;

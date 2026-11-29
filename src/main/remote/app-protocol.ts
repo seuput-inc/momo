@@ -7,6 +7,8 @@
  * - `tab.open {rtab, cwd?, kind?, fresh, sessionPath?}` → TabOpenResult
  * - `tab.start {rtab}`, `tab.restart {rtab, cwd?, sessionPath?}`, `tab.adoptCwd {rtab}`
  * - `tab.close {rtab, expectedTurn?}` → null for an unconditional close (also an old host), boolean for a fenced close
+ * - `tab.closeIfIdle {rtab}` → boolean: closes only while no turn, compaction, or in-flight prompt is active
+ *   (and for a host-window view, while the viewed host session is idle); an older host answers `unsupported`
  * - `tab.command {rtab, command, timeoutMs?}` → RpcResponse
  * - `tabs.kept {}` → `{tabs: KeptTab[]}`: the tabs the host keeps for the asking device that no live connection holds
  *   and that are running a turn, settling, waiting on an ask or held for the host's connection (a relaunched device

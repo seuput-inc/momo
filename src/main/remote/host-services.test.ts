@@ -1384,6 +1384,360 @@ describe("LocalHostServices", () => {
 		expect(await services.call(x.peer, "tab.close", { rtab: "t", expectedTurn }, x)).toBe(true);
 	});
 
+	it("tab.closeIfIdle rejects during in-flight prompt submission, active turn, compaction, or busy viewed host tab, and closes once idle", async () => {
+		const { services, sidecars, local } = setup();
+		const x = new FakeConnection(peer("owner"));
+		await services.call(x.peer, "tab.open", { rtab: "t", cwd: workDir }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+
+		// In-flight prompt submission (before agent_start fires) must be rejected.
+		const promptReply = Promise.withResolvers<RpcResponse>();
+		const origCommand = tab.rpcClient.command.bind(tab.rpcClient);
+		vi.spyOn(tab.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt" ? promptReply.promise : origCommand(cmd),
+		);
+		const submitting = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "t", command: { type: "prompt", message: "hi" } },
+			x,
+		);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+		promptReply.resolve({ type: "response", command: "prompt", success: true });
+		await submitting;
+		// Even after prompt RPC succeeds, close stays blocked until agent_start -> agent_end completes.
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
+
+		// Active turn -> rejected by BOTH tab.closeIfIdle AND tab.close(rejectIfBusy: true).
+		tab.emit("events", [{ type: "agent_start" }]);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+
+		// Active compaction -> rejected.
+		tab.emit("events", [{ type: "agent_end", messages: [] }, { type: "auto_compaction_start" }]);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+
+		// A prompt that settles locally with agentInvoked: false must clear awaitingStarts immediately.
+		tab.emit("events", [{ type: "auto_compaction_end" }]);
+		vi.spyOn(tab.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origCommand(cmd),
+		);
+		await services.call(x.peer, "tab.command", { rtab: "t", command: { type: "prompt", message: "/help" } }, x);
+
+		// Idle -> closes cleanly (not stuck busy after agentInvoked: false).
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(true);
+		expect(tab.disposed).toBe(true);
+
+		// Viewed host-window tab (`viewing: true`): tracks in-flight prompt submission (awaitingStarts + local pendingStart),
+		// rejects while busy or submitting, and detaches cleanly when idle.
+		const viewedPath = join(workDir, "viewed-host.jsonl");
+		const hostViewSidecar = new FakeHostSidecar(workDir, "agent");
+		hostViewSidecar.setStatus("ready");
+		vi.spyOn(local.localTabs, "viewForDevice").mockReturnValueOnce(hostViewSidecar as never);
+		vi.spyOn(local.localTabs, "sessionOwner").mockImplementation(path =>
+			path === viewedPath ? { tabId: "win-tab-1", winId: 1 } : null,
+		);
+		let pendingLocalStarts = 0;
+		local.localTabs.beginPendingStart = () => {
+			pendingLocalStarts++;
+			let done = false;
+			return {
+				dispatch: () => {},
+				cancel: () => {
+					if (done) return;
+					done = true;
+					pendingLocalStarts = Math.max(0, pendingLocalStarts - 1);
+				},
+			};
+		};
+		let hostRunning = false;
+		vi.spyOn(local.localTabs, "sessionRunning").mockImplementation(
+			path => path === viewedPath && (hostRunning || pendingLocalStarts > 0),
+		);
+		const opened = await services.call(x.peer, "tab.open", { rtab: "v", cwd: workDir, sessionPath: viewedPath }, x);
+		expect(opened).toMatchObject({ viewing: true });
+
+		// In-flight prompt submitted via viewed host tab blocks close BEFORE agent_start fires.
+		const viewedPrompt = Promise.withResolvers<RpcResponse>();
+		const origViewCommand = hostViewSidecar.rpcClient.command.bind(hostViewSidecar.rpcClient);
+		vi.spyOn(hostViewSidecar.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt" ? viewedPrompt.promise : origViewCommand(cmd),
+		);
+		const viewedSubmit = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "v", command: { type: "prompt", message: "hello host" } },
+			x,
+		);
+		expect(pendingLocalStarts).toBe(1);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "v" }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.close", { rtab: "v", rejectIfBusy: true }, x)).toBe(false);
+		expect(hostViewSidecar.disposed).toBe(false);
+		viewedPrompt.resolve({ type: "response", command: "prompt", success: false, error: "rejected" });
+		await viewedSubmit;
+		expect(pendingLocalStarts).toBe(0);
+
+		// A local-only command (agentInvoked: false) on a viewed host tab must clear both awaitingStarts and pendingLocalStarts.
+		vi.spyOn(hostViewSidecar.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origViewCommand(cmd),
+		);
+		await services.call(x.peer, "tab.command", { rtab: "v", command: { type: "prompt", message: "/model" } }, x);
+		expect(pendingLocalStarts).toBe(0);
+
+		// A successful prompt submission stays protected until agent_start + agent_end settle it.
+		const acceptedPrompt = Promise.withResolvers<RpcResponse>();
+		vi.spyOn(hostViewSidecar.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt" ? acceptedPrompt.promise : origViewCommand(cmd),
+		);
+		const acceptedSubmit = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "v", command: { type: "prompt", message: "run host" } },
+			x,
+		);
+		acceptedPrompt.resolve({ type: "response", command: "prompt", success: true });
+		await acceptedSubmit;
+		expect(pendingLocalStarts).toBe(1);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "v" }, x)).toBe(false);
+		expect(await services.call(x.peer, "tab.close", { rtab: "v", rejectIfBusy: true }, x)).toBe(false);
+
+		// agent_start transitions pending start into active run; agent_end makes it idle again.
+		pendingLocalStarts = 0;
+		hostRunning = true;
+		hostViewSidecar.emit("events", [{ type: "agent_start" }]);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "v" }, x)).toBe(false);
+		expect(hostViewSidecar.disposed).toBe(false);
+		hostRunning = false;
+		hostViewSidecar.emit("events", [{ type: "agent_end", messages: [] }]);
+		expect(await services.call(x.peer, "tab.close", { rtab: "v", rejectIfBusy: true }, x)).toBe(true);
+		expect(hostViewSidecar.disposed).toBe(true);
+	});
+
+	it("preserves sibling preparing tokens across promptResult/agent_start and clears HostedTabView pending marker on agentInvoked:false", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
+		const sessionFile = join(workDir, "hosted-view-pending.jsonl");
+		await services.call(x.peer, "tab.open", { rtab: "h", cwd: workDir, sessionPath: sessionFile }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+		tab.emit("session", { sessionId: "s-hv", sessionFile });
+
+		// P2-1: HostedTabView reuses an outer gui-m-* request id from ipc.ts so delayed prompt_result(agentInvoked=false)
+		// clears both outer and inner tokens, and clears immediately when the prompt RPC returns agentInvoked: false.
+		const view = services.viewSession(sessionFile);
+		if (!view?.rpcClient) throw new Error("expected a HostedTabView");
+		const origCommand = tab.rpcClient.command.bind(tab.rpcClient);
+		let forwardedId: string | undefined;
+		vi.spyOn(tab.rpcClient, "command").mockImplementation(cmd => {
+			if (cmd.type === "prompt") {
+				forwardedId = cmd.id;
+				return Promise.resolve({ id: cmd.id, type: "response", command: "prompt", success: true });
+			}
+			return origCommand(cmd);
+		});
+		await view.rpcClient.command({ type: "prompt", message: "deferred", id: "gui-m-outer-777" });
+		expect(forwardedId).toBe("gui-m-outer-777");
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h" }, x)).toBe(false);
+		tab.emit("promptResult", { type: "prompt_result", id: "gui-m-outer-777", agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h" }, x)).toBe(true);
+		expect(tab.disposed).toBe(true);
+
+		// Also verify immediate agentInvoked: false on HostedTabView response clears its pending marker.
+		const sessionFileImmediate = join(workDir, "hosted-view-immediate.jsonl");
+		await services.call(x.peer, "tab.open", { rtab: "h-imm", cwd: workDir, sessionPath: sessionFileImmediate }, x);
+		const tabImm = sidecars[1];
+		if (!tabImm) throw new Error("expected immediate sidecar");
+		tabImm.setStatus("ready");
+		tabImm.emit("session", { sessionId: "s-hv-imm", sessionFile: sessionFileImmediate });
+		const viewImm = services.viewSession(sessionFileImmediate);
+		if (!viewImm?.rpcClient) throw new Error("expected immediate HostedTabView");
+		const origImmCommand = tabImm.rpcClient.command.bind(tabImm.rpcClient);
+		vi.spyOn(tabImm.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origImmCommand(cmd),
+		);
+		await viewImm.rpcClient.command({ type: "prompt", message: "/help" });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h-imm" }, x)).toBe(true);
+		expect(tabImm.disposed).toBe(true);
+
+		// P1-1: A sibling prompt still in async preparation (noteTypedPrompt) survives another prompt's promptResult/agent_start.
+		await services.call(x.peer, "tab.open", { rtab: "h2", cwd: workDir }, x);
+		const tab2 = sidecars[2];
+		if (!tab2) throw new Error("expected second sidecar");
+		tab2.setStatus("ready");
+		const origCommand2 = tab2.rpcClient.command.bind(tab2.rpcClient);
+		const prepGate = Promise.withResolvers<RpcResponse>();
+		let typedCalls = 0;
+		vi.spyOn(tab2.rpcClient, "command").mockImplementation(cmd => {
+			if (cmd.type === "typed_prompt") {
+				typedCalls++;
+				if (typedCalls === 2) return prepGate.promise;
+			}
+			return origCommand2(cmd);
+		});
+		// Prompt A dispatches and resolves normally.
+		await services.call(x.peer, "tab.command", { rtab: "h2", command: { type: "prompt", message: "first" } }, x);
+		// Prompt B enters async prep (blocked in noteTypedPrompt) without being dispatched yet.
+		const submitB = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "h2", command: { type: "prompt", message: "second" } },
+			x,
+		);
+		// Prompt A's deferred prompt_result(agentInvoked:false) AND agent_start+agent_end must NOT wipe Prompt B's preparing token.
+		tab2.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(false);
+		tab2.emit("events", [{ type: "agent_start" }, { type: "agent_end", messages: [] }]);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(false);
+		// Release Prompt B with agentInvoked: false -> now idle and closeable.
+		vi.spyOn(tab2.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origCommand2(cmd),
+		);
+		prepGate.resolve({ type: "response", command: "typed_prompt", success: true });
+		await submitB;
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(true);
+		expect(tab2.disposed).toBe(true);
+
+		// Two dispatched prompts on a hosted tab bound at send time: delivering B's early prompt_result(agentInvoked=false)
+		// BEFORE either response settles plus an id-less and an unmatched prompt_result preserves A's token until A settles.
+		await services.call(x.peer, "tab.open", { rtab: "h3", cwd: workDir }, x);
+		const tab3 = sidecars[3];
+		if (!tab3) throw new Error("expected third sidecar");
+		tab3.setStatus("ready");
+		const origCommand3 = tab3.rpcClient.command.bind(tab3.rpcClient);
+		const sentPromptIds: string[] = [];
+		const replyA = Promise.withResolvers<RpcResponse>();
+		const replyB = Promise.withResolvers<RpcResponse>();
+		vi.spyOn(tab3.rpcClient, "command").mockImplementation(cmd => {
+			if (cmd.type === "prompt") {
+				if (typeof cmd.id !== "string" || !cmd.id.startsWith("gui-m-")) {
+					throw new Error(`expected wire gui-m-* id at send time, got ${String(cmd.id)}`);
+				}
+				sentPromptIds.push(cmd.id);
+				return sentPromptIds.length === 1 ? replyA.promise : replyB.promise;
+			}
+			return origCommand3(cmd);
+		});
+		const submitEarlyA = services.call(
+			x.peer,
+			"tab.command",
+			// Even if two paired devices send the same incoming `gui-m-1` id, the host allocates fresh distinct ids.
+			{ rtab: "h3", command: { type: "prompt", message: "first", id: "gui-m-1" } },
+			x,
+		);
+		const submitEarlyB = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "h3", command: { type: "prompt", message: "second", id: "gui-m-1" } },
+			x,
+		);
+		await vi.waitFor(() => expect(sentPromptIds).toHaveLength(2));
+		const [reqIdA, reqIdB] = sentPromptIds as [string, string];
+		expect(reqIdA).not.toBe("gui-m-1");
+		expect(reqIdB).not.toBe("gui-m-1");
+		expect(reqIdA).not.toBe(reqIdB);
+
+		// Deliver B's early prompt_result(agentInvoked=false) BEFORE A or B resolves, plus id-less & unmatched frames.
+		tab3.emit("promptResult", { type: "prompt_result", id: reqIdB, agentInvoked: false });
+		tab3.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		tab3.emit("promptResult", { type: "prompt_result", id: "gui-m-unmatched", agentInvoked: false });
+		replyB.resolve({ id: reqIdB, type: "response", command: "prompt", success: true });
+		await submitEarlyB;
+		// A is still in flight / waiting for agent_start -> close must STILL be rejected!
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(false);
+		expect(tab3.disposed).toBe(false);
+
+		replyA.resolve({ id: reqIdA, type: "response", command: "prompt", success: true });
+		await submitEarlyA;
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(false);
+		tab3.emit("promptResult", { type: "prompt_result", id: reqIdA, agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(true);
+		expect(tab3.disposed).toBe(true);
+	});
+
+	it("opening an already-viewed host window session via a symlink alias resolves cleanly without infinite recursion", async () => {
+		const { services, local } = setup();
+		const realDir = join(workDir, "real-view");
+		const aliasDir = join(workDir, "alias-view");
+		mkdirSync(realDir, { recursive: true });
+		symlinkSync(realDir, aliasDir, "dir");
+		const realFile = join(realDir, "shared.jsonl");
+		writeFileSync(realFile, "{}\n");
+		const canonicalFile = realpathSync(realFile);
+		const aliasFile = join(aliasDir, "shared.jsonl");
+
+		const viewA = new FakeHostSidecar(workDir, "agent");
+		const viewB = new FakeHostSidecar(workDir, "agent");
+		viewA.setStatus("ready");
+		viewB.setStatus("ready");
+		const viewSpy = vi.spyOn(local.localTabs, "viewForDevice").mockImplementation(path => {
+			if (path === canonicalFile) return viewSpy.mock.calls.length === 1 ? (viewA as never) : (viewB as never);
+			return null;
+		});
+
+		const a = new FakeConnection(peer("device-a"));
+		const b = new FakeConnection(peer("device-b"));
+		expect(
+			await services.call(a.peer, "tab.open", { rtab: "va", cwd: workDir, sessionPath: canonicalFile }, a),
+		).toMatchObject({
+			viewing: true,
+		});
+		// Device B opens the same session via symlink alias: #holderView canonicalizes and attaches viewB cleanly.
+		expect(
+			await services.call(b.peer, "tab.open", { rtab: "vb", cwd: workDir, sessionPath: aliasFile }, b),
+		).toMatchObject({
+			viewing: true,
+		});
+	});
+
+	it("closeSessionTabs matches device tabs across symlink alias paths before closing or deleting", async () => {
+		const { services, sidecars } = setup();
+		const realDir = join(workDir, "real-s");
+		const aliasDir = join(workDir, "alias-s");
+		mkdirSync(realDir, { recursive: true });
+		symlinkSync(realDir, aliasDir, "dir");
+		const realFile = join(realDir, "s.jsonl");
+		writeFileSync(realFile, "{}\n");
+		const canonicalFile = realpathSync(realFile);
+		const aliasFile = join(aliasDir, "s.jsonl");
+
+		const x = new FakeConnection(peer("owner"));
+		await services.call(x.peer, "tab.open", { rtab: "t-alias", cwd: workDir, sessionPath: aliasFile }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+		tab.emit("session", { sessionId: "s-alias", sessionFile: aliasFile });
+		tab.emit("events", [{ type: "agent_start" }]);
+
+		// Deleting via canonical path sees the running device tab opened under the symlink alias.
+		const refused = await services.closeSessionTabs(canonicalFile).catch((error: unknown) => error);
+		expect(ipcErrorCode(refused)).toBe("session_running");
+		expect(tab.disposed).toBe(false);
+
+		// Once idle, closeSessionTabs via canonical path closes the alias-opened device tab cleanly.
+		tab.emit("events", [{ type: "agent_end", messages: [] }]);
+		const closing = services.closeSessionTabs(canonicalFile);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(tab.disposed).toBe(true);
+		tab.exited.resolve();
+		const tell = await closing;
+		tell();
+	});
+
 	it("a rejected window prompt releases its own pending start, never a newer one", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("owner"));
@@ -4296,7 +4650,7 @@ describe("LocalHostServices for this computer's own windows", () => {
 		await view.rpcClient?.command({ type: "prompt", message: "hi" });
 		expect(sidecar.commands).toEqual([
 			{ type: "prompt_origin_set", origin: { deviceId: "host", name: "Host B" }, text: "hi" },
-			{ type: "prompt", message: "hi" },
+			{ type: "prompt", message: "hi", id: expect.stringMatching(/^gui-m-/) },
 		]);
 		// A paired web page viewing this window's tab named its own device first: that origin stands.
 		sidecar.commands.length = 0;
@@ -4305,7 +4659,7 @@ describe("LocalHostServices for this computer's own windows", () => {
 		await view.rpcClient?.command({ type: "steer", message: "yo" });
 		expect(sidecar.commands).toEqual([
 			{ type: "prompt_origin_set", origin: phone, text: "yo" },
-			{ type: "steer", message: "yo" },
+			{ type: "steer", message: "yo", id: expect.stringMatching(/^gui-m-/) },
 		]);
 
 		// Leaving takes only the window's listeners: the device's tab and its stream go on.
@@ -4736,7 +5090,7 @@ describe("LocalHostServices: a device opening a session another device's tab run
 			sidecar.commands.filter(command => command.type === "prompt_origin_set" || command.type === "prompt"),
 		).toEqual([
 			{ type: "prompt_origin_set", origin: { deviceId: "device-y", name: "device-y" }, text: "from y" },
-			{ type: "prompt", message: "from y" },
+			{ type: "prompt", message: "from y", id: expect.stringMatching(/^gui-m-/) },
 		]);
 		// The holder's tab is the one this computer lists, resumes and restarts; the view is none of those.
 		expect(services.summarySources().map(source => source.facts()?.openFor)).toEqual(["device-x"]);

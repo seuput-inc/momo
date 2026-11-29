@@ -78,7 +78,7 @@ fn target<'a>(
         return None;
     }
     if let Some(pin) = bot.chat_pins.iter().find(|pin| pin.path == path) {
-        return (!pin.id.is_empty() && state.deleted_at_id(&pin.id).is_none())
+        return (!pin.id.is_empty() && state.deleted_local_id(&pin.id).is_none())
             .then_some(Target::Pinned(&pin.id));
     }
     bot.has_session(path).then_some(Target::Legacy)
@@ -94,11 +94,12 @@ fn valid_path(path: &str) -> bool {
 }
 
 // Accepted paths are absolute and contain no parent traversal. Compare to main's normalized
-// tombstones without resolving a path or reading the filesystem during an effect check.
+// tombstones without reading the filesystem during an effect check.
 fn deleted_path(state: &HostState, path: &str) -> bool {
-    state.deleted.by_path.iter().any(|tombstone| {
-        tombstone.device.is_none() && Path::new(&tombstone.path) == Path::new(path)
-    })
+    state.deleted_at_path(path, None).is_some()
+        || state.deleted.by_path.iter().any(|tombstone| {
+            tombstone.device.is_none() && Path::new(&tombstone.path) == Path::new(path)
+        })
 }
 
 fn journal(path: &str) -> Option<File> {
@@ -267,7 +268,7 @@ pub(crate) fn observe_bot_chat(
     if stock_id.trim().is_empty()
         || !valid_path(path)
         || eligible(&bots, bot_id).is_none_or(|bot| bot.folder != cwd)
-        || state.deleted_at_id(stock_id).is_some()
+        || state.deleted_local_id(stock_id).is_some()
         || deleted_path(&state, path)
         || bots.all().iter().any(|bot| {
             (bot.id != bot_id && bot.has_session(path))

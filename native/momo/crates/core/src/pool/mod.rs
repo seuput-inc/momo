@@ -430,8 +430,13 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     None => return Ok(Value::Bool(false)),
                 },
             };
+            let reject_if_busy = match p.0.get("rejectIfBusy") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => return Ok(Value::Bool(false)),
+            };
             Ok(Value::from(
-                ctx.release_tab(&p.s("tab")?, expected, guard.as_ref())
+                ctx.release_tab(&p.s("tab")?, expected, guard.as_ref(), reject_if_busy)
                     .await?,
             ))
         }),
@@ -509,6 +514,28 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }
         "noteTouched" => later(async move { done(ctx.note_counter(&p.s("tab")?, true).await) }),
         "notePrompted" => later(async move { done(ctx.note_counter(&p.s("tab")?, false).await) }),
+        "pendingStart" => now(ctx.with(|pool| {
+            let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry_mut(tab)) else {
+                return Value::Null;
+            };
+            if p.0["dispatch"].as_bool() == Some(true) {
+                let request_id = p.0["requestId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                let dispatched = p.0["token"].as_u64().is_some_and(|token| {
+                    entry.tracking.run.dispatch_pending_start(token, request_id)
+                });
+                Value::Bool(dispatched)
+            } else if p.0["active"].as_bool() == Some(true) {
+                Value::from(entry.tracking.run.begin_pending_start())
+            } else {
+                let removed = p.0["token"]
+                    .as_u64()
+                    .is_some_and(|token| entry.tracking.run.cancel_pending_start(token));
+                Value::Bool(removed)
+            }
+        })),
         "noteSignIn" => {
             let login = p.has("login").then(|| {
                 let login = p.v("login");

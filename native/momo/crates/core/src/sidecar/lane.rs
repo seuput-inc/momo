@@ -2391,10 +2391,20 @@ impl Lane {
         if SESSION_CHANGING_COMMANDS.contains(&info.ty.as_str()) {
             running.bot = None;
         }
-        running.next_id += 1;
-        let id = format!("gui-{}", running.next_id);
+        let mut incremented = false;
+        let id = command
+            .get("id")
+            .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+            .filter(|id| id.starts_with("gui-m-") && !running.pending.iter().any(|p| p.id == *id))
+            .unwrap_or_else(|| {
+                running.next_id += 1;
+                incremented = true;
+                format!("gui-{}", running.next_id)
+            });
         let Ok(id_raw) = serde_json::value::to_raw_value(&id) else {
-            running.next_id -= 1;
+            if incremented {
+                running.next_id -= 1;
+            }
             return Err(waiter);
         };
         command.insert("id".into(), id_raw);

@@ -110,6 +110,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	syncCreditSpend?(): void;
 	/** Remote owner only. A refusal or lost reply keeps the proxy; a manual dispose is unconditional. */
 	closeHostTurn?(expected: HostCloseTurn | null): Promise<boolean>;
+	/** Remote owner only. Asks the remote host to close only when idle (rejectIfBusy); false keeps both intact. */
+	closeHostIfIdle?(): Promise<boolean>;
 	dispose(): void;
 	/** Local sidecars: hold the first spawn at `starting` until `gate` settles (worktree.onStart). */
 	setStartGate?(gate: SidecarStartGate): void;

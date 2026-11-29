@@ -130,6 +130,28 @@ pub(super) fn event(v: &Value) -> Option<Value> {
     })
 }
 
+/// Reconstruct the safe subset of an immediate `prompt` response's `data` (`agentInvoked`).
+pub(super) fn prompt_response_data(v: &Value) -> Option<Value> {
+    let invoked = v["agentInvoked"].as_bool()?;
+    Some(json!({"agentInvoked": invoked}))
+}
+
+/// Reconstruct a guest `prompt_result` frame, mapping its guest wire `id` back to the host's own
+/// outer request id when matched. Never lets an arbitrary guest `id` cross the boundary.
+pub(super) fn prompt_result(
+    v: &Value,
+    map_id: impl FnOnce(&str) -> Option<String>,
+) -> Option<Value> {
+    if v["type"].as_str() != Some("prompt_result") {
+        return None;
+    }
+    let mut frame = event(v)?;
+    if let Some(outer_id) = token(&v["id"]).and_then(map_id) {
+        frame["id"] = outer_id.into();
+    }
+    Some(frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +188,42 @@ mod tests {
             command(&json!({"type":"prompt","message":"ok","images":[],"env":{"SECRET":"x"}})),
             Some(json!({"type":"prompt","message":"ok"}))
         );
+    }
+
+    #[test]
+    fn prompt_result_maps_known_guest_id_to_host_outer_id_and_drops_unknown_ids() {
+        let mapped = prompt_result(
+            &json!({"type":"prompt_result","id":"spawn1-7","agentInvoked":false,"status":"completed"}),
+            |guest_id| (guest_id == "spawn1-7").then(|| "gui-m-42".into()),
+        );
+        assert_eq!(
+            mapped,
+            Some(
+                json!({"type":"prompt_result","id":"gui-m-42","agentInvoked":false,"status":"completed"})
+            )
+        );
+
+        let unmapped = prompt_result(
+            &json!({"type":"prompt_result","id":"forged-id","agentInvoked":false}),
+            |_| None,
+        );
+        assert_eq!(
+            unmapped,
+            Some(json!({"type":"prompt_result","agentInvoked":false}))
+        );
+    }
+
+    #[test]
+    fn prompt_response_data_preserves_only_agent_invoked_boolean() {
+        assert_eq!(
+            prompt_response_data(&json!({"agentInvoked":false,"extra":"drop-me"})),
+            Some(json!({"agentInvoked":false}))
+        );
+        assert_eq!(
+            prompt_response_data(&json!({"agentInvoked":true})),
+            Some(json!({"agentInvoked":true}))
+        );
+        assert_eq!(prompt_response_data(&json!({"extra":"no-flag"})), None);
+        assert_eq!(prompt_response_data(&Value::Null), None);
     }
 }

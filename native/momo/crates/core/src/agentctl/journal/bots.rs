@@ -326,6 +326,47 @@ impl Bots {
         changed
     }
 
+    /// Drops deleted session paths and pins from every bot record. When a bot's home chat was
+    /// deleted, promotes the first surviving pinned or known chat, or clears `home` so the next
+    /// open starts a fresh chat instead of failing on a deleted path.
+    pub fn forget_sessions(&mut self, mut deleted: impl FnMut(&str, Option<&str>) -> bool) -> bool {
+        use crate::agentctl::service::host::canonical_local_path_key;
+        let mut changed = false;
+        for bot in &mut self.bots {
+            let mut pruned_keys: HashSet<String> = HashSet::new();
+            let pins_before = bot.chat_pins.len();
+            bot.chat_pins.retain(|pin| {
+                let gone = deleted(&pin.path, Some(&pin.id));
+                if gone {
+                    pruned_keys.insert(canonical_local_path_key(&pin.path));
+                }
+                !gone
+            });
+            changed |= bot.chat_pins.len() != pins_before;
+
+            let sessions_before = bot.sessions.len();
+            bot.sessions.retain(|path| {
+                !pruned_keys.contains(&canonical_local_path_key(path)) && !deleted(path, None)
+            });
+            changed |= bot.sessions.len() != sessions_before;
+
+            if bot.home.as_deref().is_some_and(|home| {
+                pruned_keys.contains(&canonical_local_path_key(home)) || deleted(home, None)
+            }) {
+                bot.home = bot
+                    .chat_pins
+                    .first()
+                    .map(|pin| pin.path.clone())
+                    .or_else(|| bot.sessions.first().cloned());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
+        changed
+    }
+
     /// `owner` identifies an explicit spawn or hand. A passive observation names only an opener.
     pub fn observe_worker(&mut self, owner: Option<&str>, tab_id: &str, seen: BotWorker) -> bool {
         let changed = self.update_worker(owner, tab_id, seen);

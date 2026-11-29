@@ -164,6 +164,7 @@ export function botChatFolders(bots: readonly Bot[]): Map<string, string> {
 	const folders = new Map<string, string>();
 	for (const bot of bots) {
 		if (bot.home) folders.set(bot.home, bot.folder);
+		if (bot.chatHome) folders.set(bot.chatHome, bot.folder);
 		for (const file of bot.sessions) folders.set(file, bot.folder);
 	}
 	return folders;

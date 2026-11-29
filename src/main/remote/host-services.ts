@@ -46,6 +46,7 @@ import {
 	requireBotHome,
 } from "../../../resources/gui-bridge/modes/bots-contracts";
 import { PROMPT_ORIGIN_HOST_ID, type PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
+import { canonicalLocalPath } from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
@@ -117,7 +118,7 @@ import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
-import { RpcTimeoutError } from "../rpc-client";
+import { nextRpcRequestId, type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
 import { SessionListShare } from "../session-list-share";
 import {
@@ -395,7 +396,7 @@ export interface HostServicesDeps {
 		| "notePrompted"
 		| "beginMove"
 	> &
-		Partial<Pick<SidecarPool, "targetAnswer">> & {
+		Partial<Pick<SidecarPool, "targetAnswer" | "beginPendingStart">> & {
 			/** Counts the tabs a device runs here among those waiting on one provider (model-wait-count.ts). */
 			modelWait?: Pick<ModelWaitTracker, "observe" | "forget" | "snapshot">;
 		};
@@ -459,7 +460,8 @@ interface HostTab extends RunTracking {
 	sidecar: SidecarLike;
 	turnSerial: number;
 	finishedTurn: boolean;
-	awaitingStarts?: Set<symbol>;
+	/** Prompts submitted while idle that have not reached `agent_start` yet; tracks preparing vs dispatched and optional RPC id. */
+	awaitingStarts?: Map<symbol, { dispatched: boolean; requestId?: string }>;
 	/**
 	 * Names the omp process the tab's statuses come from, new with each one the sidecar starts: a device that
 	 * re-attaches after a lost link compares it with the last it saw to tell the same omp from a new one.
@@ -606,7 +608,14 @@ const ObservedBotMail = ObservedBotHome.extend({ journaled: z.boolean(), queued:
 const Scope = z.enum(["local", "global"]);
 
 const RtabParams = z.object({ rtab: Rtab });
-const CloseParams = RtabParams.extend({ expectedTurn: HostCloseTurnSchema.nullable().optional() });
+const CloseParams = RtabParams.extend({
+	expectedTurn: HostCloseTurnSchema.nullable().optional(),
+	rejectIfBusy: z.boolean().optional(),
+});
+
+function sameLocalSession(file: string | undefined, target: string, canonicalTarget: string): boolean {
+	return file !== undefined && (file === target || canonicalLocalPath(file) === canonicalTarget);
+}
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
@@ -1556,10 +1565,15 @@ export class LocalHostServices implements HostServices {
 					this.#closeTab(key);
 					return true;
 				}
+				if (close.rejectIfBusy === true) return this.#closeTabIfIdle(key);
 				if (this.#opening.has(key) && (!this.#tabs.has(key) || ItemTab.safeParse(close.rtab).success))
 					this.#closedWhileOpening.add(key);
 				this.#closeTab(key);
 				return null;
+			}
+			case "tab.closeIfIdle": {
+				const { rtab } = parse(RtabParams, method, params);
+				return this.#closeTabIfIdle(this.#key(peer.deviceId, rtab));
 			}
 			case "host.item.command":
 			case "tab.command": {
@@ -2749,7 +2763,12 @@ export class LocalHostServices implements HostServices {
 		if (sessionDeleteInProgress(sessionPath)) throw codedError("session_running", "Session is being deleted");
 	}
 
-	async #open(peer: PeerInfo, params: z.infer<typeof OpenParams>, conn: HostConnection): Promise<TabOpenResult> {
+	async #open(
+		peer: PeerInfo,
+		params: z.infer<typeof OpenParams>,
+		conn: HostConnection,
+		attempt = 0,
+	): Promise<TabOpenResult> {
 		this.#checkOpenSession(params.sessionPath);
 		const key = this.#key(peer.deviceId, params.rtab);
 		const managed = ItemTab.safeParse(params.rtab).success;
@@ -2894,7 +2913,14 @@ export class LocalHostServices implements HostServices {
 		// A concurrent open for the same rtab, or for the same session under another rtab, may have
 		// finished while this one awaited: take that tab (or its refusal) instead of a second omp.
 		const raced = this.#tabs.get(key);
-		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) return this.#open(peer, params, conn);
+		if (raced || (params.sessionPath && this.#holder(params.sessionPath))) {
+			if (attempt >= 3) {
+				const existing = raced ?? (params.sessionPath ? this.#holder(params.sessionPath) : undefined);
+				if (existing) throw heldBy(existing);
+				throw codedError("session_open_in_tab", "Session is already open on the host");
+			}
+			return this.#open(peer, params, conn, attempt + 1);
+		}
 		// A worktree being removed (worktree-orphans.ts) is not opened until git is done with it.
 		if (removalHolds(cwd)) throw codedError("worktree_removing", "That worktree is being removed");
 		const tab = this.#createTab(peer, params.rtab, cwd, kind, params.fresh === true, params.sessionPath, conn);
@@ -2915,8 +2941,9 @@ export class LocalHostServices implements HostServices {
 	 */
 	#adopt(peer: PeerInfo, params: z.infer<typeof OpenParams>, conn: HostConnection): HostTab | undefined {
 		if (!params.sessionPath) return undefined;
+		const canonical = canonicalLocalPath(params.sessionPath);
 		const tab = [...this.#tabs.values()].find(
-			entry => entry.sessionFile === params.sessionPath && entry.peerId === peer.deviceId,
+			entry => sameLocalSession(entry.sessionFile, params.sessionPath!, canonical) && entry.peerId === peer.deviceId,
 		);
 		if (!tab) return undefined;
 		if (tab.itemTab) this.#requireItemPeer(peer, conn);
@@ -2961,13 +2988,16 @@ export class LocalHostServices implements HostServices {
 
 	/** The host tab on `sessionPath` (or about to be, once started), its own omp or a view of another's. */
 	#holder(sessionPath: string): HostTab | undefined {
-		for (const tab of this.#tabs.values()) if (tab.sessionFile === sessionPath) return tab;
+		const canonical = canonicalLocalPath(sessionPath);
+		for (const tab of this.#tabs.values()) if (sameLocalSession(tab.sessionFile, sessionPath, canonical)) return tab;
 		return undefined;
 	}
 
 	/** The host tab whose own omp is on `sessionPath` (or will be, once started): never a view. */
 	#runner(sessionPath: string): HostTab | undefined {
-		for (const tab of this.#tabs.values()) if (tab.sessionFile === sessionPath && !tab.viewing) return tab;
+		const canonical = canonicalLocalPath(sessionPath);
+		for (const tab of this.#tabs.values())
+			if (sameLocalSession(tab.sessionFile, sessionPath, canonical) && !tab.viewing) return tab;
 		return undefined;
 	}
 
@@ -2978,11 +3008,12 @@ export class LocalHostServices implements HostServices {
 	 * session here (its open, a relaunch reviving its turn) asks this first.
 	 */
 	#holderView(peer: PeerInfo, sessionPath: string): { sidecar: SidecarLike; of: HostTab | "window" } | null {
-		const window = this.#deps.localTabs.viewForDevice(
-			sessionPath,
-			{ deviceId: peer.deviceId, name: peer.name },
-			this.#deps.hostName(),
-		);
+		const device = { deviceId: peer.deviceId, name: peer.name };
+		const host = this.#deps.hostName();
+		const canonical = canonicalLocalPath(sessionPath);
+		const window =
+			this.#deps.localTabs.viewForDevice(sessionPath, device, host) ??
+			(canonical !== sessionPath ? this.#deps.localTabs.viewForDevice(canonical, device, host) : null);
 		if (window) return { sidecar: window, of: "window" };
 		const runner = this.#runner(sessionPath);
 		return runner ? { sidecar: this.#viewTab(runner, peer), of: runner } : null;
@@ -3159,7 +3190,7 @@ export class LocalHostServices implements HostServices {
 							tab.omp = randomUUID();
 							tab.turnSerial = 0;
 							tab.finishedTurn = true;
-							tab.awaitingStarts = undefined;
+							clearDispatchedStarts(tab);
 						}
 						this.#emit(tab, name, this.#statusArg(tab, payload));
 						if (payload.status === "ready") {
@@ -3241,6 +3272,7 @@ export class LocalHostServices implements HostServices {
 				});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
+			if (frame.agentInvoked === false) clearOneDispatchedStart(tab, frame.id);
 			const settled = frame.sessionSettled;
 			if (typeof settled === "boolean")
 				change(() => {
@@ -3262,8 +3294,9 @@ export class LocalHostServices implements HostServices {
 				for (const [index, event] of events.entries()) {
 					if (event.type === "agent_start") {
 						tab.finishedTurn = false;
-						// Several prompts sent while idle may coalesce into this one start.
-						tab.awaitingStarts = undefined;
+						// Several prompts already dispatched while idle may coalesce into this one start;
+						// sibling prompts still in async preparation stay protected.
+						clearDispatchedStarts(tab);
 					}
 					const wasBlocked = tab.retryBlocked;
 					const ended = trackRunEvent(tab, event);
@@ -3643,9 +3676,18 @@ export class LocalHostServices implements HostServices {
 			};
 			beforeSend();
 		}
-		const rejected =
-			runs && (command.type === "prompt" || command.type === "follow_up" || command.type === "steer")
-				? expectHostStart(runs)
+		const isPromptSubmission = command.type === "prompt" || command.type === "follow_up" || command.type === "steer";
+		const hostStart = isPromptSubmission ? expectHostStart(runs ?? tab) : undefined;
+		const localStart =
+			isPromptSubmission && viewed ? this.#deps.localTabs.beginPendingStart?.(viewed.tabId) : undefined;
+		let keepPending = false;
+		const onDispatch =
+			hostStart || localStart
+				? (wireRequestId: string) => {
+						hostStart?.dispatch(wireRequestId);
+						localStart?.dispatch(wireRequestId);
+						keepPending = true;
+					}
 				: undefined;
 		try {
 			const response = await trackMove(command.type, tracker, () =>
@@ -3654,16 +3696,16 @@ export class LocalHostServices implements HostServices {
 							peer.deviceId,
 							requestId ?? randomUUID(),
 							1,
-							() => this.#run(tab, client, command, params.timeoutMs, beforeSend),
+							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
 							result => !replayMail && !result.success && result[MODEL_NOT_STARTED] === true,
 							undefined,
 							replayMail,
 						)
-					: this.#run(tab, client, command, params.timeoutMs, beforeSend),
+					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
 			);
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
-			if (!response.success) rejected?.();
+			if (promptDidNotInvokeAgent(response)) keepPending = false;
 			if (!response.success) signInError = response.error ?? "";
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
@@ -3680,10 +3722,14 @@ export class LocalHostServices implements HostServices {
 			}
 			return response;
 		} catch (error) {
-			rejected?.(error);
+			if (!keepPending || !(error instanceof RpcTimeoutError)) keepPending = false;
 			signInError = error instanceof Error ? error.message : String(error);
 			throw error;
 		} finally {
+			if (!keepPending) {
+				hostStart?.cancel();
+				localStart?.cancel();
+			}
 			if (login !== null) this.#noteSignIn(tab, login, signInError);
 		}
 	}
@@ -3718,6 +3764,7 @@ export class LocalHostServices implements HostServices {
 		command: RpcCommand,
 		timeoutMs: number | undefined,
 		beforeSend?: () => void,
+		onDispatch?: (wireRequestId: string) => void,
 	): Promise<RpcResponse> {
 		// Another device's tab here answers for its view: its run, its omp.
 		const runs = typeof tab.viewing === "object" ? tab.viewing : tab;
@@ -3742,6 +3789,11 @@ export class LocalHostServices implements HostServices {
 		// prompt that goes in (one past the device's daily limit never reaches this).
 		await noteTypedPrompt(client, command, () => runs.run.running);
 		beforeSend?.();
+		if (onDispatch) {
+			const wireRequestId = nextRpcRequestId();
+			onDispatch(wireRequestId);
+			return client.command({ ...command, id: wireRequestId }, timeoutMs);
+		}
 		return client.command(command, timeoutMs);
 	}
 
@@ -3822,8 +3874,9 @@ export class LocalHostServices implements HostServices {
 
 	/** The host tab holding `sessionPath` with a process that has it in memory. */
 	#liveOwner(sessionPath: string): HostTab | undefined {
+		const canonical = canonicalLocalPath(sessionPath);
 		for (const tab of this.#tabs.values()) {
-			if (tab.sessionFile === sessionPath && tab.sidecar.processAlive) return tab;
+			if (sameLocalSession(tab.sessionFile, sessionPath, canonical) && tab.sidecar.processAlive) return tab;
 		}
 		return undefined;
 	}
@@ -3834,8 +3887,11 @@ export class LocalHostServices implements HostServices {
 	 * ended (the tab's run events, never a timer). `by` is the paired device that asked, if any.
 	 */
 	async stopSessionTurns(sessionPath: string, by?: string): Promise<void> {
+		const canonical = canonicalLocalPath(sessionPath);
 		const busy = () =>
-			[...this.#tabs.values()].filter(tab => tab.sessionFile === sessionPath && !tab.viewing && runBusy(tab.run));
+			[...this.#tabs.values()].filter(
+				tab => sameLocalSession(tab.sessionFile, sessionPath, canonical) && !tab.viewing && runBusy(tab.run),
+			);
 		const window = this.#deps.localTabs.stopSession(sessionPath);
 		const held = busy();
 		for (const tab of held) {
@@ -3878,20 +3934,35 @@ export class LocalHostServices implements HostServices {
 	 * (`session_deleted`).
 	 */
 	async closeSessionTabs(sessionPath: string): Promise<() => void> {
-		const held = [...this.#tabs.values()].filter(tab => tab.sessionFile === sessionPath);
-		if (held.some(tab => runBusy(tab.run)))
+		const canonical = canonicalLocalPath(sessionPath);
+		const held = [...this.#tabs.values()].filter(tab => sameLocalSession(tab.sessionFile, sessionPath, canonical));
+		if (held.some(tab => runBusy(tab.run) || Boolean(tab.awaitingStarts?.size)))
 			throw codedError("session_running", "A paired device is running this session");
 		// `#closeTab` forgets each tab's link: keep where to tell it.
-		const told = held.flatMap(tab => (tab.conn ? [{ conn: tab.conn, rtab: tab.rtab }] : []));
+		const told = held.flatMap(tab => (tab.conn ? [{ conn: tab.conn, rtab: tab.rtab, file: tab.sessionFile }] : []));
+		const exitingKeys = new Set<string>([sessionPath]);
+		const deletedPaths = new Set<string>([sessionPath]);
 		for (const tab of held) {
+			if (tab.sessionFile) {
+				exitingKeys.add(tab.sessionFile);
+				deletedPaths.add(tab.sessionFile);
+			}
 			this.#emit(tab, "status", this.#goneStatus(tab, "This session was closed on the host"));
 			this.#closeTab(this.#key(tab.peerId, tab.rtab));
 		}
-		await this.#exiting.get(sessionPath);
+		for (const key of this.#exiting.keys()) {
+			if (sameLocalSession(key, sessionPath, canonical)) exitingKeys.add(key);
+		}
+		await Promise.all([...exitingKeys].map(key => this.#exiting.get(key)));
+		const noticePaths = [...deletedPaths];
 		return () => {
-			for (const { conn, rtab } of told)
-				emitSafely(conn, TAB_EVENT, { rtab, name: "sessionDeleted", arg: sessionPath } satisfies TabEventMessage);
-			for (const conn of this.#conns) emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: [sessionPath] });
+			for (const { conn, rtab, file } of told)
+				emitSafely(conn, TAB_EVENT, {
+					rtab,
+					name: "sessionDeleted",
+					arg: file ?? sessionPath,
+				} satisfies TabEventMessage);
+			for (const conn of this.#conns) emitSafely(conn, SESSIONS_DELETED_EVENT, { paths: noticePaths });
 		};
 	}
 
@@ -3971,6 +4042,28 @@ export class LocalHostServices implements HostServices {
 		return tab?.sidecar.cwd ?? cwd ?? null;
 	}
 
+	#closeTabIfIdle(key: string): boolean {
+		const tab = this.#tabs.get(key);
+		if (this.#opening.has(key)) return false;
+		if (!tab) return true;
+		if (
+			tab.awaitingStarts?.size ||
+			(typeof tab.viewing === "object" && tab.viewing.awaitingStarts?.size) ||
+			runBusy(tab.run) ||
+			tab.run.saga ||
+			tab.retry ||
+			tab.asks.size ||
+			tab.scheduledRetry ||
+			tab.resuming ||
+			tab.awaitingConnection ||
+			this.#resume?.relaunchContinuation(tab.resumeId) === "after_restore" ||
+			(tab.viewing && tab.sessionFile && this.#deps.localTabs.sessionRunning(tab.sessionFile, undefined))
+		)
+			return false;
+		this.#closeTab(key);
+		return true;
+	}
+
 	#closeTab(key: string): void {
 		const tab = this.#tabs.get(key);
 		if (!tab) return;
@@ -4012,16 +4105,62 @@ function resumeId(deviceId: string, rtab: string): string {
 	return `peer:${deviceId}:${rtab}`;
 }
 
-/** A rejected send can release only its own pending start. A timeout does not prove the prompt was refused. */
-function expectHostStart(tab: HostTab): ((error?: unknown) => void) | undefined {
-	// Steers join the foreground turn; queued messages need not produce a separate agent_start either.
-	if (tab.run.turn) return undefined;
-	tab.awaitingStarts ??= new Set();
+/** Clear all dispatched pending starts on `agent_start` or restart, preserving sibling prompts still in async preparation. */
+function clearDispatchedStarts(tab: HostTab): void {
+	const starts = tab.awaitingStarts;
+	if (!starts) return;
+	for (const [ticket, entry] of starts) {
+		if (entry.dispatched) starts.delete(ticket);
+	}
+	if (starts.size === 0) tab.awaitingStarts = undefined;
+}
+
+/** Clear ONLY a dispatched pending start whose bound `requestId` exactly equals `requestId`. */
+function clearOneDispatchedStart(tab: HostTab, requestId?: string): void {
+	if (!requestId) return;
+	const starts = tab.awaitingStarts;
+	if (!starts) return;
+	for (const [ticket, entry] of starts) {
+		if (entry.dispatched && entry.requestId === requestId) {
+			starts.delete(ticket);
+			break;
+		}
+	}
+	if (starts.size === 0) tab.awaitingStarts = undefined;
+}
+
+/** Two-phase pending-start guard: preparing tokens survive sibling omp events; a rejected/no-agent send releases only itself. */
+function expectHostStart(tab: HostTab): PendingStartGuard {
+	tab.awaitingStarts ??= new Map();
 	const starts = tab.awaitingStarts;
 	const ticket = Symbol();
-	starts.add(ticket);
-	return error => {
-		if (!(error instanceof RpcTimeoutError)) starts.delete(ticket);
+	starts.set(ticket, { dispatched: false });
+	let dispatched = false;
+	let done = false;
+	return {
+		dispatch(requestId) {
+			if (done || dispatched) return;
+			dispatched = true;
+			// Steers join the foreground turn; queued messages need not produce a separate agent_start either.
+			if (tab.run.turn) {
+				starts.delete(ticket);
+				if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+				done = true;
+				return;
+			}
+			const existing = starts.get(ticket);
+			if (existing) {
+				existing.dispatched = true;
+				if (requestId) existing.requestId = requestId;
+			}
+		},
+		cancel(error) {
+			if (done) return;
+			if (dispatched && error instanceof RpcTimeoutError) return;
+			done = true;
+			starts.delete(ticket);
+			if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+		},
 	};
 }
 
