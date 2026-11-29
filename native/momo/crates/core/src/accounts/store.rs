@@ -1867,6 +1867,8 @@ impl AccountRegistry {
         next_doc.revision = next_doc.revision.saturating_add(1);
         if self.persist_accounts(&next_doc).is_ok() {
             guard.accounts_doc = next_doc;
+            drop(guard);
+            super::ipc::notify_accounts_changed(self, None, None);
         }
     }
 }

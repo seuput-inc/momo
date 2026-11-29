@@ -90,7 +90,7 @@ import {
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
 import { accountRotationDeps } from "./account-rotation";
-import { AccountsStore } from "./accounts-store";
+import { AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
@@ -1128,9 +1128,9 @@ const appStartup = app.whenReady().then(async () => {
 		encrypt: text => safeStorage.encryptString(text),
 		decrypt: data => safeStorage.decryptString(data),
 	};
-	const accountsStore = new AccountsStore({
+	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"));
+	await accountsBridge.connect(core(), {
 		userDataDir: app.getPath("userData"),
-		secretBox,
 		legacyPrefs: () => ({
 			[DEFAULT_AGENT_BACKEND_PREF]: prefsStore().get(DEFAULT_AGENT_BACKEND_PREF),
 			firstRunComplete: prefsStore().get("firstRunComplete"),
@@ -1141,16 +1141,17 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	const createLocalSidecar = localSidecarFactory({
 		bridgeDir,
-		hasRegisteredAccounts: () => accountsStore.hasEnabledAccounts(),
-		defaultCoordinatorSelection: () => accountsStore.defaultCoordinatorSelection(),
-		resolveAccountSelection: ref => accountsStore.resolveAccountSelection(ref),
+		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
+		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
+		resolveRoleSelection: role => accountsBridge.resolveRoleSelection(role),
+		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
 		defaultBackend: () =>
-			accountsStore.defaultCoordinatorBackend() ??
-			(accountsStore.hasEnabledAccounts()
+			accountsBridge.defaultCoordinatorBackend() ??
+			(accountsBridge.hasEnabledAccounts()
 				? parseIpcAgentBackendId(prefsStore().get(DEFAULT_AGENT_BACKEND_PREF))
 				: undefined),
 		awaitDetectedDefaultBackend: () =>
-			accountsStore.hasEnabledAccounts() ? awaitInitialBackendDetection() : Promise.resolve(undefined),
+			accountsBridge.hasEnabledAccounts() ? awaitInitialBackendDetection() : Promise.resolve(undefined),
 		...(process.platform === "win32"
 			? {
 					wslProfile: app.getPath("userData"),
@@ -1974,7 +1975,7 @@ const appStartup = app.whenReady().then(async () => {
 						detected &&
 						detected.kind !== "omp" &&
 						!setup.ompReady &&
-						accountsStore.hasEnabledBackend(detected)
+						accountsBridge.hasEnabledBackend(detected)
 					) {
 						for (const sidecar of sidecarPool.allSidecars()) {
 							if (sidecar.device === undefined) sidecar.adoptDefaultBackend?.(detected);
@@ -2768,7 +2769,7 @@ const appStartup = app.whenReady().then(async () => {
 		read: (target, tabId) => sidecarPool.fileEdits(target, tabId),
 	});
 	registerIpcHandlers({
-		accountsStore,
+		accountsBridge,
 		openPageExternal,
 		removeFromComputer,
 		admitNotification,

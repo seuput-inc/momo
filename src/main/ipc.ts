@@ -151,8 +151,7 @@ import { hostedSummaries, type SummariesChanged } from "../shared/session-summar
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
-import { applyTabAccountSelection, registerAccountsIpc, type TabPortSelectionPayload } from "./accounts-ipc";
-import type { AccountsStore } from "./accounts-store";
+import type { AccountsCoreBridge } from "./accounts-bridge";
 import {
 	findChromiumBrowsers,
 	installRelayExtension,
@@ -252,6 +251,7 @@ import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";
 import { shellEngine } from "./system-version";
+import { applyTabAccountSelection, type TabPortSelectionPayload } from "./tab-account-selection";
 import { closeWindowTab, type TabReleaseDeps } from "./tab-release";
 import { type SessionFolderState, type SpawnTabRemote, sessionFolderState, spawnTabForWindow } from "./tab-spawn";
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
@@ -368,8 +368,8 @@ export interface IpcDeps {
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
-	/** Account-First 1:N multi-account & orchestration store. */
-	accountsStore: AccountsStore;
+	/** Read-through Rust Core accounts & orchestration bridge (zero page IPC handlers in main). */
+	accountsBridge: AccountsCoreBridge;
 	/** The Schedules service, created later than the handlers: read per use. */
 	schedules?: () => Pick<ScheduleService, "command" | "create" | "prune" | "mirror" | "mirrorAction"> | null;
 	/** The owner's mail accounts for email routines, created with the Schedules service: read per use. */
@@ -620,18 +620,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
 	registerSshToolsIpc();
-	registerAccountsIpc(ipc, {
-		accountsStore: deps.accountsStore,
-		sidecarPool: deps.sidecarPool,
-		broadcast: (channel, data) => {
-			broadcast(windowManager, channel, data);
-			// Only push to paired web pages when the channel carries an explicit push permission in IPC_POLICY
-			// (`ws-router` enforces that grant per device before any frame leaves the host).
-			const policy = IPC_POLICY[channel as keyof typeof IPC_POLICY];
-			if (policy?.dir === "push" && "permission" in policy && policy.permission) {
-				for (const page of deps.webPages?.() ?? []) if (!page.isDestroyed()) page.webContents.send(channel, data);
-			}
-		},
+	// All 12 `accounts:*`, `orchestration:*`, and `tabs:set-selection` channels are owned directly
+	// by Rust `momo-core` (`crates/core/src/ipc/channels.json`, Route::Core). Main only fans out
+	// Core's `accounts.changed` / `orchestration.changed` push events and serves `tabs.ipcPort.setSelection`.
+	deps.accountsBridge.setBroadcast((channel, data) => {
+		broadcast(windowManager, channel, data);
+		// Only push to paired web pages when the channel carries an explicit push permission in IPC_POLICY
+		// (`ws-router` enforces that grant per device before any frame leaves the host).
+		const policy = IPC_POLICY[channel as keyof typeof IPC_POLICY];
+		if (policy?.dir === "push" && "permission" in policy && policy.permission) {
+			for (const page of deps.webPages?.() ?? []) if (!page.isDestroyed()) page.webContents.send(channel, data);
+		}
+	});
+	deps.accountsBridge.setOnAccountInvalidated(accountId => {
+		for (const sidecar of deps.sidecarPool.allSidecars()) {
+			if (sidecar.device === undefined) sidecar.invalidateAccount?.(accountId);
+		}
 	});
 	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/sidecar.rs`).
@@ -2342,8 +2346,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as TabPortSelectionPayload | undefined;
 			return applyTabAccountSelection(caller, payload, {
-				accountsStore: deps.accountsStore,
 				sidecarPool: deps.sidecarPool,
+				resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
 			});
 		},
 		setView: (call: CoreIpcPortCall) => {

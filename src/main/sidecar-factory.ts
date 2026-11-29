@@ -135,9 +135,22 @@ export interface LocalSidecarDeps {
 	defaultBackend?: () => IpcAgentBackendId | undefined;
 	/**
 	 * Resolved Coordinator default selection (`accountId`, `backend`, `modelSpec`, `subProvider`, isolated `env`)
-	 * from `AccountsStore` / `OrchestrationConfig` for new local tabs.
+	 * from Rust Core's `OrchestrationConfig` for new local tabs.
 	 */
 	defaultCoordinatorSelection?: () =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				subProvider: string | null;
+				env: Record<string, string>;
+		  }
+		| undefined;
+	/**
+	 * Resolves specialist orchestration role selections (`worker`, `review`, `fastHelper`, `defaultCoordinator`)
+	 * from Rust Core's `OrchestrationConfig` for spawned worker/child sessions.
+	 */
+	resolveRoleSelection?: (role: "defaultCoordinator" | "worker" | "review" | "fastHelper") =>
 		| {
 				accountId: string;
 				backend: IpcAgentBackendId;
@@ -270,12 +283,15 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						subProvider: restoredAccount.subProvider ?? null,
 					})
 				: undefined;
+		const isWorkerTab = Boolean(itemWorkerTab || parent);
 		const coordinatorSelection =
 			deferUntilAccount || restoredSelection || origin || botChat || backend
 				? undefined
-				: fresh || web
-					? deps.defaultCoordinatorSelection?.()
-					: undefined;
+				: isWorkerTab
+					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+					: fresh || web
+						? deps.defaultCoordinatorSelection?.()
+						: undefined;
 		const activeSelection = restoredSelection ?? coordinatorSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount

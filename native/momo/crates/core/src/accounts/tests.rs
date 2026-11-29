@@ -1385,3 +1385,186 @@ fn symlink_escape_inside_managed_accounts_dir_is_rejected() {
             .unwrap_err();
     assert!(err.contains("symlink"));
 }
+
+#[tokio::test]
+async fn accounts_subscribe_emits_live_events_for_mutations_and_resolve_session() {
+    use serde_json::Value;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            super::ipc::clear_main_events_for_test();
+            super::set_shared_registry_for_test(None);
+        }
+    }
+
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let _cleanup = Cleanup;
+    let profile = tempfile::tempdir().unwrap();
+
+    let (client, server_io) = tokio::io::duplex(1 << 16);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let server = tokio::spawn(crate::serve(server_read, server_write, crate::registry()));
+    let (client_read, mut client_write) = tokio::io::split(client);
+    let mut lines = tokio::io::BufReader::new(client_read);
+
+    async fn read_next_answer(
+        lines: &mut tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        expected_id: u64,
+        events: &mut Vec<(String, Value)>,
+    ) -> Value {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = lines.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "server closed before answering id {expected_id}");
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if let Some(ev) = frame.get("event").and_then(Value::as_str) {
+                events.push((ev.to_owned(), frame["data"].clone()));
+                continue;
+            }
+            if frame.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                return frame;
+            }
+        }
+    }
+
+    let mut events: Vec<(String, Value)> = Vec::new();
+
+    // 1. Subscribe with custom userData profile.
+    let sub_req = json!({
+        "id": 1,
+        "method": "accounts.subscribe",
+        "params": { "userData": profile.path().to_string_lossy() }
+    });
+    client_write
+        .write_all(format!("{sub_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let sub_ans = read_next_answer(&mut lines, 1, &mut events).await;
+    assert_eq!(sub_ans["ok"], true);
+    assert_eq!(sub_ans["result"]["accounts"]["accounts"], json!([]));
+
+    // 2. Add an API account -> emits `accounts.changed`.
+    let add_req = json!({
+        "id": 2,
+        "method": "accounts.addApi",
+        "params": {
+            "backend": { "kind": "direct_api", "provider": "open_ai" },
+            "label": "OpenAI Work",
+            "apiKey": "sk-test-events-key-123456"
+        }
+    });
+    client_write
+        .write_all(format!("{add_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let add_ans = read_next_answer(&mut lines, 2, &mut events).await;
+    assert_eq!(add_ans["ok"], true);
+    let acct_id = add_ans["result"]["account"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3. Resolve session via core RPC.
+    let res_req = json!({
+        "id": 3,
+        "method": "accounts.resolveSession",
+        "params": {
+            "accountId": acct_id,
+            "userData": profile.path().to_string_lossy()
+        }
+    });
+    client_write
+        .write_all(format!("{res_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let res_ans = read_next_answer(&mut lines, 3, &mut events).await;
+    assert_eq!(res_ans["ok"], true);
+    assert_eq!(res_ans["result"]["accountId"], acct_id);
+    assert_eq!(
+        res_ans["result"]["backend"],
+        json!({ "kind": "direct_api", "provider": "open_ai" })
+    );
+
+    // 4. Update orchestration -> emits `orchestration.changed`.
+    let orch_req = json!({
+        "id": 4,
+        "method": "orchestration.update",
+        "params": {
+            "defaultCoordinator": { "accountId": acct_id, "modelId": "gpt-5.4" },
+            "worker": null,
+            "review": null,
+            "fastHelper": null,
+            "fallback": {
+                "enabled": true,
+                "triggers": ["rate_limit", "auth_error"],
+                "defaultChain": [],
+                "roleChains": {}
+            }
+        }
+    });
+    client_write
+        .write_all(format!("{orch_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let orch_ans = read_next_answer(&mut lines, 4, &mut events).await;
+    assert_eq!(orch_ans["ok"], true);
+
+    // 5. Disable account -> emits `accounts.changed` with `disabledAccountId`.
+    let disable_req = json!({
+        "id": 5,
+        "method": "accounts.update",
+        "params": { "id": acct_id, "enabled": false }
+    });
+    client_write
+        .write_all(format!("{disable_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let disable_ans = read_next_answer(&mut lines, 5, &mut events).await;
+    assert_eq!(disable_ans["ok"], true);
+
+    // 6. Remove account -> emits `accounts.changed` with `removedAccountId` AND `orchestration.changed`.
+    let rm_req = json!({
+        "id": 6,
+        "method": "accounts.remove",
+        "params": { "id": acct_id }
+    });
+    client_write
+        .write_all(format!("{rm_req}\n").as_bytes())
+        .await
+        .unwrap();
+    let rm_ans = read_next_answer(&mut lines, 6, &mut events).await;
+    assert_eq!(rm_ans["ok"], true);
+
+    client_write.shutdown().await.unwrap();
+    // Drain any remaining event frames before server exits.
+    let mut line = String::new();
+    while lines.read_line(&mut line).await.unwrap() > 0 {
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if let Some(ev) = frame.get("event").and_then(Value::as_str) {
+            events.push((ev.to_owned(), frame["data"].clone()));
+        }
+        line.clear();
+    }
+    server.await.unwrap().unwrap();
+
+    assert!(
+        events
+            .iter()
+            .any(|(ev, data)| { ev == "accounts.changed" && data["disabledAccountId"] == acct_id })
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(ev, data)| { ev == "accounts.changed" && data["removedAccountId"] == acct_id })
+    );
+    assert!(
+        events
+            .iter()
+            .filter(|(ev, _)| ev == "orchestration.changed")
+            .count()
+            >= 2
+    );
+}

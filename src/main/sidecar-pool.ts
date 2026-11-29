@@ -825,13 +825,17 @@ export class SidecarPool {
 				const cwd = item.cwd as string;
 				// One spelling per directory: the sidecar reports its realpath'd cwd.
 				const botChat = this.#acquiring.get(tab)?.botChat;
+				const restoredModel =
+					typeof item.modelId === "string"
+						? item.modelId
+						: typeof item.model === "string"
+							? item.model
+							: undefined;
 				const restoredAccount =
-					typeof item.accountId === "string" ||
-					typeof item.model === "string" ||
-					typeof item.subProvider === "string"
+					typeof item.accountId === "string" || restoredModel !== undefined || typeof item.subProvider === "string"
 						? {
 								...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
-								...(typeof item.model === "string" ? { model: item.model } : {}),
+								...(restoredModel !== undefined ? { model: restoredModel } : {}),
 								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
 							}
 						: undefined;
@@ -870,6 +874,7 @@ export class SidecarPool {
 					status,
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
 					...(sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+					...(sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
 				};
 			}
 			case "switchBackend": {

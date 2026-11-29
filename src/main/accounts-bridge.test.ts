@@ -1,0 +1,424 @@
+import * as fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED } from "../shared/account-channels";
+import type { RegisteredAccount } from "../shared/accounts";
+import { DEFAULT_AGENT_BACKEND_PREF } from "../shared/agent-backend-channels";
+import { emptyOrchestrationConfig, type OrchestrationConfig } from "../shared/orchestration";
+import { AccountsCoreBridge, type CoreAccountsClient } from "./accounts-bridge";
+import { applyTabAccountSelection, type TabSelectionPool } from "./tab-account-selection";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-accounts-bridge-"));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+function makeFakeCore(initial?: {
+	accounts?: RegisteredAccount[];
+	accountsRev?: number;
+	orchestration?: OrchestrationConfig;
+	orchestrationRev?: number;
+	accountsError?: string | null;
+}) {
+	const listeners = new Map<string, Set<(data: Record<string, unknown>) => void>>();
+	const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+	const state = {
+		accounts: initial?.accounts ?? [],
+		accountsRev: initial?.accountsRev ?? 0,
+		orchestration: initial?.orchestration ?? emptyOrchestrationConfig(),
+		orchestrationRev: initial?.orchestrationRev ?? 0,
+		accountsError: initial?.accountsError ?? null,
+	};
+
+	const client: CoreAccountsClient = {
+		call: async <T = unknown>(method: string, params?: Record<string, unknown>) => {
+			calls.push({ method, params });
+			if (method === "accounts.subscribe") {
+				return {
+					result: {
+						accounts: { accounts: state.accounts, revision: state.accountsRev },
+						orchestration: { config: state.orchestration, revision: state.orchestrationRev },
+						accountsError: state.accountsError,
+						orchestrationError: null,
+					} as T,
+				};
+			}
+			if (method === "accounts.addOmp") {
+				const acct: RegisteredAccount = {
+					id: "acc_migrated_omp",
+					kind: "omp",
+					backend: { kind: "omp" },
+					label: String(params?.label ?? "OMP"),
+					enabled: true,
+					identity: null,
+					storage: { kind: "omp_profile", isolated: false },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "claude-sonnet-4-6",
+							name: "Claude Sonnet 4.6",
+							provider: "omp",
+							subProvider: "anthropic",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: 1,
+					updatedAtMs: 1,
+					lastVerifiedAtMs: 1,
+				};
+				state.accounts = [acct];
+				state.accountsRev += 1;
+				return { result: { ok: true, account: acct } as T };
+			}
+			if (method === "accounts.addCliStart") {
+				const acct: RegisteredAccount = {
+					id: "acc_migrated_codex",
+					kind: "provider_cli",
+					backend: { kind: "provider_cli", provider: "codex" },
+					label: String(params?.label ?? "Codex CLI"),
+					enabled: true,
+					identity: null,
+					storage: { kind: "managed_cli_home", isolated: true },
+					customBaseUrl: null,
+					cachedModels: [
+						{
+							id: "gpt-5.4",
+							name: "GPT-5.4",
+							provider: "openai",
+							reasoning: true,
+							contextWindow: 200_000,
+						},
+					],
+					status: { state: "ready" },
+					createdAtMs: 1,
+					updatedAtMs: 1,
+					lastVerifiedAtMs: 1,
+				};
+				state.accounts = [acct];
+				state.accountsRev += 1;
+				return {
+					result: { loginId: "login_1", account: acct, authUrl: null, status: "completed", error: null } as T,
+				};
+			}
+			if (method === "orchestration.update") {
+				state.orchestration = (params?.config as OrchestrationConfig) ?? state.orchestration;
+				state.orchestrationRev += 1;
+				return { result: { ok: true, config: state.orchestration, revision: state.orchestrationRev } as T };
+			}
+			return { result: null as T };
+		},
+		on: (event, listener) => {
+			let set = listeners.get(event);
+			if (!set) {
+				set = new Set();
+				listeners.set(event, set);
+			}
+			set.add(listener);
+			return () => {
+				set?.delete(listener);
+			};
+		},
+	};
+
+	const emit = (event: string, data: Record<string, unknown>) => {
+		for (const listener of listeners.get(event) ?? []) listener(data);
+	};
+
+	return { client, calls, emit, state };
+}
+
+function sampleAccount(
+	id: string,
+	backend: RegisteredAccount["backend"],
+	opts?: { enabled?: boolean; modelId?: string; subProvider?: string | null },
+): RegisteredAccount {
+	return {
+		id,
+		kind: backend.kind,
+		backend,
+		label: id,
+		enabled: opts?.enabled ?? true,
+		identity: null,
+		storage:
+			backend.kind === "direct_api"
+				? { kind: "encrypted_secret" }
+				: backend.kind === "omp"
+					? { kind: "omp_profile", isolated: true }
+					: { kind: "managed_cli_home", isolated: true },
+		customBaseUrl: null,
+		cachedModels: [
+			{
+				id: opts?.modelId ?? "claude-sonnet-4-6",
+				name: opts?.modelId ?? "Claude Sonnet 4.6",
+				provider: backend.kind === "omp" ? "omp" : backend.provider,
+				subProvider: opts?.subProvider ?? null,
+				reasoning: true,
+				contextWindow: 200_000,
+			},
+		],
+		status: { state: "ready" },
+		createdAtMs: 1,
+		updatedAtMs: 1,
+		lastVerifiedAtMs: 1,
+	};
+}
+
+describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
+	it("stays at 0 accounts on a fresh install and NEVER auto-registers or migrates", async () => {
+		const dir = makeTempDir();
+		const fake = makeFakeCore();
+		const bridge = new AccountsCoreBridge(dir);
+
+		await bridge.connect(fake.client, {
+			userDataDir: dir,
+			legacyPrefs: () => ({}),
+			hasPriorMomoHistory: () => false,
+		});
+
+		expect(bridge.synced).toBe(true);
+		expect(bridge.hasRegisteredAccounts()).toBe(false);
+		expect(bridge.hasEnabledAccounts()).toBe(false);
+		expect(bridge.defaultCoordinatorSelection()).toBeUndefined();
+		expect(fake.calls.map(c => c.method)).toEqual(["accounts.subscribe"]);
+	});
+
+	it("runs upgrade-only v0.1.0 migration exclusively through Rust Core RPCs when prior history exists", async () => {
+		const dir = makeTempDir();
+		const fake = makeFakeCore();
+		const bridge = new AccountsCoreBridge(dir);
+
+		await bridge.connect(fake.client, {
+			userDataDir: dir,
+			legacyPrefs: () => ({
+				[DEFAULT_AGENT_BACKEND_PREF]: { kind: "provider_cli", provider: "codex" },
+				firstRunComplete: true,
+			}),
+			hasPriorMomoHistory: () => true,
+		});
+
+		expect(fake.calls.map(c => c.method)).toEqual([
+			"accounts.subscribe",
+			"accounts.addCliStart",
+			"orchestration.update",
+			"accounts.subscribe",
+		]);
+		expect(bridge.hasEnabledAccounts()).toBe(true);
+		expect(bridge.defaultCoordinatorSelection()?.accountId).toBe("acc_migrated_codex");
+		expect(bridge.defaultCoordinatorSelection()?.modelId).toBe("gpt-5.4");
+	});
+
+	it("never migrates when accounts.json already exists on disk (including corrupt files)", async () => {
+		const dir = makeTempDir();
+		fs.writeFileSync(path.join(dir, "accounts.json"), "{ CORRUPT", "utf8");
+		const fake = makeFakeCore({ accountsError: "corrupt accounts.json" });
+		const bridge = new AccountsCoreBridge(dir);
+
+		await bridge.connect(fake.client, {
+			userDataDir: dir,
+			legacyPrefs: () => ({ firstRunComplete: true }),
+			hasPriorMomoHistory: () => true,
+		});
+
+		expect(bridge.accountsError).toContain("corrupt");
+		expect(fake.calls.map(c => c.method)).toEqual(["accounts.subscribe"]);
+	});
+
+	it("fans out Rust Core accounts.changed / orchestration.changed events and invalidates disabled/removed accounts", async () => {
+		const dir = makeTempDir();
+		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
+		const fake = makeFakeCore({ accounts: [a1], accountsRev: 1 });
+		const bridge = new AccountsCoreBridge(dir);
+
+		const broadcasts: Array<{ channel: string; data: unknown }> = [];
+		const invalidated: Array<{ id: string; reason: string }> = [];
+		bridge.setBroadcast((channel, data) => broadcasts.push({ channel, data }));
+		bridge.setOnAccountInvalidated((id, reason) => invalidated.push({ id, reason }));
+
+		await bridge.connect(fake.client);
+
+		// Rust Core emits accounts.changed when account is disabled.
+		fake.emit("accounts.changed", {
+			accounts: [{ ...a1, enabled: false }],
+			revision: 2,
+			disabledAccountId: "acc_1",
+		});
+
+		expect(bridge.hasEnabledAccounts()).toBe(false);
+		expect(invalidated).toEqual([{ id: "acc_1", reason: "disabled" }]);
+		expect(broadcasts[0]?.channel).toBe(ACCOUNTS_CHANGED);
+
+		// Rust Core emits orchestration.changed.
+		fake.emit("orchestration.changed", {
+			config: emptyOrchestrationConfig(),
+			revision: 3,
+		});
+		expect(broadcasts[1]?.channel).toBe(ORCHESTRATION_CHANGED);
+		expect(bridge.getOrchestration().revision).toBe(3);
+	});
+
+	it("resolves specialist orchestration roles (worker/review/fastHelper) and fallback chains cleanly", () => {
+		const dir = makeTempDir();
+		const coord = sampleAccount("acc_coord", { kind: "direct_api", provider: "anthropic" });
+		const worker = sampleAccount(
+			"acc_worker",
+			{ kind: "direct_api", provider: "google" },
+			{ modelId: "gemini-2.5-pro" },
+		);
+		const disabled = sampleAccount("acc_off", { kind: "direct_api", provider: "open_ai" }, { enabled: false });
+
+		const bridge = new AccountsCoreBridge(dir);
+		bridge.applySnapshotForTest(
+			{ accounts: [coord, worker, disabled], revision: 2 },
+			{
+				config: {
+					defaultCoordinator: { accountId: "acc_coord", modelId: "claude-sonnet-4-6", subProvider: null },
+					worker: { accountId: "acc_worker", modelId: "gemini-2.5-pro", subProvider: null },
+					review: null,
+					fastHelper: null,
+					fallback: {
+						enabled: true,
+						triggers: ["rate_limit", "overloaded"],
+						defaultChain: [
+							{ accountId: "acc_off", modelId: "gpt-5.4", subProvider: null },
+							{ accountId: "acc_worker", modelId: "gemini-2.5-pro", subProvider: null },
+						],
+						roleChains: {
+							review: [{ accountId: "acc_coord", modelId: "claude-sonnet-4-6", subProvider: null }],
+						},
+					},
+				},
+				revision: 4,
+			},
+		);
+
+		expect(bridge.resolveRoleSelection("worker")?.accountId).toBe("acc_worker");
+		// Unset review inherits defaultCoordinator; fastHelper stays undefined.
+		expect(bridge.resolveRoleSelection("review")?.accountId).toBe("acc_coord");
+		expect(bridge.resolveRoleSelection("fastHelper")).toBeUndefined();
+
+		// Fallback skips disabled accounts and honors triggers + role chains.
+		expect(bridge.resolveFallbackChain("worker", "rate_limit").map(c => c.accountId)).toEqual(["acc_worker"]);
+		expect(bridge.resolveFallbackChain("review", "overloaded").map(c => c.accountId)).toEqual(["acc_coord"]);
+		expect(bridge.resolveFallbackChain("worker", "auth_error")).toEqual([]);
+	});
+});
+
+describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () => {
+	it("enforces tab_not_found and busy guards before mutating, and handles Direct API and OMP selections", async () => {
+		const applyCalls: Array<Record<string, unknown>> = [];
+		const switchCalls: Array<unknown> = [];
+		const rpcCommands: Array<Record<string, unknown>> = [];
+		let isRunning = false;
+
+		const fakeSidecar = {
+			status: "waiting" as const,
+			needsAccount: true,
+			backend: undefined,
+			accountId: undefined,
+			rpcClient: {
+				command: async (cmd: Record<string, unknown>) => {
+					rpcCommands.push(cmd);
+					return { success: true };
+				},
+			},
+			applyAccountSelection: vi.fn((sel: Record<string, unknown>) => {
+				applyCalls.push(sel);
+				return true;
+			}),
+		};
+
+		const pool: TabSelectionPool = {
+			sidecarForTab: (_win, tabId) => (tabId === "tab-1" ? (fakeSidecar as never) : null),
+			setTabBackend: (_win, _tabId, backend) => {
+				switchCalls.push(backend);
+				return true;
+			},
+			tabInventory: () => [{ tabId: "tab-1", inFlight: isRunning } as never],
+			resumeFacts: () => [],
+		};
+
+		const caller = { win: { id: 1 } as never };
+
+		// Missing tab rejected cleanly.
+		const missing = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-missing",
+				accountId: "acc_1",
+				modelId: "gpt-5.4",
+				backend: { kind: "direct_api", provider: "open_ai" },
+			},
+			{ sidecarPool: pool },
+		);
+		expect(missing).toEqual({ ok: false, error: "tab_not_found" });
+
+		// Busy tab rejected BEFORE switching backend or applying selection.
+		isRunning = true;
+		const busy = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-1",
+				accountId: "acc_1",
+				modelId: "gpt-5.4",
+				backend: { kind: "direct_api", provider: "open_ai" },
+			},
+			{ sidecarPool: pool },
+		);
+		expect(busy).toEqual({ ok: false, error: "busy" });
+		expect(switchCalls).toHaveLength(0);
+		expect(applyCalls).toHaveLength(0);
+
+		// Idle Direct API payload from Rust Core preserves raw model ID and isolatedEnv.
+		isRunning = false;
+		const okDirect = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-1",
+				accountId: "acc_1",
+				modelId: "gpt-5.4",
+				backend: { kind: "direct_api", provider: "open_ai" },
+				isolatedEnv: { MOMO_ISOLATED: "1" },
+			},
+			{ sidecarPool: pool },
+		);
+		expect(okDirect).toEqual({ ok: true, error: null });
+		expect(applyCalls[0]).toMatchObject({
+			accountId: "acc_1",
+			model: "gpt-5.4",
+			env: { MOMO_ISOLATED: "1" },
+		});
+
+		// OMP payload formats `subProvider/modelId`.
+		const okOmp = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-1",
+				accountId: "acc_omp",
+				modelId: "claude-sonnet-4-6",
+				subProvider: "anthropic",
+				backend: { kind: "omp" },
+				isolatedEnv: { OMP_AGENT_DIR: "/tmp/omp-iso", PI_CODING_AGENT_DIR: "/tmp/omp-iso" },
+			},
+			{ sidecarPool: pool },
+		);
+		expect(okOmp).toEqual({ ok: true, error: null });
+		expect(applyCalls[1]).toMatchObject({
+			accountId: "acc_omp",
+			model: "anthropic/claude-sonnet-4-6",
+			subProvider: "anthropic",
+			env: { OMP_AGENT_DIR: "/tmp/omp-iso", PI_CODING_AGENT_DIR: "/tmp/omp-iso" },
+		});
+	});
+});

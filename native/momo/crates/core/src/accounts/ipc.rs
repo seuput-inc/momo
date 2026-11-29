@@ -2,13 +2,69 @@
 //! orchestration, and tab selection channels.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ipc::{Handled, IpcContext};
-use crate::server::{Answer, Call, Fault, Registry, Reply};
+use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
+
+static MAIN_EVENTS: Mutex<Option<Events>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn clear_main_events_for_test() {
+    *MAIN_EVENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Emits an `accounts.changed` event to the subscribed Node Main process so all open desktop
+/// windows and authorized paired web pages stay synced with Rust Core's authoritative store.
+pub(crate) fn notify_accounts_changed(
+    reg: &AccountRegistry,
+    disabled_account_id: Option<&str>,
+    removed_account_id: Option<&str>,
+) {
+    let Ok(list) = reg.list() else {
+        return;
+    };
+    let mut payload = json!({
+        "accounts": list.accounts,
+        "revision": list.revision,
+    });
+    if let Some(id) = disabled_account_id {
+        payload["disabledAccountId"] = json!(id);
+    }
+    if let Some(id) = removed_account_id {
+        payload["removedAccountId"] = json!(id);
+    }
+    if let Some(events) = MAIN_EVENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        events.send("accounts.changed", &payload);
+    }
+}
+
+/// Emits an `orchestration.changed` event to the subscribed Node Main process.
+pub(crate) fn notify_orchestration_changed(reg: &AccountRegistry) {
+    let Ok(orch) = reg.orchestration_get() else {
+        return;
+    };
+    let payload = json!({
+        "config": orch.config,
+        "revision": orch.revision,
+    });
+    if let Some(events) = MAIN_EVENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        events.send("orchestration.changed", &payload);
+    }
+}
 
 use super::store::AccountRegistry;
 use super::types::{
@@ -116,6 +172,8 @@ pub fn register(registry: &mut Registry) {
     registry.add("accounts.update", rpc_accounts_update);
     registry.add("accounts.verify", rpc_accounts_verify);
     registry.add("accounts.remove", rpc_accounts_remove);
+    registry.add("accounts.subscribe", rpc_accounts_subscribe);
+    registry.add("accounts.resolveSession", rpc_accounts_resolve_session);
     registry.add("orchestration.get", rpc_orchestration_get);
     registry.add("orchestration.update", rpc_orchestration_update);
     registry.add("tabs.setSelection", rpc_tabs_set_selection);
@@ -149,6 +207,9 @@ pub(crate) fn ipc_accounts_add_cli_start(ctx: IpcContext, args: Vec<Value>) -> H
         let req: AddCliStartRequest = parse_required_arg(&args, "accounts:add-cli-start")?;
         let reg = registry_for(ctx.user_data.as_deref());
         let response = reg.add_cli_start(req).await;
+        if response.account.is_some() {
+            notify_accounts_changed(&reg, None, None);
+        }
         to_ipc_value(&response)
     })
 }
@@ -158,6 +219,9 @@ pub(crate) fn ipc_accounts_add_cli_cancel(ctx: IpcContext, args: Vec<Value>) -> 
         let req: AddCliCancelRequest = parse_required_arg(&args, "accounts:add-cli-cancel")?;
         let reg = registry_for(ctx.user_data.as_deref());
         let response = reg.add_cli_cancel(&req.login_id).await;
+        if response.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
         to_ipc_value(&response)
     })
 }
@@ -166,7 +230,11 @@ pub(crate) fn ipc_accounts_add_api(ctx: IpcContext, args: Vec<Value>) -> Handled
     Box::pin(async move {
         let req: AddApiRequest = parse_required_arg(&args, "accounts:add-api")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.add_api(req))
+        let response = reg.add_api(req);
+        if response.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
+        to_ipc_value(&response)
     })
 }
 
@@ -174,15 +242,24 @@ pub(crate) fn ipc_accounts_add_omp(ctx: IpcContext, args: Vec<Value>) -> Handled
     Box::pin(async move {
         let req: AddOmpRequest = parse_required_arg(&args, "accounts:add-omp")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.add_omp(req))
+        let response = reg.add_omp(req);
+        if response.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
+        to_ipc_value(&response)
     })
 }
 
 pub(crate) fn ipc_accounts_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let req: UpdateAccountRequest = parse_required_arg(&args, "accounts:update")?;
+        let disabled_id = (req.enabled == Some(false)).then(|| req.id.clone());
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.update(req))
+        let response = reg.update(req);
+        if response.ok {
+            notify_accounts_changed(&reg, disabled_id.as_deref(), None);
+        }
+        to_ipc_value(&response)
     })
 }
 
@@ -190,7 +267,11 @@ pub(crate) fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled 
     Box::pin(async move {
         let req: AccountIdRequest = parse_required_arg(&args, "accounts:verify")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.verify(&req.id))
+        let response = reg.verify(&req.id);
+        if response.account.is_some() {
+            notify_accounts_changed(&reg, None, None);
+        }
+        to_ipc_value(&response)
     })
 }
 
@@ -198,7 +279,14 @@ pub(crate) fn ipc_accounts_remove(ctx: IpcContext, args: Vec<Value>) -> Handled 
     Box::pin(async move {
         let req: AccountIdRequest = parse_required_arg(&args, "accounts:remove")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.remove(&req.id))
+        let response = reg.remove(&req.id);
+        if response.ok {
+            notify_accounts_changed(&reg, None, Some(&req.id));
+            if !response.cleared_roles.is_empty() {
+                notify_orchestration_changed(&reg);
+            }
+        }
+        to_ipc_value(&response)
     })
 }
 
@@ -222,7 +310,11 @@ pub(crate) fn ipc_orchestration_update(ctx: IpcContext, args: Vec<Value>) -> Han
         })?;
         let config = parse_orchestration_update_value(raw)?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.orchestration_update(config))
+        let response = reg.orchestration_update(config);
+        if response.ok {
+            notify_orchestration_changed(&reg);
+        }
+        to_ipc_value(&response)
     })
 }
 
@@ -304,6 +396,7 @@ pub async fn apply_tab_selection(
             "backend": resolved.backend,
             "modelId": req.model_id,
             "subProvider": req.sub_provider,
+            "isolatedEnv": resolved.isolated_env,
         });
         match crate::ipc::tabs::forward_set_selection(ipc_ctx, payload).await {
             Ok(Some(Value::Bool(true))) => {
@@ -433,7 +526,11 @@ fn rpc_accounts_add_cli_start(call: Call) -> Answer {
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
     Box::pin(async move {
-        let res = super::shared_registry().add_cli_start(req).await;
+        let reg = super::shared_registry();
+        let res = reg.add_cli_start(req).await;
+        if res.account.is_some() {
+            notify_accounts_changed(&reg, None, None);
+        }
         Reply::json(&res)
     })
 }
@@ -444,7 +541,11 @@ fn rpc_accounts_add_cli_cancel(call: Call) -> Answer {
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
     Box::pin(async move {
-        let res = super::shared_registry().add_cli_cancel(&req.login_id).await;
+        let reg = super::shared_registry();
+        let res = reg.add_cli_cancel(&req.login_id).await;
+        if res.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
         Reply::json(&res)
     })
 }
@@ -454,7 +555,14 @@ fn rpc_accounts_add_api(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().add_api(req)) })
+    Box::pin(async move {
+        let reg = super::shared_registry();
+        let res = reg.add_api(req);
+        if res.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
+        Reply::json(&res)
+    })
 }
 
 fn rpc_accounts_add_omp(call: Call) -> Answer {
@@ -462,7 +570,14 @@ fn rpc_accounts_add_omp(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().add_omp(req)) })
+    Box::pin(async move {
+        let reg = super::shared_registry();
+        let res = reg.add_omp(req);
+        if res.ok {
+            notify_accounts_changed(&reg, None, None);
+        }
+        Reply::json(&res)
+    })
 }
 
 fn rpc_accounts_update(call: Call) -> Answer {
@@ -470,7 +585,15 @@ fn rpc_accounts_update(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().update(req)) })
+    Box::pin(async move {
+        let disabled_id = (req.enabled == Some(false)).then(|| req.id.clone());
+        let reg = super::shared_registry();
+        let res = reg.update(req);
+        if res.ok {
+            notify_accounts_changed(&reg, disabled_id.as_deref(), None);
+        }
+        Reply::json(&res)
+    })
 }
 
 fn rpc_accounts_verify(call: Call) -> Answer {
@@ -478,7 +601,14 @@ fn rpc_accounts_verify(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().verify(&req.id)) })
+    Box::pin(async move {
+        let reg = super::shared_registry();
+        let res = reg.verify(&req.id);
+        if res.account.is_some() {
+            notify_accounts_changed(&reg, None, None);
+        }
+        Reply::json(&res)
+    })
 }
 
 fn rpc_accounts_remove(call: Call) -> Answer {
@@ -486,7 +616,101 @@ fn rpc_accounts_remove(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().remove(&req.id)) })
+    Box::pin(async move {
+        let reg = super::shared_registry();
+        let res = reg.remove(&req.id);
+        if res.ok {
+            notify_accounts_changed(&reg, None, Some(&req.id));
+            if !res.cleared_roles.is_empty() {
+                notify_orchestration_changed(&reg);
+            }
+        }
+        Reply::json(&res)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscribeParams {
+    #[serde(default)]
+    user_data: Option<String>,
+}
+
+fn rpc_accounts_subscribe(call: Call) -> Answer {
+    let params: SubscribeParams = call
+        .params::<Option<SubscribeParams>>()
+        .ok()
+        .flatten()
+        .unwrap_or(SubscribeParams { user_data: None });
+    let events = call.events.clone();
+    Box::pin(async move {
+        *MAIN_EVENTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(events);
+        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
+            Some(dir) => {
+                super::configure_profile_dir(Path::new(dir));
+                super::registry_for_dir(Path::new(dir))
+            }
+            None => super::shared_registry(),
+        };
+        let (accounts, accounts_error) = match reg.list() {
+            Ok(list) => (list, None),
+            Err(err) => (
+                super::types::AccountsListResponse {
+                    accounts: Vec::new(),
+                    revision: 0,
+                },
+                Some(err),
+            ),
+        };
+        let (orchestration, orchestration_error) = match reg.orchestration_get() {
+            Ok(orch) => (orch, None),
+            Err(err) => (
+                super::types::OrchestrationGetResponse {
+                    config: OrchestrationConfig::default(),
+                    revision: 0,
+                },
+                Some(err),
+            ),
+        };
+        Reply::json(&json!({
+            "accounts": accounts,
+            "orchestration": orchestration,
+            "accountsError": accounts_error,
+            "orchestrationError": orchestration_error,
+        }))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveSessionParams {
+    account_id: String,
+    #[serde(default)]
+    user_data: Option<String>,
+}
+
+fn rpc_accounts_resolve_session(call: Call) -> Answer {
+    let params: ResolveSessionParams = match call.params() {
+        Ok(params) => params,
+        Err(fault) => return Box::pin(async move { Err(fault) }),
+    };
+    Box::pin(async move {
+        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
+            Some(dir) => super::registry_for_dir(Path::new(dir)),
+            None => super::shared_registry(),
+        };
+        let resolved = reg
+            .resolve_session(&params.account_id)
+            .map_err(|msg| Fault::new("invalid_account", msg))?;
+        Reply::json(&json!({
+            "accountId": resolved.account_id,
+            "backend": resolved.backend,
+            "isolatedEnv": resolved.isolated_env,
+            "customBaseUrl": resolved.custom_base_url,
+        }))
+    })
 }
 
 fn rpc_orchestration_get(_call: Call) -> Answer {
@@ -507,7 +731,14 @@ fn rpc_orchestration_update(call: Call) -> Answer {
         Ok(cfg) => cfg,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().orchestration_update(config)) })
+    Box::pin(async move {
+        let reg = super::shared_registry();
+        let res = reg.orchestration_update(config);
+        if res.ok {
+            notify_orchestration_changed(&reg);
+        }
+        Reply::json(&res)
+    })
 }
 
 fn rpc_tabs_set_selection(call: Call) -> Answer {

@@ -996,6 +996,30 @@ export class SidecarManager extends EventEmitter {
 		return false;
 	}
 
+	/**
+	 * Detach and stop a live sidecar whose bound account was disabled or removed so it never
+	 * continues executing with stale credentials. Transitions back to `needs_account` waiting state.
+	 */
+	invalidateAccount(accountId: string): boolean {
+		if (this.#disposed || this.#accountId !== accountId) return false;
+		this.#accountId = undefined;
+		this.#subProvider = null;
+		this.#accountEnv = undefined;
+		this.#deferUntilAccount = true;
+		this.#options = {
+			...this.#options,
+			accountId: undefined,
+			subProvider: null,
+			accountEnv: undefined,
+			deferUntilAccount: true,
+		};
+		if (this.#opened) {
+			this.kill();
+		}
+		this.#setStatus("waiting", { message: "needs_account" });
+		return true;
+	}
+
 	switchBackend(backend: IpcAgentBackendId): void {
 		if (this.#disposed) return;
 		const wasDeferred = this.#deferUntilAccount;

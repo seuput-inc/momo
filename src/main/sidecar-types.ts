@@ -93,6 +93,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 		/** Set false to stage metadata without triggering a reopen. */
 		reopen?: boolean;
 	}): boolean;
+	/** Local sidecars only: detach & stop a tab whose bound account was disabled or removed. */
+	invalidateAccount?(accountId: string): boolean;
 	/** Local sidecars only: adopt a newly detected non-OMP default backend if this fresh tab was waiting on OMP. */
 	adoptDefaultBackend?(backend: IpcAgentBackendId): boolean;
 	/** Local sidecars only: stop the omp of an idle tab and read asleep; the next start resumes its session (`idle-release.ts`). */
