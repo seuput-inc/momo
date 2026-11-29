@@ -11,8 +11,8 @@
 //! changes another application's foreground.
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use tauri::WebviewWindow;
@@ -21,28 +21,39 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus}
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetClassNameW, GetForegroundWindow,
     IsWindowVisible, PostMessageW, STYLESTRUCT, SetWindowLongPtrW, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_DESTROY, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE, WM_STYLECHANGING, WNDPROC, WS_VISIBLE,
+    WM_APP, WM_DESTROY, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE,
+    WM_STYLECHANGING, WNDPROC, WS_VISIBLE,
 };
 
 /// Posted by the subclass to its own window on every `WM_ACTIVATE`: the report runs once the activation that raised
 /// it is over, outside whatever call (a show, a flag change) caused it.
 const WM_SYNC: u32 = WM_APP + 0x3f43;
+/// Posted after `WM_EXITSIZEMOVE` so final window bounds reach Node once the modal drag finishes.
+const WM_SYNC_BOUNDS: u32 = WM_APP + 0x3f44;
 
 #[derive(Clone, Copy)]
 struct Hook {
     previous: WNDPROC,
     win: u64,
     reported: bool,
+    in_size_move: bool,
 }
 
-static HOOKS: Mutex<Vec<(isize, Hook)>> = Mutex::new(Vec::new());
+thread_local! {
+    // Subclassed windows, their WndProc, and sync handlers all run strictly on this UI thread.
+    static HOOKS: RefCell<Vec<(isize, Hook)>> = const { RefCell::new(Vec::new()) };
+}
 /// The window whose `show_inactive` is setting tao's visibility flag (0 for none).
 static RECONCILING: AtomicIsize = AtomicIsize::new(0);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Whether `hwnd` is currently inside a Win32 modal move/resize drag loop. UI thread only.
+pub(crate) fn in_size_move(hwnd: isize) -> bool {
+    HOOKS.with_borrow(|hooks| {
+        hooks
+            .iter()
+            .find(|(window, _)| *window == hwnd)
+            .is_some_and(|(_, hook)| hook.in_size_move)
+    })
 }
 
 /// Whether the window is the calling thread's active window: Electron's `isFocused`. UI thread only.
@@ -102,22 +113,38 @@ pub(crate) fn watch(hwnd: isize, win: u64) -> Result<(), String> {
             previous as usize,
         ))
     };
-    lock(&HOOKS).push((
-        hwnd,
-        Hook {
-            previous,
-            win,
-            reported: is_active(hwnd),
-        },
-    ));
+    HOOKS.with_borrow_mut(|hooks| {
+        hooks.push((
+            hwnd,
+            Hook {
+                previous,
+                win,
+                reported: is_active(hwnd),
+                in_size_move: false,
+            },
+        ));
+    });
     Ok(())
 }
 
 fn hook_of(hwnd: HWND) -> Option<Hook> {
-    lock(&HOOKS)
-        .iter()
-        .find(|(window, _)| *window == hwnd as isize)
-        .map(|(_, hook)| *hook)
+    HOOKS.with_borrow(|hooks| {
+        hooks
+            .iter()
+            .find(|(window, _)| *window == hwnd as isize)
+            .map(|(_, hook)| *hook)
+    })
+}
+
+fn set_in_size_move(hwnd: HWND, active: bool) {
+    HOOKS.with_borrow_mut(|hooks| {
+        if let Some((_, hook)) = hooks
+            .iter_mut()
+            .find(|(window, _)| *window == hwnd as isize)
+        {
+            hook.in_size_move = active;
+        }
+    });
 }
 
 unsafe extern "system" fn window_proc(
@@ -139,6 +166,19 @@ unsafe extern "system" fn window_proc(
             if let Some(result) = crate::windows_chrome::hit(hwnd, lparam) {
                 return result;
             }
+        }
+        WM_ENTERSIZEMOVE => {
+            set_in_size_move(hwnd, true);
+            crate::windows_chrome::enter_size_move(hwnd);
+        }
+        WM_EXITSIZEMOVE => {
+            set_in_size_move(hwnd, false);
+            // SAFETY: let tao clear its MARKER_IN_SIZE_MOVE flag before restoring the input row.
+            let result = unsafe { CallWindowProcW(hook.previous, hwnd, message, wparam, lparam) };
+            crate::windows_chrome::exit_size_move(hwnd);
+            // SAFETY: post a deferred bounds sync to this window's own thread queue.
+            let _ = unsafe { PostMessageW(hwnd, WM_SYNC_BOUNDS, 0, 0) };
+            return result;
         }
         WM_SIZE => {
             // SAFETY: let tao finish reordering its resize child before placing the title-bar input row.
@@ -173,16 +213,29 @@ unsafe extern "system" fn window_proc(
             let _ = std::panic::catch_unwind(|| sync(hook.win));
             return 0;
         }
+        WM_SYNC_BOUNDS => {
+            let _ = std::panic::catch_unwind(|| sync_bounds(hook.win));
+            return 0;
+        }
         WM_NCDESTROY => {
             // SAFETY: as for WM_ACTIVATE; the window is gone after this message, so the subclass is left in place.
             let result = unsafe { CallWindowProcW(hook.previous, hwnd, message, wparam, lparam) };
-            lock(&HOOKS).retain(|(window, _)| *window != hwnd as isize);
+            HOOKS.with_borrow_mut(|hooks| hooks.retain(|(window, _)| *window != hwnd as isize));
             return result;
         }
         _ => {}
     }
     // SAFETY: the procedure this one replaced, with the message it was given.
     unsafe { CallWindowProcW(hook.previous, hwnd, message, wparam, lparam) }
+}
+
+/// Flushes final window geometry to Node after `WM_EXITSIZEMOVE`.
+fn sync_bounds(win: u64) {
+    let Ok(window) = crate::window_for_win(win) else {
+        return;
+    };
+    let _ = crate::win_state(&window, win);
+    crate::win_event(win, "resize");
 }
 
 /// Tells Node the window's activation when it differs from what Node last heard: the `win.state` that shows it, then
@@ -195,15 +248,14 @@ fn sync(win: u64) {
         return;
     };
     let active = is_active(hwnd);
-    let changed = {
-        let mut hooks = lock(&HOOKS);
+    let changed = HOOKS.with_borrow_mut(|hooks| {
         let Some((_, hook)) = hooks.iter_mut().find(|(window, _)| *window == hwnd) else {
-            return;
+            return false;
         };
         let changed = hook.reported != active;
         hook.reported = active;
         changed
-    };
+    });
     if !changed {
         return;
     }

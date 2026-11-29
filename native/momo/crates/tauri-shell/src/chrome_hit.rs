@@ -13,7 +13,7 @@ pub(crate) enum Hit {
     TopRight,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cell {
     pub hit: Hit,
     pub bounds: [i32; 4],

@@ -105,33 +105,46 @@ fn take_drain_batch(
 }
 
 fn schedule_drain(id: Identity) -> Result<(), WireError> {
-    runtime()
-        .app
-        .run_on_main_thread(move || {
-            let (batch, more) =
-                take_drain_batch(&mut runtime().registry.lock().expect("registry"), id);
-            if let Some(batch) = batch
-                && let Err(error) =
-                    batch.submit(|script| window_for_wc(id.wc)?.eval(script).map_err(failed))
-            {
-                log_failure(id, error);
-            }
-            if more && let Err(error) = schedule_drain(id) {
-                if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
-                    outbox.drain_scheduled = false;
-                    outbox.pending.clear();
-                }
-                log_failure(id, error);
-            }
-        })
-        .map_err(|error| {
-            // The event loop closed. Release receipts that no UI turn can now complete.
+    let run_turn = move || {
+        let (batch, more) = take_drain_batch(&mut runtime().registry.lock().expect("registry"), id);
+        if let Some(batch) = batch
+            && let Err(error) =
+                batch.submit(|script| window_for_wc(id.wc)?.eval(script).map_err(failed))
+        {
+            log_failure(id, error);
+        }
+        if more && let Err(error) = schedule_drain(id) {
             if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
                 outbox.drain_scheduled = false;
                 outbox.pending.clear();
             }
-            failed(error)
-        })
+            log_failure(id, error);
+        }
+    };
+    // Tauri's `run_on_main_thread` executes synchronously inline when already on the UI thread.
+    // Hop off-thread first so calls from `WM_SIZE` / `WM_NCMOUSEMOVE` / `WindowEvent::Resized`
+    // never call `webview.eval()` synchronously inside a Win32 window procedure, and multi-batch
+    // drains yield back to the OS message pump between batches.
+    if crate::on_main_thread() {
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = runtime().app.run_on_main_thread(run_turn) {
+                if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
+                    outbox.drain_scheduled = false;
+                    outbox.pending.clear();
+                }
+                log_failure(id, failed(error));
+            }
+        });
+        return Ok(());
+    }
+    runtime().app.run_on_main_thread(run_turn).map_err(|error| {
+        // The event loop closed. Release receipts that no UI turn can now complete.
+        if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
+            outbox.drain_scheduled = false;
+            outbox.pending.clear();
+        }
+        failed(error)
+    })
 }
 
 /// A native invoke passes a oneshot sender and awaits its receiver before replying. The UI never waits.

@@ -265,6 +265,7 @@ type AppInitialization = tokio::sync::watch::Receiver<Option<Result<(), String>>
 
 struct Runtime {
     app: tauri::AppHandle,
+    main_thread: std::thread::ThreadId,
     preview: preview::Service,
     gateway: Arc<preview_protocol::Gateway>,
     content_policy: String,
@@ -293,6 +294,11 @@ fn runtime() -> &'static Runtime {
     RUNTIME
         .get()
         .expect("Tauri runtime initialized before Node")
+}
+fn on_main_thread() -> bool {
+    RUNTIME
+        .get()
+        .is_some_and(|r| r.main_thread == std::thread::current().id())
 }
 static LAUNCH: OnceLock<Mutex<launch_protection::LaunchProtection>> = OnceLock::new();
 
@@ -737,6 +743,8 @@ fn page_load(wc: u64, url: &str, event: PageLoadEvent) {
 }
 /// The page painted: Node's `ready-to-show`, and the window's first show (app_window.rs).
 fn ready_to_show(wc: u64, win: u64) {
+    #[cfg(windows)]
+    boot_paint::page_painted(wc);
     win_event(win, "ready-to-show");
     app_window::first_paint(wc);
 }
@@ -1051,10 +1059,79 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
     });
     let observer = window.clone();
     let last_chrome = Mutex::new(None);
+    // Coalesce rapid Resized/Moved geometry bursts so live border drags do not query 10+ OS
+    // getters and serialize `win.state` on every single drag pixel.
+    let geometry_sync = Arc::new(Mutex::new((
+        Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now),
+        false,
+        None::<&'static str>,
+    )));
+    let schedule_geometry = move |event_name: &'static str, force_now: bool| {
+        const GEOMETRY_SYNC_INTERVAL: Duration = Duration::from_millis(60);
+        #[cfg(windows)]
+        let dragging = observer
+            .hwnd()
+            .is_ok_and(|hwnd| window_activation::in_size_move(hwnd.0 as isize));
+        #[cfg(not(windows))]
+        let dragging = false;
+        let now = Instant::now();
+        let (emit_now, spawn_trailing) = {
+            let mut state = geometry_sync
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if force_now || (!dragging && now.duration_since(state.0) >= GEOMETRY_SYNC_INTERVAL) {
+                state.0 = now;
+                state.2 = None;
+                (true, false)
+            } else {
+                // Keep "resize" over "move" if both arrive in the same coalescing window.
+                if state.2 != Some("resize") {
+                    state.2 = Some(event_name);
+                }
+                let spawn = !state.1;
+                if spawn {
+                    state.1 = true;
+                }
+                (false, spawn)
+            }
+        };
+        if emit_now {
+            let _ = win_state(&observer, win);
+            win_event(win, event_name);
+            return;
+        }
+        if spawn_trailing {
+            let sync_state = geometry_sync.clone();
+            let delayed_win = observer.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(GEOMETRY_SYNC_INTERVAL).await;
+                let pending = {
+                    let mut state = sync_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.1 = false;
+                    let pending = state.2.take();
+                    if pending.is_some() {
+                        state.0 = Instant::now();
+                    }
+                    pending
+                };
+                if let Some(name) = pending {
+                    ui::run(move || {
+                        let _ = win_state(&delayed_win, win);
+                        win_event(win, name);
+                    });
+                }
+            });
+        }
+    };
+    let observer_events = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            app_window::closing(&observer);
+            app_window::closing(&observer_events);
             if last_close::requested(win) == last_close::Action::Close {
                 destroy_app(wc, None);
             }
@@ -1075,19 +1152,23 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
             // Windows: the window's activation reaches Node through `window_activation`; this event is the focus of
             // the window's WebView, which can come while the window is hidden or inactive.
             #[cfg(windows)]
-            window_activation::webview_focus(&observer, win, *focus);
+            window_activation::webview_focus(&observer_events, win, *focus);
             #[cfg(not(windows))]
             {
-                let _ = win_state(&observer, win);
+                let _ = win_state(&observer_events, win);
                 win_event(win, if *focus { "focus" } else { "blur" });
             }
         }
         WindowEvent::Resized(_) => {
-            if let Ok(state) = win_state(&observer, win) {
-                let current = (state["maximized"] == true, state["fullscreen"] == true);
-                let changed =
+            let mut chrome_changed = false;
+            if let (Ok(maximized), Ok(fullscreen)) = (
+                observer_events.is_maximized(),
+                observer_events.is_fullscreen(),
+            ) {
+                let current = (maximized, fullscreen);
+                chrome_changed =
                     last_chrome.lock().expect("window chrome").replace(current) != Some(current);
-                if changed {
+                if chrome_changed {
                     let id = runtime()
                         .registry
                         .lock()
@@ -1102,11 +1183,10 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
                     }
                 }
             }
-            win_event(win, "resize");
+            schedule_geometry("resize", chrome_changed);
         }
         WindowEvent::Moved(_) => {
-            let _ = win_state(&observer, win);
-            win_event(win, "move");
+            schedule_geometry("move", false);
         }
         _ => {}
     });
@@ -2239,6 +2319,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             RUNTIME
                 .set(Runtime {
                     app: app.handle().clone(),
+                    main_thread: std::thread::current().id(),
                     gateway,
                     content_policy,
                     preview: preview::Service::new(resources.clone(),packaged,user_data.join("preview-browser")),

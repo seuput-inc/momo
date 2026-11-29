@@ -273,6 +273,7 @@ impl EarlyShow {
 
 /// What the window being built will draw, waiting for its container to be created.
 struct Pending {
+    wc: u64,
     /// `window.boot_shell`'s fields known before the window exists.
     fields: Value,
     geometry: Geometry,
@@ -284,12 +285,16 @@ struct Pending {
 }
 
 struct Painting {
+    wc: u64,
     hwnd: isize,
     previous: WNDPROC,
     geometry: Geometry,
     palette: Palette,
     sidebar: Option<f64>,
     painted: bool,
+    /// Once the real page has painted (`ready_to_show`), never run the full-window boot DIB
+    /// software renderer again on subsequent resize `WM_PAINT` messages.
+    retired: bool,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -325,6 +330,7 @@ pub fn arm(
         .unwrap_or(Value::Null);
     let sidebar = sidebar_from_prefs(&prefs, &geometry);
     *lock(&PENDING) = Some(Pending {
+        wc,
         fields: json!({"wcId": wc, "dark": dark, "mica": mica, "sidebar": sidebar}),
         geometry,
         palette,
@@ -389,17 +395,29 @@ unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
+/// Retires the native boot-shell renderer for `wc` once the real page has painted.
+/// Subsequent `WM_PAINT` messages on `WRY_WEBVIEW` during window resize then take the
+/// lightweight solid-fill / validate path instead of allocating a full-window 32-bit DIB.
+pub fn page_painted(wc: u64) {
+    for painting in lock(&PAINTINGS).iter_mut() {
+        if painting.wc == wc {
+            painting.retired = true;
+        }
+    }
+}
+
 /// wry's container for the window being built exists: from here until WebView2 covers it, it paints the shell. The
 /// parent shows now, drawn with the shell before the container is visible over it, so a cold start that holds the
 /// thread before its first message pump still has the shell on screen.
 fn container_created(container: HWND, parent: HWND) {
-    let (mut fields, geometry, palette, sidebar, show, armed) = {
+    let (wc, mut fields, geometry, palette, sidebar, show, armed) = {
         let mut pending = lock(&PENDING);
         let Some(pending) = pending.as_mut() else {
             return;
         };
         pending.shown |= pending.show.is_some();
         let taken = (
+            pending.wc,
             pending.fields.clone(),
             pending.geometry.clone(),
             pending.palette,
@@ -428,12 +446,14 @@ fn container_created(container: HWND, parent: HWND) {
             ))
         };
         lock(&PAINTINGS).push(Painting {
+            wc,
             hwnd: container as isize,
             previous,
             geometry: geometry.clone(),
             palette,
             sidebar,
             painted: false,
+            retired: false,
         });
     }
     if let Some(show) = show {
@@ -461,31 +481,39 @@ fn container_created(container: HWND, parent: HWND) {
     log::log("window.boot_shell", fields);
 }
 
+enum PaintPlan {
+    Retired(Palette),
+    Active(Box<(Geometry, Palette, Option<f64>)>),
+}
+
 unsafe extern "system" fn container_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let found = lock(&PAINTINGS)
-        .iter()
-        .find(|painting| painting.hwnd == hwnd as isize)
-        .map(|painting| {
-            (
-                painting.previous,
-                painting.geometry.clone(),
-                painting.palette,
-                painting.sidebar,
-            )
-        });
-    let Some((previous, geometry, palette, sidebar)) = found else {
-        // SAFETY: the default procedure for a message this thread is dispatching to a window it owns.
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
-    };
     match message {
         // Everything is painted in WM_PAINT, background included, so nothing flashes between erase and paint.
         WM_ERASEBKGND => 1,
         WM_PAINT => {
+            let paint_plan = lock(&PAINTINGS)
+                .iter()
+                .find(|painting| painting.hwnd == hwnd as isize)
+                .map(|painting| {
+                    if painting.retired {
+                        PaintPlan::Retired(painting.palette)
+                    } else {
+                        PaintPlan::Active(Box::new((
+                            painting.geometry.clone(),
+                            painting.palette,
+                            painting.sidebar,
+                        )))
+                    }
+                });
+            let Some(plan) = paint_plan else {
+                // SAFETY: the default procedure for a message this thread is dispatching to a window it owns.
+                return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            };
             // A panic must not unwind out of a window procedure.
             let _ = std::panic::catch_unwind(|| {
                 // SAFETY: the BeginPaint/EndPaint pair of a window of this thread inside its WM_PAINT.
@@ -493,30 +521,70 @@ unsafe extern "system" fn container_proc(
                     let mut ps: PAINTSTRUCT = std::mem::zeroed();
                     let dc = BeginPaint(hwnd, &mut ps);
                     if !dc.is_null() {
-                        render(hwnd, dc, &geometry, &palette, sidebar);
+                        match &plan {
+                            PaintPlan::Retired(palette) => {
+                                // Retired after the real page painted: only fill the exposed dirty strip
+                                // for opaque windows; Mica windows keep the transparent DWM backdrop.
+                                if palette.sidebar_alpha == 255 {
+                                    let brush = CreateSolidBrush(palette.of(Fill::Background));
+                                    FillRect(dc, &ps.rcPaint, brush);
+                                    DeleteObject(brush as HGDIOBJ);
+                                }
+                            }
+                            PaintPlan::Active(active) => {
+                                let (geometry, palette, sidebar) = &**active;
+                                render(hwnd, dc, geometry, palette, *sidebar);
+                            }
+                        }
                     }
                     EndPaint(hwnd, &ps);
                 }
             });
-            let first = lock(&PAINTINGS)
-                .iter_mut()
-                .find(|painting| painting.hwnd == hwnd as isize)
-                .is_some_and(|painting| !std::mem::replace(&mut painting.painted, true));
-            if first {
-                log::log("window.boot_shell_painted", json!({}));
-                #[cfg(feature = "test-automation")]
-                hold_as_a_cold_start();
+            if matches!(plan, PaintPlan::Active(_)) {
+                let first = lock(&PAINTINGS)
+                    .iter_mut()
+                    .find(|painting| painting.hwnd == hwnd as isize)
+                    .is_some_and(|painting| !std::mem::replace(&mut painting.painted, true));
+                if first {
+                    log::log("window.boot_shell_painted", json!({}));
+                    #[cfg(feature = "test-automation")]
+                    hold_as_a_cold_start();
+                }
             }
             0
         }
         WM_NCDESTROY => {
+            let previous = {
+                let mut paintings = lock(&PAINTINGS);
+                let prev = paintings
+                    .iter()
+                    .find(|painting| painting.hwnd == hwnd as isize)
+                    .map(|painting| painting.previous);
+                paintings.retain(|painting| painting.hwnd != hwnd as isize);
+                prev
+            };
             // SAFETY: the procedure this one replaced, with the message it was given.
-            let result = unsafe { CallWindowProcW(previous, hwnd, message, wparam, lparam) };
-            lock(&PAINTINGS).retain(|painting| painting.hwnd != hwnd as isize);
-            result
+            match previous {
+                Some(previous) => unsafe {
+                    CallWindowProcW(previous, hwnd, message, wparam, lparam)
+                },
+                None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+            }
         }
-        // SAFETY: as for WM_NCDESTROY.
-        _ => unsafe { CallWindowProcW(previous, hwnd, message, wparam, lparam) },
+        _ => {
+            // Fast path: read only the previous WNDPROC without cloning Geometry on every message.
+            let previous = lock(&PAINTINGS)
+                .iter()
+                .find(|painting| painting.hwnd == hwnd as isize)
+                .map(|painting| painting.previous);
+            // SAFETY: as for WM_NCDESTROY.
+            match previous {
+                Some(previous) => unsafe {
+                    CallWindowProcW(previous, hwnd, message, wparam, lparam)
+                },
+                None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+            }
+        }
     }
 }
 
@@ -624,12 +692,31 @@ unsafe fn render(
                 (px(shape.x)..px(shape.x + shape.w - 1.0), px(shape.y))
             });
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-        for (i, pixel) in pixels.iter_mut().enumerate() {
-            let in_band = band.as_ref().is_some_and(|(band, top)| {
-                i >= *top * w as usize && band.contains(&(i % w as usize))
-            });
-            let alpha = if in_band { palette.sidebar_alpha } else { 255 };
-            *pixel = premultiplied(*pixel, alpha);
+        if palette.sidebar_alpha == 255 || band.is_none() {
+            for pixel in pixels.iter_mut() {
+                *pixel |= 0xff00_0000;
+            }
+        } else if let Some((band_cols, top_row)) = band {
+            let stride = w as usize;
+            let start_col = band_cols.start.min(stride);
+            let end_col = band_cols.end.min(stride);
+            for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+                if y < top_row || start_col >= end_col {
+                    for pixel in row.iter_mut() {
+                        *pixel |= 0xff00_0000;
+                    }
+                } else {
+                    for pixel in &mut row[..start_col] {
+                        *pixel |= 0xff00_0000;
+                    }
+                    for pixel in &mut row[start_col..end_col] {
+                        *pixel = premultiplied(*pixel, palette.sidebar_alpha);
+                    }
+                    for pixel in &mut row[end_col..] {
+                        *pixel |= 0xff00_0000;
+                    }
+                }
+            }
         }
         BitBlt(dc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
         SelectObject(memory, old_bitmap);
@@ -808,5 +895,46 @@ mod tests {
         assert_eq!(colorref("#123456"), Some(0x0056_3412));
         assert_eq!(premultiplied(0x00ff_8000, 255), 0xffff_8000);
         assert_eq!(premultiplied(0x00ff_8000, 158), 0x9e9e_4f00);
+    }
+
+    #[test]
+    fn page_painted_retires_only_matching_window_container() {
+        let g = geometry();
+        let palette = Palette::parse(true, false, &g).expect("palette");
+        let base_len = {
+            let mut paintings = lock(&PAINTINGS);
+            let len = paintings.len();
+            paintings.push(Painting {
+                wc: 90_001,
+                hwnd: 90_001,
+                previous: None,
+                geometry: g.clone(),
+                palette,
+                sidebar: None,
+                painted: true,
+                retired: false,
+            });
+            paintings.push(Painting {
+                wc: 90_002,
+                hwnd: 90_002,
+                previous: None,
+                geometry: g,
+                palette,
+                sidebar: None,
+                painted: true,
+                retired: false,
+            });
+            len
+        };
+        page_painted(90_001);
+        {
+            let mut paintings = lock(&PAINTINGS);
+            let p1 = paintings.iter().find(|p| p.wc == 90_001).expect("wc 90001");
+            let p2 = paintings.iter().find(|p| p.wc == 90_002).expect("wc 90002");
+            assert!(p1.retired);
+            assert!(!p2.retired);
+            paintings.retain(|p| p.wc != 90_001 && p.wc != 90_002);
+            assert_eq!(paintings.len(), base_len);
+        }
     }
 }

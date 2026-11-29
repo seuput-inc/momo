@@ -69,7 +69,10 @@ struct Row {
     child: HWND,
     cells: Vec<Cell>,
     width: i32,
+    height: i32,
     edge: i32,
+    visible: bool,
+    in_size_move: bool,
     hover: Option<&'static str>,
     pressed: Option<(CaptionButton, HWND)>,
 }
@@ -140,7 +143,12 @@ pub(super) fn layout(
     value: &Value,
     zoom: f64,
 ) -> Result<(), String> {
-    let (actual, _, _) = geometry(parent);
+    if ROWS.with_borrow(|rows| rows.get(&parent).is_some_and(|row| row.in_size_move)) {
+        // Defer region updates while the user is actively dragging a window border;
+        // `exit_size_move` triggers a settled sync once WM_EXITSIZEMOVE completes.
+        return Ok(());
+    }
+    let (actual, edge, fullscreen) = geometry(parent);
     // SAFETY: the calling app's actual window, on its owning UI thread.
     let scale = f64::from(unsafe { GetDpiForWindow(parent) }) / 96.0 * zoom;
     let (width, height, cells) = parse(
@@ -150,10 +158,28 @@ pub(super) fn layout(
             scale,
         },
     )?;
-    let existing = ROWS.with_borrow(|rows| rows.get(&parent).map(|r| r.child));
+    let target_height = height.max(edge);
+    let visible = !fullscreen && width.abs_diff(actual) <= 1;
+    let existing = ROWS.with_borrow(|rows| {
+        rows.get(&parent).map(|r| {
+            let same_shape = r.width == width && r.edge == edge && r.cells == cells;
+            let same_size = r.width == width && r.height == target_height;
+            (r.child, same_shape, same_size, r.visible)
+        })
+    });
+    if let Some((_, true, true, prev_visible)) = existing
+        && prev_visible == visible
+    {
+        ROWS.with_borrow_mut(|rows| {
+            if let Some(row) = rows.get_mut(&parent) {
+                row.identity = identity;
+            }
+        });
+        return Ok(());
+    }
     // SAFETY: created on the owning thread. The parent owns the child through WM_DESTROY.
     let child = match existing {
-        Some(child) => child,
+        Some((child, _, _, _)) => child,
         None => unsafe {
             let class = windows_sys::w!("MomoTitleBarInput");
             let instance = GetModuleHandleW(null());
@@ -196,8 +222,8 @@ pub(super) fn layout(
             child
         },
     };
-    let (_, edge, _) = geometry(parent);
-    if let Err(err) = shape(child, &cells, width, edge) {
+    let needs_shape = !matches!(existing, Some((_, true, _, _)));
+    if needs_shape && let Err(err) = shape(child, &cells, width, edge) {
         if existing.is_none() {
             // SAFETY: discard the new child if its input mask could not be installed.
             unsafe {
@@ -206,10 +232,11 @@ pub(super) fn layout(
         }
         return Err(err);
     }
+    let same_size = matches!(existing, Some((_, _, true, _)));
     ROWS.with_borrow_mut(|rows| {
-        let (hover, pressed) = rows
-            .get(&parent)
-            .map_or((None, None), |row| (row.hover, row.pressed));
+        let (hover, pressed, in_size_move) = rows.get(&parent).map_or((None, None, false), |row| {
+            (row.hover, row.pressed, row.in_size_move)
+        });
         rows.insert(
             parent,
             Row {
@@ -217,33 +244,43 @@ pub(super) fn layout(
                 child,
                 cells,
                 width,
-                edge,
+                height: target_height,
+                edge: if visible { edge } else { -1 },
+                visible,
+                in_size_move,
                 hover,
                 pressed,
             },
         );
     });
-    // SAFETY: position only the owned input child, never activate or move a different app window.
-    if unsafe {
-        SetWindowPos(
-            child,
-            HWND_TOP,
-            0,
-            0,
-            width,
-            height.max(edge),
-            SWP_NOACTIVATE,
-        )
-    } == 0
-    {
+    if !visible {
+        hover(parent, 0);
+    }
+    let mut flags = SWP_NOACTIVATE
+        | SWP_NOOWNERZORDER
+        | SWP_NOREDRAW
+        | if visible {
+            SWP_SHOWWINDOW
+        } else {
+            SWP_HIDEWINDOW
+        };
+    if same_size {
+        flags |= SWP_NOSIZE | SWP_NOMOVE;
+    }
+    #[cfg(test)]
+    tests::record_swp();
+    // SAFETY: position only the owned input child in a single call, never activate or move a different app window.
+    if unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) } == 0 {
         return Err(error());
     }
-    resized(parent);
     Ok(())
 }
 
 fn shape(child: HWND, cells: &[Cell], width: i32, edge: i32) -> Result<(), String> {
+    #[cfg(test)]
+    tests::record_shape();
     // SAFETY: temporary regions belong to this thread. SetWindowRgn takes ownership on success.
+    // Pass bRedraw = 0: MomoTitleBarInput is an input-only layered child (alpha 1) with no visible content.
     unsafe {
         let mask = CreateRectRgn(0, 0, 0, 0);
         let rect = CreateRectRgn(0, 0, 0, 0);
@@ -268,7 +305,7 @@ fn shape(child: HWND, cells: &[Cell], width: i32, edge: i32) -> Result<(), Strin
                 && SetRectRgn(rect, 0, 0, width, edge) != 0
                 && CombineRgn(mask, mask, rect, RGN_OR) != 0;
         }
-        ok = ok && SetWindowRgn(child, mask, 1) != 0;
+        ok = ok && SetWindowRgn(child, mask, 0) != 0;
         DeleteObject(rect);
         if !ok {
             DeleteObject(mask);
@@ -298,7 +335,11 @@ pub(super) fn resized(parent: HWND) {
     let (actual, edge, fullscreen) = geometry(parent);
     let update = ROWS.with_borrow_mut(|rows| {
         let row = rows.get_mut(&parent)?;
-        let visible = !fullscreen && row.width.abs_diff(actual) <= 1;
+        let visible = !fullscreen && !row.in_size_move && row.width.abs_diff(actual) <= 1;
+        if !visible && !row.visible {
+            // Already hidden (e.g. repeated WM_SIZE frames during a drag resize): skip redundant SetWindowPos.
+            return None;
+        }
         let new_mask = if visible && edge != row.edge {
             // Build outside the RefCell borrow: SetWindowRgn can dispatch window messages.
             Some(row.cells.clone())
@@ -306,6 +347,7 @@ pub(super) fn resized(parent: HWND) {
             None
         };
         row.edge = if visible { edge } else { -1 };
+        row.visible = visible;
         Some((row.child, visible, new_mask))
     });
     if let Some((child, visible, new_mask)) = update {
@@ -313,9 +355,19 @@ pub(super) fn resized(parent: HWND) {
         let show = if visible && ready {
             SWP_SHOWWINDOW
         } else {
+            if visible && !ready {
+                ROWS.with_borrow_mut(|rows| {
+                    if let Some(row) = rows.get_mut(&parent) {
+                        row.visible = false;
+                        row.edge = -1;
+                    }
+                });
+            }
             hover(parent, 0);
             SWP_HIDEWINDOW
         };
+        #[cfg(test)]
+        tests::record_swp();
         // SAFETY: Tauri reorders its own resize child in WM_SIZE. Put our shaped row above it.
         unsafe {
             SetWindowPos(
@@ -325,9 +377,64 @@ pub(super) fn resized(parent: HWND) {
                 0,
                 0,
                 0,
-                show | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
+                show | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER | SWP_NOREDRAW,
             );
         }
+    }
+}
+
+/// Called on `WM_ENTERSIZEMOVE`: hides the shaped title-bar input child once for the duration
+/// of the modal drag so intermediate `WM_SIZE` frames do zero child-HWND work.
+pub(super) fn enter_size_move(parent: HWND) {
+    cancel_press(parent);
+    let hide = ROWS.with_borrow_mut(|rows| {
+        let row = rows.get_mut(&parent)?;
+        row.in_size_move = true;
+        if !row.visible {
+            return None;
+        }
+        row.visible = false;
+        row.edge = -1;
+        Some(row.child)
+    });
+    if let Some(child) = hide {
+        hover(parent, 0);
+        #[cfg(test)]
+        tests::record_swp();
+        // SAFETY: hide the owned input child once while dragging; never activate or steal focus.
+        unsafe {
+            SetWindowPos(
+                child,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_HIDEWINDOW
+                    | SWP_NOACTIVATE
+                    | SWP_NOSIZE
+                    | SWP_NOMOVE
+                    | SWP_NOOWNERZORDER
+                    | SWP_NOREDRAW,
+            );
+        }
+    }
+}
+
+/// Called on `WM_EXITSIZEMOVE`: resumes normal title-bar hit regions and prompts the page
+/// to publish final regions for the settled window size.
+pub(super) fn exit_size_move(parent: HWND) {
+    let id = ROWS.with_borrow_mut(|rows| {
+        let row = rows.get_mut(&parent)?;
+        row.in_size_move = false;
+        Some(row.identity)
+    });
+    resized(parent);
+    if let Some(id) = id {
+        #[cfg(not(test))]
+        crate::page_push::detached(id, "window-chrome:resize-settled", &[]);
+        #[cfg(test)]
+        let _ = id;
     }
 }
 
@@ -601,6 +708,24 @@ mod tests {
         static CLOSE_COUNT: RefCell<usize> = const { RefCell::new(0) };
         static SYS_COMMANDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static INTERCEPT_MOVE_SIZE: RefCell<bool> = const { RefCell::new(false) };
+        static SHAPE_CALLS: RefCell<usize> = const { RefCell::new(0) };
+        static SWP_CALLS: RefCell<usize> = const { RefCell::new(0) };
+    }
+
+    pub(super) fn record_shape() {
+        SHAPE_CALLS.with_borrow_mut(|count| *count += 1);
+    }
+
+    pub(super) fn record_swp() {
+        SWP_CALLS.with_borrow_mut(|count| *count += 1);
+    }
+
+    fn take_shape_calls() -> usize {
+        SHAPE_CALLS.with_borrow_mut(|count| std::mem::replace(count, 0))
+    }
+
+    fn take_swp_calls() -> usize {
+        SWP_CALLS.with_borrow_mut(|count| std::mem::replace(count, 0))
     }
 
     pub(super) fn record_hover(name: Option<&'static str>) {
@@ -656,6 +781,14 @@ mod tests {
                 if let Some(result) = hit(hwnd, lp) {
                     return result;
                 }
+            }
+            WM_ENTERSIZEMOVE => {
+                enter_size_move(hwnd);
+            }
+            WM_EXITSIZEMOVE => {
+                let result = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+                exit_size_move(hwnd);
+                return result;
             }
             WM_SIZE => {
                 let result = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
@@ -1036,5 +1169,147 @@ mod tests {
             chrome_hit::at(&cells, 1204, 22, width, 5, false),
             Hit::Close
         );
+    }
+
+    #[test]
+    fn rapid_resizes_and_redundant_layouts_never_spam_swp_or_set_window_rgn() {
+        // SAFETY: creates and destroys a non-activating frameless test window on this thread.
+        unsafe {
+            let class = windows_sys::w!("MomoFramelessResizeTest");
+            let instance = GetModuleHandleW(null());
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(frameless_parent_proc),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let style = WS_CAPTION
+                | WS_CLIPSIBLINGS
+                | WS_SYSMENU
+                | WS_SIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_MINIMIZEBOX;
+            let ex_style =
+                WS_EX_WINDOWEDGE | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
+            let parent = CreateWindowExW(
+                ex_style,
+                class,
+                windows_sys::w!("Momo Resize Test"),
+                style,
+                100,
+                100,
+                820,
+                520,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            assert!(!parent.is_null(), "CreateWindowExW failed: {}", error());
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            pump_messages();
+
+            // 1. Initial layout installs shape once and positions child in a single SetWindowPos.
+            take_shape_calls();
+            take_swp_calls();
+            let _ = install_row_for_current_width(parent);
+            assert_eq!(take_shape_calls(), 1);
+            assert_eq!(take_swp_calls(), 1);
+
+            // 2. Redundant identical layout calls do zero SetWindowRgn and zero SetWindowPos.
+            for _ in 0..10 {
+                let _ = install_row_for_current_width(parent);
+            }
+            assert_eq!(take_shape_calls(), 0);
+            assert_eq!(take_swp_calls(), 0);
+
+            // 3. Modal drag resize (WM_ENTERSIZEMOVE -> 40 rapid resizes + mid-drag layouts -> WM_EXITSIZEMOVE):
+            // child hides once on enter and stays quiet for all 40 intermediate WM_SIZE frames.
+            SendMessageW(parent, WM_ENTERSIZEMOVE, 0, 0);
+            for i in 0..40 {
+                let w = 840 + (i % 15) * 20;
+                let h = 520 + (i % 10) * 15;
+                SetWindowPos(
+                    parent,
+                    null_mut(),
+                    100,
+                    100,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                // Mid-drag stale layout call must be ignored cleanly (Ok, zero GDI/SWP work).
+                let stale = json!({"width": 820, "height": 36, "cells": [["drag", 0, 0, 820, 36]]});
+                assert!(
+                    layout(
+                        parent,
+                        Identity {
+                            wc: 1,
+                            win: Some(1),
+                            generation: 1,
+                        },
+                        &stale,
+                        1.0,
+                    )
+                    .is_ok()
+                );
+            }
+            assert_eq!(take_shape_calls(), 0, "no SetWindowRgn during active drag");
+            assert_eq!(
+                take_swp_calls(),
+                1,
+                "only the single hide on WM_ENTERSIZEMOVE across 40 drag resizes"
+            );
+
+            SendMessageW(parent, WM_EXITSIZEMOVE, 0, 0);
+            pump_messages();
+
+            // 4. After settling, re-installing row restores Snap Layouts (HTMAXBUTTON) and caption clicks.
+            let (child, _, max_x, close_x, cy) = install_row_for_current_width(parent);
+            let max_screen = screen_lparam(parent, max_x, cy);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, max_screen),
+                HTMAXBUTTON as isize
+            );
+            let close_screen = screen_lparam(parent, close_x, cy);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, close_screen),
+                HTCLOSE as isize
+            );
+            take_closes();
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(close_x, cy));
+            pump_messages();
+            assert_eq!(take_closes(), 1, "Close click works after rapid resize");
+
+            // 5. Programmatic resize burst outside WM_ENTERSIZEMOVE hides child once, not N times.
+            let (settled_w, _, _) = geometry(parent);
+            take_shape_calls();
+            take_swp_calls();
+            for i in 1..=20 {
+                SetWindowPos(
+                    parent,
+                    null_mut(),
+                    100,
+                    100,
+                    settled_w + 40 + i * 15,
+                    600 + i * 10,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            assert_eq!(take_shape_calls(), 0);
+            assert_eq!(
+                take_swp_calls(),
+                1,
+                "programmatic resize burst hides child once instead of 20 times"
+            );
+
+            DestroyWindow(parent);
+            pump_messages();
+        }
     }
 }
