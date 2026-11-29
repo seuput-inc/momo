@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+/**
+ * Fail-closed exact-SHA CI deduplication verifier for `.github/workflows/release.yml`.
+ *
+ * Queries GitHub Actions REST API for completed, successful `ci.yml` runs on the exact
+ * `GITHUB_SHA` from `push` or `workflow_dispatch` events in the same repository, and
+ * verifies that a single run completed with zero failed/cancelled/incomplete jobs and
+ * all 12 required verification jobs succeeded (never skipped/neutral).
+ *
+ * Any error, non-200 HTTP response, malformed JSON, pagination truncation, or missing
+ * job fails closed (`false`) without failing `prepare`, so `release.yml` safely falls
+ * back to running all 12 verification jobs.
+ */
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+
+export const REQUIRED_CI_JOBS = Object.freeze([
+	"static",
+	"check (node 1/2)",
+	"check (node 2/2)",
+	"check (renderer 1/2)",
+	"check (renderer 2/2)",
+	"win-platform (1/3)",
+	"win-platform (2/3)",
+	"win-platform (3/3)",
+	"native (linux)",
+	"native (windows)",
+	"mac / native (macos arm64)",
+	"mac / mac-native",
+]);
+
+export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
+
+export const DISALLOWED_JOB_CONCLUSIONS = Object.freeze([
+	"failure",
+	"cancelled",
+	"timed_out",
+	"action_required",
+	"stale",
+]);
+
+const MAX_JOBS_PER_PAGE = 100;
+const DEFAULT_MAX_CANDIDATES = 5;
+const REQUEST_TIMEOUT_MS = 15_000;
+const SHA_RE = /^[0-9a-f]{40}$/i;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/**
+ * Filter and order candidate `ci.yml` workflow runs (newest first, up to `maxCandidates`).
+ *
+ * @param {unknown} runsPayload
+ * @param {{ sha: string; repository: string; maxCandidates?: number }} options
+ * @returns {Array<{ id: number; created_at?: string }>}
+ */
+export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidates = DEFAULT_MAX_CANDIDATES }) {
+	if (!SHA_RE.test(sha) || !REPO_RE.test(repository)) return [];
+	if (!runsPayload || typeof runsPayload !== "object") return [];
+	const runs = /** @type {{ workflow_runs?: unknown }} */ (runsPayload).workflow_runs;
+	if (!Array.isArray(runs)) return [];
+
+	const qualifying = [];
+	for (const run of runs) {
+		if (!run || typeof run !== "object") continue;
+		const id = run.id;
+		if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) continue;
+		if (run.head_sha !== sha) continue;
+		if (run.status !== "completed") continue;
+		if (run.conclusion !== "success") continue;
+		if (!ALLOWED_RUN_EVENTS.includes(run.event)) continue;
+		if (run.head_repository != null && run.head_repository.full_name !== repository) continue;
+		if (run.repository != null && run.repository.full_name !== repository) continue;
+		qualifying.push(run);
+	}
+
+	qualifying.sort((a, b) => {
+		const aTime = typeof a.created_at === "string" ? Date.parse(a.created_at) : 0;
+		const bTime = typeof b.created_at === "string" ? Date.parse(b.created_at) : 0;
+		const safeATime = Number.isFinite(aTime) ? aTime : 0;
+		const safeBTime = Number.isFinite(bTime) ? bTime : 0;
+		if (safeBTime !== safeATime) return safeBTime - safeATime;
+		return b.id - a.id;
+	});
+
+	return qualifying.slice(0, maxCandidates);
+}
+
+/**
+ * Verify that a single `ci.yml` run's jobs response is complete (no pagination truncation),
+ * has zero incomplete or failed/cancelled/timed_out/action_required/stale jobs, and
+ * contains all 12 required jobs with `status === "completed"` and `conclusion === "success"`.
+ *
+ * @param {unknown} jobsPayload
+ * @returns {{ ok: true } | { ok: false; reason: string }}
+ */
+export function verifyRunJobs(jobsPayload) {
+	if (!jobsPayload || typeof jobsPayload !== "object") {
+		return { ok: false, reason: "invalid jobs payload" };
+	}
+	const payload = /** @type {{ total_count?: unknown; jobs?: unknown }} */ (jobsPayload);
+	if (typeof payload.total_count !== "number" || !Number.isInteger(payload.total_count) || payload.total_count < 0) {
+		return { ok: false, reason: "invalid jobs total_count" };
+	}
+	if (!Array.isArray(payload.jobs)) {
+		return { ok: false, reason: "invalid jobs array" };
+	}
+	if (payload.total_count > MAX_JOBS_PER_PAGE || payload.total_count > payload.jobs.length) {
+		return {
+			ok: false,
+			reason: `jobs response truncated (total_count=${payload.total_count}, received=${payload.jobs.length})`,
+		};
+	}
+
+	/** @type {Map<string, Array<{ status: unknown; conclusion: unknown }>>} */
+	const byName = new Map();
+	for (const job of payload.jobs) {
+		if (!job || typeof job !== "object") {
+			return { ok: false, reason: "malformed job entry" };
+		}
+		if (job.status !== "completed") {
+			return {
+				ok: false,
+				reason: `job "${String(job.name ?? "unknown")}" is not completed (${String(job.status)})`,
+			};
+		}
+		if (DISALLOWED_JOB_CONCLUSIONS.includes(job.conclusion)) {
+			return {
+				ok: false,
+				reason: `job "${String(job.name ?? "unknown")}" had disallowed conclusion "${String(job.conclusion)}"`,
+			};
+		}
+		if (typeof job.name === "string") {
+			const list = byName.get(job.name) ?? [];
+			list.push({ status: job.status, conclusion: job.conclusion });
+			byName.set(job.name, list);
+		}
+	}
+
+	for (const required of REQUIRED_CI_JOBS) {
+		const entries = byName.get(required);
+		if (!entries || entries.length === 0) {
+			return { ok: false, reason: `missing required job "${required}"` };
+		}
+		if (!entries.every(entry => entry.status === "completed" && entry.conclusion === "success")) {
+			const conclusions = entries.map(entry => String(entry.conclusion)).join(",");
+			return { ok: false, reason: `required job "${required}" did not succeed (${conclusions})` };
+		}
+	}
+
+	return { ok: true };
+}
+
+/**
+ * Query GitHub Actions REST API to check if an exact-SHA green `ci.yml` run already
+ * verified all 12 required jobs. Strictly fail-closed: never throws.
+ *
+ * @param {{
+ *   repository: string;
+ *   sha: string;
+ *   token: string;
+ *   fetchImpl?: typeof fetch;
+ *   apiBase?: string;
+ *   maxCandidates?: number;
+ * }} options
+ * @returns {Promise<{ verified: true; runId: number; reason: string } | { verified: false; reason: string }>}
+ */
+export async function verifyCiForSha({
+	repository,
+	sha,
+	token,
+	fetchImpl = fetch,
+	apiBase = "https://api.github.com",
+	maxCandidates = DEFAULT_MAX_CANDIDATES,
+}) {
+	try {
+		if (!REPO_RE.test(repository ?? "")) {
+			return { verified: false, reason: "invalid or missing GITHUB_REPOSITORY" };
+		}
+		if (!SHA_RE.test(sha ?? "")) {
+			return { verified: false, reason: "invalid or missing GITHUB_SHA" };
+		}
+		if (!token) {
+			return { verified: false, reason: "missing GH_TOKEN" };
+		}
+
+		const headers = {
+			Authorization: `Bearer ${token}`,
+			Accept: "application/vnd.github+json",
+			"X-GitHub-Api-Version": "2022-11-28",
+			"User-Agent": "momo-release-ci-verify",
+		};
+
+		const runsUrl = `${apiBase}/repos/${repository}/actions/workflows/ci.yml/runs?head_sha=${encodeURIComponent(sha)}&status=completed&per_page=20`;
+		const runsRes = await fetchImpl(runsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+		if (runsRes.status !== 200) {
+			return { verified: false, reason: `workflow runs API returned HTTP ${runsRes.status}` };
+		}
+		const runsPayload = await runsRes.json();
+		const candidates = selectCandidateRuns(runsPayload, { sha, repository, maxCandidates });
+		if (candidates.length === 0) {
+			return { verified: false, reason: "no qualifying green ci.yml runs for this SHA" };
+		}
+
+		let lastReason = "no candidate run satisfied all required jobs";
+		for (const run of candidates) {
+			const jobsUrl = `${apiBase}/repos/${repository}/actions/runs/${run.id}/jobs?per_page=${MAX_JOBS_PER_PAGE}`;
+			const jobsRes = await fetchImpl(jobsUrl, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+			if (jobsRes.status !== 200) {
+				lastReason = `jobs API for run ${run.id} returned HTTP ${jobsRes.status}`;
+				continue;
+			}
+			const jobsPayload = await jobsRes.json();
+			const verdict = verifyRunJobs(jobsPayload);
+			if (verdict.ok) {
+				return {
+					verified: true,
+					runId: run.id,
+					reason: `verified all ${REQUIRED_CI_JOBS.length} required jobs in ci.yml run ${run.id}`,
+				};
+			}
+			lastReason = `run ${run.id}: ${verdict.reason}`;
+		}
+
+		return { verified: false, reason: lastReason };
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { verified: false, reason: `API verification error (${message})` };
+	}
+}
+
+async function main() {
+	let resultFile = "";
+	for (let i = 2; i < process.argv.length; i++) {
+		if (process.argv[i] === "--result-file" && process.argv[i + 1]) {
+			resultFile = process.argv[i + 1];
+			i++;
+		}
+	}
+
+	const repository = process.env.GITHUB_REPOSITORY ?? "";
+	const sha = process.env.GITHUB_SHA ?? "";
+	const token = process.env.GH_TOKEN ?? "";
+
+	const result = await verifyCiForSha({ repository, sha, token });
+	const value = result.verified ? "true" : "false";
+	if (resultFile) {
+		fs.writeFileSync(resultFile, `${value}\n`, "utf8");
+	}
+	if (result.verified) {
+		console.log(
+			`::notice::Exact-SHA ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${sha}; skipping duplicate test jobs in release.yml.`,
+		);
+	} else {
+		console.log(
+			`::notice::Exact-SHA ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
+		);
+	}
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {
+	main().catch(error => {
+		const message = error instanceof Error ? error.message : String(error);
+		console.log(`::notice::Exact-SHA ci.yml verification failed closed (${message}); running all release.yml jobs.`);
+	});
+}

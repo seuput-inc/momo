@@ -1732,6 +1732,245 @@ describe("workflows", () => {
 		expect(nativeStep).toBeDefined();
 		expect(nativeStep?.with).toBeUndefined();
 	});
+
+	it("deduplicates only the 5 exact-SHA CI job groups in release.yml with a strictly fail-closed publish gate", () => {
+		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
+			jobs: Record<
+				string,
+				{
+					if?: string;
+					needs?: string | string[];
+					outputs?: Record<string, string>;
+					steps?: { id?: string; run?: string }[];
+				}
+			>;
+		};
+
+		expect(release.jobs.prepare?.outputs).toHaveProperty("ci_verified");
+		const metaRun = release.jobs.prepare?.steps?.find(step => step.id === "meta")?.run ?? "";
+		expect(metaRun).toContain("node scripts/release-ci-verify.mjs --result-file");
+		expect(metaRun).toContain('echo "ci_verified=false" >> "$GITHUB_OUTPUT"');
+
+		const deduped = ["static", "check", "win-platform", "native", "mac-native"] as const;
+		const alwaysRun = ["build", "tauri", "mac", "win", "release-update-mac", "win-update-real", "prune"] as const;
+		for (const job of deduped) {
+			expect(release.jobs[job]?.if, job).toContain("needs.prepare.outputs.ci_verified != 'true'");
+		}
+		for (const job of alwaysRun) {
+			expect(release.jobs[job]?.if ?? "", job).not.toContain("ci_verified");
+		}
+		expect(release.jobs.prune?.needs).toEqual(["prepare", "publish"]);
+
+		// Evaluate the actual `publish.if` expression from release.yml across its truth table.
+		const publishIf = release.jobs.publish?.if ?? "";
+		expect(publishIf).toContain("always()");
+		expect(publishIf).toContain("!cancelled()");
+		expect(publishIf).toContain("inputs.dry_run != true");
+
+		type PublishCtx = {
+			cancelled: boolean;
+			dryRun: boolean | null;
+			prepareResult: string;
+			release: string;
+			ciVerified: string;
+			hasPriorRelease: string;
+			version: string;
+			results: Record<string, string>;
+		};
+
+		function evalPublishIf(ctx: PublishCtx): boolean {
+			const tokens = publishIf.match(/&&|\|\||==|!=|!|\(|\)|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?/g) ?? [];
+			let pos = 0;
+			const lookup = (tok: string): string | boolean | null => {
+				if (tok === "always()") return true;
+				if (tok === "cancelled()") return ctx.cancelled;
+				if (tok === "true") return true;
+				if (tok === "false") return false;
+				if (tok.startsWith("'") && tok.endsWith("'")) return tok.slice(1, -1);
+				if (tok === "inputs.dry_run") return ctx.dryRun;
+				if (tok === "needs.prepare.result") return ctx.prepareResult;
+				if (tok === "needs.prepare.outputs.release") return ctx.release;
+				if (tok === "needs.prepare.outputs.ci_verified") return ctx.ciVerified;
+				if (tok === "needs.prepare.outputs.has_prior_release") return ctx.hasPriorRelease;
+				if (tok === "needs.prepare.outputs.version") return ctx.version;
+				const match = /^needs\.([A-Za-z0-9_-]+)\.result$/.exec(tok);
+				if (match?.[1]) return ctx.results[match[1]] ?? "";
+				throw new Error(`Unexpected token in publish.if: ${tok}`);
+			};
+			const parseOr = (): boolean => {
+				let left = parseAnd();
+				while (tokens[pos] === "||") {
+					pos++;
+					const right = parseAnd();
+					left = left || right;
+				}
+				return left;
+			};
+			const parseAnd = (): boolean => {
+				let left = parseUnary();
+				while (tokens[pos] === "&&") {
+					pos++;
+					const right = parseUnary();
+					left = left && right;
+				}
+				return left;
+			};
+			const parseUnary = (): boolean => {
+				if (tokens[pos] === "!") {
+					pos++;
+					return !parseUnary();
+				}
+				return parsePrimary();
+			};
+			const parsePrimary = (): boolean => {
+				if (tokens[pos] === "(") {
+					pos++;
+					const value = parseOr();
+					expect(tokens[pos]).toBe(")");
+					pos++;
+					return value;
+				}
+				const lhs = lookup(tokens[pos++] ?? "");
+				if (tokens[pos] === "==" || tokens[pos] === "!=") {
+					const op = tokens[pos++];
+					const rhs = lookup(tokens[pos++] ?? "");
+					return op === "==" ? lhs === rhs : lhs !== rhs;
+				}
+				return Boolean(lhs);
+			};
+			const result = parseOr();
+			expect(pos).toBe(tokens.length);
+			return result;
+		}
+
+		const base = (overrides: Partial<PublishCtx> = {}): PublishCtx => ({
+			cancelled: false,
+			dryRun: null,
+			prepareResult: "success",
+			release: "true",
+			ciVerified: "false",
+			hasPriorRelease: "true",
+			version: "0.2.0",
+			results: {
+				build: "success",
+				tauri: "success",
+				mac: "success",
+				win: "success",
+				static: "success",
+				check: "success",
+				"win-platform": "success",
+				native: "success",
+				"mac-native": "success",
+				"release-update-mac": "success",
+				"win-update-real": "success",
+			},
+			...overrides,
+		});
+
+		const dedupedSkipped = {
+			static: "skipped",
+			check: "skipped",
+			"win-platform": "skipped",
+			native: "skipped",
+			"mac-native": "skipped",
+		};
+		const updatersSkipped = {
+			"release-update-mac": "skipped",
+			"win-update-real": "skipped",
+		};
+
+		// Valid publish paths:
+		expect(evalPublishIf(base())).toBe(true);
+		expect(evalPublishIf(base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped } }))).toBe(true);
+		expect(
+			evalPublishIf(
+				base({
+					ciVerified: "true",
+					hasPriorRelease: "false",
+					version: "0.1.0",
+					results: { ...base().results, ...dedupedSkipped, ...updatersSkipped },
+				}),
+			),
+		).toBe(true);
+		expect(
+			evalPublishIf(
+				base({
+					ciVerified: "false",
+					hasPriorRelease: "false",
+					version: "0.1.0",
+					results: { ...base().results, ...updatersSkipped },
+				}),
+			),
+		).toBe(true);
+
+		// Fail-closed rejections:
+		expect(evalPublishIf(base({ cancelled: true }))).toBe(false);
+		expect(evalPublishIf(base({ dryRun: true }))).toBe(false);
+		expect(evalPublishIf(base({ release: "false" }))).toBe(false);
+		expect(evalPublishIf(base({ prepareResult: "failure" }))).toBe(false);
+
+		// Core jobs cannot be skipped or failed even when ci_verified is true:
+		for (const coreJob of ["build", "tauri", "mac", "win"]) {
+			for (const bad of ["failure", "cancelled", "skipped"]) {
+				expect(
+					evalPublishIf(
+						base({
+							ciVerified: "true",
+							results: { ...base().results, ...dedupedSkipped, [coreJob]: bad },
+						}),
+					),
+					`${coreJob}=${bad}`,
+				).toBe(false);
+			}
+		}
+
+		// Deduped jobs cannot be skipped when ci_verified != 'true', and cannot fail/cancel when ci_verified == 'true':
+		for (const job of deduped) {
+			expect(
+				evalPublishIf(base({ ciVerified: "false", results: { ...base().results, [job]: "skipped" } })),
+				`ci_verified=false ${job}=skipped`,
+			).toBe(false);
+			expect(
+				evalPublishIf(
+					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, [job]: "failure" } }),
+				),
+				`ci_verified=true ${job}=failure`,
+			).toBe(false);
+			expect(
+				evalPublishIf(
+					base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped, [job]: "cancelled" } }),
+				),
+				`ci_verified=true ${job}=cancelled`,
+			).toBe(false);
+		}
+
+		// Updater gates remain strict:
+		expect(
+			evalPublishIf(
+				base({
+					hasPriorRelease: "false",
+					version: "0.2.0",
+					results: { ...base().results, ...updatersSkipped },
+				}),
+			),
+		).toBe(false);
+		expect(
+			evalPublishIf(
+				base({
+					hasPriorRelease: "true",
+					results: { ...base().results, "release-update-mac": "skipped" },
+				}),
+			),
+		).toBe(false);
+		expect(
+			evalPublishIf(
+				base({
+					hasPriorRelease: "true",
+					results: { ...base().results, "win-update-real": "failure" },
+				}),
+			),
+		).toBe(false);
+	});
 });
 
 /**
