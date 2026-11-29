@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.1] - 2026-11-30
+
+### 수정
+
+- **`omp 19.3.0` MCP 호환성 수정**: `omp 19.3.0`에서 제거된 외부 사용자(foreign-user) 헬퍼를 기능 감지하도록 보완해, `omp 19.3.0+` 환경에서도 불필요한 호환성 경고 없이 MCP 서버 목록·토글·추가·새로고침이 정상 동작합니다.
+- **Windows 타이틀바 창 제어 버튼 클릭 수정**: 프레임 없는(frameless) Tauri 창에서 최소화·최대화/복원·닫기 버튼 클릭이 Win32 캡처 및 `WM_SYSCOMMAND`로 정상 처리되도록 수정했으며, Windows 11 Snap Layouts 및 타이틀바 드래그·크기 조절도 그대로 유지합니다.
+
+<!-- en -->
+### Fixed
+
+- **`omp 19.3.0` MCP compatibility**: feature-detect removed foreign-user helpers so MCP servers, toggling, adding, and reloading work cleanly on `omp 19.3.0+` without spurious compatibility warnings.
+- **Windows frameless titlebar window controls**: track Win32 caption-button press capture and dispatch `WM_SYSCOMMAND` so Minimize, Maximize/Restore, and Close mouse clicks work reliably on Windows while preserving Windows 11 Snap Layouts and titlebar drag/resize.
+
 ## [0.1.0] - 2026-11-29
 
 ### 추가
