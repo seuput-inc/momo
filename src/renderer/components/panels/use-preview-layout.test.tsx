@@ -121,23 +121,33 @@ describe("usePreviewLayout on a phone", () => {
 });
 
 describe("usePreviewLayout on desktop", () => {
-	it("deduplicates unchanged layout ticks and ignores unrelated descendant scrolls", async () => {
+	it("deduplicates unchanged layout ticks, recalculates when window size changes, and ignores unrelated descendant scrolls", async () => {
+		const win = window as unknown as { innerWidth: number; innerHeight: number };
+		win.innerWidth = 1000;
+		win.innerHeight = 700;
 		await mount({ shown: true, pageUrl: "http://site/", web: false });
 		paint();
 		expect(layouts()).toHaveLength(1);
 
-		// Repeated window resize events with unchanged surface bounds send no redundant layout IPC.
+		// Repeated window resize events with unchanged surface bounds AND unchanged window dimensions send no redundant layout IPC.
 		for (let i = 0; i < 20; i++) {
 			window.dispatchEvent(new Event("resize"));
 			paint();
 		}
 		expect(layouts()).toHaveLength(1);
 
+		// When settled window dimensions change (even with identical surface bounds), desktop layout recalculates.
+		win.innerWidth = 1400;
+		win.innerHeight = 900;
+		window.dispatchEvent(new Event("resize"));
+		paint();
+		expect(layouts()).toHaveLength(2);
+
 		// Scrolling an unrelated sibling container (e.g. the chat transcript) does not schedule a frame.
 		const sibling = document.createElement("div");
 		document.body.append(sibling);
 		sibling.dispatchEvent(new Event("scroll"));
 		expect(frames.size).toBe(0);
-		expect(layouts()).toHaveLength(1);
+		expect(layouts()).toHaveLength(2);
 	});
 });

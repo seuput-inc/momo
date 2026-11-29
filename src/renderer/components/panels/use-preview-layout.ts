@@ -38,7 +38,9 @@ export function usePreviewLayout(
 					// A web viewer's page is rendered for its own screen density; an Electron window sends none.
 					...(web ? { dpr: window.devicePixelRatio } : {}),
 				};
-				const key = JSON.stringify(request);
+				const key = web
+					? JSON.stringify(request)
+					: `${JSON.stringify(request)}@${window.innerWidth}x${window.innerHeight}`;
 				if (key === lastLayout) return;
 				lastLayout = key;
 				command(request);

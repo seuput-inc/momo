@@ -303,8 +303,9 @@ interface PreviewHost {
 	layout: { bounds: PreviewBounds; visible: boolean; dpr: number } | null;
 	/** Frame numbers of a web viewer's streams share one counter, so an acknowledgement never names another page's frame. */
 	nextSeq: (() => number) | null;
-	/** The owner's `closed` and the app renderer's `did-start-navigation` handlers, taken off at dispose. */
+	/** The owner's `closed`, `resize`, and the app renderer's `did-start-navigation` handlers, taken off at dispose. */
 	onClosed: () => void;
+	onResized: () => void;
 	onNavigated: (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => void;
 }
 
@@ -540,6 +541,7 @@ export function registerPreviewHost(
 	};
 	const disposeHost = (host: PreviewHost) => {
 		host.win?.off("closed", host.onClosed);
+		host.win?.off("resize", host.onResized);
 		host.renderer?.off("did-start-navigation", host.onNavigated);
 		host.viewer?.removeListener("closed", host.onClosed);
 		stopAgent(host);
@@ -1032,6 +1034,10 @@ export function registerPreviewHost(
 				layout: null,
 				nextSeq,
 				onClosed: () => disposeHost(created),
+				// Re-apply layout when settled window dimensions arrive so the native view is never clipped by a stale size.
+				onResized: () => {
+					if (created.win && !created.win.isDestroyed()) place(created);
+				},
 				// Only the app renderer's own page load ends the preview, not a frame in it or an in-page change.
 				onNavigated: details => {
 					if (details.isMainFrame && !details.isSameDocument) disposeHost(created);
@@ -1040,6 +1046,7 @@ export function registerPreviewHost(
 			host = created;
 			hosts.set(sender.id, created);
 			owner.win?.on("closed", created.onClosed);
+			owner.win?.on("resize", created.onResized);
 			owner.renderer?.on("did-start-navigation", created.onNavigated);
 			// A revoked device's window closes: its pages go with it.
 			owner.viewer?.once("closed", created.onClosed);

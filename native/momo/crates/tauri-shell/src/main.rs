@@ -1059,15 +1059,23 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
     });
     let observer = window.clone();
     let last_chrome = Mutex::new(None);
+    struct GeometrySync {
+        last: Instant,
+        scheduled: bool,
+        pending: Option<&'static str>,
+        closed: bool,
+    }
     // Coalesce rapid Resized/Moved geometry bursts so live border drags do not query 10+ OS
     // getters and serialize `win.state` on every single drag pixel.
-    let geometry_sync = Arc::new(Mutex::new((
-        Instant::now()
+    let geometry_sync = Arc::new(Mutex::new(GeometrySync {
+        last: Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now),
-        false,
-        None::<&'static str>,
-    )));
+        scheduled: false,
+        pending: None,
+        closed: false,
+    }));
+    let geometry_sync_destroy = geometry_sync.clone();
     let schedule_geometry = move |event_name: &'static str, force_now: bool| {
         const GEOMETRY_SYNC_INTERVAL: Duration = Duration::from_millis(60);
         #[cfg(windows)]
@@ -1081,25 +1089,30 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
             let mut state = geometry_sync
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if force_now || (!dragging && now.duration_since(state.0) >= GEOMETRY_SYNC_INTERVAL) {
-                state.0 = now;
-                state.2 = None;
+            if state.closed {
+                return;
+            }
+            if force_now || (!dragging && now.duration_since(state.last) >= GEOMETRY_SYNC_INTERVAL)
+            {
+                state.last = now;
+                state.pending = None;
                 (true, false)
             } else {
                 // Keep "resize" over "move" if both arrive in the same coalescing window.
-                if state.2 != Some("resize") {
-                    state.2 = Some(event_name);
+                if state.pending != Some("resize") {
+                    state.pending = Some(event_name);
                 }
-                let spawn = !state.1;
+                let spawn = !state.scheduled;
                 if spawn {
-                    state.1 = true;
+                    state.scheduled = true;
                 }
                 (false, spawn)
             }
         };
         if emit_now {
-            let _ = win_state(&observer, win);
-            win_event(win, event_name);
+            if win_state(&observer, win).is_ok() {
+                win_event(win, event_name);
+            }
             return;
         }
         if spawn_trailing {
@@ -1111,17 +1124,33 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
                     let mut state = sync_state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.1 = false;
-                    let pending = state.2.take();
+                    state.scheduled = false;
+                    if state.closed {
+                        state.pending = None;
+                        return;
+                    }
+                    let pending = state.pending.take();
                     if pending.is_some() {
-                        state.0 = Instant::now();
+                        state.last = Instant::now();
                     }
                     pending
                 };
                 if let Some(name) = pending {
                     ui::run(move || {
-                        let _ = win_state(&delayed_win, win);
-                        win_event(win, name);
+                        let closed = sync_state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .closed;
+                        let live = !closed
+                            && runtime()
+                                .registry
+                                .lock()
+                                .expect("registry")
+                                .app_document(wc)
+                                .is_some();
+                        if live && win_state(&delayed_win, win).is_ok() {
+                            win_event(win, name);
+                        }
                     });
                 }
             });
@@ -1137,6 +1166,13 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
             }
         }
         WindowEvent::Destroyed => {
+            {
+                let mut state = geometry_sync_destroy
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.closed = true;
+                state.pending = None;
+            }
             runtime().registry.lock().expect("registry").begin_close(wc);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = runtime().preview.close_parent(win).await {

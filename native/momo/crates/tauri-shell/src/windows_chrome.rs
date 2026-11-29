@@ -137,16 +137,22 @@ fn parse(value: &Value, row: &chrome_hit::RowBounds) -> Result<(i32, i32, Vec<Ce
     Ok((row.width, height, cells))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayoutOutcome {
+    Applied,
+    Deferred,
+}
+
 pub(super) fn layout(
     parent: HWND,
     identity: Identity,
     value: &Value,
     zoom: f64,
-) -> Result<(), String> {
+) -> Result<LayoutOutcome, String> {
     if ROWS.with_borrow(|rows| rows.get(&parent).is_some_and(|row| row.in_size_move)) {
         // Defer region updates while the user is actively dragging a window border;
         // `exit_size_move` triggers a settled sync once WM_EXITSIZEMOVE completes.
-        return Ok(());
+        return Ok(LayoutOutcome::Deferred);
     }
     let (actual, edge, fullscreen) = geometry(parent);
     // SAFETY: the calling app's actual window, on its owning UI thread.
@@ -175,7 +181,7 @@ pub(super) fn layout(
                 row.identity = identity;
             }
         });
-        return Ok(());
+        return Ok(LayoutOutcome::Applied);
     }
     // SAFETY: created on the owning thread. The parent owns the child through WM_DESTROY.
     let child = match existing {
@@ -233,6 +239,31 @@ pub(super) fn layout(
         return Err(err);
     }
     let same_size = matches!(existing, Some((_, _, true, _)));
+    let mut flags = SWP_NOACTIVATE
+        | SWP_NOOWNERZORDER
+        | SWP_NOREDRAW
+        | if visible {
+            SWP_SHOWWINDOW
+        } else {
+            SWP_HIDEWINDOW
+        };
+    if same_size {
+        flags |= SWP_NOSIZE | SWP_NOMOVE;
+    }
+    #[cfg(test)]
+    tests::record_swp();
+    // SAFETY: position only the owned input child in a single call, never activate or move a different app window.
+    if unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) } == 0 {
+        let err = error();
+        if existing.is_none() {
+            // SAFETY: discard the new child if initial positioning failed so nothing is orphaned.
+            unsafe {
+                DestroyWindow(child);
+            }
+        }
+        return Err(err);
+    }
+    // Commit the cached geometry only after SetWindowPos succeeds so a transient failure can be retried.
     ROWS.with_borrow_mut(|rows| {
         let (hover, pressed, in_size_move) = rows.get(&parent).map_or((None, None, false), |row| {
             (row.hover, row.pressed, row.in_size_move)
@@ -256,24 +287,7 @@ pub(super) fn layout(
     if !visible {
         hover(parent, 0);
     }
-    let mut flags = SWP_NOACTIVATE
-        | SWP_NOOWNERZORDER
-        | SWP_NOREDRAW
-        | if visible {
-            SWP_SHOWWINDOW
-        } else {
-            SWP_HIDEWINDOW
-        };
-    if same_size {
-        flags |= SWP_NOSIZE | SWP_NOMOVE;
-    }
-    #[cfg(test)]
-    tests::record_swp();
-    // SAFETY: position only the owned input child in a single call, never activate or move a different app window.
-    if unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) } == 0 {
-        return Err(error());
-    }
-    Ok(())
+    Ok(LayoutOutcome::Applied)
 }
 
 fn shape(child: HWND, cells: &[Cell], width: i32, edge: i32) -> Result<(), String> {
@@ -333,8 +347,8 @@ fn geometry(parent: HWND) -> (i32, i32, bool) {
 
 pub(super) fn resized(parent: HWND) {
     let (actual, edge, fullscreen) = geometry(parent);
-    let update = ROWS.with_borrow_mut(|rows| {
-        let row = rows.get_mut(&parent)?;
+    let update = ROWS.with_borrow(|rows| {
+        let row = rows.get(&parent)?;
         let visible = !fullscreen && !row.in_size_move && row.width.abs_diff(actual) <= 1;
         if !visible && !row.visible {
             // Already hidden (e.g. repeated WM_SIZE frames during a drag resize): skip redundant SetWindowPos.
@@ -346,30 +360,21 @@ pub(super) fn resized(parent: HWND) {
         } else {
             None
         };
-        row.edge = if visible { edge } else { -1 };
-        row.visible = visible;
         Some((row.child, visible, new_mask))
     });
     if let Some((child, visible, new_mask)) = update {
         let ready = new_mask.is_none_or(|cells| shape(child, &cells, actual, edge).is_ok());
-        let show = if visible && ready {
+        let next_visible = visible && ready;
+        let show = if next_visible {
             SWP_SHOWWINDOW
         } else {
-            if visible && !ready {
-                ROWS.with_borrow_mut(|rows| {
-                    if let Some(row) = rows.get_mut(&parent) {
-                        row.visible = false;
-                        row.edge = -1;
-                    }
-                });
-            }
             hover(parent, 0);
             SWP_HIDEWINDOW
         };
         #[cfg(test)]
         tests::record_swp();
         // SAFETY: Tauri reorders its own resize child in WM_SIZE. Put our shaped row above it.
-        unsafe {
+        let ok = unsafe {
             SetWindowPos(
                 child,
                 HWND_TOP,
@@ -378,7 +383,15 @@ pub(super) fn resized(parent: HWND) {
                 0,
                 0,
                 show | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER | SWP_NOREDRAW,
-            );
+            ) != 0
+        };
+        if ok {
+            ROWS.with_borrow_mut(|rows| {
+                if let Some(row) = rows.get_mut(&parent) {
+                    row.visible = next_visible;
+                    row.edge = if next_visible { edge } else { -1 };
+                }
+            });
         }
     }
 }
@@ -393,8 +406,6 @@ pub(super) fn enter_size_move(parent: HWND) {
         if !row.visible {
             return None;
         }
-        row.visible = false;
-        row.edge = -1;
         Some(row.child)
     });
     if let Some(child) = hide {
@@ -402,7 +413,7 @@ pub(super) fn enter_size_move(parent: HWND) {
         #[cfg(test)]
         tests::record_swp();
         // SAFETY: hide the owned input child once while dragging; never activate or steal focus.
-        unsafe {
+        let ok = unsafe {
             SetWindowPos(
                 child,
                 HWND_TOP,
@@ -416,7 +427,15 @@ pub(super) fn enter_size_move(parent: HWND) {
                     | SWP_NOMOVE
                     | SWP_NOOWNERZORDER
                     | SWP_NOREDRAW,
-            );
+            ) != 0
+        };
+        if ok {
+            ROWS.with_borrow_mut(|rows| {
+                if let Some(row) = rows.get_mut(&parent) {
+                    row.visible = false;
+                    row.edge = -1;
+                }
+            });
         }
     }
 }
@@ -1242,9 +1261,10 @@ mod tests {
                     h,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
-                // Mid-drag stale layout call must be ignored cleanly (Ok, zero GDI/SWP work).
+                // Mid-drag stale layout call must be deferred cleanly (zero GDI/SWP work)
+                // so the page knows not to cache it as applied.
                 let stale = json!({"width": 820, "height": 36, "cells": [["drag", 0, 0, 820, 36]]});
-                assert!(
+                assert_eq!(
                     layout(
                         parent,
                         Identity {
@@ -1254,8 +1274,8 @@ mod tests {
                         },
                         &stale,
                         1.0,
-                    )
-                    .is_ok()
+                    ),
+                    Ok(LayoutOutcome::Deferred)
                 );
             }
             assert_eq!(take_shape_calls(), 0, "no SetWindowRgn during active drag");

@@ -125,11 +125,14 @@ class FakeContents extends EventEmitter {
 
 class FakeView {
 	readonly webContents = new FakeContents();
+	lastBounds: { x: number; y: number; width: number; height: number } | null = null;
 	constructor(options?: { webPreferences?: { session?: FakeSession } }) {
 		this.webContents.session = options?.webPreferences?.session ?? null;
 	}
 	setVisible(): void {}
-	setBounds(): void {}
+	setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+		this.lastBounds = bounds;
+	}
 }
 
 class FakeWindow extends EventEmitter {
@@ -137,6 +140,7 @@ class FakeWindow extends EventEmitter {
 	readonly id = FakeWindow.next++;
 	readonly webContents = new FakeContents();
 	readonly views = new Set<FakeView>();
+	contentSize: [number, number] = [1000, 800];
 	readonly contentView = {
 		addChildView: (view: FakeView) => this.views.add(view),
 		removeChildView: (view: FakeView) => this.views.delete(view),
@@ -149,7 +153,7 @@ class FakeWindow extends EventEmitter {
 		return false;
 	}
 	getContentSize(): [number, number] {
-		return [1000, 800];
+		return this.contentSize;
 	}
 }
 
@@ -1006,5 +1010,27 @@ describe("agent browsing on a paired host's tab", () => {
 		const none = remoteWindow(null);
 		await expect(none.ask(RELAY)).rejects.toThrow("not available for this tab");
 		expect(none.dialed).not.toHaveBeenCalled();
+	});
+
+	it("re-applies native preview layout when settled window resize arrives so stale dimensions never clip the view", async () => {
+		register();
+		const { win, ask } = openWindow();
+		// Layout arrives before the host window's settled content size has updated from 1000 -> 1400.
+		await ask({
+			action: "layout",
+			bounds: { x: 700, y: 40, width: 600, height: 700 },
+			visible: true,
+		});
+		const [view] = [...win.views];
+		expect(view?.lastBounds).toEqual({ x: 700, y: 40, width: 300, height: 700 });
+
+		// Once settled window bounds update and emit `resize`, `place()` immediately un-clips the view.
+		win.contentSize = [1400, 800];
+		win.emit("resize");
+		expect(view?.lastBounds).toEqual({ x: 700, y: 40, width: 600, height: 700 });
+
+		// Disposing removes the resize listener cleanly.
+		await ask({ action: "dispose" });
+		expect(win.listenerCount("resize")).toBe(0);
 	});
 });

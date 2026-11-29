@@ -41,8 +41,11 @@ pub(super) async fn run(
                 }
                 #[cfg(windows)]
                 Some("regions") => {
-                    crate::windows_chrome::layout(window.hwnd().map_err(failed)?.0, id, &value, zoom()?).map_err(|e| WireError::new("invalid", e))?;
-                    return Ok(Value::Null);
+                    let outcome = crate::windows_chrome::layout(window.hwnd().map_err(failed)?.0, id, &value, zoom()?).map_err(|e| WireError::new("invalid", e))?;
+                    return Ok(match outcome {
+                        crate::windows_chrome::LayoutOutcome::Applied => Value::Null,
+                        crate::windows_chrome::LayoutOutcome::Deferred => json!({"deferred": true}),
+                    });
                 }
                 #[cfg(windows)]
                 Some("menu") => {

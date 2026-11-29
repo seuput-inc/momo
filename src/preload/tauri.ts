@@ -52,8 +52,10 @@ function decode(value: unknown): unknown {
 		}
 		return copy ?? value;
 	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return value;
 	const record = value as Record<string, unknown>;
-	if ("$bin" in record && typeof record.$bin === "string") {
+	if (Object.hasOwn(record, "$bin") && typeof record.$bin === "string") {
 		const raw = atob(record.$bin);
 		const bytes = new Uint8Array(raw.length);
 		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -64,8 +66,23 @@ function decode(value: unknown): unknown {
 		const item = record[key];
 		const decoded = decode(item);
 		if (decoded !== item) {
-			copy ??= { ...record };
-			copy[key] = decoded;
+			if (!copy) {
+				copy = proto === null ? (Object.create(null) as Record<string, unknown>) : {};
+				for (const ownKey of Object.keys(record)) {
+					Object.defineProperty(copy, ownKey, {
+						value: record[ownKey],
+						enumerable: true,
+						writable: true,
+						configurable: true,
+					});
+				}
+			}
+			Object.defineProperty(copy, key, {
+				value: decoded,
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
 		}
 	}
 	return copy ?? record;
@@ -261,9 +278,11 @@ function watchCaptionRegions(): void {
 	const watched = new Set<Element>();
 	let frame = 0;
 	let resizeTimer = 0;
+	let regionSeq = 0;
 	let sent = "";
 	let sending = false;
 	let dirty = false;
+	let immediateDirty = false;
 	let bar: Element | null = null;
 	function cancelResizeTimer(): void {
 		if (!resizeTimer) return;
@@ -272,18 +291,25 @@ function watchCaptionRegions(): void {
 	}
 	function schedule(): void {
 		cancelResizeTimer();
-		if (sending) dirty = true;
-		else if (!frame) frame = requestAnimationFrame(sync);
+		if (sending) {
+			immediateDirty = true;
+			dirty = true;
+		} else if (!frame) {
+			frame = requestAnimationFrame(sync);
+		}
+	}
+	function invalidate(): void {
+		regionSeq++;
+		sent = "";
+		schedule();
 	}
 	function scheduleResize(): void {
-		if (frame) {
-			cancelAnimationFrame(frame);
-			frame = 0;
-		}
+		// Never cancel an already-scheduled immediate flush frame (first-paint, maximize/restore, tab-switch).
 		cancelResizeTimer();
 		resizeTimer = window.setTimeout(() => {
 			resizeTimer = 0;
-			schedule();
+			if (sending) dirty = true;
+			else if (!frame) frame = requestAnimationFrame(sync);
 		}, RESIZE_SETTLE_MS);
 	}
 	const resize = new ResizeObserver(() => {
@@ -382,15 +408,28 @@ function watchCaptionRegions(): void {
 		const payload = { action: "regions", width, height, cells };
 		const key = JSON.stringify(payload);
 		if (key === sent) return;
+		const requestSeq = ++regionSeq;
 		sending = true;
 		void windowControl(payload)
-			.then(() => {
-				sent = key;
+			.then(result => {
+				const deferred =
+					result !== null &&
+					typeof result === "object" &&
+					Object.hasOwn(result, "deferred") &&
+					(result as { deferred?: unknown }).deferred === true;
+				// Never let a deferred or out-of-order response overwrite a newer invalidation.
+				if (!deferred && requestSeq === regionSeq) {
+					sent = key;
+				}
 			})
 			.catch(error => note("window hit regions", error))
 			.finally(() => {
 				sending = false;
-				if (dirty) {
+				if (immediateDirty) {
+					immediateDirty = false;
+					dirty = false;
+					schedule();
+				} else if (dirty) {
 					dirty = false;
 					if (resizeTimer) scheduleResize();
 					else schedule();
@@ -405,14 +444,8 @@ function watchCaptionRegions(): void {
 		},
 		true,
 	);
-	transport.on("window-chrome:state", () => {
-		sent = "";
-		schedule();
-	});
-	transport.on("window-chrome:resize-settled", () => {
-		sent = "";
-		schedule();
-	});
+	transport.on("window-chrome:state", invalidate);
+	transport.on("window-chrome:resize-settled", invalidate);
 	transport.on("window-chrome:hover", action => {
 		if (action === "minimize" || action === "maximize" || action === "close")
 			document.documentElement.dataset.captionHover = action;

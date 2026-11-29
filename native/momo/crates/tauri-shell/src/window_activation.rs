@@ -234,8 +234,9 @@ fn sync_bounds(win: u64) {
     let Ok(window) = crate::window_for_win(win) else {
         return;
     };
-    let _ = crate::win_state(&window, win);
-    crate::win_event(win, "resize");
+    if crate::win_state(&window, win).is_ok() {
+        crate::win_event(win, "resize");
+    }
 }
 
 /// Tells Node the window's activation when it differs from what Node last heard: the `win.state` that shows it, then

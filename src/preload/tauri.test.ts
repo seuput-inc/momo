@@ -34,148 +34,305 @@ async function buildPreloadScript(): Promise<string> {
 
 const preloadScriptPromise = buildPreloadScript();
 
+interface PreloadHarnessOptions {
+	initialWidth?: number;
+	onRegions?: (payload: { width: number; height: number; cells: unknown[] }) => unknown | Promise<unknown>;
+	onInvoke?: (channel: string, args: unknown[]) => unknown | Promise<unknown>;
+}
+
+async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
+	const script = await preloadScriptPromise;
+	const dom = parseHTML(
+		`<html><body><header data-desktop-titlebar=""><button data-caption="minimize"></button><button data-caption="maximize"></button><button data-caption="close"></button></header></body></html>`,
+	);
+	let innerWidth = options.initialWidth ?? 1000;
+	Object.defineProperty(dom.document, "readyState", { value: "complete", configurable: true });
+	// linkedom's css-select does not recognize the CSS Popover `:popover-open` pseudo-class.
+	const origMatches = dom.Element.prototype.matches;
+	dom.Element.prototype.matches = function (this: Element, selector: string) {
+		return origMatches.call(this, selector.replaceAll(",[popover]:popover-open", ""));
+	} as typeof origMatches;
+	const bar = dom.document.querySelector("[data-desktop-titlebar]") as HTMLElement;
+	const minBtn = dom.document.querySelector('[data-caption="minimize"]') as HTMLElement;
+	const maxBtn = dom.document.querySelector('[data-caption="maximize"]') as HTMLElement;
+	const closeBtn = dom.document.querySelector('[data-caption="close"]') as HTMLElement;
+	const rect = (left: number, top: number, right: number, bottom: number) =>
+		({ left, top, right, bottom, width: right - left, height: bottom - top }) as DOMRect;
+	bar.getBoundingClientRect = () => rect(0, 0, innerWidth, 36);
+	minBtn.getBoundingClientRect = () => rect(innerWidth - 138, 0, innerWidth - 92, 36);
+	maxBtn.getBoundingClientRect = () => rect(innerWidth - 92, 0, innerWidth - 46, 36);
+	closeBtn.getBoundingClientRect = () => rect(innerWidth - 46, 0, innerWidth, 36);
+	dom.document.elementFromPoint = () => null;
+
+	let nextFrame = 1;
+	const frames = new Map<number, () => void>();
+	const runFrames = () => {
+		const pending = [...frames.values()];
+		frames.clear();
+		for (const fn of pending) fn();
+	};
+
+	const regionPayloads: Array<{ width: number; height: number; cells: unknown[] }> = [];
+	const resizeListeners: Array<() => void> = [];
+	const context: Record<string, unknown> = {
+		console,
+		Uint8Array,
+		ArrayBuffer,
+		Promise,
+		Map,
+		Set,
+		Object,
+		Number,
+		Math,
+		JSON,
+		Error,
+		String,
+		Date,
+		btoa,
+		atob,
+		Element: dom.Element,
+		document: dom.document,
+		navigator: { userAgent: "test", platform: "Win32" },
+		location: { protocol: "http:", host: "app.localhost", pathname: "/index.html" },
+		devicePixelRatio: 1,
+		setTimeout: globalThis.setTimeout,
+		clearTimeout: globalThis.clearTimeout,
+		requestAnimationFrame: (cb: () => void) => {
+			const id = nextFrame++;
+			frames.set(id, cb);
+			return id;
+		},
+		cancelAnimationFrame: (id: number) => {
+			frames.delete(id);
+		},
+		getComputedStyle: () => ({ visibility: "visible", pointerEvents: "auto" }),
+		MutationObserver: class {
+			observe(): void {}
+			disconnect(): void {}
+		},
+		ResizeObserver: class {
+			observe(): void {}
+			unobserve(): void {}
+			disconnect(): void {}
+		},
+		addEventListener: (event: string, listener: () => void) => {
+			if (event === "resize") resizeListeners.push(listener);
+		},
+		removeEventListener: () => {},
+		__TAURI_INTERNALS__: {
+			invoke: async (_command: string, args: { kind: string; payload: string }) => {
+				const payload = JSON.parse(args.payload);
+				if (args.kind === "ready") return { generation: 1 };
+				if (args.kind === "windowControl" && payload.action === "regions") {
+					const entry = { width: payload.width, height: payload.height, cells: payload.cells };
+					regionPayloads.push(entry);
+					return options.onRegions ? await options.onRegions(entry) : null;
+				}
+				if (args.kind === "invoke" && options.onInvoke) {
+					return { value: await options.onInvoke(payload.channel, payload.args) };
+				}
+				return { value: null };
+			},
+		},
+	};
+	Object.defineProperty(context, "innerWidth", { get: () => innerWidth });
+	context.window = context;
+	context.top = context;
+
+	const flushMicrotasks = async () => {
+		for (let i = 0; i < 8; i++) await Promise.resolve();
+	};
+	vm.runInNewContext(`{const OMP_WINDOW_KEY = "test-key";\n${script}\n}`, context);
+	const push = context.__ompTauriPush as (gen: number, msg: unknown) => Promise<void>;
+	return {
+		context,
+		frames,
+		regionPayloads,
+		resizeListeners,
+		runFrames,
+		flushMicrotasks,
+		push,
+		setWidth: (w: number) => {
+			innerWidth = w;
+		},
+		fireResize: () => {
+			for (const listener of resizeListeners) listener();
+		},
+	};
+}
+
 describe("tauri preload watchCaptionRegions resize coalescing & deduplication", () => {
 	it("coalesces 50 rapid resize events into one bounded regions IPC call and flushes immediately on resize-settled", async () => {
 		vi.useFakeTimers();
 		try {
-			const script = await preloadScriptPromise;
-			const dom = parseHTML(
-				`<html><body><header data-desktop-titlebar=""><button data-caption="minimize"></button><button data-caption="maximize"></button><button data-caption="close"></button></header></body></html>`,
-			);
-			let innerWidth = 1000;
-			Object.defineProperty(dom.document, "readyState", { value: "complete", configurable: true });
-			// linkedom's css-select does not recognize the CSS Popover `:popover-open` pseudo-class.
-			const origMatches = dom.Element.prototype.matches;
-			dom.Element.prototype.matches = function (this: Element, selector: string) {
-				return origMatches.call(this, selector.replaceAll(",[popover]:popover-open", ""));
-			} as typeof origMatches;
-			const bar = dom.document.querySelector("[data-desktop-titlebar]") as HTMLElement;
-			const minBtn = dom.document.querySelector('[data-caption="minimize"]') as HTMLElement;
-			const maxBtn = dom.document.querySelector('[data-caption="maximize"]') as HTMLElement;
-			const closeBtn = dom.document.querySelector('[data-caption="close"]') as HTMLElement;
-			const rect = (left: number, top: number, right: number, bottom: number) =>
-				({ left, top, right, bottom, width: right - left, height: bottom - top }) as DOMRect;
-			bar.getBoundingClientRect = () => rect(0, 0, innerWidth, 36);
-			minBtn.getBoundingClientRect = () => rect(innerWidth - 138, 0, innerWidth - 92, 36);
-			maxBtn.getBoundingClientRect = () => rect(innerWidth - 92, 0, innerWidth - 46, 36);
-			closeBtn.getBoundingClientRect = () => rect(innerWidth - 46, 0, innerWidth, 36);
-			dom.document.elementFromPoint = () => null;
-
-			let nextFrame = 1;
-			const frames = new Map<number, () => void>();
-			const runFrames = () => {
-				const pending = [...frames.values()];
-				frames.clear();
-				for (const fn of pending) fn();
-			};
-
-			const regionPayloads: Array<{ width: number; height: number; cells: unknown[] }> = [];
-			const resizeListeners: Array<() => void> = [];
-			const context: Record<string, unknown> = {
-				console,
-				Uint8Array,
-				ArrayBuffer,
-				Promise,
-				Map,
-				Set,
-				Object,
-				Number,
-				Math,
-				JSON,
-				Error,
-				String,
-				Date,
-				btoa,
-				atob,
-				Element: dom.Element,
-				document: dom.document,
-				navigator: { userAgent: "test", platform: "Win32" },
-				location: { protocol: "http:", host: "app.localhost", pathname: "/index.html" },
-				devicePixelRatio: 1,
-				setTimeout: globalThis.setTimeout,
-				clearTimeout: globalThis.clearTimeout,
-				requestAnimationFrame: (cb: () => void) => {
-					const id = nextFrame++;
-					frames.set(id, cb);
-					return id;
-				},
-				cancelAnimationFrame: (id: number) => {
-					frames.delete(id);
-				},
-				getComputedStyle: () => ({ visibility: "visible", pointerEvents: "auto" }),
-				MutationObserver: class {
-					observe(): void {}
-					disconnect(): void {}
-				},
-				ResizeObserver: class {
-					observe(): void {}
-					unobserve(): void {}
-					disconnect(): void {}
-				},
-				addEventListener: (event: string, listener: () => void) => {
-					if (event === "resize") resizeListeners.push(listener);
-				},
-				removeEventListener: () => {},
-				__TAURI_INTERNALS__: {
-					invoke: async (_command: string, args: { kind: string; payload: string }) => {
-						const payload = JSON.parse(args.payload);
-						if (args.kind === "ready") return { generation: 1 };
-						if (args.kind === "windowControl" && payload.action === "regions") {
-							regionPayloads.push({ width: payload.width, height: payload.height, cells: payload.cells });
-							return null;
-						}
-						return { value: null };
-					},
-				},
-			};
-			Object.defineProperty(context, "innerWidth", { get: () => innerWidth });
-			context.window = context;
-			context.top = context;
-
-			const flushMicrotasks = async () => {
-				for (let i = 0; i < 6; i++) await Promise.resolve();
-			};
-			vm.runInNewContext(`{const OMP_WINDOW_KEY = "test-key";\n${script}\n}`, context);
+			const h = await createPreloadHarness({ initialWidth: 1000 });
 			// Initial mount syncs once after ready resolves.
-			runFrames();
-			await flushMicrotasks();
-			expect(regionPayloads).toHaveLength(1);
-			expect(regionPayloads[0]?.width).toBe(1000);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(1);
+			expect(h.regionPayloads[0]?.width).toBe(1000);
 
 			// 50 rapid resize events (every 5ms) must coalesce without spamming IPC mid-burst.
 			for (let i = 1; i <= 50; i++) {
-				innerWidth = 1000 + i * 10;
-				for (const listener of resizeListeners) listener();
+				h.setWidth(1000 + i * 10);
+				h.fireResize();
 				vi.advanceTimersByTime(5);
-				runFrames();
+				h.runFrames();
 			}
-			await flushMicrotasks();
-			expect(regionPayloads).toHaveLength(1);
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(1);
 
 			// Once resize settles (60ms), exactly one regions IPC fires with the final width (1500).
 			vi.advanceTimersByTime(60);
-			runFrames();
-			await flushMicrotasks();
-			expect(regionPayloads).toHaveLength(2);
-			expect(regionPayloads[1]?.width).toBe(1500);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(2);
+			expect(h.regionPayloads[1]?.width).toBe(1500);
 
 			// Subsequent identical resize triggers no redundant IPC after settling (deduplicated).
-			for (const listener of resizeListeners) listener();
+			h.fireResize();
 			vi.advanceTimersByTime(60);
-			runFrames();
-			await flushMicrotasks();
-			expect(regionPayloads).toHaveLength(2);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(2);
 
 			// Native WM_EXITSIZEMOVE push (`window-chrome:resize-settled`) flushes immediately on next rAF.
-			innerWidth = 1280;
-			const push = context.__ompTauriPush as (gen: number, msg: unknown) => Promise<void>;
-			await push(1, { channel: "window-chrome:resize-settled", args: [] });
-			runFrames();
-			await flushMicrotasks();
-			expect(regionPayloads).toHaveLength(3);
-			expect(regionPayloads[2]?.width).toBe(1280);
+			h.setWidth(1280);
+			await h.push(1, { channel: "window-chrome:resize-settled", args: [] });
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(3);
+			expect(h.regionPayloads[2]?.width).toBe(1280);
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("never lets an out-of-order late-resolving or deferred in-drag response clobber a newer resize-settled invalidation", async () => {
+		vi.useFakeTimers();
+		try {
+			const pendingResolvers: Array<(value: unknown) => void> = [];
+			const h = await createPreloadHarness({
+				initialWidth: 900,
+				onRegions: () =>
+					new Promise(resolve => {
+						pendingResolvers.push(resolve);
+					}),
+			});
+
+			// 1. Start an initial 900px regions request and keep it in-flight.
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(1);
+			expect(h.regionPayloads[0]?.width).toBe(900);
+			expect(pendingResolvers).toHaveLength(1);
+
+			// 2. While 900px is still in-flight, user finishes resizing to 1200px and native sends resize-settled.
+			h.setWidth(1200);
+			await h.push(1, { channel: "window-chrome:resize-settled", args: [] });
+			// Even a stray resize while in-flight must not delay the pending immediate flush.
+			h.fireResize();
+			await h.flushMicrotasks();
+
+			// 3. Earlier 900px request resolves late. Its stale sequence must NOT poison `sent` or block 1200px.
+			pendingResolvers.shift()?.(null);
+			await h.flushMicrotasks();
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(2);
+			expect(h.regionPayloads[1]?.width).toBe(1200);
+
+			// 4. Resolve 1200px as deferred (in_size_move on native): must NOT cache `sent`, so even
+			//    an identical 1200px settled sync re-sends instead of being skipped.
+			pendingResolvers.shift()?.({ deferred: true });
+			await h.flushMicrotasks();
+			await h.push(1, { channel: "window-chrome:resize-settled", args: [] });
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(3);
+			expect(h.regionPayloads[2]?.width).toBe(1200);
+
+			// 5. Same-width out-of-order race: 1200px request in-flight, resize-settled arrives (e.g. bounced
+			//    1200 -> 1400 -> 1200), then old 1200px resolves with null -> must still send fresh 1200px!
+			await h.push(1, { channel: "window-chrome:resize-settled", args: [] });
+			pendingResolvers.shift()?.(null);
+			await h.flushMicrotasks();
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(4);
+			expect(h.regionPayloads[3]?.width).toBe(1200);
+
+			// Resolving the latest request caches `sent`; an idle duplicate resize is then skipped.
+			pendingResolvers.shift()?.(null);
+			await h.flushMicrotasks();
+			h.fireResize();
+			vi.advanceTimersByTime(60);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(4);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not cancel an already-scheduled immediate flush frame when resize fires before rAF", async () => {
+		vi.useFakeTimers();
+		try {
+			const h = await createPreloadHarness({ initialWidth: 1000 });
+			// Initial mount already scheduled an immediate first-paint rAF.
+			expect(h.frames.size).toBe(1);
+
+			// A resize event arriving before that rAF must NOT cancel the immediate first-paint flush.
+			h.fireResize();
+			expect(h.frames.size).toBe(1);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(1);
+			expect(h.regionPayloads[0]?.width).toBe(1000);
+
+			// Same for maximize/restore (`window-chrome:state`) followed immediately by a window resize event.
+			h.setWidth(1600);
+			await h.push(1, { channel: "window-chrome:state", args: [{ maximized: true, fullscreen: false }] });
+			expect(h.frames.size).toBe(1);
+			h.fireResize();
+			expect(h.frames.size).toBe(1);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads).toHaveLength(2);
+			expect(h.regionPayloads[1]?.width).toBe(1600);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("decode ignores inherited $bin properties and preserves non-plain and null-prototype objects", async () => {
+		const protoWithBin = Object.create({ $bin: btoa("evil") }) as Record<string, unknown>;
+		protoWithBin.label = "inherited";
+		const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+			data: { $bin: btoa("ok") },
+			name: "null-proto",
+		});
+		const timestamp = new Date("2026-11-30T00:00:00.000Z");
+
+		const h = await createPreloadHarness({
+			onInvoke: () => ({ protoWithBin, nullProto, timestamp }),
+		});
+		await h.flushMicrotasks();
+
+		const api = h.context.omp as {
+			terminal: { shells: (tabId: string) => Promise<unknown> };
+		};
+		const invokeOut = (await api.terminal.shells("tab-1")) as {
+			protoWithBin: unknown;
+			nullProto: Record<string, unknown>;
+			timestamp: unknown;
+		};
+		expect(invokeOut.protoWithBin).toBe(protoWithBin);
+		expect(invokeOut.protoWithBin).not.toBeInstanceOf(Uint8Array);
+		expect(invokeOut.timestamp).toBe(timestamp);
+		expect(Object.getPrototypeOf(invokeOut.nullProto)).toBeNull();
+		expect(invokeOut.nullProto.data).toBeInstanceOf(Uint8Array);
+		expect(Array.from(invokeOut.nullProto.data as Uint8Array)).toEqual([111, 107]);
+		expect(invokeOut.nullProto.name).toBe("null-proto");
 	});
 });
