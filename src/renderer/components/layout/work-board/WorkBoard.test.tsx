@@ -873,6 +873,85 @@ describe("WorkBoard sections", () => {
 		expect(focus).toHaveBeenCalled();
 	});
 
+	it("falls back to opening the bot item page from Needs you when the inline question card chunk failed to load", async () => {
+		const { useBotsStore } = await import("../../../stores/bots");
+		const { setInlineQuestionsChunkFailed, useInlineQuestionsUi } = await import("../../../stores/inline-questions");
+		const { useUiStore } = await import("../../../stores/ui");
+		const prevBots = useBotsStore.getState();
+		const prevUi = useUiStore.getState();
+		const at = new Date().toISOString();
+		try {
+			await mount();
+			await act(async () => {
+				useTabsStore.setState({
+					activeTabId: "t1",
+					tabs: [
+						{
+							id: "t1",
+							cwd: "/work/project",
+							kind: "agent",
+							sessionPath: "/work/project/chat.jsonl",
+							status: "ready",
+							unreadDone: false,
+						},
+					],
+				});
+				useBotsStore.setState({
+					state: {
+						bots: [
+							{
+								id: "b1",
+								name: "Maple",
+								folder: "/work/project",
+								home: "/work/project/chat.jsonl",
+								sessions: ["/work/project/chat.jsonl"],
+								paused: false,
+								model: null,
+								autoApprove: false,
+								reach: [],
+								staleDays: null,
+								lookAround: null,
+								tidy: null,
+								quiet: [],
+								createdAt: at,
+							},
+						],
+						items: [
+							{
+								id: "item-fallback",
+								bot: "b1",
+								number: 1,
+								session: "/work/project/chat.jsonl",
+								title: "Deploy window",
+								status: "needs_you",
+								question: { id: 11, text: "When to ship?", options: ["Now", "Later"] },
+								links: [],
+								createdAt: at,
+								updatedAt: at,
+								events: [{ id: 11, at, actor: "bot", kind: "asked", text: "When to ship?" }],
+								version: 1,
+							},
+						],
+					},
+				});
+				setInlineQuestionsChunkFailed(true);
+			});
+			await click('[data-board-waiting="item-fallback"]');
+			await vi.waitFor(() => expect(useUiStore.getState().destination).toBe("bots"));
+		} finally {
+			useInlineQuestionsUi.setState({
+				selectedByTab: {},
+				collapsedByTab: {},
+				focusNonceByTab: {},
+				loadFailedByTab: {},
+				seenRevisionsByTab: {},
+				chunkFailed: false,
+			});
+			useBotsStore.setState(prevBots);
+			useUiStore.setState(prevUi);
+		}
+	});
+
 	it("shows the turn's current step and the elapsed time under Now", async () => {
 		await mount();
 		const startedAt = Date.now() - 12_000;

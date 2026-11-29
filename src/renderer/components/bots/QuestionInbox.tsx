@@ -1,4 +1,4 @@
-import { Inbox, TriangleAlert } from "lucide-react";
+import { Inbox, MessageSquare, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { ITEM_TEXT_MAX } from "../../../shared/bots";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
@@ -6,9 +6,10 @@ import { formatClock, formatSpan } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useMinuteTick } from "../../lib/now-tick";
 import type { QuestionRow } from "../../lib/question-inbox";
-import { groupQuestions, openInboxRow } from "../../lib/question-inbox-view";
+import { groupQuestions, openQuestionInChat } from "../../lib/question-inbox-view";
 import { toastError } from "../../stores/toast";
 import { Badge, Button, Card, EmptyState, PageLayout } from "../common";
+import { botChatHome } from "./bot-view";
 import {
 	type AnswerReceipt,
 	confirmedAnswers,
@@ -104,22 +105,50 @@ function QuestionField({
 						onChange={next => onEdit(row, next)}
 						question={row.item.question}
 					/>
+					{(row.item.session || (row.bot && botChatHome(row.bot))) && (
+						<div className="flex justify-end pt-0.5">
+							<Button
+								data-inbox-open-chat
+								disabled={sending}
+								icon={<MessageSquare />}
+								onClick={async () => {
+									try {
+										await openQuestionInChat(row);
+									} catch (error) {
+										toastError({ title: t("inbox.openFailed"), error });
+									}
+								}}
+								size="sm"
+								variant="ghost"
+							>
+								{t("inbox.openInChat")}
+							</Button>
+						</div>
+					)}
 				</>
 			) : (
 				<>
 					{row.detail && <p className="whitespace-pre-wrap text-sc-sm">{row.detail}</p>}
 					<Button
+						data-inbox-open-chat
 						disabled={sending}
+						icon={
+							row.source === "ask" || (row.source === "access" && botChatHome(row.bot)) ? (
+								<MessageSquare />
+							) : undefined
+						}
 						onClick={async () => {
 							try {
-								await openInboxRow(row);
+								await openQuestionInChat(row);
 							} catch (error) {
 								toastError({ title: t("inbox.openFailed"), error });
 							}
 						}}
 						size="sm"
 					>
-						{t(`inbox.open.${row.source}`)}
+						{row.source === "access" && botChatHome(row.bot)
+							? t("inbox.openInChat")
+							: t(`inbox.open.${row.source}`)}
 					</Button>
 				</>
 			)}
@@ -173,7 +202,7 @@ export function QuestionInbox() {
 		requestAnimationFrame(() => resultsHeading.current?.focus());
 	};
 	return (
-		<PageLayout body="fill" title={t("inbox.title")}>
+		<PageLayout body="fill" description={t("inbox.subtitle")} title={t("inbox.title")}>
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-question-inbox ref={inbox} tabIndex={-1}>
 				<div className="min-h-0 flex-1 overflow-y-auto">
 					<div className="omp-page-body w-full max-w-4xl space-y-5 px-6 pb-6 min-[1280px]:px-10 [overflow-wrap:anywhere]">

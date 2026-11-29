@@ -53,9 +53,10 @@ function isTextField(target: EventTarget | null): boolean {
 }
 
 /** Focus the first row of the card (not a destructive default), return focus on close. */
-function useCardFocus(cardRef: RefObject<HTMLElement | null>): void {
+function useCardFocus(cardRef: RefObject<HTMLElement | null>, enabled: boolean): void {
 	const tabId = useSessionRuntime()?.tabId;
 	useEffect(() => {
+		if (!enabled) return;
 		// A prompt in another visible pane must not steal keyboard focus.
 		if (tabId && useTabsStore.getState().activeTabId !== tabId) return;
 		const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -66,7 +67,7 @@ function useCardFocus(cardRef: RefObject<HTMLElement | null>): void {
 			const active = document.activeElement;
 			if (!active || active === document.body || card?.contains(active)) opener?.focus();
 		};
-	}, [cardRef, tabId]);
+	}, [cardRef, enabled, tabId]);
 }
 
 export interface PromptCardProps {
@@ -82,6 +83,12 @@ export interface PromptCardProps {
 	headerAside?: ReactNode;
 	/** Optional desktop-only key hints (`1–3` / `Esc`) shown in the footer when the card accepts quick digits. */
 	digitCount?: number;
+	/** Whether mounting this card steals focus into it; defaults to true for blocking turn prompts. */
+	autoFocus?: boolean;
+	/** Optional label for the Esc shortcut hint; defaults to "close". */
+	cancelHint?: string;
+	/** Marks an inline session-question card (`item` / `access`). */
+	sessionQuestion?: string;
 	onCancel: () => void;
 	/** Digit `n` (1-based) pressed with focus in the card, outside a text field. */
 	onDigit?: (n: number) => void;
@@ -98,6 +105,9 @@ export function PromptCard({
 	iconClassName,
 	headerAside,
 	digitCount,
+	autoFocus = true,
+	cancelHint,
+	sessionQuestion,
 	onCancel,
 	onDigit,
 	onConfirm,
@@ -114,7 +124,7 @@ export function PromptCard({
 		if (paneTabId) void useTabsStore.getState().switchTab(paneTabId);
 	};
 	const cardRef = useRef<HTMLElement>(null);
-	useCardFocus(cardRef);
+	useCardFocus(cardRef, autoFocus);
 	// The agent's request is answered by unmounting the card: it leaves a copy that plays the exit where it stood.
 	useLayoutEffect(() => () => motionPlay()?.leaveGhost(cardRef.current), []);
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -146,6 +156,7 @@ export function PromptCard({
 				aria-label={regionLabel ?? label}
 				className="omp-pop-in omp-prompt-card mb-2 outline-none [--omp-pop-origin:bottom_center]"
 				data-prompt-card
+				data-session-question={sessionQuestion}
 				onKeyDown={onKeyDown}
 				onPointerDownCapture={focusPane}
 				onFocusCapture={focusPane}
@@ -198,7 +209,7 @@ export function PromptCard({
 									)}
 									<span className="inline-flex items-center gap-1">
 										<Kbd shortcut="Esc" />
-										{t("input.menu.hintClose")}
+										{cancelHint ?? t("input.menu.hintClose")}
 									</span>
 								</span>
 							)}

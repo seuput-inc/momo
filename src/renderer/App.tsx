@@ -78,6 +78,7 @@ import { hydrateDesktopSlot } from "./stores/desktop-slot";
 import { useExtensionUiStore } from "./stores/extension-ui";
 import { openHandoffDialog } from "./stores/fork-handoff";
 import { useHostedSessionsSync } from "./stores/hosted-sessions";
+import { setInlineQuestionsChunkFailed } from "./stores/inline-questions";
 import { useMachineSetupStore } from "./stores/machine-setup";
 import { useModelWaitTogetherSync } from "./stores/model-wait-together";
 import { usePreviewVisualEvents } from "./stores/preview-visuals";
@@ -286,36 +287,57 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	const [retryOnDemand, setRetryOnDemand] = useState<(() => void) | null>(null);
 	const btwRequest = useUiStore(s => s.btwRequest);
 	const closeBtw = useUiStore(s => s.closeBtw);
-	useEffect(
-		() =>
-			loadDeferredChunk({
-				load: () => loadChunk(loadOnDemandDialogs),
-				onLoaded: module => {
-					onDemandLoaded.current = true;
-					setOnDemandDialogs(() => module.OnDemandDialogs);
-				},
-				// What it would have shown closes, so nothing waits on a dialog that is not there (Esc, the chords).
-				onFailed: retry => {
-					setRetryOnDemand(() => retry);
-					if (useRemotePickerStore.getState().request) {
-						settleRemoteDirectory(undefined);
-						toast({ variant: "error", message: translate("common.loadFailed") });
-					}
-					useUiStore.setState({
-						commandPaletteOpen: false,
-						modelPickerOpen: false,
-						sessionPickerOpen: false,
-						branchPickerOpen: false,
-						quickOpenOpen: false,
-						tabOverviewOpen: false,
-						projectPickerIntent: null,
-					});
-				},
-				canRetryOnInteraction: () => useUiStore.getState().btwRequest === null,
-				start: document.documentElement.dataset.platform === "web" ? "idle" : "now",
-			}),
-		[],
-	);
+	const [SessionQuestionsCard, setSessionQuestionsCard] = useState<ComponentType<{ tabId: string }> | null>(null);
+	useEffect(() => {
+		const start = document.documentElement.dataset.platform === "web" ? "idle" : "now";
+		const stopDialogs = loadDeferredChunk({
+			load: () => loadChunk(loadOnDemandDialogs),
+			onLoaded: module => {
+				onDemandLoaded.current = true;
+				setOnDemandDialogs(() => module.OnDemandDialogs);
+			},
+			// What it would have shown closes, so nothing waits on a dialog that is not there (Esc, the chords).
+			onFailed: retry => {
+				setRetryOnDemand(() => retry);
+				if (useRemotePickerStore.getState().request) {
+					settleRemoteDirectory(undefined);
+					toast({ variant: "error", message: translate("common.loadFailed") });
+				}
+				useUiStore.setState({
+					commandPaletteOpen: false,
+					modelPickerOpen: false,
+					sessionPickerOpen: false,
+					branchPickerOpen: false,
+					quickOpenOpen: false,
+					tabOverviewOpen: false,
+					projectPickerIntent: null,
+				});
+			},
+			canRetryOnInteraction: () => useUiStore.getState().btwRequest === null,
+			start,
+		});
+		const stopQuestions = loadDeferredChunk({
+			load: () => import("./components/dialogs/SessionQuestionsCard").then(m => m.SessionQuestionsCard),
+			onLoaded: card => {
+				setInlineQuestionsChunkFailed(false);
+				setSessionQuestionsCard(() => card);
+			},
+			onFailed: run => {
+				setInlineQuestionsChunkFailed(true);
+				toast({
+					variant: "error",
+					message: translate("common.loadFailed"),
+					action: { label: translate("common.retry"), run },
+				});
+			},
+			canRetryOnInteraction: () => true,
+			start,
+		});
+		return () => {
+			stopDialogs();
+			stopQuestions();
+		};
+	}, []);
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const split = useTabsStore(s => s.split);
 	const activeTabStatus = useTabsStore(s => s.tabs.find(tab => tab.id === s.activeTabId)?.status);
@@ -956,6 +978,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				{visibleTabIds({ activeTabId, split }).map(tabId => (
 					<TabRuntimeProvider key={tabId} tabId={tabId}>
 						<ExtensionDialog />
+						{SessionQuestionsCard && <SessionQuestionsCard tabId={tabId} />}
 						<ChildAsks openerTabId={tabId} />
 					</TabRuntimeProvider>
 				))}

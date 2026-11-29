@@ -3,8 +3,8 @@
  * `components/worker-approvals/*`, MIT; re-implemented): while a session another session's agent opened waits on the
  * person and its tab is not on screen, its card shows above the opener's composer, marked with the child's name, and
  * the answer goes to the child's own request (its tab's `respondExtensionUi`, as if answered there). The opener's own
- * card comes first: a child's waits until it is answered. One child's card at a time, the first in tab order. Mounted
- * once per pane (`App.tsx`), inside the opener's runtime.
+ * blocking card comes first: a child's waits until it is answered. Non-blocking inline item questions yield to a
+ * blocking child approval so a child approval is never hidden. Mounted once per pane (`App.tsx`), inside the opener's runtime.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useT } from "../../lib/i18n";
@@ -49,9 +49,8 @@ function useFirstAsking(tabIds: readonly string[]): string | null {
 	return asking;
 }
 
-export function ChildAsks({ openerTabId }: { openerTabId: string }) {
-	const t = useT();
-	const ownCard = useExtensionUiStore(state => state.pendingRequests.some(isDialogRequest));
+/** Returns the first hidden child tab of `openerTabId` that currently holds a blocking dialog request. */
+export function useChildAsking(openerTabId: string): string | null {
 	const children = useTabsStore(state => {
 		const shown = visibleTabIds(state);
 		return state.tabs
@@ -60,7 +59,13 @@ export function ChildAsks({ openerTabId }: { openerTabId: string }) {
 			.join("\n");
 	});
 	const childIds = useMemo(() => (children ? children.split("\n") : []), [children]);
-	const asking = useFirstAsking(childIds);
+	return useFirstAsking(childIds);
+}
+
+export function ChildAsks({ openerTabId }: { openerTabId: string }) {
+	const t = useT();
+	const ownCard = useExtensionUiStore(state => state.pendingRequests.some(isDialogRequest));
+	const asking = useChildAsking(openerTabId);
 	const title = useTabsStore(state => {
 		const tab = state.tabs.find(entry => entry.id === asking);
 		return tab?.title || tab?.task || t("sidebar.untitled");

@@ -92,6 +92,71 @@ export function postItemAnswer(item: ItemTarget, question: number, text: string,
 	});
 }
 
+function clearAnsweredInboxDraft(item: ItemTarget, question: number): void {
+	useItemsUi.setState(state => {
+		const remaining = state.inboxDrafts.filter(
+			draft => !(draft.itemId === item.id && draft.device === item.device && draft.question.id === question),
+		);
+		return remaining.length === state.inboxDrafts.length ? state : { inboxDrafts: remaining };
+	});
+}
+
+// Cross-window / cross-device sync (V1 full items and V2 summary snapshots without `events`):
+// prune any unsubmitted inbox draft whose item is no longer pending (`needs_you` with an open question), so
+// "Send (1)" never stays enabled after another window answered. Drafts with a local `failed` or `unconfirmed`
+// receipt stay retryable until retry settles them via `itemReceipt` or a snapshot with `events` proves that exact
+// `requestId` was answered. Replacements keep `needs_you` + a new question id, preserving QuestionInbox's "changed"
+// banner and stale-draft receipts; mid-flight batch sends finish their own receipts.
+useBotsStore.subscribe(({ state }) => {
+	const { inboxDrafts, inboxReceipts, inboxSending } = useItemsUi.getState();
+	if (inboxSending || !inboxDrafts.length) return;
+	const allItems = [
+		...state.items,
+		...(state.remote?.flatMap(host =>
+			host.items.map(item => (item.device ? item : { ...item, device: host.device })),
+		) ?? []),
+	];
+	const confirmedRequestIds = new Set<string>();
+	const remaining = inboxDrafts.filter(draft => {
+		const match = allItems.find(entry => entry.id === draft.itemId && entry.device === draft.device);
+		const retryable = inboxReceipts.some(
+			receipt =>
+				receipt.draft.requestId === draft.requestId &&
+				(receipt.outcome === "failed" || receipt.outcome === "unconfirmed"),
+		);
+		if (retryable) {
+			const confirmed = Boolean(
+				match &&
+					"events" in match &&
+					Array.isArray(match.events) &&
+					match.events.some(
+						event =>
+							event.actor === "owner" &&
+							event.kind === "answered" &&
+							event.request === draft.requestId &&
+							(draft.question.id === undefined || event.question === draft.question.id),
+					),
+			);
+			if (confirmed) confirmedRequestIds.add(draft.requestId);
+			return !confirmed;
+		}
+		if (!match) return false;
+		return match.status === "needs_you" && Boolean(match.question) && !match.closedAt;
+	});
+	if (remaining.length !== inboxDrafts.length) {
+		const nextReceipts =
+			confirmedRequestIds.size > 0
+				? inboxReceipts.map(receipt =>
+						confirmedRequestIds.has(receipt.draft.requestId) &&
+						(receipt.outcome === "failed" || receipt.outcome === "unconfirmed")
+							? { draft: receipt.draft, outcome: "sent" as const }
+							: receipt,
+					)
+				: inboxReceipts;
+		useItemsUi.setState({ inboxDrafts: remaining, inboxReceipts: nextReceipts });
+	}
+});
+
 async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	const key = itemUiKey(item);
 	const device = item.device ?? null;
@@ -130,6 +195,8 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 	if (replaced) {
 		toast({ variant: "warning", message: translate("bots.items.ask.replaced") });
 		if (!useItemsUi.getState().drafts[key]?.trim()) setDraft(key, entry.text);
+	} else if (entry.question !== undefined) {
+		clearAnsweredInboxDraft(item, entry.question);
 	}
 }
 

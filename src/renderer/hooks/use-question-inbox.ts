@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { unsavedSessionKey } from "../../shared/session-summary";
 import { useSchedulesOf } from "../components/bots/bot-automations";
+import { botChatHome } from "../components/bots/bot-view";
 import { useT } from "../lib/i18n";
 import { useMinuteTick } from "../lib/now-tick";
 import { type QuestionRow, questionRows } from "../lib/question-inbox";
@@ -74,8 +75,8 @@ export function useSessionQuestions(tabId: string | null): QuestionRow[] {
 				if ("session" in row && row.localTabId) return row.localTabId === tabId;
 				if (!tab || row.device !== tab.device) return false;
 				const path = tab.sessionPath ?? unsavedSessionKey(tab.id);
-				if (row.source === "item") return row.item.session === path;
-				if (row.source === "access") return row.bot.home === path;
+				if (row.source === "item") return (row.item.session || (row.bot ? botChatHome(row.bot) : null)) === path;
+				if (row.source === "access") return botChatHome(row.bot) === path;
 				return row.session.sessionPath === path;
 			}),
 		[rows, tab, tabId],
