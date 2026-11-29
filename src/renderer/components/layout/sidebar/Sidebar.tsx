@@ -508,6 +508,7 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		setSidebarWidth(clamped);
 	}, []);
 	const endSidebarDrag = useCallback(() => {
+		if (!sidebarDragging.current) return;
 		sidebarDragging.current = false;
 		writeSidebarWidth(sidebarWidthRef.current);
 		void window.omp.prefs.set("sidebarWidth", sidebarWidthRef.current).catch(() => {});

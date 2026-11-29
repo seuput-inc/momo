@@ -39,15 +39,36 @@ function encode(value: unknown): string {
 }
 
 function decode(value: unknown): unknown {
-	return JSON.parse(JSON.stringify(value), (_key, item) => {
-		if (item !== null && typeof item === "object" && "$bin" in item && typeof item.$bin === "string") {
-			const raw = atob(item.$bin);
-			const bytes = new Uint8Array(raw.length);
-			for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-			return bytes;
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		let copy: unknown[] | undefined;
+		for (let i = 0; i < value.length; i++) {
+			const item = value[i];
+			const decoded = decode(item);
+			if (decoded !== item) {
+				copy ??= value.slice();
+				copy[i] = decoded;
+			}
 		}
-		return item;
-	});
+		return copy ?? value;
+	}
+	const record = value as Record<string, unknown>;
+	if ("$bin" in record && typeof record.$bin === "string") {
+		const raw = atob(record.$bin);
+		const bytes = new Uint8Array(raw.length);
+		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+		return bytes;
+	}
+	let copy: Record<string, unknown> | undefined;
+	for (const key of Object.keys(record)) {
+		const item = record[key];
+		const decoded = decode(item);
+		if (decoded !== item) {
+			copy ??= { ...record };
+			copy[key] = decoded;
+		}
+	}
+	return copy ?? record;
 }
 
 const ready = Promise.withResolvers<number>();
@@ -75,9 +96,14 @@ function reportFailure(error: unknown): void {
 	}
 }
 
+function withGeneration(encodedObject: string, gen: number): string {
+	return encodedObject === "{}" ? `{"generation":${gen}}` : `${encodedObject.slice(0, -1)},"generation":${gen}}`;
+}
+
 function call(kind: Exclude<Kind, "ready">, payload: object): Promise<unknown> {
-	const snapshot = JSON.parse(encode(payload));
-	return ready.promise.then(generation => nativeCall(kind, JSON.stringify({ ...snapshot, generation })));
+	if (generation !== undefined) return nativeCall(kind, encode({ ...payload, generation }));
+	const encoded = encode(payload);
+	return ready.promise.then(gen => nativeCall(kind, withGeneration(encoded, gen)));
 }
 
 const listeners = new Map<string, Set<(data: unknown) => void>>();
@@ -150,9 +176,14 @@ const transport: OmpTransport = {
 	},
 	send(channel: string, ...args: unknown[]): void {
 		diagnostics.calls.sends++;
-		const payload = encode({ channel, args });
+		const encoded = encode({ channel, args });
 		sends = sends
-			.then(() => call("send", JSON.parse(payload)).then(() => void diagnostics.calls.delivered++))
+			.then(() =>
+				(generation !== undefined
+					? nativeCall("send", withGeneration(encoded, generation))
+					: ready.promise.then(gen => nativeCall("send", withGeneration(encoded, gen)))
+				).then(() => void diagnostics.calls.delivered++),
+			)
 			.catch(error => {
 				diagnostics.calls.failed++;
 				note(`send ${channel} failed`, error);
@@ -221,6 +252,7 @@ async function migrateProfile(): Promise<void> {
 // HWND-backed WebView2 handles CSS drag regions, but CSS cannot mark a Windows maximize button.
 // Report only the top row, in client physical pixels (including the page's current zoom).
 function watchCaptionRegions(): void {
+	const RESIZE_SETTLE_MS = 60;
 	const layers =
 		".omp-dialog-overlay,.omp-action-sheet-overlay,[data-sheet-placement],.omp-pop-in,dialog[open],[popover]:popover-open,[role=dialog],[role=menu]";
 	const controls = "button,a,input,textarea,select,[role=button],[role=tab],[contenteditable=true]";
@@ -228,15 +260,37 @@ function watchCaptionRegions(): void {
 	const changes = new MutationObserver(schedule);
 	const watched = new Set<Element>();
 	let frame = 0;
+	let resizeTimer = 0;
 	let sent = "";
 	let sending = false;
 	let dirty = false;
 	let bar: Element | null = null;
+	function cancelResizeTimer(): void {
+		if (!resizeTimer) return;
+		window.clearTimeout(resizeTimer);
+		resizeTimer = 0;
+	}
 	function schedule(): void {
+		cancelResizeTimer();
 		if (sending) dirty = true;
 		else if (!frame) frame = requestAnimationFrame(sync);
 	}
-	const resize = new ResizeObserver(schedule);
+	function scheduleResize(): void {
+		if (frame) {
+			cancelAnimationFrame(frame);
+			frame = 0;
+		}
+		cancelResizeTimer();
+		resizeTimer = window.setTimeout(() => {
+			resizeTimer = 0;
+			schedule();
+		}, RESIZE_SETTLE_MS);
+	}
+	const resize = new ResizeObserver(() => {
+		// If a window resize burst is in flight, let the settle timer coalesce everything together.
+		if (resizeTimer) scheduleResize();
+		else schedule();
+	});
 	function sync(): void {
 		frame = 0;
 		if (!bar?.isConnected) bar = document.querySelector(rowSelector);
@@ -338,11 +392,12 @@ function watchCaptionRegions(): void {
 				sending = false;
 				if (dirty) {
 					dirty = false;
-					schedule();
+					if (resizeTimer) scheduleResize();
+					else schedule();
 				}
 			});
 	}
-	window.addEventListener("resize", schedule);
+	window.addEventListener("resize", scheduleResize);
 	document.addEventListener(
 		"animationend",
 		event => {
@@ -350,6 +405,14 @@ function watchCaptionRegions(): void {
 		},
 		true,
 	);
+	transport.on("window-chrome:state", () => {
+		sent = "";
+		schedule();
+	});
+	transport.on("window-chrome:resize-settled", () => {
+		sent = "";
+		schedule();
+	});
 	transport.on("window-chrome:hover", action => {
 		if (action === "minimize" || action === "maximize" || action === "close")
 			document.documentElement.dataset.captionHover = action;

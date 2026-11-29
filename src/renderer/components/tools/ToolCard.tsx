@@ -90,11 +90,8 @@ const ROW_TARGET = ".omp-tool-summary:not([data-desktop-slot-waiting]), .omp-too
 
 let sliverObserver: ResizeObserver | undefined;
 
-function markSliver(summary: Element): void {
-	summary.toggleAttribute(
-		"data-sliver",
-		summary.clientWidth < TARGET_MIN_PX && summary.scrollWidth > summary.clientWidth,
-	);
+function readSliver(summary: Element): boolean {
+	return summary.clientWidth < TARGET_MIN_PX && summary.scrollWidth > summary.clientWidth;
 }
 
 /**
@@ -108,7 +105,14 @@ export function useSliverGuard(row: RefObject<HTMLElement | null>, text: string)
 		const summary = text ? row.current?.querySelector(ROW_TARGET) : null;
 		if (!summary || typeof ResizeObserver === "undefined") return;
 		sliverObserver ??= new ResizeObserver(entries => {
-			for (const { target } of entries) markSliver(target);
+			// Batch all geometry reads before mutating attributes to prevent read-write layout thrashing
+			// across dozens of tool rows during a window resize.
+			const updates: Array<[Element, boolean]> = [];
+			for (const { target } of entries) {
+				const sliver = readSliver(target);
+				if (target.hasAttribute("data-sliver") !== sliver) updates.push([target, sliver]);
+			}
+			for (const [target, sliver] of updates) target.toggleAttribute("data-sliver", sliver);
 		});
 		sliverObserver.observe(summary);
 		return () => sliverObserver?.unobserve(summary);

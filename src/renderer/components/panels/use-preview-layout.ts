@@ -39,10 +39,21 @@ export function usePreviewLayout(
 					...(web ? { dpr: window.devicePixelRatio } : {}),
 				};
 				const key = JSON.stringify(request);
-				if (web && key === lastLayout) return;
+				if (key === lastLayout) return;
 				lastLayout = key;
 				command(request);
 			});
+		};
+		const onScroll = (event: Event) => {
+			const target = event.target;
+			if (
+				target instanceof Node &&
+				target !== document &&
+				target !== document.documentElement &&
+				!target.contains(element)
+			)
+				return;
+			update();
 		};
 		const resize = new ResizeObserver(update);
 		resize.observe(element);
@@ -57,14 +68,14 @@ export function usePreviewLayout(
 			});
 		}
 		window.addEventListener("resize", update);
-		window.addEventListener("scroll", update, true);
+		window.addEventListener("scroll", onScroll, true);
 		update();
 		return () => {
 			cancelAnimationFrame(frame);
 			resize.disconnect();
 			mutations.disconnect();
 			window.removeEventListener("resize", update);
-			window.removeEventListener("scroll", update, true);
+			window.removeEventListener("scroll", onScroll, true);
 		};
 	}, [surface, web, shown, command]);
 	// Only the panel going away hides the page. Doing it in the effect above sent a zero-size layout on every re-run
