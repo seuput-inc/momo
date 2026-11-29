@@ -60,12 +60,18 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 	error: null,
 
 	applySnapshot: snapshot => {
-		set({
-			config: snapshot.config,
-			revision: snapshot.revision,
-			loaded: true,
-			loading: false,
-			error: null,
+		set(state => {
+			// Strict monotonic revision guard: never roll back orchestration config to an older revision.
+			if (state.loaded && snapshot.revision < state.revision) {
+				return state.loading ? { loading: false } : state;
+			}
+			return {
+				config: snapshot.config,
+				revision: snapshot.revision,
+				loaded: true,
+				loading: false,
+				error: null,
+			};
 		});
 	},
 
@@ -79,11 +85,20 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 		if (get().loaded && !force && !get().error) {
 			return get().config;
 		}
+		const revAtStart = get().revision;
 		set({ loading: true, error: null });
 		try {
 			const res = await api.get();
+			const current = get();
+			if (
+				(current.loaded && res.revision < current.revision) ||
+				(current.revision > revAtStart && res.revision <= revAtStart)
+			) {
+				set({ loading: false });
+				return current.config;
+			}
 			get().applySnapshot(res);
-			return res.config;
+			return get().config;
 		} catch (cause) {
 			set({
 				loaded: true,
@@ -102,11 +117,19 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 		try {
 			const res = await api.update({ config: nextConfig });
 			if (res.ok && res.config) {
-				set({
-					config: res.config,
-					revision: res.revision ?? get().revision + 1,
-					saving: false,
-					error: null,
+				const savedConfig = res.config;
+				set(state => {
+					const nextRev = res.revision ?? state.revision + 1;
+					if (state.loaded && nextRev < state.revision) {
+						return { saving: false, error: null };
+					}
+					return {
+						config: savedConfig,
+						revision: nextRev,
+						loaded: true,
+						saving: false,
+						error: null,
+					};
 				});
 			} else {
 				set({

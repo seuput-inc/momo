@@ -50,6 +50,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly backend?: IpcAgentBackendId;
 	/** Registered account id currently bound to this tab, when selected via accounts. */
 	readonly accountId?: string;
+	/** Optional sub-provider bound to this tab (e.g. OMP/OpenRouter upstream provider). */
+	readonly subProvider?: string | null;
 	/** True while the tab is deferred waiting for the user to register a first account (0 accounts). */
 	readonly needsAccount?: boolean;
 	readonly wslTabTag?: string;
@@ -86,8 +88,9 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 		accountId: string;
 		backend: IpcAgentBackendId;
 		model?: string;
+		subProvider?: string | null;
 		env?: Record<string, string>;
-		/** Set false to stage metadata before `sidecarPool.setTabBackend` triggers `switchBackend`. */
+		/** Set false to stage metadata without triggering a reopen. */
 		reopen?: boolean;
 	}): boolean;
 	/** Local sidecars only: adopt a newly detected non-OMP default backend if this fresh tab was waiting on OMP. */

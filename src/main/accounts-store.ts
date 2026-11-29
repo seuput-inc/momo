@@ -41,7 +41,6 @@ import type {
 import { DEFAULT_AGENT_BACKEND_PREF, parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import {
-	type AccountModelRef,
 	emptyOrchestrationConfig,
 	type OrchestrationConfig,
 	type OrchestrationGetResponse,
@@ -537,6 +536,37 @@ export class AccountsStore {
 				})
 			: null;
 
+		// Migrate and unconditionally scrub any legacy plaintext `account-secrets.json` if present.
+		const legacyPlaintextSecretsPath = path.join(options.userDataDir, "account-secrets.json");
+		if (fs.existsSync(legacyPlaintextSecretsPath)) {
+			try {
+				const raw = JSON.parse(fs.readFileSync(legacyPlaintextSecretsPath, "utf8")) as unknown;
+				if (this.secretFiles && typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+					for (const [id, secret] of Object.entries(raw as Record<string, unknown>)) {
+						if (
+							isSafeSegment(id) &&
+							typeof secret === "string" &&
+							secret.trim().length > 0 &&
+							!this.secretFiles.has(id)
+						) {
+							try {
+								this.secretFiles.save(id, secret.trim());
+							} catch {
+								// If encryption is unavailable, still scrub plaintext below rather than leaving keys unencrypted.
+							}
+						}
+					}
+				}
+			} catch {
+				// Ignore corrupt legacy plaintext file; still remove it below.
+			}
+			try {
+				fs.rmSync(legacyPlaintextSecretsPath, { force: true });
+			} catch {
+				// Best-effort scrub.
+			}
+		}
+
 		const loadedAccounts = loadJsonChecked(this.accountsPath, isValidAccountsFile);
 		const loadedOrchestration = loadJsonChecked(this.orchestrationPath, isValidOrchestrationFile);
 
@@ -696,23 +726,33 @@ export class AccountsStore {
 	}
 
 	/** Resolve a full `(accountId, backend, modelId, subProvider, provider, env)` runtime selection for an enabled account. */
-	resolveAccountSelection(ref: AccountModelRef): ResolvedAccountSelection | undefined {
+	resolveAccountSelection(ref: {
+		accountId: string;
+		modelId?: string;
+		subProvider?: string | null;
+	}): ResolvedAccountSelection | undefined {
 		const account = this.accountsData.accounts.find(item => item.id === ref.accountId && item.enabled);
 		if (!account) return undefined;
+		const resolvedModelId = ref.modelId?.trim() || account.cachedModels[0]?.id || "";
+		if (!resolvedModelId) return undefined;
 		const matchedModel =
 			account.cachedModels.find(
 				model =>
-					model.id === ref.modelId && (ref.subProvider == null || (model.subProvider ?? null) === ref.subProvider),
-			) ?? account.cachedModels.find(model => model.id === ref.modelId);
+					model.id === resolvedModelId &&
+					(ref.subProvider == null || (model.subProvider ?? null) === ref.subProvider),
+			) ?? account.cachedModels.find(model => model.id === resolvedModelId);
 		const subProvider = ref.subProvider ?? matchedModel?.subProvider ?? null;
 		const provider =
 			subProvider ?? matchedModel?.provider ?? (account.backend.kind === "omp" ? "omp" : account.backend.provider);
+		// Only OMP uses `subProvider/modelId` specs; Direct API and Provider CLI runtimes take the provider's raw native model ID.
 		const modelSpec =
-			ref.modelId.includes("/") || !provider || provider === "omp" ? ref.modelId : `${provider}/${ref.modelId}`;
+			account.backend.kind === "omp" && subProvider && !resolvedModelId.includes("/")
+				? `${subProvider}/${resolvedModelId}`
+				: resolvedModelId;
 		return {
 			accountId: account.id,
 			backend: account.backend,
-			modelId: ref.modelId,
+			modelId: resolvedModelId,
 			subProvider,
 			provider,
 			modelSpec,
@@ -1071,34 +1111,39 @@ export class AccountsStore {
 		if (!current) return { ok: false, error: "Account not found" };
 
 		const probe = await this.probeHostFn();
+		// Re-locate by id after await so concurrent remove/reorder never writes to a stale index or resurrects a deleted account.
+		const freshIndex = this.accountsData.accounts.findIndex(account => account.id === id);
+		if (freshIndex < 0) return { ok: false, error: "Account not found" };
+		const latest = this.accountsData.accounts[freshIndex];
+		if (!latest) return { ok: false, error: "Account not found" };
+
 		let nextStatus: AccountStatus;
-		if (current.kind === "provider_cli") {
-			const cliProbe = probe.clis.find(item => ipcBackendsEqual(item.backend, current.backend));
+		if (latest.kind === "provider_cli") {
+			const cliProbe = probe.clis.find(item => ipcBackendsEqual(item.backend, latest.backend));
 			if (!cliProbe?.installed) {
 				nextStatus = { state: "binary_missing" };
-			} else if (current.storage.kind === "managed_cli_home" && current.storage.isolated) {
-				nextStatus = hasIsolatedCliCredentials(current.backend, this.managedDirFor(current.id))
+			} else if (latest.storage.kind === "managed_cli_home" && latest.storage.isolated) {
+				nextStatus = hasIsolatedCliCredentials(latest.backend, this.managedDirFor(latest.id))
 					? { state: "ready" }
 					: { state: "needs_auth" };
 			} else {
 				nextStatus = cliProbe.hasExistingHostLogin ? { state: "ready" } : { state: "needs_auth" };
 			}
-		} else if (current.kind === "direct_api") {
-			nextStatus = this.hasSecret(current.id) ? { state: "ready" } : { state: "needs_auth" };
+		} else if (latest.kind === "direct_api") {
+			nextStatus = this.hasSecret(latest.id) ? { state: "ready" } : { state: "needs_auth" };
 		} else {
 			nextStatus = probe.ompInstalled ? { state: "ready" } : { state: "binary_missing" };
 		}
 
 		const ts = this.now();
 		const updated: RegisteredAccount = {
-			...current,
+			...latest,
 			status: nextStatus,
-			cachedModels:
-				current.cachedModels.length > 0 ? current.cachedModels : defaultModelsForBackend(current.backend),
+			cachedModels: latest.cachedModels.length > 0 ? latest.cachedModels : defaultModelsForBackend(latest.backend),
 			updatedAtMs: ts,
 			lastVerifiedAtMs: ts,
 		};
-		this.accountsData.accounts[index] = updated;
+		this.accountsData.accounts[freshIndex] = updated;
 		this.accountsData.revision += 1;
 		this.persistAccounts();
 		return { ok: true, account: updated, error: null };

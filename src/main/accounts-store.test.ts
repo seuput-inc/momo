@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED, TABS_SET_SELECTION } from "../shared/account-channels";
 import { parseAccountsAddCliStartResponse, parseAccountsListResponse } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF } from "../shared/agent-backend-channels";
-import { registerAccountsIpc } from "./accounts-ipc";
+import { applyTabAccountSelection, registerAccountsIpc } from "./accounts-ipc";
 import { AccountsStore } from "./accounts-store";
 import type { SecretBox } from "./secret-files";
 import { SidecarManager } from "./sidecar";
@@ -345,7 +345,8 @@ describe("AccountsStore", () => {
 });
 
 describe("Zero-account startup deferral (P0-1)", () => {
-	it("defers SidecarManager startup into waiting/needs_account and never spawns OMP when 0 accounts exist", async () => {
+	it("defers SidecarManager startup into waiting/needs_account for fresh, web, restored, and explicit-backend tabs when 0 accounts exist", async () => {
+		// Fresh, web, restored, AND explicit-backend local tabs must all defer when 0 accounts exist.
 		expect(
 			resolveEffectiveBackend(undefined, {
 				fresh: true,
@@ -353,17 +354,42 @@ describe("Zero-account startup deferral (P0-1)", () => {
 				detectedDefault: { kind: "provider_cli", provider: "claude_code" },
 			}),
 		).toBeUndefined();
+		expect(
+			resolveEffectiveBackend(
+				{ kind: "omp" },
+				{
+					fresh: false,
+					web: true,
+					hasRegisteredAccounts: false,
+				},
+			),
+		).toBeUndefined();
+		expect(
+			resolveEffectiveBackend(
+				{ kind: "provider_cli", provider: "codex" },
+				{
+					fresh: false,
+					hasRegisteredAccounts: false,
+				},
+			),
+		).toBeUndefined();
 
 		const ompResolver = vi.fn(async () => ({ ok: false as const, error: "must not be called" }));
 		const sc = new SidecarManager({
 			cwd: os.tmpdir(),
-			fresh: true,
+			fresh: false,
 			deferUntilAccount: true,
 			omp: ompResolver,
 		});
 		expect(sc.needsAccount).toBe(true);
 
 		sc.start();
+		expect(sc.status).toBe("waiting");
+		expect(sc.statusPayload.message).toBe("needs_account");
+		expect(ompResolver).not.toHaveBeenCalled();
+
+		// Even restored tabs calling restart(cwd, resumeSessionPath) must stay deferred when 0 accounts exist.
+		sc.restart(os.tmpdir(), "/tmp/fake-session.jsonl");
 		expect(sc.status).toBe("waiting");
 		expect(sc.statusPayload.message).toBe("needs_account");
 		expect(ompResolver).not.toHaveBeenCalled();
@@ -453,7 +479,7 @@ describe("registerAccountsIpc (P0-3 & P1-8)", () => {
 		expect(busyRes).toEqual({ ok: false, error: "busy" });
 		tabInFlight = false;
 
-		// 3. Cross-backend switch respects setTabBackend returning false.
+		// 3. Cross-backend switch respects setTabBackend returning false and NEVER mutates sidecar before pool accepts.
 		setTabBackendResult = false;
 		const failedSwitch = await setSelection(caller, {
 			tabId: "tab-1",
@@ -461,9 +487,10 @@ describe("registerAccountsIpc (P0-3 & P1-8)", () => {
 			modelId: "gemini-2.5-pro",
 		});
 		expect(failedSwitch).toEqual({ ok: false, error: "Failed to switch tab backend" });
+		expect(applyAccountSelection).not.toHaveBeenCalled();
 		setTabBackendResult = true;
 
-		// 4. Successful cross-backend switch propagates full accountId, model, and decrypted env to sidecar.
+		// 4. Successful cross-backend switch propagates full accountId, raw Direct API model ID (no provider prefix!), and decrypted env.
 		const okSwitch = await setSelection(caller, {
 			tabId: "tab-1",
 			accountId: gemini.account!.id,
@@ -474,7 +501,8 @@ describe("registerAccountsIpc (P0-3 & P1-8)", () => {
 			expect.objectContaining({
 				accountId: gemini.account!.id,
 				backend: { kind: "direct_api", provider: "google" },
-				model: "google/gemini-2.5-pro",
+				model: "gemini-2.5-pro",
+				subProvider: null,
 				env: expect.objectContaining({ GEMINI_API_KEY: "secret-key" }),
 			}),
 		);
@@ -493,5 +521,107 @@ describe("registerAccountsIpc (P0-3 & P1-8)", () => {
 		await updateHandler(caller, { id: personal.account!.id, enabled: false });
 		expect(broadcasts.some(b => b.channel === ACCOUNTS_CHANGED)).toBe(true);
 		expect(broadcasts.some(b => b.channel === ORCHESTRATION_CHANGED)).toBe(true);
+	});
+
+	it("handles tabs.ipcPort.setSelection on deferred first tabs and Rust Core payloads without accountsStore", async () => {
+		const applyAccountSelection = vi.fn(() => true);
+		const setTabBackend = vi.fn(() => true);
+		const deferredSidecar: Partial<SidecarLike> = {
+			status: "waiting",
+			backend: undefined,
+			accountId: undefined,
+			needsAccount: true,
+			applyAccountSelection,
+			rpcClient: null,
+		};
+		const caller = { win: { id: 7 } } as unknown as IpcCaller;
+
+		// Direct API payload from Rust Core (no accountsStore needed after merge) -> raw native model ID `gpt-5.4`.
+		const res = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-first",
+				accountId: "acct_openai_1",
+				backend: { kind: "direct_api", provider: "open_ai" },
+				modelId: "gpt-5.4",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: (_win, id) => (id === "tab-first" ? (deferredSidecar as SidecarLike) : null),
+					setTabBackend,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+				},
+			},
+		);
+		expect(res).toEqual({ ok: true, error: null });
+		expect(setTabBackend).toHaveBeenCalledWith(caller.win, "tab-first", { kind: "direct_api", provider: "open_ai" });
+		expect(applyAccountSelection).toHaveBeenCalledWith(
+			expect.objectContaining({
+				accountId: "acct_openai_1",
+				backend: { kind: "direct_api", provider: "open_ai" },
+				model: "gpt-5.4",
+				subProvider: null,
+			}),
+		);
+
+		// OMP payload keeps `subProvider/modelId`.
+		const ompRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-first",
+				accountId: "acct_omp_1",
+				backend: { kind: "omp" },
+				modelId: "claude-sonnet-4-6",
+				subProvider: "anthropic",
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: (_win, id) => (id === "tab-first" ? (deferredSidecar as SidecarLike) : null),
+					setTabBackend,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+				},
+			},
+		);
+		expect(ompRes).toEqual({ ok: true, error: null });
+		expect(applyAccountSelection).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				accountId: "acct_omp_1",
+				backend: { kind: "omp" },
+				model: "anthropic/claude-sonnet-4-6",
+				subProvider: "anthropic",
+			}),
+		);
+	});
+
+	it("migrates & scrubs legacy plaintext account-secrets.json on load and handles concurrent remove during verify", async () => {
+		const dir = makeTempDir();
+		const legacyPath = path.join(dir, "account-secrets.json");
+		fs.writeFileSync(legacyPath, JSON.stringify({ acct_legacy_1: "legacy-raw-key" }), "utf8");
+
+		const probeGate = Promise.withResolvers<void>();
+		const store = new AccountsStore({
+			userDataDir: dir,
+			secretBox: makeTestSecretBox(true),
+			probeHostFn: async () => {
+				await probeGate.promise;
+				return makeHostProbe({ ompInstalled: true })();
+			},
+		});
+
+		// Legacy plaintext file was scrubbed and migrated into encrypted storage.
+		expect(fs.existsSync(legacyPath)).toBe(false);
+		expect(store.hasSecret("acct_legacy_1")).toBe(true);
+
+		// Removing an account while verify() is awaiting probeHostFn must not crash or resurrect the removed account.
+		const omp = store.addOmp({ label: "OMP Race", mode: "isolated" });
+		const verifyPromise = store.verify(omp.account!.id);
+		store.remove(omp.account!.id);
+		probeGate.resolve();
+		const verifyResult = await verifyPromise;
+		expect(verifyResult).toEqual({ ok: false, error: "Account not found" });
+		expect(store.list().accounts).toEqual([]);
 	});
 });

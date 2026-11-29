@@ -151,7 +151,7 @@ import { hostedSummaries, type SummariesChanged } from "../shared/session-summar
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
-import { registerAccountsIpc } from "./accounts-ipc";
+import { applyTabAccountSelection, registerAccountsIpc, type TabPortSelectionPayload } from "./accounts-ipc";
 import type { AccountsStore } from "./accounts-store";
 import {
 	findChromiumBrowsers,
@@ -262,6 +262,7 @@ import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { appVersion } from "./updater";
 import { type ClientWindow, isWebWindow } from "./web/client-window";
 import type { FileEditReports } from "./web/file-edit-reports";
+import { IPC_POLICY } from "./web/ipc-policy";
 import { type CoreIpcPortCall, callerFromCorePort, type IpcCaller, type IpcRegistry } from "./web/ipc-registry";
 import type { UploadStore } from "./web/uploads";
 import { WebClientWindow } from "./web/web-client-window";
@@ -624,7 +625,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		sidecarPool: deps.sidecarPool,
 		broadcast: (channel, data) => {
 			broadcast(windowManager, channel, data);
-			for (const page of deps.webPages?.() ?? []) if (!page.isDestroyed()) page.webContents.send(channel, data);
+			// Only push to paired web pages when the channel carries an explicit push permission in IPC_POLICY
+			// (`ws-router` enforces that grant per device before any frame leaves the host).
+			const policy = IPC_POLICY[channel as keyof typeof IPC_POLICY];
+			if (policy?.dir === "push" && "permission" in policy && policy.permission) {
+				for (const page of deps.webPages?.() ?? []) if (!page.isDestroyed()) page.webContents.send(channel, data);
+			}
 		},
 	});
 	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
@@ -2331,6 +2337,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const backend = parseIpcAgentBackendId(payload?.backend);
 			if (!win || typeof payload?.tabId !== "string" || !backend) return false;
 			return deps.sidecarPool.setTabBackend(win, payload.tabId, backend);
+		},
+		setSelection: (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const payload = call.args?.[0] as TabPortSelectionPayload | undefined;
+			return applyTabAccountSelection(caller, payload, {
+				accountsStore: deps.accountsStore,
+				sidecarPool: deps.sidecarPool,
+			});
 		},
 		setView: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

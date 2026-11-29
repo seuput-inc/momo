@@ -155,4 +155,23 @@ describe("IPC channel policy", () => {
 			expect(policy.web.trim(), channel).not.toBe("");
 		}
 	});
+
+	it("gates accounts:changed and orchestration:changed push events with the same workspace permission as their read channels", () => {
+		const accountsListPolicy = IPC_POLICY[accountChannels.ACCOUNTS_LIST];
+		const orchGetPolicy = IPC_POLICY[accountChannels.ORCHESTRATION_GET];
+		const accountsChangedPolicy = IPC_POLICY[accountChannels.ACCOUNTS_CHANGED];
+		const orchChangedPolicy = IPC_POLICY[accountChannels.ORCHESTRATION_CHANGED];
+		expect(accountsChangedPolicy).toEqual({
+			dir: "push",
+			mode: "pass",
+			permission: "permission" in accountsListPolicy ? accountsListPolicy.permission : undefined,
+		});
+		expect(orchChangedPolicy).toEqual({
+			dir: "push",
+			mode: "pass",
+			permission: "permission" in orchGetPolicy ? orchGetPolicy.permission : undefined,
+		});
+		expect("permission" in accountsChangedPolicy && accountsChangedPolicy.permission).toBe("workspace");
+		expect("permission" in orchChangedPolicy && orchChangedPolicy.permission).toBe("workspace");
+	});
 });

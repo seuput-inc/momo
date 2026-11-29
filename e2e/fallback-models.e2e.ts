@@ -181,7 +181,11 @@ test("fallback models on the paired phone page: stacked, inside the screen, 44 p
 		await phone.locator("button:visible:has(svg.lucide-menu)").first().tap();
 		await phone.locator('[data-destination="settings"]').first().tap();
 		await phone.locator('[data-settings-section="orchestration"]').tap();
-		const block = phone.locator("#settings-orchestration-fallback, #settings-models-fallback");
+		const phoneAdvanced = phone.locator("#settings-orchestration details").first();
+		if ((await phoneAdvanced.count()) > 0 && !(await phoneAdvanced.evaluate(el => (el as HTMLDetailsElement).open))) {
+			await phoneAdvanced.locator("summary").tap();
+		}
+		const block = phone.locator("#settings-models-fallback");
 		await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 		await expect(phone.locator("html")).toHaveAttribute("data-input", "touch");
 

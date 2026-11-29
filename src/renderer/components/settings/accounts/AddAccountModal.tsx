@@ -26,6 +26,8 @@ interface PendingCliLoginState {
 	authUrl: string | null;
 	label: string;
 	backend: BackendId;
+	/** Account id already created in `needs_auth` state by Rust Core `add-cli-start`, when present. */
+	pendingAccountId: string | null;
 	knownAccountIds: ReadonlySet<string>;
 }
 
@@ -93,20 +95,28 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		};
 	}, [open, probeHost]);
 
-	// While an interactive CLI sign-in is pending, watch the store (and poll) for completion.
+	// While an interactive CLI sign-in is pending, watch the store (and poll) until the account actually reaches `ready`.
 	useEffect(() => {
 		if (!open || !pendingLogin) return;
-		const completed = accounts.find(
-			account =>
-				!pendingLogin.knownAccountIds.has(account.id) &&
-				ipcBackendsEqual(account.backend, pendingLogin.backend) &&
-				account.label === pendingLogin.label,
-		);
-		if (completed) {
+		const matched = pendingLogin.pendingAccountId
+			? accounts.find(account => account.id === pendingLogin.pendingAccountId)
+			: accounts.find(
+					account =>
+						!pendingLogin.knownAccountIds.has(account.id) &&
+						ipcBackendsEqual(account.backend, pendingLogin.backend) &&
+						account.label === pendingLogin.label,
+				);
+		if (matched?.status.state === "ready") {
 			setPendingLogin(null);
-			toast({ variant: "success", message: t("accounts.wizard.added", { label: completed.label }) });
-			onAdded?.(completed.id);
+			toast({ variant: "success", message: t("accounts.wizard.added", { label: matched.label }) });
+			onAdded?.(matched.id);
 			onClose();
+			return;
+		}
+		if (matched?.status.state === "error") {
+			setPendingLogin(null);
+			setError(matched.status.message || t("accounts.wizard.addFailed"));
+			setStep("configure");
 			return;
 		}
 		const timer = setInterval(() => {
@@ -185,6 +195,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 					authUrl: res.authUrl ?? null,
 					label: resolvedLabel,
 					backend: selectedBackend,
+					pendingAccountId: res.account?.id ?? null,
 					knownAccountIds,
 				});
 				setStep("pending");
@@ -192,6 +203,26 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			}
 			if (res.status === "error" || !res.account) {
 				setError(res.error ?? t("accounts.wizard.addFailed"));
+				return;
+			}
+			if (res.account.status.state !== "ready") {
+				if (res.account.status.state === "needs_auth" && res.loginId) {
+					setPendingLogin({
+						loginId: res.loginId,
+						authUrl: res.authUrl ?? null,
+						label: res.account.label,
+						backend: selectedBackend,
+						pendingAccountId: res.account.id,
+						knownAccountIds,
+					});
+					setStep("pending");
+					return;
+				}
+				setError(
+					res.account.status.state === "error"
+						? res.account.status.message
+						: (res.error ?? t("accounts.wizard.addFailed")),
+				);
 				return;
 			}
 			toast({ variant: "success", message: t("accounts.wizard.added", { label: res.account.label }) });

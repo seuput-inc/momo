@@ -285,7 +285,9 @@ export interface SidecarOptions {
 	backend?: IpcAgentBackendId;
 	/** Registered account id bound to this tab (Account-First multi-account isolation). */
 	accountId?: string;
-	/** Per-account isolated environment overrides merged into spawn env (never sent over IPC). */
+	/** Optional sub-provider bound to this tab (e.g. OMP/OpenRouter upstream provider). */
+	subProvider?: string | null;
+	/** Per-account isolated environment overrides merged into spawn env and `sidecar.open` (never sent over IPC). */
 	accountEnv?: Record<string, string>;
 	/**
 	 * When true (clean-slate 0 registered accounts), refuse to open a lane or spawn stock OMP
@@ -864,6 +866,7 @@ export class SidecarManager extends EventEmitter {
 	#resolveBackendToken = 0;
 	#deferUntilAccount: boolean;
 	#accountId: string | undefined;
+	#subProvider: string | null | undefined;
 	#accountEnv: Record<string, string> | undefined;
 	/** The user's own environment turned stock's automatic titles off for this spawn (see AutoTitleSettings). */
 	#titleSuppressed = false;
@@ -894,6 +897,7 @@ export class SidecarManager extends EventEmitter {
 		this.#isNew = options.fresh === true;
 		this.#deferUntilAccount = options.deferUntilAccount === true;
 		this.#accountId = options.accountId;
+		this.#subProvider = options.subProvider;
 		this.#accountEnv = options.accountEnv ? { ...options.accountEnv } : undefined;
 		this.#pendingDefaultBackend =
 			!this.#deferUntilAccount && options.backend === undefined && options.resolveInitialBackend !== undefined;
@@ -930,6 +934,10 @@ export class SidecarManager extends EventEmitter {
 		return this.#accountId;
 	}
 
+	get subProvider(): string | null | undefined {
+		return this.#subProvider;
+	}
+
 	get needsAccount(): boolean {
 		return this.#deferUntilAccount;
 	}
@@ -938,6 +946,7 @@ export class SidecarManager extends EventEmitter {
 		accountId: string;
 		backend: IpcAgentBackendId;
 		model?: string;
+		subProvider?: string | null;
 		env?: Record<string, string>;
 		reopen?: boolean;
 	}): boolean {
@@ -950,14 +959,20 @@ export class SidecarManager extends EventEmitter {
 			(prevBackend.kind !== "omp" &&
 				selection.backend.kind !== "omp" &&
 				prevBackend.provider !== selection.backend.provider);
-		const accountChanged = this.#accountId !== undefined && this.#accountId !== selection.accountId;
+		const accountChanged = this.#accountId !== selection.accountId;
+		const modelChanged = selection.model !== undefined && this.#options.model !== selection.model;
+		const subProviderChanged =
+			selection.subProvider !== undefined && (this.#subProvider ?? null) !== (selection.subProvider ?? null);
 		const nextEnv = selection.env ? { ...selection.env } : undefined;
+		const envChanged = JSON.stringify(this.#accountEnv ?? null) !== JSON.stringify(nextEnv ?? null);
 
 		this.#accountId = selection.accountId;
+		this.#subProvider = selection.subProvider ?? null;
 		this.#accountEnv = nextEnv;
 		this.#options = {
 			...this.#options,
 			accountId: selection.accountId,
+			subProvider: selection.subProvider ?? null,
 			accountEnv: nextEnv,
 			...(selection.model !== undefined ? { model: selection.model } : {}),
 		};
@@ -966,7 +981,14 @@ export class SidecarManager extends EventEmitter {
 		}
 		this.#deferUntilAccount = false;
 
-		if (wasDeferred || backendChanged || accountChanged || !this.#opened) {
+		if (
+			wasDeferred ||
+			backendChanged ||
+			accountChanged ||
+			envChanged ||
+			!this.#opened ||
+			((modelChanged || subProviderChanged) && this.#status !== "ready")
+		) {
 			this.switchBackend(selection.backend);
 			if (!this.#opened) this.start();
 			return true;
@@ -1163,8 +1185,13 @@ export class SidecarManager extends EventEmitter {
 					itemsFile: options.itemsFile,
 					bridge: Boolean(options.bridgeDir),
 					...(options.backend ? { backend: options.backend } : {}),
+					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
+					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
+					...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0
+						? { isolatedEnv: this.#accountEnv }
+						: {}),
 					...(options.directApi ? { directApi: options.directApi } : {}),
 					...(options.wslProject ? { wslProject: options.wslProject } : {}),
 					...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
@@ -2289,7 +2316,8 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (cwd) this.#options = { ...this.#options, cwd };
 		if (this.#disposed) return;
-		if (this.#deferUntilAccount && !resumeSessionPath) {
+		if (this.#deferUntilAccount) {
+			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
 			this.#setStatus("waiting", { message: "needs_account" });
 			return;
 		}

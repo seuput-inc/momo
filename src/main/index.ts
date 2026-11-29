@@ -1143,6 +1143,7 @@ const appStartup = app.whenReady().then(async () => {
 		bridgeDir,
 		hasRegisteredAccounts: () => accountsStore.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsStore.defaultCoordinatorSelection(),
+		resolveAccountSelection: ref => accountsStore.resolveAccountSelection(ref),
 		defaultBackend: () =>
 			accountsStore.defaultCoordinatorBackend() ??
 			(accountsStore.hasEnabledAccounts()
@@ -1298,7 +1299,20 @@ const appStartup = app.whenReady().then(async () => {
 		);
 	};
 	sidecarPool = new SidecarPool(
-		(cwd, kind, fresh, device, tabId, web, botChat, parent, restoredWslTag, backend, resumeHandle) => {
+		(
+			cwd,
+			kind,
+			fresh,
+			device,
+			tabId,
+			web,
+			botChat,
+			parent,
+			restoredWslTag,
+			backend,
+			resumeHandle,
+			restoredAccount,
+		) => {
 			if (!device)
 				return createLocalSidecar(
 					cwd,
@@ -1312,6 +1326,7 @@ const appStartup = app.whenReady().then(async () => {
 					restoredWslTag,
 					backend,
 					resumeHandle,
+					restoredAccount,
 				);
 			// The host runs its own health check, session-kind record and bridge probe; only the probe's verdict comes
 			// back, for this machine's toast (no record and no repair here: the host keeps and repairs its own).

@@ -91,14 +91,20 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 	selectionByTab: {},
 
 	applySnapshot: snapshot => {
-		set(state => ({
-			accounts: snapshot.accounts,
-			revision: snapshot.revision,
-			loaded: true,
-			loading: false,
-			error: null,
-			selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
-		}));
+		set(state => {
+			// Strict monotonic revision guard: a stale older snapshot must NEVER overwrite a newer mutation/deletion.
+			if (state.loaded && snapshot.revision < state.revision) {
+				return state.loading ? { loading: false } : state;
+			}
+			return {
+				accounts: snapshot.accounts,
+				revision: snapshot.revision,
+				loaded: true,
+				loading: false,
+				error: null,
+				selectionByTab: pruneSelectionByTab(state.selectionByTab, snapshot.accounts),
+			};
+		});
 	},
 
 	load: async (force = false) => {
@@ -111,11 +117,20 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 		if (get().loaded && !force && !get().error) {
 			return get().accounts;
 		}
+		const revAtStart = get().revision;
 		set({ loading: true, error: null });
 		try {
 			const result = await api.list();
+			const current = get();
+			if (
+				(current.loaded && result.revision < current.revision) ||
+				(current.revision > revAtStart && result.revision <= revAtStart)
+			) {
+				set({ loading: false });
+				return current.accounts;
+			}
 			get().applySnapshot(result);
-			return result.accounts;
+			return get().accounts;
 		} catch (cause) {
 			set({
 				loading: false,
@@ -176,14 +191,17 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
 		ensureAccountsSync();
+		const revBefore = get().revision;
 		const response = await api.update(request);
 		if (response.ok && response.account) {
 			const updated = response.account;
 			set(state => {
+				if (state.revision > revBefore) return state;
 				const nextAccounts = state.accounts.map(item => (item.id === updated.id ? updated : item));
 				return {
 					accounts: nextAccounts,
 					revision: state.revision + 1,
+					loaded: true,
 					selectionByTab: pruneSelectionByTab(state.selectionByTab, nextAccounts),
 				};
 			});
@@ -195,13 +213,18 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
 		ensureAccountsSync();
+		const revBefore = get().revision;
 		const response = await api.verify({ id });
 		if (response.ok && response.account) {
 			const verified = response.account;
-			set(state => ({
-				accounts: state.accounts.map(item => (item.id === verified.id ? verified : item)),
-				revision: state.revision + 1,
-			}));
+			set(state => {
+				if (state.revision > revBefore) return state;
+				return {
+					accounts: state.accounts.map(item => (item.id === verified.id ? verified : item)),
+					revision: state.revision + 1,
+					loaded: true,
+				};
+			});
 		}
 		return response;
 	},
@@ -210,13 +233,16 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 		const api = accountsApi();
 		if (!api) return { ok: false, error: "Accounts API unavailable" };
 		ensureAccountsSync();
+		const revBefore = get().revision;
 		const response = await api.remove({ id });
 		if (response.ok) {
 			set(state => {
+				if (state.revision > revBefore) return state;
 				const nextAccounts = state.accounts.filter(item => item.id !== id);
 				return {
 					accounts: nextAccounts,
 					revision: state.revision + 1,
+					loaded: true,
 					selectionByTab: pruneSelectionByTab(state.selectionByTab, nextAccounts),
 				};
 			});

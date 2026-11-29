@@ -134,7 +134,7 @@ export interface LocalSidecarDeps {
 	/** Saved default execution backend for new local tabs when none is specified explicitly. */
 	defaultBackend?: () => IpcAgentBackendId | undefined;
 	/**
-	 * Resolved Coordinator default selection (`accountId`, `backend`, `modelSpec`, isolated `env`)
+	 * Resolved Coordinator default selection (`accountId`, `backend`, `modelSpec`, `subProvider`, isolated `env`)
 	 * from `AccountsStore` / `OrchestrationConfig` for new local tabs.
 	 */
 	defaultCoordinatorSelection?: () =>
@@ -142,6 +142,20 @@ export interface LocalSidecarDeps {
 				accountId: string;
 				backend: IpcAgentBackendId;
 				modelSpec: string;
+				subProvider: string | null;
+				env: Record<string, string>;
+		  }
+		| undefined;
+	/**
+	 * Resolves a restored tab's persisted `accountId` (with optional `model`/`subProvider`) back into
+	 * its backend, model spec, subProvider, and isolated env overrides.
+	 */
+	resolveAccountSelection?: (ref: { accountId: string; modelId?: string; subProvider?: string | null }) =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				subProvider: string | null;
 				env: Record<string, string>;
 		  }
 		| undefined;
@@ -176,6 +190,12 @@ export function deviceLanguage(): string | undefined {
  * `origin`: the paired device a host tab serves (absent for this machine's own tabs). `web`: a tab the phone page
  * owns. Neither is told where this computer's control socket is (`controlEnvFor`).
  */
+export interface RestoredTabAccountSpec {
+	accountId?: string;
+	model?: string;
+	subProvider?: string | null;
+}
+
 export type LocalSidecarFactory = (
 	cwd: string,
 	kind: "agent" | "chat",
@@ -188,6 +208,7 @@ export type LocalSidecarFactory = (
 	restoredWslTag?: string | null,
 	backend?: IpcAgentBackendId,
 	resumeHandle?: unknown,
+	restoredAccount?: RestoredTabAccountSpec,
 ) => SidecarManager;
 
 /** What the factory hands the coordinator: the status to overlay, and the bridge's autopilot frames. */
@@ -213,36 +234,64 @@ export function resolveEffectiveBackend(
 		hasRegisteredAccounts?: boolean;
 	},
 ): IpcAgentBackendId | undefined {
+	// Strict 0-account gate for ALL local tabs (fresh, restored, web, explicit-backend):
+	// never collapse or fall through into stock OMP while zero accounts are enabled.
+	if (opts.hasRegisteredAccounts === false && !opts.origin) return undefined;
 	if (explicit) return explicit;
 	if (!opts.fresh || opts.origin || opts.web || opts.botChat) return undefined;
-	if (opts.hasRegisteredAccounts === false) return undefined;
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 
 export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory {
 	const { bridgeDir, bridgeHealth, sessionKinds } = deps;
 	let reportedPriorityFailure = false;
-	return (cwd, kind, fresh, origin, web, botChat, itemWorkerTab, parent, restoredWslTag, backend, resumeHandle) => {
+	return (
+		cwd,
+		kind,
+		fresh,
+		origin,
+		web,
+		botChat,
+		itemWorkerTab,
+		parent,
+		restoredWslTag,
+		backend,
+		resumeHandle,
+		restoredAccount,
+	) => {
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
 		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
+		const deferUntilAccount = hasRegisteredAccounts === false && !origin;
+		const restoredSelection =
+			!deferUntilAccount && restoredAccount?.accountId
+				? deps.resolveAccountSelection?.({
+						accountId: restoredAccount.accountId,
+						modelId: restoredAccount.model,
+						subProvider: restoredAccount.subProvider ?? null,
+					})
+				: undefined;
 		const coordinatorSelection =
-			hasRegisteredAccounts === false || !fresh || origin || web || botChat || backend
+			deferUntilAccount || restoredSelection || origin || botChat || backend
 				? undefined
-				: deps.defaultCoordinatorSelection?.();
-		const savedDefault = coordinatorSelection?.backend ?? deps.defaultBackend?.();
-		const detectedDefault =
-			hasRegisteredAccounts === false ? undefined : (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
-		const effectiveBackend = resolveEffectiveBackend(backend, {
-			fresh,
-			origin,
-			web,
-			botChat,
-			savedDefault,
-			detectedDefault,
-			hasRegisteredAccounts,
-		});
-		const deferUntilAccount =
-			hasRegisteredAccounts === false && !effectiveBackend && fresh && !origin && !web && !botChat;
+				: fresh || web
+					? deps.defaultCoordinatorSelection?.()
+					: undefined;
+		const activeSelection = restoredSelection ?? coordinatorSelection;
+		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
+		const detectedDefault = deferUntilAccount
+			? undefined
+			: (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
+		const effectiveBackend = deferUntilAccount
+			? undefined
+			: resolveEffectiveBackend(backend ?? restoredSelection?.backend, {
+					fresh,
+					origin,
+					web,
+					botChat,
+					savedDefault,
+					detectedDefault,
+					hasRegisteredAccounts,
+				});
 		const resolveInitialBackend =
 			!deferUntilAccount &&
 			effectiveBackend === undefined &&
@@ -283,16 +332,17 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					return (await deps.botSessionFree?.(path).catch(() => "owned" as const)) ?? "owned";
 				}
 			: deps.sessionFree;
+		const effectiveAccountId = activeSelection?.accountId ?? restoredAccount?.accountId;
+		const effectiveModel = activeSelection?.modelSpec ?? restoredAccount?.model;
+		const effectiveSubProvider =
+			activeSelection !== undefined ? activeSelection.subProvider : (restoredAccount?.subProvider ?? undefined);
 		const sc: SidecarManager = new SidecarManager({
 			...(effectiveBackend ? { backend: effectiveBackend } : {}),
 			...(deferUntilAccount ? { deferUntilAccount: true } : {}),
-			...(coordinatorSelection
-				? {
-						accountId: coordinatorSelection.accountId,
-						model: coordinatorSelection.modelSpec,
-						accountEnv: coordinatorSelection.env,
-					}
-				: {}),
+			...(!deferUntilAccount && effectiveAccountId ? { accountId: effectiveAccountId } : {}),
+			...(!deferUntilAccount && effectiveModel ? { model: effectiveModel } : {}),
+			...(!deferUntilAccount && effectiveSubProvider !== undefined ? { subProvider: effectiveSubProvider } : {}),
+			...(!deferUntilAccount && activeSelection?.env ? { accountEnv: activeSelection.env } : {}),
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined ? { resumeHandle } : {}),
 			itemWorkerTab,

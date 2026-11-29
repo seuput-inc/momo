@@ -731,6 +731,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[ORCHESTRATION_GET]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ORCHESTRATION_UPDATE]: { dir: "invoke", permission: "settings-write", mode: "pass" },
 	[TABS_SET_SELECTION]: { dir: "invoke", permission: "workspace", mode: "pass" },
-	[ACCOUNTS_CHANGED]: { dir: "push", mode: "pass" },
-	[ORCHESTRATION_CHANGED]: { dir: "push", mode: "pass" },
+	// Same workspace authorization as `accounts:list` / `orchestration:get` so unauthorized web pages never receive account or orchestration snapshots.
+	[ACCOUNTS_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
+	[ORCHESTRATION_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
 };

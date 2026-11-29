@@ -130,6 +130,7 @@ export type SidecarFactory = (
 	restoredWslTag?: string | null,
 	backend?: IpcAgentBackendId,
 	resumeHandle?: unknown,
+	restoredAccount?: { accountId?: string; model?: string; subProvider?: string | null },
 ) => SidecarLike;
 
 function forwardToWindow(win: ClientWindow, channel: string, data: unknown): void {
@@ -824,6 +825,16 @@ export class SidecarPool {
 				const cwd = item.cwd as string;
 				// One spelling per directory: the sidecar reports its realpath'd cwd.
 				const botChat = this.#acquiring.get(tab)?.botChat;
+				const restoredAccount =
+					typeof item.accountId === "string" ||
+					typeof item.model === "string" ||
+					typeof item.subProvider === "string"
+						? {
+								...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
+								...(typeof item.model === "string" ? { model: item.model } : {}),
+								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
+							}
+						: undefined;
 				const sidecar = this.#factory(
 					device ? cwd : canonicalCwd(cwd),
 					item.kind as "agent" | "chat",
@@ -836,6 +847,7 @@ export class SidecarPool {
 					item.restorePending === true ? ((item.wslTabTag as string | null) ?? null) : undefined,
 					(item.backend as IpcAgentBackendId | null) ?? undefined,
 					item.resumeHandle ?? undefined,
+					restoredAccount,
 				);
 				const status = sidecar.status;
 				// Before anything can start it: the gate must be in place for the first `ready`.
@@ -854,7 +866,11 @@ export class SidecarPool {
 				this.#hold(tab, sidecar, win, device, false);
 				this.#wireLight(tab, sidecar);
 				if (!device) this.summaries?.track(sidecar);
-				return { status, ...(sidecar.backend ? { backend: sidecar.backend } : {}) };
+				return {
+					status,
+					...(sidecar.backend ? { backend: sidecar.backend } : {}),
+					...(sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+				};
 			}
 			case "switchBackend": {
 				const handle = this.#handles.get(tab);

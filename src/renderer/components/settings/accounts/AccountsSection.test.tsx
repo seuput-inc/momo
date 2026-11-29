@@ -291,4 +291,155 @@ describe("AccountsSection", () => {
 		expect(useAccountsStore.getState().accounts[0]?.enabled).toBe(false);
 		expect(useAccountsStore.getState().selectionByTab["tab-1"]).toBeUndefined();
 	});
+
+	it("keeps AddAccountModal open on pending+needs_auth until the account actually reaches ready", async () => {
+		const pendingAcct: RegisteredAccount = {
+			id: "acct_cli_pending_1",
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+			label: "Claude Code",
+			enabled: true,
+			identity: null,
+			storage: { kind: "managed_cli_home", isolated: true },
+			customBaseUrl: null,
+			cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+			status: { state: "needs_auth" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: null,
+		};
+		let currentAccounts: RegisteredAccount[] = [];
+		let currentRev = 1;
+		const addCliStart = vi.fn(async () => {
+			currentAccounts = [pendingAcct];
+			currentRev = 2;
+			return {
+				loginId: "login_rust_99",
+				account: pendingAcct,
+				authUrl: "https://example.invalid/oauth/device",
+				status: "pending" as const,
+				error: null,
+			};
+		});
+		const addCliCancel = vi.fn(async () => ({ ok: true }));
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(async () => ({ accounts: currentAccounts, revision: currentRev })),
+				probeHost: vi.fn(async () => ({
+					clis: [
+						{
+							backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+							installed: true,
+							version: "2.0.0",
+							hasExistingHostLogin: false,
+						},
+					],
+					ompInstalled: false,
+					ompVersion: null,
+				})),
+				addCliStart,
+				addCliCancel,
+			},
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+
+		// Start fresh CLI login that returns pending + needs_auth account.
+		await act(async () => {
+			(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {
+			(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {
+			(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {});
+
+		// Modal MUST remain open in pending state while account is still `needs_auth`!
+		expect(document.body.querySelector('[role="dialog"] [data-add-account-step="pending"]')).not.toBeNull();
+		expect(document.body.querySelector("[data-wizard-auth-url-text]")?.textContent).toBe(
+			"https://example.invalid/oauth/device",
+		);
+		expect(document.body.querySelector("[data-wizard-cancel-pending]")).not.toBeNull();
+
+		// Once the account actually transitions to `ready`, the modal closes cleanly (`role="dialog"` disappears).
+		await act(async () => {
+			useAccountsStore.getState().applySnapshot({
+				accounts: [{ ...pendingAcct, status: { state: "ready" } }],
+				revision: 3,
+			});
+		});
+		await act(async () => {});
+		expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+	});
+
+	it("enforces monotonic revision guard (rev 2 -> rev 1) so stale responses never resurrect deleted accounts", async () => {
+		const acctA: RegisteredAccount = {
+			id: "acct_a",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "anthropic" },
+			label: "Anthropic A",
+			enabled: true,
+			identity: null,
+			storage: { kind: "encrypted_secret" },
+			customBaseUrl: null,
+			cachedModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "anthropic" }],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		const acctB: RegisteredAccount = {
+			...acctA,
+			id: "acct_b",
+			label: "Anthropic B",
+		};
+		const slowLoad = Promise.withResolvers<{ accounts: RegisteredAccount[]; revision: number }>();
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(() => slowLoad.promise),
+				remove: vi.fn(async () => ({ ok: true, clearedRoles: [], error: null })),
+			},
+			orchestration: {
+				get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
+			},
+		});
+
+		// Seed at rev 1 with [A, B], start a slow rev-1 refresh, then delete B -> rev 2.
+		useAccountsStore.getState().applySnapshot({ accounts: [acctA, acctB], revision: 1 });
+		const slowLoadPromise = useAccountsStore.getState().load(true);
+		await useAccountsStore.getState().removeAccount("acct_b");
+		expect(useAccountsStore.getState().revision).toBe(2);
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_a"]);
+
+		// Stale rev-1 response arrives late -> MUST NOT resurrect acct_b!
+		slowLoad.resolve({ accounts: [acctA, acctB], revision: 1 });
+		await slowLoadPromise;
+		expect(useAccountsStore.getState().revision).toBe(2);
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_a"]);
+
+		// Direct stale push (rev 1 < rev 2) also ignored for both accounts and orchestration stores.
+		useAccountsStore.getState().applySnapshot({ accounts: [acctA, acctB], revision: 1 });
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_a"]);
+
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_a", modelId: "claude-sonnet-4-6", subProvider: null },
+			},
+			revision: 2,
+		});
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_b", modelId: "claude-sonnet-4-6", subProvider: null },
+			},
+			revision: 1,
+		});
+		expect(useOrchestrationStore.getState().revision).toBe(2);
+		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_a");
+	});
 });
