@@ -15,7 +15,13 @@ import { UUID } from "builder-util-runtime";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { AGENT_DESKTOP_SERVER } from "../../resources/gui-bridge/modes/computer-use-contracts";
-import { assembleBundle, RESOURCE_COPIES, TAURI_COPIES } from "../../scripts/package-mac";
+import {
+	assembleBundle,
+	RESOURCE_COPIES,
+	rootRequirementArgs,
+	signBundle,
+	TAURI_COPIES,
+} from "../../scripts/package-mac";
 import { UPDATE_ASSETS } from "./update-release";
 
 interface BuilderConfig {
@@ -987,6 +993,56 @@ describe("mac bundle configs", () => {
 			};
 			expect(pin.commonName).toBe("Momo Code Signing");
 			expect(pin.certificateSha1).toMatch(/^[0-9a-f]{40}$/);
+		});
+
+		it("pins certificate root designated requirement on shell and app bundle for SHA-1 identities, never ad hoc or helpers", async () => {
+			const pin = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/mac-signing.json"), "utf8")) as {
+				certificateSha1: string;
+			};
+			const upperSha1 = pin.certificateSha1.toUpperCase();
+			const expectedReq = `-r=designated => identifier "com.seuput.momo" and certificate root = H"${pin.certificateSha1}"`;
+
+			expect(rootRequirementArgs(upperSha1)).toEqual([expectedReq]);
+			expect(rootRequirementArgs(pin.certificateSha1)).toEqual([expectedReq]);
+			expect(rootRequirementArgs("-")).toEqual([]);
+			expect(rootRequirementArgs("Momo Code Signing")).toEqual([]);
+
+			const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "momo-sign-bundle-"));
+			try {
+				const app = path.join(dir, "Momo.app");
+				const resources = path.join(app, "Contents", "Resources");
+				const macos = path.join(app, "Contents", "MacOS");
+				await fs.promises.mkdir(path.join(resources, "ai-memory-bin"), { recursive: true });
+				await fs.promises.mkdir(macos, { recursive: true });
+				// 64-bit Mach-O magic so `machOFiles` picks up helper binaries under Contents/Resources.
+				const machoStub = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]);
+				const helperBin = path.join(resources, "ai-memory-bin", "ai-memory");
+				const shellBin = path.join(macos, "momo-shell");
+				await fs.promises.writeFile(helperBin, machoStub);
+				await fs.promises.writeFile(shellBin, machoStub);
+
+				// Pinned 40-hex SHA-1 identity: root requirement on shell + app bundle, never on loose helpers.
+				const pinnedCalls: string[][] = [];
+				signBundle(app, upperSha1, "/tmp/test.keychain-db", args => pinnedCalls.push(args));
+				const helperCall = pinnedCalls.find(args => args.at(-1) === helperBin);
+				const shellCall = pinnedCalls.find(args => args.at(-1) === shellBin);
+				const appCall = pinnedCalls.find(args => args.at(-1) === app && !args.includes("--verify"));
+				expect(helperCall).toBeDefined();
+				expect(helperCall?.some(arg => arg.startsWith("-r="))).toBe(false);
+				expect(shellCall).toContain("--identifier");
+				expect(shellCall).toContain("com.seuput.momo");
+				expect(shellCall).toContain(expectedReq);
+				expect(appCall).toContain(expectedReq);
+
+				// Ad-hoc identity "-": never passes `-r=`.
+				const adHocCalls: string[][] = [];
+				signBundle(app, "-", null, args => adHocCalls.push(args));
+				expect(adHocCalls.some(args => args.some(arg => arg.startsWith("-r=")))).toBe(false);
+				expect(adHocCalls.find(args => args.at(-1) === shellBin)).toContain("com.seuput.momo");
+				expect(adHocCalls.find(args => args.at(-1) === app && !args.includes("--verify"))).toBeDefined();
+			} finally {
+				await fs.promises.rm(dir, { recursive: true, force: true });
+			}
 		});
 	});
 

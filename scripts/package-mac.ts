@@ -212,13 +212,31 @@ export function machOFiles(dir: string): string[] {
 	return found.sort((a, b) => b.split(path.sep).length - a.split(path.sep).length);
 }
 
+const SHA1_IDENTITY = /^[0-9a-fA-F]{40}$/;
+
+/**
+ * Designated requirement binding the main shell binary and app bundle to the pinned certificate's root SHA-1.
+ * OpenSSL self-signed certificates otherwise default to `certificate leaf = H"…"`, whereas Momo's release check and
+ * keychain/privacy-grant verification pin `certificate root = H"…"` (matching `scripts/shell-move/resign-mac.sh`).
+ * Ad-hoc (`"-"`) and non-SHA-1 identities omit `-r=`.
+ */
+export function rootRequirementArgs(identity: string, identifier: string = bundle.APP_ID): string[] {
+	if (!SHA1_IDENTITY.test(identity)) return [];
+	return [`-r=designated => identifier "${identifier}" and certificate root = H"${identity.toLowerCase()}"`];
+}
+
 function codesign(args: string[]): void {
 	const run = spawnSync("/usr/bin/codesign", args, { encoding: "utf8" });
 	if (run.status !== 0) fail(`codesign ${args.join(" ")} failed: ${run.stderr || run.error}`);
 }
 
 /** Sign `app` inside out with the identity `withSigningIdentity` hands over. */
-export function signBundle(app: string, identity: string, keychain: string | null): void {
+export function signBundle(
+	app: string,
+	identity: string,
+	keychain: string | null,
+	exec: (args: string[]) => void = codesign,
+): void {
 	const options = [
 		"--force",
 		"--options",
@@ -243,22 +261,23 @@ export function signBundle(app: string, identity: string, keychain: string | nul
 	const vendor = path.join(contents, "Resources", "preview-browser");
 	for (const dir of [path.join(contents, "Resources"), ...(hasCef ? [bundle.frameworkRoot(framework)] : [])]) {
 		for (const file of machOFiles(dir)) {
-			if (file !== frameworkExecutable && !file.startsWith(`${vendor}${path.sep}`)) codesign([...options, file]);
+			if (file !== frameworkExecutable && !file.startsWith(`${vendor}${path.sep}`)) exec([...options, file]);
 		}
 	}
-	if (hasCef) codesign([...options, framework]);
+	if (hasCef) exec([...options, framework]);
 	for (const prefix of hasCef ? bundle.HELPER_PREFIXES : []) {
 		for (const helper of bundle.HELPERS) {
-			codesign([...options, path.join(contents, "Frameworks", `${bundle.helperName(prefix, helper)}.app`)]);
+			exec([...options, path.join(contents, "Frameworks", `${bundle.helperName(prefix, helper)}.app`)]);
 		}
 	}
 	// The shell is a code object of its own inside Contents/MacOS (only the CFBundleExecutable is sealed with the app):
 	// its identifier is the bundle's, so the requirement of the keychain item Electron made (`identifier
 	// "com.seuput.momo" and certificate root = …`) holds for the process that reads it. The launcher is the app's
 	// own executable, signed with the app.
-	codesign([...options, "--identifier", bundle.APP_ID, path.join(contents, "MacOS", bundle.SHELL)]);
-	codesign([...options, app]);
-	codesign(["--verify", "--deep", "--strict", "--verbose=2", app]);
+	const rootReq = rootRequirementArgs(identity);
+	exec([...options, "--identifier", bundle.APP_ID, ...rootReq, path.join(contents, "MacOS", bundle.SHELL)]);
+	exec([...options, ...rootReq, app]);
+	exec(["--verify", "--deep", "--strict", "--verbose=2", app]);
 }
 
 /**
