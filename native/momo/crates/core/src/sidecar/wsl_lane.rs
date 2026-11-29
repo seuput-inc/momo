@@ -12,7 +12,12 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, io, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -164,9 +169,32 @@ impl Sink {
 }
 struct Request {
     seq: u64,
+    outer_id: Option<String>,
     value: Value,
     reply: StockReply,
 }
+const MAX_PROMPT_IDS: usize = 32;
+
+/// Bounded guest-wire-id -> host-outer-id (`gui-m-*`) table so WSL `prompt_result` frames map back
+/// to the host's pending-start token without leaking unbounded entries.
+#[derive(Default)]
+struct PromptIds(VecDeque<(String, String)>);
+
+impl PromptIds {
+    fn remember(&mut self, guest_id: String, outer_id: String) {
+        self.0.retain(|(g, _)| g != &guest_id);
+        if self.0.len() >= MAX_PROMPT_IDS {
+            self.0.pop_front();
+        }
+        self.0.push_back((guest_id, outer_id));
+    }
+
+    fn take(&mut self, guest_id: &str) -> Option<String> {
+        let pos = self.0.iter().position(|(g, _)| g == guest_id)?;
+        self.0.remove(pos).map(|(_, outer)| outer)
+    }
+}
+
 pub(super) struct Active {
     requests: mpsc::Sender<Request>,
     stop: watch::Sender<bool>,
@@ -175,15 +203,23 @@ pub(super) struct Active {
 }
 impl Active {
     pub fn request(&self, seq: u64, command: &serde_json::value::RawValue, reply: StockReply) {
-        let Some(value) = serde_json::from_str(command.get())
-            .ok()
-            .as_ref()
-            .and_then(boundary::command)
-        else {
+        let Ok(raw) = serde_json::from_str::<Value>(command.get()) else {
             let _ = reply.send(Err(denied()));
             return;
         };
-        if let Err(e) = self.requests.try_send(Request { seq, value, reply }) {
+        let Some(value) = boundary::command(&raw) else {
+            let _ = reply.send(Err(denied()));
+            return;
+        };
+        let outer_id = boundary::token(&raw["id"])
+            .filter(|id| id.starts_with("gui-m-"))
+            .map(str::to_owned);
+        if let Err(e) = self.requests.try_send(Request {
+            seq,
+            outer_id,
+            value,
+            reply,
+        }) {
             let _ = e.into_inner().reply.send(Err(denied()));
         }
     }
@@ -577,6 +613,7 @@ async fn serve(
     cancel: &mut watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut pending: HashMap<String, Request> = HashMap::new();
+    let mut prompt_ids = PromptIds::default();
     let mut last_assistant = None;
     loop {
         let writer = slot.as_mut().ok_or_else(unavailable)?;
@@ -590,7 +627,12 @@ async fn serve(
                 let id = format!("{}-{}",writer.spawn_id(),req.seq);
                 req.value["id"] = id.as_str().into();
                 write(&mut peer.stdin, &req.value).await?;
-                if req.value["type"] == "prompt" { last_assistant = None; }
+                if req.value["type"] == "prompt" {
+                    last_assistant = None;
+                    if let Some(outer) = req.outer_id.as_ref() {
+                        prompt_ids.remember(id.clone(), outer.clone());
+                    }
+                }
                 pending.insert(id,req);
             }
             v = peer.frames.recv() => {
@@ -600,8 +642,13 @@ async fn serve(
                         let Some(id) = v["id"].as_str() else { continue; };
                         let Some(req) = pending.remove(id) else { continue; };
                         if req.reply.is_closed() { continue; }
-                        if v["command"] != req.value["type"] || v["success"] != true { let _ = req.reply.send(Err(denied())); continue; }
-                        let mut out = json!({"type":"response","command":req.value["type"],"success":true,"id":format!("gui-{}",req.seq)});
+                        if v["command"] != req.value["type"] || v["success"] != true {
+                            prompt_ids.take(id);
+                            let _ = req.reply.send(Err(denied()));
+                            continue;
+                        }
+                        let response_id = req.outer_id.unwrap_or_else(|| format!("gui-{}", req.seq));
+                        let mut out = json!({"type":"response","command":req.value["type"],"success":true,"id":response_id});
                         match v["command"].as_str() {
                             Some("get_state") => out = guest_state::project(writer, directory, &v, id, req.seq).map_err(|_| unavailable())?,
                             Some("get_messages") => out["data"] = json!({"messages":boundary::messages(&v["data"]["messages"]).ok_or_else(unavailable)?}),
@@ -611,6 +658,11 @@ async fn serve(
                         sink.post(Notice::Answer(req.seq,out,req.reply)).await?;
                     }
                     Some("host_tool_call") => { if let Some(out) = boundary::host_tool(&v) { write(&mut peer.stdin,&out).await?; } }
+                    Some("prompt_result") => {
+                        if let Some(out) = boundary::prompt_result(&v, |guest_id| prompt_ids.take(guest_id)) {
+                            sink.post(Notice::Frame(out)).await?;
+                        }
+                    }
                     Some("message_end") => {
                         if let Some(out) = boundary::event(&v) {
                             if v["message"]["role"] == "assistant" { last_assistant = Some(v["message"].clone()); }
@@ -667,5 +719,23 @@ mod tests {
     async fn recovering_a_pending_tab_without_a_reservation_never_chooses_a_guest() {
         let p: Project = serde_json::from_value(json!({"profile":"unreadable","bridgeDir":"package","tabTag":"tag","resumePending":true})).unwrap();
         assert!(matches!(p.prepare("worktree", None).await, Ok(None)));
+    }
+
+    #[test]
+    fn prompt_ids_map_guest_prompt_result_back_to_outer_id_once_and_stay_bounded() {
+        let mut ids = PromptIds::default();
+        ids.remember("spawn1-1".into(), "gui-m-10".into());
+        ids.remember("spawn1-2".into(), "gui-m-11".into());
+        let frame = boundary::prompt_result(
+            &json!({"type":"prompt_result","id":"spawn1-2","agentInvoked":false}),
+            |guest_id| ids.take(guest_id),
+        );
+        assert_eq!(
+            frame,
+            Some(json!({"type":"prompt_result","id":"gui-m-11","agentInvoked":false}))
+        );
+        // Consumed once; second lookup returns None while spawn1-1 stays intact.
+        assert_eq!(ids.take("spawn1-2"), None);
+        assert_eq!(ids.take("spawn1-1").as_deref(), Some("gui-m-10"));
     }
 }

@@ -41,11 +41,11 @@ import type {
 	SubagentSubscriptionLevel,
 } from "../../shared/rpc-types";
 import {
-	nextRpcRequestId,
 	type PendingStartGuard,
 	promptDidNotInvokeAgent,
 	type RpcClient,
 	RpcTimeoutError,
+	wireRpcRequestId,
 } from "../rpc-client";
 import type { RunReading } from "../sidecar-run-state";
 import { type SidecarLike, VIEW_ENDED_EVENT } from "../sidecar-types";
@@ -281,7 +281,7 @@ export class HostedTabView extends EventEmitter implements SidecarLike {
 			}
 			if (STOP_COMMANDS[command.type]) this.#port.stopped();
 			// The tab's omp holds one level for every viewer: the device's counts with the windows' (the highest wins).
-			const requestId = pending ? nextRpcRequestId() : undefined;
+			const requestId = pending ? wireRpcRequestId(command.id) : undefined;
 			const sent =
 				command.type === "set_subagent_subscription"
 					? { ...command, level: this.#port.subagentLevel(command.level) }

@@ -24,6 +24,11 @@ export function nextRpcRequestId(): string {
 	return `gui-m-${++nextWireRequestId}`;
 }
 
+/** Reuse a caller-allocated wire RPC request id (`gui-m-*`) when present, else allocate a fresh one. */
+export function wireRpcRequestId(existing?: unknown): string {
+	return typeof existing === "string" && existing.startsWith("gui-m-") ? existing : nextRpcRequestId();
+}
+
 /** Per-request two-phase guard for an in-flight prompt submission (preparing -> dispatched -> settled/cancelled). */
 export interface PendingStartGuard {
 	/** Mark the prompt as dispatched to omp with its wire RPC request id (drops immediately if a foreground turn is already active). */
