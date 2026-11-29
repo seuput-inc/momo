@@ -29,7 +29,8 @@ use tokio::sync::mpsc;
 
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, STDERR_TAIL_LIMIT_BYTES, TurnCancelSlot, build_tokio_command,
-    detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, spawn_managed_child,
+    detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, resolve_effective_cli_env,
+    spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -1551,8 +1552,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                     found: resume.backend,
                 });
             }
+            // Fail closed on invalid isolated_env / unisolated account_id before accepting the session.
+            let effective_env = resolve_effective_cli_env(backend, &spec)?;
             check_agy_version(
-                probe_agy_version(&binary, is_windows, &spec.env).await,
+                probe_agy_version(&binary, is_windows, &effective_env).await,
                 spec.approval_mode,
                 is_windows,
             )?;
@@ -1634,8 +1637,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                 resume_id.as_deref(),
                 runtime.is_windows,
             );
+            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
             let mut cmd =
-                build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
+                build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
             let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "agy CLI")?;
             let tx = runtime.event_tx.clone();

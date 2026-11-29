@@ -242,6 +242,7 @@ impl Registry {
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
     registry.add("core.echo", |call| Box::pin(echo(call)));
+    crate::accounts::register(&mut registry);
     crate::agent::ipc::register(&mut registry);
     crate::aimemory::register(&mut registry);
     crate::archive::register(&mut registry);

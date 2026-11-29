@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
-use super::detect::{TurnCancelSlot, detect_direct_api_in, resolve_env_base_url_in};
+use super::detect::{TurnCancelSlot, resolve_env_base_url_in};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
     JournalEntry, JournalHeader, JournalStore, accumulate_usage, format_direct_resume_id,
@@ -285,6 +285,7 @@ impl DirectApiHttpRequest {
             || self.headers.iter().any(|(name, _)| {
                 name.eq_ignore_ascii_case("authorization")
                     || name.eq_ignore_ascii_case("x-api-key")
+                    || name.eq_ignore_ascii_case("x-goog-api-key")
                     || name.eq_ignore_ascii_case("api-key")
             })
     }
@@ -344,6 +345,7 @@ pub const fn default_api_key_env(provider: DirectApiProvider) -> &'static str {
     match provider {
         DirectApiProvider::Anthropic => "ANTHROPIC_API_KEY",
         DirectApiProvider::OpenAi => "OPENAI_API_KEY",
+        DirectApiProvider::Google => "GEMINI_API_KEY",
         DirectApiProvider::OpenRouter => "OPENROUTER_API_KEY",
         DirectApiProvider::OpenAiCompatible => "OPENAI_COMPATIBLE_API_KEY",
     }
@@ -354,6 +356,7 @@ pub const fn default_model(provider: DirectApiProvider) -> &'static str {
     match provider {
         DirectApiProvider::Anthropic => "claude-sonnet-4-6",
         DirectApiProvider::OpenAi => "gpt-5.4",
+        DirectApiProvider::Google => "gemini-2.5-pro",
         DirectApiProvider::OpenRouter => "anthropic/claude-sonnet-4.6",
         DirectApiProvider::OpenAiCompatible => "default",
     }
@@ -364,7 +367,9 @@ pub fn resolve_endpoint_url(provider: DirectApiProvider, base_url: Option<&str>)
     let suffix = match provider {
         DirectApiProvider::Anthropic => "/messages",
         DirectApiProvider::OpenAi => "/responses",
-        DirectApiProvider::OpenRouter | DirectApiProvider::OpenAiCompatible => "/chat/completions",
+        DirectApiProvider::Google
+        | DirectApiProvider::OpenRouter
+        | DirectApiProvider::OpenAiCompatible => "/chat/completions",
     };
     if let Some(custom) = base_url.map(str::trim).filter(|url| !url.is_empty()) {
         let trimmed = custom.trim_end_matches('/');
@@ -376,6 +381,9 @@ pub fn resolve_endpoint_url(provider: DirectApiProvider, base_url: Option<&str>)
     match provider {
         DirectApiProvider::Anthropic => "https://api.anthropic.com/v1/messages".to_owned(),
         DirectApiProvider::OpenAi => "https://api.openai.com/v1/responses".to_owned(),
+        DirectApiProvider::Google => {
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions".to_owned()
+        }
         DirectApiProvider::OpenRouter => "https://openrouter.ai/api/v1/chat/completions".to_owned(),
         DirectApiProvider::OpenAiCompatible => {
             "http://127.0.0.1:11434/v1/chat/completions".to_owned()
@@ -395,23 +403,26 @@ pub fn build_http_request(
     let backend = BackendId::DirectApi(provider);
     let clean_key = api_key.map(str::trim).filter(|key| !key.is_empty());
     if clean_key.is_none() && provider != DirectApiProvider::OpenAiCompatible {
-        let env_name = spec
-            .api_config
-            .as_ref()
-            .and_then(|cfg| cfg.api_key_env.as_deref())
-            .unwrap_or_else(|| default_api_key_env(provider));
-        return Err(AgentError::NotInstalled {
-            backend,
-            detail: format!("missing credentials: set {env_name}"),
-        });
+        let detail = if let Some(account_id) = spec.account_id.as_deref() {
+            format!("missing credentials for registered account `{account_id}`")
+        } else {
+            format!("missing credentials: register an account for {backend}")
+        };
+        return Err(AgentError::NotInstalled { backend, detail });
     }
 
+    // Never silently read ambient process environment variables for base URL.
     let env_base_url = resolve_env_base_url_in(provider, |key| {
-        spec.env
+        spec.isolated_env
             .get(key)
+            .or_else(|| spec.env.get(key))
             .cloned()
-            .or_else(|| std::env::var(key).ok())
     });
+    let account_base_url = spec
+        .account_id
+        .as_deref()
+        .and_then(|id| crate::accounts::resolve_session_isolation(id).ok())
+        .and_then(|resolved| resolved.custom_base_url);
     let base_url = spec
         .api_config
         .as_ref()
@@ -419,6 +430,7 @@ pub fn build_http_request(
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .map(str::to_owned)
+        .or(account_base_url)
         .or(env_base_url);
     let url = resolve_endpoint_url(provider, base_url.as_deref());
     let model = model_override
@@ -465,7 +477,9 @@ pub fn build_http_request(
                 max_tokens,
             )
         }
-        DirectApiProvider::OpenRouter | DirectApiProvider::OpenAiCompatible => {
+        DirectApiProvider::Google
+        | DirectApiProvider::OpenRouter
+        | DirectApiProvider::OpenAiCompatible => {
             if provider == DirectApiProvider::OpenRouter {
                 headers.push((
                     "http-referer".to_owned(),
@@ -1464,12 +1478,16 @@ fn new_journal_uuid_v4() -> Result<String, AgentError> {
     new_journal_uuid_v4_with(crate::sys::random)
 }
 
-/// Concrete [`AgentAdapter`] speaking Anthropic Messages, OpenAI Responses, OpenRouter, and
-/// OpenAI-compatible SSE endpoints natively from Rust with zero external CLI dependency and a
-/// bounded multi-round [`ToolExecutor`] loop.
+/// Optional resolver mapping a registered `account_id` to its decrypted API key (for tests/custom vaults).
+pub type AccountSecretResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Concrete [`AgentAdapter`] speaking Anthropic Messages, OpenAI Responses, Google Gemini,
+/// OpenRouter, and OpenAI-compatible SSE endpoints natively from Rust with zero external CLI
+/// dependency and a bounded multi-round [`ToolExecutor`] loop.
 pub struct DirectApiAdapter {
     provider: DirectApiProvider,
     api_key_override: Option<String>,
+    secret_resolver: Option<AccountSecretResolver>,
     tool_executor: Arc<dyn ToolExecutor>,
     transport: Arc<dyn SseTransport>,
     journal_store: Option<Arc<JournalStore>>,
@@ -1482,6 +1500,7 @@ impl fmt::Debug for DirectApiAdapter {
         f.debug_struct("DirectApiAdapter")
             .field("provider", &self.provider)
             .field("has_api_key_override", &self.api_key_override.is_some())
+            .field("has_secret_resolver", &self.secret_resolver.is_some())
             .field("has_journal_store", &self.journal_store.is_some())
             .field("has_approval_callback", &self.approval_callback.is_some())
             .finish()
@@ -1493,6 +1512,7 @@ impl DirectApiAdapter {
         Self {
             provider,
             api_key_override: None,
+            secret_resolver: None,
             tool_executor,
             transport: Arc::new(HyperSseTransport),
             journal_store: None,
@@ -1510,6 +1530,12 @@ impl DirectApiAdapter {
     /// Injects an explicit API key (for secret-store lookup or tests; never printed by `Debug`).
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key_override = Some(api_key.into());
+        self
+    }
+
+    /// Injects a custom account secret resolver (used by unit tests with isolated vaults).
+    pub fn with_secret_resolver(mut self, resolver: AccountSecretResolver) -> Self {
+        self.secret_resolver = Some(resolver);
         self
     }
 
@@ -1559,26 +1585,29 @@ impl DirectApiAdapter {
         )
     }
 
+    /// Resolves the API key explicitly from the registered account's encrypted secret store
+    /// (or explicit test override / explicit `spec.env`). NEVER falls back to ambient process
+    /// environment variables (`std::env::var`).
     fn resolve_api_key(&self, spec: &SessionSpec) -> Option<String> {
         if let Some(key) = &self.api_key_override {
             return Some(key.clone());
+        }
+        if let Some(account_id) = spec.account_id.as_deref() {
+            if let Some(resolver) = &self.secret_resolver {
+                return resolver(account_id).filter(|k| !k.trim().is_empty());
+            }
+            return crate::accounts::resolve_api_key(account_id);
         }
         let env_name = spec
             .api_config
             .as_ref()
             .and_then(|cfg| cfg.api_key_env.as_deref())
             .unwrap_or_else(|| default_api_key_env(self.provider));
-        spec.env
+        spec.isolated_env
             .get(env_name)
+            .or_else(|| spec.env.get(env_name))
             .cloned()
-            .or_else(|| std::env::var(env_name).ok())
-            .or_else(|| {
-                if self.provider == DirectApiProvider::OpenAiCompatible {
-                    std::env::var("OPENAI_API_KEY").ok()
-                } else {
-                    None
-                }
-            })
+            .filter(|k| !k.trim().is_empty())
     }
 
     fn lookup_session(&self, session_id: &str) -> Result<Arc<DirectSessionRuntime>, AgentError> {
@@ -1603,18 +1632,22 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-        let provider = self.provider;
+        let backend = self.id();
         let has_override = self
             .api_key_override
             .as_deref()
             .is_some_and(|key| !key.trim().is_empty());
-        let report = if has_override {
+        // Never auto-detect ambient process environment variables; require an explicit override
+        // or an enabled registered account in AccountRegistry.
+        let report = if has_override || crate::accounts::has_enabled_account_for(backend) {
             InstalledBackend::available(
-                self.id(),
+                backend,
                 crate::agent::types::DiscoverySource::EnvironmentCredentials,
             )
         } else {
-            detect_direct_api_in(provider, |key| std::env::var(key).ok()).to_installed_backend()
+            let mut unauth = InstalledBackend::missing(backend, "no registered account configured");
+            unauth.status = crate::agent::types::InstallStatus::Unauthenticated;
+            unauth
         };
         Box::pin(async move { report })
     }

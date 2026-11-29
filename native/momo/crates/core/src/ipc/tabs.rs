@@ -57,6 +57,17 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("spawn", ctx, args)
 }
 
+pub(crate) fn is_connected() -> bool {
+    PORT.is_connected()
+}
+
+pub(crate) async fn forward_set_selection(
+    ctx: IpcContext,
+    payload: Value,
+) -> Result<Option<Value>, crate::server::Fault> {
+    PORT.ask_value("setSelection", ctx, vec![payload]).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

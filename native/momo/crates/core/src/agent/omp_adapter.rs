@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use super::backends::detect::{
     CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli, detect_cli_in,
+    resolve_effective_cli_env,
 };
 use super::omp_contract::{OmpContractState, OmpFrameTranslation, translate_omp_raw_line};
 use super::types::{
@@ -216,7 +217,8 @@ impl OmpAdapter {
             is_windows,
         );
 
-        let mut command = build_tokio_command(&cmd_spec, Some(&spec.cwd), &spec.env, &[]);
+        let effective_env = resolve_effective_cli_env(BackendId::Omp, &spec)?;
+        let mut command = build_tokio_command(&cmd_spec, Some(&spec.cwd), &effective_env, &[]);
         let mut child = command.spawn().map_err(|error| AgentError::SpawnFailed {
             message: format!("failed to spawn omp: {error}"),
         })?;

@@ -20,7 +20,7 @@ pub(crate) mod port;
 mod rpc;
 mod runtime;
 mod sidecar;
-mod tabs;
+pub(crate) mod tabs;
 mod updater;
 
 use std::collections::HashMap;
@@ -121,6 +121,42 @@ const OWNED: &[Owned] = &[
     Owned {
         channel: "account-rotation:set",
         handler: crate::models::ipc::ipc_account_rotation_set,
+    },
+    Owned {
+        channel: "accounts:add-api",
+        handler: crate::accounts::ipc::ipc_accounts_add_api,
+    },
+    Owned {
+        channel: "accounts:add-cli-cancel",
+        handler: crate::accounts::ipc::ipc_accounts_add_cli_cancel,
+    },
+    Owned {
+        channel: "accounts:add-cli-start",
+        handler: crate::accounts::ipc::ipc_accounts_add_cli_start,
+    },
+    Owned {
+        channel: "accounts:add-omp",
+        handler: crate::accounts::ipc::ipc_accounts_add_omp,
+    },
+    Owned {
+        channel: "accounts:list",
+        handler: crate::accounts::ipc::ipc_accounts_list,
+    },
+    Owned {
+        channel: "accounts:probe-host",
+        handler: crate::accounts::ipc::ipc_accounts_probe_host,
+    },
+    Owned {
+        channel: "accounts:remove",
+        handler: crate::accounts::ipc::ipc_accounts_remove,
+    },
+    Owned {
+        channel: "accounts:update",
+        handler: crate::accounts::ipc::ipc_accounts_update,
+    },
+    Owned {
+        channel: "accounts:verify",
+        handler: crate::accounts::ipc::ipc_accounts_verify,
     },
     Owned {
         channel: "agent:detect-backends",
@@ -559,6 +595,14 @@ const OWNED: &[Owned] = &[
         handler: crate::tools::ipc::ipc_omp_update_now,
     },
     Owned {
+        channel: "orchestration:get",
+        handler: crate::accounts::ipc::ipc_orchestration_get,
+    },
+    Owned {
+        channel: "orchestration:update",
+        handler: crate::accounts::ipc::ipc_orchestration_update,
+    },
+    Owned {
         channel: "prefs:default-browser-install-relay",
         handler: crate::prefs::ipc::ipc_default_browser_install_relay,
     },
@@ -951,6 +995,10 @@ const OWNED: &[Owned] = &[
         handler: tabs::ipc_spawn,
     },
     Owned {
+        channel: "tabs:set-selection",
+        handler: crate::accounts::ipc::ipc_tabs_set_selection,
+    },
+    Owned {
         channel: "terminal:request",
         handler: crate::termhistory::ipc_request,
     },
@@ -1185,6 +1233,7 @@ fn start(call: &Call) -> Result<Reply, Fault> {
         .map(PathBuf::from)
     {
         crate::agent::ipc::configure_profile_dir(&dir);
+        crate::accounts::configure_profile_dir(&dir);
         guard.user_data = Some(dir);
     }
     Reply::json(&StartResult { channels })

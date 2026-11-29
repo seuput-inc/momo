@@ -44,6 +44,9 @@ pub(super) struct Acquire {
     pub opener: Option<String>,
     pub former_ids: Option<Vec<String>>,
     pub backend: Option<crate::agent::BackendId>,
+    pub account_id: Option<String>,
+    pub model_id: Option<String>,
+    pub sub_provider: Option<String>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
 }
 
@@ -235,6 +238,27 @@ impl Ctx {
                             serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
                         })
                 });
+                let effective_account_id = args.account_id.clone().or_else(|| {
+                    restored
+                        .and_then(|r| r.get("accountId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+                let effective_model_id = args.model_id.clone().or_else(|| {
+                    restored
+                        .and_then(|r| r.get("modelId"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+                let effective_sub_provider = args.sub_provider.clone().or_else(|| {
+                    restored
+                        .and_then(|r| r.get("subProvider"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
                 let effective_resume_handle = args.resume_handle.clone().or_else(|| {
                     restored
                         .and_then(|r| r.get("resumeHandle"))
@@ -254,6 +278,9 @@ impl Ctx {
                             "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
                             "placeholder": args.placeholder, "deferStart": args.defer_start,
                             "backend": effective_backend,
+                            "accountId": effective_account_id,
+                            "modelId": effective_model_id,
+                            "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
                         }),
                     )
@@ -274,6 +301,15 @@ impl Ctx {
                             })
                     }) {
                         entry.backend = Some(backend);
+                    }
+                    if let Some(account_id) = effective_account_id {
+                        entry.account_id = Some(account_id);
+                    }
+                    if let Some(model_id) = effective_model_id {
+                        entry.model_id = Some(model_id);
+                    }
+                    if let Some(sub_provider) = effective_sub_provider {
+                        entry.sub_provider = Some(sub_provider);
                     }
                     if let Some(handle) = effective_resume_handle {
                         entry.resume_handle = Some(handle);

@@ -53,6 +53,7 @@ impl fmt::Display for ProviderCliKind {
 pub enum DirectApiProvider {
     Anthropic,
     OpenAi,
+    Google,
     OpenRouter,
     OpenAiCompatible,
 }
@@ -62,6 +63,7 @@ impl fmt::Display for DirectApiProvider {
         match self {
             Self::Anthropic => f.write_str("anthropic"),
             Self::OpenAi => f.write_str("openai"),
+            Self::Google => f.write_str("google"),
             Self::OpenRouter => f.write_str("openrouter"),
             Self::OpenAiCompatible => f.write_str("openai_compatible"),
         }
@@ -97,6 +99,7 @@ impl BackendId {
             Self::Omp => "omp",
             Self::DirectApi(DirectApiProvider::Anthropic) => "anthropic",
             Self::DirectApi(DirectApiProvider::OpenAi) => "openai",
+            Self::DirectApi(DirectApiProvider::Google) => "google",
             Self::DirectApi(DirectApiProvider::OpenRouter) => "openrouter",
             Self::DirectApi(DirectApiProvider::OpenAiCompatible) => "openai_compatible",
         }
@@ -400,6 +403,8 @@ pub struct SessionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<BackendId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
@@ -411,6 +416,8 @@ pub struct SessionSpec {
     pub mcp_endpoints: Vec<McpEndpointSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub isolated_env: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,12 +430,14 @@ impl SessionSpec {
             session_id: session_id.into(),
             cwd: cwd.into(),
             backend: None,
+            account_id: None,
             model: None,
             system_prompt: None,
             resume: None,
             approval_mode: ApprovalMode::Ask,
             mcp_endpoints: Vec::new(),
             env: BTreeMap::new(),
+            isolated_env: BTreeMap::new(),
             extra_args: Vec::new(),
             api_config: None,
         }

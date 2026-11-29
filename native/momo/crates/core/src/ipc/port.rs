@@ -43,6 +43,13 @@ impl IpcPort {
         })
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
     pub(crate) fn replace(&self, next: Option<Arc<Port<Value>>>) {
         let mut guard = self.slot.lock().unwrap_or_else(|p| p.into_inner());
         let prev = match next {

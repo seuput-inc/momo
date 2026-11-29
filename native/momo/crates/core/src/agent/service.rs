@@ -256,6 +256,7 @@ pub const fn backend_display_name(backend: BackendId) -> &'static str {
         BackendId::Omp => "OMP",
         BackendId::DirectApi(DirectApiProvider::Anthropic) => "Anthropic API",
         BackendId::DirectApi(DirectApiProvider::OpenAi) => "OpenAI API",
+        BackendId::DirectApi(DirectApiProvider::Google) => "Google Gemini API",
         BackendId::DirectApi(DirectApiProvider::OpenRouter) => "OpenRouter API",
         BackendId::DirectApi(DirectApiProvider::OpenAiCompatible) => "OpenAI-Compatible API",
     }
@@ -553,19 +554,20 @@ impl AgentBackendService {
         let id = adapter.id();
         match id {
             BackendId::DirectApi(provider) => {
-                let info = match &self.env_lookup {
-                    Some(lookup) => detect_direct_api_in(provider, |key| lookup(key)),
-                    None => detect_direct_api_in(provider, |key| std::env::var(key).ok()),
-                };
-                if info.is_available() {
-                    return info.to_installed_backend();
-                }
-                // Fall back to adapter's own probe in case an explicit key override was wired.
-                let adapter_probe = adapter.detect_installed().await;
-                if adapter_probe.is_available() {
-                    adapter_probe
+                if let Some(lookup) = &self.env_lookup {
+                    let info = detect_direct_api_in(provider, |key| lookup(key));
+                    if info.is_available() {
+                        return info.to_installed_backend();
+                    }
+                    let adapter_probe = adapter.detect_installed().await;
+                    if adapter_probe.is_available() {
+                        adapter_probe
+                    } else {
+                        info.to_installed_backend()
+                    }
                 } else {
-                    info.to_installed_backend()
+                    // Never auto-authenticate Direct API backends from ambient process env vars.
+                    adapter.detect_installed().await
                 }
             }
             BackendId::ProviderCli(ProviderCliKind::GenericPty) => adapter.detect_installed().await,
@@ -664,9 +666,13 @@ fn redact_key_value_secrets(input: &str) -> String {
         "bearer ",
         "x-api-key:",
         "x-api-key=",
+        "x-goog-api-key:",
+        "x-goog-api-key=",
         "authorization:",
         "anthropic_api_key=",
         "openai_api_key=",
+        "google_api_key=",
+        "gemini_api_key=",
         "openrouter_api_key=",
         "openai_compatible_api_key=",
         "api_key=",

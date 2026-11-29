@@ -25,7 +25,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, run_version_probe, spawn_bounded_stderr,
+    finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, run_version_probe,
+    spawn_bounded_stderr,
     spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
@@ -1894,7 +1895,7 @@ impl AgentAdapter for CodexCliAdapter {
         Box::pin(async move { report })
     }
 
-    fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+    fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let resolved = self.resolve_binary();
         let backend = self.id();
         let mode = self.transport_for(spec.approval_mode);
@@ -1912,6 +1913,9 @@ impl AgentAdapter for CodexCliAdapter {
                     found: resume.backend,
                 });
             }
+            // Fail closed on invalid isolated_env / unisolated account_id before spawning: every spawn of this session
+            // (the version probe, the app-server, each exec turn) runs with the account's isolated env.
+            spec.env = resolve_effective_cli_env(backend, &spec)?;
             let cli_version = probe_codex_version(&binary, is_windows, &spec.env).await;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             let session_id = spec.session_id.clone();
@@ -2055,8 +2059,9 @@ impl AgentAdapter for CodexCliAdapter {
                 resume_id.as_deref(),
                 runtime.is_windows,
             )?;
+            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
             let mut cmd =
-                build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
+                build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
             let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "codex CLI")?;
             let stderr_task = spawn_bounded_stderr(child.stderr.take());

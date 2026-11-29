@@ -1294,6 +1294,168 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
 }
 
 #[tokio::test]
+async fn set_tab_selection_validates_account_enforces_busy_guard_and_supports_fast_in_lane_model_switch()
+ {
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let profile = tempfile::tempdir().unwrap();
+    let reg = std::sync::Arc::new(crate::accounts::AccountRegistry::new(profile.path()));
+    let acct1 = reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+            label: "Anthropic A".into(),
+            api_key: "sk-ant-pool-test-a-123456".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let acct2 = reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Google),
+            label: "Google B".into(),
+            api_key: "AIzaSyPoolTestGoogleB123456".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    crate::accounts::set_shared_registry_for_test(Some(std::sync::Arc::clone(&reg)));
+
+    let mut main = Main::start(json!({})).await;
+    let anthropic = json!({"kind": "direct_api", "provider": "anthropic"});
+    let google = json!({"kind": "direct_api", "provider": "google"});
+
+    main.call(
+        "acquire",
+        json!({
+            "cwd": "/repo",
+            "win": 1,
+            "tab": "t-sel",
+            "kind": "agent",
+            "fresh": true,
+            "backend": anthropic,
+            "accountId": acct1.id,
+            "modelId": "claude-sonnet-4-6",
+        }),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({
+            "tab": "t-sel",
+            "event": "resumeHandle",
+            "payload": {
+                "backend": anthropic,
+                "nativeId": "direct:t-sel-1",
+                "cwd": "/repo"
+            }
+        }),
+    )
+    .await;
+
+    // Unregistered account is rejected.
+    let bad_acct = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabSelection",
+                "params": {
+                    "win": 1,
+                    "tab": "t-sel",
+                    "accountId": "acc_unknown",
+                    "modelId": "claude-opus-4-6",
+                    "now": 1_000
+                }
+            }),
+        )
+        .await;
+    assert_eq!(bad_acct["ok"], false);
+    assert_eq!(bad_acct["error"]["code"], "invalid_account");
+
+    // Same account + different model: fast in-lane update without switchBackend ask and preserving resumeHandle!
+    let switches_before = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "switchBackend")
+        .count();
+    let fast_ok = main
+        .call(
+            "setTabSelection",
+            json!({
+                "win": 1,
+                "tab": "t-sel",
+                "accountId": acct1.id,
+                "modelId": "claude-opus-4-6",
+            }),
+        )
+        .await;
+    assert_eq!(fast_ok, true);
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, _)| q == "switchBackend")
+            .count(),
+        switches_before
+    );
+    let layout_fast = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout_fast["tabs"][0]["accountId"], acct1.id);
+    assert_eq!(layout_fast["tabs"][0]["modelId"], "claude-opus-4-6");
+    assert_eq!(
+        layout_fast["tabs"][0]["resumeHandle"]["nativeId"],
+        "direct:t-sel-1"
+    );
+
+    // Busy-turn guard rejects switching while streaming.
+    main.call(
+        "feed",
+        json!({"tab": "t-sel", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    let busy_res = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabSelection",
+                "params": {
+                    "win": 1,
+                    "tab": "t-sel",
+                    "accountId": acct2.id,
+                    "modelId": "gemini-2.5-pro",
+                    "now": 1_010
+                }
+            }),
+        )
+        .await;
+    assert_eq!(busy_res["ok"], false);
+    assert_eq!(busy_res["error"]["code"], "busy");
+
+    // End the turn and switch to account 2 (Google Direct API).
+    main.call(
+        "feed",
+        json!({"tab": "t-sel", "event": "events", "payload": [{"type": "agent_end", "messages": [], "isTerminal": true}]}),
+    )
+    .await;
+    let switched = main
+        .call(
+            "setTabSelection",
+            json!({
+                "win": 1,
+                "tab": "t-sel",
+                "accountId": acct2.id,
+                "modelId": "gemini-2.5-pro",
+            }),
+        )
+        .await;
+    assert_eq!(switched, true);
+    let layout_switched = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout_switched["tabs"][0]["accountId"], acct2.id);
+    assert_eq!(layout_switched["tabs"][0]["backend"], google);
+    assert_eq!(layout_switched["tabs"][0]["modelId"], "gemini-2.5-pro");
+    assert!(layout_switched["tabs"][0].get("resumeHandle").is_none());
+
+    crate::accounts::set_shared_registry_for_test(None);
+}
+#[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {
     let mut main = Main::start(json!({})).await;
     main.call(

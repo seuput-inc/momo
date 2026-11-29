@@ -295,6 +295,9 @@ pub fn resolve_env_base_url_in(
     match provider {
         DirectApiProvider::Anthropic => non_empty("ANTHROPIC_BASE_URL"),
         DirectApiProvider::OpenAi => non_empty("OPENAI_BASE_URL"),
+        DirectApiProvider::Google => {
+            non_empty("GOOGLE_BASE_URL").or_else(|| non_empty("GEMINI_BASE_URL"))
+        }
         DirectApiProvider::OpenRouter => non_empty("OPENROUTER_BASE_URL"),
         DirectApiProvider::OpenAiCompatible => {
             if let Some(url) =
@@ -309,7 +312,8 @@ pub fn resolve_env_base_url_in(
 
 /// Discovers whether a Direct LLM API provider has credentials or a local endpoint configured.
 ///
-/// Never copies secret values into `detail` or logs.
+/// Passive helper only: never feeds into active accounts or auto-login, and never copies secret
+/// values into `detail` or logs.
 pub fn detect_direct_api_in(
     provider: DirectApiProvider,
     get_env: impl Fn(&str) -> Option<String>,
@@ -323,6 +327,10 @@ pub fn detect_direct_api_in(
             "ANTHROPIC_API_KEY configured",
         ),
         DirectApiProvider::OpenAi => (non_empty("OPENAI_API_KEY"), "OPENAI_API_KEY configured"),
+        DirectApiProvider::Google => (
+            non_empty("GEMINI_API_KEY") || non_empty("GOOGLE_API_KEY"),
+            "GEMINI_API_KEY configured",
+        ),
         DirectApiProvider::OpenRouter => (
             non_empty("OPENROUTER_API_KEY"),
             "OPENROUTER_API_KEY configured",
@@ -349,6 +357,7 @@ pub fn detect_direct_api_in(
         let missing_hint = match provider {
             DirectApiProvider::Anthropic => "ANTHROPIC_API_KEY not set",
             DirectApiProvider::OpenAi => "OPENAI_API_KEY not set",
+            DirectApiProvider::Google => "GEMINI_API_KEY not set",
             DirectApiProvider::OpenRouter => "OPENROUTER_API_KEY not set",
             DirectApiProvider::OpenAiCompatible => {
                 "set OPENAI_BASE_URL, OLLAMA_HOST, or OPENAI_COMPATIBLE_API_KEY"
@@ -365,6 +374,196 @@ pub fn detect_direct_api_in(
             detail: Some(missing_hint.to_owned()),
         }
     }
+}
+
+/// Passive host CLI and OMP environment probe returned for the `accounts:probe-host` wizard.
+///
+/// Strictly read-only: NEVER writes to `accounts.json` and NEVER auto-registers accounts or models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEnvironmentProbe {
+    pub clis: Vec<crate::accounts::HostCliProbeItem>,
+    pub omp_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omp_version: Option<String>,
+}
+
+/// Checks read-only whether the host user already has login files for a CLI provider under `home`.
+/// Never reads secret contents or mutates the filesystem.
+pub fn has_existing_host_cli_login(cli: ProviderCliKind, home: Option<&Path>) -> bool {
+    let Some(home) = home else {
+        return false;
+    };
+    match cli {
+        ProviderCliKind::ClaudeCode => {
+            home.join(".claude").join(".credentials.json").is_file()
+                || home.join(".claude").join("credentials.json").is_file()
+                || home.join(".claude.json").is_file()
+        }
+        ProviderCliKind::Codex => home.join(".codex").join("auth.json").is_file(),
+        ProviderCliKind::Antigravity => {
+            home.join(".antigravity").join("auth.json").is_file()
+                || home.join(".antigravity").join("credentials.json").is_file()
+                || home.join(".config").join("agy").join("auth.json").is_file()
+                || home
+                    .join(".config")
+                    .join("agy")
+                    .join("credentials.json")
+                    .is_file()
+        }
+        ProviderCliKind::GenericPty => false,
+    }
+}
+
+/// Passively probes installed provider CLIs and OMP in `env` for the onboarding wizard only.
+pub async fn probe_host_environment_in(
+    env: &DiscoveryEnv,
+    home: Option<&Path>,
+    probe_versions: bool,
+    timeout: Duration,
+) -> HostEnvironmentProbe {
+    let cli_kinds = [
+        ProviderCliKind::ClaudeCode,
+        ProviderCliKind::Codex,
+        ProviderCliKind::Antigravity,
+    ];
+    let mut clis = Vec::with_capacity(cli_kinds.len());
+    for cli_kind in cli_kinds {
+        let backend = BackendId::ProviderCli(cli_kind);
+        let mut info = detect_cli_in(backend, env);
+        if probe_versions && info.is_available() {
+            probe_cli_version(&mut info, timeout).await;
+        }
+        clis.push(crate::accounts::HostCliProbeItem {
+            backend,
+            installed: info.is_available(),
+            version: info.version,
+            has_existing_host_login: has_existing_host_cli_login(cli_kind, home),
+        });
+    }
+
+    let mut omp_info = detect_cli_in(BackendId::Omp, env);
+    if probe_versions && omp_info.is_available() {
+        probe_cli_version(&mut omp_info, timeout).await;
+    }
+
+    HostEnvironmentProbe {
+        clis,
+        omp_installed: omp_info.is_available(),
+        omp_version: omp_info.version,
+    }
+}
+
+/// Passively probes the live host environment for the `accounts:probe-host` wizard.
+pub async fn probe_host_environment(
+    probe_versions: bool,
+    timeout: Duration,
+) -> HostEnvironmentProbe {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+    } else {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    probe_host_environment_in(
+        &DiscoveryEnv::from_host(),
+        home.as_deref(),
+        probe_versions,
+        timeout,
+    )
+    .await
+}
+
+/// Validates and merges `SessionSpec.account_id` + `SessionSpec.isolated_env` fail-closed.
+///
+/// Never drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
+/// isolated env variable to silently fall back to the host user's ambient CLI home.
+pub fn resolve_effective_cli_env(
+    backend: BackendId,
+    spec: &crate::agent::types::SessionSpec,
+) -> Result<BTreeMap<String, String>, AgentError> {
+    let mut env = spec.env.clone();
+    let mut isolated = spec.isolated_env.clone();
+
+    if let Some(account_id) = spec.account_id.as_deref() {
+        crate::accounts::validate_safe_segment(account_id).map_err(|message| {
+            AgentError::InvalidSpec {
+                message: format!("invalid account_id `{account_id}`: {message}"),
+            }
+        })?;
+        if isolated.is_empty()
+            && let Ok(resolved) = crate::accounts::resolve_session_isolation(account_id)
+        {
+            if resolved.backend != backend {
+                return Err(AgentError::InvalidSpec {
+                    message: format!(
+                        "account `{account_id}` belongs to backend `{}` (expected `{backend}`)",
+                        resolved.backend
+                    ),
+                });
+            }
+            isolated = resolved.isolated_env;
+        }
+    }
+
+    for (key, value) in &isolated {
+        crate::accounts::validate_isolated_env_entry(key, value).map_err(|message| {
+            AgentError::InvalidSpec {
+                message: format!(
+                    "refusing to launch `{backend}` with invalid isolated env: {message}"
+                ),
+            }
+        })?;
+    }
+
+    if let Some(account_id) = spec.account_id.as_deref() {
+        match backend {
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => {
+                if !isolated.contains_key("CLAUDE_CONFIG_DIR") {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "account `{account_id}` requires a valid isolated CLAUDE_CONFIG_DIR"
+                        ),
+                    });
+                }
+            }
+            BackendId::ProviderCli(ProviderCliKind::Codex) => {
+                if !isolated.contains_key("CODEX_HOME") {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "account `{account_id}` requires a valid isolated CODEX_HOME"
+                        ),
+                    });
+                }
+            }
+            BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
+                let has_iso = isolated.contains_key("ANTIGRAVITY_HOME")
+                    || isolated.contains_key("XDG_CONFIG_HOME")
+                    || isolated.contains_key("GOOGLE_APPLICATION_CREDENTIALS");
+                if !has_iso {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "account `{account_id}` requires a valid isolated ANTIGRAVITY_HOME"
+                        ),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (key, value) in isolated {
+        env.insert(key, value);
+    }
+    Ok(env)
 }
 
 /// Discovers whether a Direct LLM API provider is configured in the live process environment.

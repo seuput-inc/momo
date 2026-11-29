@@ -29,6 +29,7 @@ pub const DEFAULT_PREFERENCE_ORDER: &[BackendId] = &[
     BackendId::ProviderCli(ProviderCliKind::Antigravity),
     BackendId::DirectApi(DirectApiProvider::Anthropic),
     BackendId::DirectApi(DirectApiProvider::OpenAi),
+    BackendId::DirectApi(DirectApiProvider::Google),
     BackendId::DirectApi(DirectApiProvider::OpenRouter),
     BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
     BackendId::ProviderCli(ProviderCliKind::GenericPty),
@@ -246,6 +247,7 @@ impl AdapterRegistry {
         for provider in [
             DirectApiProvider::Anthropic,
             DirectApiProvider::OpenAi,
+            DirectApiProvider::Google,
             DirectApiProvider::OpenRouter,
             DirectApiProvider::OpenAiCompatible,
         ] {
@@ -638,10 +640,11 @@ mod tests {
         let antigravity = BackendId::ProviderCli(ProviderCliKind::Antigravity);
         let anthropic = BackendId::DirectApi(DirectApiProvider::Anthropic);
         let openai = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let google = BackendId::DirectApi(DirectApiProvider::Google);
         let openrouter = BackendId::DirectApi(DirectApiProvider::OpenRouter);
         let compat = BackendId::DirectApi(DirectApiProvider::OpenAiCompatible);
 
-        assert_eq!(reg.len(), 8);
+        assert_eq!(reg.len(), 9);
         for id in [
             claude,
             codex,
@@ -649,6 +652,7 @@ mod tests {
             BackendId::Omp,
             anthropic,
             openai,
+            google,
             openrouter,
             compat,
         ] {

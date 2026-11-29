@@ -3093,6 +3093,131 @@ pub mod win_reg {
         out
     }
 }
+
+/// Windows DPAPI encryption/decryption (`CryptProtectData` / `CryptUnprotectData` with
+/// `CRYPTPROTECT_UI_FORBIDDEN`) for protecting the accounts secret vault key on disk without UI prompts.
+#[cfg(windows)]
+pub(crate) fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi::protect(data)
+}
+
+#[cfg(windows)]
+pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    dpapi::unprotect(data)
+}
+
+#[cfg(windows)]
+mod dpapi {
+    use std::ffi::c_void;
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            data_in: *const DataBlob,
+            data_descr: *const u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *const c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            data_in: *const DataBlob,
+            data_descr: *mut *mut u16,
+            optional_entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt_struct: *const c_void,
+            flags: u32,
+            data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    fn run(
+        data: &[u8],
+        call: impl FnOnce(&DataBlob, &mut DataBlob) -> i32,
+        what: &str,
+    ) -> Result<Vec<u8>, String> {
+        let len = u32::try_from(data.len()).map_err(|_| format!("{what}: input too large"))?;
+        let input = DataBlob {
+            cb_data: len,
+            pb_data: data.as_ptr().cast_mut(),
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        if call(&input, &mut output) == 0 {
+            return Err(format!(
+                "{what} failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: DPAPI returned `cb_data` initialized bytes at `pb_data` allocated via LocalAlloc.
+        let out = if output.pb_data.is_null() || output.cb_data == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) }.to_vec()
+        };
+        if !output.pb_data.is_null() {
+            // SAFETY: `pb_data` was allocated by CryptProtectData/CryptUnprotectData via LocalAlloc.
+            unsafe {
+                LocalFree(output.pb_data.cast());
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
+        run(
+            data,
+            // SAFETY: `input` borrows `data` for the synchronous FFI call; optional pointers are null.
+            |input, output| unsafe {
+                CryptProtectData(
+                    input,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    output,
+                )
+            },
+            "CryptProtectData",
+        )
+    }
+
+    pub(super) fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+        run(
+            data,
+            // SAFETY: `input` borrows `data` for the synchronous FFI call; optional pointers are null.
+            |input, output| unsafe {
+                CryptUnprotectData(
+                    input,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    CRYPTPROTECT_UI_FORBIDDEN,
+                    output,
+                )
+            },
+            "CryptUnprotectData",
+        )
+    }
+}
 #[cfg(test)]
 mod priority_tests {
     use std::process::Stdio;

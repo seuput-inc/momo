@@ -2,6 +2,7 @@
 //! stdio and speaks JSON lines to it (`wire`); each subsystem registers its methods (`server`). It is a library over
 //! any `AsyncRead`/`AsyncWrite`, so tests drive it in process; the binary serves stdio.
 
+pub mod accounts;
 pub mod agent;
 pub mod agentctl;
 pub mod aimemory;

@@ -8,6 +8,7 @@
 //! A continuation that outlives the synchronous step (an ask's answer, the start queue, a bridge connect, the entry-id
 //! fetch) names the generation it was made for, and is dropped when the lane has moved on (`is_live`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -360,6 +361,15 @@ pub enum Msg {
         reply: Option<StockReply>,
         result: Result<Value, Fault>,
     },
+    SetSelection {
+        account_id: String,
+        backend: BackendId,
+        model_id: String,
+        sub_provider: Option<String>,
+        isolated_env: BTreeMap<String, String>,
+        custom_base_url: Option<String>,
+        reply: oneshot::Sender<Result<(), Fault>>,
+    },
 }
 
 /// What a test sets apart from the app's lanes (`sidecar.open`'s `tuning`).
@@ -404,12 +414,21 @@ pub struct OpenParams {
     /// Execution backend for this tab; defaults to `BackendId::Omp` for legacy callers.
     #[serde(default)]
     pub backend: Option<BackendId>,
+    /// Registered account identifier bound to this tab.
+    #[serde(default)]
+    pub account_id: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     #[serde(default)]
     pub resume_handle: Option<ResumeHandle>,
     /// Optional model identifier for non-OMP backends.
     #[serde(default)]
     pub model: Option<String>,
+    /// Optional sub-provider identifier (e.g. OpenRouter upstream provider).
+    #[serde(default)]
+    pub sub_provider: Option<String>,
+    /// Optional isolated environment variables bound to `account_id`.
+    #[serde(default)]
+    pub isolated_env: BTreeMap<String, String>,
     /// Optional Direct LLM API configuration when `backend` is `BackendId::DirectApi(_)`.
     #[serde(default)]
     pub direct_api: Option<DirectApiConfig>,
@@ -826,7 +845,8 @@ impl Lane {
                 params.model,
                 params.direct_api,
                 params.resume_handle,
-            ),
+            )
+            .with_account(params.account_id, params.sub_provider, params.isolated_env),
         };
         tokio::spawn(async move {
             while let Some(message) = messages.recv().await {
@@ -1257,6 +1277,25 @@ impl Lane {
                 reply,
                 result,
             } => self.on_agent_command_done(generation, seq, reply, result),
+            Msg::SetSelection {
+                account_id,
+                backend,
+                model_id,
+                sub_provider,
+                isolated_env,
+                custom_base_url,
+                reply,
+            } => {
+                let outcome = self.on_set_selection(
+                    account_id,
+                    backend,
+                    model_id,
+                    sub_provider,
+                    isolated_env,
+                    custom_base_url,
+                );
+                let _ = reply.send(outcome);
+            }
         }
         false
     }
@@ -1282,6 +1321,39 @@ impl Lane {
         if let Some(reply) = self.open_reply.take() {
             let _ = reply.send(Ok(()));
         }
+    }
+
+    fn on_set_selection(
+        &mut self,
+        account_id: String,
+        backend: BackendId,
+        model_id: String,
+        sub_provider: Option<String>,
+        isolated_env: BTreeMap<String, String>,
+        custom_base_url: Option<String>,
+    ) -> Result<(), Fault> {
+        if self.agent.is_streaming() {
+            return Err(Fault::new(
+                "busy",
+                "Cannot switch account or model while a turn is actively running.",
+            ));
+        }
+        let was_omp = self.agent.is_omp();
+        let switched = self.agent.apply_selection(
+            account_id,
+            backend,
+            model_id,
+            sub_provider,
+            isolated_env,
+            custom_base_url,
+        )?;
+        if switched && was_omp && self.running.is_some() {
+            self.stop_child(None);
+        }
+        if switched {
+            self.set_status("asleep", Detail::default());
+        }
+        Ok(())
     }
 
     fn command(&mut self, command: Command) {

@@ -23,9 +23,11 @@ pub use codex_cli::{
     pump_codex_stream, sandbox_fit, verify_thread_policy,
 };
 pub use detect::{
-    CliCommandSpec, CliDescriptor, DiscoveryEnv, InstalledBackendInfo, cli_descriptor,
-    detect_all_clis, detect_all_clis_in, detect_cli, detect_cli_in, detect_direct_api,
-    detect_direct_api_in, is_windows_cmd_shim, probe_cli_version, quote_cmd_arg,
+    CliCommandSpec, CliDescriptor, DiscoveryEnv, HostEnvironmentProbe, InstalledBackendInfo,
+    cli_descriptor, detect_all_clis, detect_all_clis_in, detect_cli, detect_cli_in,
+    detect_direct_api, detect_direct_api_in, has_existing_host_cli_login, is_windows_cmd_shim,
+    probe_cli_version, probe_host_environment, probe_host_environment_in, quote_cmd_arg,
+    resolve_effective_cli_env,
 };
 pub use direct_api::{
     ConversationMessage, ConversationRole, DEFAULT_MAX_TOOL_ROUNDS, DirectApiAdapter,

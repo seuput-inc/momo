@@ -258,6 +258,158 @@ impl Ctx {
         Ok(true)
     }
 
+    /// Atomically updates a tab's `(account_id, backend, model_id, sub_provider)` selection.
+    ///
+    /// - Validates that `account_id` is registered and enabled in [`crate::accounts::AccountRegistry`].
+    /// - Rejects with `"busy"` if a turn is actively running.
+    /// - When `account_id` and `backend` are unchanged, performs a fast in-lane `set_model`
+    ///   without resetting the session or clearing `resume_handle`.
+    /// - When `account_id` or `backend` changed, asks main to switch the tab's backend/account,
+    ///   commits pool state only after host confirmation, clears `resume_handle`, broadcasts
+    ///   `TAB_STATUS`, and persists layout.
+    pub(super) async fn set_tab_selection(
+        &self,
+        win: i64,
+        tab: &str,
+        account_id: &str,
+        model_id: &str,
+        sub_provider: Option<&str>,
+    ) -> R<bool> {
+        let model_id = model_id.trim();
+        if model_id.is_empty() {
+            return Err(super::state::fault(
+                "invalid_params",
+                "`modelId` must not be empty",
+            ));
+        }
+        let resolved = crate::accounts::resolve_session_isolation(account_id)
+            .map_err(|msg| super::state::fault("invalid_account", msg))?;
+        let target_backend = resolved.backend;
+
+        enum Plan {
+            Noop,
+            FastModel { entry_seq: u64 },
+            SwitchAccount { entry_seq: u64 },
+        }
+
+        let check = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            if !entry.shown_in(win) {
+                return None;
+            }
+            if entry.busy() {
+                return Some(Err(super::state::fault(
+                    "busy",
+                    "Cannot switch account or model while a turn is actively running.",
+                )));
+            }
+            let same_account = entry.account_id.as_deref() == Some(account_id)
+                && entry.backend == Some(target_backend);
+            if same_account {
+                if entry.model_id.as_deref() == Some(model_id)
+                    && entry.sub_provider.as_deref() == sub_provider
+                {
+                    return Some(Ok(Plan::Noop));
+                }
+                return Some(Ok(Plan::FastModel {
+                    entry_seq: entry.seq,
+                }));
+            }
+            Some(Ok(Plan::SwitchAccount {
+                entry_seq: entry.seq,
+            }))
+        });
+
+        let Some(check) = check else {
+            return Ok(false);
+        };
+        match check? {
+            Plan::Noop => Ok(true),
+            Plan::FastModel { entry_seq } => {
+                if crate::sidecar::has_live_lane(tab) {
+                    crate::sidecar::set_tab_selection(
+                        tab,
+                        account_id.to_owned(),
+                        target_backend,
+                        model_id.to_owned(),
+                        sub_provider.map(str::to_owned),
+                        resolved.isolated_env,
+                        resolved.custom_base_url,
+                    )
+                    .await?;
+                }
+                let owner_win = self.with(|pool| {
+                    let entry = pool.entry_mut(tab)?;
+                    if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
+                        return None;
+                    }
+                    entry.model_id = Some(model_id.to_owned());
+                    entry.sub_provider = sub_provider.map(str::to_owned);
+                    Some(entry.win_id)
+                });
+                let Some(owner_win) = owner_win else {
+                    return Ok(false);
+                };
+                self.forward_status(tab).await?;
+                self.notify_window_tabs_changed(owner_win).await?;
+                Ok(true)
+            }
+            Plan::SwitchAccount { entry_seq } => {
+                let backend_value = serde_json::to_value(target_backend)
+                    .map_err(|err| super::state::fault("invalid_params", err.to_string()))?;
+                let answer = self
+                    .ask(
+                        "switchBackend",
+                        json!({
+                            "tab": tab,
+                            "backend": backend_value,
+                            "accountId": account_id,
+                            "modelId": model_id,
+                            "subProvider": sub_provider,
+                        }),
+                    )
+                    .await?;
+                let confirmed = answer
+                    .as_bool()
+                    .or_else(|| answer.get("switched").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                if !confirmed {
+                    return Ok(false);
+                }
+                if crate::sidecar::has_live_lane(tab) {
+                    crate::sidecar::set_tab_selection(
+                        tab,
+                        account_id.to_owned(),
+                        target_backend,
+                        model_id.to_owned(),
+                        sub_provider.map(str::to_owned),
+                        resolved.isolated_env,
+                        resolved.custom_base_url,
+                    )
+                    .await?;
+                }
+                let owner_win = self.with(|pool| {
+                    let entry = pool.entry_mut(tab)?;
+                    if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
+                        return None;
+                    }
+                    entry.account_id = Some(account_id.to_owned());
+                    entry.backend = Some(target_backend);
+                    entry.model_id = Some(model_id.to_owned());
+                    entry.sub_provider = sub_provider.map(str::to_owned);
+                    entry.resume_handle = None;
+                    Some(entry.win_id)
+                });
+                let Some(owner_win) = owner_win else {
+                    return Ok(false);
+                };
+                self.forward_status(tab).await?;
+                self.notify_window_tabs_changed(owner_win).await?;
+                Ok(true)
+            }
+        }
+    }
+
     // ---- window routing -----------------------------------------------------------------------------------------
 
     /// `entryForWindow`: the window's active tab (the first as a fallback, e.g. mid-teardown).
@@ -1912,6 +2064,21 @@ impl Ctx {
                             backend: tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                                 serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
                             }),
+                            account_id: tab
+                                .get("accountId")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            model_id: tab
+                                .get("modelId")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            sub_provider: tab
+                                .get("subProvider")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
                             resume_handle: tab
                                 .get("resumeHandle")
                                 .filter(|v| !v.is_null())

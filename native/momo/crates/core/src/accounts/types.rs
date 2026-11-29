@@ -1,0 +1,503 @@
+//! Wire-contract and persistence types for Momo's Account-First 1:N Multi-Account registry
+//! and Orchestration configuration.
+//!
+//! All wire-facing structs use `#[serde(rename_all = "camelCase")]`; tagged enums use
+//! `snake_case` variants/tags matching the frozen wire contract shared with the TypeScript UI.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::types::{BackendId, BackendKind};
+
+/// High-level runtime family of a registered account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountRuntimeKind {
+    ProviderCli,
+    DirectApi,
+    Omp,
+}
+
+impl From<BackendKind> for AccountRuntimeKind {
+    fn from(kind: BackendKind) -> Self {
+        match kind {
+            BackendKind::ProviderCli => Self::ProviderCli,
+            BackendKind::DirectApi => Self::DirectApi,
+            BackendKind::Omp => Self::Omp,
+        }
+    }
+}
+
+impl fmt::Display for AccountRuntimeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProviderCli => f.write_str("provider_cli"),
+            Self::DirectApi => f.write_str("direct_api"),
+            Self::Omp => f.write_str("omp"),
+        }
+    }
+}
+
+/// Readiness / authentication state of a registered account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AccountStatus {
+    Ready,
+    NeedsAuth,
+    BinaryMissing,
+    Error { message: String },
+}
+
+/// Optional identity metadata discovered from a provider login or API verification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// Model descriptor cached on a registered account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountModelDescriptor {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// Wire-safe summary describing how an account stores its credentials/profile.
+///
+/// Never exposes raw secrets or sensitive host filesystem paths over IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountStorageSummary {
+    ManagedCliHome { isolated: bool },
+    EncryptedSecret,
+    OmpProfile { isolated: bool },
+}
+
+/// Internal persisted storage descriptor (written to `accounts.json`; NEVER stores plaintext API keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountStorageSpec {
+    ManagedCliHome {
+        /// Safe relative path under `<userData>/accounts/` (e.g. `claude_code/acc_...`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_dir: Option<String>,
+        isolated: bool,
+        /// Environment variable injected into child CLI processes (e.g. `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+        env_var: String,
+        /// Optional opaque vault reference ID (used for Antigravity encrypted credential vault).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret_ref: Option<String>,
+    },
+    EncryptedSecret {
+        /// Opaque vault reference ID under `<userData>/accounts/.vault/` (NEVER the raw API key).
+        secret_ref: String,
+    },
+    OmpProfile {
+        /// Safe relative path under `<userData>/accounts/` when `isolated == true`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_dir: Option<String>,
+        isolated: bool,
+    },
+}
+
+impl AccountStorageSpec {
+    pub fn to_summary(&self) -> AccountStorageSummary {
+        match self {
+            Self::ManagedCliHome { isolated, .. } => AccountStorageSummary::ManagedCliHome {
+                isolated: *isolated,
+            },
+            Self::EncryptedSecret { .. } => AccountStorageSummary::EncryptedSecret,
+            Self::OmpProfile { isolated, .. } => AccountStorageSummary::OmpProfile {
+                isolated: *isolated,
+            },
+        }
+    }
+
+    pub fn secret_ref(&self) -> Option<&str> {
+        match self {
+            Self::EncryptedSecret { secret_ref } => Some(secret_ref.as_str()),
+            Self::ManagedCliHome { secret_ref, .. } => secret_ref.as_deref(),
+            Self::OmpProfile { .. } => None,
+        }
+    }
+
+    pub fn relative_dir(&self) -> Option<&str> {
+        match self {
+            Self::ManagedCliHome { relative_dir, .. } | Self::OmpProfile { relative_dir, .. } => {
+                relative_dir.as_deref()
+            }
+            Self::EncryptedSecret { .. } => None,
+        }
+    }
+}
+
+/// Wire-facing registered account representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredAccount {
+    pub id: String,
+    pub kind: AccountRuntimeKind,
+    pub backend: BackendId,
+    pub label: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub identity: AccountIdentity,
+    pub storage: AccountStorageSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_base_url: Option<String>,
+    #[serde(default)]
+    pub cached_models: Vec<AccountModelDescriptor>,
+    pub status: AccountStatus,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at_ms: Option<u64>,
+}
+
+/// Persisted account record stored in `<userData>/accounts.json`.
+///
+/// Raw secrets are NEVER placed in this struct; Direct API keys and Antigravity tokens live
+/// exclusively in the encrypted secret vault referenced by `storage_spec`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredAccount {
+    pub id: String,
+    pub kind: AccountRuntimeKind,
+    pub backend: BackendId,
+    pub label: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub identity: AccountIdentity,
+    pub storage_spec: AccountStorageSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_base_url: Option<String>,
+    #[serde(default)]
+    pub cached_models: Vec<AccountModelDescriptor>,
+    pub status: AccountStatus,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at_ms: Option<u64>,
+}
+
+impl StoredAccount {
+    pub fn to_wire(&self) -> RegisteredAccount {
+        RegisteredAccount {
+            id: self.id.clone(),
+            kind: self.kind,
+            backend: self.backend,
+            label: self.label.clone(),
+            enabled: self.enabled,
+            identity: self.identity.clone(),
+            storage: self.storage_spec.to_summary(),
+            custom_base_url: self.custom_base_url.clone(),
+            cached_models: self.cached_models.clone(),
+            status: self.status.clone(),
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+            last_verified_at_ms: self.last_verified_at_ms,
+        }
+    }
+}
+
+/// Reference to a concrete `(account_id, model_id)` pair for orchestration roles & fallback chains.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountModelRef {
+    pub account_id: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
+}
+
+/// Failure classes that may trigger orchestration fallback chains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackTrigger {
+    RateLimit,
+    QuotaExhausted,
+    AuthError,
+    Overloaded,
+    Unavailable,
+}
+
+/// Fallback routing configuration across registered accounts/models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub triggers: Vec<FallbackTrigger>,
+    #[serde(default)]
+    pub default_chain: Vec<AccountModelRef>,
+    #[serde(default)]
+    pub role_chains: BTreeMap<String, Vec<AccountModelRef>>,
+}
+
+impl Default for FallbackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            triggers: vec![
+                FallbackTrigger::RateLimit,
+                FallbackTrigger::QuotaExhausted,
+                FallbackTrigger::Overloaded,
+                FallbackTrigger::Unavailable,
+            ],
+            default_chain: Vec::new(),
+            role_chains: BTreeMap::new(),
+        }
+    }
+}
+
+/// Single-coordinator + specialist role assignments and fallback routing configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_coordinator: Option<AccountModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<AccountModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<AccountModelRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_helper: Option<AccountModelRef>,
+    #[serde(default)]
+    pub fallback: FallbackConfig,
+}
+
+/// Passive host CLI probe row returned by `accounts:probe-host` (wizard-only; never auto-registers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCliProbeItem {
+    pub backend: BackendId,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub has_existing_host_login: bool,
+}
+
+/// Response payload for `accounts:list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountsListResponse {
+    pub accounts: Vec<RegisteredAccount>,
+    pub revision: u64,
+}
+
+/// Response payload for `accounts:probe-host`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeHostResponse {
+    pub clis: Vec<HostCliProbeItem>,
+    pub omp_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omp_version: Option<String>,
+}
+
+/// Onboarding mode for `accounts:add-cli-start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliAddMode {
+    FreshLogin,
+    ImportHost,
+}
+
+/// Request payload for `accounts:add-cli-start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCliStartRequest {
+    pub backend: BackendId,
+    pub label: String,
+    pub mode: CliAddMode,
+}
+
+/// Response payload for `accounts:add-cli-start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCliStartResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<RegisteredAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request payload for `accounts:add-cli-cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCliCancelRequest {
+    pub login_id: String,
+}
+
+/// Response payload for `accounts:add-cli-cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddCliCancelResponse {
+    pub ok: bool,
+}
+
+/// Request payload for `accounts:add-api`.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddApiRequest {
+    pub backend: BackendId,
+    pub label: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub custom_base_url: Option<String>,
+}
+
+impl fmt::Debug for AddApiRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddApiRequest")
+            .field("backend", &self.backend)
+            .field("label", &self.label)
+            .field("api_key", &"[REDACTED]")
+            .field("custom_base_url", &self.custom_base_url)
+            .finish()
+    }
+}
+
+/// Onboarding mode for `accounts:add-omp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OmpAddMode {
+    Isolated,
+    ExistingHost,
+}
+
+/// Request payload for `accounts:add-omp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddOmpRequest {
+    pub label: String,
+    pub mode: OmpAddMode,
+}
+
+/// Request payload for `accounts:update`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAccountRequest {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub custom_base_url: Option<Option<String>>,
+}
+
+fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+/// Request payload for `accounts:verify` and `accounts:remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountIdRequest {
+    pub id: String,
+}
+
+/// Shared response payload for `accounts:add-api`, `accounts:add-omp`, `accounts:update`, `accounts:verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountMutationResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<RegisteredAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Response payload for `accounts:remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveAccountResponse {
+    pub ok: bool,
+    pub cleared_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Response payload for `orchestration:get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationGetResponse {
+    pub config: OrchestrationConfig,
+    pub revision: u64,
+}
+
+/// Request payload for `orchestration:update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationUpdateRequest {
+    pub config: OrchestrationConfig,
+}
+
+/// Response payload for `orchestration:update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestrationUpdateResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<OrchestrationConfig>,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request payload for `tabs:set-selection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTabSelectionRequest {
+    pub tab_id: String,
+    pub account_id: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
+}
+
+/// Response payload for `tabs:set-selection`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTabSelectionResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Resolved isolation and connection parameters for launching a session on a registered account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAccountSession {
+    pub account_id: String,
+    pub backend: BackendId,
+    pub isolated_env: BTreeMap<String, String>,
+    pub custom_base_url: Option<String>,
+}

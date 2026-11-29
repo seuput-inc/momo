@@ -92,6 +92,16 @@ impl Ctx {
                 {
                     descriptor.insert("backend".into(), value);
                 }
+                if let Some(account_id) = entry.account_id.as_ref().filter(|id| !id.is_empty()) {
+                    descriptor.insert("accountId".into(), Value::from(account_id.clone()));
+                }
+                if let Some(model_id) = entry.model_id.as_ref().filter(|id| !id.is_empty()) {
+                    descriptor.insert("modelId".into(), Value::from(model_id.clone()));
+                }
+                if let Some(sub_provider) = entry.sub_provider.as_ref().filter(|id| !id.is_empty())
+                {
+                    descriptor.insert("subProvider".into(), Value::from(sub_provider.clone()));
+                }
                 if let Some(handle) = &entry.resume_handle
                     && let Ok(value) = serde_json::to_value(handle)
                 {

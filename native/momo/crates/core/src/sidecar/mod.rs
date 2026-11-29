@@ -300,6 +300,47 @@ fn inbox_of(tab: &str) -> Option<mpsc::UnboundedSender<Msg>> {
         .and_then(|entry| entry.inbox.clone())
 }
 
+/// Returns `true` when `tab` has a live sidecar lane registered in this core.
+pub(crate) fn has_live_lane(tab: &str) -> bool {
+    inbox_of(tab).is_some()
+}
+
+/// Atomically updates `(account_id, backend, model_id, sub_provider)` on a live sidecar lane.
+pub(crate) async fn set_tab_selection(
+    tab: &str,
+    account_id: String,
+    backend: crate::agent::BackendId,
+    model_id: String,
+    sub_provider: Option<String>,
+    isolated_env: BTreeMap<String, String>,
+    custom_base_url: Option<String>,
+) -> Result<(), Fault> {
+    let Some(inbox) = inbox_of(tab) else {
+        return Err(Fault::new(
+            "not_found",
+            format!("Tab `{tab}` has no active sidecar lane"),
+        ));
+    };
+    let (reply, answer) = oneshot::channel();
+    inbox
+        .send(Msg::SetSelection {
+            account_id,
+            backend,
+            model_id,
+            sub_provider,
+            isolated_env,
+            custom_base_url,
+            reply,
+        })
+        .map_err(|_| Fault::new("sidecar_disconnected", "Sidecar lane is closed"))?;
+    answer.await.map_err(|_| {
+        Fault::new(
+            "sidecar_disconnected",
+            "Sidecar lane ended before answering",
+        )
+    })?
+}
+
 fn tell(tab: &str, message: Msg) {
     if let Some(inbox) = inbox_of(tab) {
         let _ = inbox.send(message);

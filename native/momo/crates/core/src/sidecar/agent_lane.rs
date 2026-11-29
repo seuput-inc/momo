@@ -6,7 +6,7 @@
 //! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
 //! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -49,6 +49,7 @@ pub(super) struct HibernatedAgent {
 }
 
 /// Result of dispatching a stock RPC command against a non-OMP [`AgentBackend`].
+#[derive(Debug)]
 pub(super) enum DispatchOutcome {
     /// Answered synchronously (e.g. `get_state`, `get_transcript_page`).
     Immediate(Value),
@@ -911,7 +912,10 @@ impl TurnGenState {
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     pub backend: BackendId,
+    pub account_id: Option<String>,
     pub model: Option<String>,
+    pub sub_provider: Option<String>,
+    pub isolated_env: BTreeMap<String, String>,
     pub direct_api: Option<DirectApiConfig>,
     pub resume_handle: Option<ResumeHandle>,
     pub active: Option<ActiveAgent>,
@@ -938,7 +942,10 @@ impl AgentBackend {
     ) -> Self {
         Self {
             backend,
+            account_id: None,
             model,
+            sub_provider: None,
+            isolated_env: BTreeMap::new(),
             direct_api,
             resume_handle,
             active: None,
@@ -948,6 +955,110 @@ impl AgentBackend {
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
         }
+    }
+
+    pub(super) fn with_account(
+        mut self,
+        account_id: Option<String>,
+        sub_provider: Option<String>,
+        isolated_env: BTreeMap<String, String>,
+    ) -> Self {
+        self.account_id = account_id;
+        self.sub_provider = sub_provider;
+        self.isolated_env = isolated_env;
+        self
+    }
+
+    /// Builds a structured `ModelInfo` JSON object for `get_state` / `set_model` responses.
+    pub(super) fn structured_model_info(&self) -> Option<Value> {
+        let model_id = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())?;
+        let descriptor = self
+            .account_id
+            .as_deref()
+            .and_then(crate::accounts::get_registered_account)
+            .and_then(|acct| acct.cached_models.into_iter().find(|m| m.id == model_id));
+        let provider = self
+            .sub_provider
+            .as_deref()
+            .or_else(|| descriptor.as_ref().map(|d| d.provider.as_str()))
+            .unwrap_or_else(|| self.backend.canonical_name());
+        let name = descriptor.as_ref().map_or(model_id, |d| d.name.as_str());
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".to_owned(), json!(model_id));
+        obj.insert("provider".to_owned(), json!(provider));
+        obj.insert("name".to_owned(), json!(name));
+        if let Some(sub) = self
+            .sub_provider
+            .as_deref()
+            .or_else(|| descriptor.as_ref().and_then(|d| d.sub_provider.as_deref()))
+        {
+            obj.insert("subProvider".to_owned(), json!(sub));
+        }
+        if let Some(d) = &descriptor {
+            obj.insert("reasoning".to_owned(), json!(d.reasoning));
+            if let Some(cw) = d.context_window {
+                obj.insert("contextWindow".to_owned(), json!(cw));
+            }
+        }
+        Some(Value::Object(obj))
+    }
+
+    /// Atomically applies a new `(account_id, backend, model_id, sub_provider)` selection.
+    ///
+    /// - Rejects with `"busy"` if a turn is currently streaming.
+    /// - When `account_id` and `backend` are unchanged, performs a fast in-lane `set_model`
+    ///   preserving the live session and `resume_handle` (`Ok(false)`).
+    /// - When `account_id` or `backend` changed, stops the prior active session, updates isolation
+    ///   state, clears `resume_handle`, and returns `Ok(true)`.
+    pub(super) fn apply_selection(
+        &mut self,
+        account_id: String,
+        backend: BackendId,
+        model_id: String,
+        sub_provider: Option<String>,
+        isolated_env: BTreeMap<String, String>,
+        custom_base_url: Option<String>,
+    ) -> Result<bool, Fault> {
+        if self.is_streaming() {
+            return Err(Fault::new(
+                "busy",
+                "Cannot switch account or model while a turn is actively running.",
+            ));
+        }
+        let same_account_and_backend =
+            self.account_id.as_deref() == Some(account_id.as_str()) && self.backend == backend;
+        if same_account_and_backend {
+            self.model = Some(model_id);
+            self.sub_provider = sub_provider;
+            if !isolated_env.is_empty() {
+                self.isolated_env = isolated_env;
+            }
+            return Ok(false);
+        }
+
+        self.stop();
+        self.account_id = Some(account_id);
+        self.backend = backend;
+        self.model = Some(model_id);
+        self.sub_provider = sub_provider;
+        self.isolated_env = isolated_env;
+        self.direct_api = match backend {
+            BackendId::DirectApi(provider) => Some(DirectApiConfig {
+                provider,
+                base_url: custom_base_url,
+                api_key_env: None,
+                max_output_tokens: None,
+                max_tool_rounds: None,
+            }),
+            _ => None,
+        };
+        self.resume_handle = None;
+        self.transcript.reset();
+        Ok(true)
     }
 
     pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
@@ -1161,10 +1272,36 @@ impl AgentBackend {
 
     pub(super) fn build_spec(&self, tab: &str, cwd: &str) -> SessionSpec {
         let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+        spec.backend = Some(self.backend);
+        spec.account_id = self.account_id.clone();
         spec.model = self.model.clone();
-        spec.api_config = self.direct_api.clone();
         spec.resume = self.resume_handle.clone();
         spec.approval_mode = self.approval_mode;
+        if !self.isolated_env.is_empty() {
+            spec.isolated_env = self.isolated_env.clone();
+        } else if let Some(account_id) = self.account_id.as_deref()
+            && let Ok(resolved) = crate::accounts::resolve_session_isolation(account_id)
+        {
+            spec.isolated_env = resolved.isolated_env;
+        }
+        spec.api_config = self.direct_api.clone().or_else(|| {
+            if let BackendId::DirectApi(provider) = self.backend {
+                let base_url = self
+                    .account_id
+                    .as_deref()
+                    .and_then(|id| crate::accounts::resolve_session_isolation(id).ok())
+                    .and_then(|resolved| resolved.custom_base_url);
+                base_url.map(|url| DirectApiConfig {
+                    provider,
+                    base_url: Some(url),
+                    api_key_env: None,
+                    max_output_tokens: None,
+                    max_tool_rounds: None,
+                })
+            } else {
+                None
+            }
+        });
         spec
     }
 
@@ -1260,12 +1397,55 @@ impl AgentBackend {
                     "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                     "cwd": cwd,
                     "backend": self.backend,
+                    "accountId": self.account_id,
                     "pid": self.pid(),
                     "capabilities": self.active.as_ref().map(|a| &a.capabilities),
                     "isStreaming": self.is_streaming(),
-                    "model": self.model,
+                    "model": self.structured_model_info(),
                 }
             }))),
+            "set_model" => {
+                if self.is_streaming() {
+                    return Err(Fault::new(
+                        "busy",
+                        "Cannot change model while a turn is actively running.",
+                    ));
+                }
+                let model_id = parsed
+                    .get("modelId")
+                    .or_else(|| parsed.get("model"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .ok_or_else(|| {
+                        Fault::new(
+                            "invalid_params",
+                            "`set_model` requires a non-empty `modelId`",
+                        )
+                    })?
+                    .to_owned();
+                let sub_provider = parsed
+                    .get("subProvider")
+                    .or_else(|| parsed.get("provider"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                self.model = Some(model_id);
+                if sub_provider.is_some() {
+                    self.sub_provider = sub_provider;
+                }
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "set_model",
+                    "success": true,
+                    "data": {
+                        "model": self.structured_model_info(),
+                        "accountId": self.account_id,
+                    }
+                })))
+            }
             "get_transcript_page" => {
                 let page = self.transcript.transcript_page(&parsed)?;
                 Ok(DispatchOutcome::Immediate(json!({
@@ -1331,9 +1511,13 @@ impl AgentBackend {
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
-                if let Some(model) = parsed.get("model").and_then(Value::as_str) {
-                    input.model_override = Some(model.to_owned());
-                }
+                input.model_override = parsed
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.model.clone());
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
@@ -1420,6 +1604,13 @@ impl AgentBackend {
                     .record_user_message(&session_scope, &text, &attachments, now_ms);
                 let mut input = TurnInput::text(text);
                 input.attachments = attachments;
+                input.model_override = parsed
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.model.clone());
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {
@@ -2580,8 +2771,7 @@ mod tests {
                 inbox,
                 &mut no_reply,
             )
-            .err()
-            .expect("CLI backend must reject attachments instead of silently dropping");
+            .expect_err("CLI backend must reject attachments instead of silently dropping");
         assert_eq!(err.code, "unsupported_capability");
     }
 
@@ -3406,6 +3596,262 @@ mod tests {
         assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
     }
 
+    #[tokio::test]
+    async fn set_model_structured_model_info_account_id_and_model_override_inheritance() {
+        struct CaptureModelAdapter {
+            seen_models: Arc<StdMutex<Vec<Option<String>>>>,
+        }
+
+        impl AgentAdapter for CaptureModelAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+                })
+            }
+
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
+                        .with_resume_handle(ResumeHandle::new(id, "direct:cap-1")))
+                })
+            }
+
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let seen = Arc::clone(&self.seen_models);
+                Box::pin(async move {
+                    seen.lock().unwrap().push(input.model_override);
+                    Ok(())
+                })
+            }
+
+            fn steer<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let seen = Arc::clone(&self.seen_models);
+                Box::pin(async move {
+                    seen.lock().unwrap().push(input.model_override);
+                    Ok(())
+                })
+            }
+
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let seen_models = Arc::new(StdMutex::new(Vec::new()));
+        let adapter = Arc::new(CaptureModelAdapter {
+            seen_models: Arc::clone(&seen_models),
+        });
+        let mut reg = AdapterRegistry::new();
+        reg.register(adapter as Arc<dyn AgentAdapter>);
+
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("claude-sonnet-4-6".into()),
+            None,
+            None,
+        )
+        .with_account(Some("acc_work_1".into()), None, BTreeMap::new());
+        backend.registry = Some(Arc::new(reg));
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("tab-model-1".into(), "/repo".into(), 1, inbox.clone());
+        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
+            panic!("expected AgentStarted");
+        };
+        let started = result.unwrap();
+        backend.resume_handle = started.session.resume_handle().cloned();
+        backend.active = Some(ActiveAgent {
+            adapter: started.adapter,
+            session: Arc::new(AsyncMutex::new(started.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+            session_id: String::new(),
+        });
+
+        // get_state returns structured ModelInfo + accountId.
+        let mut no_reply = None;
+        let DispatchOutcome::Immediate(state) = backend
+            .dispatch_command(
+                r#"{"type":"get_state","id":"s-1"}"#,
+                "tab-model-1",
+                "/repo",
+                1,
+                1,
+                1000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate get_state");
+        };
+        assert_eq!(state["data"]["accountId"], "acc_work_1");
+        assert_eq!(state["data"]["model"]["id"], "claude-sonnet-4-6");
+        assert_eq!(state["data"]["model"]["provider"], "anthropic");
+
+        // set_model updates model in-lane without restarting session or clearing resumeHandle.
+        let DispatchOutcome::Immediate(set_res) = backend
+            .dispatch_command(
+                r#"{"type":"set_model","id":"m-1","modelId":"claude-opus-4-6","provider":"anthropic"}"#,
+                "tab-model-1",
+                "/repo",
+                2,
+                1,
+                1001,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate set_model");
+        };
+        assert_eq!(set_res["success"], true);
+        assert_eq!(set_res["data"]["model"]["id"], "claude-opus-4-6");
+        assert_eq!(set_res["data"]["accountId"], "acc_work_1");
+        assert_eq!(
+            backend.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+            Some("direct:cap-1")
+        );
+
+        // Both prompt and steer inherit `claude-opus-4-6` as `model_override`.
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-1","message":"first"}"#,
+                "tab-model-1",
+                "/repo",
+                3,
+                1,
+                1002,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let _ = rx.recv().await.unwrap();
+
+        // While streaming is true, set_model and apply_selection reject with "busy"!
+        let busy_set = backend
+            .dispatch_command(
+                r#"{"type":"set_model","id":"m-2","modelId":"claude-haiku-4-5"}"#,
+                "tab-model-1",
+                "/repo",
+                4,
+                1,
+                1003,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap_err();
+        assert_eq!(busy_set.code, "busy");
+
+        let busy_sel = backend
+            .apply_selection(
+                "acc_other".into(),
+                BackendId::DirectApi(DirectApiProvider::Google),
+                "gemini-2.5-pro".into(),
+                None,
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(busy_sel.code, "busy");
+
+        // Steer also inherits `claude-opus-4-6` as `model_override`.
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"st-1","message":"follow up"}"#,
+                "tab-model-1",
+                "/repo",
+                5,
+                1,
+                1004,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let _ = rx.recv().await.unwrap();
+
+        assert_eq!(
+            *seen_models.lock().unwrap(),
+            vec![
+                Some("claude-opus-4-6".to_owned()),
+                Some("claude-opus-4-6".to_owned()),
+            ]
+        );
+
+        // Once streaming ends, same-account apply_selection is fast in-lane (returns Ok(false)
+        // and preserves resume_handle), whereas switching accounts returns Ok(true) and resets it.
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+        let fast = backend
+            .apply_selection(
+                "acc_work_1".into(),
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                "claude-haiku-4-5".into(),
+                None,
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap();
+        assert!(!fast);
+        assert_eq!(backend.model.as_deref(), Some("claude-haiku-4-5"));
+        assert!(backend.resume_handle.is_some());
+
+        let switched = backend
+            .apply_selection(
+                "acc_google_2".into(),
+                BackendId::DirectApi(DirectApiProvider::Google),
+                "gemini-2.5-pro".into(),
+                None,
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap();
+        assert!(switched);
+        assert_eq!(backend.account_id.as_deref(), Some("acc_google_2"));
+        assert_eq!(
+            backend.backend,
+            BackendId::DirectApi(DirectApiProvider::Google)
+        );
+        assert_eq!(backend.model.as_deref(), Some("gemini-2.5-pro"));
+        assert!(backend.resume_handle.is_none());
+    }
     /// An adapter whose approval requests wait for the person: it records every decision and
     /// every stop or hibernation in order.
     struct MockApprovalAdapter {

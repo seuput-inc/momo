@@ -179,6 +179,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     .has("backend")
                     .then(|| p.v("backend"))
                     .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v).ok()),
+                account_id: p.os("accountId").filter(|s| !s.is_empty()),
+                model_id: p.os("modelId").filter(|s| !s.is_empty()),
+                sub_provider: p.os("subProvider").filter(|s| !s.is_empty()),
                 resume_handle: p
                     .has("resumeHandle")
                     .then(|| p.v("resumeHandle"))
@@ -193,6 +196,17 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let backend: crate::agent::BackendId = serde_json::from_value(p.v("backend"))
                 .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
             let ok = ctx.set_tab_backend(win, &tab, backend).await?;
+            Ok(Value::from(ok))
+        }),
+        "setTabSelection" => later(async move {
+            let win = p.i("win")?;
+            let tab = p.s("tab")?;
+            let account_id = p.s("accountId")?;
+            let model_id = p.s("modelId")?;
+            let sub_provider = p.os("subProvider").filter(|s| !s.is_empty());
+            let ok = ctx
+                .set_tab_selection(win, &tab, &account_id, &model_id, sub_provider.as_deref())
+                .await?;
             Ok(Value::from(ok))
         }),
         "acquireHostedView" => later(async move {

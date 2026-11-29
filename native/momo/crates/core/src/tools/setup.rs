@@ -89,57 +89,78 @@ pub fn omp_required_for_backend(
     }
 }
 
-/// Returns `true` when at least one execution backend (stock `omp`, an installed Provider CLI,
-/// or a configured Direct LLM API) is ready to launch sessions.
-pub fn any_agent_backend_ready(omp_ready: bool, backends: &[crate::agent::BackendSummary]) -> bool {
-    omp_ready
-        || backends
-            .iter()
-            .any(|b| b.available && b.backend != crate::agent::BackendId::Omp)
+/// Returns `true` when at least one enabled registered account exists in `accounts`.
+///
+/// Zero-auto-login invariant: host PATH binaries or ambient env vars NEVER count as ready accounts.
+pub fn any_registered_non_omp_account_ready(
+    accounts: &[crate::accounts::RegisteredAccount],
+) -> bool {
+    accounts
+        .iter()
+        .any(|acct| acct.enabled && acct.backend != crate::agent::BackendId::Omp)
 }
 
-/// Unified default execution backend resolver shared between machine setup and tab launch.
+/// Unified default execution backend resolver driven strictly by enabled entries in
+/// [`crate::accounts::AccountRegistry`] (and optional [`crate::accounts::OrchestrationConfig`]).
 ///
 /// Precedence:
-/// 1. Explicit `defaultAgentBackend` user preference, when set.
-/// 2. Stock `omp` when already installed on this machine.
-/// 3. First available non-OMP backend in [`crate::agent::DEFAULT_PREFERENCE_ORDER`] (Provider CLIs
-///    before Direct LLM APIs) on a CLI-only / API-only first run.
-/// 4. `None` when no backend is installed yet (machine setup installs `omp`).
-pub fn resolve_default_backend(
+/// 1. When 0 enabled accounts are registered, ALWAYS returns `None` (never auto-sets from host
+///    PATH, `omp` presence, or ambient env vars).
+/// 2. Orchestration `default_coordinator`'s account backend when it points to an enabled account.
+/// 3. Explicit `defaultAgentBackend` user preference when an enabled account exists for it.
+/// 4. First enabled registered account's backend.
+pub fn resolve_default_backend_from_accounts(
     selected: Option<crate::agent::BackendId>,
-    omp_present: bool,
-    backends: &[crate::agent::BackendSummary],
+    accounts: &[crate::accounts::RegisteredAccount],
+    orchestration: Option<&crate::accounts::OrchestrationConfig>,
 ) -> Option<crate::agent::BackendId> {
-    if let Some(explicit) = selected {
+    let enabled: Vec<&crate::accounts::RegisteredAccount> =
+        accounts.iter().filter(|a| a.enabled).collect();
+    if enabled.is_empty() {
+        return None;
+    }
+    if let Some(coord) = orchestration.and_then(|o| o.default_coordinator.as_ref())
+        && let Some(acct) = enabled.iter().find(|a| a.id == coord.account_id)
+    {
+        return Some(acct.backend);
+    }
+    if let Some(explicit) = selected
+        && enabled.iter().any(|a| a.backend == explicit)
+    {
         return Some(explicit);
     }
-    if omp_present
-        || backends
-            .iter()
-            .any(|b| b.available && b.backend == crate::agent::BackendId::Omp)
-    {
-        return Some(crate::agent::BackendId::Omp);
-    }
-    crate::agent::DEFAULT_PREFERENCE_ORDER
-        .iter()
-        .copied()
-        .find(|id| {
-            *id != crate::agent::BackendId::Omp
-                && backends.iter().any(|b| b.available && b.backend == *id)
-        })
+    enabled.first().map(|a| a.backend)
 }
 
 #[cfg(test)]
 mod backend_readiness_tests {
     use super::*;
-    use crate::agent::{
-        AgentCapabilities, AuthReadiness, BackendId, BackendKind, BackendSummary,
-        DirectApiProvider, InstallStatus, ProviderCliKind,
+    use crate::accounts::{
+        AccountIdentity, AccountModelRef, AccountRuntimeKind, AccountStatus, AccountStorageSummary,
+        OrchestrationConfig, RegisteredAccount,
     };
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+
+    fn make_account(id: &str, backend: BackendId, enabled: bool) -> RegisteredAccount {
+        RegisteredAccount {
+            id: id.to_owned(),
+            kind: AccountRuntimeKind::from(backend.kind()),
+            backend,
+            label: id.to_owned(),
+            enabled,
+            identity: AccountIdentity::default(),
+            storage: AccountStorageSummary::EncryptedSecret,
+            custom_base_url: None,
+            cached_models: Vec::new(),
+            status: AccountStatus::Ready,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            last_verified_at_ms: Some(1),
+        }
+    }
 
     #[test]
-    fn omp_is_not_required_when_another_backend_is_selected_and_ready() {
+    fn default_backend_comes_only_from_enabled_registered_accounts() {
         let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
         let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
 
@@ -149,44 +170,51 @@ mod backend_readiness_tests {
         assert!(omp_required_for_backend(Some(BackendId::Omp), true));
         assert!(omp_required_for_backend(Some(claude), false));
 
-        let summary = BackendSummary {
-            backend: claude,
-            kind: BackendKind::ProviderCli,
-            name: "claude_code".into(),
-            display_name: "Claude Code".into(),
-            status: InstallStatus::Available,
-            available: true,
-            source: None,
-            executable_path: None,
-            version: Some("1.0.0".into()),
-            auth_readiness: AuthReadiness::ManagedByCli,
-            capabilities: AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode),
-            detail: None,
-        };
-        assert!(any_agent_backend_ready(
-            false,
-            std::slice::from_ref(&summary)
-        ));
-        assert!(!any_agent_backend_ready(false, &[]));
-        assert!(any_agent_backend_ready(true, &[]));
-
-        // R2-P1-2: CLI-only first run (no OMP, no explicit pref) selects the detected CLI backend.
+        // 0 accounts -> ALWAYS None even if explicit pref is set (no host auto-login!).
+        assert_eq!(resolve_default_backend_from_accounts(None, &[], None), None);
         assert_eq!(
-            resolve_default_backend(None, false, std::slice::from_ref(&summary)),
+            resolve_default_backend_from_accounts(Some(claude), &[], None),
+            None
+        );
+        assert!(!any_registered_non_omp_account_ready(&[]));
+
+        // Disabled accounts are ignored.
+        let disabled = make_account("acc-disabled", claude, false);
+        assert_eq!(
+            resolve_default_backend_from_accounts(None, std::slice::from_ref(&disabled), None),
+            None
+        );
+        assert!(!any_registered_non_omp_account_ready(std::slice::from_ref(
+            &disabled
+        )));
+
+        // Enabled account is selected.
+        let claude_acct = make_account("acc-claude", claude, true);
+        let direct_acct = make_account("acc-direct", direct, true);
+        let accounts = vec![claude_acct, direct_acct];
+        assert!(any_registered_non_omp_account_ready(&accounts));
+        assert_eq!(
+            resolve_default_backend_from_accounts(None, &accounts, None),
             Some(claude)
         );
-        // When OMP is present and no explicit pref is set, OMP stays the default.
         assert_eq!(
-            resolve_default_backend(None, true, std::slice::from_ref(&summary)),
-            Some(BackendId::Omp)
-        );
-        // Explicit preference always wins.
-        assert_eq!(
-            resolve_default_backend(Some(direct), true, std::slice::from_ref(&summary)),
+            resolve_default_backend_from_accounts(Some(direct), &accounts, None),
             Some(direct)
         );
-        // When nothing is available and no pref is set, returns None (setup installs OMP).
-        assert_eq!(resolve_default_backend(None, false, &[]), None);
+
+        // Orchestration default_coordinator takes precedence when it points to an enabled account.
+        let orch = OrchestrationConfig {
+            default_coordinator: Some(AccountModelRef {
+                account_id: "acc-direct".into(),
+                model_id: "claude-sonnet-4-6".into(),
+                sub_provider: None,
+            }),
+            ..OrchestrationConfig::default()
+        };
+        assert_eq!(
+            resolve_default_backend_from_accounts(None, &accounts, Some(&orch)),
+            Some(direct)
+        );
     }
 }
 
@@ -889,29 +917,22 @@ async fn detect(tools: &Rc<Tools>) {
         Some(detect) => detect().await,
         None => detect::machine(tools).await,
     };
-    let omp_present = detection.presence("omp").is_present();
     let selected_backend = selected_agent_backend(tools);
-    let (other_backend_ready, resolved_default_backend) = match other_backend_override {
-        Some(ready) => (
-            ready,
-            selected_backend.or_else(|| omp_present.then_some(crate::agent::BackendId::Omp)),
-        ),
-        None if fake.is_some() => (
-            false,
-            selected_backend.or_else(|| omp_present.then_some(crate::agent::BackendId::Omp)),
-        ),
-        None => {
-            let snapshot = crate::agent::ipc::shared_service()
-                .detect_backends_with(&crate::agent::DetectBackendsRequest {
-                    probe_versions: false,
-                    timeout_ms: Some(1500),
-                })
-                .await;
-            let other_ready = any_agent_backend_ready(false, &snapshot.backends);
-            let resolved =
-                resolve_default_backend(selected_backend, omp_present, &snapshot.backends);
-            (other_ready, resolved)
-        }
+    let user_data_path = std::path::Path::new(&tools.opts.user_data);
+    let registered_accounts =
+        crate::accounts::AccountRegistry::load_accounts_readonly(user_data_path);
+    let orchestration =
+        crate::accounts::AccountRegistry::load_orchestration_readonly(user_data_path);
+    // Zero-auto-login invariant: resolved_default_backend comes ONLY from enabled entries in
+    // AccountRegistry (`None` when 0 accounts), never from host PATH/env scans.
+    let resolved_default_backend = resolve_default_backend_from_accounts(
+        selected_backend,
+        &registered_accounts,
+        Some(&orchestration),
+    );
+    let other_backend_ready = match other_backend_override {
+        Some(ready) => ready,
+        None => any_registered_non_omp_account_ready(&registered_accounts),
     };
     let omp_req = omp_required_for_backend(selected_backend, other_backend_ready);
     let git_aslr = detection.git_aslr.clone();

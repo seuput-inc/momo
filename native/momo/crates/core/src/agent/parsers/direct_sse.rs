@@ -236,6 +236,13 @@ impl DirectSseParser {
                     self.handle_openai_responses(frame.event.as_deref(), obj, &mut events);
                 }
             }
+            DirectApiProvider::Google => {
+                if obj.contains_key("candidates") {
+                    self.handle_google_candidates(obj, &mut events);
+                } else {
+                    self.handle_chat_completions(obj, &mut events);
+                }
+            }
             DirectApiProvider::OpenRouter | DirectApiProvider::OpenAiCompatible => {
                 let ev_type = non_empty_str(obj, "type").or(frame.event.as_deref());
                 if ev_type.is_some_and(|ty| ty.starts_with("response.")) {
@@ -254,6 +261,74 @@ impl DirectSseParser {
             events.extend(self.feed_frame(frame)?);
         }
         Ok(events)
+    }
+
+    fn handle_google_candidates(&mut self, obj: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
+        if !self.turn_started {
+            self.turn_started = true;
+            self.turn_finished = false;
+            let model = non_empty_str(obj, "modelVersion").map(str::to_owned);
+            events.push(AgentEvent::TurnStarted {
+                turn_id: self.turn_id.clone(),
+                model,
+                resume_handle: self.resume_handle().map(Box::new),
+            });
+        }
+        if let Some(candidates) = obj.get("candidates").and_then(Value::as_array) {
+            for candidate in candidates {
+                let Some(cand_obj) = candidate.as_object() else {
+                    continue;
+                };
+                if let Some(parts) = cand_obj
+                    .get("content")
+                    .and_then(Value::as_object)
+                    .and_then(|c| c.get("parts"))
+                    .and_then(Value::as_array)
+                {
+                    for part in parts {
+                        if let Some(text) = part.as_object().and_then(|p| non_empty_str(p, "text"))
+                        {
+                            let is_thought = part
+                                .as_object()
+                                .and_then(|p| p.get("thought"))
+                                .and_then(Value::as_bool)
+                                == Some(true);
+                            if is_thought {
+                                events.push(AgentEvent::ThinkingDelta {
+                                    text: text.to_owned(),
+                                    block_index: Some(0),
+                                });
+                            } else {
+                                events.push(AgentEvent::TextDelta {
+                                    text: text.to_owned(),
+                                    block_index: Some(0),
+                                });
+                            }
+                        }
+                    }
+                }
+                if let Some(reason) = non_empty_str(cand_obj, "finishReason") {
+                    self.stop_reason = Some(match reason {
+                        "MAX_TOKENS" => TurnFinishReason::MaxTokens,
+                        "STOP" => TurnFinishReason::Completed,
+                        _ => TurnFinishReason::Unknown,
+                    });
+                }
+            }
+        }
+        if let Some(usage_obj) = obj.get("usageMetadata").and_then(Value::as_object) {
+            let usage = TokenUsage {
+                input_tokens: value_as_u64(usage_obj.get("promptTokenCount")),
+                output_tokens: value_as_u64(usage_obj.get("candidatesTokenCount")),
+                cache_read_tokens: value_as_u64(usage_obj.get("cachedContentTokenCount")),
+                cache_write_tokens: 0,
+                reasoning_tokens: value_as_u64(usage_obj.get("thoughtsTokenCount")),
+                cost_usd: None,
+            };
+            if !usage.is_empty() {
+                events.push(AgentEvent::Usage { usage });
+            }
+        }
     }
 
     fn handle_anthropic(

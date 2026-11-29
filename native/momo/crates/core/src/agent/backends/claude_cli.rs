@@ -15,7 +15,8 @@ use tokio::sync::mpsc;
 
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, spawn_bounded_stderr, spawn_managed_child,
+    finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, spawn_bounded_stderr,
+    spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -401,6 +402,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                     found: resume.backend,
                 });
             }
+            // Fail closed on invalid isolated_env / unisolated account_id before accepting the session.
+            let _ = resolve_effective_cli_env(backend, &spec)?;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             let initial_resume = spec.resume.clone();
             let session_id = spec.session_id.clone();
@@ -471,10 +474,11 @@ impl AgentAdapter for ClaudeCliAdapter {
                 resume_id.as_deref(),
                 runtime.is_windows,
             );
+            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
             let mut cmd = build_tokio_command(
                 &cmd_spec,
                 Some(&runtime.spec.cwd),
-                &runtime.spec.env,
+                &effective_env,
                 CLAUDE_ENV_REMOVE,
             );
 

@@ -70,6 +70,12 @@ pub(super) struct Entry {
     pub session_file: Option<String>,
     /// Execution backend for this tab (`None` defaults to `BackendId::Omp` for backward compatibility).
     pub backend: Option<BackendId>,
+    /// Registered account identifier bound to this tab.
+    pub account_id: Option<String>,
+    /// Selected model identifier bound to this tab.
+    pub model_id: Option<String>,
+    /// Optional upstream sub-provider identifier bound to this tab.
+    pub sub_provider: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
     pub awaiting_connection: bool,
@@ -144,6 +150,9 @@ impl Entry {
             former: None,
             session_file: None,
             backend: None,
+            account_id: None,
+            model_id: None,
+            sub_provider: None,
             resume_handle: None,
             awaiting_connection: false,
             session_held: false,
@@ -590,6 +599,15 @@ impl Pool {
             && let Ok(value) = serde_json::to_value(handle)
         {
             payload.insert("resumeHandle".into(), value);
+        }
+        if let Some(account_id) = &entry.account_id {
+            payload.insert("accountId".into(), Value::from(account_id.clone()));
+        }
+        if let Some(model_id) = &entry.model_id {
+            payload.insert("modelId".into(), Value::from(model_id.clone()));
+        }
+        if let Some(sub_provider) = &entry.sub_provider {
+            payload.insert("subProvider".into(), Value::from(sub_provider.clone()));
         }
         if let Some(title) = &entry.title {
             payload.insert(
