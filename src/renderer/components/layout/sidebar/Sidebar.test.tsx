@@ -4036,6 +4036,24 @@ describe("Sidebar device sections", () => {
 				const sideChat = container.querySelector(
 					`[data-bot-chats="ada"] [data-session-path="${home.path}"] button`,
 				);
+				// Even if a restored dormant (`asleep`) tab already exists for the registered bot chat,
+				// clicking it in the sidebar routes through openBotChat instead of waking an ordinary tab.
+				act(() => {
+					useTabsStore.setState(state => ({
+						tabs: [
+							...state.tabs.filter(tab => tab.sessionPath !== home.path),
+							{
+								id: "t-dormant-home",
+								cwd: bot.folder,
+								status: "asleep",
+								kind: "agent",
+								sessionPath: home.path,
+								unreadDone: false,
+							},
+						],
+					}));
+				});
+				omp.tabs.openBotChat.mockClear();
 				await fire(sideChat, "onClick");
 				expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
 			}
@@ -4096,6 +4114,48 @@ describe("Sidebar device sections", () => {
 			expect(project(worker)).toBeNull();
 		},
 	);
+
+	it("opens an unregistered local session in a bot folder via ordinary tabs.spawn, not openBotChat", async () => {
+		const home = session("/bots/ada/home.jsonl", "/bots/ada", { id: "ada-home", title: "Home" });
+		const stray = session("/bots/ada/unregistered.jsonl", "/bots/ada", {
+			id: "ada-unregistered",
+			title: "Unregistered folder chat",
+		});
+		const bot = {
+			id: "ada",
+			name: "Ada",
+			folder: "/bots/ada",
+			home: home.path,
+			sessions: [home.path],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: 7,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: home.created,
+		};
+		const omp = installMockOmp([home, stray]);
+		seedStores();
+		useSessionStore.setState({ isStreaming: true });
+		const { available } = useBotsFeature.getState();
+		onTestFinished(() => useBotsFeature.setState({ available }));
+		useBotsFeature.setState({ available: true });
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		useBotsView.getState().setOpen(bot.id, true);
+		useSidebarFolds.getState().setGroupsFolded([bot.folder], false);
+		await mount(<Sidebar />);
+
+		const strayButton = container.querySelector(`[data-bot-chats="ada"] [data-session-path="${stray.path}"] button`);
+		expect(strayButton).not.toBeNull();
+		omp.tabs.openBotChat.mockClear();
+		omp.tabs.spawn.mockClear();
+		await fire(strayButton, "onClick");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: stray.cwd, sessionPath: stray.path }));
+	});
 
 	const emptyLayout: SidebarLayout = {
 		pinnedSessions: [],

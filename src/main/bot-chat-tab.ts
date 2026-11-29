@@ -33,6 +33,7 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 			const ownerOf = () => pool.sessionOwner(sessionPath);
 			const held = () => ownerOf()?.tabId;
 			const existing = ownerOf();
+			let dormantTab: { tabId: string; sidecar: ReturnType<typeof pool.sidecarOf> } | null = null;
 			if (existing) {
 				const sidecar = pool.sidecarOf(existing.tabId);
 				const live = await sidecar?.currentBotChatId?.();
@@ -45,16 +46,15 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 				)
 					return show(win, existing.tabId, cwd);
 				// A restored-from-layout or hibernated sleeping tab has no live omp process and can never
-				// regain a bot grant on wake: release that dormant shell in this window so a fresh dedicated
-				// bot launch can take over after verifying the stock lease. A live ordinary tab stays refused.
+				// regain a bot grant on wake. Verify the external stock lease FIRST before releasing that
+				// dormant shell so a genuinely external owner never causes destructive tab removal.
 				if (
 					sidecar?.status === "asleep" &&
 					existing.winId === win.webContents.id &&
 					pool.sessionOwnerIsLive?.(sessionPath) === false &&
-					!hosted(sessionPath) &&
-					pool.releaseTab?.(existing.tabId)
+					!hosted(sessionPath)
 				) {
-					pool.announceClosed?.(win, existing.tabId);
+					dormantTab = { tabId: existing.tabId, sidecar };
 				} else {
 					return occupied;
 				}
@@ -64,8 +64,35 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 			await pool.whenSessionExited?.(sessionPath);
 			if (win.isDestroyed()) return null;
 			const first = held();
+			const probe = !first || first === dormantTab?.tabId;
 			// A tab acquired during the lease probe also wins. No await between the last owner check and acquire.
-			const external = !first && (await ownedElsewhere(sessionPath).catch(() => true));
+			const external = probe ? await ownedElsewhere(sessionPath).catch(() => true) : false;
+			if (win.isDestroyed()) return null;
+			if (dormantTab) {
+				if (external || hosted(sessionPath)) return occupied;
+				const current = ownerOf();
+				if (current) {
+					const sidecar = pool.sidecarOf(current.tabId);
+					if (
+						current.tabId === dormantTab.tabId &&
+						sidecar === dormantTab.sidecar &&
+						sidecar?.status === "asleep" &&
+						current.winId === win.webContents.id &&
+						pool.sessionOwnerIsLive?.(sessionPath) === false &&
+						pool.releaseTab?.(dormantTab.tabId)
+					) {
+						pool.announceClosed?.(win, dormantTab.tabId);
+					} else {
+						const live = await sidecar?.currentBotChatId?.();
+						return live === botId &&
+							pool.sidecarOf(current.tabId) === sidecar &&
+							held() === current.tabId &&
+							!hosted(sessionPath)
+							? show(win, current.tabId, cwd)
+							: occupied;
+					}
+				}
+			}
 			const tab = held();
 			if (tab) {
 				const sidecar = pool.sidecarOf(tab);
@@ -74,7 +101,7 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 					? show(win, tab, cwd)
 					: occupied;
 			}
-			if (external || first || hosted(sessionPath)) return occupied;
+			if (external || (first && first !== dormantTab?.tabId) || hosted(sessionPath)) return occupied;
 		} else {
 			const tab = pool.pendingBotChat(botId, botChatPort);
 			if (tab) {

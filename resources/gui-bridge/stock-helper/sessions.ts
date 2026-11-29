@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { loadOmpModule } from "../omp-package";
 import { PROMPT_ORIGIN_ENTRY } from "../prompt-origin-contracts";
 import { NO_TEXT_PROMPT } from "../session-list-contracts";
 import { mapImagePayloads } from "./image-payloads";
+import { isWithinSessionsRoot } from "./session-path";
 
 /** The fields of stock's `SessionInfo` this helper reads; the rest pass through untouched. */
 interface StockSessionInfo {
@@ -83,21 +83,6 @@ function stockSessions(): Promise<StockSessions> {
 }
 let firstPromptLoaded: Promise<StockFirstPrompt | null> | undefined;
 
-function withinSessionsRoot(sessionPath: string, sessionsRoot: string): boolean {
-	const win = process.platform === "win32";
-	const endsJsonl = win ? sessionPath.toLowerCase().endsWith(".jsonl") : sessionPath.endsWith(".jsonl");
-	if (!endsJsonl) return false;
-	const root = `${sessionsRoot}${sep}`;
-	if (win ? sessionPath.toLowerCase().startsWith(root.toLowerCase()) : sessionPath.startsWith(root)) return true;
-	try {
-		const realRoot = `${realpathSync(sessionsRoot)}${sep}`;
-		const realParent = `${realpathSync(dirname(sessionPath))}${sep}`;
-		return win ? realParent.toLowerCase().startsWith(realRoot.toLowerCase()) : realParent.startsWith(realRoot);
-	} catch {
-		return false;
-	}
-}
-
 function paths(params: unknown): { sessionsRoot: string; sessionPath?: string } {
 	if (
 		typeof params !== "object" ||
@@ -112,7 +97,7 @@ function paths(params: unknown): { sessionsRoot: string; sessionPath?: string } 
 	if (typeof params.sessionPath !== "string" || !isAbsolute(params.sessionPath))
 		throw new Error("Invalid session path");
 	const sessionPath = resolve(params.sessionPath);
-	if (!withinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Invalid session path");
+	if (!isWithinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Invalid session path");
 	return { sessionsRoot, sessionPath };
 }
 

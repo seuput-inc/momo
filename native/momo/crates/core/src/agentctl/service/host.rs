@@ -48,12 +48,15 @@ pub struct DeletedPath {
     pub at: f64,
 }
 
-/// The tombstones (`deleted-sessions.ts`): by file and computer, and by saved id alone.
+/// The tombstones (`deleted-sessions.ts`): by file and computer, by saved id across all devices,
+/// and by saved id strictly on this computer (`local_by_id`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Tombstones {
     pub by_path: Vec<DeletedPath>,
     pub by_id: HashMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_by_id: Option<HashMap<String, f64>>,
 }
 
 /// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods).
@@ -216,25 +219,65 @@ impl HostState {
 
     /// `deletedAt({path, device})`.
     /// A tombstone of this computer names its file as node's `path.resolve` spelled it (`deleted-sessions.ts`
-    /// `keyOf`), and the query is read the same way; a paired device's path is compared as it came.
+    /// `keyOf`), and local comparisons normalize symlink aliases (e.g. macOS `/var` vs `/private/var`) and
+    /// Windows drive/path case; a paired device's path is compared as it came.
     pub fn deleted_at_path(&self, path: &str, device: Option<&str>) -> Option<f64> {
-        let local;
-        let path = match device {
-            Some(_) => path,
+        match device {
+            Some(_) => self
+                .deleted
+                .by_path
+                .iter()
+                .find(|entry| entry.device.as_deref() == device && entry.path == path)
+                .map(|entry| entry.at),
             None => {
-                local = node_resolve(path);
-                &local
+                let target = canonical_local_path_key(path);
+                self.deleted
+                    .by_path
+                    .iter()
+                    .find(|entry| {
+                        entry.device.is_none()
+                            && (entry.path == path
+                                || canonical_local_path_key(&entry.path) == target)
+                    })
+                    .map(|entry| entry.at)
             }
-        };
-        self.deleted
-            .by_path
-            .iter()
-            .find(|entry| entry.path == path && entry.device.as_deref() == device)
-            .map(|entry| entry.at)
+        }
     }
 
     /// `deletedAt({id})`.
     pub fn deleted_at_id(&self, id: &str) -> Option<f64> {
+        self.deleted.by_id.get(id).copied()
+    }
+
+    /// `deletedAt({id})` scoped strictly to THIS computer (never matching a remote/paired host's deletion).
+    pub fn deleted_local_id(&self, id: &str) -> Option<f64> {
+        if let Some(local_by_id) = &self.deleted.local_by_id {
+            if let Some(&at) = local_by_id.get(id) {
+                return Some(at);
+            }
+            return self
+                .deleted
+                .by_path
+                .iter()
+                .find(|entry| entry.device.is_none() && saved_session_id(&entry.path) == Some(id))
+                .map(|entry| entry.at);
+        }
+        if let Some(entry) = self
+            .deleted
+            .by_path
+            .iter()
+            .find(|entry| entry.device.is_none() && saved_session_id(&entry.path) == Some(id))
+        {
+            return Some(entry.at);
+        }
+        if self
+            .deleted
+            .by_path
+            .iter()
+            .any(|entry| entry.device.is_some() && saved_session_id(&entry.path) == Some(id))
+        {
+            return None;
+        }
         self.deleted.by_id.get(id).copied()
     }
 
@@ -1156,4 +1199,70 @@ pub(crate) fn node_resolve(path: &str) -> String {
         }
     }
     resolved.to_string_lossy().into_owned()
+}
+
+fn saved_session_id(path: &str) -> Option<&str> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let stem = name.strip_suffix(".jsonl")?;
+    let (_, id) = stem.rsplit_once('_')?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+/// Canonical comparison key for a local path: resolves existing ancestor symlinks (e.g. macOS
+/// `/var` -> `/private/var`), collapses `.`/`..`, strips Windows `\\?\` prefixes, and case-folds
+/// Windows paths (including drive-letter case and separator normalization).
+pub(crate) fn canonical_local_path_key(path: &str) -> String {
+    if is_windows_drive_path(path) {
+        let mut normalized = path.replace('/', "\\");
+        while normalized.contains("\\\\") {
+            normalized = normalized.replace("\\\\", "\\");
+        }
+        return normalized.to_ascii_lowercase();
+    }
+    let resolved = node_resolve(path);
+    let mut cur = std::path::PathBuf::from(&resolved);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let canonical = loop {
+        match std::fs::canonicalize(&cur) {
+            Ok(mut real) => {
+                for seg in tail.into_iter().rev() {
+                    real.push(seg);
+                }
+                break real.to_string_lossy().into_owned();
+            }
+            Err(_) => {
+                let Some(name) = cur.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    break resolved;
+                };
+                let Some(parent) = cur.parent() else {
+                    break resolved;
+                };
+                if parent == cur {
+                    break resolved;
+                }
+                tail.push(name);
+                cur = parent.to_path_buf();
+            }
+        }
+    };
+    let stripped = if let Some(rest) = canonical.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = canonical.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        canonical
+    };
+    if cfg!(windows) || is_windows_drive_path(&stripped) {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        stripped
+    }
 }

@@ -1771,13 +1771,22 @@ export class SidecarPool {
 	}
 
 	/**
-	 * Resolves once any recently closed tab's omp for `sessionPath` has exited (at once when none is exiting).
-	 * Closing a tab removes it from `sessionOwners` before its process exits, so an immediate reopen waits here
-	 * instead of mistaking its own exiting omp for an external owner.
+	 * Resolves once any recently closed tab's omp for `sessionPath` has exited (at once when none is exiting),
+	 * bounded by `timeoutMs` so a wedged child process can never hang a reopen indefinitely.
 	 */
-	whenSessionExited(sessionPath: string, device?: string): Promise<void> {
+	whenSessionExited(sessionPath: string, device?: string, timeoutMs = 5_000): Promise<void> {
 		const key = device ? `${device}\0${sessionPath}` : sessionPath;
-		return this.#exiting.get(key) ?? Promise.resolve();
+		const pending = this.#exiting.get(key);
+		if (!pending) return Promise.resolve();
+		if (timeoutMs <= 0) return pending;
+		return new Promise<void>(resolve => {
+			const timer = setTimeout(resolve, timeoutMs);
+			timer.unref?.();
+			void pending.finally(() => {
+				clearTimeout(timer);
+				resolve();
+			});
+		});
 	}
 
 	canReleaseTab(tabId: string, expectedTurn: AutoCloseTurn): boolean {

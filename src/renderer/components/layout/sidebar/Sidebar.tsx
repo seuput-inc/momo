@@ -1213,18 +1213,16 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 			session,
 			owner,
 		);
-		if (owner) {
-			void useTabsStore.getState().switchTab(owner.id);
+		// Registered local bot chats route through the bot-chat entry point when unopened or dormant
+		// (`asleep`), so clicking them gets a dedicated bot lane instead of waking an ordinary tab.
+		// Unregistered sessions that only share the bot's folder fall through to ordinary tab open.
+		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
+		if (localBot && (!owner || owner.status === "asleep")) {
+			void openBotChat(localBot, reopened.path).catch(() => {});
 			return;
 		}
-		// A local bot's chat opens through the bot-chat entry point so it receives a dedicated bot lane
-		// instead of an ordinary tab (which later Bot/BotChats opens refuse as occupied).
-		const localBot =
-			reopened.device === undefined
-				? (botOfSession(localBots, reopened.path) ?? botOfFolder(localBots, reopened.cwd))
-				: undefined;
-		if (localBot) {
-			void openBotChat(localBot, reopened.path).catch(() => {});
+		if (owner) {
+			void useTabsStore.getState().switchTab(owner.id);
 			return;
 		}
 		if (how === "reroot") {

@@ -314,17 +314,19 @@ impl Runtime {
     /// session (`session-fates`); main keeps the list, so the rest goes back to it.
     pub fn forget_deleted(&self) {
         use super::journal::session_fates::{FatedSession, fate_by};
-        let state = self.host().state();
         let bots_pruned = {
             let mut bots = self.control.bots();
+            let state = self.host().state();
             bots.forget_sessions(|path, stock_id| {
                 state.deleted_at_path(path, None).is_some()
-                    || stock_id.is_some_and(|id| state.deleted_at_id(id).is_some())
+                    || crate::sessions::deleted::has(path, None)
+                    || stock_id.is_some_and(|id| state.deleted_local_id(id).is_some())
             })
         };
         if bots_pruned {
             self.control.bots_changed();
         }
+        let state = self.host().state();
         let (gone, kept): (Vec<&ClosedChild>, Vec<&ClosedChild>) =
             state.closed_children.iter().partition(|row| {
                 state

@@ -314,12 +314,13 @@ async fn deleting_bot_chats_evicts_pins_sessions_and_home_and_allows_fresh_reope
         assert_eq!(bot.chat_pins[0].path, second);
     }
 
-    // Tombstone the second chat by stock id alone: forget_deleted clears home/chatHome/sessions so
+    // Tombstone the second chat by local stock id: forget_deleted clears home/chatHome/sessions so
     // clicking the bot starts a fresh chat cleanly instead of failing on a deleted path.
     let state = json!({
         "deleted": {
             "byPath": [{"path": first, "at": 10}],
-            "byId": {"stock-second": 20}
+            "byId": {"stock-second": 20},
+            "localById": {"stock-second": 20}
         }
     });
     crate::ports::apply_state(control.host.port(), 3, &state.to_string()).unwrap();
@@ -331,5 +332,109 @@ async fn deleting_bot_chats_evicts_pins_sessions_and_home_and_allows_fresh_reope
     assert!(request(7_607, ADA, Some(&first)).is_err());
     assert!(request(7_607, ADA, Some(&second)).is_err());
     assert_eq!(request(7_607, ADA, None).unwrap()["botId"], ADA);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_paths_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let local_chat = dir
+        .path()
+        .join("2026-11-30T00-00-00Z_shared-id.jsonl")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let (control, _, _) = rig(7_609, json!({}), Files::default(), |_, _| Ok(Value::Null));
+    control.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        ..BotRecord::default()
+    });
+    let port = request(7_609, ADA, None).unwrap()["botChatPort"]
+        .as_u64()
+        .unwrap();
+    header(&local_chat, cwd, "shared-id");
+    control.bots().observe(cwd, &local_chat);
+    assert!(observe_bot_chat(
+        port,
+        ADA,
+        cwd,
+        None,
+        &local_chat,
+        "shared-id"
+    ));
+
+    // A paired/remote computer deleted its copy of `shared-id`: byId contains it, but localById does not.
+    let remote_only = json!({
+        "deleted": {
+            "byPath": [{"path": "/remote/2026-11-30T00-00-00Z_shared-id.jsonl", "device": "peer-1", "at": 100}],
+            "byId": {"shared-id": 100},
+            "localById": {}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 1, &remote_only.to_string()).unwrap();
+    let runtime = runtime_of(7_609).unwrap();
+    runtime.forget_deleted();
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], local_chat);
+    assert_eq!(control.bots_state()["bots"][0]["home"], local_chat);
+    assert_eq!(
+        request(7_609, ADA, Some(&local_chat)).unwrap()["botId"],
+        ADA
+    );
+
+    // Even when a legacy caller omits localById, a remote byPath entry for the id does not wipe local state.
+    let remote_legacy = json!({
+        "deleted": {
+            "byPath": [{"path": "/remote/2026-11-30T00-00-00Z_shared-id.jsonl", "device": "peer-1", "at": 100}],
+            "byId": {"shared-id": 100}
+        }
+    });
+    crate::ports::apply_state(control.host.port(), 2, &remote_legacy.to_string()).unwrap();
+    runtime.forget_deleted();
+    assert_eq!(control.bots_state()["bots"][0]["chatHome"], local_chat);
+    assert_eq!(
+        request(7_609, ADA, Some(&local_chat)).unwrap()["botId"],
+        ADA
+    );
+
+    // Canonical path comparison matches Windows drive-case aliases and macOS/POSIX symlink aliases.
+    let state = HostState {
+        deleted: crate::agentctl::service::host::Tombstones {
+            by_path: vec![crate::agentctl::service::host::DeletedPath {
+                path: r"C:\Users\Alice\.omp\sessions\chat.jsonl".into(),
+                device: None,
+                at: 50.0,
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        state.deleted_at_path("c:/users/alice/.omp/sessions/chat.jsonl", None),
+        Some(50.0)
+    );
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let aliased = alias
+            .join("2026-11-30T00-00-00Z_shared-id.jsonl")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let local_delete = json!({
+            "deleted": {
+                "byPath": [{"path": aliased, "at": 200}],
+                "byId": {},
+                "localById": {}
+            }
+        });
+        crate::ports::apply_state(control.host.port(), 3, &local_delete.to_string()).unwrap();
+        runtime.forget_deleted();
+        assert!(control.bots_state()["bots"][0]["home"].is_null());
+        assert_eq!(control.bots_state()["bots"][0]["sessions"], json!([]));
+    }
     control.host.port().close();
 }

@@ -170,12 +170,14 @@ async function localPathIs(path: string, kind: "file" | "directory"): Promise<bo
 function tombstones(): Tombstones {
 	const byPath: Tombstones["byPath"] = [];
 	const byId: Tombstones["byId"] = {};
+	const localById: NonNullable<Tombstones["localById"]> = {};
 	for (const entry of deletedSessions().list()) {
 		byPath.push(entry);
 		const id = /_([^_/\\]+)\.jsonl$/.exec(entry.path)?.[1];
 		if (id && byId[id] === undefined) byId[id] = entry.at;
+		if (!entry.device && id && localById[id] === undefined) localById[id] = entry.at;
 	}
-	return { byPath, byId };
+	return { byPath, byId, localById };
 }
 
 /** Local tabs using this directory or a descendant. Paired views may report the same tab more than once. */

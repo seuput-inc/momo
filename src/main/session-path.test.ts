@@ -1,0 +1,69 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
+
+const dirs: string[] = [];
+
+afterEach(async () => {
+	await Promise.all(dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe("isWithinSessionsRoot security boundary", () => {
+	it("rejects symlinked files, symlinked directories, dangling symlinks, sibling prefixes and traversal", async () => {
+		const base = await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-path-"));
+		dirs.push(base);
+		const sessionsRoot = path.join(base, "sessions");
+		const projectDir = path.join(sessionsRoot, "-proj");
+		const outsideDir = path.join(base, "outside");
+		const siblingDir = path.join(base, "sessions-evil");
+		await Promise.all([
+			fs.mkdir(projectDir, { recursive: true }),
+			fs.mkdir(outsideDir, { recursive: true }),
+			fs.mkdir(siblingDir, { recursive: true }),
+		]);
+
+		const validFile = path.join(projectDir, "valid.jsonl");
+		const outsideFile = path.join(outsideDir, "secret.jsonl");
+		const siblingFile = path.join(siblingDir, "evil.jsonl");
+		await Promise.all([
+			fs.writeFile(validFile, "{}\n"),
+			fs.writeFile(outsideFile, "{}\n"),
+			fs.writeFile(siblingFile, "{}\n"),
+		]);
+
+		// Valid existing and not-yet-existing files strictly inside sessionsRoot pass.
+		expect(isWithinSessionsRoot(validFile, sessionsRoot)).toBe(true);
+		expect(isWithinSessionsRoot(path.join(projectDir, "missing.jsonl"), sessionsRoot)).toBe(true);
+		expect(isWithinSessionsRoot(path.join(sessionsRoot, "not-jsonl.txt"), sessionsRoot)).toBe(false);
+
+		// Sibling prefix collision and `..` traversal are rejected.
+		expect(isWithinSessionsRoot(siblingFile, sessionsRoot)).toBe(false);
+		expect(isWithinSessionsRoot(path.join(projectDir, "..", "..", "outside", "secret.jsonl"), sessionsRoot)).toBe(
+			false,
+		);
+
+		// Symlinked file inside sessionsRoot pointing outside is rejected.
+		const fileEscape = path.join(projectDir, "escape.jsonl");
+		await fs.symlink(outsideFile, fileEscape);
+		expect(isWithinSessionsRoot(fileEscape, sessionsRoot)).toBe(false);
+
+		// Symlinked directory inside sessionsRoot pointing outside is rejected for both existing and missing leaves.
+		const dirEscape = path.join(sessionsRoot, "escape-dir");
+		await fs.symlink(outsideDir, dirEscape, "dir");
+		expect(isWithinSessionsRoot(path.join(dirEscape, "secret.jsonl"), sessionsRoot)).toBe(false);
+		expect(isWithinSessionsRoot(path.join(dirEscape, "sub", "future.jsonl"), sessionsRoot)).toBe(false);
+
+		// Dangling symlink inside sessionsRoot pointing outside is rejected.
+		const dangling = path.join(projectDir, "dangling.jsonl");
+		await fs.symlink(path.join(outsideDir, "never-created.jsonl"), dangling);
+		expect(isWithinSessionsRoot(dangling, sessionsRoot)).toBe(false);
+
+		// A symlink alias to sessionsRoot itself (like macOS /var -> /private/var) still allows valid descendants.
+		const rootAlias = path.join(base, "sessions-alias");
+		await fs.symlink(sessionsRoot, rootAlias, "dir");
+		expect(isWithinSessionsRoot(path.join(rootAlias, "-proj", "valid.jsonl"), sessionsRoot)).toBe(true);
+		expect(isWithinSessionsRoot(path.join(rootAlias, "-proj", "missing.jsonl"), sessionsRoot)).toBe(true);
+	});
+});

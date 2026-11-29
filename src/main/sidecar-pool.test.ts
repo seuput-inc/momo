@@ -392,6 +392,31 @@ describe("local Bots tab acquisition", () => {
 		expect(ownedElsewhere).toHaveBeenCalledWith("/home");
 		expect(launches).toEqual([undefined, { botChatId: "bot", botChatPort: 123, botChatSessionPath: "/home" }]);
 	});
+
+	it("checks the external lease before replacing a dormant asleep tab so an external owner never destroys it", async () => {
+		const { pool, api, ownedElsewhere, launches } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "restored", "/home", "agent", undefined, false, false, true);
+		expect(pool.sidecarOf("restored")?.status).toBe("asleep");
+
+		ownedElsewhere.mockResolvedValueOnce(true);
+		expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
+		// The dormant tab stays intact because the external lease check failed first.
+		expect(pool.sidecarOf("restored")).not.toBeNull();
+		expect(pool.sessionOwner("/home")?.tabId).toBe("restored");
+		expect(launches).toEqual([undefined]);
+	});
+
+	it("bounds whenSessionExited so a wedged child process never hangs reopen indefinitely", async () => {
+		const { pool } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "wedged", "/home");
+		expect(pool.releaseTab("wedged")).toBe(true);
+		// The fake sidecar's `exited` promise never resolves; bounded timeout still settles promptly.
+		const started = Date.now();
+		await pool.whenSessionExited("/home", undefined, 30);
+		expect(Date.now() - started).toBeLessThan(1_000);
+	});
 });
 
 describe("SidecarPool session kind", () => {
