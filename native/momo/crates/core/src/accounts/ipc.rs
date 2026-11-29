@@ -13,8 +13,7 @@ use crate::server::{Answer, Call, Fault, Registry, Reply};
 use super::store::AccountRegistry;
 use super::types::{
     AccountIdRequest, AddApiRequest, AddCliCancelRequest, AddCliStartRequest, AddOmpRequest,
-    OrchestrationConfig, OrchestrationUpdateRequest, SetTabSelectionRequest,
-    SetTabSelectionResponse, UpdateAccountRequest,
+    OrchestrationConfig, SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
 };
 
 #[derive(Deserialize)]
@@ -39,20 +38,34 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum OrchestrationUpdateArg {
-    Wrapped(OrchestrationUpdateRequest),
-    Direct(OrchestrationConfig),
-}
-
-impl OrchestrationUpdateArg {
-    fn into_config(self) -> OrchestrationConfig {
-        match self {
-            Self::Wrapped(req) => req.config,
-            Self::Direct(cfg) => cfg,
+/// Strictly parses `orchestration:update` payloads, rejecting malformed `{ "config": ... }`
+/// wrappers or unknown keys instead of falling back to a `Default` empty config that would wipe
+/// existing roles.
+fn parse_orchestration_update_value(value: &Value) -> Result<OrchestrationConfig, Fault> {
+    let Some(obj) = value.as_object() else {
+        return Err(Fault::new(
+            "invalid_params",
+            "orchestration:update requires a JSON object argument",
+        ));
+    };
+    if let Some(inner) = obj.get("config") {
+        if obj.len() != 1 {
+            return Err(Fault::new(
+                "invalid_params",
+                "orchestration:update wrapper must only contain `config`",
+            ));
         }
+        if !inner.is_object() {
+            return Err(Fault::new(
+                "invalid_params",
+                "orchestration:update `config` must be a JSON object",
+            ));
+        }
+        return serde_json::from_value::<OrchestrationConfig>(inner.clone())
+            .map_err(|err| Fault::new("invalid_params", err.to_string()));
     }
+    serde_json::from_value::<OrchestrationConfig>(value.clone())
+        .map_err(|err| Fault::new("invalid_params", err.to_string()))
 }
 
 fn registry_for(user_data: Option<&Path>) -> Arc<AccountRegistry> {
@@ -144,7 +157,8 @@ pub(crate) fn ipc_accounts_add_cli_cancel(ctx: IpcContext, args: Vec<Value>) -> 
     Box::pin(async move {
         let req: AddCliCancelRequest = parse_required_arg(&args, "accounts:add-cli-cancel")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.add_cli_cancel(&req.login_id))
+        let response = reg.add_cli_cancel(&req.login_id).await;
+        to_ipc_value(&response)
     })
 }
 
@@ -200,9 +214,15 @@ pub(crate) fn ipc_orchestration_get(ctx: IpcContext, _args: Vec<Value>) -> Handl
 
 pub(crate) fn ipc_orchestration_update(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let arg: OrchestrationUpdateArg = parse_required_arg(&args, "orchestration:update")?;
+        let raw = args.first().filter(|v| !v.is_null()).ok_or_else(|| {
+            Fault::new(
+                "invalid_params",
+                "orchestration:update requires a JSON object argument",
+            )
+        })?;
+        let config = parse_orchestration_update_value(raw)?;
         let reg = registry_for(ctx.user_data.as_deref());
-        to_ipc_value(&reg.orchestration_update(arg.into_config()))
+        to_ipc_value(&reg.orchestration_update(config))
     })
 }
 
@@ -271,6 +291,77 @@ pub async fn apply_tab_selection(
     };
 
     let mut applied = false;
+
+    // Order matters: when the tabs port (pool) is connected, verify window ownership & pool busy
+    // state via `forward_set_selection` BEFORE mutating the live sidecar lane, and propagate ANY
+    // `false` or downstream error faithfully (never returning `ok: true` on rejection!).
+    if let Some(ipc_ctx) = ctx
+        && crate::ipc::tabs::is_connected()
+    {
+        let payload = json!({
+            "tabId": req.tab_id,
+            "accountId": resolved.account_id,
+            "backend": resolved.backend,
+            "modelId": req.model_id,
+            "subProvider": req.sub_provider,
+        });
+        match crate::ipc::tabs::forward_set_selection(ipc_ctx, payload).await {
+            Ok(Some(Value::Bool(true))) => {
+                applied = true;
+            }
+            Ok(Some(Value::Bool(false))) => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("selection rejected".to_owned()),
+                };
+            }
+            Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(true) => {
+                applied = true;
+            }
+            Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(false) => {
+                let err = val
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("selection rejected")
+                    .to_owned();
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some(err),
+                };
+            }
+            Ok(None) => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("tab_not_found".to_owned()),
+                };
+            }
+            Ok(Some(_)) => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("selection rejected".to_owned()),
+                };
+            }
+            Err(fault) if fault.code == "busy" => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("busy".to_owned()),
+                };
+            }
+            Err(fault) if fault.code == "tab_not_found" => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some("tab_not_found".to_owned()),
+                };
+            }
+            Err(fault) => {
+                return SetTabSelectionResponse {
+                    ok: false,
+                    error: Some(fault.message),
+                };
+            }
+        }
+    }
+
     if has_lane {
         match crate::sidecar::set_tab_selection(
             &req.tab_id,
@@ -296,51 +387,6 @@ pub async fn apply_tab_selection(
                     error: Some(fault.message),
                 };
             }
-        }
-    }
-
-    if let Some(ipc_ctx) = ctx
-        && crate::ipc::tabs::is_connected()
-    {
-        let payload = json!({
-            "tabId": req.tab_id,
-            "accountId": resolved.account_id,
-            "backend": resolved.backend,
-            "modelId": req.model_id,
-            "subProvider": req.sub_provider,
-        });
-        match crate::ipc::tabs::forward_set_selection(ipc_ctx, payload).await {
-            Ok(Some(val)) if val.get("ok").and_then(Value::as_bool) == Some(false) => {
-                let err = val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("selection rejected")
-                    .to_owned();
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some(err),
-                };
-            }
-            Ok(_) => applied = true,
-            Err(fault) if fault.code == "busy" => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("busy".to_owned()),
-                };
-            }
-            Err(fault) if fault.code == "tab_not_found" => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some("tab_not_found".to_owned()),
-                };
-            }
-            Err(fault) if !applied => {
-                return SetTabSelectionResponse {
-                    ok: false,
-                    error: Some(fault.message),
-                };
-            }
-            Err(_) => {}
         }
     }
 
@@ -397,7 +443,10 @@ fn rpc_accounts_add_cli_cancel(call: Call) -> Answer {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move { Reply::json(&super::shared_registry().add_cli_cancel(&req.login_id)) })
+    Box::pin(async move {
+        let res = super::shared_registry().add_cli_cancel(&req.login_id).await;
+        Reply::json(&res)
+    })
 }
 
 fn rpc_accounts_add_api(call: Call) -> Answer {
@@ -450,13 +499,15 @@ fn rpc_orchestration_get(_call: Call) -> Answer {
 }
 
 fn rpc_orchestration_update(call: Call) -> Answer {
-    let arg: OrchestrationUpdateArg = match call.params() {
-        Ok(arg) => arg,
+    let raw: Value = match call.params() {
+        Ok(raw) => raw,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    Box::pin(async move {
-        Reply::json(&super::shared_registry().orchestration_update(arg.into_config()))
-    })
+    let config = match parse_orchestration_update_value(&raw) {
+        Ok(cfg) => cfg,
+        Err(fault) => return Box::pin(async move { Err(fault) }),
+    };
+    Box::pin(async move { Reply::json(&super::shared_registry().orchestration_update(config)) })
 }
 
 fn rpc_tabs_set_selection(call: Call) -> Answer {

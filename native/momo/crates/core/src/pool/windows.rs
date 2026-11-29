@@ -243,8 +243,71 @@ impl Ctx {
             return Ok((false, self.with(|pool| pool.has(&args.tab))));
         };
         let tab = args.tab;
+        let effective_backend = args.backend.or_else(|| {
+            restored
+                .and_then(|r| r.get("backend"))
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
+        });
+        let effective_account_id = args.account_id.clone().or_else(|| {
+            restored
+                .and_then(|r| r.get("accountId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+        let effective_model_id = args.model_id.clone().or_else(|| {
+            restored
+                .and_then(|r| r.get("modelId").or_else(|| r.get("model")))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+        let effective_sub_provider = args.sub_provider.clone().or_else(|| {
+            restored
+                .and_then(|r| r.get("subProvider"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+        let effective_resume_handle = args.resume_handle.clone().or_else(|| {
+            restored
+                .and_then(|r| r.get("resumeHandle"))
+                .filter(|v| !v.is_null())
+                .and_then(|v| serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok())
+        });
         let at = match slot {
-            AcquireSlot::Seeded(at) => at,
+            AcquireSlot::Seeded(at) => {
+                self.with(|pool| {
+                    let entry = &mut pool.entries[at];
+                    if entry.backend.is_none()
+                        && let Some(backend) = effective_backend
+                    {
+                        entry.backend = Some(backend);
+                    }
+                    if entry.account_id.is_none()
+                        && let Some(account_id) = effective_account_id
+                    {
+                        entry.account_id = Some(account_id);
+                    }
+                    if entry.model_id.is_none()
+                        && let Some(model_id) = effective_model_id
+                    {
+                        entry.model_id = Some(model_id);
+                    }
+                    if entry.sub_provider.is_none()
+                        && let Some(sub_provider) = effective_sub_provider
+                    {
+                        entry.sub_provider = Some(sub_provider);
+                    }
+                    if entry.resume_handle.is_none()
+                        && let Some(handle) = effective_resume_handle
+                    {
+                        entry.resume_handle = Some(handle);
+                    }
+                });
+                at
+            }
             AcquireSlot::New => {
                 let parent = args
                     .opener
@@ -262,43 +325,6 @@ impl Ctx {
                             .and_then(|r| r["openedBy"].as_str())
                             .map(str::to_owned)
                     });
-                let effective_backend = args.backend.or_else(|| {
-                    restored
-                        .and_then(|r| r.get("backend"))
-                        .filter(|v| !v.is_null())
-                        .and_then(|v| {
-                            serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
-                        })
-                });
-                let effective_account_id = args.account_id.clone().or_else(|| {
-                    restored
-                        .and_then(|r| r.get("accountId"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                });
-                let effective_model_id = args.model_id.clone().or_else(|| {
-                    restored
-                        .and_then(|r| r.get("modelId"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                });
-                let effective_sub_provider = args.sub_provider.clone().or_else(|| {
-                    restored
-                        .and_then(|r| r.get("subProvider"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                });
-                let effective_resume_handle = args.resume_handle.clone().or_else(|| {
-                    restored
-                        .and_then(|r| r.get("resumeHandle"))
-                        .filter(|v| !v.is_null())
-                        .and_then(|v| {
-                            serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok()
-                        })
-                });
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
@@ -312,6 +338,7 @@ impl Ctx {
                             "backend": effective_backend,
                             "accountId": effective_account_id,
                             "modelId": effective_model_id,
+                            "model": effective_model_id,
                             "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
                         }),
@@ -334,16 +361,42 @@ impl Ctx {
                     }) {
                         entry.backend = Some(backend);
                     }
-                    if let Some(account_id) = effective_account_id {
+                    if let Some(account_id) = effective_account_id.or_else(|| {
+                        spawned
+                            .get("accountId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    }) {
                         entry.account_id = Some(account_id);
                     }
-                    if let Some(model_id) = effective_model_id {
+                    if let Some(model_id) = effective_model_id.or_else(|| {
+                        spawned
+                            .get("modelId")
+                            .or_else(|| spawned.get("model"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    }) {
                         entry.model_id = Some(model_id);
                     }
-                    if let Some(sub_provider) = effective_sub_provider {
+                    if let Some(sub_provider) = effective_sub_provider.or_else(|| {
+                        spawned
+                            .get("subProvider")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    }) {
                         entry.sub_provider = Some(sub_provider);
                     }
-                    if let Some(handle) = effective_resume_handle {
+                    if let Some(handle) = effective_resume_handle.or_else(|| {
+                        spawned
+                            .get("resumeHandle")
+                            .filter(|v| !v.is_null())
+                            .and_then(|v| {
+                                serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok()
+                            })
+                    }) {
                         entry.resume_handle = Some(handle);
                     }
                 });

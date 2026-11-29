@@ -2116,6 +2116,7 @@ impl Ctx {
                                 .map(str::to_string),
                             model_id: tab
                                 .get("modelId")
+                                .or_else(|| tab.get("model"))
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string),
@@ -2282,6 +2283,28 @@ impl Ctx {
                 entry.backend = tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {
                     serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
                 });
+                entry.account_id = tab
+                    .get("accountId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                entry.model_id = tab
+                    .get("modelId")
+                    .or_else(|| tab.get("model"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                entry.sub_provider = tab
+                    .get("subProvider")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                entry.resume_handle =
+                    tab.get("resumeHandle")
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok()
+                        });
                 // Who opened it, as main kept it from the `opener` items: the devices' list and the next layout nest it.
                 entry.opened_by = tab["openedBy"].as_str().map(str::to_string);
                 entry.opened_by_session = tab["openedBySession"].as_str().map(str::to_string);

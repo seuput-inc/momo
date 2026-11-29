@@ -1603,6 +1603,71 @@ async fn zero_accounts_never_auto_spawns_stock_omp_and_emits_needs_account() {
     assert_eq!(started_after, true);
     assert_eq!(main.asked.iter().filter(|(q, _)| q == "start").count(), 1);
 }
+
+#[tokio::test]
+async fn restore_and_seed_preserve_account_id_model_and_sub_provider() {
+    let mut main = Main::start(json!({})).await;
+    let openrouter = json!({"kind": "direct_api", "provider": "open_router"});
+
+    // 1. Seeded tab preserves accountId, model (alias for modelId), subProvider, and resumeHandle.
+    main.call(
+        "seed",
+        json!({
+            "tabs": [{
+                "tab": "t-seeded",
+                "win": 1,
+                "kind": "agent",
+                "status": "asleep",
+                "backend": openrouter,
+                "accountId": "acc_seeded_1",
+                "model": "anthropic/claude-sonnet-4.6",
+                "subProvider": "anthropic",
+                "resumeHandle": {
+                    "backend": openrouter,
+                    "nativeId": "direct:seeded-1",
+                    "cwd": "/repo"
+                }
+            }]
+        }),
+    )
+    .await;
+    let seeded_layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(seeded_layout["tabs"][0]["accountId"], "acc_seeded_1");
+    assert_eq!(
+        seeded_layout["tabs"][0]["modelId"],
+        "anthropic/claude-sonnet-4.6"
+    );
+    assert_eq!(seeded_layout["tabs"][0]["subProvider"], "anthropic");
+    assert_eq!(
+        seeded_layout["tabs"][0]["resumeHandle"]["nativeId"],
+        "direct:seeded-1"
+    );
+
+    // 2. Restored window tab preserves accountId, modelId/model, and subProvider cleanly.
+    main.call(
+        "restoreLayout",
+        json!({
+            "win": 2,
+            "layout": {
+                "version": 1,
+                "activeIndex": 0,
+                "tabs": [{
+                    "cwd": "/repo2",
+                    "kind": "agent",
+                    "backend": openrouter,
+                    "accountId": "acc_restored_2",
+                    "model": "openai/gpt-5.4",
+                    "subProvider": "openai"
+                }]
+            }
+        }),
+    )
+    .await;
+    let restored_layout = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert_eq!(restored_layout["tabs"][0]["accountId"], "acc_restored_2");
+    assert_eq!(restored_layout["tabs"][0]["modelId"], "openai/gpt-5.4");
+    assert_eq!(restored_layout["tabs"][0]["subProvider"], "openai");
+}
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {
     let mut main = Main::start(json!({})).await;

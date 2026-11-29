@@ -149,7 +149,7 @@ impl AccountStorageSpec {
 }
 
 /// Wire-facing registered account representation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredAccount {
     pub id: String,
@@ -171,11 +171,30 @@ pub struct RegisteredAccount {
     pub last_verified_at_ms: Option<u64>,
 }
 
+impl fmt::Debug for RegisteredAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisteredAccount")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("backend", &self.backend)
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field("storage", &self.storage)
+            .field(
+                "custom_base_url",
+                &self.custom_base_url.as_ref().map(|_| "[REDACTED_URL]"),
+            )
+            .field("cached_models_len", &self.cached_models.len())
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
 /// Persisted account record stored in `<userData>/accounts.json`.
 ///
 /// Raw secrets are NEVER placed in this struct; Direct API keys and Antigravity tokens live
 /// exclusively in the encrypted secret vault referenced by `storage_spec`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredAccount {
     pub id: String,
@@ -195,6 +214,24 @@ pub struct StoredAccount {
     pub updated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verified_at_ms: Option<u64>,
+}
+
+impl fmt::Debug for StoredAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredAccount")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("backend", &self.backend)
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field("storage", &self.storage_spec.to_summary())
+            .field(
+                "custom_base_url",
+                &self.custom_base_url.as_ref().map(|_| "[REDACTED_URL]"),
+            )
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 impl StoredAccount {
@@ -219,7 +256,7 @@ impl StoredAccount {
 
 /// Reference to a concrete `(account_id, model_id)` pair for orchestration roles & fallback chains.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountModelRef {
     pub account_id: String,
     pub model_id: String,
@@ -240,7 +277,7 @@ pub enum FallbackTrigger {
 
 /// Fallback routing configuration across registered accounts/models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FallbackConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -270,7 +307,7 @@ impl Default for FallbackConfig {
 
 /// Single-coordinator + specialist role assignments and fallback routing configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_coordinator: Option<AccountModelRef>,
@@ -377,7 +414,10 @@ impl fmt::Debug for AddApiRequest {
             .field("backend", &self.backend)
             .field("label", &self.label)
             .field("api_key", &"[REDACTED]")
-            .field("custom_base_url", &self.custom_base_url)
+            .field(
+                "custom_base_url",
+                &self.custom_base_url.as_ref().map(|_| "[REDACTED_URL]"),
+            )
             .finish()
     }
 }
@@ -399,7 +439,7 @@ pub struct AddOmpRequest {
 }
 
 /// Request payload for `accounts:update`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAccountRequest {
     pub id: String,
@@ -409,6 +449,23 @@ pub struct UpdateAccountRequest {
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub custom_base_url: Option<Option<String>>,
+}
+
+impl fmt::Debug for UpdateAccountRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateAccountRequest")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("enabled", &self.enabled)
+            .field(
+                "custom_base_url",
+                &self
+                    .custom_base_url
+                    .as_ref()
+                    .map(|inner| inner.as_ref().map(|_| "[REDACTED_URL]")),
+            )
+            .finish()
+    }
 }
 
 fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -456,7 +513,7 @@ pub struct OrchestrationGetResponse {
 
 /// Request payload for `orchestration:update`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationUpdateRequest {
     pub config: OrchestrationConfig,
 }
@@ -494,10 +551,25 @@ pub struct SetTabSelectionResponse {
 }
 
 /// Resolved isolation and connection parameters for launching a session on a registered account.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedAccountSession {
     pub account_id: String,
     pub backend: BackendId,
     pub isolated_env: BTreeMap<String, String>,
     pub custom_base_url: Option<String>,
+}
+
+impl fmt::Debug for ResolvedAccountSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let env_keys: Vec<&str> = self.isolated_env.keys().map(String::as_str).collect();
+        f.debug_struct("ResolvedAccountSession")
+            .field("account_id", &self.account_id)
+            .field("backend", &self.backend)
+            .field("isolated_env_keys", &env_keys)
+            .field(
+                "custom_base_url",
+                &self.custom_base_url.as_ref().map(|_| "[REDACTED_URL]"),
+            )
+            .finish()
+    }
 }

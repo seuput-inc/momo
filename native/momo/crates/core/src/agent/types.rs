@@ -407,6 +407,8 @@ pub struct SessionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<ResumeHandle>,
@@ -432,6 +434,7 @@ impl SessionSpec {
             backend: None,
             account_id: None,
             model: None,
+            sub_provider: None,
             system_prompt: None,
             resume: None,
             approval_mode: ApprovalMode::Ask,
@@ -469,6 +472,8 @@ pub struct TurnInput {
     pub attachments: Vec<TurnAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider: Option<String>,
 }
 
 impl TurnInput {
@@ -479,6 +484,7 @@ impl TurnInput {
             prompt: prompt.into(),
             attachments: Vec::new(),
             model_override: None,
+            sub_provider: None,
         }
     }
 }

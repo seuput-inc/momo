@@ -2266,3 +2266,45 @@ async fn zero_accounts_lane_refuses_to_auto_spawn_stock_omp() {
 
     finish(rig).await;
 }
+
+#[tokio::test]
+async fn isolated_omp_account_injects_agent_dirs_and_same_account_set_model_does_not_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let omp_acct = reg
+        .add_omp(crate::accounts::AddOmpRequest {
+            label: "Isolated OMP".into(),
+            mode: crate::accounts::OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let resolved = reg.resolve_session(&omp_acct.id).unwrap();
+
+    let mut rig = Rig::new("iso-omp-lane", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path().to_string_lossy());
+    params["accountId"] = json!(omp_acct.id);
+    params["isolatedEnv"] = json!(resolved.isolated_env);
+    let _open = rig.post("sidecar.open", params);
+
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let first_spawn = rig.spawn_id();
+
+    // Same OMP account selection with a new model + sub_provider MUST NOT restart the OMP child!
+    super::set_tab_selection(
+        &rig.tab,
+        omp_acct.id.clone(),
+        crate::agent::BackendId::Omp,
+        "claude-opus-4-6".into(),
+        Some("anthropic".into()),
+        resolved.isolated_env.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rig.spawn_id(), first_spawn);
+
+    finish(rig).await;
+}

@@ -19,7 +19,7 @@
 //! enforced by agy. Under them Momo writes the user's message to agy only after agy's `init` reports
 //! `permission_mode: strict`; a run that reports another policy, or none, is stopped without the message.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -1424,6 +1424,71 @@ impl AntigravitySessionRuntime {
     }
 }
 
+/// Ephemeral `0600` credential file materialized inside an isolated `ANTIGRAVITY_HOME` for the
+/// lifetime of a single `agy` turn, automatically removed on drop so no plaintext stays at rest.
+struct EphemeralAntigravityAuth {
+    path: PathBuf,
+}
+
+impl Drop for EphemeralAntigravityAuth {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn materialize_antigravity_auth(
+    account_id: &str,
+    effective_env: &mut BTreeMap<String, String>,
+) -> Result<Option<EphemeralAntigravityAuth>, AgentError> {
+    if crate::accounts::get_registered_account(account_id).is_none()
+        && !crate::accounts::is_profile_configured()
+    {
+        return Ok(None);
+    }
+    let secret = crate::accounts::resolve_antigravity_secret(account_id).map_err(|message| {
+        AgentError::InvalidSpec {
+            message: format!(
+                "failed to decrypt Antigravity credentials for `{account_id}`: {message}"
+            ),
+        }
+    })?;
+    let Some(secret_text) = secret else {
+        return Ok(None);
+    };
+    let home = effective_env
+        .get("ANTIGRAVITY_HOME")
+        .ok_or_else(|| AgentError::InvalidSpec {
+            message: format!("account `{account_id}` is missing isolated ANTIGRAVITY_HOME"),
+        })?;
+    let home_path = PathBuf::from(home);
+    let auth_path = home_path.join("auth.json");
+    if let Ok(meta) = std::fs::symlink_metadata(&auth_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(AgentError::InvalidSpec {
+            message: "refusing to overwrite symlinked Antigravity auth.json".to_owned(),
+        });
+    }
+    crate::disk::tree::write_atomic_if(
+        &auth_path,
+        secret_text.as_bytes(),
+        Some(0o600),
+        0o700,
+        &|| true,
+    )
+    .map_err(|fault| AgentError::InvalidSpec {
+        message: format!(
+            "failed to materialize isolated Antigravity credentials: {}",
+            fault.message
+        ),
+    })?;
+    effective_env.insert(
+        "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
+        auth_path.to_string_lossy().into_owned(),
+    );
+    Ok(Some(EphemeralAntigravityAuth { path: auth_path }))
+}
+
 /// Concrete [`AgentAdapter`] driving Google Antigravity CLI (`agy`) over structured JSON streams.
 pub struct AntigravityCliAdapter {
     binary_override: Option<PathBuf>,
@@ -1637,7 +1702,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 resume_id.as_deref(),
                 runtime.is_windows,
             );
-            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+            let mut effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+            let ephemeral_auth = match runtime.spec.account_id.as_deref() {
+                Some(account_id) => materialize_antigravity_auth(account_id, &mut effective_env)?,
+                None => None,
+            };
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
@@ -1685,6 +1754,9 @@ impl AgentAdapter for AntigravityCliAdapter {
             let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
+                // Keep decrypted ephemeral auth file alive for the duration of the child turn
+                // and remove it automatically as soon as this task finishes or is cancelled.
+                let _ephemeral_auth_guard = ephemeral_auth;
                 let mut parser = AntigravityStreamParser::new();
                 let reader = BufReader::new(stdout);
                 let mut stream_interrupted = false;

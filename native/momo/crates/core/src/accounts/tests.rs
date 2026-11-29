@@ -309,10 +309,10 @@ async fn codex_fresh_login_cancel_cleans_up_reauth_staging_without_corrupting_st
         Some("https://auth.openai.com/login?state=abc123")
     );
 
-    // Cancel removes `.reauth-login` and cleans up the unverified account cleanly.
-    let cancelled = reg.add_cli_cancel(&login_id);
+    // Cancel waits for child exit/reap, removes `.reauth-login`, and cleans up the unverified account cleanly.
+    let cancelled = reg.add_cli_cancel(&login_id).await;
     assert!(cancelled.ok);
-    assert!(!reg.add_cli_cancel(&login_id).ok);
+    assert!(!reg.add_cli_cancel(&login_id).await.ok);
     assert!(reg.list().unwrap().accounts.is_empty());
     let staging = profile
         .path()
@@ -809,6 +809,11 @@ async fn all_12_ipc_handlers_round_trip_wire_contract() {
     .unwrap()
     .unwrap();
     assert!(cli_start["account"]["id"].is_string());
+    assert!(cli_start["loginId"].is_string());
+    assert!(matches!(
+        cli_start["status"].as_str(),
+        Some("pending" | "completed" | "error")
+    ));
 
     let cli_cancel = ipc_accounts_add_cli_cancel(ctx(), vec![json!({ "loginId": "unknown" })])
         .await
@@ -999,4 +1004,384 @@ async fn corrupt_accounts_and_orchestration_json_fail_closed_without_overwriting
     assert_eq!(fs::read(reg3.orchestration_file()).unwrap(), corrupt_orch);
     assert_eq!(reg3.list().unwrap().accounts.len(), 1);
     let _ = super::raw_profile_configured_flag();
+}
+
+#[test]
+fn vault_master_key_is_exclusive_and_never_regenerates_corrupt_key() {
+    let profile = tempfile::tempdir().unwrap();
+    let vault = SecretVault::in_user_data(profile.path());
+
+    // First store creates master.key exclusively and encrypts cleanly.
+    vault.store("acct_a", "sk-first-secret-111").unwrap();
+    let key_path = vault.vault_dir().join("master.key");
+    let orig_key_bytes = fs::read(&key_path).unwrap();
+
+    // Corrupting master.key MUST fail closed and NEVER regenerate/overwrite it.
+    let corrupt_key = b"CORRUPT_KEY_BYTES_DO_NOT_OVERWRITE";
+    fs::write(&key_path, corrupt_key).unwrap();
+    assert!(vault.store("acct_b", "sk-second-secret-222").is_err());
+    assert_eq!(fs::read(&key_path).unwrap(), corrupt_key);
+    assert!(vault.load("acct_a").is_err());
+
+    // Restoring original master.key recovers existing secrets intact.
+    fs::write(&key_path, orig_key_bytes).unwrap();
+    assert_eq!(
+        vault.load("acct_a").unwrap().as_deref(),
+        Some("sk-first-secret-111")
+    );
+}
+
+#[test]
+fn custom_base_url_rejects_query_userinfo_fragment_and_redacts_debug() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+
+    // Query string, fragment, and embedded userinfo MUST be rejected on add_api.
+    for bad_url in [
+        "https://api.example.com/v1?api_key=leak",
+        "https://api.example.com/v1#secret",
+        "https://user:pass@api.example.com/v1",
+        "http://public.example.com/v1",
+    ] {
+        let req = AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
+            label: "Bad URL".into(),
+            api_key: "sk-canary-debug-secret-987654".into(),
+            custom_base_url: Some(bad_url.to_owned()),
+        };
+        let dbg_req = format!("{req:?}");
+        assert!(!dbg_req.contains("sk-canary-debug-secret-987654"));
+        assert!(!dbg_req.contains(bad_url));
+
+        let res = reg.add_api(req);
+        assert!(!res.ok, "expected rejection for `{bad_url}`");
+    }
+
+    // Valid HTTPS URL succeeds, and Debug output redacts custom_base_url.
+    let ok = reg.add_api(AddApiRequest {
+        backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+        label: "Good URL".into(),
+        api_key: "sk-ant-valid-999888777".into(),
+        custom_base_url: Some("https://proxy.example.com/v1".into()),
+    });
+    assert!(ok.ok);
+    let acct = ok.account.unwrap();
+    let dbg_acct = format!("{acct:?}");
+    assert!(!dbg_acct.contains("proxy.example.com"));
+
+    // Updating to a URL with a query string MUST be rejected.
+    let bad_upd = reg.update(UpdateAccountRequest {
+        id: acct.id.clone(),
+        label: None,
+        enabled: None,
+        custom_base_url: Some(Some("https://proxy.example.com/v1?token=abc".into())),
+    });
+    assert!(!bad_upd.ok);
+
+    // Provider mismatch and rogue base URL mismatch MUST fail closed on resolve_api_key_for.
+    assert!(
+        reg.resolve_api_key_for(
+            &acct.id,
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            Some("https://proxy.example.com/v1"),
+        )
+        .is_err()
+    );
+    assert!(
+        reg.resolve_api_key_for(
+            &acct.id,
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("https://attacker.example.com/v1"),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        reg.resolve_api_key_for(
+            &acct.id,
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("https://proxy.example.com/v1/"),
+        )
+        .unwrap()
+        .as_deref(),
+        Some("sk-ant-valid-999888777")
+    );
+}
+
+#[tokio::test]
+async fn orchestration_update_rejects_malformed_payloads_without_wiping_roles() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = super::registry_for_dir(profile.path());
+    let ctx = || test_ctx(profile.path().to_path_buf());
+
+    let acct = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::Google),
+            label: "Coord".into(),
+            api_key: "AIzaSyOrchStrictParseTest12345".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+
+    // Seed a valid defaultCoordinator role.
+    let seeded = ipc_orchestration_update(
+        ctx(),
+        vec![json!({
+            "config": {
+                "defaultCoordinator": {
+                    "accountId": acct.id,
+                    "modelId": "gemini-2.5-pro"
+                }
+            }
+        })],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(seeded["ok"], true);
+
+    // Every malformed wrapper or unknown-key payload MUST fail with invalid_params
+    // and NEVER fall through to Default and wipe `defaultCoordinator`!
+    for bad_arg in [
+        json!({ "config": "not-an-object" }),
+        json!({ "config": { "defaultCoordinator": 123 } }),
+        json!({ "config": {}, "unexpectedExtra": true }),
+        json!({ "unknownTopLevelKey": "wipe-me" }),
+        json!({ "config": { "unknownNestedKey": true } }),
+    ] {
+        let fault = ipc_orchestration_update(ctx(), vec![bad_arg])
+            .await
+            .unwrap_err();
+        assert_eq!(fault.code, "invalid_params");
+    }
+
+    // Existing role MUST still be intact!
+    let after = reg.orchestration_get().unwrap();
+    assert_eq!(
+        after
+            .config
+            .default_coordinator
+            .as_ref()
+            .map(|r| r.account_id.as_str()),
+        Some(acct.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn import_host_requires_auth_proof_and_antigravity_fails_closed_on_vault_error() {
+    let profile = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+
+    #[cfg(windows)]
+    let script = "@echo off\r\necho 2.0.0\r\n";
+    #[cfg(not(windows))]
+    let script = "#!/bin/sh\necho 2.0.0\n";
+    create_fake_cli_bin(bin_dir.path(), "claude", script);
+    create_fake_cli_bin(bin_dir.path(), "codex", script);
+    create_fake_cli_bin(bin_dir.path(), "agy", script);
+
+    // Place ONLY config files (no auth credentials) in host ~/.claude and ~/.codex.
+    fs::create_dir_all(host_home.path().join(".claude")).unwrap();
+    fs::write(
+        host_home.path().join(".claude").join("settings.json"),
+        r#"{"theme":"dark"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(host_home.path().join(".codex")).unwrap();
+    fs::write(
+        host_home.path().join(".codex").join("config.toml"),
+        "model = \"gpt-5.4\"\n",
+    )
+    .unwrap();
+
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin_dir.path().to_path_buf());
+    let reg = Arc::new(
+        AccountRegistry::new(profile.path())
+            .with_discovery_env(env)
+            .with_host_home(host_home.path()),
+    );
+
+    // Config-only files MUST NOT mark Claude or Codex Ready!
+    let claude_imp = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Config Only".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert!(claude_imp.login_id.is_some());
+    assert_eq!(claude_imp.status, "error");
+    assert_eq!(claude_imp.account.unwrap().status, AccountStatus::NeedsAuth);
+
+    let codex_imp = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Codex),
+            label: "Codex Config Only".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert!(codex_imp.login_id.is_some());
+    assert_eq!(codex_imp.status, "error");
+    assert_eq!(codex_imp.account.unwrap().status, AccountStatus::NeedsAuth);
+
+    // Antigravity import with a corrupt vault master key MUST fail closed and NEVER fall back to
+    // plaintext copy!
+    fs::create_dir_all(host_home.path().join(".antigravity")).unwrap();
+    let canary_agy = r#"{"accessToken":"agy-secret-token-must-not-be-plaintext"}"#;
+    fs::write(
+        host_home.path().join(".antigravity").join("auth.json"),
+        canary_agy,
+    )
+    .unwrap();
+    fs::create_dir_all(reg.vault().vault_dir()).unwrap();
+    fs::write(reg.vault().vault_dir().join("master.key"), b"BROKEN_KEY").unwrap();
+
+    let agy_imp = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            label: "Agy Fail Closed".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert!(agy_imp.login_id.is_some());
+    assert_eq!(agy_imp.status, "error");
+    assert!(agy_imp.account.is_none());
+    // Ensure no plaintext copy was left behind under `<userData>/accounts/antigravity`.
+    let agy_root = profile.path().join("accounts").join("antigravity");
+    if agy_root.exists() {
+        for entry in fs::read_dir(&agy_root).unwrap().flatten() {
+            assert!(!entry.path().join("auth.json").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolve_effective_cli_env_verifies_registered_account_even_when_isolated_env_supplied() {
+    struct SharedReset;
+    impl Drop for SharedReset {
+        fn drop(&mut self) {
+            super::set_shared_registry_for_test(None);
+        }
+    }
+
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let _reset = SharedReset;
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    let added = reg.add_omp(AddOmpRequest {
+        label: "OMP ISO".into(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(added.ok);
+    let omp_acct = added.account.unwrap();
+
+    // Register a Claude Code account, disable it, and prove `resolve_effective_cli_env` STILL
+    // rejects it even when the caller supplies a syntactically valid `isolated_env`!
+    let claude_res = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Guard".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    let claude_acct = claude_res.account.unwrap();
+    let claude_resolved = reg.resolve_session(&claude_acct.id).unwrap();
+    super::set_shared_registry_for_test(Some(Arc::clone(&reg)));
+
+    // Conflicting caller-supplied CLAUDE_CONFIG_DIR MUST be rejected.
+    let mut rogue_spec = SessionSpec::new("cli-rogue", profile.path());
+    rogue_spec.account_id = Some(claude_acct.id.clone());
+    rogue_spec.isolated_env.insert(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        profile.path().join("other").to_string_lossy().into_owned(),
+    );
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            &rogue_spec,
+        )
+        .is_err()
+    );
+
+    // Wrong backend (using Claude account on Codex) MUST be rejected even with isolated_env.
+    let mut wrong_backend = SessionSpec::new("cli-wrong", profile.path());
+    wrong_backend.account_id = Some(claude_acct.id.clone());
+    wrong_backend.isolated_env = claude_resolved.isolated_env.clone();
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            &wrong_backend,
+        )
+        .is_err()
+    );
+
+    // Disabling the account MUST cause rejection even when caller supplies exact isolated_env.
+    assert!(
+        reg.update(UpdateAccountRequest {
+            id: claude_acct.id.clone(),
+            label: None,
+            enabled: Some(false),
+            custom_base_url: None,
+        })
+        .ok
+    );
+    let mut disabled_spec = SessionSpec::new("cli-disabled", profile.path());
+    disabled_spec.account_id = Some(claude_acct.id.clone());
+    disabled_spec.isolated_env = claude_resolved.isolated_env.clone();
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            &disabled_spec,
+        )
+        .is_err()
+    );
+
+    // Verify `verify_no_symlink_escape` rejects paths outside `<userData>/accounts`.
+    let escaped = profile.path().join("outside");
+    assert!(super::verify_no_symlink_escape(profile.path(), &escaped).is_err());
+
+    // OpenRouter `sub_provider` is forwarded into `provider.order` in DirectApiHttpRequest!
+    let mut spec = SessionSpec::new("or-sub-1", profile.path());
+    spec.sub_provider = Some("anthropic".to_owned());
+    let req = crate::agent::backends::direct_api::build_http_request(
+        DirectApiProvider::OpenRouter,
+        &spec,
+        &[],
+        &[],
+        Some("sk-or-test-key-123456"),
+        Some("anthropic/claude-sonnet-4.6"),
+    )
+    .unwrap();
+    assert_eq!(req.body["provider"]["order"], json!(["anthropic"]));
+
+    // Isolated OMP account resolves BOTH `OMP_AGENT_DIR` and `PI_CODING_AGENT_DIR`!
+    let resolved_omp = reg.resolve_session(&omp_acct.id).unwrap();
+    assert!(resolved_omp.isolated_env.contains_key("OMP_AGENT_DIR"));
+    assert!(
+        resolved_omp
+            .isolated_env
+            .contains_key("PI_CODING_AGENT_DIR")
+    );
+    assert_eq!(
+        resolved_omp.isolated_env["OMP_AGENT_DIR"],
+        resolved_omp.isolated_env["PI_CODING_AGENT_DIR"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_escape_inside_managed_accounts_dir_is_rejected() {
+    let profile = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let provider_dir = profile.path().join("accounts").join("claude_code");
+    fs::create_dir_all(&provider_dir).unwrap();
+    let symlink_target = provider_dir.join("acc_symlink_escape");
+    std::os::unix::fs::symlink(outside.path(), &symlink_target).unwrap();
+
+    let err =
+        super::resolve_isolated_dir_verified(profile.path(), "claude_code/acc_symlink_escape")
+            .unwrap_err();
+    assert!(err.contains("symlink"));
 }

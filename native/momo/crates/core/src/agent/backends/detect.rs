@@ -482,10 +482,42 @@ pub async fn probe_host_environment(
     .await
 }
 
+/// Ambient host authentication & profile environment variables scrubbed whenever launching an
+/// isolated CLI or isolated OMP child process so host credentials can never leak across accounts.
+pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "OPENROUTER_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "ANTIGRAVITY_HOME",
+    "OMP_AGENT_DIR",
+    "PI_CODING_AGENT_DIR",
+];
+
+fn has_isolation_home_key(env: &BTreeMap<String, String>) -> bool {
+    env.contains_key("CLAUDE_CONFIG_DIR")
+        || env.contains_key("CODEX_HOME")
+        || env.contains_key("ANTIGRAVITY_HOME")
+        || env.contains_key("OMP_AGENT_DIR")
+        || env.contains_key("PI_CODING_AGENT_DIR")
+}
+
 /// Validates and merges `SessionSpec.account_id` + `SessionSpec.isolated_env` fail-closed.
 ///
-/// Never drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
-/// isolated env variable to silently fall back to the host user's ambient CLI home.
+/// - Never skips registered-account verification just because `spec.isolated_env` is present.
+/// - Never allows unisolated CLI launches without an explicit registered account once a profile is configured.
+/// - Never drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
+///   isolated env variable to silently fall back to the host user's ambient CLI home.
 pub fn resolve_effective_cli_env(
     backend: BackendId,
     spec: &crate::agent::types::SessionSpec,
@@ -499,9 +531,19 @@ pub fn resolve_effective_cli_env(
                 message: format!("invalid account_id `{account_id}`: {message}"),
             }
         })?;
-        if isolated.is_empty()
-            && let Ok(resolved) = crate::accounts::resolve_session_isolation(account_id)
-        {
+        // ALWAYS verify against AccountRegistry when the account exists in the store OR when the
+        // production profile is configured OR when isolated_env is empty — NEVER let caller-supplied
+        // `isolated_env` bypass disabled/wrong-backend/symlink checks!
+        let must_verify = isolated.is_empty()
+            || crate::accounts::is_profile_configured()
+            || crate::accounts::get_registered_account(account_id).is_some();
+        if must_verify {
+            let resolved =
+                crate::accounts::resolve_session_isolation(account_id).map_err(|message| {
+                    AgentError::InvalidSpec {
+                        message: format!("account `{account_id}` verification failed: {message}"),
+                    }
+                })?;
             if resolved.backend != backend {
                 return Err(AgentError::InvalidSpec {
                     message: format!(
@@ -510,8 +552,30 @@ pub fn resolve_effective_cli_env(
                     ),
                 });
             }
-            isolated = resolved.isolated_env;
+            // Reject any caller attempt to override the authoritative isolation path!
+            for (key, expected_val) in &resolved.isolated_env {
+                if let Some(supplied) = isolated.get(key)
+                    && supplied != expected_val
+                {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "isolated env `{key}` does not match registered account `{account_id}`"
+                        ),
+                    });
+                }
+            }
+            for (key, val) in resolved.isolated_env {
+                isolated.insert(key, val);
+            }
         }
+    } else if crate::accounts::is_profile_configured()
+        && backend.kind() == crate::agent::types::BackendKind::ProviderCli
+    {
+        return Err(AgentError::InvalidSpec {
+            message: format!(
+                "refusing to launch `{backend}` without a registered account_id (host fallback disabled)"
+            ),
+        });
     }
 
     for (key, value) in &isolated {
@@ -610,6 +674,13 @@ pub(crate) fn build_tokio_command(
 
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
+    }
+    // Whenever launching with an isolated CLI/OMP home, scrub all ambient host auth env vars
+    // BEFORE applying `env` so host logins/API keys can never leak into isolated sessions.
+    if has_isolation_home_key(env) {
+        for key in AMBIENT_AUTH_ENV_VARS {
+            cmd.env_remove(key);
+        }
     }
     for key in env_remove {
         cmd.env_remove(key);

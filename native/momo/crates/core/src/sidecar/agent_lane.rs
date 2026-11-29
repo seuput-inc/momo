@@ -1275,6 +1275,7 @@ impl AgentBackend {
         spec.backend = Some(self.backend);
         spec.account_id = self.account_id.clone();
         spec.model = self.model.clone();
+        spec.sub_provider = self.sub_provider.clone();
         spec.resume = self.resume_handle.clone();
         spec.approval_mode = self.approval_mode;
         if !self.isolated_env.is_empty() {
@@ -1518,6 +1519,13 @@ impl AgentBackend {
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned)
                     .or_else(|| self.model.clone());
+                input.sub_provider = parsed
+                    .get("subProvider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.sub_provider.clone());
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
@@ -1611,6 +1619,13 @@ impl AgentBackend {
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned)
                     .or_else(|| self.model.clone());
+                input.sub_provider = parsed
+                    .get("subProvider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.sub_provider.clone());
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {

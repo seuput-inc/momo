@@ -7,7 +7,8 @@
 //!   the `0700` vault directory (never triggering macOS Keychain prompts).
 //! - Secrets are NEVER stored in `accounts.json` and NEVER echoed in errors or `Debug` output.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -63,22 +64,91 @@ impl SecretVault {
         self.vault_dir.join(KEY_FILE_NAME)
     }
 
+    fn ensure_vault_dir(&self) -> Result<(), String> {
+        if let Ok(meta) = fs::symlink_metadata(&self.vault_dir) {
+            if meta.file_type().is_symlink() {
+                return Err("refusing to use symlinked vault directory".to_owned());
+            }
+            if !meta.is_dir() {
+                return Err("vault path exists and is not a directory".to_owned());
+            }
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder
+                .create(&self.vault_dir)
+                .map_err(|err| format!("failed to create vault directory: {err}"))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(&self.vault_dir)
+                .map_err(|err| format!("failed to create vault directory: {err}"))?;
+        }
+        Ok(())
+    }
+
     fn load_or_create_key(&self) -> Result<[u8; KEY_LEN], String> {
         let path = self.key_path();
-        if let Ok(bytes) = fs::read(&path) {
-            return decode_master_key(&bytes);
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to follow symlinked vault master key".to_owned());
         }
+        match fs::read(&path) {
+            Ok(bytes) => return decode_master_key(&bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            // Fail closed on permission / I/O errors — NEVER regenerate over an unreadable existing key!
+            Err(err) => {
+                return Err(format!(
+                    "failed to read vault master key (refusing to overwrite): {err}"
+                ));
+            }
+        }
+
+        self.ensure_vault_dir()?;
+
         let mut raw_key = [0u8; KEY_LEN];
         crate::sys::random(&mut raw_key)
             .map_err(|err| format!("failed to generate vault master key: {err}"))?;
         let encoded = encode_master_key(&raw_key)?;
-        write_atomic_if(&path, &encoded, Some(0o600), 0o700, &|| true)
-            .map_err(|fault| format!("failed to write vault master key: {}", fault.message))?;
-        Ok(raw_key)
+
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                file.write_all(&encoded)
+                    .map_err(|err| format!("failed to write vault master key: {err}"))?;
+                file.sync_all()
+                    .map_err(|err| format!("failed to sync vault master key: {err}"))?;
+                Ok(raw_key)
+            }
+            // Concurrent first-run race: another caller exclusively created `master.key` first.
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let bytes = fs::read(&path).map_err(|read_err| {
+                    format!("failed to read concurrently created vault master key: {read_err}")
+                })?;
+                decode_master_key(&bytes)
+            }
+            Err(err) => Err(format!("failed to create vault master key: {err}")),
+        }
     }
 
     fn load_existing_key(&self) -> Result<Option<[u8; KEY_LEN]>, String> {
         let path = self.key_path();
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to follow symlinked vault master key".to_owned());
+        }
         match fs::read(&path) {
             Ok(bytes) => decode_master_key(&bytes).map(Some),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),

@@ -20,8 +20,9 @@ pub use ipc::register;
 pub use models::curated_models_for;
 pub use secrets::SecretVault;
 pub use store::{
-    AccountRegistry, cli_isolation_env_var, is_path_isolation_env_key, resolve_isolated_dir,
-    validate_isolated_env_entry, validate_safe_segment,
+    AccountRegistry, cli_isolation_env_var, is_path_isolation_env_key, normalize_base_url,
+    resolve_isolated_dir, resolve_isolated_dir_verified, validate_account_custom_base_url,
+    validate_isolated_env_entry, validate_safe_segment, verify_no_symlink_escape,
 };
 pub use types::{
     AccountIdRequest, AccountIdentity, AccountModelDescriptor, AccountModelRef,
@@ -159,6 +160,21 @@ pub fn has_any_enabled_account() -> bool {
 /// Resolves the decrypted API key for a registered, enabled Direct API account.
 pub fn resolve_api_key(account_id: &str) -> Option<String> {
     shared_registry().resolve_api_key(account_id)
+}
+
+/// Resolves the decrypted API key for `account_id`, enforcing enabled state, exact backend match,
+/// and exact `custom_base_url` match.
+pub fn resolve_api_key_for(
+    account_id: &str,
+    expected_backend: BackendId,
+    requested_base_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    shared_registry().resolve_api_key_for(account_id, expected_backend, requested_base_url)
+}
+
+/// Resolves decrypted Antigravity credentials from the encrypted vault for `account_id`.
+pub fn resolve_antigravity_secret(account_id: &str) -> Result<Option<String>, String> {
+    shared_registry().resolve_antigravity_secret(account_id)
 }
 
 /// Resolves isolated environment variables and custom base URL for a registered, enabled account.

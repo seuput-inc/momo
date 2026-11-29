@@ -400,6 +400,27 @@ pub fn build_http_request(
     api_key: Option<&str>,
     model_override: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
+    build_http_request_with_sub_provider(
+        provider,
+        spec,
+        messages,
+        tools,
+        api_key,
+        model_override,
+        spec.sub_provider.as_deref(),
+    )
+}
+
+/// Builds a provider-specific SSE streaming HTTP request payload with optional `sub_provider` routing.
+pub fn build_http_request_with_sub_provider(
+    provider: DirectApiProvider,
+    spec: &SessionSpec,
+    messages: &[ConversationMessage],
+    tools: &[ToolSchema],
+    api_key: Option<&str>,
+    model_override: Option<&str>,
+    sub_provider: Option<&str>,
+) -> Result<DirectApiHttpRequest, AgentError> {
     let backend = BackendId::DirectApi(provider);
     let clean_key = api_key.map(str::trim).filter(|key| !key.is_empty());
     if clean_key.is_none() && provider != DirectApiProvider::OpenAiCompatible {
@@ -418,25 +439,66 @@ pub fn build_http_request(
             .or_else(|| spec.env.get(key))
             .cloned()
     });
-    let account_base_url = spec
-        .account_id
-        .as_deref()
-        .and_then(|id| crate::accounts::resolve_session_isolation(id).ok())
-        .and_then(|resolved| resolved.custom_base_url);
-    let base_url = spec
+    let spec_base_url = spec
         .api_config
         .as_ref()
         .and_then(|cfg| cfg.base_url.as_deref())
         .map(str::trim)
         .filter(|url| !url.is_empty())
-        .map(str::to_owned)
-        .or(account_base_url)
-        .or(env_base_url);
+        .map(str::to_owned);
+    let base_url = if let Some(account_id) = spec.account_id.as_deref() {
+        // When an account_id is bound, verify provider & customBaseUrl against the registered
+        // account so a rogue spec.api_config.base_url can never exfiltrate credentials.
+        if crate::accounts::get_registered_account(account_id).is_some()
+            || crate::accounts::is_profile_configured()
+        {
+            let resolved =
+                crate::accounts::resolve_session_isolation(account_id).map_err(|message| {
+                    AgentError::InvalidSpec {
+                        message: format!("account `{account_id}` invalid: {message}"),
+                    }
+                })?;
+            if resolved.backend != backend {
+                return Err(AgentError::InvalidSpec {
+                    message: format!(
+                        "account `{account_id}` belongs to backend `{}` (expected `{backend}`)",
+                        resolved.backend
+                    ),
+                });
+            }
+            let norm_spec = crate::accounts::normalize_base_url(spec_base_url.as_deref());
+            let norm_acct =
+                crate::accounts::normalize_base_url(resolved.custom_base_url.as_deref());
+            if let Some(req_url) = norm_spec
+                && norm_acct.as_deref() != Some(req_url.as_str())
+            {
+                return Err(AgentError::InvalidSpec {
+                    message: format!(
+                        "requested base URL does not match registered account `{account_id}`"
+                    ),
+                });
+            }
+            resolved.custom_base_url
+        } else {
+            spec_base_url.or(env_base_url)
+        }
+    } else {
+        spec_base_url.or(env_base_url)
+    };
     let url = resolve_endpoint_url(provider, base_url.as_deref());
     let model = model_override
         .filter(|m| !m.is_empty())
         .or_else(|| spec.model.as_deref().filter(|m| !m.is_empty()))
         .unwrap_or_else(|| default_model(provider));
+    let effective_sub_provider = sub_provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            spec.sub_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
     let max_tokens = spec
         .api_config
         .as_ref()
@@ -490,13 +552,20 @@ pub fn build_http_request(
             if let Some(key) = clean_key {
                 auth_headers.push(SecretHeader::new("authorization", format!("Bearer {key}")));
             }
-            build_chat_completions_body(
+            let mut body = build_chat_completions_body(
                 model,
                 spec.system_prompt.as_deref(),
                 messages,
                 tools,
                 max_tokens,
-            )
+            );
+            if provider == DirectApiProvider::OpenRouter
+                && let Some(sub) = effective_sub_provider
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert("provider".to_owned(), json!({ "order": [sub] }));
+            }
+            body
         }
     };
 
@@ -1586,28 +1655,38 @@ impl DirectApiAdapter {
     }
 
     /// Resolves the API key explicitly from the registered account's encrypted secret store
-    /// (or explicit test override / explicit `spec.env`). NEVER falls back to ambient process
-    /// environment variables (`std::env::var`).
-    fn resolve_api_key(&self, spec: &SessionSpec) -> Option<String> {
+    /// (verifying enabled status, provider match, and `customBaseUrl` match). NEVER falls back
+    /// to ambient process environment variables (`std::env::var`).
+    fn resolve_api_key(&self, spec: &SessionSpec) -> Result<Option<String>, AgentError> {
         if let Some(key) = &self.api_key_override {
-            return Some(key.clone());
+            return Ok(Some(key.clone()));
         }
         if let Some(account_id) = spec.account_id.as_deref() {
             if let Some(resolver) = &self.secret_resolver {
-                return resolver(account_id).filter(|k| !k.trim().is_empty());
+                return Ok(resolver(account_id).filter(|k| !k.trim().is_empty()));
             }
-            return crate::accounts::resolve_api_key(account_id);
+            let requested_base_url = spec
+                .api_config
+                .as_ref()
+                .and_then(|cfg| cfg.base_url.as_deref());
+            return crate::accounts::resolve_api_key_for(
+                account_id,
+                BackendId::DirectApi(self.provider),
+                requested_base_url,
+            )
+            .map_err(|message| AgentError::InvalidSpec { message });
         }
         let env_name = spec
             .api_config
             .as_ref()
             .and_then(|cfg| cfg.api_key_env.as_deref())
             .unwrap_or_else(|| default_api_key_env(self.provider));
-        spec.isolated_env
+        Ok(spec
+            .isolated_env
             .get(env_name)
             .or_else(|| spec.env.get(env_name))
             .cloned()
-            .filter(|k| !k.trim().is_empty())
+            .filter(|k| !k.trim().is_empty()))
     }
 
     fn lookup_session(&self, session_id: &str) -> Result<Arc<DirectSessionRuntime>, AgentError> {
@@ -1756,25 +1835,35 @@ impl AgentAdapter for DirectApiAdapter {
         let transport = Arc::clone(&self.transport);
         let approval_callback = self.approval_callback.clone();
         let tools = tool_executor.list_tools();
-        let api_key = runtime
+        let api_key_res = runtime
             .as_ref()
             .ok()
-            .and_then(|rt| self.resolve_api_key(&rt.spec));
+            .map(|rt| self.resolve_api_key(&rt.spec));
         Box::pin(async move {
             let runtime = runtime?;
+            let api_key = match api_key_res {
+                Some(res) => res?,
+                None => None,
+            };
             validate_direct_attachments(BackendId::DirectApi(provider), &input.attachments)?;
             let messages = runtime.record_message(ConversationMessage::user_with_attachments(
                 input.prompt.clone(),
                 input.attachments.clone(),
             ))?;
 
-            let initial_req = build_http_request(
+            let effective_sub_provider = input
+                .sub_provider
+                .as_deref()
+                .or(runtime.spec.sub_provider.as_deref())
+                .map(str::to_owned);
+            let initial_req = build_http_request_with_sub_provider(
                 provider,
                 &runtime.spec,
                 &messages,
                 &tools,
                 api_key.as_deref(),
                 input.model_override.as_deref(),
+                effective_sub_provider.as_deref(),
             )?;
             let max_rounds = runtime
                 .spec
@@ -1801,13 +1890,14 @@ impl AgentAdapter for DirectApiAdapter {
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                                 .clone();
-                            match build_http_request(
+                            match build_http_request_with_sub_provider(
                                 provider,
                                 &runtime_bg.spec,
                                 &snapshot,
                                 &tools,
                                 api_key.as_deref(),
                                 input.model_override.as_deref(),
+                                effective_sub_provider.as_deref(),
                             ) {
                                 Ok(req) => req,
                                 Err(error) => {

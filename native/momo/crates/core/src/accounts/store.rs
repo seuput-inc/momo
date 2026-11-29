@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::agent::backends::detect::{
-    CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli_in, probe_host_environment_in,
-    spawn_managed_child,
+    AMBIENT_AUTH_ENV_VARS, CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli_in,
+    probe_host_environment_in, spawn_managed_child,
 };
 use crate::agent::backends::direct_api::validate_direct_api_url;
 use crate::agent::journal::now_unix_ms;
@@ -81,6 +81,101 @@ struct PendingCliLogin {
     staging_dir: Option<PathBuf>,
     account_dir: PathBuf,
     cancel_tx: Option<oneshot::Sender<()>>,
+    exit_rx: watch::Receiver<bool>,
+    auth_url: Arc<StdMutex<Option<String>>>,
+}
+
+/// Validates a `customBaseUrl` for a registered Direct API account:
+/// - Rejects invalid URLs, non-http/https schemes, and plaintext `http://` on non-loopback hosts with auth
+/// - Rejects embedded URL userinfo (`user:pass@`), query strings (`?...`), and fragments (`#...`)
+///   so auth tokens or arbitrary query params can never be embedded in `accounts.json` or IPC wire data.
+pub fn validate_account_custom_base_url(raw_url: &str, has_auth: bool) -> Result<(), String> {
+    let (parsed, _, _) =
+        validate_direct_api_url(raw_url, has_auth).map_err(|err| err.to_string())?;
+    if parsed.query().is_some() {
+        return Err("customBaseUrl must not contain a query string".to_owned());
+    }
+    if parsed.fragment().is_some() {
+        return Err("customBaseUrl must not contain a URL fragment".to_owned());
+    }
+    Ok(())
+}
+
+/// Normalizes an optional base URL for exact equality comparison (trimmed, trailing `/` stripped).
+pub fn normalize_base_url(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_owned())
+}
+
+/// Verifies that no symlink exists along `<userData>/accounts` .. `target` and that canonicalized
+/// existing prefixes remain strictly contained under `<userData>/accounts`.
+pub fn verify_no_symlink_escape(user_data: &Path, target: &Path) -> Result<PathBuf, String> {
+    let root = user_data.join("accounts");
+    if let Ok(meta) = fs::symlink_metadata(&root)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to follow symlink at managed accounts root".to_owned());
+    }
+    let rel = target
+        .strip_prefix(&root)
+        .map_err(|_| "isolated account path escaped accounts root".to_owned())?;
+    if rel.as_os_str().is_empty() {
+        return Err("isolated account path must identify a subdirectory".to_owned());
+    }
+
+    let mut cur = root.clone();
+    let mut deepest_existing: Option<PathBuf> = root.exists().then(|| root.clone());
+    for component in rel.components() {
+        let Component::Normal(seg) = component else {
+            return Err("isolated account path contains forbidden traversal component".to_owned());
+        };
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(
+                        "refusing to follow symlink inside managed accounts directory".to_owned(),
+                    );
+                }
+                deepest_existing = Some(cur.clone());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!("failed to inspect managed account path: {err}"));
+            }
+        }
+    }
+
+    if root.exists() {
+        let canon_root = fs::canonicalize(&root)
+            .map_err(|err| format!("failed to canonicalize managed accounts root: {err}"))?;
+        if let Some(existing) = deepest_existing {
+            let canon_existing = fs::canonicalize(&existing)
+                .map_err(|err| format!("failed to canonicalize managed account path: {err}"))?;
+            if !canon_existing.starts_with(&canon_root) {
+                return Err(
+                    "canonicalized isolated account path escaped managed accounts root".to_owned(),
+                );
+            }
+            if existing == target && canon_existing == canon_root {
+                return Err(
+                    "canonicalized isolated account path resolved to accounts root".to_owned(),
+                );
+            }
+        }
+    }
+
+    Ok(target.to_path_buf())
+}
+
+/// Validates `<userData>/accounts/<relative_dir>` lexically AND verifies no symlink escape exists on disk.
+pub fn resolve_isolated_dir_verified(
+    user_data: &Path,
+    relative_dir: &str,
+) -> Result<PathBuf, String> {
+    let dir = resolve_isolated_dir(user_data, relative_dir)?;
+    verify_no_symlink_escape(user_data, &dir)
 }
 
 /// Validates a single identifier segment (account ID or provider folder name) fail-closed.
@@ -157,6 +252,7 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
             | "CODEX_HOME"
             | "ANTIGRAVITY_HOME"
             | "OMP_AGENT_DIR"
+            | "PI_CODING_AGENT_DIR"
             | "HOME"
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"
@@ -443,9 +539,66 @@ impl AccountRegistry {
             .filter(|s| !s.trim().is_empty())
     }
 
+    /// Resolves decrypted API key for `account_id`, verifying that the account is enabled, matches
+    /// `expected_backend`, and matches `requested_base_url` (preventing cross-provider or rogue
+    /// base-URL credential exfiltration).
+    pub fn resolve_api_key_for(
+        &self,
+        account_id: &str,
+        expected_backend: BackendId,
+        requested_base_url: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let secret_ref = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.ensure_accounts_loaded(&mut guard)?;
+            let acct = guard
+                .accounts_doc
+                .accounts
+                .iter()
+                .find(|a| a.id == account_id)
+                .ok_or_else(|| format!("account `{account_id}` is not registered"))?;
+            if !acct.enabled {
+                return Err(format!("account `{account_id}` is disabled"));
+            }
+            if acct.backend != expected_backend {
+                return Err(format!(
+                    "account `{account_id}` belongs to backend `{}` (expected `{expected_backend}`)",
+                    acct.backend
+                ));
+            }
+            let norm_req = normalize_base_url(requested_base_url);
+            let norm_acct = normalize_base_url(acct.custom_base_url.as_deref());
+            if let Some(req_url) = norm_req
+                && norm_acct.as_deref() != Some(req_url.as_str())
+            {
+                return Err(format!(
+                    "requested base URL does not match registered account `{account_id}`"
+                ));
+            }
+            acct.storage_spec.secret_ref().map(str::to_owned)
+        };
+        let Some(secret_ref) = secret_ref else {
+            return Ok(None);
+        };
+        self.vault
+            .load(&secret_ref)
+            .map(|opt| opt.filter(|s| !s.trim().is_empty()))
+    }
+
+    /// Resolves decrypted Antigravity credentials stored in the encrypted vault for `account_id`,
+    /// verifying that the account is enabled and belongs to `ProviderCliKind::Antigravity`.
+    pub fn resolve_antigravity_secret(&self, account_id: &str) -> Result<Option<String>, String> {
+        let expected = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        self.resolve_api_key_for(account_id, expected, None)
+    }
+
     /// Resolves isolation environment and custom base URL for launching a session on `account_id`.
     ///
-    /// Fails closed if the store is corrupt, the account is unknown/disabled, or its isolation dir is invalid.
+    /// Fails closed if the store is corrupt, the account is unknown/disabled, or its isolation dir
+    /// is invalid or escapes via a symlink.
     pub fn resolve_session(&self, account_id: &str) -> Result<ResolvedAccountSession, String> {
         let stored = {
             let mut guard = self
@@ -479,7 +632,7 @@ impl AccountRegistry {
                             "isolated CLI account `{account_id}` is missing its managed directory"
                         )
                     })?;
-                    let dir = resolve_isolated_dir(&self.user_data, rel)?;
+                    let dir = resolve_isolated_dir_verified(&self.user_data, rel)?;
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry(env_var, &dir_str)?;
                     isolated_env.insert(env_var.clone(), dir_str);
@@ -495,10 +648,12 @@ impl AccountRegistry {
                             "isolated OMP account `{account_id}` is missing its managed directory"
                         )
                     })?;
-                    let dir = resolve_isolated_dir(&self.user_data, rel)?;
+                    let dir = resolve_isolated_dir_verified(&self.user_data, rel)?;
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry("OMP_AGENT_DIR", &dir_str)?;
-                    isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str);
+                    validate_isolated_env_entry("PI_CODING_AGENT_DIR", &dir_str)?;
+                    isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str.clone());
+                    isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str);
                 }
             }
             AccountStorageSpec::EncryptedSecret { .. } => {}
@@ -512,11 +667,26 @@ impl AccountRegistry {
         })
     }
 
+    /// Returns any captured (including late-arriving >1.2s) auth URL for an active CLI login.
+    pub fn pending_login_auth_url(&self, login_id: &str) -> Option<String> {
+        let pending = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = pending.get(login_id)?;
+        entry
+            .auth_url
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// Starts onboarding a Provider CLI account (`fresh_login` or explicit `import_host`).
     pub async fn add_cli_start(self: &Arc<Self>, req: AddCliStartRequest) -> AddCliStartResponse {
+        let login_id = generate_id("login").unwrap_or_else(|_| format!("login_{}", now_unix_ms()));
         if let Err(err) = self.verify_accounts_store_readable() {
             return AddCliStartResponse {
-                login_id: None,
+                login_id: Some(login_id),
                 account: None,
                 auth_url: None,
                 status: "error".to_owned(),
@@ -525,7 +695,7 @@ impl AccountRegistry {
         }
         let BackendId::ProviderCli(cli_kind) = req.backend else {
             return AddCliStartResponse {
-                login_id: None,
+                login_id: Some(login_id),
                 account: None,
                 auth_url: None,
                 status: "error".to_owned(),
@@ -537,7 +707,7 @@ impl AccountRegistry {
         };
         let Some(env_var) = cli_isolation_env_var(cli_kind) else {
             return AddCliStartResponse {
-                login_id: None,
+                login_id: Some(login_id),
                 account: None,
                 auth_url: None,
                 status: "error".to_owned(),
@@ -548,7 +718,7 @@ impl AccountRegistry {
             Ok(label) => label,
             Err(err) => {
                 return AddCliStartResponse {
-                    login_id: None,
+                    login_id: Some(login_id),
                     account: None,
                     auth_url: None,
                     status: "error".to_owned(),
@@ -561,7 +731,7 @@ impl AccountRegistry {
             Ok(id) => id,
             Err(err) => {
                 return AddCliStartResponse {
-                    login_id: None,
+                    login_id: Some(login_id),
                     account: None,
                     auth_url: None,
                     status: "error".to_owned(),
@@ -571,11 +741,11 @@ impl AccountRegistry {
         };
         let provider_dir = cli_kind.to_string();
         let relative_dir = format!("{provider_dir}/{account_id}");
-        let isolated_dir = match resolve_isolated_dir(&self.user_data, &relative_dir) {
+        let isolated_dir = match resolve_isolated_dir_verified(&self.user_data, &relative_dir) {
             Ok(dir) => dir,
             Err(err) => {
                 return AddCliStartResponse {
-                    login_id: None,
+                    login_id: Some(login_id),
                     account: None,
                     auth_url: None,
                     status: "error".to_owned(),
@@ -585,7 +755,16 @@ impl AccountRegistry {
         };
         if let Err(err) = create_owner_dir(&isolated_dir) {
             return AddCliStartResponse {
-                login_id: None,
+                login_id: Some(login_id),
+                account: None,
+                auth_url: None,
+                status: "error".to_owned(),
+                error: Some(err),
+            };
+        }
+        if let Err(err) = verify_no_symlink_escape(&self.user_data, &isolated_dir) {
+            return AddCliStartResponse {
+                login_id: Some(login_id),
                 account: None,
                 auth_url: None,
                 status: "error".to_owned(),
@@ -608,13 +787,27 @@ impl AccountRegistry {
                 // Explicit user-triggered import ONLY: copy existing host login artifacts into
                 // this account's isolated managed directory (and encrypted vault for Antigravity).
                 let host_home = self.effective_host_home();
-                let imported = import_host_cli_credentials(
+                let imported = match import_host_cli_credentials(
                     cli_kind,
                     host_home.as_deref(),
                     &isolated_dir,
                     secret_ref.as_deref(),
                     &self.vault,
-                );
+                ) {
+                    Ok(imported) => imported,
+                    Err(err) => {
+                        if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                            let _ = fs::remove_dir_all(&isolated_dir);
+                        }
+                        return AddCliStartResponse {
+                            login_id: Some(login_id),
+                            account: None,
+                            auth_url: None,
+                            status: "error".to_owned(),
+                            error: Some(redact_secrets(&err)),
+                        };
+                    }
+                };
                 let status = if !cli_info.is_available() {
                     AccountStatus::BinaryMissing
                 } else if imported {
@@ -645,9 +838,14 @@ impl AccountRegistry {
                 };
 
                 if let Err(err) = self.insert_account(stored.clone()) {
-                    let _ = fs::remove_dir_all(&isolated_dir);
+                    if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                        let _ = fs::remove_dir_all(&isolated_dir);
+                    }
+                    if let Some(sref) = stored.storage_spec.secret_ref() {
+                        let _ = self.vault.remove(sref);
+                    }
                     return AddCliStartResponse {
-                        login_id: None,
+                        login_id: Some(login_id),
                         account: None,
                         auth_url: None,
                         status: "error".to_owned(),
@@ -655,17 +853,24 @@ impl AccountRegistry {
                     };
                 }
 
-                let status_str = match status {
-                    AccountStatus::Ready => "completed",
-                    AccountStatus::BinaryMissing => "binary_missing",
-                    _ => "needs_auth",
+                let (status_str, err_msg) = match status {
+                    AccountStatus::Ready => ("completed", None),
+                    AccountStatus::BinaryMissing => (
+                        "error",
+                        Some(format!("{} CLI binary is not installed", req.backend)),
+                    ),
+                    AccountStatus::NeedsAuth => (
+                        "error",
+                        Some("no existing host login credentials found to import".to_owned()),
+                    ),
+                    AccountStatus::Error { ref message } => ("error", Some(message.clone())),
                 };
                 AddCliStartResponse {
-                    login_id: None,
+                    login_id: Some(login_id),
                     account: Some(stored.to_wire()),
                     auth_url: None,
                     status: status_str.to_owned(),
-                    error: None,
+                    error: err_msg,
                 }
             }
             CliAddMode::FreshLogin => {
@@ -674,9 +879,11 @@ impl AccountRegistry {
                 let staging_dir = if cli_kind == ProviderCliKind::Codex {
                     let stage = isolated_dir.join(REAUTH_STAGING_DIR);
                     if let Err(err) = create_owner_dir(&stage) {
-                        let _ = fs::remove_dir_all(&isolated_dir);
+                        if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                            let _ = fs::remove_dir_all(&isolated_dir);
+                        }
                         return AddCliStartResponse {
-                            login_id: None,
+                            login_id: Some(login_id),
                             account: None,
                             auth_url: None,
                             status: "error".to_owned(),
@@ -686,20 +893,6 @@ impl AccountRegistry {
                     Some(stage)
                 } else {
                     None
-                };
-
-                let login_id = match generate_id("login") {
-                    Ok(id) => id,
-                    Err(err) => {
-                        let _ = fs::remove_dir_all(&isolated_dir);
-                        return AddCliStartResponse {
-                            login_id: None,
-                            account: None,
-                            auth_url: None,
-                            status: "error".to_owned(),
-                            error: Some(err),
-                        };
-                    }
                 };
 
                 let initial_status = if cli_info.is_available() {
@@ -730,9 +923,11 @@ impl AccountRegistry {
                 };
 
                 if let Err(err) = self.insert_account(stored.clone()) {
-                    let _ = fs::remove_dir_all(&isolated_dir);
+                    if verify_no_symlink_escape(&self.user_data, &isolated_dir).is_ok() {
+                        let _ = fs::remove_dir_all(&isolated_dir);
+                    }
                     return AddCliStartResponse {
-                        login_id: None,
+                        login_id: Some(login_id),
                         account: None,
                         auth_url: None,
                         status: "error".to_owned(),
@@ -741,25 +936,27 @@ impl AccountRegistry {
                 }
 
                 let Some(binary_path) = cli_info.binary_path else {
-                    if let Some(stage) = &staging_dir {
+                    if let Some(stage) = &staging_dir
+                        && verify_no_symlink_escape(&self.user_data, stage).is_ok()
+                    {
                         let _ = fs::remove_dir_all(stage);
                     }
                     return AddCliStartResponse {
-                        login_id: None,
+                        login_id: Some(login_id),
                         account: Some(stored.to_wire()),
                         auth_url: None,
-                        status: "binary_missing".to_owned(),
+                        status: "error".to_owned(),
                         error: Some(format!("{} CLI binary is not installed", req.backend)),
                     };
                 };
 
-                // Build isolated login command and spawn managed child process.
+                // Build isolated login command and spawn managed child process (scrubbing host auth env).
                 let login_home = staging_dir.as_deref().unwrap_or(&isolated_dir);
                 let login_home_str = login_home.to_string_lossy().into_owned();
                 if let Err(err) = validate_isolated_env_entry(env_var, &login_home_str) {
                     let _ = self.remove(&account_id);
                     return AddCliStartResponse {
-                        login_id: None,
+                        login_id: Some(login_id),
                         account: None,
                         auth_url: None,
                         status: "error".to_owned(),
@@ -775,18 +972,23 @@ impl AccountRegistry {
                     ProviderCliKind::Antigravity => vec!["login".to_owned()],
                     ProviderCliKind::GenericPty => Vec::new(),
                 };
+                let mut env_remove = Vec::with_capacity(AMBIENT_AUTH_ENV_VARS.len() + 1);
+                env_remove.push("CLAUDECODE");
+                env_remove.extend_from_slice(AMBIENT_AUTH_ENV_VARS);
                 let cmd_spec = CliCommandSpec::new(binary_path, login_args, env.is_windows);
-                let mut cmd = build_tokio_command(&cmd_spec, None, &child_env, &["CLAUDECODE"]);
+                let mut cmd = build_tokio_command(&cmd_spec, None, &child_env, &env_remove);
 
                 let spawned = spawn_managed_child(&mut cmd, cli_kind.to_string().as_str());
                 let (mut child, mut tree) = match spawned {
                     Ok(pair) => pair,
                     Err(err) => {
-                        if let Some(stage) = &staging_dir {
+                        if let Some(stage) = &staging_dir
+                            && verify_no_symlink_escape(&self.user_data, stage).is_ok()
+                        {
                             let _ = fs::remove_dir_all(stage);
                         }
                         return AddCliStartResponse {
-                            login_id: None,
+                            login_id: Some(login_id),
                             account: Some(stored.to_wire()),
                             auth_url: None,
                             status: "error".to_owned(),
@@ -797,6 +999,8 @@ impl AccountRegistry {
 
                 let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
                 let (url_tx, url_rx) = oneshot::channel::<Option<String>>();
+                let (exit_tx, exit_rx) = watch::channel(false);
+                let auth_url_slot = Arc::new(StdMutex::new(None::<String>));
 
                 {
                     let mut pending = self
@@ -810,6 +1014,8 @@ impl AccountRegistry {
                             staging_dir: staging_dir.clone(),
                             account_dir: isolated_dir.clone(),
                             cancel_tx: Some(cancel_tx),
+                            exit_rx,
+                            auth_url: Arc::clone(&auth_url_slot),
                         },
                     );
                 }
@@ -822,6 +1028,7 @@ impl AccountRegistry {
                 let bg_staging = staging_dir.clone();
                 let bg_dir = isolated_dir.clone();
                 let bg_secret_ref = secret_ref.clone();
+                let bg_auth_url = Arc::clone(&auth_url_slot);
 
                 tokio::spawn(async move {
                     let (found_tx, mut found_rx) = tokio::sync::mpsc::channel::<String>(4);
@@ -840,14 +1047,30 @@ impl AccountRegistry {
                     drop(found_tx);
 
                     let mut url_sender = Some(url_tx);
+                    let mut url_stream_open = true;
                     let mut cancelled = false;
                     let mut succeeded = false;
 
                     loop {
                         tokio::select! {
-                            maybe_url = found_rx.recv(), if url_sender.is_some() => {
-                                if let Some(tx) = url_sender.take() {
-                                    let _ = tx.send(maybe_url);
+                            maybe_url = found_rx.recv(), if url_stream_open => {
+                                match maybe_url {
+                                    Some(url) => {
+                                        *bg_auth_url
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                            Some(url.clone());
+                                        if let Some(tx) = url_sender.take() {
+                                            let _ = tx.send(Some(url));
+                                        }
+                                        url_stream_open = false;
+                                    }
+                                    None => {
+                                        url_stream_open = false;
+                                        if let Some(tx) = url_sender.take() {
+                                            let _ = tx.send(None);
+                                        }
+                                    }
                                 }
                             }
                             _ = &mut cancel_rx => {
@@ -868,27 +1091,54 @@ impl AccountRegistry {
                     }
 
                     if cancelled {
-                        if let Some(stage) = &bg_staging {
+                        if let Some(stage) = &bg_staging
+                            && verify_no_symlink_escape(&registry.user_data, stage).is_ok()
+                        {
                             let _ = fs::remove_dir_all(stage);
                         }
                     } else if succeeded {
-                        if let Some(stage) = &bg_staging {
-                            let _ = promote_reauth_staging(stage, &bg_dir);
-                        }
-                        if cli_kind == ProviderCliKind::Antigravity
-                            && let Some(sref) = &bg_secret_ref
+                        let mut auth_verified = true;
+                        if let Some(stage) = &bg_staging
+                            && (verify_no_symlink_escape(&registry.user_data, stage).is_err()
+                                || verify_no_symlink_escape(&registry.user_data, &bg_dir).is_err()
+                                || promote_reauth_staging(stage, &bg_dir).is_err())
                         {
-                            let _ =
-                                encrypt_antigravity_dir_credentials(&bg_dir, sref, &registry.vault);
+                            auth_verified = false;
                         }
-                        registry.mark_account_status(&bg_account_id, AccountStatus::Ready);
+                        if cli_kind == ProviderCliKind::Antigravity {
+                            if let Some(sref) = &bg_secret_ref {
+                                if encrypt_antigravity_dir_credentials(
+                                    &bg_dir,
+                                    sref,
+                                    &registry.vault,
+                                )
+                                .is_err()
+                                    || !registry.vault.has_secret(sref)
+                                {
+                                    auth_verified = false;
+                                }
+                            } else {
+                                auth_verified = false;
+                            }
+                        } else if !has_cli_auth_artifacts(cli_kind, &bg_dir) {
+                            auth_verified = false;
+                        }
+                        let final_status = if auth_verified {
+                            AccountStatus::Ready
+                        } else {
+                            AccountStatus::NeedsAuth
+                        };
+                        registry.mark_account_status(&bg_account_id, final_status);
                     } else {
-                        if let Some(stage) = &bg_staging {
+                        if let Some(stage) = &bg_staging
+                            && verify_no_symlink_escape(&registry.user_data, stage).is_ok()
+                        {
                             let _ = fs::remove_dir_all(stage);
                         }
                         registry.mark_account_status(&bg_account_id, AccountStatus::NeedsAuth);
                     }
 
+                    let _ = exit_tx.send(true);
                     registry
                         .pending_logins
                         .lock()
@@ -901,7 +1151,13 @@ impl AccountRegistry {
                         .await
                         .ok()
                         .and_then(Result::ok)
-                        .flatten();
+                        .flatten()
+                        .or_else(|| {
+                            auth_url_slot
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .clone()
+                        });
 
                 let current = self
                     .get_account(&account_id)
@@ -923,8 +1179,9 @@ impl AccountRegistry {
         }
     }
 
-    /// Cancels an in-flight CLI login without corrupting committed account state.
-    pub fn add_cli_cancel(&self, login_id: &str) -> AddCliCancelResponse {
+    /// Cancels an in-flight CLI login, waiting for the child process to exit & be reaped BEFORE
+    /// cleaning up `.reauth-login` or unverified account files (avoiding late credential-write races).
+    pub async fn add_cli_cancel(&self, login_id: &str) -> AddCliCancelResponse {
         let pending = {
             let mut map = self
                 .pending_logins
@@ -938,8 +1195,18 @@ impl AccountRegistry {
         if let Some(tx) = entry.cancel_tx.take() {
             let _ = tx.send(());
         }
-        // Remove `.reauth-login` staging dir immediately without disturbing committed account files.
-        if let Some(stage) = &entry.staging_dir {
+        // Wait for the child process tree to terminate and be reaped BEFORE touching disk!
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            entry.exit_rx.wait_for(|exited| *exited),
+        )
+        .await;
+
+        // Remove `.reauth-login` staging dir without disturbing committed account files.
+        if let Some(stage) = &entry.staging_dir
+            && verify_no_symlink_escape(&self.user_data, stage).is_ok()
+            && stage.exists()
+        {
             let _ = fs::remove_dir_all(stage);
         }
         // If this account was freshly created and never completed auth, clean up its unverified record.
@@ -948,7 +1215,11 @@ impl AccountRegistry {
             .is_some_and(|a| a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready);
         if should_cleanup {
             let _ = self.remove(&entry.account_id);
-            let _ = fs::remove_dir_all(&entry.account_dir);
+            if verify_no_symlink_escape(&self.user_data, &entry.account_dir).is_ok()
+                && entry.account_dir.exists()
+            {
+                let _ = fs::remove_dir_all(&entry.account_dir);
+            }
         }
         AddCliCancelResponse { ok: true }
     }
@@ -995,12 +1266,12 @@ impl AccountRegistry {
             .filter(|url| !url.is_empty())
             .map(str::to_owned);
         if let Some(url) = &custom_base_url
-            && let Err(err) = validate_direct_api_url(url, !clean_key.is_empty())
+            && let Err(err) = validate_account_custom_base_url(url, !clean_key.is_empty())
         {
             return AccountMutationResponse {
                 ok: false,
                 account: None,
-                error: Some(redact_secrets(&err.to_string())),
+                error: Some(redact_secrets(&err)),
             };
         }
 
@@ -1093,7 +1364,7 @@ impl AccountRegistry {
         let (storage_spec, created_dir) = match req.mode {
             OmpAddMode::Isolated => {
                 let relative_dir = format!("omp/{account_id}");
-                let dir = match resolve_isolated_dir(&self.user_data, &relative_dir) {
+                let dir = match resolve_isolated_dir_verified(&self.user_data, &relative_dir) {
                     Ok(dir) => dir,
                     Err(err) => {
                         return AccountMutationResponse {
@@ -1104,6 +1375,13 @@ impl AccountRegistry {
                     }
                 };
                 if let Err(err) = create_owner_dir(&dir) {
+                    return AccountMutationResponse {
+                        ok: false,
+                        account: None,
+                        error: Some(err),
+                    };
+                }
+                if let Err(err) = verify_no_symlink_escape(&self.user_data, &dir) {
                     return AccountMutationResponse {
                         ok: false,
                         account: None,
@@ -1224,11 +1502,11 @@ impl AccountRegistry {
                     .storage_spec
                     .secret_ref()
                     .is_some_and(|sref| self.vault.has_secret(sref));
-                if let Err(err) = validate_direct_api_url(url, has_secret) {
+                if let Err(err) = validate_account_custom_base_url(url, has_secret) {
                     return AccountMutationResponse {
                         ok: false,
                         account: None,
-                        error: Some(redact_secrets(&err.to_string())),
+                        error: Some(redact_secrets(&err)),
                     };
                 }
             }
@@ -1287,9 +1565,9 @@ impl AccountRegistry {
                     .secret_ref()
                     .is_some_and(|sref| self.vault.has_secret(sref));
                 if let Some(url) = &acct.custom_base_url {
-                    if let Err(err) = validate_direct_api_url(url, has_key) {
+                    if let Err(err) = validate_account_custom_base_url(url, has_key) {
                         AccountStatus::Error {
-                            message: redact_secrets(&err.to_string()),
+                            message: redact_secrets(&err),
                         }
                     } else if has_key || provider == DirectApiProvider::OpenAiCompatible {
                         AccountStatus::Ready
@@ -1309,13 +1587,15 @@ impl AccountRegistry {
                     let dir_ok = acct
                         .storage_spec
                         .relative_dir()
-                        .and_then(|rel| resolve_isolated_dir(&self.user_data, rel).ok())
+                        .and_then(|rel| resolve_isolated_dir_verified(&self.user_data, rel).ok())
                         .is_some_and(|dir| {
-                            has_cli_auth_artifacts(cli_kind, &dir)
-                                || acct
-                                    .storage_spec
+                            if cli_kind == ProviderCliKind::Antigravity {
+                                acct.storage_spec
                                     .secret_ref()
                                     .is_some_and(|sref| self.vault.has_secret(sref))
+                            } else {
+                                has_cli_auth_artifacts(cli_kind, &dir)
+                            }
                         });
                     if dir_ok {
                         AccountStatus::Ready
@@ -1395,23 +1675,72 @@ impl AccountRegistry {
 
         let removed = guard.accounts_doc.accounts[pos].clone();
 
-        // Remove isolated profile dir (strictly contained under `<userData>/accounts/`).
-        if let Some(rel) = removed.storage_spec.relative_dir()
-            && let Ok(dir) = resolve_isolated_dir(&self.user_data, rel)
-            && dir.exists()
+        // 1. Verify isolated profile dir against symlink escapes BEFORE touching disk.
+        let verified_dir = if let Some(rel) = removed.storage_spec.relative_dir() {
+            match resolve_isolated_dir_verified(&self.user_data, rel) {
+                Ok(dir) => Some(dir),
+                Err(err) => {
+                    return RemoveAccountResponse {
+                        ok: false,
+                        cleared_roles: Vec::new(),
+                        error: Some(redact_secrets(&err)),
+                    };
+                }
+            }
+        } else {
+            None
+        };
+
+        // 2. Delete encrypted secret from vault and surface any error (never silently leak secrets).
+        if let Some(sref) = removed.storage_spec.secret_ref()
+            && let Err(err) = self.vault.remove(sref)
         {
-            let _ = fs::remove_dir_all(&dir);
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: Vec::new(),
+                error: Some(redact_secrets(&err)),
+            };
         }
 
-        // Remove encrypted secret from vault.
-        if let Some(sref) = removed.storage_spec.secret_ref() {
-            let _ = self.vault.remove(sref);
+        // 3. Delete isolated profile dir (strictly verified under `<userData>/accounts/`) and surface any error.
+        if let Some(dir) = &verified_dir
+            && dir.exists()
+            && let Err(err) = fs::remove_dir_all(dir)
+        {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: Vec::new(),
+                error: Some(format!(
+                    "failed to delete isolated account directory: {err}"
+                )),
+            };
         }
 
+        // 4. Persist cleared orchestration refs FIRST so a mid-remove failure can never leave
+        // unrecoverable dangling role references pointing at a deleted account!
+        let prev_orch = guard.orchestration_doc.clone();
+        let mut next_orch = prev_orch.clone();
+        let cleared_roles = clear_dangling_account_refs(&mut next_orch.config, id);
+        let orch_changed = !cleared_roles.is_empty();
+        if orch_changed {
+            next_orch.revision = next_orch.revision.saturating_add(1);
+            if let Err(err) = self.persist_orchestration(&next_orch) {
+                return RemoveAccountResponse {
+                    ok: false,
+                    cleared_roles: Vec::new(),
+                    error: Some(redact_secrets(&err)),
+                };
+            }
+        }
+
+        // 5. Persist updated `accounts.json`; if this fails, restore prior `orchestration.json` best-effort.
         let mut next_accounts = guard.accounts_doc.clone();
         next_accounts.accounts.remove(pos);
         next_accounts.revision = next_accounts.revision.saturating_add(1);
         if let Err(err) = self.persist_accounts(&next_accounts) {
+            if orch_changed {
+                let _ = self.persist_orchestration(&prev_orch);
+            }
             return RemoveAccountResponse {
                 ok: false,
                 cleared_roles: Vec::new(),
@@ -1419,19 +1748,7 @@ impl AccountRegistry {
             };
         }
         guard.accounts_doc = next_accounts;
-
-        // Clean up any dangling references in OrchestrationConfig.
-        let mut next_orch = guard.orchestration_doc.clone();
-        let cleared_roles = clear_dangling_account_refs(&mut next_orch.config, id);
-        if !cleared_roles.is_empty() {
-            next_orch.revision = next_orch.revision.saturating_add(1);
-            if let Err(err) = self.persist_orchestration(&next_orch) {
-                return RemoveAccountResponse {
-                    ok: false,
-                    cleared_roles,
-                    error: Some(redact_secrets(&err)),
-                };
-            }
+        if orch_changed {
             guard.orchestration_doc = next_orch;
         }
 
@@ -1646,44 +1963,58 @@ fn copy_file_0600(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 /// Copies host CLI login artifacts into the newly created isolated directory ONLY when the user
 /// explicitly requested `CliAddMode::ImportHost`.
+///
+/// Returns `Ok(true)` ONLY when actual credential/auth proof was imported (never for config-only
+/// files like `settings.json` or `config.toml`), and fails closed (`Err`) if vault encryption
+/// fails for Antigravity (never falling back to plaintext copy).
 fn import_host_cli_credentials(
     cli: ProviderCliKind,
     host_home: Option<&Path>,
     isolated_dir: &Path,
     secret_ref: Option<&str>,
     vault: &SecretVault,
-) -> bool {
+) -> Result<bool, String> {
     let Some(home) = host_home else {
-        return false;
+        return Ok(false);
     };
     match cli {
         ProviderCliKind::ClaudeCode => {
-            let mut copied = false;
+            let mut imported_auth = false;
             let host_claude = home.join(".claude");
-            for name in [".credentials.json", "credentials.json", "settings.json"] {
+            // Copy optional non-auth settings without counting as auth proof.
+            let settings_src = host_claude.join("settings.json");
+            if settings_src.is_file() {
+                let _ = copy_file_0600(&settings_src, &isolated_dir.join("settings.json"));
+            }
+            for name in [".credentials.json", "credentials.json"] {
                 let src = host_claude.join(name);
                 if src.is_file() && copy_file_0600(&src, &isolated_dir.join(name)).is_ok() {
-                    copied = true;
+                    imported_auth = true;
                 }
             }
             let legacy = home.join(".claude.json");
             if legacy.is_file()
                 && copy_file_0600(&legacy, &isolated_dir.join(".claude.json")).is_ok()
             {
-                copied = true;
+                imported_auth = true;
             }
-            copied
+            Ok(imported_auth)
         }
         ProviderCliKind::Codex => {
-            let mut copied = false;
+            let mut imported_auth = false;
             let host_codex = home.join(".codex");
-            for name in ["auth.json", "config.toml"] {
-                let src = host_codex.join(name);
-                if src.is_file() && copy_file_0600(&src, &isolated_dir.join(name)).is_ok() {
-                    copied = true;
-                }
+            // Copy optional config.toml without counting as auth proof.
+            let cfg_src = host_codex.join("config.toml");
+            if cfg_src.is_file() {
+                let _ = copy_file_0600(&cfg_src, &isolated_dir.join("config.toml"));
             }
-            copied
+            let auth_src = host_codex.join("auth.json");
+            if auth_src.is_file()
+                && copy_file_0600(&auth_src, &isolated_dir.join("auth.json")).is_ok()
+            {
+                imported_auth = true;
+            }
+            Ok(imported_auth)
         }
         ProviderCliKind::Antigravity => {
             let candidates = [
@@ -1697,19 +2028,17 @@ fn import_host_cli_credentials(
                     && let Ok(text) = fs::read_to_string(&src)
                     && !text.trim().is_empty()
                 {
-                    if let Some(sref) = secret_ref
-                        && vault.store(sref, &text).is_ok()
-                    {
-                        return true;
-                    }
-                    if copy_file_0600(&src, &isolated_dir.join("auth.json")).is_ok() {
-                        return true;
-                    }
+                    let sref = secret_ref.ok_or_else(|| {
+                        "missing vault secret_ref for Antigravity credential import".to_owned()
+                    })?;
+                    // Fail closed if vault encryption fails — NEVER fall back to plaintext copy!
+                    vault.store(sref, &text)?;
+                    return Ok(true);
                 }
             }
-            false
+            Ok(false)
         }
-        ProviderCliKind::GenericPty => false,
+        ProviderCliKind::GenericPty => Ok(false),
     }
 }
 

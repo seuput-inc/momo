@@ -1388,6 +1388,8 @@ impl Lane {
             ));
         }
         let was_omp = self.agent.is_omp();
+        let target_model = model_id.clone();
+        let target_sub_provider = sub_provider.clone();
         let switched = self.agent.apply_selection(
             account_id,
             backend,
@@ -1398,6 +1400,44 @@ impl Lane {
         )?;
         if switched && was_omp && self.running.is_some() {
             self.stop_child(None);
+        } else if !switched && self.agent.is_omp() && self.running.is_some() {
+            // Same OMP account: forward `set_model` directly to the live stock OMP session
+            // so the running OMP process actually switches models without restarting.
+            let (provider, effective_model_id) = match target_sub_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(sub) => (sub.to_owned(), target_model),
+                None => {
+                    if let Some((prov, id)) = target_model.split_once('/')
+                        && !prov.is_empty()
+                        && !id.is_empty()
+                    {
+                        (prov.to_owned(), id.to_owned())
+                    } else {
+                        let fallback_prov = self
+                            .agent
+                            .structured_model_info()
+                            .and_then(|info| {
+                                info.get("provider")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_else(|| "omp".to_owned());
+                        (fallback_prov, target_model)
+                    }
+                }
+            };
+            self.internal(
+                json!({
+                    "type": "set_model",
+                    "provider": provider,
+                    "modelId": effective_model_id,
+                }),
+                Waiter::Ignore,
+                Some(COMMAND_TIMEOUT),
+            );
         }
         if switched {
             self.set_status("asleep", Detail::default());
@@ -2313,6 +2353,54 @@ impl Lane {
                         start
                             .env
                             .insert("OMP_GUI_ITEM_WORK".into(), "invalid".into());
+                    }
+                }
+                // Apply isolated OMP account environment (PI_CODING_AGENT_DIR / OMP_AGENT_DIR)
+                // and scrub ambient host auth env vars so isolated OMP accounts never leak host auth.
+                if self.agent.is_omp()
+                    && let Some(account_id) = self.agent.account_id.as_deref()
+                {
+                    let resolved = if let Some(reg) = &self.accounts_override {
+                        Some(reg.resolve_session(account_id))
+                    } else if crate::accounts::is_profile_configured()
+                        || crate::accounts::get_registered_account(account_id).is_some()
+                    {
+                        Some(crate::accounts::resolve_session_isolation(account_id))
+                    } else {
+                        None
+                    };
+                    let iso_env = match resolved {
+                        Some(Ok(res)) => {
+                            if res.backend != BackendId::Omp {
+                                self.release_slot = None;
+                                self.set_status(
+                                    "error",
+                                    Detail::message(format!(
+                                        "Account `{account_id}` belongs to backend `{}` (expected `omp`).",
+                                        res.backend
+                                    )),
+                                );
+                                return;
+                            }
+                            res.isolated_env
+                        }
+                        Some(Err(err)) => {
+                            self.release_slot = None;
+                            self.set_status("error", Detail::message(err));
+                            return;
+                        }
+                        None => self.agent.isolated_env.clone(),
+                    };
+                    let isolated_dir = iso_env
+                        .get("PI_CODING_AGENT_DIR")
+                        .or_else(|| iso_env.get("OMP_AGENT_DIR"))
+                        .cloned();
+                    if let Some(dir) = isolated_dir {
+                        for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
+                            start.env.remove(*key);
+                        }
+                        start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
+                        start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
                     }
                 }
                 self.host_tools = host_tools;
