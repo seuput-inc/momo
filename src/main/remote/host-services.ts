@@ -118,7 +118,7 @@ import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
-import { type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError, wireRpcRequestId } from "../rpc-client";
+import { nextRpcRequestId, type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
 import { SessionListShare } from "../session-list-share";
 import {
@@ -3790,7 +3790,7 @@ export class LocalHostServices implements HostServices {
 		await noteTypedPrompt(client, command, () => runs.run.running);
 		beforeSend?.();
 		if (onDispatch) {
-			const wireRequestId = wireRpcRequestId(command.id);
+			const wireRequestId = nextRpcRequestId();
 			onDispatch(wireRequestId);
 			return client.command({ ...command, id: wireRequestId }, timeoutMs);
 		}

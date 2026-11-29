@@ -1635,17 +1635,21 @@ describe("LocalHostServices", () => {
 		const submitEarlyA = services.call(
 			x.peer,
 			"tab.command",
-			{ rtab: "h3", command: { type: "prompt", message: "first" } },
+			// Even if two paired devices send the same incoming `gui-m-1` id, the host allocates fresh distinct ids.
+			{ rtab: "h3", command: { type: "prompt", message: "first", id: "gui-m-1" } },
 			x,
 		);
 		const submitEarlyB = services.call(
 			x.peer,
 			"tab.command",
-			{ rtab: "h3", command: { type: "prompt", message: "second" } },
+			{ rtab: "h3", command: { type: "prompt", message: "second", id: "gui-m-1" } },
 			x,
 		);
 		await vi.waitFor(() => expect(sentPromptIds).toHaveLength(2));
 		const [reqIdA, reqIdB] = sentPromptIds as [string, string];
+		expect(reqIdA).not.toBe("gui-m-1");
+		expect(reqIdB).not.toBe("gui-m-1");
+		expect(reqIdA).not.toBe(reqIdB);
 
 		// Deliver B's early prompt_result(agentInvoked=false) BEFORE A or B resolves, plus id-less & unmatched frames.
 		tab3.emit("promptResult", { type: "prompt_result", id: reqIdB, agentInvoked: false });

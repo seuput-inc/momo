@@ -130,6 +130,12 @@ pub(super) fn event(v: &Value) -> Option<Value> {
     })
 }
 
+/// Reconstruct the safe subset of an immediate `prompt` response's `data` (`agentInvoked`).
+pub(super) fn prompt_response_data(v: &Value) -> Option<Value> {
+    let invoked = v["agentInvoked"].as_bool()?;
+    Some(json!({"agentInvoked": invoked}))
+}
+
 /// Reconstruct a guest `prompt_result` frame, mapping its guest wire `id` back to the host's own
 /// outer request id when matched. Never lets an arbitrary guest `id` cross the boundary.
 pub(super) fn prompt_result(
@@ -205,5 +211,19 @@ mod tests {
             unmapped,
             Some(json!({"type":"prompt_result","agentInvoked":false}))
         );
+    }
+
+    #[test]
+    fn prompt_response_data_preserves_only_agent_invoked_boolean() {
+        assert_eq!(
+            prompt_response_data(&json!({"agentInvoked":false,"extra":"drop-me"})),
+            Some(json!({"agentInvoked":false}))
+        );
+        assert_eq!(
+            prompt_response_data(&json!({"agentInvoked":true})),
+            Some(json!({"agentInvoked":true}))
+        );
+        assert_eq!(prompt_response_data(&json!({"extra":"no-flag"})), None);
+        assert_eq!(prompt_response_data(&Value::Null), None);
     }
 }

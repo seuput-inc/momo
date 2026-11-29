@@ -652,7 +652,15 @@ async fn serve(
                         match v["command"].as_str() {
                             Some("get_state") => out = guest_state::project(writer, directory, &v, id, req.seq).map_err(|_| unavailable())?,
                             Some("get_messages") => out["data"] = json!({"messages":boundary::messages(&v["data"]["messages"]).ok_or_else(unavailable)?}),
-                            Some("prompt" | "abort") => (),
+                            Some("prompt") => {
+                                if let Some(data) = boundary::prompt_response_data(&v["data"]) {
+                                    if data["agentInvoked"] == false {
+                                        prompt_ids.take(id);
+                                    }
+                                    out["data"] = data;
+                                }
+                            }
+                            Some("abort") => (),
                             _ => return Err(unavailable()),
                         }
                         sink.post(Notice::Answer(req.seq,out,req.reply)).await?;
