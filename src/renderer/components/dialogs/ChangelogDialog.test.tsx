@@ -6,13 +6,57 @@
  * Same linkedom harness as the other dialog tests (no jsdom in this repo).
  */
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { changelogSummary } from "../../../shared/release-summary";
+
+const FIXTURE_CHANGELOG = vi.hoisted(
+	() => `# Changelog
+
+## [0.3.0] - 2026-12-10
+
+### 추가
+
+- 멀티 에이전트 작업 보드 필터를 추가했습니다.
+
+<!-- en -->
+### Added
+
+- Added multi-agent work board filters.
+
+## [0.2.0] - 2026-12-03
+
+### 추가
+
+- 세션 유휴 절전 복원 속도를 개선했습니다.
+
+<!-- en -->
+### Added
+
+- Improved idle hibernation restore speed.
+
+## [0.1.0] - 2026-11-29
+
+### 추가
+
+- Momo 첫 공개 릴리스입니다.
+
+<!-- en -->
+### Added
+
+- Initial public release of Momo.
+`,
+);
+
+vi.mock("../../../../CHANGELOG.md?raw", () => ({ default: FIXTURE_CHANGELOG }));
+
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import { I18nProvider, translate } from "../../lib/i18n";
-import { loadChangelog, WHATS_NEW_AUTO_HIDE_MS, WHATS_NEW_PREF } from "../../lib/whats-new";
+import { changelogSection, loadChangelog, WHATS_NEW_AUTO_HIDE_MS, WHATS_NEW_PREF } from "../../lib/whats-new";
 import { useFirstRunStore } from "../../stores/first-run";
 import { useMachineSetupStore } from "../../stores/machine-setup";
 import { useSessionStore } from "../../stores/session";
@@ -96,6 +140,14 @@ afterEach(async () => {
 });
 
 describe("ChangelogDialog", () => {
+	it("parses non-empty ko and en summaries from the shipped v0.1.0 CHANGELOG.md", () => {
+		const shipped = readFileSync(path.resolve("CHANGELOG.md"), "utf8");
+		for (const lang of ["ko", "en"] as const) {
+			const section = changelogSection(shipped, "0.1.0", lang, false);
+			expect(section, lang).toBeTruthy();
+			expect(changelogSummary(section ?? "").length, lang).toBeGreaterThan(0);
+		}
+	});
 	// The first case pays for loading the Markdown renderer and the whole bundled CHANGELOG (about 1 s here, past 5 s
 	// on a loaded CI shard as the changelog grows).
 	it("stays hidden until the ui store opens it", { timeout: 30_000 }, async () => {

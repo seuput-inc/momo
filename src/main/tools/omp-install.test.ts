@@ -4,8 +4,7 @@
  * default `~/.bun`, whose `bin` comes first on the user's PATH, and a custom BUN_INSTALL whose omp is the one Momo
  * runs), and the omp part's passes check (the stand-in launcher's `update --check`) and update (`bun install -g` of
  * the named release in the Bun root of the omp Momo runs). It must land there and leave the other one alone, and an
- * unasked pass must install the newest release of the tested major by name while the registry's newest is a major
- * above it. Nothing outside the temp root is written: HOME, BUN_INSTALL and Bun's cache all point into it. The rules
+ * unasked pass must install only the exact tested release by name while holding any newer untested release. Nothing outside the temp root is written: HOME, BUN_INSTALL and Bun's cache all point into it. The rules
  * of setup's own omp install (the package launcher put back over a compiled omp, an omp neither Bun nor npm owns) are
  * the core's tests (`tools/setup/tests.rs`).
  */
@@ -106,7 +105,11 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 	let env: NodeJS.ProcessEnv;
 
 	/** An instance whose omp is the one in `ownBun`, as main's resolution would find it; `scheduled` runs the launch pass. */
-	function instance(name: string, scheduled: boolean): { client: ToolsClient; state: () => ToolsState } {
+	function instance(
+		name: string,
+		scheduled: boolean,
+		testedOmp = TESTED_OMP_VERSION,
+	): { client: ToolsClient; state: () => ToolsState } {
 		const userData = join(root, name);
 		mkdirSync(userData, { recursive: true });
 		const client = new ToolsClient({
@@ -116,7 +119,7 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 				toolsDir: join(root, "tools"),
 				userData,
 				appVersion: "0.0.0",
-				testedOmp: TESTED_OMP_VERSION,
+				testedOmp,
 				automatic: false,
 				scheduled: { omp: scheduled, cli: false, ext: false },
 				systemRoot: process.env.SystemRoot ?? "C:\\Windows",
@@ -199,9 +202,29 @@ describe.skipIf(bun === null)("omp update through the tools instance with a real
 		}
 	}, 120_000);
 
-	it("an unasked pass installs the tested major's newest by name while the registry's newest is a major above it", async () => {
+	it("an unasked pass installs only the exact tested release by name while holding a newer untested release", async () => {
+		// When installed is already at or above testedOmp, an unasked pass holds even a same-major untested minor.
+		latest = tested.version;
+		const heldSameMajor = instance("launch-hold-minor", true, TESTED_OMP_VERSION);
+		try {
+			heldSameMajor.client.start();
+			await until(
+				() => heldSameMajor.state().omp.phase === "idle" && heldSameMajor.state().omp.latest === tested.version,
+			);
+			expect(heldSameMajor.state().omp, JSON.stringify(logs.slice(-12))).toMatchObject({
+				failure: null,
+				installed: newer.version,
+				latest: tested.version,
+				held: { version: tested.version, reason: "untested-major" },
+			});
+			expect(installedVersion(ownBun)).toBe(newer.version);
+		} finally {
+			heldSameMajor.client.close();
+		}
+
+		// When installed is below testedOmp and the registry's latest is above testedOmp, an unasked pass installs exact testedOmp by name.
 		latest = beyond.version;
-		const { client, state } = instance("launch", true);
+		const { client, state } = instance("launch", true, tested.version);
 		try {
 			client.start();
 			await until(() => state().omp.phase === "idle" && state().omp.installed === tested.version);

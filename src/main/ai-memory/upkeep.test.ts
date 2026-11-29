@@ -421,19 +421,19 @@ describe("MemoryUpkeep.tick", () => {
 		const { client } = fakeClient([{ id: "main-1", prompts: typed(8, UPKEEP_IDLE_MS + 1) }]);
 		const listed = client.projects;
 		const sessions = client.sessions;
-		const ambiguous = "project 'momo' is ambiguous in workspace 'default'";
+		const ambiguous = "project 'studio-desk' is ambiguous in workspace 'default'";
 		client.projects = async () => [
-			{ workspace: "default", project: "momo", pages: 6, lastUpdated: null },
+			{ workspace: "default", project: "studio-desk", pages: 6, lastUpdated: null },
 			...(await listed()),
 		];
 		client.sessions = async (project, limit) => {
-			if (project.project === "momo") throw new Error(ambiguous);
+			if (project.project === "studio-desk") throw new Error(ambiguous);
 			return sessions(project, limit);
 		};
 		expect(await upkeep(client).tick()).toMatchObject({ ran: true, session: "main-1" });
 		expect(logs[0]).toEqual({
 			message: "failed",
-			details: { step: "learn-project", project: "default/momo", detail: ambiguous },
+			details: { step: "learn-project", project: "default/studio-desk", detail: ambiguous },
 		});
 	});
 

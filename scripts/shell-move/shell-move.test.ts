@@ -234,8 +234,12 @@ describe("win-update-real.ps1", () => {
 		expect(script).toContain("$updaterArgs = @('--updated', '--force-run', \"--package-file=$package\")");
 		expect(script).toContain("momo-updater\\pending");
 		expect(script).not.toMatch(/\$updaterArgs = [^\n]*\/S/);
-		// Start-Process quotes nothing: the host rule holds spaces, so it must reach the app as one quoted argument.
-		expect(script).toContain('"`"--host-resolver-rules=MAP api.github.com 127.0.0.1:$FeedPort`""');
+		// Tauri's WinHTTP updater ignores Chromium flags; feed mode must use system trust + hosts override on port 443.
+		expect(script).toContain("[int] $FeedPort = 443");
+		expect(script).toContain("certutil -addstore -f Root");
+		expect(script).toContain("127.0.0.1 api.github.com");
+		expect(script).not.toContain("--host-resolver-rules");
+		expect(script).not.toContain("--ignore-certificate-errors");
 	});
 });
 

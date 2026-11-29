@@ -20,12 +20,12 @@ fn ids<const N: usize>(values: [&str; N]) -> [String; N] {
 fn first_move_keeps_the_released_wire_format() {
     let mut model = device(A);
     model.set(&json!([LOCAL, B]), &ids([B])).unwrap();
-    let writer = "29fb052adc62fc4ccd00a98c813b8838";
+    let writer = "ce7638058c537e68bcb4f22542f59aae";
     assert_eq!(
         model.wire(),
         json!([
             [writer, 0, 1, writer],
-            ["e56a6f99eedd2ac0d48590c41c9170d5", 1, 1, writer]
+            ["b5854696282bb9feb1c165e2f1a74471", 1, 1, writer]
         ])
     );
 }

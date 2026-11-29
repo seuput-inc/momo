@@ -8,6 +8,19 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const FIXTURE_CHANGELOG = `# Changelog
+
+## [0.149.0] - 2026-11-20
+
+대화 속 A2UI 카드에 바로 답하고, 저장된 세션을 연결된 컴퓨터로 옮길 수 있습니다.
+
+<!-- en -->
+You can answer A2UI cards in the conversation and move a saved session to a paired computer.
+`;
+
+vi.mock("../../../../CHANGELOG.md?raw", () => ({ default: FIXTURE_CHANGELOG }));
+
 import type { HostDesktopState, HostUpdateAction, UpdateStatus } from "../../../shared/ipc-types";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { loadChangelog } from "../../lib/whats-new";

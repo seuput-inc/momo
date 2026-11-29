@@ -100,10 +100,10 @@ fi
 
 	it("returns the receipt for a macOS dispatch without waiting for a run listing", async () => {
 		const { start, dir } = fixture();
-		const result = await start(505, undefined, ["shell-batch-checks", "--ref", "concurrent-dispatch"]);
+		const result = await start(505, undefined, ["ci", "--ref", "concurrent-dispatch", "-f", "mac=true"]);
 		expect(result.stdout).toContain("watch it once: bun scripts/watch-run.ts 505");
 		const trace = fs.readFileSync(path.join(dir, "trace-505"), "utf8");
-		expect(trace).not.toContain("shell-batch-checks.yml/runs?");
+		expect(trace).not.toContain("ci.yml/runs?");
 	});
 
 	it.each([

@@ -9,7 +9,8 @@ dry=${1:-}
 keep_file=.github/release-keep.json
 latest=$(jq -er '.latest' "$keep_file")
 [ "$latest" -ge 1 ] || { echo "::error::$keep_file: latest must be at least 1"; exit 1; }
-keep=$(jq -er '.keep | keys[]' "$keep_file")
+jq -e '.keep | type == "object"' "$keep_file" >/dev/null
+keep=$(jq -r '.keep | keys[]' "$keep_file")
 
 # Newest first by creation; drafts are not published releases and stay as they are.
 releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \

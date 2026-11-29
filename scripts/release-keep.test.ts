@@ -16,7 +16,7 @@ const DOWNLOAD_SITES: readonly RegExp[] = [
 	new RegExp(`momo/releases/download/(${TAG})/`, "g"),
 	new RegExp(String.raw`momo/releases/tags/(${TAG})\b`, "g"),
 	new RegExp(String.raw`gh release download "?(${TAG})\b`, "g"),
-	new RegExp(String.raw`OMP_MOVE_RELEASED_TAG(?:=|:-|\s*\?\?\s*")(${TAG})\b`, "g"),
+	new RegExp(String.raw`(?:OMP_MOVE_RELEASED_TAG|MOMO_BASELINE_TAG)(?:=|:-|\s*\?\?\s*")(${TAG})\b`, "g"),
 	// A workflow input whose default is a release (`tag`), and the move matrix's released tags.
 	new RegExp(String.raw`^\s+default: "?(${TAG})"?\s*$`, "gm"),
 	/released-tag:.*/g,

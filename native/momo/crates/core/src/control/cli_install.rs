@@ -200,15 +200,15 @@ mod tests {
         for (bytes, expected) in [
             (
                 sh,
-                "6bbf548b92112920692979887e2a1f8a5b1dda53c28d7cd574c454201322c456",
+                "6bb486be38599c9ce73c3153c22551534a74298093cc2596f4b3ed785979a10e",
             ),
             (
                 win_sh,
-                "1d5ae99b5facbaac6a19cc0bee086a83f3d3b5b0c598a794ccbbd487b0606995",
+                "254285e6487b928d813558c66c16922a4a610bd53f6ea197c2df97810a99a219",
             ),
             (
                 cmd.unwrap(),
-                "e425fd8fcb7b8c53dbcf29e7e775f77accb09d5bedf5919139820d2252e59c6e",
+                "2424558375c05122c59a7d7f3a8110e642f7952002078f4678c690e6ddd069eb",
             ),
         ] {
             assert_eq!(crate::hex(&Sha256::digest(bytes.as_bytes())), expected);

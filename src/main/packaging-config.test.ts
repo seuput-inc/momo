@@ -1647,16 +1647,41 @@ describe("workflows", () => {
 		expect(skillsBump).toContain("--ref dev");
 		expect(skillsBump).not.toContain("git push origin HEAD:main");
 
-		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
-			jobs: Record<string, { if?: string; needs?: string | string[]; outputs?: Record<string, string> }>;
+		const releaseText = workflows.find(entry => entry.name === "release.yml")?.text ?? "";
+		const release = parse(releaseText) as {
+			jobs: Record<
+				string,
+				{
+					if?: string;
+					needs?: string | string[];
+					outputs?: Record<string, string>;
+					steps?: { id?: string; run?: string }[];
+				}
+			>;
 		};
 		expect(release.jobs.prepare?.outputs).toHaveProperty("has_prior_release");
 		expect(release.jobs["release-update-mac"]?.if).toContain("needs.prepare.outputs.has_prior_release == 'true'");
 		expect(release.jobs["win-update-real"]?.if).toContain("needs.prepare.outputs.has_prior_release == 'true'");
+		expect(release.jobs.publish?.if).toContain("needs.prepare.outputs.has_prior_release == 'false'");
+		expect(release.jobs.publish?.if).toContain("needs.prepare.outputs.version == '0.1.0'");
 		expect(release.jobs.publish?.if).toContain("needs.release-update-mac.result == 'skipped'");
 		expect(release.jobs.publish?.if).toContain("needs.win-update-real.result == 'skipped'");
 		expect(release.jobs.publish?.if).toContain("needs.release-update-mac.result == 'success'");
 		expect(release.jobs.publish?.if).toContain("needs.win-update-real.result == 'success'");
+
+		// Prior-release check must distinguish HTTP 200 vs 404-on-v0.1.0 bootstrap and fail hard on any other status.
+		const metaRun = release.jobs.prepare?.steps?.find(step => step.id === "meta")?.run ?? "";
+		expect(metaRun).toContain('if [ "$PRIOR_RELEASE_STATUS" = "200" ]; then');
+		expect(metaRun).toContain('elif [ "$PRIOR_RELEASE_STATUS" = "404" ] && [ "$V" = "0.1.0" ]; then');
+		expect(metaRun).toContain("refusing to skip prior-release updater gates");
+		// Release notes scope the omp version requirement to the optional OMP adapter.
+		expect(metaRun).toContain("optional OMP adapter");
+		expect(metaRun).not.toContain("Requires omp **%s** or newer");
+
+		// release-prune.sh must not crash with jq -e exit 4 if .keep is empty.
+		const pruneScript = fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/release-prune.sh"), "utf8");
+		expect(pruneScript).not.toContain("jq -er '.keep | keys[]'");
+		expect(pruneScript).toContain("jq -r '.keep | keys[]'");
 	});
 });
 

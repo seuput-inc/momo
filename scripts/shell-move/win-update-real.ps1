@@ -1,4 +1,4 @@
-<#
+﻿<#
 The update from the PUBLISHED Electron app (v0.131.0) to a candidate setup, on a clean windows-latest runner, under the
 real identity (%LOCALAPPDATA%\Programs\momo, the real uninstall GUID, userData in %APPDATA%\momo). A runner VM is
 throwaway, so nothing here protects a person's install: never run it on a machine that holds one.
@@ -9,10 +9,10 @@ throwaway, so nothing here protects a person's install: never run it on a machin
                    --package-file=<pending file>` (no /S, no /D=: node_modules/electron-updater/out/NsisUpdater.js
                    doInstall; the same on a restart and at quit: src/main/nsis-updater.ts, updater.ts quitAndInstall()).
                    The file sits where the updater keeps it, %LOCALAPPDATA%\momo-updater\pending.
-  -Mode feed       The published v0.131.0 app runs its own updater, so the app's real code path checks, downloads,
+  -Mode feed       The published baseline app runs its own updater, so the app's real code path checks, downloads,
                    verifies and starts the setup and quits. With -FeedScript it asks feed.ts (a stand-in for api.github.com
-                   offering the candidate, reached through Chromium's --host-resolver-rules); without it, GitHub's real
-                   feed, whose latest release must then be the candidate.
+                   offering the candidate, reached through LocalMachine\Root certificate trust and hosts override on port 443
+                   so Tauri's WinHTTP updater reaches it); without it, GitHub's real feed, whose latest release must then be the candidate.
 
 Both: v0.131.0 is installed by its own setup with `/S` (silent, so the app does not start by itself), the candidate update runs, and the
 outcome a person sees is asserted: the uninstall entry and the installed exe say the candidate's version, app-started.json
@@ -30,7 +30,7 @@ param(
 	[Parameter(Mandatory)] [string] $Out,
 	[string] $NewVersion = '',
 	[string] $FeedScript = '',
-	[int] $FeedPort = 8443,
+	[int] $FeedPort = 443,
 	[int] $CpuLoad = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -217,11 +217,16 @@ else {
 		$certDir = Join-Path $env:TEMP 'win-update-real-cert'
 		$feed = Start-Process -FilePath bun -ArgumentList @($FeedScript, '--setup', $NewSetup, '--version', $NewVersion, '--cert-dir', $certDir, '--port', "$FeedPort") -PassThru -RedirectStandardOutput (Join-Path $Out 'feed.log') -RedirectStandardError (Join-Path $Out 'feed.err')
 		for ($i = 0; $i -lt 30 -and -not (Test-Log (Join-Path $Out 'feed.log') '"listening"'); $i++) { Start-Sleep -Seconds 1 }
-		Check (Test-Log (Join-Path $Out 'feed.log') '"listening"') 'the stand-in feed listens'
+		Check (Test-Log (Join-Path $Out 'feed.log') '"listening"') "the stand-in feed listens on 127.0.0.1:$FeedPort"
+		& certutil -addstore -f Root (Join-Path $certDir 'feed-cert.pem') | Out-Null
+		Check ($LASTEXITCODE -eq 0) "the stand-in's certificate is trusted in LocalMachine\Root"
+		Add-Content -LiteralPath (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') -Value "`r`n127.0.0.1 api.github.com"
+		Clear-DnsClientCache
+		# No -SkipCertificateCheck: the system's trust is what the Tauri app's WinHTTP updater uses too.
+		$latest = try { Invoke-RestMethod -Uri 'https://api.github.com/repos/seuput-inc/momo/releases/latest' } catch { Evidence "probe failed: $($_.Exception.Message)"; $null }
+		Check ($latest.tag_name -eq "v$NewVersion") "api.github.com answers from the stand-in through the system's name and trust (latest $($latest.tag_name))"
 		$t0 = Get-Date
-		# Start-Process joins -ArgumentList with spaces and quotes nothing: the rule's spaces would split it into three
-		# arguments (run 44005704911: the check reached GitHub, the stand-in saw no request), so it goes as one quoted string.
-		$null = Start-Old @("`"--host-resolver-rules=MAP api.github.com 127.0.0.1:$FeedPort`"", '--ignore-certificate-errors')
+		$null = Start-Old @()
 		Evidence "v$OldVersion launched with its real updater against the stand-in feed offering v$NewVersion"
 	} else {
 		$t0 = Get-Date

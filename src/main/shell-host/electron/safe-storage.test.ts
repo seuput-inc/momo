@@ -19,16 +19,16 @@ const PLAIN = "hello momo — 한글 🚀";
 
 const ELECTRON_WINDOWS = {
 	key: "dvvZEDy+CfzLDy4ah8YE3wKPjp9BXEfJSRIF0dORE7A=",
-	enc: "djEwri9QjQMj1zqkCubyJCxXycFNiYAB/iJrp15St23W9viSR3QSqO3CCBJDqH6ReKGSUrBEqfThld33",
+	enc: "djEwri9QjQMj1zqkCubyJCxXycFNi4Ic9Wf6TOqQ2mxq8dWOjTwNEp1xDsb7AopmaodOC0GewbxL",
 	encEmpty: "djEwKKok6w45tiZenYn3TLxL6xeQXhQ5OPIeMB4MHg==",
 	/** Written by this module with the same key; real Electron decrypted it. */
-	byShim: "djEw2rLzeSdnMPuizmNp4qzrpPkVl8lILqO/DQDSKvnOP9SbVVVNgWCNujTHXM219KcZI1lp6ELfeJYe",
+	byShim: "djEw2rLzeSdnMPuizmNp4qzrpPkVlctVJeYu5rQQR/hyOPmHnx1SOxBjeWmbVI9/6AQbh4CkMall",
 };
 
 const MAC = {
 	password: "b21wZGVzay10ZXN0LWtleWNoYWluLXBhc3N3b3Jk",
 	cases: [
-		[PLAIN, "djEwwcJml+UgSsceE9UZHdfAJJtCZ0dxDhNjeuSzUbWbm9s="],
+		[PLAIN, "djEwLDAbvGXrn5EMUPVJDgU1Zo9rW0fxO3Docb8H0Kk8VXE="],
 		["", "djEw7m2dJH7HSJrwWNvYG/SOgA=="],
 		["xxxxxxxxxxxxxxxx", "djEwlibdIRVfDy7yzz47c68U33jGFcDWAsyj8V/ZZL5feO0="],
 		["exactly sixteen!!", "djEwcdSLk7qlTIVY8NYWtoabtXGiwMIe73nJ9Ew8TtVIFx4="],

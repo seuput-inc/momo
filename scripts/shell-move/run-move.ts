@@ -3,7 +3,7 @@
  * person's install (native-rust › S):
  *
  *   bun scripts/shell-move/run-move.ts [--label success] [--fail-at swap|swap-twice|start|start-twice] [--work <dir>] [--keep] [--stand-in <project>]
- *   OMP_MOVE_RELEASED_TAG=v0.128.0 bun scripts/shell-move/run-move.ts --work <separate release-1 work dir>
+ *   OMP_MOVE_RELEASED_TAG=v0.1.0 bun scripts/shell-move/run-move.ts --work <separate release-1 work dir>
  *
  * `--stand-in <project>` packs a project of the same shape (package.json, out/, a staged shell) in place of this
  * checkout, without the package check: the harness's own dry test while the real shell is not built yet.

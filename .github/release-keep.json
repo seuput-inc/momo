@@ -1,4 +1,6 @@
 {
 	"latest": 3,
-	"keep": {}
+	"keep": {
+		"v0.1.0": "Baseline Momo Tauri release downloaded by .github/actions/win-update-real and scripts/shell-move/run-move.ts."
+	}
 }

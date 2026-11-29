@@ -517,11 +517,11 @@ describe("memory sync between two computers", () => {
 
 	it("files a repository's pages and conclusions under each computer's own project for it, whatever its name there", async () => {
 		// The paired Windows host names the repository path style, this Mac by its folder.
-		win.identities.set("momo", "github.com/seuput0705/momo");
+		win.identities.set("seuput0705-momo", "github.com/seuput0705/momo");
 		mac.identities.set("momo", "github.com/seuput0705/momo");
-		win.edit("decisions/host.md", "Decided on the host.", "momo");
+		win.edit("decisions/host.md", "Decided on the host.", "seuput0705-momo");
 		mac.edit("decisions/mac.md", "Decided on the Mac.", "momo");
-		win.capture("w1", "Host conclusion.", "momo");
+		win.capture("w1", "Host conclusion.", "seuput0705-momo");
 		mac.capture("m1", "Mac conclusion.", "momo");
 
 		expect(await sync.sync("win")).toEqual({
@@ -531,11 +531,11 @@ describe("memory sync between two computers", () => {
 			conclusions: { pulled: 1, pushed: 1 },
 		});
 		expect(mac.body("decisions/host.md", "momo")).toBe("Decided on the host.");
-		expect(win.body("decisions/mac.md", "momo")).toBe("Decided on the Mac.");
-		expect([...mac.pages.values()].map(p => p.project)).not.toContain("momo");
+		expect(win.body("decisions/mac.md", "seuput0705-momo")).toBe("Decided on the Mac.");
+		expect([...mac.pages.values()].map(p => p.project)).not.toContain("seuput0705-momo");
 		expect([...win.pages.values()].map(p => p.project)).not.toContain("momo");
 		expect(mac.synced).toMatchObject([{ project: "momo", id: "w1" }]);
-		expect(win.synced).toMatchObject([{ project: "momo", id: "m1" }]);
+		expect(win.synced).toMatchObject([{ project: "seuput0705-momo", id: "m1" }]);
 
 		crossed = 0;
 		mac.writes = [];
@@ -586,15 +586,15 @@ describe("memory sync between two computers", () => {
 	it("brings back what was synced by name before identities crossed, once both computers send them", async () => {
 		// Before: the host's pages and conclusions came here by name into a plain project, which the repair then
 		// renamed aside, and the cursors had passed them.
-		win.edit("decisions/jev.md", "Pin Jev 1.14.", "momo");
-		win.capture("w1", "Host conclusion.", "momo");
+		win.edit("decisions/jev.md", "Pin Jev 1.14.", "seuput0705-momo");
+		win.capture("w1", "Host conclusion.", "seuput0705-momo");
 		mac.identities.set("momo", "github.com/seuput0705/momo");
 		await sync.sync("win");
-		mac.renameProject("momo", "momo-unclaimed");
+		mac.renameProject("seuput0705-momo", "seuput0705-momo-unclaimed");
 		expect(mac.body("decisions/jev.md", "momo")).toBeUndefined();
 
 		// The host now names its project's repository: a week on, the whole pass files both under `momo` here.
-		win.identities.set("momo", "github.com/seuput0705/momo");
+		win.identities.set("seuput0705-momo", "github.com/seuput0705/momo");
 		wallClock += IDENTITY_PASS_RETRY_MS;
 		await sync.sync("win");
 		expect(mac.body("decisions/jev.md", "momo")).toBe("Pin Jev 1.14.");

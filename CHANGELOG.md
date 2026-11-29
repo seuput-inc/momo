@@ -3,6 +3,7 @@
 ## [0.1.0] - 2026-11-29
 
 ### 추가
+
 - **Rust 기반 멀티 에이전트 런타임 (`trait AgentAdapter`)**: 탭마다 3가지 에이전트 백엔드를 자유롭게 전환합니다 — 프로바이더 CLI(Claude Code · Codex · Antigravity), 직접 LLM API(OpenAI · Anthropic · Gemini · OpenRouter · 사용자 정의 OpenAI 호환 엔드포인트), 선택적 스톡 `omp` 어댑터.
 - **Peach-Orb 브랜드 & Orca 스타일 네이티브 데스크톱 UX**: macOS·Windows 통합 단일 커스텀 타이틀바, 최대 4분할 뷰, 실시간 작업 보드, Git 워크트리 및 오토파일럿, 멀티 세션 유휴 최대 절전(hibernation)과 Rust 프로세스 트리 메모리 가드.
 - **리치 네이티브 채팅 UI**: 인라인 HTML 비주얼, 접을 수 있는 도구·diff 카드, 승인 카드, 뷰포트 점프 레일, 읽지 않음 표시기, 링크 미리보기 카드.
@@ -12,6 +13,7 @@
 
 <!-- en -->
 ### Added
+
 - **Rust-first multi-agent runtime (`trait AgentAdapter`)**: switch between 3 agent runtimes per tab directly from the composer — Provider CLIs (Claude Code, Codex, Antigravity), Direct LLM APIs (OpenAI, Anthropic, Gemini, OpenRouter, custom OpenAI-compatible endpoints), and the optional stock `omp` adapter.
 - **Peach-Orb identity & Orca-style native desktop UX**: unified single custom titlebar on macOS and Windows, up to 4-pane split view, live Work Board, Git worktrees and Autopilot, plus multi-session idle hibernation and Rust process-tree memory guards.
 - **Rich native chat UI**: inline HTML visuals, collapsible tool and diff cards, approval cards, viewport jump rail, unread indicator, and link peek cards.
