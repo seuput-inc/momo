@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { packBinRefs, unpackBinRefs } from "./core/ports";
 import { stopCore } from "./core/process";
-import { PrefsStore } from "./prefs-store";
+import { normalizePrefsBinary, PrefsStore, parsePrefsGetPayload } from "./prefs-store";
 
 const dir = mkdtempSync(join(tmpdir(), "prefs-store-"));
 let file = "";
@@ -111,5 +112,58 @@ describe("the preference files the core owns", () => {
 		expect(() => prefs.updateSidebar({ op: "set-everything" }, "web")).toThrow(
 			"[invalid_preference_key] Invalid sidebar change",
 		);
+	});
+
+	it("rejects missing, null, array, or non-string prefs:get payloads instead of returning the whole store", () => {
+		expect(parsePrefsGetPayload({})).toEqual({});
+		expect(parsePrefsGetPayload({ key: undefined })).toEqual({});
+		expect(parsePrefsGetPayload({ key: "fontSize" })).toEqual({ key: "fontSize" });
+		for (const bad of [undefined, null, "fontSize", 42, [], ["fontSize"]]) {
+			expect(() => parsePrefsGetPayload(bad)).toThrow("[invalid_preference_key]");
+		}
+		for (const badKey of [null, 123, true, {}]) {
+			expect(() => parsePrefsGetPayload({ key: badKey })).toThrow("[invalid_preference_key]");
+		}
+	});
+
+	it("preserves binary prefs:set payloads in Node Buffer JSON shape instead of numeric-keyed objects", () => {
+		const plain = { key: "theme", value: { mode: "dark", tags: ["a", "b"] } };
+		expect(normalizePrefsBinary(plain)).toBe(plain);
+
+		const packed = packBinRefs([
+			{
+				key: "blob",
+				value: {
+					bytes: new Uint8Array([7, 8, 9]),
+					nested: [new Uint8Array(0), new Uint8Array([255])],
+				},
+			},
+		]);
+		const unpacked = unpackBinRefs(packed.value, packed.bin as Uint8Array);
+		const normalized = normalizePrefsBinary(unpacked) as Array<{
+			key: string;
+			value: { bytes: Buffer; nested: Buffer[] };
+		}>;
+
+		expect(Buffer.isBuffer(normalized[0]?.value.bytes)).toBe(true);
+		expect(Buffer.isBuffer(normalized[0]?.value.nested[0])).toBe(true);
+		expect(Buffer.isBuffer(normalized[0]?.value.nested[1])).toBe(true);
+		expect(JSON.parse(JSON.stringify(normalized[0]?.value))).toEqual({
+			bytes: { type: "Buffer", data: [7, 8, 9] },
+			nested: [
+				{ type: "Buffer", data: [] },
+				{ type: "Buffer", data: [255] },
+			],
+		});
+
+		const prefs = new PrefsStore<Record<string, unknown>>(file);
+		prefs.set("blob", normalized[0]?.value);
+		expect(prefs.get("blob")).toEqual({
+			bytes: { type: "Buffer", data: [7, 8, 9] },
+			nested: [
+				{ type: "Buffer", data: [] },
+				{ type: "Buffer", data: [255] },
+			],
+		});
 	});
 });

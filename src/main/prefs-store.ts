@@ -246,3 +246,50 @@ export interface RecoveredPrefs {
 export function takeRecoveredPrefs(): RecoveredPrefs[] {
 	return hub().callOnce<RecoveredPrefs[]>(instance, "recovered", {});
 }
+
+/**
+ * Validates the payload of `prefs:get` (`{ key?: string }`): rejects missing, null, non-object, array, or non-string
+ * `key` payloads instead of silently returning the entire preferences store.
+ */
+export function parsePrefsGetPayload(payload: unknown): { key?: string } {
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+		throw codedError("invalid_preference_key", "Invalid preference request");
+	}
+	const key = (payload as { key?: unknown }).key;
+	if (key !== undefined && typeof key !== "string") {
+		throw codedError("invalid_preference_key", "Invalid preference key");
+	}
+	return key !== undefined ? { key } : {};
+}
+
+/**
+ * Converts nested `Uint8Array` views (from `CorePort`'s `unpackBinRefs`) into Node `Buffer` instances so
+ * `prefs:set` preserves `decodeBin`'s exact runtime type and JSON shape (`{"type":"Buffer","data":[...]}`
+ * instead of a numeric-keyed `{"0":...}` object).
+ */
+export function normalizePrefsBinary<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (Buffer.isBuffer(value)) return value;
+	if (value instanceof Uint8Array) {
+		return Buffer.from(value.buffer, value.byteOffset, value.byteLength) as unknown as T;
+	}
+	if (Array.isArray(value)) {
+		let changed = false;
+		const out = value.map(item => {
+			const next = normalizePrefsBinary(item);
+			if (next !== item) changed = true;
+			return next;
+		});
+		return (changed ? out : value) as unknown as T;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return value;
+	let changed = false;
+	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	for (const [k, v] of Object.entries(value)) {
+		const next = normalizePrefsBinary(v);
+		if (next !== v) changed = true;
+		out[k] = next;
+	}
+	return (changed ? out : value) as T;
+}

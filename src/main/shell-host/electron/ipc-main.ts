@@ -43,6 +43,11 @@ export class IpcMain extends EventEmitter {
 		this.#handlers.delete(channel);
 	}
 
+	/** Whether a handler (such as an e2e test override) is currently registered for `channel`. */
+	hasHandler(channel: string): boolean {
+		return this.#handlers.has(channel);
+	}
+
 	/** An invoke call from a page; rejects for a channel nobody handles, as Electron does. */
 	async dispatchInvoke(event: IpcMainInvokeEvent, channel: string, args: unknown[]): Promise<unknown> {
 		const handler = this.#handlers.get(channel);

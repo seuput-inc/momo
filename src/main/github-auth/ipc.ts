@@ -11,7 +11,6 @@ import { core } from "../core/process";
 import { ghRunner, resolveBin } from "../local/git/exec";
 import { appleDeveloperDir } from "../setup/apple-git";
 import { spawnPath } from "../shell-env";
-import type { IpcRegistry } from "../web/ipc-registry";
 import { stockPtyLauncher } from "./pty";
 import { type GithubAuthDeps, GithubAuthService } from "./service";
 
@@ -60,7 +59,7 @@ export function createGithubAuthService(
 	});
 }
 
-export function registerGithubAuthIpc(_ipc: IpcRegistry, service: GithubAuthService): void {
+export function registerGithubAuthIpc(service: GithubAuthService): void {
 	// `github-auth:*` channels route directly from tauri-shell to momo-core (`crates/core/src/gh/auth.rs`).
 	const port = new CorePort({
 		refresh: ({ force }: { force?: boolean }) => service.refresh(force === true),

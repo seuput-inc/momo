@@ -130,6 +130,13 @@ function callerParams(caller: IpcCaller): IpcCallerParams {
 interface ElectronIpc {
 	handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown): void;
 	on(channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void): unknown;
+	/** Optional test/e2e override seam provided by the shell-host `IpcMain` shim. */
+	hasHandler?(channel: string): boolean;
+	dispatchInvoke?(
+		event: { sender: WebContents; senderFrame: { url: string }; frameId: number; processId: number },
+		channel: string,
+		args: unknown[],
+	): Promise<unknown>;
 }
 
 /** An Electron call's caller: its window is looked up on each read, like the `fromWebContents` call it replaces. */
@@ -237,5 +244,32 @@ export class IpcRegistry {
 	/** Run a fire-and-forget channel's handler for a caller outside Electron; a channel nobody listens on is dropped. */
 	send(channel: string, caller: IpcCaller, args: readonly unknown[]): void {
 		this.#sendHandlers.get(channel)?.(caller, ...args);
+	}
+
+	/**
+	 * Dispatches to a runtime test/e2e override installed directly via `ipcMain.handle(channel, ...)` when
+	 * `OMP_GUI_TEST_NODE_INSPECT=1` is set and an override is present (never in production, where the inspect flag is
+	 * absent and all page channels route through the shell or `momo-core`), otherwise runs `fallback`.
+	 */
+	async runOrOverride<T>(
+		channel: string,
+		caller: IpcCaller,
+		args: readonly unknown[],
+		fallback: () => T | Promise<T>,
+	): Promise<T> {
+		if (
+			process.env.OMP_GUI_TEST_NODE_INSPECT === "1" &&
+			this.#ipcMain.hasHandler?.(channel) &&
+			this.#ipcMain.dispatchInvoke
+		) {
+			const event = {
+				sender: (caller.browserWindow?.webContents ?? caller.sender) as WebContents,
+				senderFrame: { url: "" },
+				frameId: 0,
+				processId: 0,
+			};
+			return (await this.#ipcMain.dispatchInvoke(event, channel, [...args])) as T;
+		}
+		return fallback();
 	}
 }

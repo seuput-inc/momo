@@ -119,6 +119,55 @@ describe("IpcRegistry", () => {
 			[-1, false],
 		]);
 	});
+
+	it("ignores ipcMain overrides unless OMP_GUI_TEST_NODE_INSPECT=1 and dispatches to them only under inspect", async () => {
+		const overrides = new Map<string, Listener>();
+		const ipc = new IpcRegistry({
+			handle: (channel, listener) => {
+				if (overrides.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
+				overrides.set(channel, listener as Listener);
+			},
+			on: () => {},
+			hasHandler: channel => overrides.has(channel),
+			dispatchInvoke: async (event, channel, args) => {
+				const fn = overrides.get(channel);
+				if (!fn) throw new Error(`No handler registered for '${channel}'`);
+				return fn(event, ...args);
+			},
+		});
+		const fallback = vi.fn(() => "real-answer");
+		const previous = process.env.OMP_GUI_TEST_NODE_INSPECT;
+		try {
+			delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			overrides.set("prefs:get", (_event, payload) => ({ intercepted: payload }));
+			// Without OMP_GUI_TEST_NODE_INSPECT=1, even a registered handler is never used.
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(1);
+
+			process.env.OMP_GUI_TEST_NODE_INSPECT = "0";
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(2);
+
+			process.env.OMP_GUI_TEST_NODE_INSPECT = "1";
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toEqual({
+				intercepted: { key: "fontSize" },
+			});
+			expect(fallback).toHaveBeenCalledTimes(2);
+
+			overrides.delete("prefs:get");
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(3);
+		} finally {
+			if (previous === undefined) delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			else process.env.OMP_GUI_TEST_NODE_INSPECT = previous;
+		}
+	});
 });
 
 /** The core's plumbing channels (`crates/core/src/ipc`), added alongside `IPC_POLICY` for test runs. */

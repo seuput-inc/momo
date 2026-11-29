@@ -120,10 +120,12 @@ describe("IPC channel policy", () => {
 			policyChannels("invoke"),
 		);
 		expect([...send, ...NATIVE.send, ...CORE_IPC.send, ...coreWebOf("send")].sort()).toEqual(policyChannels("send"));
-		// The remaining-work meter of docs/rust-node-removal.md: the page channels main still serves.
+		// The remaining-work meter of docs/rust-node-removal.md: main serves 0 page channels; every invoke/send
+		// channel routes directly to the shell or to momo-core.
 		const remaining = [...invoke, ...send].sort();
+		expect(remaining).toEqual([]);
 		console.info(
-			`[ipc] main serves ${remaining.length} page channels, the shell ${native.length}, the core ${coreIpc.length + coreWeb.length}: ${remaining.join(" ")}`,
+			`[ipc] main serves ${remaining.length} page channels, the shell ${native.length}, the core ${coreIpc.length + coreWeb.length}`,
 		);
 	});
 

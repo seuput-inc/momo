@@ -1,7 +1,5 @@
-//! Direct core IPC handlers for non-hooked host system, editor, app-quit/remove, and resources channels
-//! (10 channels, H(c), routed `tauri-shell -> momo-core`).
-//!
-//! `system:open-external` and `system:notify` stay on main while e2e specs intercept them.
+//! Direct core IPC handlers for all host system, editor, app-quit/remove, and resources channels
+//! (12 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -41,12 +39,20 @@ pub(crate) fn ipc_system_info(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("systemInfo", ctx, args)
 }
 
+pub(crate) fn ipc_system_open_external(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_void("openExternal", ctx, args)
+}
+
 pub(crate) fn ipc_system_open_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("openPath", ctx, args)
 }
 
 pub(crate) fn ipc_system_reveal_path(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("revealPath", ctx, args)
+}
+
+pub(crate) fn ipc_system_notify(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_optional_value("notify", ctx, args)
 }
 
 pub(crate) fn ipc_system_notify_test(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -166,6 +172,47 @@ mod tests {
         assert_eq!(parsed["data"]["args"]["caller"]["connId"], "conn-q");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
         assert_eq!(quit.await.unwrap().unwrap(), None);
+
+        let open_ext = tokio::spawn(ipc_system_open_external(
+            ctx(Some(1), None),
+            vec![json!("https://example.com")],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "openExternal");
+        assert_eq!(
+            parsed["data"]["args"]["args"],
+            json!(["https://example.com"])
+        );
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(open_ext.await.unwrap().unwrap(), None);
+
+        let notify = tokio::spawn(ipc_system_notify(
+            ctx(Some(1), None),
+            vec![json!({"title": "Done", "body": "Ready"})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "notify");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"defined":true,"value":"shown"}"#),
+        );
+        assert_eq!(notify.await.unwrap().unwrap(), Some(json!("shown")));
+
+        let notify_stub = tokio::spawn(ipc_system_notify(
+            ctx(Some(1), None),
+            vec![json!({"title": "Stub"})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"defined":false}"#),
+        );
+        assert_eq!(notify_stub.await.unwrap().unwrap(), None);
 
         PORT.replace(None);
     }

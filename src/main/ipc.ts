@@ -80,7 +80,6 @@ import type {
 	IpcNotifyTestResult,
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
-	IpcPrefsGetPayload,
 	IpcPrefsSetPayload,
 	IpcPushTestResult,
 	IpcRemoteListDirsPayload,
@@ -199,7 +198,7 @@ import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice 
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { openLocalPath } from "./open-path";
-import { prefsFile } from "./prefs-store";
+import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
@@ -613,7 +612,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	};
 
 	registerTerminalIpc(bindCorePort, callerFromPort, deps.sidecarPool, deps.remoteDevices);
-	registerSshToolsIpc(ipc);
+	registerSshToolsIpc();
 	// `wsl-host:project-get` and `wsl-host:project-set` route directly from tauri-shell to momo-core
 	// (`crates/core/src/ipc/sidecar.rs`).
 	const wslProjectIpc = createWslProjectIpc(deps, process.platform === "win32" ? app.getPath("userData") : null);
@@ -2389,8 +2388,35 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// Non-hooked system, editor, and app-quit/remove channels route directly from tauri-shell to momo-core
-	// (`crates/core/src/procs/ipc.rs`). `system:open-external` and `system:notify` stay on main while e2e specs hook them.
+	const wrapOptionalValue = (value: unknown): { defined: false } | { defined: true; value: unknown } =>
+		value === undefined ? { defined: false } : { defined: true, value };
+
+	// The shell admits one reporter; only main can ask that window's local sidecar and deliver to its batch.
+	const notifyHandler = createNotifyHandler({
+		admit: deps.admitNotification,
+		now: Date.now,
+		isShared: tabId => sidecarPool.isShared(tabId),
+		judgeEnabled: () => judgeAssistEnabled(prefsStore.get(JUDGE_ASSIST_PREF)),
+		bridgeFor: (win, tabId) => {
+			const target = sidecarPool.tabTarget(win, tabId);
+			return target && target.device === undefined ? target.sidecar.bridgeRequest?.bind(target.sidecar) : undefined;
+		},
+		needsYouTitle: title => mainT("notify.needsInput", undefined, { title }),
+		deliver: (win, winId, notice) => {
+			if (win && !win.isDestroyed() && !notifyBatchedWindows.has(winId)) {
+				notifyBatchedWindows.add(winId);
+				win.once("closed", () => {
+					notifyBatchedWindows.delete(winId);
+					notificationBatcher.dropWindow(winId);
+				});
+			}
+			notificationBatcher.notify(winId, notice);
+		},
+		lastTurn: tabId => ({ cwd: sidecarPool.sidecarOf(tabId)?.cwd, reply: lastReplies.get(tabId) }),
+	});
+
+	// All system, editor, and app-quit/remove channels route directly from tauri-shell to momo-core
+	// (`crates/core/src/procs/ipc.rs`).
 	bindCorePort("procs.systemIpcPort", {
 		// Renderer-initiated quit (the `quit` command). Straight to the guard, never
 		// `window.close()`: closing the focused window only hides the rest of the
@@ -2413,6 +2439,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			chrome: process.versions.chrome ?? "?",
 			node: process.versions.node ?? "?",
 		}),
+		openExternal: async (call: CoreIpcPortCall) => {
+			const url = call.args?.[0];
+			if (typeof url === "string") await deps.openPageExternal(url);
+		},
+		notify: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const args = call.args ?? [];
+			const result = await ipc.runOrOverride<IpcNotifyResult>(IPC_COMMANDS.SYSTEM_NOTIFY, caller, args, async () => {
+				const payload = args[0] as IpcNotifyPayload;
+				if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
+				// No banner can show at all; the window says so once and plays its sound.
+				if (!Notification.isSupported()) return "blocked";
+				const failing = bannersFailing;
+				// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
+				if (!(await notifyHandler(caller, payload))) return "dropped";
+				return failing ? "blocked" : "shown";
+			});
+			return wrapOptionalValue(result);
+		},
 		// Tool-card and reply path links: open in the system editor, or reveal the
 		// file in the file manager when no editor association exists.
 		openPath: async (call: CoreIpcPortCall): Promise<IpcOpenPathResult> => {
@@ -2482,44 +2527,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 		},
 	});
-
-	// System (e2e-hooked channels stay on main).
-	ipc.handle(IPC_COMMANDS.SYSTEM_OPEN_EXTERNAL, async (_caller, url: unknown) => {
-		if (typeof url === "string") await deps.openPageExternal(url);
-	});
-
-	// The shell admits one reporter; only main can ask that window's local sidecar and deliver to its batch.
-	const notifyHandler = createNotifyHandler({
-		admit: deps.admitNotification,
-		now: Date.now,
-		isShared: tabId => sidecarPool.isShared(tabId),
-		judgeEnabled: () => judgeAssistEnabled(prefsStore.get(JUDGE_ASSIST_PREF)),
-		bridgeFor: (win, tabId) => {
-			const target = sidecarPool.tabTarget(win, tabId);
-			return target && target.device === undefined ? target.sidecar.bridgeRequest?.bind(target.sidecar) : undefined;
-		},
-		needsYouTitle: title => mainT("notify.needsInput", undefined, { title }),
-		deliver: (win, winId, notice) => {
-			if (win && !win.isDestroyed() && !notifyBatchedWindows.has(winId)) {
-				notifyBatchedWindows.add(winId);
-				win.once("closed", () => {
-					notifyBatchedWindows.delete(winId);
-					notificationBatcher.dropWindow(winId);
-				});
-			}
-			notificationBatcher.notify(winId, notice);
-		},
-		lastTurn: tabId => ({ cwd: sidecarPool.sidecarOf(tabId)?.cwd, reply: lastReplies.get(tabId) }),
-	});
-	ipc.handle(IPC_COMMANDS.SYSTEM_NOTIFY, async (caller, payload: IpcNotifyPayload): Promise<IpcNotifyResult> => {
-		if (typeof payload?.tabId === "string" && deps.notifyMuted?.(payload.tabId)) return "muted";
-		// No banner can show at all; the window says so once and plays its sound.
-		if (!Notification.isSupported()) return "blocked";
-		const failing = bannersFailing;
-		// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
-		if (!(await notifyHandler(caller, payload))) return "dropped";
-		return failing ? "blocked" : "shown";
-	});
 	// `web-push:test` routes directly from tauri-shell to momo-core (`crates/core/src/web/ipc.rs`).
 	bindCorePort("web.pushIpcPort", {
 		testPush: async (call: CoreIpcPortCall): Promise<IpcPushTestResult> => {
@@ -2531,13 +2538,6 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// Preferences
-	ipc.handle(IPC_COMMANDS.PREFS_GET, (_caller, payload: IpcPrefsGetPayload) => {
-		if (payload.key) {
-			return prefsStore.get(payload.key);
-		}
-		return prefsStore.store;
-	});
-
 	/** `PREFS_CHANGED` to every window and paired page but the one that wrote the key, so the others' settings follow it. */
 	const prefChanged = (writer: ClientWindow | null, key: string): void => {
 		// The control tools' service reads the switches, the sidebar's pins and the closed-children list from main.
@@ -2562,7 +2562,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		}
 	});
 	void agentControl.forgetDeleted();
-	ipc.handle(IPC_COMMANDS.PREFS_SET, (caller, payload: IpcPrefsSetPayload) => {
+	const syncDefaultBrowserEverywhere = (): void => {
+		for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncDefaultBrowser();
+		remoteDevices.hostDefaultBrowserChanged();
+	};
+	const setPreference = (caller: IpcCaller, payload: IpcPrefsSetPayload): undefined | Promise<void> => {
 		if (typeof payload.key !== "string") {
 			throw codedError("invalid_preference_key", "Invalid preference key");
 		}
@@ -2664,13 +2668,29 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncHostTools();
 		deps.onPrefChanged?.(payload.key);
 		prefChanged(caller.win, payload.key);
-	});
-	const syncDefaultBrowserEverywhere = (): void => {
-		for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncDefaultBrowser();
-		remoteDevices.hostDefaultBrowserChanged();
+		return undefined;
 	};
-	// Non-hooked `prefs:*` channels route directly from tauri-shell to momo-core (`crates/core/src/prefs/ipc.rs`).
+	// All `prefs:*` channels route directly from tauri-shell to momo-core (`crates/core/src/prefs/ipc.rs`).
 	bindCorePort("prefs.ipcPort", {
+		get: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const args = call.args ?? [];
+			const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_GET, caller, args, () => {
+				const { key } = parsePrefsGetPayload(args[0]);
+				if (key) {
+					return prefsStore.get(key);
+				}
+				return prefsStore.store;
+			});
+			return wrapOptionalValue(value);
+		},
+		set: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const args = normalizePrefsBinary(call.args ?? []);
+			await ipc.runOrOverride(IPC_COMMANDS.PREFS_SET, caller, args, () =>
+				setPreference(caller, args[0] as IpcPrefsSetPayload),
+			);
+		},
 		updateSidebar: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const from = caller.win && isWebWindow(caller.win.webContents.id) ? "web" : "window";
@@ -2692,6 +2712,18 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return device
 				? remoteDevices.request(device, "launchProfile.get", { cwd: payload?.cwd })
 				: prefsStore.launchProfile(payload?.cwd);
+		},
+		updateLaunchProfile: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const args = call.args ?? [];
+			const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, caller, args, () => {
+				const payload = args[0] as IpcUpdateLaunchProfilePayload;
+				const device = deviceOf(payload?.device);
+				return device
+					? remoteDevices.request(device, "launchProfile.update", { cwd: payload.cwd, patch: payload.patch })
+					: prefsStore.updateLaunchProfile(payload?.cwd, payload?.patch);
+			});
+			return wrapOptionalValue(value);
 		},
 		defaultBrowserStatus: async (): Promise<AgentBrowserStatus> => {
 			const { status, changed } = await reprobeAgentBrowserStatus();
@@ -2720,31 +2752,26 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	ipc.handle(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, (_caller, payload: IpcUpdateLaunchProfilePayload) => {
-		const device = deviceOf(payload?.device);
-		return device
-			? remoteDevices.request(device, "launchProfile.update", { cwd: payload.cwd, patch: payload.patch })
-			: prefsStore.updateLaunchProfile(payload?.cwd, payload?.patch);
-	});
-
-	// Sidecar control
-	ipc.handle(IPC_COMMANDS.SIDECAR_RESTART, (caller, payload?: IpcSidecarRestartPayload) => {
-		const win = caller.win;
-		if (!win) throw codedError("no_window", "No window");
-		const target = sidecarPool.tabTarget(win, typeof payload?.tabId === "string" ? payload.tabId : undefined);
-		if (!target) throw codedError("unknown_tab", "Unknown tab");
-		// A restart continues the tab's own session (the banner's Restart names none): without it a tab whose omp
-		// never reported its session (a host that never started it) came back as a new, empty session.
-		const sessionPath =
-			typeof payload?.sessionPath === "string" && payload.sessionPath
-				? payload.sessionPath
-				: (target.sessionFile ?? undefined);
-		target.sidecar.restart(undefined, sessionPath);
-	});
-
-	// Non-hooked `sidecar:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/sidecar.rs`).
-	// `sidecar:restart` stays on main above while `e2e/desktop.e2e.ts` intercepts it.
+	// All `sidecar:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/sidecar.rs`).
 	bindCorePort("sidecar.ipcPort", {
+		restart: async (call: CoreIpcPortCall) => {
+			const caller = callerFromPort(call);
+			const args = call.args ?? [];
+			await ipc.runOrOverride(IPC_COMMANDS.SIDECAR_RESTART, caller, args, () => {
+				const payload = args[0] as IpcSidecarRestartPayload | undefined;
+				const win = caller.win;
+				if (!win) throw codedError("no_window", "No window");
+				const target = sidecarPool.tabTarget(win, typeof payload?.tabId === "string" ? payload.tabId : undefined);
+				if (!target) throw codedError("unknown_tab", "Unknown tab");
+				// A restart continues the tab's own session (the banner's Restart names none): without it a tab whose omp
+				// never reported its session (a host that never started it) came back as a new, empty session.
+				const sessionPath =
+					typeof payload?.sessionPath === "string" && payload.sessionPath
+						? payload.sessionPath
+						: (target.sessionFile ?? undefined);
+				target.sidecar.restart(undefined, sessionPath);
+			});
+		},
 		statusGet: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
 			const sidecar = sidecarFor(deps, caller);

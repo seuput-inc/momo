@@ -41,7 +41,6 @@ import type { RpcOrphanWorktree } from "../../shared/rpc-types";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
 import { coreHeld, withRepoLock } from "../local/git/exec";
-import type { IpcRegistry } from "../web/ipc-registry";
 import {
 	linkedWorktreePaths,
 	listAllOrphans,
@@ -498,7 +497,7 @@ export class DiskCare {
 }
 
 /** IPC for the renderer: `disk-care:get-state` and `disk-care:run` route directly from tauri-shell to momo-core. */
-export function registerDiskCareIpc(_ipc: IpcRegistry, care: Pick<DiskCare, "state" | "run">): void {
+export function registerDiskCareIpc(care: Pick<DiskCare, "state" | "run">): void {
 	const port = new CorePort({
 		getState: () => care.state(),
 		run: () => care.run("user"),

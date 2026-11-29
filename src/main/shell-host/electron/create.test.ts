@@ -1129,6 +1129,39 @@ describe("ipcMain with main's IpcRegistry", () => {
 		]);
 	});
 
+	it("supports runtime ipcMain test overrides on core-routed channels only when OMP_GUI_TEST_NODE_INSPECT=1", async () => {
+		const { BrowserWindow, ipcMain } = electron;
+		const win = new BrowserWindow({});
+		const registry = new IpcRegistry(ipcMain as never);
+		const caller = { win, browserWindow: win as never, sender: win.webContents };
+		const previous = process.env.OMP_GUI_TEST_NODE_INSPECT;
+		try {
+			delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			expect(ipcMain.hasHandler("prefs:get")).toBe(false);
+			await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toBe(16);
+
+			ipcMain.removeHandler("prefs:get");
+			ipcMain.handle("prefs:get", (_event, payload) => ({
+				overridden: (payload as { key?: string } | undefined)?.key,
+			}));
+			expect(ipcMain.hasHandler("prefs:get")).toBe(true);
+			// Ignored when inspect env is absent.
+			await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toBe(16);
+
+			process.env.OMP_GUI_TEST_NODE_INSPECT = "1";
+			await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toEqual({
+				overridden: "fontSize",
+			});
+
+			ipcMain.removeHandler("prefs:get");
+			expect(ipcMain.hasHandler("prefs:get")).toBe(false);
+			await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toBe(16);
+		} finally {
+			if (previous === undefined) delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			else process.env.OMP_GUI_TEST_NODE_INSPECT = previous;
+		}
+	});
+
 	it("answers ipc.sendSync when a handler sets returnValue, even much later, and with null when none listens", async () => {
 		const { BrowserWindow, WebContentsView, ipcMain } = electron;
 		new BrowserWindow({});
