@@ -1397,6 +1397,51 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         .await,
         false
     );
+    // closeSessionTab must also respect pending_starts tokens during delete teardown (P1-2).
+    main.call(
+        "closeSessionTab",
+        json!({"token": 101, "path": "/s/submit.jsonl"}),
+    )
+    .await;
+    let blocked_close = main
+        .items
+        .iter()
+        .find(|item| item["k"] == "settle" && item["token"] == 101)
+        .expect("closeSessionTab settled while pending");
+    assert_eq!(blocked_close["ok"], true);
+    assert_eq!(blocked_close["value"], false);
+
+    // Sidecar transitioning through starting -> ready while token1 is still preparing preserves token1.
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "status", "payload": {"status": "starting"}}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "status", "payload": {"status": "ready"}}),
+    )
+    .await;
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+
+    // Dispatch token1 and open a sibling preparing token: agent_start clears ONLY dispatched token1.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": token1})
+        )
+        .await,
+        true
+    );
+    let sibling_prep = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("sibling prep token");
 
     // agent_start still fires the real idle -> busy notification transition (onRunningChange + announce busy).
     let running_before = main.asks("onRunningChange");
@@ -1435,18 +1480,18 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         "agent_start must announce busy transition"
     );
 
-    // Finish first turn, register token2, and ensure a stale cancel for token1 cannot clear token2.
+    // Finish first turn: sibling_prep (never dispatched) must STILL block close until cancelled/dispatched!
     main.call(
         "feed",
         json!({"tab": "t-submit", "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
     )
     .await;
-    let token2 = main
-        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
-        .await
-        .as_u64()
-        .expect("token 2");
-    assert_ne!(token1, token2);
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    // Stale cancel for token1 must not clear sibling_prep.
     assert_eq!(
         main.call(
             "pendingStart",
@@ -1454,11 +1499,6 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         )
         .await,
         false
-    );
-    assert_eq!(
-        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
-            .await,
-        true
     );
     assert_eq!(
         main.call(
@@ -1469,11 +1509,11 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         false
     );
 
-    // Cancelling token2 releases the pending start so the idle tab can close.
+    // Cancelling sibling_prep releases it so sessionRunning becomes false.
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "active": false, "token": token2})
+            json!({"tab": "t-submit", "active": false, "token": sibling_prep})
         )
         .await,
         true
@@ -1484,22 +1524,54 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         false
     );
 
-    // Deferred prompt_result with agentInvoked: false (promptNoAgent) also clears pending starts.
-    let _token3 = main
+    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY dispatched tokens,
+    // preserving a sibling token still in async preparation.
+    let dispatched_no_agent = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
         .await
         .as_u64()
-        .expect("token 3");
+        .expect("dispatched no-agent token");
     assert_eq!(
-        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
-            .await,
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_no_agent})
+        )
+        .await,
         true
     );
+    let sibling_still_preparing = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("sibling still preparing");
     main.call(
         "feed",
         json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
     )
     .await;
+    // dispatched_no_agent is gone, but sibling_still_preparing keeps the tab protected.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": dispatched_no_agent})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    // Cancel sibling_still_preparing -> now idle and closeable.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": sibling_still_preparing})
+        )
+        .await,
+        true
+    );
     assert_eq!(
         main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
             .await,

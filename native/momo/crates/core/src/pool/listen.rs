@@ -38,7 +38,7 @@ impl Ctx {
             "promptNoAgent" => {
                 self.with(|pool| {
                     if let Some(entry) = pool.entry_mut(tab) {
-                        entry.tracking.run.clear_pending_starts();
+                        entry.tracking.run.clear_dispatched_pending_starts();
                     }
                 });
                 Ok(())
@@ -154,7 +154,7 @@ impl Ctx {
                     if status == "restarting" {
                         entry.exits += 1;
                     }
-                    entry.tracking.run = RunState::default();
+                    entry.tracking.run.reset_preserving_preparing();
                     entry.run_across_link = false;
                 }
                 if !from_link {
@@ -174,7 +174,7 @@ impl Ctx {
             } else if entry.run_across_link && !from_link {
                 // An older host re-sends no run state: its turn may have ended unseen, so it reads as over.
                 entry.run_across_link = false;
-                entry.tracking.run = RunState::default();
+                entry.tracking.run.reset_preserving_preparing();
             }
             (seq, owned, host_sign_in)
         });

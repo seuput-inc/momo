@@ -118,7 +118,7 @@ import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
-import { promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
+import { type PendingStartGuard, promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
 import { SessionListShare } from "../session-list-share";
 import {
@@ -460,7 +460,8 @@ interface HostTab extends RunTracking {
 	sidecar: SidecarLike;
 	turnSerial: number;
 	finishedTurn: boolean;
-	awaitingStarts?: Set<symbol>;
+	/** Prompts submitted while idle that have not reached `agent_start` yet; `false` = preparing, `true` = dispatched. */
+	awaitingStarts?: Map<symbol, boolean>;
 	/**
 	 * Names the omp process the tab's statuses come from, new with each one the sidecar starts: a device that
 	 * re-attaches after a lost link compares it with the last it saw to tell the same omp from a new one.
@@ -3189,7 +3190,7 @@ export class LocalHostServices implements HostServices {
 							tab.omp = randomUUID();
 							tab.turnSerial = 0;
 							tab.finishedTurn = true;
-							tab.awaitingStarts = undefined;
+							clearDispatchedStarts(tab);
 						}
 						this.#emit(tab, name, this.#statusArg(tab, payload));
 						if (payload.status === "ready") {
@@ -3271,7 +3272,7 @@ export class LocalHostServices implements HostServices {
 				});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
-			if (frame.agentInvoked === false) tab.awaitingStarts = undefined;
+			if (frame.agentInvoked === false) clearDispatchedStarts(tab);
 			const settled = frame.sessionSettled;
 			if (typeof settled === "boolean")
 				change(() => {
@@ -3293,8 +3294,9 @@ export class LocalHostServices implements HostServices {
 				for (const [index, event] of events.entries()) {
 					if (event.type === "agent_start") {
 						tab.finishedTurn = false;
-						// Several prompts sent while idle may coalesce into this one start.
-						tab.awaitingStarts = undefined;
+						// Several prompts already dispatched while idle may coalesce into this one start;
+						// sibling prompts still in async preparation stay protected.
+						clearDispatchedStarts(tab);
 					}
 					const wasBlocked = tab.retryBlocked;
 					const ended = trackRunEvent(tab, event);
@@ -3675,14 +3677,16 @@ export class LocalHostServices implements HostServices {
 			beforeSend();
 		}
 		const isPromptSubmission = command.type === "prompt" || command.type === "follow_up" || command.type === "steer";
-		const hostStartReject = isPromptSubmission ? expectHostStart(runs ?? tab) : undefined;
-		const localStartReject =
+		const hostStart = isPromptSubmission ? expectHostStart(runs ?? tab) : undefined;
+		const localStart =
 			isPromptSubmission && viewed ? this.#deps.localTabs.beginPendingStart?.(viewed.tabId) : undefined;
-		const rejected =
-			hostStartReject || localStartReject
-				? (error?: unknown) => {
-						hostStartReject?.(error);
-						if (!(error instanceof RpcTimeoutError)) localStartReject?.();
+		let keepPending = false;
+		const onDispatch =
+			hostStart || localStart
+				? () => {
+						hostStart?.dispatch();
+						localStart?.dispatch();
+						keepPending = true;
 					}
 				: undefined;
 		try {
@@ -3692,16 +3696,16 @@ export class LocalHostServices implements HostServices {
 							peer.deviceId,
 							requestId ?? randomUUID(),
 							1,
-							() => this.#run(tab, client, command, params.timeoutMs, beforeSend),
+							() => this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
 							result => !replayMail && !result.success && result[MODEL_NOT_STARTED] === true,
 							undefined,
 							replayMail,
 						)
-					: this.#run(tab, client, command, params.timeoutMs, beforeSend),
+					: this.#run(tab, client, command, params.timeoutMs, beforeSend, onDispatch),
 			);
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
-			if (promptDidNotInvokeAgent(response)) rejected?.();
+			if (promptDidNotInvokeAgent(response)) keepPending = false;
 			if (!response.success) signInError = response.error ?? "";
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
@@ -3718,10 +3722,14 @@ export class LocalHostServices implements HostServices {
 			}
 			return response;
 		} catch (error) {
-			rejected?.(error);
+			if (!keepPending || !(error instanceof RpcTimeoutError)) keepPending = false;
 			signInError = error instanceof Error ? error.message : String(error);
 			throw error;
 		} finally {
+			if (!keepPending) {
+				hostStart?.cancel();
+				localStart?.cancel();
+			}
 			if (login !== null) this.#noteSignIn(tab, login, signInError);
 		}
 	}
@@ -3756,6 +3764,7 @@ export class LocalHostServices implements HostServices {
 		command: RpcCommand,
 		timeoutMs: number | undefined,
 		beforeSend?: () => void,
+		onDispatch?: () => void,
 	): Promise<RpcResponse> {
 		// Another device's tab here answers for its view: its run, its omp.
 		const runs = typeof tab.viewing === "object" ? tab.viewing : tab;
@@ -3780,6 +3789,7 @@ export class LocalHostServices implements HostServices {
 		// prompt that goes in (one past the device's daily limit never reaches this).
 		await noteTypedPrompt(client, command, () => runs.run.running);
 		beforeSend?.();
+		onDispatch?.();
 		return client.command(command, timeoutMs);
 	}
 
@@ -4091,16 +4101,44 @@ function resumeId(deviceId: string, rtab: string): string {
 	return `peer:${deviceId}:${rtab}`;
 }
 
-/** A rejected send can release only its own pending start. A timeout does not prove the prompt was refused. */
-function expectHostStart(tab: HostTab): ((error?: unknown) => void) | undefined {
-	// Steers join the foreground turn; queued messages need not produce a separate agent_start either.
-	if (tab.run.turn) return undefined;
-	tab.awaitingStarts ??= new Set();
+/** Clear only dispatched pending starts, preserving sibling prompts still in async preparation. */
+function clearDispatchedStarts(tab: HostTab): void {
+	const starts = tab.awaitingStarts;
+	if (!starts) return;
+	for (const [ticket, dispatched] of starts) {
+		if (dispatched) starts.delete(ticket);
+	}
+	if (starts.size === 0) tab.awaitingStarts = undefined;
+}
+
+/** Two-phase pending-start guard: preparing tokens survive sibling omp events; a rejected/no-agent send releases only itself. */
+function expectHostStart(tab: HostTab): PendingStartGuard {
+	tab.awaitingStarts ??= new Map();
 	const starts = tab.awaitingStarts;
 	const ticket = Symbol();
-	starts.add(ticket);
-	return error => {
-		if (!(error instanceof RpcTimeoutError)) starts.delete(ticket);
+	starts.set(ticket, false);
+	let dispatched = false;
+	let done = false;
+	return {
+		dispatch() {
+			if (done || dispatched) return;
+			dispatched = true;
+			// Steers join the foreground turn; queued messages need not produce a separate agent_start either.
+			if (tab.run.turn) {
+				starts.delete(ticket);
+				if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+				done = true;
+				return;
+			}
+			starts.set(ticket, true);
+		},
+		cancel(error) {
+			if (done) return;
+			if (dispatched && error instanceof RpcTimeoutError) return;
+			done = true;
+			starts.delete(ticket);
+			if (tab.awaitingStarts === starts && starts.size === 0) tab.awaitingStarts = undefined;
+		},
 	};
 }
 

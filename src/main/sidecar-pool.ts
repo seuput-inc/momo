@@ -99,6 +99,7 @@ import type { WindowTabFact } from "./quit-guard";
 import { AGENT_REVIEW_EVENT } from "./remote/app-protocol";
 import { HostedTabView } from "./remote/hosted-view";
 import type { TabHolder } from "./remote/protocol";
+import { type PendingStartGuard, RpcTimeoutError } from "./rpc-client";
 import type { SessionSummaries, SummaryFacts, SummarySource } from "./session-summaries";
 import type { SettleWatch } from "./settle-watch";
 import type { BotCallSource, SidecarSessionIdentity, SidecarStartGate } from "./sidecar";
@@ -2202,15 +2203,24 @@ export class SidecarPool {
 		this.#call("notePrompted", { tab: tabId });
 	}
 
-	/** Mark an in-flight prompt submission before `agent_start` fires; returns a canceller for that exact token. */
-	beginPendingStart(tabId: string): () => void {
+	/** Mark an in-flight prompt submission before `agent_start` fires; returns a two-phase per-token guard. */
+	beginPendingStart(tabId: string): PendingStartGuard {
 		const token = this.#call<number | null>("pendingStart", { tab: tabId, active: true });
-		if (typeof token !== "number") return () => {};
+		if (typeof token !== "number") return { dispatch: () => {}, cancel: () => {} };
+		let dispatched = false;
 		let done = false;
-		return () => {
-			if (done) return;
-			done = true;
-			this.#call("pendingStart", { tab: tabId, active: false, token });
+		return {
+			dispatch: () => {
+				if (done || dispatched) return;
+				dispatched = true;
+				this.#call("pendingStart", { tab: tabId, dispatch: true, token });
+			},
+			cancel: error => {
+				if (done) return;
+				if (dispatched && error instanceof RpcTimeoutError) return;
+				done = true;
+				this.#call("pendingStart", { tab: tabId, active: false, token });
+			},
 		};
 	}
 

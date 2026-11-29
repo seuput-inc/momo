@@ -17,6 +17,14 @@ export class RpcTimeoutError extends Error {
 	}
 }
 
+/** Per-request two-phase guard for an in-flight prompt submission (preparing -> dispatched -> settled/cancelled). */
+export interface PendingStartGuard {
+	/** Mark the prompt as dispatched to omp (drops immediately if a foreground turn is already active). */
+	dispatch(): void;
+	/** Release only this request's pending start token (no-op on RPC timeout after dispatch). */
+	cancel(error?: unknown): void;
+}
+
 /** True when a prompt/follow_up/steer response failed or settled locally without starting an agent turn. */
 export function promptDidNotInvokeAgent(response: RpcResponse): boolean {
 	if (!response.success) return true;

@@ -1073,370 +1073,379 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				code: "mode_removed",
 			});
 		}
-		// A tab whose omp is still starting (its place in the start queue, its first answer, a stalled start begun again)
-		// is waited for, not refused: a relaunch's restored tabs got "Sidecar not ready" for every read while they started.
-		if (sidecar && !sidecar.offline) await settledStart(sidecar);
-		const client = sidecar?.rpcClient;
-		if (!client || !sidecar) {
-			return modelNotStarted({
-				id: payload.command.id,
-				type: "response",
-				command: payload.command.type,
-				success: false,
-				error: "Sidecar not connected",
-				code: "sidecar_not_connected",
-			});
-		}
-		// A tab on a paired host whose link is down: say so, not "not ready".
-		if (sidecar.offline) {
-			return modelNotStarted({
-				id: payload.command.id,
-				type: "response",
-				command: payload.command.type,
-				success: false,
-				error: "The device running this tab is offline",
-				code: "remote_offline",
-			});
-		}
-		if (sidecar.status !== "ready") {
-			return modelNotStarted({
-				id: payload.command.id,
-				type: "response",
-				command: payload.command.type,
-				success: false,
-				error: `Sidecar not ready (${sidecar.status})`,
-				code: "sidecar_not_ready",
-			});
-		}
-		// A message held while the sender's link was down comes with an id and may come again (its answer was lost): the
-		// first reaches omp, a repeat gets that one's answer (delivery-ledger.ts). A paired host's tab passes it on: that
-		// host keeps the ledger.
-		if (payload.command.type === "prompt" && payload.command.deliveryId && !sidecar.device) {
-			const { deliveryId, ...command } = payload.command;
-			const response = await deliverOnce(deliveryId, () =>
-				dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
-			);
-			const reply = { ...response, id: payload.command.id };
-			return !response.success && response[MODEL_NOT_STARTED] ? modelNotStarted(reply) : reply;
-		}
-		const { id: _id, ...cmd } = payload.command;
-		// A person's own prompt (an agent's is wrapped) means the session is theirs now: it never closes by itself, and no
-		// continuation of an interrupted turn goes on into the run it starts (turn-resume.ts).
-		if (issuerTabId && personsPrompt(cmd)) {
-			agentControl.noteUserPrompt(issuerTabId);
-			sidecarPool.notePrompted(issuerTabId);
-		}
-		// A tab viewing a paired host's window session: the sessions its agent opened are that host's tabs, which only
-		// the host's control tools know. It answers (host-services `attachAgentReview`), and each item opens there.
-		if (
-			(cmd.type === "agent_control_review" || cmd.type === "agent_control_family_edits") &&
-			sidecar.device &&
-			sidecar.shared === true
-		) {
-			const response = await client.command({ ...cmd, id: _id } as RpcCommand, payload.timeoutMs);
-			const data = response.data as AgentReviewResult | null | undefined;
-			if (cmd.type !== "agent_control_review" || !response.success || !Array.isArray(data?.items)) return response;
-			return { ...response, data: reviewFromDevice(data, sidecar.device, deps.remoteDevices.deviceId) };
-		}
-		// The work board's opened-session list (src/main/agent-control): answered here, never sent to omp.
-		if (cmd.type === "agent_control_review") {
-			if (!issuerTabId)
-				return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
-			try {
-				if (cmd.live) {
-					await agentControl.liveReview(issuerTabId);
-					return { id: _id, type: "response", command: cmd.type, success: true, data: null };
-				}
-				return {
-					id: _id,
-					type: "response",
-					command: cmd.type,
-					success: true,
-					data: await agentControl.review(win, issuerTabId),
-				};
-			} catch (err) {
-				return {
-					id: _id,
-					type: "response",
-					command: cmd.type,
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-					code: "agent_control_review_failed",
-				};
-			}
-		}
-		// An answer with attachments is one step where the answered session runs (`target-answer.ts`): this main for its
-		// own tabs; a paired host's tab goes on to that host's main below.
-		if (cmd.type === "agent_control_answer" && !sidecar.device) {
-			if (!issuerTabId)
-				return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
-			try {
-				await sidecarPool.targetAnswer.run(issuerTabId, cmd as AnswerStep, command =>
-					dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
-				);
-				return { id: _id, type: "response", command: cmd.type, success: true, data: null };
-			} catch (err) {
-				return {
-					id: _id,
-					type: "response",
-					command: cmd.type,
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-				};
-			}
-		}
-		// The work board's "Changed" row: what the sessions this one opened changed (src/main/agent-control).
-		if (cmd.type === "agent_control_family_edits") {
-			if (!issuerTabId)
-				return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
-			try {
-				return {
-					id: _id,
-					type: "response",
-					command: cmd.type,
-					success: true,
-					data: await agentControl.familyEdits(win, issuerTabId, cmd.since),
-				};
-			} catch (err) {
-				return {
-					id: _id,
-					type: "response",
-					command: cmd.type,
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-					code: "agent_control_family_edits_failed",
-				};
-			}
-		}
-		// Autopilot's coordinator answers its own commands for a local tab (src/main/autopilot.ts).
-		if ((cmd.type === "get_autopilot" || cmd.type === "set_autopilot") && !sidecar.device && issuerTabId) {
-			return autopilot.handleCommand(win, sidecar, issuerTabId, cmd as AutopilotCommand, _id);
-		}
-		// Every window that shows the tab has its own composer draft; its omp hears "empty" only when all
-		// of them are (multi-viewer). One window's report passes as it is.
-		if (issuerTabId && (cmd.type === "set_idle_compaction_draft" || cmd.type === "set_next_prompt_draft")) {
-			cmd.empty = sidecarPool.noteDraft(issuerTabId, win.webContents.id, cmd.type, cmd.empty);
-		}
-		// One omp, one subagent stream level, several windows with their own work maps: it gets the highest.
-		if (issuerTabId && cmd.type === "set_subagent_subscription") {
-			cmd.level = sidecarPool.noteSubagentLevel(issuerTabId, win.webContents.id, cmd.level);
-		}
-		// F-OWN refuse-or-focus backstop: a switch_session onto a file a
-		// DIFFERENT tab owns would double-attach it (the owner itself re-attaches
-		// freely). Refuse BEFORE dispatch — the sidecar would attach for real
-		// and silently diverge the owner's file. The renderer pre-check routes
-		// to the owner; this catches the race.
-		if (cmd.type === "switch_session") {
-			const blocker = sidecarPool.foreignSessionOwner(issuerTabId, cmd.sessionPath);
-			// A paired device's tab here runs it: the window opens a view of that tab instead (`tabs.spawn`).
-			if (!blocker && !sidecar.device && hostedSessions().some(s => s.sessionPath === cmd.sessionPath))
-				return {
-					id: _id,
-					type: "response",
-					command: "switch_session",
-					success: false,
-					error: "A paired device's tab runs this session",
-					code: "session_owned_elsewhere",
-					data: { hosted: true },
-				};
-			if (blocker) {
-				return {
-					id: _id,
-					type: "response",
-					command: "switch_session",
-					success: false,
-					error: "Session is already open in another tab",
-					code: "session_owned_elsewhere",
-					data: { ownerTabId: blocker.tabId, ownerWinId: blocker.winId },
-				};
-			}
-			// Agent and chat sessions never convert. omp has no session kind, so
-			// the guard lives here, against the GUI's own kind record — on the
-			// machine that holds the file.
-			let targetKind: SessionKind;
-			try {
-				targetKind = sidecar.device
-					? await remoteKindFor(sidecar.device, cmd.sessionPath)
-					: await sessionIndex.kindFor(cmd.sessionPath);
-			} catch (err) {
-				return {
-					id: _id,
-					type: "response",
-					command: "switch_session",
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-					code: ipcErrorCode(err) ?? "rpc_delivery_unknown",
-				};
-			}
-			if (targetKind !== sidecar.kind) {
-				return {
-					id: _id,
-					type: "response",
-					command: "switch_session",
-					success: false,
-					error: `Cannot switch from ${sidecar.kind} session to ${targetKind} session. Open the target session in a new tab instead.`,
-					code: "session_kind_mismatch",
-				};
-			}
-		}
-		// A Stop is the user's word that this turn is over: a relaunch must not resume it, even if the
-		// process dies before the run's end event arrives (turn-resume.ts).
-		if (issuerTabId && STOP_COMMANDS[cmd.type]) {
-			sidecarPool.noteStopped(issuerTabId);
-			// ■ on an autopilot run stops its running children too.
-			void autopilot.aborted(issuerTabId);
-		}
-		// What the person typed makes a new session one: it gets its sidebar row now, not at the run's start.
-		if (issuerTabId && TYPED_COMMANDS.has(cmd.type)) sidecarPool.noteUnstarted(issuerTabId, false);
-		// A provider sign-in's own requests belong to its login panel, also for a page that reloads before
-		// `login` answers (EXTENSION_UI_OPEN tags them).
-		const signIn = cmd.type === "login" ? issuerTabId : null;
-		const login = cmd.type === "login" ? cmd.providerId : null;
-		let signInError: string | null = null;
-		if (signIn && sidecarPool.signInActive(signIn)) {
-			return {
-				id: _id,
-				type: "response",
-				command: "login",
-				success: false,
-				error: "A provider sign-in is already in progress in this tab",
-				code: "login_in_progress",
-			};
-		}
-		if (signIn && login) sidecarPool.noteSignIn(signIn, true, { providerId: login });
-		const cancelPendingStart =
-			issuerTabId && !sidecar.device && (cmd.type === "prompt" || cmd.type === "follow_up" || cmd.type === "steer")
+		// Register a per-request preparing token BEFORE awaiting sidecar startup or async prompt prep so
+		// concurrent delete/close cannot tear down a tab whose prompt is in flight.
+		const isPromptSubmission =
+			payload.command.type === "prompt" || payload.command.type === "follow_up" || payload.command.type === "steer";
+		const pendingStart =
+			issuerTabId && sidecar && !sidecar.device && isPromptSubmission
 				? sidecarPool.beginPendingStart(issuerTabId)
 				: undefined;
-		let sentCommand = false;
+		let keepPendingStart = false;
 		try {
-			// A prompt from a paired web device names its device to the omp first: the bridge journals it for the
-			// message with that text, so every window can say who typed it.
-			if ((cmd.type === "prompt" || cmd.type === "steer" || cmd.type === "follow_up") && !sidecar.device) {
-				// A prompt naming an attached file that is gone (swept after 24 h, taken) is not sent at all: the draft comes
-				// back and the toast names the file, instead of the agent getting a path that leads nowhere.
-				// Only a text that names an upload waits for the store, so every other one keeps its place in the send order.
-				const asked = channel !== undefined ? deps.uploads?.goneIn(cmd.message, sidecar.cwd) : null;
-				const gone = asked ? await asked : null;
-				if (gone?.length) {
-					cancelPendingStart?.();
-					return modelNotStarted({
+			// A tab whose omp is still starting (its place in the start queue, its first answer, a stalled start begun again)
+			// is waited for, not refused: a relaunch's restored tabs got "Sidecar not ready" for every read while they started.
+			if (sidecar && !sidecar.offline) await settledStart(sidecar);
+			const client = sidecar?.rpcClient;
+			if (!client || !sidecar) {
+				return modelNotStarted({
+					id: payload.command.id,
+					type: "response",
+					command: payload.command.type,
+					success: false,
+					error: "Sidecar not connected",
+					code: "sidecar_not_connected",
+				});
+			}
+			// A tab on a paired host whose link is down: say so, not "not ready".
+			if (sidecar.offline) {
+				return modelNotStarted({
+					id: payload.command.id,
+					type: "response",
+					command: payload.command.type,
+					success: false,
+					error: "The device running this tab is offline",
+					code: "remote_offline",
+				});
+			}
+			if (sidecar.status !== "ready") {
+				return modelNotStarted({
+					id: payload.command.id,
+					type: "response",
+					command: payload.command.type,
+					success: false,
+					error: `Sidecar not ready (${sidecar.status})`,
+					code: "sidecar_not_ready",
+				});
+			}
+			// A message held while the sender's link was down comes with an id and may come again (its answer was lost): the
+			// first reaches omp, a repeat gets that one's answer (delivery-ledger.ts). A paired host's tab passes it on: that
+			// host keeps the ledger.
+			if (payload.command.type === "prompt" && payload.command.deliveryId && !sidecar.device) {
+				const { deliveryId, ...command } = payload.command;
+				const response = await deliverOnce(deliveryId, () =>
+					dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
+				);
+				const reply = { ...response, id: payload.command.id };
+				return !response.success && response[MODEL_NOT_STARTED] ? modelNotStarted(reply) : reply;
+			}
+			const { id: _id, ...cmd } = payload.command;
+			// A person's own prompt (an agent's is wrapped) means the session is theirs now: it never closes by itself, and no
+			// continuation of an interrupted turn goes on into the run it starts (turn-resume.ts).
+			if (issuerTabId && personsPrompt(cmd)) {
+				agentControl.noteUserPrompt(issuerTabId);
+				sidecarPool.notePrompted(issuerTabId);
+			}
+			// A tab viewing a paired host's window session: the sessions its agent opened are that host's tabs, which only
+			// the host's control tools know. It answers (host-services `attachAgentReview`), and each item opens there.
+			if (
+				(cmd.type === "agent_control_review" || cmd.type === "agent_control_family_edits") &&
+				sidecar.device &&
+				sidecar.shared === true
+			) {
+				const response = await client.command({ ...cmd, id: _id } as RpcCommand, payload.timeoutMs);
+				const data = response.data as AgentReviewResult | null | undefined;
+				if (cmd.type !== "agent_control_review" || !response.success || !Array.isArray(data?.items))
+					return response;
+				return { ...response, data: reviewFromDevice(data, sidecar.device, deps.remoteDevices.deviceId) };
+			}
+			// The work board's opened-session list (src/main/agent-control): answered here, never sent to omp.
+			if (cmd.type === "agent_control_review") {
+				if (!issuerTabId)
+					return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
+				try {
+					if (cmd.live) {
+						await agentControl.liveReview(issuerTabId);
+						return { id: _id, type: "response", command: cmd.type, success: true, data: null };
+					}
+					return {
+						id: _id,
+						type: "response",
+						command: cmd.type,
+						success: true,
+						data: await agentControl.review(win, issuerTabId),
+					};
+				} catch (err) {
+					return {
 						id: _id,
 						type: "response",
 						command: cmd.type,
 						success: false,
-						error: gone.join(", "),
-						code: "attachment_gone",
-					});
+						error: err instanceof Error ? err.message : String(err),
+						code: "agent_control_review_failed",
+					};
 				}
-				const origin = promptOriginOf(win);
-				if (origin)
-					await client.command({ type: "prompt_origin_set", origin, text: cmd.message }).catch(() => undefined);
 			}
-			// A person typed it (it came in on an IPC channel: a window or the paired phone page; main's own callers, an
-			// agent's, Autopilot's and a relaunch's, pass none): memory recall runs for it even in an Autopilot run's tab, and
-			// one that joins the running turn is answered first (gui-bridge typed-prompts.ts, answer-first.ts).
-			// The same word tells the control tools the person started this tab's turn: cleanups its agent was refused
-			// while the person was in the session are listed to it now (agent-control/pending-cleanups.ts).
-			if (channel !== undefined && personsPrompt(cmd)) {
-				if (issuerTabId) agentControl.personTyped(issuerTabId);
-				// A bot's Slack thread chat posts the owner's words back to its thread (schedules.ts `mirror`); the
-				// bot's home chat and every other session post nothing.
-				const typedIn = issuerTabId && !sidecar.device ? sidecarPool.sessionFileOf(issuerTabId) : undefined;
-				const typed = "message" in cmd && typeof cmd.message === "string" ? cmd.message : undefined;
-				if (typedIn && typed) void deps.schedules?.()?.mirror(typedIn, typed);
-				if (!sidecar.device)
-					await noteTypedPrompt(
-						client,
-						cmd as RpcCommand,
-						() => !!issuerTabId && sidecarPool.tabFacts(issuerTabId)?.busy === true,
+			// An answer with attachments is one step where the answered session runs (`target-answer.ts`): this main for its
+			// own tabs; a paired host's tab goes on to that host's main below.
+			if (cmd.type === "agent_control_answer" && !sidecar.device) {
+				if (!issuerTabId)
+					return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
+				try {
+					await sidecarPool.targetAnswer.run(issuerTabId, cmd as AnswerStep, command =>
+						dispatchRpcCommand(win, sidecar, issuerTabId, { ...payload, command }, channel),
 					);
-			}
-			// Every Stop leaves one line naming who asked (turn-stop-log.ts); omp gets it without that origin, while a
-			// paired host's tab gets it with, so the host logs it too.
-			const outgoing = dispatchedCommand({ ...cmd, id: _id } as RpcCommand, {
-				tab: issuerTabId ?? "none",
-				session: issuerTabId ? sidecarPool.sessionFileOf(issuerTabId) : undefined,
-				window: win.webContents.id,
-				webDevice: deps.promptOrigins?.of(win)?.deviceId,
-				host: sidecar.device,
-				channel,
-			});
-			// A session or branch move is marked in flight until its answer was counted (`touched`), a timeout included: a
-			// connection wait or a scheduled retry of the old session ends and never runs between its send and its answer.
-			sentCommand = true;
-			let response = await trackMove(
-				cmd.type,
-				issuerTabId
-					? {
-							begin: () => sidecarPool.beginMove(issuerTabId),
-							moved: () => sidecarPool.noteTouched(issuerTabId),
-						}
-					: undefined,
-				() => client.command(outgoing, payload.timeoutMs),
-			);
-			if (promptDidNotInvokeAgent(response)) cancelPendingStart?.();
-			if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
-				response = { ...response, data: localizeTranscript(response.data, win) };
-			}
-			// omp has no session kind: a chat tab is plain omp started in the
-			// default workspace, so the tab's own kind is what get_state reports.
-			if (cmd.type === "get_state" && response.success && sidecar.kind === "chat") {
-				response = { ...response, data: { ...(response.data as RpcSessionState), kind: "chat" } };
-			}
-			// F-OWN registration points carried by this passthrough: a successful
-			// switch_session attaches the issuer to that file; get_state is how
-			// the renderer's attach/hydrate reports the file (session_info_update
-			// itself carries only the session id, never the path).
-			if (issuerTabId && response.success) {
-				if (cmd.type === "switch_session") {
-					const cancelled = (response.data as { cancelled?: boolean } | undefined)?.cancelled ?? false;
-					if (!cancelled) {
-						sidecarPool.noteSessionFile(issuerTabId, cmd.sessionPath);
-						// The tab now holds a saved session, no longer a new one nobody wrote to: TabHousekeeping closes an
-						// unstarted tab left behind while its stores read empty, which a hidden tab still hydrating does.
-						sidecarPool.noteUnstarted(issuerTabId, false);
-					}
-				} else if (cmd.type === "new_session") {
-					const cancelled = (response.data as { cancelled?: boolean } | undefined)?.cancelled ?? false;
-					if (!cancelled) sidecarPool.noteUnstarted(issuerTabId, true);
-				} else if (cmd.type === "get_state") {
-					const state = response.data as RpcSessionState | undefined;
-					sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
-					// switch_session re-roots the agent with no main-observable
-					// event; get_state (run by every hydrate) carries the live
-					// cwd. Adopt it so the tab chip tracks the session, and sync
-					// the window record (menu "New Window" reads cwd from it) —
-					// the same tail as a project switch, minus the respawn. The
-					// record keeps local paths: a host's cwd means nothing here.
-					if (state?.cwd && sidecarPool.adoptSessionCwd(issuerTabId, state.cwd) && !sidecar.device) {
-						windowManager.setRecordCwd(win, state.cwd);
-					}
+					return { id: _id, type: "response", command: cmd.type, success: true, data: null };
+				} catch (err) {
+					return {
+						id: _id,
+						type: "response",
+						command: cmd.type,
+						success: false,
+						error: err instanceof Error ? err.message : String(err),
+					};
 				}
 			}
-			if (issuerTabId && response.success && MODE_TOGGLE_COMMANDS[cmd.type]) {
-				sidecarPool.noteModeChanged(issuerTabId, win.webContents.id);
+			// The work board's "Changed" row: what the sessions this one opened changed (src/main/agent-control).
+			if (cmd.type === "agent_control_family_edits") {
+				if (!issuerTabId)
+					return { id: _id, type: "response", command: cmd.type, success: false, error: "No tab", code: "no_tab" };
+				try {
+					return {
+						id: _id,
+						type: "response",
+						command: cmd.type,
+						success: true,
+						data: await agentControl.familyEdits(win, issuerTabId, cmd.since),
+					};
+				} catch (err) {
+					return {
+						id: _id,
+						type: "response",
+						command: cmd.type,
+						success: false,
+						error: err instanceof Error ? err.message : String(err),
+						code: "agent_control_family_edits_failed",
+					};
+				}
 			}
-			// A login or logout writes the shared credential store; every tab's omp
-			// re-reads it so a newly connected account's image model turns on everywhere.
-			if (response.success && (cmd.type === "login" || cmd.type === "logout")) {
-				for (const other of sidecarPool.allSidecars()) other.syncImageGeneration();
+			// Autopilot's coordinator answers its own commands for a local tab (src/main/autopilot.ts).
+			if ((cmd.type === "get_autopilot" || cmd.type === "set_autopilot") && !sidecar.device && issuerTabId) {
+				return autopilot.handleCommand(win, sidecar, issuerTabId, cmd as AutopilotCommand, _id);
 			}
-			if (cmd.type === "login" && !response.success) signInError = response.error ?? "";
-			return response;
-		} catch (err) {
-			if (!sentCommand || !(err instanceof RpcTimeoutError)) cancelPendingStart?.();
-			signInError = err instanceof Error ? err.message : String(err);
-			return {
-				id: _id,
-				type: "response",
-				command: cmd.type,
-				success: false,
-				code: ipcErrorCode(err) ?? "rpc_delivery_unknown",
-				error: err instanceof Error ? err.message : String(err),
-			};
+			// Every window that shows the tab has its own composer draft; its omp hears "empty" only when all
+			// of them are (multi-viewer). One window's report passes as it is.
+			if (issuerTabId && (cmd.type === "set_idle_compaction_draft" || cmd.type === "set_next_prompt_draft")) {
+				cmd.empty = sidecarPool.noteDraft(issuerTabId, win.webContents.id, cmd.type, cmd.empty);
+			}
+			// One omp, one subagent stream level, several windows with their own work maps: it gets the highest.
+			if (issuerTabId && cmd.type === "set_subagent_subscription") {
+				cmd.level = sidecarPool.noteSubagentLevel(issuerTabId, win.webContents.id, cmd.level);
+			}
+			// F-OWN refuse-or-focus backstop: a switch_session onto a file a
+			// DIFFERENT tab owns would double-attach it (the owner itself re-attaches
+			// freely). Refuse BEFORE dispatch — the sidecar would attach for real
+			// and silently diverge the owner's file. The renderer pre-check routes
+			// to the owner; this catches the race.
+			if (cmd.type === "switch_session") {
+				const blocker = sidecarPool.foreignSessionOwner(issuerTabId, cmd.sessionPath);
+				// A paired device's tab here runs it: the window opens a view of that tab instead (`tabs.spawn`).
+				if (!blocker && !sidecar.device && hostedSessions().some(s => s.sessionPath === cmd.sessionPath))
+					return {
+						id: _id,
+						type: "response",
+						command: "switch_session",
+						success: false,
+						error: "A paired device's tab runs this session",
+						code: "session_owned_elsewhere",
+						data: { hosted: true },
+					};
+				if (blocker) {
+					return {
+						id: _id,
+						type: "response",
+						command: "switch_session",
+						success: false,
+						error: "Session is already open in another tab",
+						code: "session_owned_elsewhere",
+						data: { ownerTabId: blocker.tabId, ownerWinId: blocker.winId },
+					};
+				}
+				// Agent and chat sessions never convert. omp has no session kind, so
+				// the guard lives here, against the GUI's own kind record — on the
+				// machine that holds the file.
+				let targetKind: SessionKind;
+				try {
+					targetKind = sidecar.device
+						? await remoteKindFor(sidecar.device, cmd.sessionPath)
+						: await sessionIndex.kindFor(cmd.sessionPath);
+				} catch (err) {
+					return {
+						id: _id,
+						type: "response",
+						command: "switch_session",
+						success: false,
+						error: err instanceof Error ? err.message : String(err),
+						code: ipcErrorCode(err) ?? "rpc_delivery_unknown",
+					};
+				}
+				if (targetKind !== sidecar.kind) {
+					return {
+						id: _id,
+						type: "response",
+						command: "switch_session",
+						success: false,
+						error: `Cannot switch from ${sidecar.kind} session to ${targetKind} session. Open the target session in a new tab instead.`,
+						code: "session_kind_mismatch",
+					};
+				}
+			}
+			// A Stop is the user's word that this turn is over: a relaunch must not resume it, even if the
+			// process dies before the run's end event arrives (turn-resume.ts).
+			if (issuerTabId && STOP_COMMANDS[cmd.type]) {
+				sidecarPool.noteStopped(issuerTabId);
+				// ■ on an autopilot run stops its running children too.
+				void autopilot.aborted(issuerTabId);
+			}
+			// What the person typed makes a new session one: it gets its sidebar row now, not at the run's start.
+			if (issuerTabId && TYPED_COMMANDS.has(cmd.type)) sidecarPool.noteUnstarted(issuerTabId, false);
+			// A provider sign-in's own requests belong to its login panel, also for a page that reloads before
+			// `login` answers (EXTENSION_UI_OPEN tags them).
+			const signIn = cmd.type === "login" ? issuerTabId : null;
+			const login = cmd.type === "login" ? cmd.providerId : null;
+			let signInError: string | null = null;
+			if (signIn && sidecarPool.signInActive(signIn)) {
+				return {
+					id: _id,
+					type: "response",
+					command: "login",
+					success: false,
+					error: "A provider sign-in is already in progress in this tab",
+					code: "login_in_progress",
+				};
+			}
+			if (signIn && login) sidecarPool.noteSignIn(signIn, true, { providerId: login });
+			try {
+				// A prompt from a paired web device names its device to the omp first: the bridge journals it for the
+				// message with that text, so every window can say who typed it.
+				if ((cmd.type === "prompt" || cmd.type === "steer" || cmd.type === "follow_up") && !sidecar.device) {
+					// A prompt naming an attached file that is gone (swept after 24 h, taken) is not sent at all: the draft comes
+					// back and the toast names the file, instead of the agent getting a path that leads nowhere.
+					// Only a text that names an upload waits for the store, so every other one keeps its place in the send order.
+					const asked = channel !== undefined ? deps.uploads?.goneIn(cmd.message, sidecar.cwd) : null;
+					const gone = asked ? await asked : null;
+					if (gone?.length) {
+						return modelNotStarted({
+							id: _id,
+							type: "response",
+							command: cmd.type,
+							success: false,
+							error: gone.join(", "),
+							code: "attachment_gone",
+						});
+					}
+					const origin = promptOriginOf(win);
+					if (origin)
+						await client.command({ type: "prompt_origin_set", origin, text: cmd.message }).catch(() => undefined);
+				}
+				// A person typed it (it came in on an IPC channel: a window or the paired phone page; main's own callers, an
+				// agent's, Autopilot's and a relaunch's, pass none): memory recall runs for it even in an Autopilot run's tab, and
+				// one that joins the running turn is answered first (gui-bridge typed-prompts.ts, answer-first.ts).
+				// The same word tells the control tools the person started this tab's turn: cleanups its agent was refused
+				// while the person was in the session are listed to it now (agent-control/pending-cleanups.ts).
+				if (channel !== undefined && personsPrompt(cmd)) {
+					if (issuerTabId) agentControl.personTyped(issuerTabId);
+					// A bot's Slack thread chat posts the owner's words back to its thread (schedules.ts `mirror`); the
+					// bot's home chat and every other session post nothing.
+					const typedIn = issuerTabId && !sidecar.device ? sidecarPool.sessionFileOf(issuerTabId) : undefined;
+					const typed = "message" in cmd && typeof cmd.message === "string" ? cmd.message : undefined;
+					if (typedIn && typed) void deps.schedules?.()?.mirror(typedIn, typed);
+					if (!sidecar.device)
+						await noteTypedPrompt(
+							client,
+							cmd as RpcCommand,
+							() => !!issuerTabId && sidecarPool.tabFacts(issuerTabId)?.busy === true,
+						);
+				}
+				// Every Stop leaves one line naming who asked (turn-stop-log.ts); omp gets it without that origin, while a
+				// paired host's tab gets it with, so the host logs it too.
+				const outgoing = dispatchedCommand({ ...cmd, id: _id } as RpcCommand, {
+					tab: issuerTabId ?? "none",
+					session: issuerTabId ? sidecarPool.sessionFileOf(issuerTabId) : undefined,
+					window: win.webContents.id,
+					webDevice: deps.promptOrigins?.of(win)?.deviceId,
+					host: sidecar.device,
+					channel,
+				});
+				// A session or branch move is marked in flight until its answer was counted (`touched`), a timeout included: a
+				// connection wait or a scheduled retry of the old session ends and never runs between its send and its answer.
+				pendingStart?.dispatch();
+				keepPendingStart = true;
+				let response = await trackMove(
+					cmd.type,
+					issuerTabId
+						? {
+								begin: () => sidecarPool.beginMove(issuerTabId),
+								moved: () => sidecarPool.noteTouched(issuerTabId),
+							}
+						: undefined,
+					() => client.command(outgoing, payload.timeoutMs),
+				);
+				if (promptDidNotInvokeAgent(response)) keepPendingStart = false;
+				if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
+					response = { ...response, data: localizeTranscript(response.data, win) };
+				}
+				// omp has no session kind: a chat tab is plain omp started in the
+				// default workspace, so the tab's own kind is what get_state reports.
+				if (cmd.type === "get_state" && response.success && sidecar.kind === "chat") {
+					response = { ...response, data: { ...(response.data as RpcSessionState), kind: "chat" } };
+				}
+				// F-OWN registration points carried by this passthrough: a successful
+				// switch_session attaches the issuer to that file; get_state is how
+				// the renderer's attach/hydrate reports the file (session_info_update
+				// itself carries only the session id, never the path).
+				if (issuerTabId && response.success) {
+					if (cmd.type === "switch_session") {
+						const cancelled = (response.data as { cancelled?: boolean } | undefined)?.cancelled ?? false;
+						if (!cancelled) {
+							sidecarPool.noteSessionFile(issuerTabId, cmd.sessionPath);
+							// The tab now holds a saved session, no longer a new one nobody wrote to: TabHousekeeping closes an
+							// unstarted tab left behind while its stores read empty, which a hidden tab still hydrating does.
+							sidecarPool.noteUnstarted(issuerTabId, false);
+						}
+					} else if (cmd.type === "new_session") {
+						const cancelled = (response.data as { cancelled?: boolean } | undefined)?.cancelled ?? false;
+						if (!cancelled) sidecarPool.noteUnstarted(issuerTabId, true);
+					} else if (cmd.type === "get_state") {
+						const state = response.data as RpcSessionState | undefined;
+						sidecarPool.noteSessionFile(issuerTabId, state?.sessionFile ?? null);
+						// switch_session re-roots the agent with no main-observable
+						// event; get_state (run by every hydrate) carries the live
+						// cwd. Adopt it so the tab chip tracks the session, and sync
+						// the window record (menu "New Window" reads cwd from it) —
+						// the same tail as a project switch, minus the respawn. The
+						// record keeps local paths: a host's cwd means nothing here.
+						if (state?.cwd && sidecarPool.adoptSessionCwd(issuerTabId, state.cwd) && !sidecar.device) {
+							windowManager.setRecordCwd(win, state.cwd);
+						}
+					}
+				}
+				if (issuerTabId && response.success && MODE_TOGGLE_COMMANDS[cmd.type]) {
+					sidecarPool.noteModeChanged(issuerTabId, win.webContents.id);
+				}
+				// A login or logout writes the shared credential store; every tab's omp
+				// re-reads it so a newly connected account's image model turns on everywhere.
+				if (response.success && (cmd.type === "login" || cmd.type === "logout")) {
+					for (const other of sidecarPool.allSidecars()) other.syncImageGeneration();
+				}
+				if (cmd.type === "login" && !response.success) signInError = response.error ?? "";
+				return response;
+			} catch (err) {
+				if (!keepPendingStart || !(err instanceof RpcTimeoutError)) keepPendingStart = false;
+				signInError = err instanceof Error ? err.message : String(err);
+				return {
+					id: _id,
+					type: "response",
+					command: cmd.type,
+					success: false,
+					code: ipcErrorCode(err) ?? "rpc_delivery_unknown",
+					error: err instanceof Error ? err.message : String(err),
+				};
+			} finally {
+				if (signIn && login) sidecarPool.noteSignIn(signIn, false, { providerId: login, error: signInError });
+			}
 		} finally {
-			if (signIn && login) sidecarPool.noteSignIn(signIn, false, { providerId: login, error: signInError });
+			if (!keepPendingStart) pendingStart?.cancel();
 		}
 	};
 

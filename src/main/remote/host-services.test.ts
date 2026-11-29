@@ -1448,8 +1448,14 @@ describe("LocalHostServices", () => {
 		let pendingLocalStarts = 0;
 		local.localTabs.beginPendingStart = () => {
 			pendingLocalStarts++;
-			return () => {
-				pendingLocalStarts = Math.max(0, pendingLocalStarts - 1);
+			let done = false;
+			return {
+				dispatch: () => {},
+				cancel: () => {
+					if (done) return;
+					done = true;
+					pendingLocalStarts = Math.max(0, pendingLocalStarts - 1);
+				},
 			};
 		};
 		let hostRunning = false;
@@ -1515,6 +1521,71 @@ describe("LocalHostServices", () => {
 		hostViewSidecar.emit("events", [{ type: "agent_end", messages: [] }]);
 		expect(await services.call(x.peer, "tab.close", { rtab: "v", rejectIfBusy: true }, x)).toBe(true);
 		expect(hostViewSidecar.disposed).toBe(true);
+	});
+
+	it("preserves sibling preparing tokens across promptResult/agent_start and clears HostedTabView pending marker on agentInvoked:false", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
+		const sessionFile = join(workDir, "hosted-view-pending.jsonl");
+		await services.call(x.peer, "tab.open", { rtab: "h", cwd: workDir, sessionPath: sessionFile }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+		tab.emit("session", { sessionId: "s-hv", sessionFile });
+
+		// P2-1: HostedTabView clears its pending start marker when a prompt returns agentInvoked: false.
+		const view = services.viewSession(sessionFile);
+		if (!view?.rpcClient) throw new Error("expected a HostedTabView");
+		const origCommand = tab.rpcClient.command.bind(tab.rpcClient);
+		vi.spyOn(tab.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origCommand(cmd),
+		);
+		await view.rpcClient.command({ type: "prompt", message: "/help" });
+		// Tab must not stay stuck busy after HostedTabView prompt returned agentInvoked: false.
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h" }, x)).toBe(true);
+		expect(tab.disposed).toBe(true);
+
+		// P1-1: A sibling prompt still in async preparation (noteTypedPrompt) survives another prompt's promptResult/agent_start.
+		await services.call(x.peer, "tab.open", { rtab: "h2", cwd: workDir }, x);
+		const tab2 = sidecars[1];
+		if (!tab2) throw new Error("expected second sidecar");
+		tab2.setStatus("ready");
+		const origCommand2 = tab2.rpcClient.command.bind(tab2.rpcClient);
+		const prepGate = Promise.withResolvers<RpcResponse>();
+		let typedCalls = 0;
+		vi.spyOn(tab2.rpcClient, "command").mockImplementation(cmd => {
+			if (cmd.type === "typed_prompt") {
+				typedCalls++;
+				if (typedCalls === 2) return prepGate.promise;
+			}
+			return origCommand2(cmd);
+		});
+		// Prompt A dispatches and resolves normally.
+		await services.call(x.peer, "tab.command", { rtab: "h2", command: { type: "prompt", message: "first" } }, x);
+		// Prompt B enters async prep (blocked in noteTypedPrompt) without being dispatched yet.
+		const submitB = services.call(
+			x.peer,
+			"tab.command",
+			{ rtab: "h2", command: { type: "prompt", message: "second" } },
+			x,
+		);
+		// Prompt A's deferred prompt_result(agentInvoked:false) AND agent_start+agent_end must NOT wipe Prompt B's preparing token.
+		tab2.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(false);
+		tab2.emit("events", [{ type: "agent_start" }, { type: "agent_end", messages: [] }]);
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(false);
+		// Release Prompt B with agentInvoked: false -> now idle and closeable.
+		vi.spyOn(tab2.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origCommand2(cmd),
+		);
+		prepGate.resolve({ type: "response", command: "typed_prompt", success: true });
+		await submitB;
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(true);
+		expect(tab2.disposed).toBe(true);
 	});
 
 	it("opening an already-viewed host window session via a symlink alias resolves cleanly without infinite recursion", async () => {

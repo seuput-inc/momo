@@ -518,12 +518,13 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry_mut(tab)) else {
                 return Value::Null;
             };
-            if p.0["active"].as_bool() == Some(true) {
-                entry
-                    .tracking
-                    .run
-                    .begin_pending_start()
-                    .map_or(Value::Null, Value::from)
+            if p.0["dispatch"].as_bool() == Some(true) {
+                let dispatched = p.0["token"]
+                    .as_u64()
+                    .is_some_and(|token| entry.tracking.run.dispatch_pending_start(token));
+                Value::Bool(dispatched)
+            } else if p.0["active"].as_bool() == Some(true) {
+                Value::from(entry.tracking.run.begin_pending_start())
             } else {
                 let removed = p.0["token"]
                     .as_u64()

@@ -5155,7 +5155,7 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 		}
 	});
 
-	it("keeps pendingStart tokens per-request, preserves agent_start busy transitions, and clears on promptResult agentInvoked:false", () => {
+	it("keeps two-phase pendingStart tokens per-request, protects closeSessionTab, preserves preparing siblings and busy transitions, and clears dispatched tokens on promptResult agentInvoked:false", async () => {
 		const { pool, sidecars } = fakePool();
 		const win = fakeWindow(910).win;
 		pool.acquire("/repo", win, "tab-pending", "/s/pending.jsonl");
@@ -5169,33 +5169,44 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 			runningChanges++;
 		};
 
-		// Pending start blocks rejectIfBusy close and sessionRunning while real busy() stays false.
-		const cancelFirst = pool.beginPendingStart("tab-pending");
+		// Preparing token blocks releaseTab(rejectIfBusy), sessionRunning, and closeSessionTab while real busy() stays false.
+		const first = pool.beginPendingStart("tab-pending");
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
 		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
 
-		// agent_start still fires the real idle -> busy notification transition.
+		// Sidecar starting -> ready while preparing must not wipe the preparing token.
+		sidecar.emitStatus("starting");
+		sidecar.emitStatus("ready");
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+
+		// Dispatch first while a sibling stays in async prep; agent_start clears only dispatched first and fires busy transition.
+		first.dispatch();
+		const siblingPrep = pool.beginPendingStart("tab-pending");
 		const beforeChanges = runningChanges;
 		sidecar.emitEvents([{ type: "agent_start" }]);
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(true);
 		expect(runningChanges).toBeGreaterThan(beforeChanges);
 		expect(activities).toContainEqual({ type: "busy", tabId: "tab-pending" });
 
-		// Finish first turn, register a second pending start, and verify stale cancelFirst cannot clear it.
+		// Finish first turn: siblingPrep (still preparing) must survive agent_start and stale first.cancel().
 		sidecar.emitEvents([{ type: "agent_end", messages: [] }]);
 		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
-		const cancelSecond = pool.beginPendingStart("tab-pending");
-		cancelFirst();
+		first.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
 		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
-		cancelSecond();
+		expect(await pool.closeSessionTab("/s/pending.jsonl")).toBe(false);
+		siblingPrep.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
 
-		// Deferred prompt_result with agentInvoked: false clears pending starts so the tab can close cleanly.
-		pool.beginPendingStart("tab-pending");
-		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		// Deferred prompt_result with agentInvoked: false clears ONLY dispatched tokens, preserving preparing siblings.
+		const noAgent = pool.beginPendingStart("tab-pending");
+		noAgent.dispatch();
+		const stillPreparing = pool.beginPendingStart("tab-pending");
 		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		stillPreparing.cancel();
 		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
 		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
 	});
