@@ -90,7 +90,7 @@ import {
 } from "../shared/sidebar-projects";
 import { WORKTREE_BRANCH_PREFIX_PREF, worktreeBranchPrefix } from "../shared/worktree-branch";
 import { accountRotationDeps } from "./account-rotation";
-import { AccountsCoreBridge } from "./accounts-bridge";
+import { ACCOUNTS_INITIALIZED_PREF, AccountsCoreBridge } from "./accounts-bridge";
 import { agentDesktopToRun } from "./agent-desktop";
 import { agentDir } from "./agent-paths";
 import { MemoryCare } from "./ai-memory/care";
@@ -1128,16 +1128,21 @@ const appStartup = app.whenReady().then(async () => {
 		encrypt: text => safeStorage.encryptString(text),
 		decrypt: data => safeStorage.decryptString(data),
 	};
-	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"));
+	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
+		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
+	});
 	await accountsBridge.connect(core(), {
 		userDataDir: app.getPath("userData"),
 		legacyPrefs: () => ({
+			[ACCOUNTS_INITIALIZED_PREF]: prefsStore().get(ACCOUNTS_INITIALIZED_PREF),
 			[DEFAULT_AGENT_BACKEND_PREF]: prefsStore().get(DEFAULT_AGENT_BACKEND_PREF),
-			firstRunComplete: prefsStore().get("firstRunComplete"),
 			lastSeenVersion: prefsStore().get("lastSeenVersion"),
-			sidebar: prefsStore().get(SIDEBAR_PREFS_KEY),
 		}),
-		hasPriorMomoHistory: () => readSavedTabLayouts().length > 0,
+		markInitialized: () => {
+			if (prefsStore().get(ACCOUNTS_INITIALIZED_PREF) !== true) {
+				prefsStore().set(ACCOUNTS_INITIALIZED_PREF, true);
+			}
+		},
 	});
 	const createLocalSidecar = localSidecarFactory({
 		bridgeDir,

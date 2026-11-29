@@ -543,7 +543,7 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
     enforce_unbound_account: bool,
 ) -> Result<BTreeMap<String, String>, AgentError> {
     let mut env = spec.env.clone();
-    let mut isolated = spec.isolated_env.clone();
+    let authoritative_isolated: BTreeMap<String, String>;
 
     if let Some(account_id) = spec.account_id.as_deref() {
         crate::accounts::validate_safe_segment(account_id).map_err(|message| {
@@ -568,21 +568,36 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 ),
             });
         }
-        // Reject any caller attempt to override the authoritative isolation path!
-        for (key, expected_val) in &resolved.isolated_env {
-            if let Some(supplied) = isolated.get(key)
-                && supplied != expected_val
-            {
-                return Err(AgentError::InvalidSpec {
-                    message: format!(
-                        "isolated env `{key}` does not match registered account `{account_id}`"
-                    ),
-                });
+        // Reject any caller attempt to override the authoritative isolation path OR smuggle
+        // extra keys through `spec.isolated_env`!
+        for (key, supplied) in &spec.isolated_env {
+            match resolved.isolated_env.get(key) {
+                Some(expected_val) if supplied == expected_val => {}
+                Some(_) => {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "isolated env `{key}` does not match registered account `{account_id}`"
+                        ),
+                    });
+                }
+                None => {
+                    return Err(AgentError::InvalidSpec {
+                        message: format!(
+                            "unexpected caller-supplied isolated env key `{key}` for account `{account_id}`"
+                        ),
+                    });
+                }
             }
         }
-        for (key, val) in resolved.isolated_env {
-            isolated.insert(key, val);
+        // Scrub ambient auth vars from caller-supplied `spec.env` when launching a registered
+        // isolated account so callers cannot inject ambient credentials alongside it.
+        if !resolved.isolated_env.is_empty() {
+            for key in AMBIENT_AUTH_ENV_VARS {
+                env.remove(*key);
+            }
         }
+        // Build `isolated_env` STRICTLY from the verified RegisteredAccount in Rust!
+        authoritative_isolated = resolved.isolated_env;
     } else if enforce_unbound_account
         && (backend.kind() == crate::agent::types::BackendKind::ProviderCli
             || backend == BackendId::Omp)
@@ -592,9 +607,11 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 "refusing to launch `{backend}` without a registered account_id (host fallback disabled)"
             ),
         });
+    } else {
+        authoritative_isolated = spec.isolated_env.clone();
     }
 
-    for (key, value) in &isolated {
+    for (key, value) in &authoritative_isolated {
         crate::accounts::validate_isolated_env_entry(key, value).map_err(|message| {
             AgentError::InvalidSpec {
                 message: format!(
@@ -607,7 +624,7 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
     if let Some(account_id) = spec.account_id.as_deref() {
         match backend {
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => {
-                if !isolated.contains_key("CLAUDE_CONFIG_DIR") {
+                if !authoritative_isolated.contains_key("CLAUDE_CONFIG_DIR") {
                     return Err(AgentError::InvalidSpec {
                         message: format!(
                             "account `{account_id}` requires a valid isolated CLAUDE_CONFIG_DIR"
@@ -616,7 +633,7 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 }
             }
             BackendId::ProviderCli(ProviderCliKind::Codex) => {
-                if !isolated.contains_key("CODEX_HOME") {
+                if !authoritative_isolated.contains_key("CODEX_HOME") {
                     return Err(AgentError::InvalidSpec {
                         message: format!(
                             "account `{account_id}` requires a valid isolated CODEX_HOME"
@@ -625,9 +642,9 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 }
             }
             BackendId::ProviderCli(ProviderCliKind::Antigravity) => {
-                let has_iso = isolated.contains_key("ANTIGRAVITY_HOME")
-                    || isolated.contains_key("XDG_CONFIG_HOME")
-                    || isolated.contains_key("GOOGLE_APPLICATION_CREDENTIALS");
+                let has_iso = authoritative_isolated.contains_key("ANTIGRAVITY_HOME")
+                    || authoritative_isolated.contains_key("XDG_CONFIG_HOME")
+                    || authoritative_isolated.contains_key("GOOGLE_APPLICATION_CREDENTIALS");
                 if !has_iso {
                     return Err(AgentError::InvalidSpec {
                         message: format!(
@@ -640,7 +657,7 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
         }
     }
 
-    for (key, value) in isolated {
+    for (key, value) in authoritative_isolated {
         env.insert(key, value);
     }
     Ok(env)

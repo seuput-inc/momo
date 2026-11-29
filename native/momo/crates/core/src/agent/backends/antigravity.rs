@@ -1449,7 +1449,11 @@ impl Drop for EphemeralAntigravityAuth {
 }
 
 /// Removes orphaned `<home>/.turns/*` directories from prior crashed processes without touching
-/// any directory currently owned by a live concurrent turn.
+/// any directory currently owned by a live or starting concurrent turn.
+///
+/// Holds `ACTIVE_ANTIGRAVITY_TURN_DIRS` across directory enumeration + deletion while every new
+/// turn inserts its `turn_dir` BEFORE creating it on disk, eliminating any race between concurrent
+/// turn startup and orphan cleanup.
 pub(crate) fn sweep_orphan_antigravity_turn_dirs(home_path: &std::path::Path) {
     let turns_root = home_path.join(".turns");
     let Ok(root_meta) = std::fs::symlink_metadata(&turns_root) else {
@@ -1458,10 +1462,9 @@ pub(crate) fn sweep_orphan_antigravity_turn_dirs(home_path: &std::path::Path) {
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return;
     }
-    let active: std::collections::HashSet<PathBuf> = ACTIVE_ANTIGRAVITY_TURN_DIRS
+    let active = ACTIVE_ANTIGRAVITY_TURN_DIRS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Ok(entries) = std::fs::read_dir(&turns_root) else {
         return;
     };
@@ -1543,6 +1546,20 @@ pub(crate) fn materialize_antigravity_auth(
         message: format!("failed to generate Antigravity turn token: {err}"),
     })?;
     let turn_dir = turns_root.join(format!("{account_id}-{}", crate::hex(&nonce)));
+    let auth_path = turn_dir.join("auth.json");
+
+    // Register `turn_dir` in `ACTIVE_ANTIGRAVITY_TURN_DIRS` BEFORE creating it on disk, and create
+    // the drop guard immediately so any concurrent sweep sees it as active and any subsequent error
+    // unregisters and removes it cleanly.
+    ACTIVE_ANTIGRAVITY_TURN_DIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(turn_dir.clone());
+    let guard = EphemeralAntigravityAuth {
+        turn_dir: turn_dir.clone(),
+        auth_path: auth_path.clone(),
+    };
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -1560,17 +1577,6 @@ pub(crate) fn materialize_antigravity_auth(
             message: format!("failed to create ephemeral Antigravity turn directory: {err}"),
         })?;
     }
-
-    ACTIVE_ANTIGRAVITY_TURN_DIRS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(turn_dir.clone());
-
-    let auth_path = turn_dir.join("auth.json");
-    let guard = EphemeralAntigravityAuth {
-        turn_dir: turn_dir.clone(),
-        auth_path: auth_path.clone(),
-    };
     crate::disk::tree::write_atomic_if(
         &auth_path,
         secret_text.as_bytes(),

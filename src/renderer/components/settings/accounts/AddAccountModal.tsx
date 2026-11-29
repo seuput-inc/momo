@@ -58,6 +58,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 	const probeHost = useAccountsStore(state => state.probeHost);
 	const addCliStart = useAccountsStore(state => state.addCliStart);
 	const addCliCancel = useAccountsStore(state => state.addCliCancel);
+	const cliLoginStatus = useAccountsStore(state => state.cliLoginStatus);
 	const addApi = useAccountsStore(state => state.addApi);
 	const addOmp = useAccountsStore(state => state.addOmp);
 
@@ -95,7 +96,8 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		};
 	}, [open, probeHost]);
 
-	// While an interactive CLI sign-in is pending, watch the store (and poll) until the account actually reaches `ready`.
+	// While an interactive CLI sign-in is pending, watch the store AND poll the local-desktop-only
+	// `accounts:cli-login-status` channel for late OAuth URLs (>1.2s) and terminal error/completion.
 	useEffect(() => {
 		if (!open || !pendingLogin) return;
 		const matched = pendingLogin.pendingAccountId
@@ -119,14 +121,37 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			setStep("configure");
 			return;
 		}
-		if (matched?.pendingAuthUrl && matched.pendingAuthUrl !== pendingLogin.authUrl) {
-			setPendingLogin(prev => (prev ? { ...prev, authUrl: matched.pendingAuthUrl ?? prev.authUrl } : prev));
-		}
+		let cancelled = false;
+		const pollStatus = async () => {
+			try {
+				const st = await cliLoginStatus(pendingLogin.loginId);
+				if (cancelled || !st) return;
+				if (st.authUrl && st.authUrl !== pendingLogin.authUrl) {
+					setPendingLogin(prev => (prev ? { ...prev, authUrl: st.authUrl ?? prev.authUrl } : prev));
+				}
+				if (st.status === "error") {
+					setPendingLogin(null);
+					setError(st.error || t("accounts.wizard.addFailed"));
+					setStep("configure");
+					return;
+				}
+				if (st.status === "completed") {
+					await loadAccounts(true);
+					return;
+				}
+			} catch {
+				// Best-effort status poll; accounts list refresh still runs.
+			}
+			if (!cancelled) void loadAccounts(true);
+		};
 		const timer = setInterval(() => {
-			void loadAccounts(true);
-		}, 1500);
-		return () => clearInterval(timer);
-	}, [accounts, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
+			void pollStatus();
+		}, 1200);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [accounts, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
 
 	const cancelPendingLogin = useCallback(
 		async (closeAfter: boolean) => {
@@ -136,12 +161,14 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			}
 			const loginId = pendingLogin.loginId;
 			setCancellingLogin(true);
+			setError(null);
 			try {
-				await addCliCancel(loginId);
-			} catch {
-				// Best-effort cancel; always unblock the modal.
-			} finally {
-				setCancellingLogin(false);
+				const res = await addCliCancel(loginId);
+				if (!res.ok) {
+					// Item 16: Keep `pendingLogin` (`loginId`) intact so the user can retry cancellation!
+					setError(res.error || t("accounts.wizard.addFailed"));
+					return;
+				}
 				setPendingLogin(null);
 				if (closeAfter) {
 					onClose();
@@ -149,6 +176,11 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 					setStep("configure");
 					toast({ variant: "info", message: t("accounts.wizard.loginCancelled") });
 				}
+			} catch (cause) {
+				// Item 16: Keep `pendingLogin` (`loginId`) intact on error so user can retry!
+				setError(cause instanceof Error ? cause.message : String(cause));
+			} finally {
+				setCancellingLogin(false);
 			}
 		},
 		[addCliCancel, onClose, pendingLogin, t],
@@ -400,6 +432,11 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 							</div>
 						)}
 					</Card>
+					{error && (
+						<Banner live variant="danger">
+							{error}
+						</Banner>
+					)}
 				</div>
 			) : step === "category" ? (
 				<div className="flex flex-col gap-2" data-add-account-step="category">

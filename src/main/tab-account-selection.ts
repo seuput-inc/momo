@@ -13,7 +13,9 @@ import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { SidecarPool } from "./sidecar-pool";
 import type { IpcCaller } from "./web/ipc-registry";
 
-export type TabSelectionPool = Pick<SidecarPool, "sidecarForTab" | "setTabBackend" | "tabInventory" | "resumeFacts">;
+export type TabSelectionPool = Pick<SidecarPool, "sidecarForTab" | "setTabBackend" | "tabInventory" | "resumeFacts"> & {
+	recordTabSelection?: SidecarPool["recordTabSelection"];
+};
 
 /** Fully resolved runtime selection binding a registered account, backend, model, and isolated env. */
 export interface ResolvedAccountSelection {
@@ -86,7 +88,12 @@ export async function applyTabAccountSelection(
 	const parsedBackend = parseIpcAgentBackendId(request.backend);
 	let resolved: ResolvedAccountSelection | undefined;
 	if (parsedBackend) {
-		const subProvider = request.subProvider ?? null;
+		const rawSub = typeof request.subProvider === "string" ? request.subProvider.trim() : "";
+		const isOpenRouterSelf =
+			parsedBackend.kind === "direct_api" &&
+			parsedBackend.provider === "open_router" &&
+			(rawSub.toLowerCase() === "open_router" || rawSub.toLowerCase() === "openrouter");
+		const subProvider = rawSub && !isOpenRouterSelf ? rawSub : null;
 		const provider = subProvider ?? (parsedBackend.kind === "omp" ? "omp" : parsedBackend.provider);
 		const modelSpec =
 			parsedBackend.kind === "omp" && subProvider && !request.modelId.includes("/")
@@ -131,6 +138,45 @@ export async function applyTabAccountSelection(
 			subProvider: resolved.subProvider,
 			env: resolved.env,
 		});
+		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			modelId: resolved.modelId,
+			subProvider: resolved.subProvider,
+		});
+		return { ok: true, error: null };
+	}
+
+	// Same backend, same account, live ready tab: send `set_model` BEFORE mutating Main sidecar
+	// options so a rejected/timed-out model switch never leaves Main sidecar state diverged!
+	if (!accountChanged && !wasNeedsAccount && sidecar.status === "ready" && sidecar.rpcClient) {
+		try {
+			const response = await sidecar.rpcClient.command({
+				type: "set_model",
+				provider: resolved.provider,
+				modelId: resolved.modelId,
+				subProvider: resolved.subProvider,
+			});
+			if (!response.success) {
+				return { ok: false, error: response.error ?? "Model switch rejected" };
+			}
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
+		sidecar.applyAccountSelection?.({
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			model: resolved.modelSpec,
+			subProvider: resolved.subProvider,
+			env: resolved.env,
+			reopen: false,
+		});
+		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			modelId: resolved.modelId,
+			subProvider: resolved.subProvider,
+		});
 		return { ok: true, error: null };
 	}
 
@@ -144,24 +190,14 @@ export async function applyTabAccountSelection(
 		}) ?? false;
 
 	if (laneReopened || accountChanged) {
+		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			modelId: resolved.modelId,
+			subProvider: resolved.subProvider,
+		});
 		return { ok: true, error: null };
 	}
 
-	if (sidecar.status !== "ready" || !sidecar.rpcClient) {
-		return { ok: false, error: `Tab is not ready (${sidecar.status})` };
-	}
-
-	try {
-		const response = await sidecar.rpcClient.command({
-			type: "set_model",
-			provider: resolved.provider,
-			modelId: resolved.modelId,
-		});
-		if (!response.success) {
-			return { ok: false, error: response.error ?? "Model switch rejected" };
-		}
-	} catch (err) {
-		return { ok: false, error: err instanceof Error ? err.message : String(err) };
-	}
-	return { ok: true, error: null };
+	return { ok: false, error: `Tab is not ready (${sidecar.status})` };
 }

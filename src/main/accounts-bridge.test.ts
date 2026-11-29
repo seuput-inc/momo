@@ -6,7 +6,12 @@ import { ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED } from "../shared/account-chann
 import type { RegisteredAccount } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF } from "../shared/agent-backend-channels";
 import { emptyOrchestrationConfig, type OrchestrationConfig } from "../shared/orchestration";
-import { AccountsCoreBridge, type CoreAccountsClient } from "./accounts-bridge";
+import {
+	ACCOUNTS_INITIALIZED_PREF,
+	AccountsCoreBridge,
+	type CoreAccountsClient,
+	classifyFallbackTrigger,
+} from "./accounts-bridge";
 import { applyTabAccountSelection, type TabSelectionPool } from "./tab-account-selection";
 
 const tempDirs: string[] = [];
@@ -176,38 +181,64 @@ function sampleAccount(
 }
 
 describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
-	it("stays at 0 accounts on a fresh install and NEVER auto-registers or migrates", async () => {
+	it("stays at 0 accounts across fresh 1st launch, layout save, and 2nd launch with ZERO addOmp calls (P0-1 regression)", async () => {
 		const dir = makeTempDir();
-		const fake = makeFakeCore();
-		const bridge = new AccountsCoreBridge(dir);
+		const prefs: Record<string, unknown> = {};
+		const fake1 = makeFakeCore();
+		const bridge1 = new AccountsCoreBridge(dir);
 
-		await bridge.connect(fake.client, {
+		// 1st launch: fresh install -> initializes marker + accounts.json ([]), registers 0 accounts.
+		await bridge1.connect(fake1.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({}),
-			hasPriorMomoHistory: () => false,
+			legacyPrefs: () => ({ ...prefs }),
+			markInitialized: () => {
+				prefs[ACCOUNTS_INITIALIZED_PREF] = true;
+			},
 		});
+		expect(bridge1.synced).toBe(true);
+		expect(bridge1.hasRegisteredAccounts()).toBe(false);
+		expect(bridge1.hasEnabledAccounts()).toBe(false);
+		expect(bridge1.defaultCoordinatorSelection()).toBeUndefined();
+		expect(prefs[ACCOUNTS_INITIALIZED_PREF]).toBe(true);
+		expect(fake1.calls.map(c => c.method)).toEqual(["accounts.subscribe", "accounts.ensureInitialized"]);
 
-		expect(bridge.synced).toBe(true);
-		expect(bridge.hasRegisteredAccounts()).toBe(false);
-		expect(bridge.hasEnabledAccounts()).toBe(false);
-		expect(bridge.defaultCoordinatorSelection()).toBeUndefined();
-		expect(fake.calls.map(c => c.method)).toEqual(["accounts.subscribe"]);
+		// Simulate user closing app after 1st launch: saved layout + firstRunComplete + v0.2.0 version written!
+		fs.writeFileSync(path.join(dir, "tabs.json"), JSON.stringify({ version: 1, tabs: [{ cwd: dir }] }), "utf8");
+		prefs.firstRunComplete = true;
+		prefs.lastSeenVersion = "0.2.0";
+
+		// 2nd launch: MUST STILL have 0 accounts and ZERO addOmp / addCliStart calls!
+		const fake2 = makeFakeCore();
+		const bridge2 = new AccountsCoreBridge(dir);
+		await bridge2.connect(fake2.client, {
+			userDataDir: dir,
+			legacyPrefs: () => ({ ...prefs }),
+			markInitialized: () => {
+				prefs[ACCOUNTS_INITIALIZED_PREF] = true;
+			},
+		});
+		expect(bridge2.hasRegisteredAccounts()).toBe(false);
+		expect(fake2.calls.some(c => c.method === "accounts.addOmp" || c.method === "accounts.addCliStart")).toBe(false);
 	});
 
-	it("runs upgrade-only v0.1.0 migration exclusively through Rust Core RPCs when prior history exists", async () => {
+	it("runs upgrade-only v0.1.x migration exclusively through Rust Core RPCs when pre-v0.2 version exists", async () => {
 		const dir = makeTempDir();
 		const fake = makeFakeCore();
 		const bridge = new AccountsCoreBridge(dir);
+		let marked = false;
 
 		await bridge.connect(fake.client, {
 			userDataDir: dir,
 			legacyPrefs: () => ({
 				[DEFAULT_AGENT_BACKEND_PREF]: { kind: "provider_cli", provider: "codex" },
-				firstRunComplete: true,
+				lastSeenVersion: "0.1.1",
 			}),
-			hasPriorMomoHistory: () => true,
+			markInitialized: () => {
+				marked = true;
+			},
 		});
 
+		expect(marked).toBe(true);
 		expect(fake.calls.map(c => c.method)).toEqual([
 			"accounts.subscribe",
 			"accounts.addCliStart",
@@ -227,8 +258,7 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 
 		await bridge.connect(fake.client, {
 			userDataDir: dir,
-			legacyPrefs: () => ({ firstRunComplete: true }),
-			hasPriorMomoHistory: () => true,
+			legacyPrefs: () => ({ lastSeenVersion: "0.1.0" }),
 		});
 
 		expect(bridge.accountsError).toContain("corrupt");
@@ -420,5 +450,124 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			subProvider: "anthropic",
 			env: { OMP_AGENT_DIR: "/tmp/omp-iso", PI_CODING_AGENT_DIR: "/tmp/omp-iso" },
 		});
+
+		// Item 4 & Item 7: Ready same-account OpenRouter model switch sends `set_model` BEFORE mutating
+		// Main sidecar options, passes `subProvider: null` (never `"open_router"`), and rolls back / avoids
+		// mutation when `set_model` rejects!
+		const openRouterBackend = { kind: "direct_api" as const, provider: "open_router" as const };
+		const readySidecar = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: openRouterBackend,
+			accountId: "acc_or",
+			rpcClient: {
+				command: vi.fn(async (cmd: Record<string, unknown>) => {
+					rpcCommands.push(cmd);
+					if (cmd.modelId === "reject-model") return { success: false, error: "denied" };
+					return { success: true };
+				}),
+			},
+			applyAccountSelection: vi.fn(),
+		};
+		const recordedSelections: Array<Record<string, unknown>> = [];
+		const readyPool: TabSelectionPool = {
+			sidecarForTab: () => readySidecar as never,
+			setTabBackend: () => true,
+			recordTabSelection: (_win, _tabId, sel) => {
+				recordedSelections.push(sel as unknown as Record<string, unknown>);
+				return true;
+			},
+			tabInventory: () => [{ tabId: "tab-or", inFlight: false } as never],
+			resumeFacts: () => [],
+		};
+
+		const rejectedRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-or",
+				accountId: "acc_or",
+				modelId: "reject-model",
+				subProvider: null,
+				backend: openRouterBackend,
+			},
+			{ sidecarPool: readyPool },
+		);
+		expect(rejectedRes).toEqual({ ok: false, error: "denied" });
+		expect(readySidecar.applyAccountSelection).not.toHaveBeenCalled();
+		expect(recordedSelections).toHaveLength(0);
+
+		const clearedRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-or",
+				accountId: "acc_or",
+				modelId: "openai/gpt-5.4",
+				subProvider: null,
+				backend: openRouterBackend,
+			},
+			{ sidecarPool: readyPool },
+		);
+		expect(clearedRes).toEqual({ ok: true, error: null });
+		expect(rpcCommands.at(-1)).toMatchObject({
+			type: "set_model",
+			modelId: "openai/gpt-5.4",
+			subProvider: null,
+		});
+		expect(readySidecar.applyAccountSelection).toHaveBeenCalledWith(
+			expect.objectContaining({ accountId: "acc_or", subProvider: null, reopen: false }),
+		);
+		expect(recordedSelections).toHaveLength(1);
+	});
+
+	it("enforces monotonic revision guard, syncs review role to momo-roles.json, and selects next fallback", async () => {
+		const dir = makeTempDir();
+		const rolesFile = path.join(dir, "momo-roles.json");
+		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
+		const a2 = sampleAccount("acc_2", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5.4" });
+		const fake = makeFakeCore({ accounts: [a1, a2], accountsRev: 5 });
+		const bridge = new AccountsCoreBridge(dir, { momoRolesFile: rolesFile });
+		await bridge.connect(fake.client);
+
+		// Stale out-of-order accounts.changed (revision 3 < 5) MUST be ignored!
+		fake.emit("accounts.changed", { accounts: [], revision: 3 });
+		expect(bridge.list().accounts).toHaveLength(2);
+		expect(bridge.list().revision).toBe(5);
+
+		// Orchestration update with review role + fallback chain syncs momo-roles.json and drives failover!
+		fake.emit("orchestration.changed", {
+			config: {
+				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+				worker: null,
+				review: { accountId: "acc_2", modelId: "gpt-5.4", subProvider: null },
+				fastHelper: null,
+				fallback: {
+					enabled: true,
+					triggers: ["rate_limit"],
+					defaultChain: [
+						{ accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+						{ accountId: "acc_2", modelId: "gpt-5.4", subProvider: null },
+					],
+					roleChains: {},
+				},
+			},
+			revision: 4,
+		});
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({ review: "gpt-5.4" });
+
+		// Stale orchestration.changed (revision 2 < 4) MUST be ignored!
+		fake.emit("orchestration.changed", { config: emptyOrchestrationConfig(), revision: 2 });
+		expect(bridge.getOrchestration().revision).toBe(4);
+
+		// Fallback classification + next untried selection skips active acc_1 and picks acc_2.
+		const trigger = classifyFallbackTrigger("429", "Rate limit exceeded");
+		expect(trigger).toBe("rate_limit");
+		const next = bridge.selectNextFallback({
+			currentAccountId: "acc_1",
+			currentModelId: "claude-sonnet-4-6",
+			trigger: trigger!,
+			triedKeys: new Set(),
+		});
+		expect(next?.accountId).toBe("acc_2");
+		expect(next?.modelId).toBe("gpt-5.4");
 	});
 });

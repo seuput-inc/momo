@@ -15,6 +15,7 @@ import {
 	ACCOUNTS_ADD_CLI_START,
 	ACCOUNTS_ADD_OMP,
 	ACCOUNTS_CHANGED,
+	ACCOUNTS_CLI_LOGIN_STATUS,
 	ACCOUNTS_LIST,
 	ACCOUNTS_PROBE_HOST,
 	ACCOUNTS_REMOVE,
@@ -148,6 +149,7 @@ export type IpcChannel =
 	| typeof ACCOUNTS_PROBE_HOST
 	| typeof ACCOUNTS_ADD_CLI_START
 	| typeof ACCOUNTS_ADD_CLI_CANCEL
+	| typeof ACCOUNTS_CLI_LOGIN_STATUS
 	| typeof ACCOUNTS_ADD_API
 	| typeof ACCOUNTS_ADD_OMP
 	| typeof ACCOUNTS_UPDATE
@@ -164,7 +166,7 @@ type RequestDirection = "invoke" | "send";
 export type ChannelPolicy =
 	| { dir: RequestDirection; permission: WebPermission; mode: "pass" }
 	| { dir: RequestDirection; permission: WebPermission; mode: "web"; web: string }
-	| { dir: RequestDirection; permission: "pairing-admin" | "workspace"; mode: "boundary" }
+	| { dir: RequestDirection; permission: "pairing-admin" | "workspace" | "accounts-admin"; mode: "boundary" }
 	/** The core's router answers it for a page itself (main registers no handler). */
 	| { dir: RequestDirection; permission: WebPermission; mode: "core" }
 	/** `permission`: the core's router pushes it only to a device holding that grant. */
@@ -723,6 +725,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[ACCOUNTS_PROBE_HOST]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ACCOUNTS_ADD_CLI_START]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_ADD_CLI_CANCEL]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	[ACCOUNTS_CLI_LOGIN_STATUS]: { dir: "invoke", permission: "accounts-admin", mode: "boundary" },
 	[ACCOUNTS_ADD_API]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_ADD_OMP]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_UPDATE]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },

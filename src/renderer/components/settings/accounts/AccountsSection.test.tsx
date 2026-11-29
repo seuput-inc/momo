@@ -193,7 +193,7 @@ describe("AccountsSection", () => {
 			status: "pending" as const,
 			error: null,
 		}));
-		const addCliCancel = vi.fn(async () => ({ ok: true }));
+		const addCliCancel = vi.fn(async (): Promise<{ ok: boolean; error?: string | null }> => ({ ok: true }));
 		Reflect.set(window, "omp", {
 			system: { openExternal },
 			accounts: {
@@ -240,10 +240,22 @@ describe("AccountsSection", () => {
 		await act(async () => {});
 		expect(openExternal).toHaveBeenCalledWith("https://example.invalid/oauth/start");
 
-		// Cancel button calls addCliCancel with loginId and exits pending state.
+		// Item 16: If cancel returns `{ ok: false, error }`, keep `pendingLogin` (`loginId`) intact
+		// and surface the error so the user can retry cancellation!
+		addCliCancel.mockResolvedValueOnce({ ok: false, error: "timed out waiting for CLI exit" });
 		(document.body.querySelector("[data-wizard-cancel-pending]") as HTMLButtonElement | null)?.click();
 		await act(async () => {});
 		expect(addCliCancel).toHaveBeenCalledWith({ loginId: "login_pending_42" });
+		expect(
+			document.body.querySelector('[data-add-account-step="pending"]')?.getAttribute("data-pending-login-id"),
+		).toBe("login_pending_42");
+		expect(document.body.textContent).toContain("timed out waiting for CLI exit");
+
+		// Retrying Cancel when `{ ok: true }` exits pending state cleanly.
+		addCliCancel.mockResolvedValueOnce({ ok: true });
+		(document.body.querySelector("[data-wizard-cancel-pending]") as HTMLButtonElement | null)?.click();
+		await act(async () => {});
+		expect(addCliCancel).toHaveBeenCalledTimes(2);
 		expect(document.body.querySelector('[data-add-account-step="pending"]')).toBeNull();
 	});
 
@@ -321,7 +333,7 @@ describe("AccountsSection", () => {
 				error: null,
 			};
 		});
-		const addCliCancel = vi.fn(async () => ({ ok: true }));
+		const addCliCancel = vi.fn(async (): Promise<{ ok: boolean; error?: string | null }> => ({ ok: true }));
 		Reflect.set(window, "omp", {
 			accounts: {
 				list: vi.fn(async () => ({ accounts: currentAccounts, revision: currentRev })),

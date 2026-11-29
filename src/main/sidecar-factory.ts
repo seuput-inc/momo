@@ -406,6 +406,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 							builtinDir: deps.builtinDir,
 						})
 					: undefined;
+				const reviewSelection = deps.resolveRoleSelection?.("review");
+				const fastHelperSelection = deps.resolveRoleSelection?.("fastHelper");
 				return {
 					args: [
 						...own,
@@ -425,6 +427,12 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						OMP_GUI_ECC: ecc.length && kind === "agent" ? "1" : "0",
 						// The official extension resolves its session journal before this process-local default.
 						PONYTAIL_DEFAULT_MODE: "full",
+						...(reviewSelection?.modelSpec
+							? { OMP_GUI_ORCHESTRATION_REVIEW_MODEL: reviewSelection.modelSpec }
+							: {}),
+						...(fastHelperSelection?.modelSpec
+							? { OMP_GUI_ORCHESTRATION_FAST_HELPER_MODEL: fastHelperSelection.modelSpec }
+							: {}),
 						...(deps.memoryStateFile ? { [MEMORY_ENV]: deps.memoryStateFile } : {}),
 						...(computer?.env ?? {}),
 						...hub,

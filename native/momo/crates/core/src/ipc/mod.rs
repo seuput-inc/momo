@@ -139,6 +139,10 @@ const OWNED: &[Owned] = &[
         handler: crate::accounts::ipc::ipc_accounts_add_omp,
     },
     Owned {
+        channel: "accounts:cli-login-status",
+        handler: crate::accounts::ipc::ipc_accounts_cli_login_status,
+    },
+    Owned {
         channel: "accounts:list",
         handler: crate::accounts::ipc::ipc_accounts_list,
     },

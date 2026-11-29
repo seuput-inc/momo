@@ -531,7 +531,11 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // by `ComposerToolbar.tsx`, `FirstRunGate.tsx`, and `session-hydration.ts` (Settings › Accounts, Settings › Orchestration,
 // AddAccountModal, CoordinatorModelPicker, and zod/mini schemas all stay lazy): measured 2,269,294 bytes on local
 // production build, +76 bytes headroom.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_269_370;
+// Codex R3 security & correctness pass (30 Nov 2026, momo/58-integrated): `accounts:cli-login-status` local-desktop-only
+// polling channel in `account-channels.ts`/`omp-api.ts`/`stores/accounts.ts` (keeps OAuth URLs out of `accounts:list`),
+// `expectedRevision` conflict recovery in `stores/orchestration.ts`, preserving `pendingLogin` on cancel failure, and
+// remote-tab local-account isolation in `ComposerToolbar.tsx`: measured 2,269,982 bytes (+688 bytes), +80 bytes headroom.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_270_062;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

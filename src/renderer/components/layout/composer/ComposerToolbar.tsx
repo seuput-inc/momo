@@ -209,18 +209,20 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const selectionByTab = useAccountsStore(s => s.selectionByTab);
 	const defaultCoordinator = useOrchestrationStore(s => s.config.defaultCoordinator);
 	const activeTabId = useTabsStore(s => s.activeTabId);
+	const isRemoteTab = useTabsStore(s => Boolean(s.tabs.find(tab => tab.id === s.activeTabId)?.device));
+	const localAccountsActive = accountsApi && !isRemoteTab;
 
 	useEffect(() => {
-		if (!accountsApi) return;
+		if (!localAccountsActive) return;
 		if (!useAccountsStore.getState().loaded) void useAccountsStore.getState().load();
 		if (!useOrchestrationStore.getState().loaded) void useOrchestrationStore.getState().load();
-	}, [accountsApi]);
+	}, [localAccountsActive]);
 
 	const enabledRegistered = useMemo(() => accounts.filter(account => account.enabled), [accounts]);
-	const accountsPending = accountsApi && !accountsLoaded;
-	const noRegisteredAccounts = accountsApi && accountsLoaded && enabledRegistered.length === 0;
+	const accountsPending = localAccountsActive && !accountsLoaded;
+	const noRegisteredAccounts = localAccountsActive && accountsLoaded && enabledRegistered.length === 0;
 	const activeCoordinator = useMemo(() => {
-		if (!accountsApi || !accountsLoaded || enabledRegistered.length === 0) return null;
+		if (!localAccountsActive || !accountsLoaded || enabledRegistered.length === 0) return null;
 		const tabRef = activeTabId ? selectionByTab[activeTabId] : undefined;
 		const candidateRef = tabRef ?? defaultCoordinator ?? null;
 		const matchedAccount =
@@ -239,7 +241,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		const disambiguate =
 			enabledRegistered.filter(account => ipcBackendKey(account.backend) === backendKey).length > 1;
 		return { account: matchedAccount, model: matchedModel ?? null, disambiguate };
-	}, [accountsApi, accountsLoaded, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
+	}, [localAccountsActive, accountsLoaded, enabledRegistered, activeTabId, selectionByTab, defaultCoordinator]);
 
 	/** Agent `stt.enabled` setting: microphone dictation button in the composer. */
 	const sttEnabled = useSettingsStore(s => s.sttEnabled);
@@ -259,7 +261,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 		? t("input.chooseModel")
 		: activeCoordinator
 			? activeCoordinator.model?.name || activeCoordinator.model?.id || activeCoordinator.account.label
-			: model && !settingUp && !accountsApi
+			: model && !settingUp && !localAccountsActive
 				? model.name || model.id
 				: t("input.chooseModel");
 	// The chip beside the provider's mark leaves the brand word out ("Claude Opus 5.5" → "Opus 5.5") and names Auto
@@ -271,11 +273,14 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 					const markId = ipcBackendProviderMarkId(activeCoordinator.account.backend);
 					return markId ? { id: markId, name: ipcBackendDisplayName(activeCoordinator.account.backend) } : null;
 				})()
-			: model && !settingUp && !accountsApi
+			: model && !settingUp && !localAccountsActive
 				? { id: model.provider, name: model.provider }
 				: null;
 	const apiKeyRoute =
-		!activeCoordinator && !accountsApi && chipProvider && modelProviderGroup(chipProvider.id) === "anthropic-api-key";
+		!activeCoordinator &&
+		!localAccountsActive &&
+		chipProvider &&
+		modelProviderGroup(chipProvider.id) === "anthropic-api-key";
 	const rawChipLabel = chipProvider
 		? chipModelName(apiKeyRoute ? { id: "anthropic", name: "Claude" } : chipProvider, modelLabel)
 		: modelLabel;

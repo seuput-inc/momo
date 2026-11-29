@@ -44,6 +44,7 @@ export type OrchestrationGetResponse = z.infer<typeof OrchestrationGetResponseSc
 
 export interface OrchestrationUpdateRequest {
 	config: OrchestrationConfig;
+	expectedRevision?: number;
 }
 
 export const OrchestrationUpdateResponseSchema = z.object({

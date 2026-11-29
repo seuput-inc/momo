@@ -213,6 +213,26 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await?;
             Ok(Value::from(ok))
         }),
+        "recordTabSelection" => later(async move {
+            let win = p.i("win")?;
+            let tab = p.s("tab")?;
+            let account_id = p.s("accountId")?;
+            let backend: crate::agent::BackendId = serde_json::from_value(p.v("backend"))
+                .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
+            let model_id = p.s("modelId")?;
+            let sub_provider = p.os("subProvider").filter(|s| !s.is_empty());
+            let ok = ctx
+                .record_tab_selection(
+                    win,
+                    &tab,
+                    &account_id,
+                    backend,
+                    &model_id,
+                    sub_provider.as_deref(),
+                )
+                .await?;
+            Ok(Value::from(ok))
+        }),
         "acquireHostedView" => later(async move {
             let ok = ctx
                 .acquire_hosted_view(

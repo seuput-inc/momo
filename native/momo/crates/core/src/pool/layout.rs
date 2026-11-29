@@ -327,6 +327,19 @@ async fn sanitize(
         {
             descriptor.insert("backend".into(), value);
         }
+        if let Some(account_id) = non_empty_string(candidate.get("accountId"))
+            && crate::accounts::validate_safe_segment(&account_id).is_ok()
+        {
+            descriptor.insert("accountId".into(), Value::from(account_id));
+        }
+        if let Some(model_id) = non_empty_string(candidate.get("modelId"))
+            .or_else(|| non_empty_string(candidate.get("model")))
+        {
+            descriptor.insert("modelId".into(), Value::from(model_id));
+        }
+        if let Some(sub_provider) = non_empty_string(candidate.get("subProvider")) {
+            descriptor.insert("subProvider".into(), Value::from(sub_provider));
+        }
         if let Some(handle) = resume_handle
             && let Ok(value) = serde_json::to_value(handle)
         {
@@ -526,5 +539,76 @@ mod tests {
         assert_eq!(js_number(" 2 "), 2.0);
         assert_eq!(js_number(""), 0.0);
         assert!(js_number("x").is_nan());
+    }
+
+    #[tokio::test]
+    async fn sanitize_preserves_account_id_model_id_and_sub_provider() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (client, server_io) = tokio::io::duplex(1 << 16);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let server = tokio::spawn(crate::hub::serve_conn(server_read, server_write, None));
+        let (client_read, mut client_write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(client_read);
+
+        let frames = [
+            json!({ "id": 1, "method": "hub.open", "params": { "id": 910_001, "kind": "layout", "opts": {} } }),
+            json!({
+                "id": 2,
+                "method": "hub.call",
+                "params": {
+                    "to": 910_001,
+                    "method": "sanitize",
+                    "params": {
+                        "value": {
+                            "version": 1,
+                            "activeIndex": 0,
+                            "tabs": [{
+                                "cwd": dir.path().to_string_lossy(),
+                                "kind": "agent",
+                                "backend": { "kind": "direct_api", "provider": "open_router" },
+                                "accountId": "acc_or_work",
+                                "modelId": "anthropic/claude-sonnet-4-6",
+                                "subProvider": "anthropic"
+                            }]
+                        }
+                    }
+                }
+            }),
+        ];
+        for frame in frames {
+            client_write
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        client_write.shutdown().await.unwrap();
+
+        let mut answers = std::collections::HashMap::new();
+        let mut line = String::new();
+        while lines.read_line(&mut line).await.unwrap() > 0 {
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                answers.insert(id, frame);
+            }
+            line.clear();
+        }
+        server.await.unwrap();
+
+        assert_eq!(
+            answers[&1]["ok"], true,
+            "hub.open failed: {:?}",
+            answers[&1]
+        );
+        assert_eq!(
+            answers[&2]["ok"], true,
+            "hub.call failed: {:?}",
+            answers[&2]
+        );
+        let tab = &answers[&2]["result"]["layout"]["tabs"][0];
+        assert_eq!(tab["accountId"], "acc_or_work");
+        assert_eq!(tab["modelId"], "anthropic/claude-sonnet-4-6");
+        assert_eq!(tab["subProvider"], "anthropic");
     }
 }

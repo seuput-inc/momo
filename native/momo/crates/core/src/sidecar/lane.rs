@@ -1797,6 +1797,32 @@ impl Lane {
         }
     }
 
+    fn resolve_omp_account_isolation(&self) -> Result<Option<BTreeMap<String, String>>, Detail> {
+        if let Some(account_id) = self.agent.account_id.as_deref() {
+            let resolved = if let Some(reg) = &self.accounts_override {
+                reg.resolve_session(account_id)
+            } else {
+                crate::accounts::resolve_session_isolation(account_id)
+            };
+            match resolved {
+                Ok(res) => {
+                    if res.backend != BackendId::Omp {
+                        return Err(Detail::message(format!(
+                            "Account `{account_id}` belongs to backend `{}` (expected `omp`).",
+                            res.backend
+                        )));
+                    }
+                    Ok(Some(res.isolated_env))
+                }
+                Err(err) => Err(Detail::message(err)),
+            }
+        } else if self.enforce_explicit_account_binding() {
+            Err(Detail::needs_account())
+        } else {
+            Ok(None)
+        }
+    }
+
     fn start(&mut self) {
         if self.disposed || self.quit {
             return;
@@ -1826,6 +1852,16 @@ impl Lane {
         if self.wsl_active.is_some() {
             return;
         }
+        // Enforce registered/enabled OMP account verification BEFORE entering the Windows WSL path
+        // too! Isolated OMP accounts cannot guarantee isolated-home / ambient-auth scrubbing inside
+        // a shared WSL guest profile, so never silently run an isolated account over WSL.
+        let omp_iso = match self.resolve_omp_account_isolation() {
+            Ok(iso) => iso,
+            Err(detail) => {
+                self.set_status("error", detail);
+                return;
+            }
+        };
         if cfg!(windows)
             && (self.on_reserved_session()
                 || (self.session_path.is_none()
@@ -1833,6 +1869,22 @@ impl Lane {
                         || self.wsl_project.as_ref().is_some_and(|p| p.resume_pending))))
             && let Some(project) = self.wsl_project.clone()
         {
+            if omp_iso.as_ref().is_some_and(|env| !env.is_empty()) {
+                if self.on_reserved_session() {
+                    self.set_status(
+                        "error",
+                        Detail::message(
+                            "Isolated OMP accounts cannot run inside a shared WSL guest profile.",
+                        ),
+                    );
+                    return;
+                }
+                // Fresh/unbound WSL candidate: fall back to native Windows launch where isolated
+                // `OMP_AGENT_DIR` / `PI_CODING_AGENT_DIR` and ambient auth scrubbing are enforced.
+                self.wsl_fresh = false;
+                self.start_direct();
+                return;
+            }
             if self.session_path.is_none() {
                 match project.tab_record() {
                     Ok(Some((_, true))) => {
@@ -2114,6 +2166,29 @@ impl Lane {
         self.wsl_fresh = false;
         match result {
             Ok(Some(p)) => {
+                // Re-verify account status & isolation right before starting the WSL guest process
+                // (defense-in-depth in case the account was disabled, removed, or switched while
+                // WSL prepare was in flight).
+                match self.resolve_omp_account_isolation() {
+                    Ok(Some(iso)) if !iso.is_empty() => {
+                        if bound {
+                            self.set_status(
+                                "error",
+                                Detail::message(
+                                    "Isolated OMP accounts cannot run inside a shared WSL guest profile.",
+                                ),
+                            );
+                        } else {
+                            self.start_direct();
+                        }
+                        return;
+                    }
+                    Err(detail) => {
+                        self.set_status("error", detail);
+                        return;
+                    }
+                    Ok(_) => {}
+                }
                 let Ok((active, reference, cwd)) = p.start(self.generation, self.inbox.clone())
                 else {
                     self.set_status(
@@ -2359,11 +2434,35 @@ impl Lane {
             self.revoke_bot();
         }
         let bridge_address = self.bridge_enabled.then(new_address);
-        let model = self.no_model_boot.clone().or_else(|| {
-            self.boot_model_fallback
-                .as_ref()
-                .map(|_| DEFAULT_MODEL_SELECTOR.to_owned())
-        });
+        let model = self
+            .no_model_boot
+            .clone()
+            .or_else(|| {
+                self.boot_model_fallback
+                    .as_ref()
+                    .map(|_| DEFAULT_MODEL_SELECTOR.to_owned())
+            })
+            .or_else(|| {
+                let raw = self
+                    .agent
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                if raw == DEFAULT_MODEL_SELECTOR || raw.contains('/') {
+                    return Some(raw.to_owned());
+                }
+                match self
+                    .agent
+                    .sub_provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "omp")
+                {
+                    Some(sub) => Some(format!("{sub}/{raw}")),
+                    None => Some(raw.to_owned()),
+                }
+            });
         let ask = self.ask(Ask::Launch {
             generation,
             bridge_address: bridge_address.clone(),
@@ -2432,48 +2531,26 @@ impl Lane {
                 // Fail closed both before and after profile init: never launch unbound host OMP or
                 // accept an unregistered/disabled account_id.
                 if self.agent.is_omp() {
-                    if let Some(account_id) = self.agent.account_id.as_deref() {
-                        let resolved = if let Some(reg) = &self.accounts_override {
-                            reg.resolve_session(account_id)
-                        } else {
-                            crate::accounts::resolve_session_isolation(account_id)
-                        };
-                        let iso_env = match resolved {
-                            Ok(res) => {
-                                if res.backend != BackendId::Omp {
-                                    self.release_slot = None;
-                                    self.set_status(
-                                        "error",
-                                        Detail::message(format!(
-                                            "Account `{account_id}` belongs to backend `{}` (expected `omp`).",
-                                            res.backend
-                                        )),
-                                    );
-                                    return;
+                    match self.resolve_omp_account_isolation() {
+                        Ok(Some(iso_env)) => {
+                            let isolated_dir = iso_env
+                                .get("PI_CODING_AGENT_DIR")
+                                .or_else(|| iso_env.get("OMP_AGENT_DIR"))
+                                .cloned();
+                            if let Some(dir) = isolated_dir {
+                                for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
+                                    start.env.remove(*key);
                                 }
-                                res.isolated_env
+                                start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
+                                start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
                             }
-                            Err(err) => {
-                                self.release_slot = None;
-                                self.set_status("error", Detail::message(err));
-                                return;
-                            }
-                        };
-                        let isolated_dir = iso_env
-                            .get("PI_CODING_AGENT_DIR")
-                            .or_else(|| iso_env.get("OMP_AGENT_DIR"))
-                            .cloned();
-                        if let Some(dir) = isolated_dir {
-                            for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
-                                start.env.remove(*key);
-                            }
-                            start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
-                            start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
                         }
-                    } else if self.enforce_explicit_account_binding() {
-                        self.release_slot = None;
-                        self.set_status("error", Detail::needs_account());
-                        return;
+                        Ok(None) => {}
+                        Err(detail) => {
+                            self.release_slot = None;
+                            self.set_status("error", detail);
+                            return;
+                        }
                     }
                 }
                 self.host_tools = host_tools;

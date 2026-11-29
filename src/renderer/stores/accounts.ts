@@ -7,9 +7,11 @@ import { create } from "zustand";
 import type {
 	AccountMutationResponse,
 	AccountsAddApiRequest,
+	AccountsAddCliCancelResponse,
 	AccountsAddCliStartRequest,
 	AccountsAddCliStartResponse,
 	AccountsAddOmpRequest,
+	AccountsCliLoginStatusResponse,
 	AccountsListResponse,
 	AccountsProbeHostResponse,
 	AccountsRemoveResponse,
@@ -32,7 +34,8 @@ export interface AccountsStoreState {
 	applySnapshot(snapshot: AccountsListResponse): void;
 	probeHost(): Promise<AccountsProbeHostResponse | null>;
 	addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
-	addCliCancel(loginId: string): Promise<boolean>;
+	addCliCancel(loginId: string): Promise<AccountsAddCliCancelResponse>;
+	cliLoginStatus(loginId: string): Promise<AccountsCliLoginStatusResponse | null>;
 	addApi(request: AccountsAddApiRequest): Promise<AccountMutationResponse>;
 	addOmp(request: AccountsAddOmpRequest): Promise<AccountMutationResponse>;
 	updateAccount(request: AccountsUpdateRequest): Promise<AccountMutationResponse>;
@@ -160,9 +163,14 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => ({
 
 	addCliCancel: async loginId => {
 		const api = accountsApi();
-		if (!api) return false;
-		const res = await api.addCliCancel({ loginId });
-		return res.ok;
+		if (!api) return { ok: false, error: "Accounts API unavailable" };
+		return api.addCliCancel({ loginId });
+	},
+
+	cliLoginStatus: async loginId => {
+		const api = accountsApi();
+		if (!api || typeof api.cliLoginStatus !== "function") return null;
+		return api.cliLoginStatus({ loginId });
 	},
 
 	addApi: async request => {

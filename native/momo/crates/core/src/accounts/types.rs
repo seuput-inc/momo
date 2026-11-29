@@ -169,10 +169,6 @@ pub struct RegisteredAccount {
     pub updated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verified_at_ms: Option<u64>,
-    /// Live OAuth URL captured for an in-flight CLI login (including late arrivals > 1.2 s).
-    /// Populated transiently from active pending logins; never persisted to `accounts.json`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_auth_url: Option<String>,
 }
 
 impl fmt::Debug for RegisteredAccount {
@@ -257,7 +253,6 @@ impl StoredAccount {
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
             last_verified_at_ms: self.last_verified_at_ms,
-            pending_auth_url: None,
         }
     }
 }
@@ -385,6 +380,28 @@ pub struct AddCliStartResponse {
     pub account: Option<RegisteredAccount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_url: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request payload for `accounts:cli-login-status` (local-desktop-only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliLoginStatusRequest {
+    pub login_id: String,
+}
+
+/// Response payload for `accounts:cli-login-status` (local-desktop-only; never broadcast to web).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliLoginStatusResponse {
+    pub login_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    /// `"pending" | "completed" | "error" | "not_found"`
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

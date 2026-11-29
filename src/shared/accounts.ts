@@ -64,7 +64,6 @@ export const RegisteredAccountSchema = z.object({
 	createdAtMs: z.number(),
 	updatedAtMs: z.number(),
 	lastVerifiedAtMs: z.optional(z.nullable(z.number())),
-	pendingAuthUrl: z.optional(z.nullable(z.string())),
 });
 export type RegisteredAccount = z.infer<typeof RegisteredAccountSchema>;
 
@@ -103,6 +102,18 @@ export const AccountsAddCliStartResponseSchema = z.object({
 	error: z.optional(z.nullable(z.string())),
 });
 export type AccountsAddCliStartResponse = z.infer<typeof AccountsAddCliStartResponseSchema>;
+
+export interface AccountsCliLoginStatusRequest {
+	loginId: string;
+}
+
+export interface AccountsCliLoginStatusResponse {
+	loginId: string;
+	accountId?: string | null;
+	authUrl?: string | null;
+	status: "pending" | "completed" | "error" | "not_found";
+	error?: string | null;
+}
 
 export interface AccountsAddCliCancelRequest {
 	loginId: string;

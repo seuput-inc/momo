@@ -151,7 +151,7 @@ import { hostedSummaries, type SummariesChanged } from "../shared/session-summar
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
-import type { AccountsCoreBridge } from "./accounts-bridge";
+import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
 import {
 	findChromiumBrowsers,
 	installRelayExtension,
@@ -1595,10 +1595,52 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	sidecarPool.onAcquire = (tabId, sidecar) => {
 		autopilot.attachSidecar(tabId, sidecar);
 		desktopSlot.attachSidecar(tabId, sidecar);
+		const triedFallbacks = new Set<string>();
 		// A run a paired device started here (or one of its children) spends that device's quota with every reply.
 		sidecar.on("events", (events: AgentSessionEvent[]) => {
 			const root = autopilot.runRootOf(tabId);
 			if (root) deps.hostedTabs.runEvents(root, events);
+			for (const ev of events) {
+				if (ev.type === "agent_end" || ev.type === "turn_end") {
+					triedFallbacks.clear();
+					continue;
+				}
+				const raw = ev as unknown as {
+					type?: string;
+					code?: string;
+					message?: string;
+					error?: string;
+					status?: string;
+				};
+				if (raw.type === "error" || (raw.type === "prompt_result" && raw.status === "error")) {
+					const trigger = classifyFallbackTrigger(raw.code, raw.message ?? raw.error);
+					if (!trigger || !sidecar.applyAccountSelection) continue;
+					const next = deps.accountsBridge.selectNextFallback({
+						currentAccountId: sidecar.accountId,
+						trigger,
+						triedKeys: triedFallbacks,
+					});
+					if (!next) continue;
+					triedFallbacks.add(`${next.accountId}:${next.modelId}:${next.subProvider ?? ""}`);
+					sidecar.applyAccountSelection({
+						accountId: next.accountId,
+						backend: next.backend,
+						model: next.modelSpec,
+						subProvider: next.subProvider,
+						env: next.env,
+					});
+					writeRuntimeLog({
+						source: "sidecar-restart",
+						message: "switched tab to fallback candidate after provider error",
+						details: {
+							tabId,
+							trigger,
+							nextAccountId: next.accountId,
+							nextModelId: next.modelId,
+						},
+					});
+				}
+			}
 		});
 	};
 	// Sessions of this computer that share a git checkout learn of each other (src/main/checkout-peers.ts): the tabs of

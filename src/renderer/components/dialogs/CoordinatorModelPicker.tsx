@@ -80,6 +80,7 @@ export function CoordinatorModelPicker() {
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const effectiveTabId = runtimeTabId ?? activeTabId ?? "tab-active";
+	const isRemoteTab = useTabsStore(state => Boolean(state.tabs.find(tab => tab.id === effectiveTabId)?.device));
 
 	const open = useUiStore(state => state.modelPickerOpen);
 	const close = useUiStore(state => state.closeModelPicker);
@@ -196,6 +197,10 @@ export function CoordinatorModelPicker() {
 
 	const selectOption = useCallback(
 		async (option: CoordinatorOption) => {
+			if (isRemoteTab) {
+				toast({ variant: "warning", message: t("modelPicker.failed") });
+				return;
+			}
 			if (isStreaming) {
 				toast({ variant: "warning", message: t("modelPicker.switchBusy") });
 				return;
@@ -237,7 +242,7 @@ export function CoordinatorModelPicker() {
 				setSwitchingKey(null);
 			}
 		},
-		[close, effectiveTabId, isStreaming, recordTabSelection, t],
+		[close, effectiveTabId, isRemoteTab, isStreaming, recordTabSelection, t],
 	);
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {

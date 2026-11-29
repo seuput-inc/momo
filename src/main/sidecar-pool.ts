@@ -873,8 +873,8 @@ export class SidecarPool {
 				return {
 					status,
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
-					...(sidecar.accountId ? { accountId: sidecar.accountId } : {}),
-					...(sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
+					...(!device && sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+					...(!device && sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
 				};
 			}
 			case "switchBackend": {
@@ -886,7 +886,21 @@ export class SidecarPool {
 					!handle.device &&
 					typeof handle.sidecar.switchBackend === "function"
 				) {
-					handle.sidecar.switchBackend(item.backend as IpcAgentBackendId);
+					const targetBackend = item.backend as IpcAgentBackendId;
+					if (
+						typeof item.accountId === "string" &&
+						item.accountId &&
+						typeof handle.sidecar.applyAccountSelection === "function"
+					) {
+						handle.sidecar.applyAccountSelection({
+							accountId: item.accountId,
+							backend: targetBackend,
+							...(typeof item.modelId === "string" && item.modelId ? { model: item.modelId } : {}),
+							subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
+						});
+					} else {
+						handle.sidecar.switchBackend(targetBackend);
+					}
 					return true;
 				}
 				return false;
@@ -1590,6 +1604,27 @@ export class SidecarPool {
 			win: this.#windowId(win),
 			tab: tabId,
 			backend,
+		});
+	}
+
+	/** Atomically record a verified account/backend/model/subProvider binding on the pool entry. */
+	recordTabSelection(
+		win: ClientWindow,
+		tabId: string,
+		selection: {
+			accountId: string;
+			backend: IpcAgentBackendId;
+			modelId: string;
+			subProvider: string | null;
+		},
+	): boolean {
+		return this.#call<boolean>("recordTabSelection", {
+			win: this.#windowId(win),
+			tab: tabId,
+			accountId: selection.accountId,
+			backend: selection.backend,
+			modelId: selection.modelId,
+			subProvider: selection.subProvider,
 		});
 	}
 

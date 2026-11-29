@@ -10,6 +10,7 @@ import {
 	ACCOUNTS_ADD_CLI_START,
 	ACCOUNTS_ADD_OMP,
 	ACCOUNTS_CHANGED,
+	ACCOUNTS_CLI_LOGIN_STATUS,
 	ACCOUNTS_LIST,
 	ACCOUNTS_PROBE_HOST,
 	ACCOUNTS_REMOVE,
@@ -29,6 +30,8 @@ import type {
 	AccountsAddCliStartRequest,
 	AccountsAddCliStartResponse,
 	AccountsAddOmpRequest,
+	AccountsCliLoginStatusRequest,
+	AccountsCliLoginStatusResponse,
 	AccountsListResponse,
 	AccountsProbeHostResponse,
 	AccountsRemoveRequest,
@@ -1081,6 +1084,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				transport.invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,
 			addCliCancel: (request: AccountsAddCliCancelRequest) =>
 				transport.invoke(ACCOUNTS_ADD_CLI_CANCEL, request) as Promise<AccountsAddCliCancelResponse>,
+			cliLoginStatus: (request: AccountsCliLoginStatusRequest) =>
+				transport.invoke(ACCOUNTS_CLI_LOGIN_STATUS, request) as Promise<AccountsCliLoginStatusResponse>,
 			addApi: (request: AccountsAddApiRequest) =>
 				transport.invoke(ACCOUNTS_ADD_API, request) as Promise<AccountMutationResponse>,
 			addOmp: (request: AccountsAddOmpRequest) =>

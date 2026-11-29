@@ -1906,10 +1906,11 @@ export class SidecarManager extends EventEmitter {
 			};
 			if (this.#processes) this.#processes.update(whose);
 			else this.#processes = this.#options.sessionProcesses?.open(whose) ?? null;
+			const launchModel = ask.model ?? this.#options.model;
 			const launch: OmpLaunch = {
 				open: ask.open,
 				...(bridgeDir && ask.bridgeAddress ? { bridge: { dir: bridgeDir, address: ask.bridgeAddress } } : {}),
-				...(ask.model ? { model: ask.model } : {}),
+				...(launchModel ? { model: launchModel } : {}),
 				builtin: this.#builtinMcp,
 				userFlags: [...(extraFlags ?? []), ...loadLaunchProfileFlags(this.#options.launchFlags, cwd)],
 				settings: this.#settings(),

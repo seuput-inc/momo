@@ -24,12 +24,12 @@ use crate::disk::tree::write_atomic_if;
 use super::models::curated_models_for;
 use super::secrets::SecretVault;
 use super::types::{
-    AccountIdentity, AccountModelRef, AccountMutationResponse, AccountRuntimeKind, AccountStatus,
-    AccountStorageSpec, AccountsListResponse, AddApiRequest, AddCliCancelResponse,
-    AddCliStartRequest, AddCliStartResponse, AddOmpRequest, CliAddMode, OmpAddMode,
-    OrchestrationConfig, OrchestrationGetResponse, OrchestrationUpdateResponse, ProbeHostResponse,
-    RegisteredAccount, RemoveAccountResponse, ResolvedAccountSession, StoredAccount,
-    UpdateAccountRequest,
+    AccountIdentity, AccountModelDescriptor, AccountModelRef, AccountMutationResponse,
+    AccountRuntimeKind, AccountStatus, AccountStorageSpec, AccountsListResponse, AddApiRequest,
+    AddCliCancelResponse, AddCliStartRequest, AddCliStartResponse, AddOmpRequest, CliAddMode,
+    CliLoginStatusResponse, OmpAddMode, OrchestrationConfig, OrchestrationGetResponse,
+    OrchestrationUpdateResponse, ProbeHostResponse, RegisteredAccount, RemoveAccountResponse,
+    ResolvedAccountSession, StoredAccount, UpdateAccountRequest,
 };
 
 const ACCOUNTS_FILE_NAME: &str = "accounts.json";
@@ -261,6 +261,7 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
 }
 
 /// Validates a single isolated environment variable entry fail-closed.
+/// Only approved isolation path variables are accepted; arbitrary extra env vars are rejected.
 pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty()
         || key
@@ -269,21 +270,22 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
     {
         return Err(format!("invalid isolated env var key `{key}`"));
     }
+    if !is_path_isolation_env_key(key) {
+        return Err(format!("unexpected non-isolation env var key `{key}`"));
+    }
     if value.trim().is_empty() || value.bytes().any(|b| matches!(b, b'\0' | b'\r' | b'\n')) {
         return Err(format!(
             "invalid isolated env var value for `{key}` (empty or contains control characters)"
         ));
     }
-    if is_path_isolation_env_key(key) {
-        let path = Path::new(value);
-        if !path.is_absolute() {
-            return Err(format!("isolated env var `{key}` must be an absolute path"));
-        }
-        if path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(format!(
-                "isolated env var `{key}` must not contain parent-dir traversal (`..`)"
-            ));
-        }
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return Err(format!("isolated env var `{key}` must be an absolute path"));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "isolated env var `{key}` must not contain parent-dir traversal (`..`)"
+        ));
     }
     Ok(())
 }
@@ -304,6 +306,7 @@ pub struct AccountRegistry {
     vault: SecretVault,
     state: StdMutex<RegistryState>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
+    terminal_logins: Arc<StdMutex<HashMap<String, CliLoginStatusResponse>>>,
     discovery_env_override: Option<DiscoveryEnv>,
     host_home_override: Option<PathBuf>,
 }
@@ -329,6 +332,7 @@ impl AccountRegistry {
                 orchestration_loaded: false,
             }),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
+            terminal_logins: Arc::new(StdMutex::new(HashMap::new())),
             discovery_env_override: None,
             host_home_override: None,
         }
@@ -365,7 +369,7 @@ impl AccountRegistry {
     /// (never mutating disk).
     pub fn load_accounts_readonly(user_data: &Path) -> Vec<RegisteredAccount> {
         read_accounts_doc(&user_data.join(ACCOUNTS_FILE_NAME))
-            .map(|doc| doc.accounts.iter().map(StoredAccount::to_wire).collect())
+            .map(|(doc, _)| doc.accounts.iter().map(StoredAccount::to_wire).collect())
             .unwrap_or_default()
     }
 
@@ -377,11 +381,70 @@ impl AccountRegistry {
             .unwrap_or_default()
     }
 
+    /// Initializes an empty `accounts.json` (`[]`) on a fresh install if absent, without ever
+    /// overwriting an existing (or corrupt) file or registering any account.
+    pub fn ensure_initialized(&self) -> Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_accounts_loaded(&mut guard)?;
+        if !self.accounts_file().exists() {
+            self.persist_accounts(&guard.accounts_doc)?;
+        }
+        Ok(())
+    }
+
+    /// Refreshes `cached_models` on all registered OMP accounts from a live OMP model catalog.
+    pub fn sync_omp_models(&self, models: Vec<AccountModelDescriptor>) -> Result<bool, String> {
+        if models.is_empty() {
+            return Ok(false);
+        }
+        let changed = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.ensure_accounts_loaded(&mut guard)?;
+            let mut next_doc = guard.accounts_doc.clone();
+            let mut updated = false;
+            for acct in &mut next_doc.accounts {
+                if acct.backend == BackendId::Omp && acct.cached_models != models {
+                    acct.cached_models = models.clone();
+                    acct.updated_at_ms = now_unix_ms();
+                    updated = true;
+                }
+            }
+            if updated {
+                next_doc.revision = next_doc.revision.saturating_add(1);
+                self.persist_accounts(&next_doc)?;
+                guard.accounts_doc = next_doc;
+            }
+            updated
+        };
+        if changed {
+            super::ipc::notify_accounts_changed(self, None, None);
+        }
+        Ok(changed)
+    }
+
     fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
         if guard.accounts_loaded {
             return Ok(());
         }
-        guard.accounts_doc = read_accounts_doc(&self.accounts_file())?;
+        let (mut doc, sanitized) = read_accounts_doc(&self.accounts_file())?;
+        // Backfill curated OMP models for any existing OMP account persisted with an empty list.
+        for acct in &mut doc.accounts {
+            if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
+                acct.cached_models = curated_models_for(BackendId::Omp);
+            }
+        }
+        // Item 18: If legacy `customBaseUrl` userinfo/query/fragment tokens were stripped on load,
+        // immediately rewrite the sanitized `accounts.json` atomically so tokens never linger on disk!
+        if sanitized && self.accounts_file().exists() {
+            let _ = self.persist_accounts(&doc);
+        }
+        guard.accounts_doc = doc;
         guard.accounts_loaded = true;
         Ok(())
     }
@@ -437,51 +500,24 @@ impl AccountRegistry {
             .or_else(detect_host_home_dir)
     }
 
-    fn active_pending_auth_urls(&self) -> HashMap<String, String> {
-        let pending = self
-            .pending_logins
+    /// Lists all registered accounts. NEVER auto-populates on a fresh install, fails closed on
+    /// corrupt `accounts.json`, and NEVER includes transient OAuth login URLs (served strictly via
+    /// the local-desktop-only `accounts:cli-login-status` channel).
+    pub fn list(&self) -> Result<AccountsListResponse, String> {
+        let mut guard = self
+            .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut out = HashMap::new();
-        for entry in pending.values() {
-            if let Some(url) = entry
-                .auth_url
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
-            {
-                out.insert(entry.account_id.clone(), url);
-            }
-        }
-        out
-    }
-
-    /// Lists all registered accounts. NEVER auto-populates on a fresh install and fails closed
-    /// on corrupt `accounts.json` (never silently treating it as empty).
-    pub fn list(&self) -> Result<AccountsListResponse, String> {
-        let (mut accounts, revision) = {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.ensure_accounts_loaded(&mut guard)?;
-            let accounts: Vec<RegisteredAccount> = guard
+        self.ensure_accounts_loaded(&mut guard)?;
+        Ok(AccountsListResponse {
+            accounts: guard
                 .accounts_doc
                 .accounts
                 .iter()
                 .map(StoredAccount::to_wire)
-                .collect();
-            (accounts, guard.accounts_doc.revision)
-        };
-        let pending_urls = self.active_pending_auth_urls();
-        if !pending_urls.is_empty() {
-            for acct in &mut accounts {
-                if let Some(url) = pending_urls.get(&acct.id) {
-                    acct.pending_auth_url = Some(url.clone());
-                }
-            }
-        }
-        Ok(AccountsListResponse { accounts, revision })
+                .collect(),
+            revision: guard.accounts_doc.revision,
+        })
     }
 
     /// Passive wizard-only host environment probe. NEVER writes to `accounts.json` or registers accounts.
@@ -532,23 +568,68 @@ impl AccountRegistry {
 
     /// Looks up a single registered account by ID (wire representation).
     pub fn get_account(&self, id: &str) -> Option<RegisteredAccount> {
-        let mut acct = {
-            let mut guard = self
-                .state
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_accounts_loaded(&mut guard).ok()?;
+        guard
+            .accounts_doc
+            .accounts
+            .iter()
+            .find(|acct| acct.id == id)
+            .map(StoredAccount::to_wire)
+    }
+
+    /// Returns the local-desktop-only status (including late-arriving `authUrl` > 1.2 s and
+    /// terminal `"completed"` / `"error"` outcome) for a CLI login session.
+    pub fn cli_login_status(&self, login_id: &str) -> CliLoginStatusResponse {
+        if let Some(entry) = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(login_id)
+        {
+            let auth_url = entry
+                .auth_url
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.ensure_accounts_loaded(&mut guard).ok()?;
-            guard
-                .accounts_doc
-                .accounts
-                .iter()
-                .find(|acct| acct.id == id)
-                .map(StoredAccount::to_wire)?
-        };
-        if let Some(url) = self.active_pending_auth_urls().remove(&acct.id) {
-            acct.pending_auth_url = Some(url);
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            return CliLoginStatusResponse {
+                login_id: login_id.to_owned(),
+                account_id: Some(entry.account_id.clone()),
+                auth_url,
+                status: "pending".to_owned(),
+                error: None,
+            };
         }
-        Some(acct)
+        if let Some(terminal) = self
+            .terminal_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(login_id)
+            .cloned()
+        {
+            return terminal;
+        }
+        CliLoginStatusResponse {
+            login_id: login_id.to_owned(),
+            account_id: None,
+            auth_url: None,
+            status: "not_found".to_owned(),
+            error: Some("login session not found".to_owned()),
+        }
+    }
+
+    fn record_terminal_login(&self, entry: CliLoginStatusResponse) {
+        let mut map = self
+            .terminal_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(entry.login_id.clone(), entry);
     }
 
     /// Resolves decrypted API key for a registered enabled Direct API account (never reads ambient env).
@@ -1117,6 +1198,7 @@ impl AccountRegistry {
                     let mut url_sender = Some(url_tx);
                     let mut url_stream_open = true;
                     let mut cancelled = false;
+                    let mut exit_code: Option<i32> = None;
                     let mut succeeded = false;
 
                     loop {
@@ -1131,9 +1213,9 @@ impl AccountRegistry {
                                         if let Some(tx) = url_sender.take() {
                                             let _ = tx.send(Some(url));
                                         }
-                                        // Push live update so late-arriving (>1.2 s) OAuth URLs
-                                        // reach `AddAccountModal` via `accounts:changed` immediately.
-                                        super::ipc::notify_accounts_changed(&registry, None, None);
+                                        // Late OAuth URLs are kept strictly inside `pending_logins`
+                                        // and served ONLY to local desktop windows via
+                                        // `accounts:cli-login-status` (never broadcast to web).
                                         url_stream_open = false;
                                     }
                                     None => {
@@ -1151,7 +1233,10 @@ impl AccountRegistry {
                             }
                             status = child.wait() => {
                                 tree.mark_reaped();
-                                succeeded = status.ok().is_some_and(|s| s.success());
+                                if let Ok(exit) = status {
+                                    exit_code = exit.code();
+                                    succeeded = exit.success();
+                                }
                                 break;
                             }
                         }
@@ -1160,6 +1245,11 @@ impl AccountRegistry {
                     if let Some(tx) = url_sender.take() {
                         let _ = tx.send(None);
                     }
+
+                    let captured_url = bg_auth_url
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
 
                     if cancelled {
                         if let Some(stage) = &bg_staging
@@ -1194,19 +1284,48 @@ impl AccountRegistry {
                         } else if !has_cli_auth_artifacts(cli_kind, &bg_dir) {
                             auth_verified = false;
                         }
-                        let final_status = if auth_verified {
-                            AccountStatus::Ready
+                        if auth_verified {
+                            registry.record_terminal_login(CliLoginStatusResponse {
+                                login_id: bg_login_id.clone(),
+                                account_id: Some(bg_account_id.clone()),
+                                auth_url: captured_url,
+                                status: "completed".to_owned(),
+                                error: None,
+                            });
+                            registry.mark_account_status(&bg_account_id, AccountStatus::Ready);
                         } else {
-                            AccountStatus::NeedsAuth
-                        };
-                        registry.mark_account_status(&bg_account_id, final_status);
+                            let message = "CLI sign-in finished without creating valid authentication credentials.".to_owned();
+                            registry.record_terminal_login(CliLoginStatusResponse {
+                                login_id: bg_login_id.clone(),
+                                account_id: Some(bg_account_id.clone()),
+                                auth_url: captured_url,
+                                status: "error".to_owned(),
+                                error: Some(message.clone()),
+                            });
+                            registry.mark_account_status(
+                                &bg_account_id,
+                                AccountStatus::Error { message },
+                            );
+                        }
                     } else {
                         if let Some(stage) = &bg_staging
                             && verify_no_symlink_escape(&registry.user_data, stage).is_ok()
                         {
                             let _ = fs::remove_dir_all(stage);
                         }
-                        registry.mark_account_status(&bg_account_id, AccountStatus::NeedsAuth);
+                        let message = match exit_code {
+                            Some(code) => format!("CLI sign-in failed (exit code {code})."),
+                            None => "CLI sign-in terminated before completing.".to_owned(),
+                        };
+                        registry.record_terminal_login(CliLoginStatusResponse {
+                            login_id: bg_login_id.clone(),
+                            account_id: Some(bg_account_id.clone()),
+                            auth_url: captured_url,
+                            status: "error".to_owned(),
+                            error: Some(message.clone()),
+                        });
+                        registry
+                            .mark_account_status(&bg_account_id, AccountStatus::Error { message });
                     }
 
                     let _ = exit_tx.send(true);
@@ -1860,10 +1979,19 @@ impl AccountRegistry {
         if orch_changed {
             guard.orchestration_doc = next_orch;
         }
+        drop(guard);
 
-        // 4. Now that metadata removal is durably committed, delete encrypted secret from vault
-        // and isolated profile dir (strictly verified under `<userData>/accounts/`). Surface any
-        // cleanup error so callers never assume secrets were wiped if removal failed.
+        // Item 10: Always emit `accounts.changed` (with `removedAccountId`) and
+        // `orchestration.changed` IMMEDIATELY once metadata commits — EVEN IF post-commit vault or
+        // directory cleanup hits an OS error — so Main ALWAYS kills/invalidates open sidecars!
+        super::ipc::notify_accounts_changed(self, None, Some(id));
+        if orch_changed {
+            super::ipc::notify_orchestration_changed(self);
+        }
+
+        // 4. Now that metadata removal is durably committed and subscribers notified, delete
+        // encrypted secret from vault and isolated profile dir (strictly verified under
+        // `<userData>/accounts/`). Surface any cleanup error cleanly.
         if let Some(sref) = removed.storage_spec.secret_ref()
             && let Err(err) = self.vault.remove(sref)
         {
@@ -1911,6 +2039,17 @@ impl AccountRegistry {
     /// Validates all referenced `accountId`s against `AccountRegistry` and atomically persists
     /// `<userData>/orchestration.json` with `0600` permissions.
     pub fn orchestration_update(&self, config: OrchestrationConfig) -> OrchestrationUpdateResponse {
+        self.orchestration_update_checked(config, None)
+    }
+
+    /// Optimistic-concurrency `orchestration:update`: when `expected_revision` is supplied and does
+    /// not match the persisted revision, refuses with `"revision_conflict"` and returns the current
+    /// authoritative `config` + `revision` so concurrent windows never silently clobber each other.
+    pub fn orchestration_update_checked(
+        &self,
+        config: OrchestrationConfig,
+        expected_revision: Option<u64>,
+    ) -> OrchestrationUpdateResponse {
         let mut guard = self
             .state
             .lock()
@@ -1929,6 +2068,17 @@ impl AccountRegistry {
                 config: None,
                 revision: guard.orchestration_doc.revision,
                 error: Some(redact_secrets(&err)),
+            };
+        }
+
+        if let Some(expected) = expected_revision
+            && guard.orchestration_doc.revision != expected
+        {
+            return OrchestrationUpdateResponse {
+                ok: false,
+                config: Some(guard.orchestration_doc.config.clone()),
+                revision: guard.orchestration_doc.revision,
+                error: Some("revision_conflict".to_owned()),
             };
         }
 
@@ -2028,20 +2178,27 @@ pub fn sanitize_stored_custom_base_url(raw: &str) -> Option<String> {
     Some(cleaned.trim_end_matches('/').to_owned())
 }
 
-fn read_accounts_doc(path: &Path) -> Result<AccountsDocument, String> {
+fn read_accounts_doc(path: &Path) -> Result<(AccountsDocument, bool), String> {
     match fs::read(path) {
         Ok(bytes) => {
             let mut doc: AccountsDocument = serde_json::from_slice(&bytes)
                 .map_err(|err| format!("corrupt accounts.json (refusing to overwrite): {err}"))?;
+            let mut sanitized = false;
             for acct in &mut doc.accounts {
-                acct.custom_base_url = acct
+                let cleaned = acct
                     .custom_base_url
                     .as_deref()
                     .and_then(sanitize_stored_custom_base_url);
+                if cleaned != acct.custom_base_url {
+                    acct.custom_base_url = cleaned;
+                    sanitized = true;
+                }
             }
-            Ok(doc)
+            Ok((doc, sanitized))
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AccountsDocument::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok((AccountsDocument::default(), false))
+        }
         Err(err) => Err(format!(
             "failed to read accounts.json (refusing to overwrite): {err}"
         )),
@@ -2196,8 +2353,10 @@ fn import_host_cli_credentials(
                 let _ = copy_file_0600(&cfg_src, &isolated_dir.join("config.toml"));
             }
             let auth_src = host_codex.join("auth.json");
+            let auth_dst = isolated_dir.join("auth.json");
             if auth_src.is_file()
-                && copy_file_0600(&auth_src, &isolated_dir.join("auth.json")).is_ok()
+                && copy_file_0600(&auth_src, &auth_dst).is_ok()
+                && codex_auth_file_has_auth_proof(&auth_dst)
             {
                 imported_auth = true;
             }
@@ -2235,8 +2394,9 @@ fn non_empty_str_field(val: &serde_json::Value, key: &str) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-/// Checks whether a Claude Code `.credentials.json` / `credentials.json` file contains an actual
-/// non-empty OAuth token or API/session credential (not an empty or config-only JSON object).
+/// Checks whether a Claude Code `.credentials.json` / `credentials.json` / `.claude.json` file
+/// contains an actual non-empty auth token or credential (NEVER marking `Ready` from profile
+/// metadata like email/UUID or config-only fields alone).
 fn claude_credentials_file_has_auth_proof(path: &Path) -> bool {
     let Ok(bytes) = fs::read(path) else {
         return false;
@@ -2249,13 +2409,6 @@ fn claude_credentials_file_has_auth_proof(path: &Path) -> bool {
     {
         return true;
     }
-    if let Some(acct) = val.get("oauthAccount")
-        && (non_empty_str_field(acct, "accountUuid")
-            || non_empty_str_field(acct, "emailAddress")
-            || non_empty_str_field(acct, "organizationUuid"))
-    {
-        return true;
-    }
     non_empty_str_field(&val, "accessToken")
         || non_empty_str_field(&val, "refreshToken")
         || non_empty_str_field(&val, "sessionKey")
@@ -2263,10 +2416,37 @@ fn claude_credentials_file_has_auth_proof(path: &Path) -> bool {
         || non_empty_str_field(&val, "primaryApiKey")
 }
 
-/// Checks whether `.claude.json` carries actual auth/session proof (OAuth account, OAuth tokens,
-/// session key, or API key) rather than first-launch config-only fields like `numStartups` or theme.
+/// Checks whether `.claude.json` carries actual auth/session tokens (never config or email/UUID alone).
 fn claude_json_has_auth_proof(path: &Path) -> bool {
     claude_credentials_file_has_auth_proof(path)
+}
+
+/// Checks whether a Codex `auth.json` file contains an actual non-empty API key or OAuth token
+/// (rejecting empty `{}` or tokenless JSON objects).
+fn codex_auth_file_has_auth_proof(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    if let Some(tokens) = val.get("tokens")
+        && (non_empty_str_field(tokens, "access_token")
+            || non_empty_str_field(tokens, "refresh_token")
+            || non_empty_str_field(tokens, "id_token")
+            || non_empty_str_field(tokens, "accessToken")
+            || non_empty_str_field(tokens, "refreshToken"))
+    {
+        return true;
+    }
+    non_empty_str_field(&val, "OPENAI_API_KEY")
+        || non_empty_str_field(&val, "api_key")
+        || non_empty_str_field(&val, "apiKey")
+        || non_empty_str_field(&val, "access_token")
+        || non_empty_str_field(&val, "accessToken")
+        || non_empty_str_field(&val, "refresh_token")
+        || non_empty_str_field(&val, "refreshToken")
+        || non_empty_str_field(&val, "id_token")
 }
 
 fn has_cli_auth_artifacts(cli: ProviderCliKind, dir: &Path) -> bool {
@@ -2276,7 +2456,7 @@ fn has_cli_auth_artifacts(cli: ProviderCliKind, dir: &Path) -> bool {
                 || claude_credentials_file_has_auth_proof(&dir.join("credentials.json"))
                 || claude_json_has_auth_proof(&dir.join(".claude.json"))
         }
-        ProviderCliKind::Codex => dir.join("auth.json").is_file(),
+        ProviderCliKind::Codex => codex_auth_file_has_auth_proof(&dir.join("auth.json")),
         ProviderCliKind::Antigravity => {
             dir.join("auth.json").is_file() || dir.join("credentials.json").is_file()
         }

@@ -6,6 +6,7 @@
 		"accounts:add-cli-cancel",
 		"accounts:add-cli-start",
 		"accounts:add-omp",
+		"accounts:cli-login-status",
 		"accounts:list",
 		"accounts:probe-host",
 		"accounts:remove",

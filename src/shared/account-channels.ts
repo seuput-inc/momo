@@ -13,6 +13,7 @@ export const ACCOUNTS_LIST = "accounts:list";
 export const ACCOUNTS_PROBE_HOST = "accounts:probe-host";
 export const ACCOUNTS_ADD_CLI_START = "accounts:add-cli-start";
 export const ACCOUNTS_ADD_CLI_CANCEL = "accounts:add-cli-cancel";
+export const ACCOUNTS_CLI_LOGIN_STATUS = "accounts:cli-login-status";
 export const ACCOUNTS_ADD_API = "accounts:add-api";
 export const ACCOUNTS_ADD_OMP = "accounts:add-omp";
 export const ACCOUNTS_UPDATE = "accounts:update";
@@ -31,6 +32,7 @@ export const ACCOUNT_IPC_CHANNELS = [
 	ACCOUNTS_PROBE_HOST,
 	ACCOUNTS_ADD_CLI_START,
 	ACCOUNTS_ADD_CLI_CANCEL,
+	ACCOUNTS_CLI_LOGIN_STATUS,
 	ACCOUNTS_ADD_API,
 	ACCOUNTS_ADD_OMP,
 	ACCOUNTS_UPDATE,

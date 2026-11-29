@@ -65,23 +65,37 @@ interface OrchestrationChangedEvent {
 	revision: number;
 }
 
+export const ACCOUNTS_INITIALIZED_PREF = "accountsInitialized";
+
 export interface LegacyMigrationOptions {
 	userDataDir: string;
 	legacyPrefs?: () => Record<string, unknown>;
-	hasPriorMomoHistory?: () => boolean;
+	/** Persists `accountsInitialized = true` on fresh boot so a 2nd launch NEVER triggers migration. */
+	markInitialized?: () => void;
 }
 
-function hasPriorPrefsMarkers(legacyPrefs?: Record<string, unknown>): boolean {
-	if (!legacyPrefs) return false;
-	if (parseIpcAgentBackendId(legacyPrefs[DEFAULT_AGENT_BACKEND_PREF]) !== undefined) return true;
-	if (legacyPrefs.firstRunComplete === true) return true;
-	if (typeof legacyPrefs.lastSeenVersion === "string" && legacyPrefs.lastSeenVersion.trim().length > 0) return true;
-	const sidebar = legacyPrefs.sidebar;
-	if (typeof sidebar === "object" && sidebar !== null) {
-		const projects = (sidebar as { projects?: unknown }).projects;
-		if (Array.isArray(projects) && projects.length > 0) return true;
-	}
-	return false;
+/**
+ * Returns `true` strictly for explicit pre-Account-First versions (`0.0.x` or `0.1.x`, i.e. `< 0.2.0`).
+ * Never returns `true` for `0.2.0+` or missing/unparseable versions.
+ */
+export function isLegacyPreV02Version(version: unknown): boolean {
+	if (typeof version !== "string") return false;
+	const match = /^\s*v?(\d+)\.(\d+)\.(\d+)/.exec(version);
+	if (!match) return false;
+	const major = Number(match[1]);
+	const minor = Number(match[2]);
+	return major === 0 && minor < 2;
+}
+
+/** Classifies a provider/sidecar error into an `OrchestrationConfig.fallback` trigger when applicable. */
+export function classifyFallbackTrigger(code?: string, message?: string): FallbackTrigger | undefined {
+	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
+	if (/rate[_ -]?limit|429|too many requests/.test(text)) return "rate_limit";
+	if (/quota|insufficient[_ -]?quota|billing|credit/.test(text)) return "quota_exhausted";
+	if (/auth|unauthori[sz]ed|401|403|invalid[_ -]?api[_ -]?key|token expired/.test(text)) return "auth_error";
+	if (/overload|529|capacity/.test(text)) return "overloaded";
+	if (/unavailable|503|502|504|service unavailable|bad gateway/.test(text)) return "unavailable";
+	return undefined;
 }
 
 export class AccountsCoreBridge {
@@ -94,12 +108,14 @@ export class AccountsCoreBridge {
 	#orchestrationError: string | null = null;
 	#synced = false;
 	#migrationChecked = false;
+	#momoRolesFile?: string;
 	#broadcast?: (channel: string, data: unknown) => void;
 	#onAccountInvalidated?: (accountId: string, reason: "disabled" | "removed") => void;
 	#offs: Array<() => void> = [];
 
-	constructor(userDataDir: string) {
+	constructor(userDataDir: string, options?: { momoRolesFile?: string }) {
 		this.#userDataDir = userDataDir;
+		this.#momoRolesFile = options?.momoRolesFile;
 	}
 
 	get synced(): boolean {
@@ -122,6 +138,34 @@ export class AccountsCoreBridge {
 		this.#onAccountInvalidated = fn;
 	}
 
+	/** Syncs `OrchestrationConfig.review` into `<userData>/momo-roles.json` so OMP's `@review` role tracks it live. */
+	#syncReviewRoleFile(): void {
+		if (!this.#momoRolesFile) return;
+		const review = this.#orchestration.review ? this.resolveAccountSelection(this.#orchestration.review) : undefined;
+		const selector = review?.modelSpec?.trim();
+		const validSelector = selector && /^[^\s,@]+$/.test(selector) ? selector : undefined;
+		try {
+			let current: Record<string, unknown> = {};
+			if (fs.existsSync(this.#momoRolesFile)) {
+				const parsed = JSON.parse(fs.readFileSync(this.#momoRolesFile, "utf8")) as unknown;
+				if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+					current = { ...(parsed as Record<string, unknown>) };
+				}
+			}
+			if (validSelector) {
+				if (current.review === validSelector) return;
+				current.review = validSelector;
+			} else {
+				if (!("review" in current)) return;
+				delete current.review;
+			}
+			fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
+			fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
+		} catch {
+			// Best-effort sync; never throw on role file update.
+		}
+	}
+
 	/**
 	 * Connects to Rust `momo-core`, subscribes to live `accounts.changed` / `orchestration.changed`
 	 * events, performs the initial snapshot sync, and optionally runs upgrade-only v0.1.0 migration.
@@ -132,8 +176,11 @@ export class AccountsCoreBridge {
 			coreClient.on("accounts.changed", raw => {
 				const data = raw as unknown as AccountsChangedEvent;
 				if (!Array.isArray(data?.accounts)) return;
+				const nextRev = typeof data.revision === "number" ? data.revision : this.#accountsRevision;
+				// Monotonic revision guard: ignore stale out-of-order snapshots.
+				if (this.#synced && nextRev < this.#accountsRevision) return;
 				this.#accounts = data.accounts;
-				if (typeof data.revision === "number") this.#accountsRevision = data.revision;
+				this.#accountsRevision = nextRev;
 				this.#accountsError = null;
 				if (typeof data.disabledAccountId === "string" && data.disabledAccountId) {
 					this.#onAccountInvalidated?.(data.disabledAccountId, "disabled");
@@ -141,64 +188,128 @@ export class AccountsCoreBridge {
 				if (typeof data.removedAccountId === "string" && data.removedAccountId) {
 					this.#onAccountInvalidated?.(data.removedAccountId, "removed");
 				}
+				this.#syncReviewRoleFile();
 				this.#broadcast?.(ACCOUNTS_CHANGED, this.list());
 			}),
 			coreClient.on("orchestration.changed", raw => {
 				const data = raw as unknown as OrchestrationChangedEvent;
 				if (!data?.config || typeof data.config !== "object") return;
+				const nextRev = typeof data.revision === "number" ? data.revision : this.#orchestrationRevision;
+				// Monotonic revision guard: ignore stale out-of-order snapshots.
+				if (this.#synced && nextRev < this.#orchestrationRevision) return;
 				this.#orchestration = data.config;
-				if (typeof data.revision === "number") this.#orchestrationRevision = data.revision;
+				this.#orchestrationRevision = nextRev;
 				this.#orchestrationError = null;
+				this.#syncReviewRoleFile();
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
 			}),
 			coreClient.on("ready", () => {
-				void this.syncFromCore(coreClient);
+				void this.syncFromCore(coreClient, true);
 			}),
 		);
 
-		await this.syncFromCore(coreClient);
+		await this.syncFromCore(coreClient, true);
 		if (migration && !this.#migrationChecked) {
 			this.#migrationChecked = true;
 			await this.#maybeMigrateLegacyV010(coreClient, migration);
 		}
 	}
 
-	async syncFromCore(coreClient: CoreAccountsClient): Promise<void> {
+	async syncFromCore(coreClient: CoreAccountsClient, force = false): Promise<void> {
 		try {
 			const { result } = await coreClient.call<SubscribeSnapshot>("accounts.subscribe", {
 				userData: this.#userDataDir,
 			});
 			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
-				this.#accounts = result.accounts.accounts;
-				this.#accountsRevision = result.accounts.revision ?? 0;
+				const nextRev = result.accounts.revision ?? 0;
+				if (force || !this.#synced || nextRev >= this.#accountsRevision) {
+					this.#accounts = result.accounts.accounts;
+					this.#accountsRevision = nextRev;
+				}
 			}
 			if (result?.orchestration?.config) {
-				this.#orchestration = result.orchestration.config;
-				this.#orchestrationRevision = result.orchestration.revision ?? 0;
+				const nextRev = result.orchestration.revision ?? 0;
+				if (force || !this.#synced || nextRev >= this.#orchestrationRevision) {
+					this.#orchestration = result.orchestration.config;
+					this.#orchestrationRevision = nextRev;
+				}
 			}
 			this.#accountsError = result?.accountsError ?? null;
 			this.#orchestrationError = result?.orchestrationError ?? null;
 			this.#synced = true;
+			this.#syncReviewRoleFile();
 		} catch {
 			// Best-effort sync; keep existing snapshot until core becomes ready.
 		}
 	}
 
+	/** Refreshes `cachedModels` on registered OMP accounts from a live OMP bridge/model catalog. */
+	async syncOmpModels(
+		coreClient: CoreAccountsClient,
+		models: Array<{
+			id: string;
+			name: string;
+			provider: string;
+			subProvider?: string | null;
+			reasoning?: boolean;
+			contextWindow?: number | null;
+		}>,
+	): Promise<void> {
+		if (models.length === 0) return;
+		try {
+			await coreClient.call("accounts.syncOmpModels", {
+				userData: this.#userDataDir,
+				models: models.map(m => ({
+					id: m.id,
+					name: m.name,
+					provider: m.provider,
+					subProvider: m.subProvider ?? null,
+					reasoning: Boolean(m.reasoning),
+					contextWindow: m.contextWindow ?? null,
+				})),
+			});
+		} catch {
+			// Best-effort catalog refresh.
+		}
+	}
+
 	/**
-	 * Upgrade-only migration strictly for genuine pre-Account-First `v0.1.0` users:
-	 * - NEVER runs on fresh installs (no prior prefs / history).
-	 * - NEVER runs when `accounts.json` already exists on disk (including corrupt files).
+	 * Upgrade-only migration strictly for genuine pre-Account-First `v0.1.x` users:
+	 * - NEVER runs on fresh installs (even on 2nd launch after saving tab layouts!).
+	 * - NEVER runs when `accounts.json` exists on disk (including corrupt files) or when
+	 *   `accountsInitialized` is already true in prefs.
+	 * - Explicitly initializes `accounts.json` (`[]`) and marks `accountsInitialized = true` on
+	 *   first boot BEFORE layout persistence can ever run.
 	 * - Writes exclusively through Rust Core RPCs so Rust remains the single authoritative writer.
 	 */
 	async #maybeMigrateLegacyV010(coreClient: CoreAccountsClient, opts: LegacyMigrationOptions): Promise<void> {
 		if (this.#accountsError || this.#accounts.length > 0) return;
 		const accountsFile = path.join(opts.userDataDir, "accounts.json");
-		if (fs.existsSync(accountsFile)) return;
+		if (fs.existsSync(accountsFile)) {
+			opts.markInitialized?.();
+			return;
+		}
 
 		const legacyPrefs = opts.legacyPrefs?.();
+		if (legacyPrefs?.[ACCOUNTS_INITIALIZED_PREF] === true) {
+			await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
+			return;
+		}
+
+		const lastSeenVersion = legacyPrefs?.lastSeenVersion;
+		const hasLegacyVersion = isLegacyPreV02Version(lastSeenVersion);
 		const explicitBackend = parseIpcAgentBackendId(legacyPrefs?.[DEFAULT_AGENT_BACKEND_PREF]);
-		const upgraded = hasPriorPrefsMarkers(legacyPrefs) || opts.hasPriorMomoHistory?.() === true;
-		if (!explicitBackend && !upgraded) return;
+		const hasLegacyBackendWithoutNewVersion =
+			explicitBackend !== undefined &&
+			(typeof lastSeenVersion !== "string" || lastSeenVersion.trim().length === 0 || hasLegacyVersion);
+
+		// Mark initialized BEFORE any layout save so a fresh 0-account install NEVER migrates on launch #2.
+		opts.markInitialized?.();
+
+		if (!hasLegacyVersion && !hasLegacyBackendWithoutNewVersion) {
+			await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
+			return;
+		}
 
 		const targetBackend: IpcAgentBackendId = explicitBackend ?? { kind: "omp" };
 		try {
@@ -231,7 +342,9 @@ export class AccountsCoreBridge {
 						},
 					});
 				}
-				await this.syncFromCore(coreClient);
+				await this.syncFromCore(coreClient, true);
+			} else {
+				await coreClient.call("accounts.ensureInitialized", { userData: this.#userDataDir }).catch(() => undefined);
 			}
 		} catch {
 			// Migration is strictly best-effort and never blocks app startup.
@@ -374,5 +487,33 @@ export class AccountsCoreBridge {
 			if (item) resolved.push(item);
 		}
 		return resolved;
+	}
+
+	/**
+	 * Picks the next untried failover candidate from `OrchestrationConfig.fallback` for a live
+	 * turn/provider error, skipping the currently active `(accountId, modelId)` and any already-tried
+	 * candidates for the current turn.
+	 */
+	selectNextFallback(opts: {
+		currentAccountId?: string;
+		currentModelId?: string;
+		role?: OrchestrationRoleKey;
+		trigger: FallbackTrigger;
+		triedKeys: ReadonlySet<string>;
+	}): ResolvedAccountSelection | undefined {
+		const candidates = this.resolveFallbackChain(opts.role, opts.trigger);
+		for (const candidate of candidates) {
+			const key = `${candidate.accountId}:${candidate.modelId}:${candidate.subProvider ?? ""}`;
+			if (opts.triedKeys.has(key)) continue;
+			if (
+				opts.currentAccountId &&
+				candidate.accountId === opts.currentAccountId &&
+				(!opts.currentModelId || candidate.modelId === opts.currentModelId)
+			) {
+				continue;
+			}
+			return candidate;
+		}
+		return undefined;
 	}
 }

@@ -68,8 +68,9 @@ pub(crate) fn notify_orchestration_changed(reg: &AccountRegistry) {
 
 use super::store::AccountRegistry;
 use super::types::{
-    AccountIdRequest, AddApiRequest, AddCliCancelRequest, AddCliStartRequest, AddOmpRequest,
-    OrchestrationConfig, SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
+    AccountIdRequest, AccountModelDescriptor, AddApiRequest, AddCliCancelRequest,
+    AddCliStartRequest, AddOmpRequest, CliLoginStatusRequest, OrchestrationConfig,
+    SetTabSelectionRequest, SetTabSelectionResponse, UpdateAccountRequest,
 };
 
 #[derive(Deserialize)]
@@ -94,10 +95,12 @@ fn default_true() -> bool {
     true
 }
 
-/// Strictly parses `orchestration:update` payloads, rejecting malformed `{ "config": ... }`
-/// wrappers or unknown keys instead of falling back to a `Default` empty config that would wipe
-/// existing roles.
-fn parse_orchestration_update_value(value: &Value) -> Result<OrchestrationConfig, Fault> {
+/// Strictly parses `orchestration:update` payloads, supporting either a direct `OrchestrationConfig`
+/// object or `{ "config": OrchestrationConfig, "expectedRevision"?: u64 }`, while rejecting malformed
+/// wrappers or unknown keys instead of falling back to an empty config that would wipe roles.
+fn parse_orchestration_update_value(
+    value: &Value,
+) -> Result<(OrchestrationConfig, Option<u64>), Fault> {
     let Some(obj) = value.as_object() else {
         return Err(Fault::new(
             "invalid_params",
@@ -105,11 +108,27 @@ fn parse_orchestration_update_value(value: &Value) -> Result<OrchestrationConfig
         ));
     };
     if let Some(inner) = obj.get("config") {
-        if obj.len() != 1 {
-            return Err(Fault::new(
-                "invalid_params",
-                "orchestration:update wrapper must only contain `config`",
-            ));
+        let mut expected_revision: Option<u64> = None;
+        for (k, v) in obj {
+            match k.as_str() {
+                "config" => {}
+                "expectedRevision" => {
+                    if !v.is_null() {
+                        expected_revision = Some(v.as_u64().ok_or_else(|| {
+                            Fault::new(
+                                "invalid_params",
+                                "orchestration:update `expectedRevision` must be a non-negative integer",
+                            )
+                        })?);
+                    }
+                }
+                _ => {
+                    return Err(Fault::new(
+                        "invalid_params",
+                        format!("orchestration:update wrapper contains unknown field `{k}`"),
+                    ));
+                }
+            }
         }
         if !inner.is_object() {
             return Err(Fault::new(
@@ -117,11 +136,13 @@ fn parse_orchestration_update_value(value: &Value) -> Result<OrchestrationConfig
                 "orchestration:update `config` must be a JSON object",
             ));
         }
-        return serde_json::from_value::<OrchestrationConfig>(inner.clone())
-            .map_err(|err| Fault::new("invalid_params", err.to_string()));
+        let cfg = serde_json::from_value::<OrchestrationConfig>(inner.clone())
+            .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
+        return Ok((cfg, expected_revision));
     }
-    serde_json::from_value::<OrchestrationConfig>(value.clone())
-        .map_err(|err| Fault::new("invalid_params", err.to_string()))
+    let cfg = serde_json::from_value::<OrchestrationConfig>(value.clone())
+        .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
+    Ok((cfg, None))
 }
 
 fn registry_for(user_data: Option<&Path>) -> Arc<AccountRegistry> {
@@ -173,6 +194,11 @@ pub fn register(registry: &mut Registry) {
     registry.add("accounts.verify", rpc_accounts_verify);
     registry.add("accounts.remove", rpc_accounts_remove);
     registry.add("accounts.subscribe", rpc_accounts_subscribe);
+    registry.add(
+        "accounts.ensureInitialized",
+        rpc_accounts_ensure_initialized,
+    );
+    registry.add("accounts.syncOmpModels", rpc_accounts_sync_omp_models);
     registry.add("accounts.resolveSession", rpc_accounts_resolve_session);
     registry.add("orchestration.get", rpc_orchestration_get);
     registry.add("orchestration.update", rpc_orchestration_update);
@@ -275,17 +301,30 @@ pub(crate) fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled 
     })
 }
 
+/// Local-desktop-only status & late OAuth `authUrl` lookup for an in-flight CLI login.
+/// Refuses paired web / remote callers so OAuth URLs never leave the local desktop host.
+pub(crate) fn ipc_accounts_cli_login_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        if ctx.caller.conn_id.is_some() || ctx.caller.device_id.is_some() {
+            return Err(Fault::new(
+                "forbidden",
+                "accounts:cli-login-status is only available on the local desktop",
+            ));
+        }
+        let req: CliLoginStatusRequest = parse_required_arg(&args, "accounts:cli-login-status")?;
+        let reg = registry_for(ctx.user_data.as_deref());
+        let response = reg.cli_login_status(&req.login_id);
+        to_ipc_value(&response)
+    })
+}
+
 pub(crate) fn ipc_accounts_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let req: AccountIdRequest = parse_required_arg(&args, "accounts:remove")?;
         let reg = registry_for(ctx.user_data.as_deref());
+        // `reg.remove` emits `accounts.changed` (with `removedAccountId`) + `orchestration.changed`
+        // immediately after metadata commit even if post-commit file cleanup hits an OS error.
         let response = reg.remove(&req.id);
-        if response.ok {
-            notify_accounts_changed(&reg, None, Some(&req.id));
-            if !response.cleared_roles.is_empty() {
-                notify_orchestration_changed(&reg);
-            }
-        }
         to_ipc_value(&response)
     })
 }
@@ -308,9 +347,9 @@ pub(crate) fn ipc_orchestration_update(ctx: IpcContext, args: Vec<Value>) -> Han
                 "orchestration:update requires a JSON object argument",
             )
         })?;
-        let config = parse_orchestration_update_value(raw)?;
+        let (config, expected_revision) = parse_orchestration_update_value(raw)?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.orchestration_update(config);
+        let response = reg.orchestration_update_checked(config, expected_revision);
         if response.ok {
             notify_orchestration_changed(&reg);
         }
@@ -626,13 +665,49 @@ fn rpc_accounts_remove(call: Call) -> Answer {
     Box::pin(async move {
         let reg = super::shared_registry();
         let res = reg.remove(&req.id);
-        if res.ok {
-            notify_accounts_changed(&reg, None, Some(&req.id));
-            if !res.cleared_roles.is_empty() {
-                notify_orchestration_changed(&reg);
-            }
-        }
         Reply::json(&res)
+    })
+}
+
+fn rpc_accounts_ensure_initialized(call: Call) -> Answer {
+    let params: SubscribeParams = call
+        .params::<Option<SubscribeParams>>()
+        .ok()
+        .flatten()
+        .unwrap_or(SubscribeParams { user_data: None });
+    Box::pin(async move {
+        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
+            Some(dir) => super::registry_for_dir(Path::new(dir)),
+            None => super::shared_registry(),
+        };
+        reg.ensure_initialized()
+            .map_err(|err| Fault::new("accounts_init_failed", err))?;
+        Reply::json(&json!({ "ok": true }))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncOmpModelsParams {
+    models: Vec<AccountModelDescriptor>,
+    #[serde(default)]
+    user_data: Option<String>,
+}
+
+fn rpc_accounts_sync_omp_models(call: Call) -> Answer {
+    let params: SyncOmpModelsParams = match call.params() {
+        Ok(params) => params,
+        Err(fault) => return Box::pin(async move { Err(fault) }),
+    };
+    Box::pin(async move {
+        let reg = match params.user_data.as_deref().filter(|s| !s.is_empty()) {
+            Some(dir) => super::registry_for_dir(Path::new(dir)),
+            None => super::shared_registry(),
+        };
+        let updated = reg
+            .sync_omp_models(params.models)
+            .map_err(|err| Fault::new("accounts_sync_failed", err))?;
+        Reply::json(&json!({ "ok": true, "updated": updated }))
     })
 }
 
@@ -734,13 +809,13 @@ fn rpc_orchestration_update(call: Call) -> Answer {
         Ok(raw) => raw,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
-    let config = match parse_orchestration_update_value(&raw) {
-        Ok(cfg) => cfg,
+    let (config, expected_revision) = match parse_orchestration_update_value(&raw) {
+        Ok(parsed) => parsed,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
     Box::pin(async move {
         let reg = super::shared_registry();
-        let res = reg.orchestration_update(config);
+        let res = reg.orchestration_update_checked(config, expected_revision);
         if res.ok {
             notify_orchestration_changed(&reg);
         }

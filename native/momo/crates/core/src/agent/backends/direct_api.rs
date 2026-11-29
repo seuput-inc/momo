@@ -553,6 +553,8 @@ pub fn build_http_request_with_sub_provider(
             );
             if provider == DirectApiProvider::OpenRouter
                 && let Some(sub) = effective_sub_provider
+                && !sub.eq_ignore_ascii_case("open_router")
+                && !sub.eq_ignore_ascii_case("openrouter")
                 && let Some(obj) = body.as_object_mut()
             {
                 obj.insert("provider".to_owned(), json!({ "order": [sub] }));

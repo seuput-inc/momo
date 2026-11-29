@@ -29,10 +29,11 @@ pub use types::{
     AccountMutationResponse, AccountRuntimeKind, AccountStatus, AccountStorageSpec,
     AccountStorageSummary, AccountsListResponse, AddApiRequest, AddCliCancelRequest,
     AddCliCancelResponse, AddCliStartRequest, AddCliStartResponse, AddOmpRequest, CliAddMode,
-    FallbackConfig, FallbackTrigger, HostCliProbeItem, OmpAddMode, OrchestrationConfig,
-    OrchestrationGetResponse, OrchestrationUpdateRequest, OrchestrationUpdateResponse,
-    ProbeHostResponse, RegisteredAccount, RemoveAccountResponse, ResolvedAccountSession,
-    SetTabSelectionRequest, SetTabSelectionResponse, StoredAccount, UpdateAccountRequest,
+    CliLoginStatusRequest, CliLoginStatusResponse, FallbackConfig, FallbackTrigger,
+    HostCliProbeItem, OmpAddMode, OrchestrationConfig, OrchestrationGetResponse,
+    OrchestrationUpdateRequest, OrchestrationUpdateResponse, ProbeHostResponse, RegisteredAccount,
+    RemoveAccountResponse, ResolvedAccountSession, SetTabSelectionRequest, SetTabSelectionResponse,
+    StoredAccount, UpdateAccountRequest,
 };
 
 static REGISTRY: LazyLock<RwLock<Option<Arc<AccountRegistry>>>> =

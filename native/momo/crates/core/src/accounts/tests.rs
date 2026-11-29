@@ -1753,8 +1753,10 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
         AccountStatus::Ready
     );
 
-    // Item 7 & Item 11 (P2-2): Synthetic hung pending login — late `authUrl` is exposed on
-    // `reg.list()` AND `add_cli_cancel` fails closed without deleting disk when exit isn't confirmed!
+    // Item 3 (OAuth privacy) & Item 7 (cancel reap timeout):
+    // Late `authUrl` is NEVER exposed on `reg.list()` (broadcast to workspace web clients) — it is
+    // ONLY returned by the local-desktop-only `accounts:cli-login-status` channel (which rejects
+    // paired web callers with `forbidden`).
     let acct_id = claude_cfg_only.account.as_ref().unwrap().id.clone();
     let acct_dir = profile
         .path()
@@ -1766,12 +1768,37 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
     let (_exit_tx, auth_slot) =
         reg.insert_pending_login_for_test("login_hung", &acct_id, acct_dir.clone(), None, None);
     *auth_slot.lock().unwrap() = Some("https://claude.ai/oauth/late-url".to_owned());
+
     let listed = reg.list().unwrap();
-    let found = listed.accounts.iter().find(|a| a.id == acct_id).unwrap();
+    let listed_json = serde_json::to_string(&listed).unwrap();
+    assert!(
+        !listed_json.contains("late-url"),
+        "OAuth login URLs must NEVER leak into accounts:list / accounts:changed"
+    );
+    let status_local = reg.cli_login_status("login_hung");
+    assert_eq!(status_local.status, "pending");
     assert_eq!(
-        found.pending_auth_url.as_deref(),
+        status_local.auth_url.as_deref(),
         Some("https://claude.ai/oauth/late-url")
     );
+    let web_ctx = crate::ipc::IpcContext {
+        caller: crate::ipc::Caller {
+            key: "c1".into(),
+            window: None,
+            native_window: None,
+            conn_id: Some("conn-web-1".into()),
+            device_id: Some("phone-1".into()),
+            schedule_reservation_id: None,
+        },
+        user_data: Some(profile.path().to_path_buf()),
+    };
+    let web_err = super::ipc::ipc_accounts_cli_login_status(
+        web_ctx,
+        vec![json!({ "loginId": "login_hung" })],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(web_err.code, "forbidden");
 
     let cancel_hung = reg
         .add_cli_cancel_with_timeout("login_hung", std::time::Duration::from_millis(50))
@@ -1786,8 +1813,43 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
         "account dir must NOT be deleted when child exit was not confirmed"
     );
 
-    // Item 8: Legacy `accounts.json` containing userinfo/query/fragment in `customBaseUrl` is
-    // sanitized on load/read so embedded tokens never leak in `accounts:list`.
+    // Item 17: Email/UUID-only `.claude.json` AND empty `{}` Codex `auth.json` MUST stay NeedsAuth!
+    let strict_home = tempfile::tempdir().unwrap();
+    fs::write(
+        strict_home.path().join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"dev@example.com","accountUuid":"uuid-only-no-token"}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(strict_home.path().join(".codex")).unwrap();
+    fs::write(strict_home.path().join(".codex").join("auth.json"), "{}").unwrap();
+    let strict_reg = Arc::new(
+        AccountRegistry::new(profile.path()).with_host_home(strict_home.path().to_path_buf()),
+    );
+    let claude_email_only = strict_reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Email Only".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert_eq!(
+        claude_email_only.account.as_ref().unwrap().status,
+        AccountStatus::NeedsAuth
+    );
+    let codex_empty = strict_reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Codex),
+            label: "Codex Empty Auth".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert_eq!(
+        codex_empty.account.as_ref().unwrap().status,
+        AccountStatus::NeedsAuth
+    );
+
+    // Item 8 & Item 18: Legacy `accounts.json` containing userinfo/query/fragment in `customBaseUrl`
+    // is sanitized on load/read AND immediately rewritten on disk so plaintext tokens don't linger!
     let legacy_dir = tempfile::tempdir().unwrap();
     let legacy_json = json!({
         "version": 1,
@@ -1817,6 +1879,104 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
     assert_eq!(
         legacy_list.accounts[0].custom_base_url.as_deref(),
         Some("https://proxy.example.com:8443/v1")
+    );
+    let rewritten_disk = fs::read_to_string(legacy_dir.path().join("accounts.json")).unwrap();
+    assert!(
+        !rewritten_disk.contains("topsecret") && !rewritten_disk.contains("leak123"),
+        "sanitized accounts.json must be rewritten to disk immediately so legacy tokens do not linger"
+    );
+}
+
+#[tokio::test]
+async fn codex_r3_omp_catalog_orchestration_revision_conflict_and_strict_isolated_env() {
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            super::set_shared_registry_for_test(None);
+        }
+    }
+
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let _cleanup = Cleanup;
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+
+    // Item 6: Registered OMP account immediately receives curated selectable models!
+    let omp_acct = reg
+        .add_omp(AddOmpRequest {
+            label: "OMP Studio".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    assert!(
+        !omp_acct.cached_models.is_empty(),
+        "OMP accounts must populate cached_models for Coordinator picker"
+    );
+
+    // Item 15: Orchestration optimistic concurrency (`expectedRevision`) prevents silent clobber!
+    let first = reg.orchestration_update_checked(
+        OrchestrationConfig {
+            default_coordinator: Some(AccountModelRef {
+                account_id: omp_acct.id.clone(),
+                model_id: omp_acct.cached_models[0].id.clone(),
+                sub_provider: omp_acct.cached_models[0].sub_provider.clone(),
+            }),
+            ..OrchestrationConfig::default()
+        },
+        Some(0),
+    );
+    assert!(first.ok);
+    assert_eq!(first.revision, 1);
+
+    let stale = reg.orchestration_update_checked(OrchestrationConfig::default(), Some(0));
+    assert!(!stale.ok);
+    assert_eq!(stale.error.as_deref(), Some("revision_conflict"));
+    assert_eq!(stale.revision, 1);
+    assert!(stale.config.as_ref().unwrap().default_coordinator.is_some());
+
+    // Item 12: `resolve_effective_cli_env` rejects extra/non-isolation keys smuggled in `spec.isolated_env`!
+    let claude = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Strict Env".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await
+        .account
+        .unwrap();
+    let claude_iso = reg.resolve_session(&claude.id).unwrap();
+    super::set_shared_registry_for_test(Some(Arc::clone(&reg)));
+
+    let mut smuggle_spec = SessionSpec::new("r3-smuggle", profile.path());
+    smuggle_spec.account_id = Some(claude.id.clone());
+    smuggle_spec.isolated_env = claude_iso.isolated_env.clone();
+    smuggle_spec
+        .isolated_env
+        .insert("OPENAI_API_KEY".to_owned(), "sk-smuggled".to_owned());
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            &smuggle_spec,
+        )
+        .is_err()
+    );
+
+    // Ambient auth vars inside `spec.env` are also scrubbed when launching a registered isolated account!
+    let mut clean_spec = SessionSpec::new("r3-scrub", profile.path());
+    clean_spec.account_id = Some(claude.id.clone());
+    clean_spec
+        .env
+        .insert("ANTHROPIC_API_KEY".to_owned(), "sk-ambient-leak".to_owned());
+    let effective = crate::agent::backends::detect::resolve_effective_cli_env(
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        &clean_spec,
+    )
+    .unwrap();
+    assert!(!effective.contains_key("ANTHROPIC_API_KEY"));
+    assert_eq!(
+        effective.get("CLAUDE_CONFIG_DIR"),
+        claude_iso.isolated_env.get("CLAUDE_CONFIG_DIR")
     );
 }
 

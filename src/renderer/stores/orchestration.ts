@@ -113,9 +113,13 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 		const api = orchestrationApi();
 		if (!api) return { ok: false, error: "Orchestration API unavailable" };
 		ensureOrchestrationSync();
+		const expectedRevision = get().loaded ? get().revision : undefined;
 		set({ saving: true, error: null });
 		try {
-			const res = await api.update({ config: nextConfig });
+			const res = await api.update({
+				config: nextConfig,
+				...(expectedRevision !== undefined ? { expectedRevision } : {}),
+			});
 			if (res.ok && res.config) {
 				const savedConfig = res.config;
 				set(state => {
@@ -130,6 +134,17 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 						saving: false,
 						error: null,
 					};
+				});
+			} else if (res.error === "revision_conflict" && res.config) {
+				// Another window updated orchestration concurrently: adopt the latest authoritative snapshot
+				// instead of silently clobbering it, and surface the conflict cleanly.
+				get().applySnapshot({
+					config: res.config,
+					revision: res.revision ?? get().revision,
+				});
+				set({
+					saving: false,
+					error: "Orchestration settings changed in another window; refreshed latest configuration.",
 				});
 			} else {
 				set({

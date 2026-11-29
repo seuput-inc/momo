@@ -32,6 +32,7 @@ import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -75,7 +76,13 @@ interface PickerGroup {
 }
 
 export function ModelPicker() {
-	if (hasAccountsApi()) {
+	const tabId = useRuntimeTabId();
+	const activeTabId = useTabsStore(state => state.activeTabId);
+	const effectiveTabId = tabId || activeTabId;
+	// Remote/paired tabs run on the paired host: never show local-only accounts as if they control
+	// the remote host — route cleanly to the remote tab's host model list/switch RPC.
+	const isRemoteTab = useTabsStore(state => Boolean(state.tabs.find(tab => tab.id === effectiveTabId)?.device));
+	if (hasAccountsApi() && !isRemoteTab) {
 		return <CoordinatorModelPicker />;
 	}
 	return <LegacyOmpModelPicker />;

@@ -1425,16 +1425,19 @@ impl AgentBackend {
                         )
                     })?
                     .to_owned();
-                let sub_provider = parsed
-                    .get("subProvider")
-                    .or_else(|| parsed.get("provider"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
                 self.model = Some(model_id);
-                if sub_provider.is_some() {
-                    self.sub_provider = sub_provider;
+                // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
+                // `"open_router"`!) and allow `subProvider: null` / `""` to CLEAR `self.sub_provider`.
+                if let Some(sub_val) = parsed.get("subProvider") {
+                    self.sub_provider = sub_val
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && !s.eq_ignore_ascii_case("open_router")
+                                && !s.eq_ignore_ascii_case("openrouter")
+                        })
+                        .map(str::to_owned);
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,

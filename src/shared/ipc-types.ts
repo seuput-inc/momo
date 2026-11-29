@@ -12,6 +12,8 @@ import type {
 	AccountsAddCliStartRequest,
 	AccountsAddCliStartResponse,
 	AccountsAddOmpRequest,
+	AccountsCliLoginStatusRequest,
+	AccountsCliLoginStatusResponse,
 	AccountsListResponse,
 	AccountsProbeHostResponse,
 	AccountsRemoveRequest,
@@ -3136,6 +3138,7 @@ export interface OmpApi {
 		probeHost(): Promise<AccountsProbeHostResponse>;
 		addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
 		addCliCancel(request: AccountsAddCliCancelRequest): Promise<AccountsAddCliCancelResponse>;
+		cliLoginStatus(request: AccountsCliLoginStatusRequest): Promise<AccountsCliLoginStatusResponse>;
 		addApi(request: AccountsAddApiRequest): Promise<AccountMutationResponse>;
 		addOmp(request: AccountsAddOmpRequest): Promise<AccountMutationResponse>;
 		update(request: AccountsUpdateRequest): Promise<AccountMutationResponse>;

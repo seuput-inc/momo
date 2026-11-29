@@ -163,7 +163,41 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
             false,
             None,
         )],
-        BackendId::Omp => Vec::new(),
+        BackendId::Omp => vec![
+            model("@default", "OMP Default Model", "omp", None, true, None),
+            model(
+                "anthropic/claude-sonnet-4-6",
+                "Claude Sonnet 4.6",
+                "omp",
+                Some("anthropic"),
+                true,
+                Some(200_000),
+            ),
+            model(
+                "anthropic/claude-opus-4-6",
+                "Claude Opus 4.6",
+                "omp",
+                Some("anthropic"),
+                true,
+                Some(200_000),
+            ),
+            model(
+                "openai/gpt-5.4",
+                "GPT-5.4",
+                "omp",
+                Some("openai"),
+                true,
+                Some(272_000),
+            ),
+            model(
+                "google/gemini-2.5-pro",
+                "Gemini 2.5 Pro",
+                "omp",
+                Some("google"),
+                true,
+                Some(1_048_576),
+            ),
+        ],
     }
 }
 

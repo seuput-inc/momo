@@ -319,6 +319,10 @@ impl Ctx {
             },
             SwitchAccount {
                 entry_seq: u64,
+                prev_account_id: Option<String>,
+                prev_backend: Option<crate::agent::BackendId>,
+                prev_model: Option<String>,
+                prev_sub_provider: Option<String>,
             },
         }
 
@@ -351,6 +355,10 @@ impl Ctx {
             }
             Ok(Plan::SwitchAccount {
                 entry_seq: entry.seq,
+                prev_account_id: entry.account_id.clone(),
+                prev_backend: entry.backend,
+                prev_model: entry.model_id.clone(),
+                prev_sub_provider: entry.sub_provider.clone(),
             })
         })?;
 
@@ -416,7 +424,13 @@ impl Ctx {
                 self.notify_window_tabs_changed(owner_win).await?;
                 Ok(true)
             }
-            Plan::SwitchAccount { entry_seq } => {
+            Plan::SwitchAccount {
+                entry_seq,
+                prev_account_id,
+                prev_backend,
+                prev_model,
+                prev_sub_provider,
+            } => {
                 let backend_value = serde_json::to_value(target_backend)
                     .map_err(|err| super::state::fault("invalid_params", err.to_string()))?;
                 let answer = self
@@ -446,7 +460,7 @@ impl Ctx {
                 if !still_valid {
                     return Ok(false);
                 }
-                if crate::sidecar::has_live_lane(tab) {
+                let lane_mutated = if crate::sidecar::has_live_lane(tab) {
                     crate::sidecar::set_tab_selection(
                         tab,
                         account_id.to_owned(),
@@ -457,7 +471,10 @@ impl Ctx {
                         resolved.custom_base_url,
                     )
                     .await?;
-                }
+                    true
+                } else {
+                    false
+                };
                 let owner_win = self.with(|pool| {
                     let entry = pool.entry_mut(tab)?;
                     if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
@@ -483,6 +500,25 @@ impl Ctx {
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
+                    // Roll back the live lane if ownership/busy state changed concurrently while awaiting.
+                    if lane_mutated
+                        && let (Some(old_acct), Some(old_backend), Some(old_model)) =
+                            (prev_account_id, prev_backend, prev_model)
+                        && crate::sidecar::has_live_lane(tab)
+                        && let Ok(old_resolved) =
+                            crate::accounts::resolve_session_isolation(&old_acct)
+                    {
+                        let _ = crate::sidecar::set_tab_selection(
+                            tab,
+                            old_acct,
+                            old_backend,
+                            old_model,
+                            prev_sub_provider,
+                            old_resolved.isolated_env,
+                            old_resolved.custom_base_url,
+                        )
+                        .await;
+                    }
                     return Ok(false);
                 };
                 self.forward_status(tab).await?;
@@ -490,6 +526,54 @@ impl Ctx {
                 Ok(true)
             }
         }
+    }
+
+    /// Atomically records a verified `(account_id, backend, model_id, sub_provider)` binding on
+    /// the pool entry so layout persistence & multi-window snapshots stay synced without re-entering
+    /// `switchBackend`.
+    pub async fn record_tab_selection(
+        &self,
+        win: i64,
+        tab: &str,
+        account_id: &str,
+        backend: crate::agent::BackendId,
+        model_id: &str,
+        sub_provider: Option<&str>,
+    ) -> Result<bool, crate::server::Fault> {
+        let owner_win = self.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            if !entry.shown_in(win) || entry.busy() {
+                return None;
+            }
+            let account_changed =
+                entry.account_id.as_deref() != Some(account_id) || entry.backend != Some(backend);
+            entry.account_id = Some(account_id.to_owned());
+            entry.backend = Some(backend);
+            entry.model_id = Some(model_id.to_owned());
+            entry.sub_provider = sub_provider.map(str::to_owned);
+            if account_changed {
+                entry.resume_handle = None;
+            }
+            if entry
+                .failure
+                .as_ref()
+                .and_then(|f| f.get("code"))
+                .and_then(Value::as_str)
+                == Some("needs_account")
+            {
+                entry.failure = None;
+                if entry.status == "error" {
+                    entry.status = "asleep".to_owned();
+                }
+            }
+            Some(entry.win_id)
+        });
+        let Some(owner_win) = owner_win else {
+            return Ok(false);
+        };
+        self.forward_status(tab).await?;
+        self.notify_window_tabs_changed(owner_win).await?;
+        Ok(true)
     }
 
     // ---- window routing -----------------------------------------------------------------------------------------
