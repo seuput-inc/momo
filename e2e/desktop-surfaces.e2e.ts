@@ -155,8 +155,9 @@ test("@smoke Files panel edits a file in place with Ctrl+S and keeps the edit wh
 		await page.keyboard.press("ControlOrMeta+s");
 		await expect(status).toHaveText("Saved");
 		// Windows writes through a temp file and a rename: the bytes must be exactly what was typed, no CR added.
-		expect(await fs.readFile(path.join(project, "notes.md"), "utf8")).toBe("# Notes\nEdited in Momo\n");
-		await expect(aside.locator("[data-file-meta]")).toContainText("26 B");
+		const edited = "# Notes\nEdited in Momo\n";
+		expect(await fs.readFile(path.join(project, "notes.md"), "utf8")).toBe(edited);
+		await expect(aside.locator("[data-file-meta]")).toContainText(`${Buffer.byteLength(edited, "utf8")} B`);
 		await captureTo(CAPTURES, page, "files-edit");
 
 		await page.keyboard.type("draft");

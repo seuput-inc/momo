@@ -30,7 +30,6 @@ param(
 	[Parameter(Mandatory)] [string] $Out,
 	[string] $NewVersion = '',
 	[string] $FeedScript = '',
-	[int] $FeedPort = 443,
 	[int] $CpuLoad = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -144,20 +143,6 @@ Evidence "WER DontShowUI now: $((Get-ItemProperty -LiteralPath $werKey -ErrorAct
 
 Check (-not (Test-Path -LiteralPath $installDir) -and -not (Get-Entry)) 'the runner starts without an Momo install'
 
-# ---- v0.131.0, as published ---------------------------------------------------------------------------------------------
-$old = Start-Process -FilePath $OldSetup -ArgumentList '/S' -Wait -PassThru
-Evidence "v$OldVersion setup /S exit code $($old.ExitCode)"
-$entry = Get-Entry
-Check ($old.ExitCode -eq 0 -and (Test-Path -LiteralPath $exe)) "v$OldVersion is installed in $installDir"
-Check ($entry -and $entry.DisplayVersion -eq $OldVersion) "the uninstall entry says $OldVersion"
-$oldVersionInfo = Get-ExeVersion
-Evidence "installed exe version $($oldVersionInfo | ConvertTo-Json -Compress)"
-$fileVersionTracks = [bool]($oldVersionInfo -and ($oldVersionInfo.file -like "$OldVersion*" -or $oldVersionInfo.product -like "$OldVersion*"))
-Write-Facts 'before' | Out-Null
-
-New-Item -ItemType Directory -Force -Path $userData | Out-Null
-Set-Content -LiteralPath $canary -Value 'userData before the update'
-
 $noOmp = Join-Path $env:TEMP 'no-omp.cmd'
 $noInstall = Join-Path $env:SystemRoot 'System32\whoami.exe'
 function Start-Old([string[]] $Arguments) {
@@ -174,199 +159,263 @@ function Start-Old([string[]] $Arguments) {
 
 $t0 = Get-Date
 $setup = $null
+$setupProc = $null
+$again = $null
 $setupExit = $null
 $feed = $null
-# A busy computer (a virus scan, a build) slows every thread of the setup, its banner's included; -CpuLoad keeps that many
-# busy loops per logical processor running from the update to the end of the checks.
 $load = @()
-if ($CpuLoad -gt 0) {
-	$load = @(1..([Environment]::ProcessorCount * $CpuLoad) | ForEach-Object { Start-Process -FilePath pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) {}' -WindowStyle Hidden -PassThru })
-	Evidence "CPU load: $($load.Count) busy loops on $([Environment]::ProcessorCount) logical processors"
-}
-$nsTempBefore = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | ForEach-Object Name)
+$hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+$hostsOriginalBytes = $null
+$hostsModified = $false
+$certThumbprint = ''
+$certImported = $false
 
-if ($Mode -eq 'installer') {
-	# The app writes its userData once (the start mark of v0.131.0 itself), then goes: its updater is not what runs here.
-	$first = Start-Old @()
-	$mark = $null
-	for ($i = 0; $i -lt 45 -and $mark.version -ne $OldVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
-	Check ($mark.version -eq $OldVersion) "v$OldVersion started once and wrote app-started.json"
-	Stop-Installed
-	Start-Sleep -Seconds 3
-
-	$pending = Join-Path $env:LOCALAPPDATA 'momo-updater\pending'
-	New-Item -ItemType Directory -Force -Path $pending | Out-Null
-	$package = Join-Path $pending 'momo-windows-setup.exe'
-	Copy-Item -LiteralPath $NewSetup -Destination $package -Force
-	$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
-	Evidence "setup command: $package $($updaterArgs -join ' ')"
-	Add-Snapshot 'before'
-	$t0 = Get-Date
-	$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
-	$null = $setup.Handle
-	$deadline = (Get-Date).AddMinutes(10)
-	while (-not $setup.HasExited -and (Get-Date) -lt $deadline) { Add-Snapshot 'setup running'; Watch-ErrorWindows; Start-Sleep -Seconds 3 }
-	if (-not $setup.HasExited) { Say 'FAILED the setup was still running after 10 minutes'; $script:failures += 'the setup finished in 10 minutes'; Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
-	else { $setupExit = $setup.ExitCode }
-	Evidence "setup exit code $setupExit after $([int]((Get-Date) - $t0).TotalSeconds) s"
-}
-else {
-	Add-Snapshot 'before'
-	if ($FeedScript) {
-		$env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
-		$certDir = Join-Path $env:TEMP 'win-update-real-cert'
-		$feed = Start-Process -FilePath bun -ArgumentList @($FeedScript, '--setup', $NewSetup, '--version', $NewVersion, '--cert-dir', $certDir, '--port', "$FeedPort") -PassThru -RedirectStandardOutput (Join-Path $Out 'feed.log') -RedirectStandardError (Join-Path $Out 'feed.err')
-		for ($i = 0; $i -lt 30 -and -not (Test-Log (Join-Path $Out 'feed.log') '"listening"'); $i++) { Start-Sleep -Seconds 1 }
-		Check (Test-Log (Join-Path $Out 'feed.log') '"listening"') "the stand-in feed listens on 127.0.0.1:$FeedPort"
-		& certutil -addstore -f Root (Join-Path $certDir 'feed-cert.pem') | Out-Null
-		Check ($LASTEXITCODE -eq 0) "the stand-in's certificate is trusted in LocalMachine\Root"
-		Add-Content -LiteralPath (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') -Value "`r`n127.0.0.1 api.github.com"
-		Clear-DnsClientCache
-		# No -SkipCertificateCheck: the system's trust is what the Tauri app's WinHTTP updater uses too.
-		$latest = try { Invoke-RestMethod -Uri 'https://api.github.com/repos/seuput-inc/momo/releases/latest' } catch { Evidence "probe failed: $($_.Exception.Message)"; $null }
-		Check ($latest.tag_name -eq "v$NewVersion") "api.github.com answers from the stand-in through the system's name and trust (latest $($latest.tag_name))"
-		$t0 = Get-Date
-		$null = Start-Old @()
-		Evidence "v$OldVersion launched with its real updater against the stand-in feed offering v$NewVersion"
-	} else {
-		$t0 = Get-Date
-		$null = Start-Old @()
-		Evidence "v$OldVersion launched with its real updater against GitHub's real feed, whose latest release must be v$NewVersion"
-	}
-	# The app's updater checks, downloads, counts down, starts the setup and quits; the setup then runs on its own.
-	$seen = $false
-	$setupProc = $null
-	$deadline = (Get-Date).AddMinutes(25)
-	$tick = 0
-	while ((Get-Date) -lt $deadline) {
-		$running = @(Get-Process -Name 'momo-windows-setup' -ErrorAction SilentlyContinue)
-		if ($running.Count) {
-			$seen = $true
-			# A handle opened while it runs keeps the exit code readable after it ends (the updater started it, not this script).
-			if (-not $setupProc) { $setupProc = $running[0]; $null = $setupProc.Handle }
-		} elseif ($seen) { break }
-		if ($seen -or $tick % 5 -eq 0) { Add-Snapshot $(if ($seen) { 'setup running' } else { 'waiting for the updater' }) }
-		if ($seen) { Watch-ErrorWindows }
-		$tick++
-		Start-Sleep -Seconds 3
-	}
-	Check $seen "v$OldVersion's own updater started the setup within 25 minutes"
-	Evidence "the setup ran from second $([int]((Get-Date) - $t0).TotalSeconds) of the wait"
-	if ($setupProc -and $setupProc.HasExited) { $setupExit = $setupProc.ExitCode }
-	Evidence "setup exit code $setupExit (started by v$OldVersion's updater, which does not read it)"
-}
-
-# ---- whether a crash of the setup shows the person anything ---------------------------------------------------------------
-Start-Sleep -Seconds 5
-Watch-ErrorWindows
-$errorWindows = Get-ErrorWindows
-Evidence "error windows on screen now: $(if ($errorWindows.Count) { $errorWindows -join '; ' } else { 'none' }); seen while the setup ran: $(if ($script:errorSeen) { $script:errorSeen } else { 'none' })"
-Check (-not $script:errorSeen -and $errorWindows.Count -eq 0) 'no Windows error window appeared during or after the update'
-Evidence "WerFault processes: $(@(Get-Process -Name WerFault, WerFaultSecure -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) pid $($_.Id) window '$($_.MainWindowTitle)'" }) -join '; ')"
-Evidence "interactive desktop: session $((Get-Process -Id $PID).SessionId), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
-foreach ($key in 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting', 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting') {
-	$wer = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-	Evidence "WER setting ${key}: DontShowUI=$($wer.DontShowUI) Disabled=$($wer.Disabled) DontSendAdditionalData=$($wer.DontSendAdditionalData)"
-}
-$werOut = Join-Path $Out 'wer'
-New-Item -ItemType Directory -Force -Path $werOut | Out-Null
-$werReports = @(foreach ($root in "$env:LOCALAPPDATA\Microsoft\Windows\WER", "$env:ProgramData\Microsoft\Windows\WER") {
-		foreach ($kind in 'ReportArchive', 'ReportQueue') {
-			Get-ChildItem -LiteralPath (Join-Path $root $kind) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'momo|Momo' }
-		}
-	})
-foreach ($report in $werReports) {
-	Copy-Item -LiteralPath (Join-Path $report.FullName 'Report.wer') -Destination (Join-Path $werOut "$($report.Parent.Name)-$($report.Name).wer") -ErrorAction SilentlyContinue
-}
-Evidence "WER reports: $(if ($werReports.Count) { ($werReports | ForEach-Object { "$($_.Parent.Name)\$($_.Name)" }) -join '; ' } else { 'none' })"
-$crashEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $t0; Id = 1000, 1001 } -ErrorAction SilentlyContinue |
-		Where-Object { $_.Message -match 'momo-windows-setup' })
-$crashEvents | Select-Object TimeCreated, ProviderName, Id, Message | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $werOut 'events-1000-1001.json')
-Evidence "setup crash events: 1000 x$(@($crashEvents | Where-Object Id -eq 1000).Count), 1001 x$(@($crashEvents | Where-Object Id -eq 1001).Count)"
-Save-Screen 'screen-after.png'
-
-# ---- what the person would see -------------------------------------------------------------------------------------------
-# A setup that succeeded waited for app-started.json itself, so this is only a grace for the old app's restore path.
-$mark = $null
-for ($i = 0; $i -lt 30 -and $mark.version -ne $NewVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
-if ($Mode -eq 'feed') {
-	$updateLog = Join-Path $userData 'logs\gui-runtime.jsonl'
-	for ($i = 0; $i -lt 30 -and -not (Test-Log $updateLog '"event":"result"'); $i++) { Start-Sleep -Seconds 2 }
-}
-Add-Snapshot 'after'
-Start-Sleep -Seconds 5
-Add-Snapshot 'after +5 s'
-
-Write-Facts 'after' | Out-Null
-$entry = Get-Entry
-$setupText = if (Test-Path -LiteralPath $setupLog) { Get-Content -Raw -LiteralPath $setupLog } else { '' }
-$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -like "$installDir*" })
-$runningNode = @(Get-Snapshot | Where-Object { $_.name -eq 'node.exe' -and $_.path -like "$installDir*" })
-$runningWebView = @(Get-Snapshot | Where-Object { $_.name -eq 'msedgewebview2.exe' })
-Evidence "after: Momo.exe processes $($runningApp.Count), node.exe from the install $($runningNode.Count), msedgewebview2.exe $($runningWebView.Count)"
-Evidence "after: uninstall entry $($entry.DisplayVersion), exe $((Get-ExeVersion) | ConvertTo-Json -Compress), shortcuts $((Get-Shortcuts) | ConvertTo-Json -Compress -Depth 3)"
-Evidence "after: app-started.json $((Get-Content -Raw -LiteralPath (Join-Path $userData 'app-started.json') -ErrorAction SilentlyContinue))"
-Evidence "after: setup log: $($setupText.Trim() -replace '\s*\r?\n\s*', ' | ')"
-
-Check ($entry -and $entry.DisplayVersion -eq $NewVersion) "the uninstall entry says $NewVersion (Settings > Apps)"
-$newVersionInfo = Get-ExeVersion
-if ($fileVersionTracks) {
-	Check ($newVersionInfo -and ($newVersionInfo.file -like "$NewVersion*" -or $newVersionInfo.product -like "$NewVersion*")) "Momo.exe's file version is $NewVersion"
-} else { Evidence "Momo.exe's file version did not track the app version in v$OldVersion; not asserted" }
-Check ($mark.version -eq $NewVersion) "app-started.json names $NewVersion (the new app's first page loaded)"
-Check ($setupText -notmatch 'incomplete|start-failed|putting the old app back') 'the setup log has no incomplete, start-failed or rollback line'
-Check ($setupText -notmatch 'banner: SpiderBanner.dll was not pinned') "the setup pinned electron-builder's banner plugin (installer.nsh ompPinBanner)"
-Check (-not (Test-Path -LiteralPath (Join-Path $userData 'update-start-failed.json'))) 'no update-start-failed.json'
-Check (-not (Test-Path -LiteralPath "$installDir.move-backup")) 'no .move-backup folder is left beside the install'
-Check (Test-Path -LiteralPath $canary) 'userData is kept (the canary file written before the update is there)'
-Check ($runningApp.Count -gt 0) 'Momo.exe of the install is running after the update'
-if ($Mode -eq 'installer') {
-	Check ($setupExit -eq 0) 'the setup exited 0'
-	# The pinned banner plugin keeps this setup's %TEMP%\ns*.tmp; the next setup removes exactly the folder recorded in
-	# userData (installer.nsh ompPinBanner). A second run of the same setup, as the next update would, must take it away.
-	$record = Join-Path $userData 'setup-banner-dir.txt'
-	$first = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
-	Evidence "banner folder recorded by the update: '$first' ($(@(Get-ChildItem -LiteralPath $first -Force -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '))"
-	Check ($first -and (Test-Path -LiteralPath (Join-Path $first 'SpiderBanner.dll'))) 'the update recorded its banner folder, which holds SpiderBanner.dll'
-	$again = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
-	$null = $again.Handle
-	if (-not $again.WaitForExit(600000)) { Stop-Process -Id $again.Id -Force -ErrorAction SilentlyContinue }
-	$second = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
-	Evidence "a second run of the setup exited $($again.ExitCode) and recorded '$second'"
-	Check ($again.ExitCode -eq 0) 'a second run of the setup exited 0'
-	Check ($second -and $second -ne $first) 'the second run recorded its own banner folder'
-	Check (-not (Test-Path -LiteralPath $first)) "the second run removed the first run's banner folder"
-}
-else {
-	$rows = Get-UpdateRows
-	$events = @($rows | ForEach-Object { "$($_.message) $($_.details.event)".Trim() })
-	foreach ($wanted in 'check found', 'download verified', 'swap helper', 'swap result') { Check ($events -contains $wanted) "the update log has `"$wanted`"" }
-	$result = $rows | Where-Object { $_.message -eq 'swap' -and $_.details.event -eq 'result' } | Select-Object -Last 1
-	Check ($result.details.outcome -eq 'installed') "the new app logged swap result outcome installed (got '$($result.details.outcome)')"
-	Check (-not ($rows | Where-Object { $_.details.outcome -eq 'rolled back' })) 'no `swap result` says rolled back'
-}
-
-# ---- everything the run left ---------------------------------------------------------------------------------------------
-Save-Text $setupLog 'momo-setup.log'
-Save-Text (Join-Path $userData 'update-start-failed.json') 'update-start-failed.json'
-Save-Text (Join-Path $userData 'app-started.json') 'app-started.json'
-Save-Text (Join-Path $userData 'update-install.json') 'update-install.json'
-Save-Text (Join-Path $userData 'tauri-shell.jsonl') 'tauri-shell.jsonl' 4000
-Save-Text (Join-Path $userData 'tauri-local-storage-import.json') 'tauri-local-storage-import.json'
-Save-Text (Join-Path $userData 'logs\gui-runtime.jsonl') 'gui-runtime.jsonl' 4000
-if ($feed) { Save-Text (Join-Path $Out 'feed.log') 'feed-requests.log' }
-Get-ChildItem -LiteralPath $userData -Recurse -Depth 2 -Force -ErrorAction SilentlyContinue | Select-Object -First 400 -ExpandProperty FullName |
-	Set-Content -LiteralPath (Join-Path $Out 'userdata-tree.txt')
 try {
-	Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $t0; Level = 1, 2, 3 } -ErrorAction Stop |
-		Where-Object { $_.Message -match 'Momo|msedgewebview2|node\.exe|momo' } | Select-Object -First 30 TimeCreated, ProviderName, Id, Message |
-		ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Out 'application-events.json')
-} catch { Say "note: no Application-log errors for the apps ($($_.Exception.Message))" }
+	# ---- v0.131.0, as published ---------------------------------------------------------------------------------------------
+	$old = Start-Process -FilePath $OldSetup -ArgumentList '/S' -Wait -PassThru
+	Evidence "v$OldVersion setup /S exit code $($old.ExitCode)"
+	$entry = Get-Entry
+	Check ($old.ExitCode -eq 0 -and (Test-Path -LiteralPath $exe)) "v$OldVersion is installed in $installDir"
+	Check ($entry -and $entry.DisplayVersion -eq $OldVersion) "the uninstall entry says $OldVersion"
+	$oldVersionInfo = Get-ExeVersion
+	Evidence "installed exe version $($oldVersionInfo | ConvertTo-Json -Compress)"
+	$fileVersionTracks = [bool]($oldVersionInfo -and ($oldVersionInfo.file -like "$OldVersion*" -or $oldVersionInfo.product -like "$OldVersion*"))
+	Write-Facts 'before' | Out-Null
 
-$nsTempLeft = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $nsTempBefore })
-Evidence "setup temp folders left in %TEMP%: $(if ($nsTempLeft.Count) { ($nsTempLeft | ForEach-Object { "$($_.Name) [$((Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')]" }) -join '; ' } else { 'none' })"
-$load | Stop-Process -Force -ErrorAction SilentlyContinue
-Stop-Installed
-if ($feed -and -not $feed.HasExited) { Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue }
+	New-Item -ItemType Directory -Force -Path $userData | Out-Null
+	Set-Content -LiteralPath $canary -Value 'userData before the update'
+
+	# A busy computer (a virus scan, a build) slows every thread of the setup, its banner's included; -CpuLoad keeps that many
+	# busy loops per logical processor running from the update to the end of the checks.
+	if ($CpuLoad -gt 0) {
+		foreach ($n in 1..([Environment]::ProcessorCount * $CpuLoad)) {
+			$load += Start-Process -FilePath pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) {}' -WindowStyle Hidden -PassThru
+		}
+		Evidence "CPU load: $($load.Count) busy loops on $([Environment]::ProcessorCount) logical processors"
+	}
+	$nsTempBefore = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | ForEach-Object Name)
+
+	if ($Mode -eq 'installer') {
+		# The app writes its userData once (the start mark of v0.131.0 itself), then goes: its updater is not what runs here.
+		$first = Start-Old @()
+		$mark = $null
+		for ($i = 0; $i -lt 45 -and $mark.version -ne $OldVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
+		Check ($mark.version -eq $OldVersion) "v$OldVersion started once and wrote app-started.json"
+		Stop-Installed
+		Start-Sleep -Seconds 3
+
+		$pending = Join-Path $env:LOCALAPPDATA 'momo-updater\pending'
+		New-Item -ItemType Directory -Force -Path $pending | Out-Null
+		$package = Join-Path $pending 'momo-windows-setup.exe'
+		Copy-Item -LiteralPath $NewSetup -Destination $package -Force
+		$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
+		Evidence "setup command: $package $($updaterArgs -join ' ')"
+		Add-Snapshot 'before'
+		$t0 = Get-Date
+		$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
+		$null = $setup.Handle
+		$deadline = (Get-Date).AddMinutes(10)
+		while (-not $setup.HasExited -and (Get-Date) -lt $deadline) { Add-Snapshot 'setup running'; Watch-ErrorWindows; Start-Sleep -Seconds 3 }
+		if (-not $setup.HasExited) { Say 'FAILED the setup was still running after 10 minutes'; $script:failures += 'the setup finished in 10 minutes'; Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
+		else { $setupExit = $setup.ExitCode }
+		Evidence "setup exit code $setupExit after $([int]((Get-Date) - $t0).TotalSeconds) s"
+	}
+	else {
+		Add-Snapshot 'before'
+		if ($FeedScript) {
+			$env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
+			$certDir = Join-Path $env:TEMP 'win-update-real-cert'
+			$certPath = Join-Path $certDir 'feed-cert.pem'
+			$feed = Start-Process -FilePath bun -ArgumentList @($FeedScript, '--setup', $NewSetup, '--version', $NewVersion, '--cert-dir', $certDir, '--port', '443') -PassThru -RedirectStandardOutput (Join-Path $Out 'feed.log') -RedirectStandardError (Join-Path $Out 'feed.err')
+			for ($i = 0; $i -lt 30 -and -not (Test-Log (Join-Path $Out 'feed.log') '"listening"'); $i++) { Start-Sleep -Seconds 1 }
+			Check (Test-Log (Join-Path $Out 'feed.log') '"listening"') 'the stand-in feed listens on 127.0.0.1:443'
+			if (Test-Path -LiteralPath $certPath) {
+				$certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certPath)
+				try { $certThumbprint = $certObj.Thumbprint } finally { $certObj.Dispose() }
+			}
+			$certImported = $true
+			& certutil -addstore -f Root $certPath | Out-Null
+			Check ($LASTEXITCODE -eq 0) "the stand-in's certificate is trusted in LocalMachine\Root"
+			if (Test-Path -LiteralPath $hostsPath) {
+				$hostsOriginalBytes = [System.IO.File]::ReadAllBytes($hostsPath)
+			}
+			$hostsModified = $true
+			Add-Content -LiteralPath $hostsPath -Value "`r`n127.0.0.1 api.github.com"
+			Clear-DnsClientCache
+			# No -SkipCertificateCheck: the system's trust is what the Tauri app's WinHTTP updater uses too.
+			$latest = try { Invoke-RestMethod -Uri 'https://api.github.com/repos/seuput-inc/momo/releases/latest' } catch { Evidence "probe failed: $($_.Exception.Message)"; $null }
+			Check ($latest.tag_name -eq "v$NewVersion") "api.github.com answers from the stand-in through the system's name and trust (latest $($latest.tag_name))"
+			$t0 = Get-Date
+			$null = Start-Old @()
+			Evidence "v$OldVersion launched with its real updater against the stand-in feed offering v$NewVersion"
+		} else {
+			$t0 = Get-Date
+			$null = Start-Old @()
+			Evidence "v$OldVersion launched with its real updater against GitHub's real feed, whose latest release must be v$NewVersion"
+		}
+		# The app's updater checks, downloads, counts down, starts the setup and quits; the setup then runs on its own.
+		$seen = $false
+		$deadline = (Get-Date).AddMinutes(25)
+		$tick = 0
+		while ((Get-Date) -lt $deadline) {
+			$running = @(Get-Process -Name 'momo-windows-setup' -ErrorAction SilentlyContinue)
+			if ($running.Count) {
+				$seen = $true
+				# A handle opened while it runs keeps the exit code readable after it ends (the updater started it, not this script).
+				if (-not $setupProc) { $setupProc = $running[0]; $null = $setupProc.Handle }
+			} elseif ($seen) { break }
+			if ($seen -or $tick % 5 -eq 0) { Add-Snapshot $(if ($seen) { 'setup running' } else { 'waiting for the updater' }) }
+			if ($seen) { Watch-ErrorWindows }
+			$tick++
+			Start-Sleep -Seconds 3
+		}
+		Check $seen "v$OldVersion's own updater started the setup within 25 minutes"
+		Evidence "the setup ran from second $([int]((Get-Date) - $t0).TotalSeconds) of the wait"
+		if ($setupProc -and $setupProc.HasExited) { $setupExit = $setupProc.ExitCode }
+		Evidence "setup exit code $setupExit (started by v$OldVersion's updater, which does not read it)"
+	}
+
+	# ---- whether a crash of the setup shows the person anything ---------------------------------------------------------------
+	Start-Sleep -Seconds 5
+	Watch-ErrorWindows
+	$errorWindows = Get-ErrorWindows
+	Evidence "error windows on screen now: $(if ($errorWindows.Count) { $errorWindows -join '; ' } else { 'none' }); seen while the setup ran: $(if ($script:errorSeen) { $script:errorSeen } else { 'none' })"
+	Check (-not $script:errorSeen -and $errorWindows.Count -eq 0) 'no Windows error window appeared during or after the update'
+	Evidence "WerFault processes: $(@(Get-Process -Name WerFault, WerFaultSecure -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) pid $($_.Id) window '$($_.MainWindowTitle)'" }) -join '; ')"
+	Evidence "interactive desktop: session $((Get-Process -Id $PID).SessionId), explorer $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+	foreach ($key in 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting', 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting') {
+		$wer = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+		Evidence "WER setting ${key}: DontShowUI=$($wer.DontShowUI) Disabled=$($wer.Disabled) DontSendAdditionalData=$($wer.DontSendAdditionalData)"
+	}
+	$werOut = Join-Path $Out 'wer'
+	New-Item -ItemType Directory -Force -Path $werOut | Out-Null
+	$werReports = @(foreach ($root in "$env:LOCALAPPDATA\Microsoft\Windows\WER", "$env:ProgramData\Microsoft\Windows\WER") {
+			foreach ($kind in 'ReportArchive', 'ReportQueue') {
+				Get-ChildItem -LiteralPath (Join-Path $root $kind) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'momo|Momo' }
+			}
+		})
+	foreach ($report in $werReports) {
+		Copy-Item -LiteralPath (Join-Path $report.FullName 'Report.wer') -Destination (Join-Path $werOut "$($report.Parent.Name)-$($report.Name).wer") -ErrorAction SilentlyContinue
+	}
+	Evidence "WER reports: $(if ($werReports.Count) { ($werReports | ForEach-Object { "$($_.Parent.Name)\$($_.Name)" }) -join '; ' } else { 'none' })"
+	$crashEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $t0; Id = 1000, 1001 } -ErrorAction SilentlyContinue |
+			Where-Object { $_.Message -match 'momo-windows-setup' })
+	$crashEvents | Select-Object TimeCreated, ProviderName, Id, Message | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $werOut 'events-1000-1001.json')
+	Evidence "setup crash events: 1000 x$(@($crashEvents | Where-Object Id -eq 1000).Count), 1001 x$(@($crashEvents | Where-Object Id -eq 1001).Count)"
+	Save-Screen 'screen-after.png'
+
+	# ---- what the person would see -------------------------------------------------------------------------------------------
+	# A setup that succeeded waited for app-started.json itself, so this is only a grace for the old app's restore path.
+	$mark = $null
+	for ($i = 0; $i -lt 30 -and $mark.version -ne $NewVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
+	if ($Mode -eq 'feed') {
+		$updateLog = Join-Path $userData 'logs\gui-runtime.jsonl'
+		for ($i = 0; $i -lt 30 -and -not (Test-Log $updateLog '"event":"result"'); $i++) { Start-Sleep -Seconds 2 }
+	}
+	Add-Snapshot 'after'
+	Start-Sleep -Seconds 5
+	Add-Snapshot 'after +5 s'
+
+	Write-Facts 'after' | Out-Null
+	$entry = Get-Entry
+	$setupText = if (Test-Path -LiteralPath $setupLog) { Get-Content -Raw -LiteralPath $setupLog } else { '' }
+	$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -like "$installDir*" })
+	$runningNode = @(Get-Snapshot | Where-Object { $_.name -eq 'node.exe' -and $_.path -like "$installDir*" })
+	$runningWebView = @(Get-Snapshot | Where-Object { $_.name -eq 'msedgewebview2.exe' })
+	Evidence "after: Momo.exe processes $($runningApp.Count), node.exe from the install $($runningNode.Count), msedgewebview2.exe $($runningWebView.Count)"
+	Evidence "after: uninstall entry $($entry.DisplayVersion), exe $((Get-ExeVersion) | ConvertTo-Json -Compress), shortcuts $((Get-Shortcuts) | ConvertTo-Json -Compress -Depth 3)"
+	Evidence "after: app-started.json $((Get-Content -Raw -LiteralPath (Join-Path $userData 'app-started.json') -ErrorAction SilentlyContinue))"
+	Evidence "after: setup log: $($setupText.Trim() -replace '\s*\r?\n\s*', ' | ')"
+
+	Check ($entry -and $entry.DisplayVersion -eq $NewVersion) "the uninstall entry says $NewVersion (Settings > Apps)"
+	$newVersionInfo = Get-ExeVersion
+	if ($fileVersionTracks) {
+		Check ($newVersionInfo -and ($newVersionInfo.file -like "$NewVersion*" -or $newVersionInfo.product -like "$NewVersion*")) "Momo.exe's file version is $NewVersion"
+	} else { Evidence "Momo.exe's file version did not track the app version in v$OldVersion; not asserted" }
+	Check ($mark.version -eq $NewVersion) "app-started.json names $NewVersion (the new app's first page loaded)"
+	Check ($setupText -notmatch 'incomplete|start-failed|putting the old app back') 'the setup log has no incomplete, start-failed or rollback line'
+	Check ($setupText -notmatch 'banner: SpiderBanner.dll was not pinned') "the setup pinned electron-builder's banner plugin (installer.nsh ompPinBanner)"
+	Check (-not (Test-Path -LiteralPath (Join-Path $userData 'update-start-failed.json'))) 'no update-start-failed.json'
+	Check (-not (Test-Path -LiteralPath "$installDir.move-backup")) 'no .move-backup folder is left beside the install'
+	Check (Test-Path -LiteralPath $canary) 'userData is kept (the canary file written before the update is there)'
+	Check ($runningApp.Count -gt 0) 'Momo.exe of the install is running after the update'
+	if ($Mode -eq 'installer') {
+		Check ($setupExit -eq 0) 'the setup exited 0'
+		# The pinned banner plugin keeps this setup's %TEMP%\ns*.tmp; the next setup removes exactly the folder recorded in
+		# userData (installer.nsh ompPinBanner). A second run of the same setup, as the next update would, must take it away.
+		$record = Join-Path $userData 'setup-banner-dir.txt'
+		$first = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
+		Evidence "banner folder recorded by the update: '$first' ($(@(Get-ChildItem -LiteralPath $first -Force -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '))"
+		Check ($first -and (Test-Path -LiteralPath (Join-Path $first 'SpiderBanner.dll'))) 'the update recorded its banner folder, which holds SpiderBanner.dll'
+		$again = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
+		$null = $again.Handle
+		if (-not $again.WaitForExit(600000)) { Stop-Process -Id $again.Id -Force -ErrorAction SilentlyContinue }
+		$second = if (Test-Path -LiteralPath $record) { (Get-Content -Raw -LiteralPath $record).Trim() } else { '' }
+		Evidence "a second run of the setup exited $($again.ExitCode) and recorded '$second'"
+		Check ($again.ExitCode -eq 0) 'a second run of the setup exited 0'
+		Check ($second -and $second -ne $first) 'the second run recorded its own banner folder'
+		Check (-not (Test-Path -LiteralPath $first)) "the second run removed the first run's banner folder"
+	}
+	else {
+		$rows = Get-UpdateRows
+		$events = @($rows | ForEach-Object { "$($_.message) $($_.details.event)".Trim() })
+		foreach ($wanted in 'check found', 'download verified', 'swap helper', 'swap result') { Check ($events -contains $wanted) "the update log has `"$wanted`"" }
+		$result = $rows | Where-Object { $_.message -eq 'swap' -and $_.details.event -eq 'result' } | Select-Object -Last 1
+		Check ($result.details.outcome -eq 'installed') "the new app logged swap result outcome installed (got '$($result.details.outcome)')"
+		Check (-not ($rows | Where-Object { $_.details.outcome -eq 'rolled back' })) 'no `swap result` says rolled back'
+	}
+
+	# ---- everything the run left ---------------------------------------------------------------------------------------------
+	Save-Text $setupLog 'momo-setup.log'
+	Save-Text (Join-Path $userData 'update-start-failed.json') 'update-start-failed.json'
+	Save-Text (Join-Path $userData 'app-started.json') 'app-started.json'
+	Save-Text (Join-Path $userData 'update-install.json') 'update-install.json'
+	Save-Text (Join-Path $userData 'tauri-shell.jsonl') 'tauri-shell.jsonl' 4000
+	Save-Text (Join-Path $userData 'tauri-local-storage-import.json') 'tauri-local-storage-import.json'
+	Save-Text (Join-Path $userData 'logs\gui-runtime.jsonl') 'gui-runtime.jsonl' 4000
+	if ($feed) { Save-Text (Join-Path $Out 'feed.log') 'feed-requests.log' }
+	Get-ChildItem -LiteralPath $userData -Recurse -Depth 2 -Force -ErrorAction SilentlyContinue | Select-Object -First 400 -ExpandProperty FullName |
+		Set-Content -LiteralPath (Join-Path $Out 'userdata-tree.txt')
+	try {
+		Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $t0; Level = 1, 2, 3 } -ErrorAction Stop |
+			Where-Object { $_.Message -match 'Momo|msedgewebview2|node\.exe|momo' } | Select-Object -First 30 TimeCreated, ProviderName, Id, Message |
+			ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Out 'application-events.json')
+	} catch { Say "note: no Application-log errors for the apps ($($_.Exception.Message))" }
+
+	$nsTempLeft = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $nsTempBefore })
+	Evidence "setup temp folders left in %TEMP%: $(if ($nsTempLeft.Count) { ($nsTempLeft | ForEach-Object { "$($_.Name) [$((Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')]" }) -join '; ' } else { 'none' })"
+} finally {
+	foreach ($proc in @($load) + @($setup, $setupProc, $again, $feed)) {
+		if ($proc) {
+			try {
+				if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+			} catch {}
+		}
+	}
+	try { Stop-Installed } catch {}
+	if ($hostsModified) {
+		try {
+			if ($null -ne $hostsOriginalBytes) {
+				[System.IO.File]::WriteAllBytes($hostsPath, $hostsOriginalBytes)
+			} else {
+				Remove-Item -LiteralPath $hostsPath -Force -ErrorAction SilentlyContinue
+			}
+			Clear-DnsClientCache -ErrorAction SilentlyContinue
+		} catch {
+			Say "note: could not restore hosts file: $($_.Exception.Message)"
+		}
+		$hostsModified = $false
+	}
+	if ($certImported -and $certThumbprint) {
+		try {
+			if (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$certThumbprint" -ErrorAction SilentlyContinue) {
+				& certutil -delstore Root $certThumbprint | Out-Null
+			}
+		} catch {
+			Say "note: could not remove stand-in certificate ${certThumbprint}: $($_.Exception.Message)"
+		}
+		$certImported = $false
+	}
+}
 if ($script:failures.Count) { Say "RESULT: FAILED ($($script:failures.Count)): $($script:failures -join '; ')"; exit 1 }
 Say 'RESULT: ok'

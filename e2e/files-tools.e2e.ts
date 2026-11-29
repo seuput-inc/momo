@@ -249,9 +249,10 @@ for (const [language, theme] of variants([
 			await expect(status).toHaveText(label.unsaved);
 			await page.keyboard.press("ControlOrMeta+s");
 			await expect(status).toHaveText(label.saved);
-			expect(await fs.readFile(path.join(project, "notes.md"), "utf8")).toBe("# Changed on disk\nEdited in Momo\n");
-			// The header's size follows the save (36 bytes now), not the 18 the file had when it was opened.
-			await expect(aside.locator("[data-file-meta]")).toContainText("36 B");
+			const edited = "# Changed on disk\nEdited in Momo\n";
+			expect(await fs.readFile(path.join(project, "notes.md"), "utf8")).toBe(edited);
+			// The header's size follows the save (33 bytes now), not the 18 the file had when it was opened.
+			await expect(aside.locator("[data-file-meta]")).toContainText(`${Buffer.byteLength(edited, "utf8")} B`);
 			await capture("files-edit");
 			await page.keyboard.type("draft");
 			await fs.writeFile(path.join(project, "notes.md"), "# Someone else\n");

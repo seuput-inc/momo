@@ -234,12 +234,40 @@ describe("win-update-real.ps1", () => {
 		expect(script).toContain("$updaterArgs = @('--updated', '--force-run', \"--package-file=$package\")");
 		expect(script).toContain("momo-updater\\pending");
 		expect(script).not.toMatch(/\$updaterArgs = [^\n]*\/S/);
-		// Tauri's WinHTTP updater ignores Chromium flags; feed mode must use system trust + hosts override on port 443.
-		expect(script).toContain("[int] $FeedPort = 443");
+		// Tauri's WinHTTP updater ignores Chromium flags; feed mode must bind HTTPS port 443 consistently
+		// (no mismatched custom -FeedPort parameter) with system Root trust + hosts override.
+		expect(script).not.toContain("$FeedPort");
+		expect(script).toContain("'--port', '443'");
+		expect(script).toContain("https://api.github.com/repos/seuput-inc/momo/releases/latest");
 		expect(script).toContain("certutil -addstore -f Root");
 		expect(script).toContain("127.0.0.1 api.github.com");
 		expect(script).not.toContain("--host-resolver-rules");
 		expect(script).not.toContain("--ignore-certificate-errors");
+	});
+
+	it("restores hosts, removes the stand-in Root certificate, and stops spawned processes in a top-level finally block", () => {
+		const script = read("scripts/shell-move/win-update-real.ps1");
+		// Compute thumbprint from the PEM and snapshot original hosts bytes before mutating system state.
+		expect(script).toMatch(
+			/X509Certificate2\(\$certPath\)[\s\S]*\$certThumbprint = \$certObj\.Thumbprint[\s\S]*\$certImported = \$true[\s\S]*& certutil -addstore -f Root \$certPath/,
+		);
+		expect(script).toMatch(
+			/\$hostsOriginalBytes = \[System\.IO\.File\]::ReadAllBytes\(\$hostsPath\)[\s\S]*\$hostsModified = \$true[\s\S]*Add-Content -LiteralPath \$hostsPath/,
+		);
+		// Wrap the lifecycle in top-level try/finally and assert every cleanup step lives inside that finally block.
+		const finallyMatch = script.match(
+			/\ntry \{\n[\s\S]*\n\} finally \{\n([\s\S]*?)\n\}\nif \(\$script:failures\.Count\)/,
+		);
+		expect(finallyMatch).not.toBeNull();
+		const finallyBody = finallyMatch?.[1] ?? "";
+		expect(finallyBody).toContain("Stop-Process -Id $proc.Id -Force");
+		expect(finallyBody).toContain("@($load) + @($setup, $setupProc, $again, $feed)");
+		expect(finallyBody).toContain("Stop-Installed");
+		expect(finallyBody).toContain("[System.IO.File]::WriteAllBytes($hostsPath, $hostsOriginalBytes)");
+		expect(finallyBody).toContain("Clear-DnsClientCache");
+		expect(finallyBody).toContain("$hostsModified = $false");
+		expect(finallyBody).toContain("certutil -delstore Root $certThumbprint");
+		expect(finallyBody).toContain("$certImported = $false");
 	});
 });
 
