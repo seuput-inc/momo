@@ -2240,7 +2240,7 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		},
 	);
-	registerGithubAuthIpc(ipc, githubAuthService);
+	registerGithubAuthIpc(githubAuthService);
 	// A scheduled run starts new agent work: it waits like any while this computer's memory is in danger.
 	const launchScheduledRun = ompRunLauncher({
 		omp: systemOmp,
@@ -2713,7 +2713,7 @@ const appStartup = app.whenReady().then(async () => {
 		},
 	});
 	diskCare = care;
-	registerDiskCareIpc(ipc, care);
+	registerDiskCareIpc(care);
 	void care.start();
 
 	// A composer draft's pictures, per device, until the draft drops them (draft-pictures.ts; IPC runs directly in momo-core).

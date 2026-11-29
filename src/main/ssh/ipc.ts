@@ -2,7 +2,6 @@ import { app, BrowserWindow } from "electron";
 import { SSH_TOOLS_PROMPT, SSH_TOOLS_STATE } from "../../shared/ssh-tools";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
-import type { IpcRegistry } from "../web/ipc-registry";
 import { SshTools } from "./service";
 
 let shared: SshTools | null = null;
@@ -19,7 +18,7 @@ export function sshTerminalCommand(target: unknown): Promise<{ bin: string; args
 }
 
 /** Settings › SSH tools for every window; saved forwards start again right away (C151 restore). */
-export function registerSshToolsIpc(_ipc: IpcRegistry): void {
+export function registerSshToolsIpc(): void {
 	const tools = new SshTools({
 		userData: app.getPath("userData"),
 		broadcast: (kind, data) => {

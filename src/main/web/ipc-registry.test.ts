@@ -119,6 +119,40 @@ describe("IpcRegistry", () => {
 			[-1, false],
 		]);
 	});
+
+	it("runs fallback in production and dispatches to a runtime ipcMain override when installed", async () => {
+		const overrides = new Map<string, Listener>();
+		const ipc = new IpcRegistry({
+			handle: (channel, listener) => {
+				if (overrides.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
+				overrides.set(channel, listener as Listener);
+			},
+			on: () => {},
+			hasHandler: channel => overrides.has(channel),
+			dispatchInvoke: async (event, channel, args) => {
+				const fn = overrides.get(channel);
+				if (!fn) throw new Error(`No handler registered for '${channel}'`);
+				return fn(event, ...args);
+			},
+		});
+		const fallback = vi.fn(() => "real-answer");
+		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+			"real-answer",
+		);
+		expect(fallback).toHaveBeenCalledTimes(1);
+
+		overrides.set("prefs:get", (_event, payload) => ({ intercepted: payload }));
+		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toEqual({
+			intercepted: { key: "fontSize" },
+		});
+		expect(fallback).toHaveBeenCalledTimes(1);
+
+		overrides.delete("prefs:get");
+		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+			"real-answer",
+		);
+		expect(fallback).toHaveBeenCalledTimes(2);
+	});
 });
 
 /** The core's plumbing channels (`crates/core/src/ipc`), added alongside `IPC_POLICY` for test runs. */

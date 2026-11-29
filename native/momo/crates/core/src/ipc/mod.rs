@@ -567,6 +567,10 @@ const OWNED: &[Owned] = &[
         handler: crate::prefs::ipc::ipc_default_browser_status,
     },
     Owned {
+        channel: "prefs:get",
+        handler: crate::prefs::ipc::ipc_get,
+    },
+    Owned {
         channel: "prefs:get-launch-profile",
         handler: crate::prefs::ipc::ipc_get_launch_profile,
     },
@@ -577,6 +581,14 @@ const OWNED: &[Owned] = &[
     Owned {
         channel: "prefs:mac-permissions-status",
         handler: crate::prefs::ipc::ipc_mac_permissions_status,
+    },
+    Owned {
+        channel: "prefs:set",
+        handler: crate::prefs::ipc::ipc_set,
+    },
+    Owned {
+        channel: "prefs:update-launch-profile",
+        handler: crate::prefs::ipc::ipc_update_launch_profile,
     },
     Owned {
         channel: "prefs:update-sidebar",
@@ -839,6 +851,10 @@ const OWNED: &[Owned] = &[
         handler: sidecar::ipc_default_workspace,
     },
     Owned {
+        channel: "sidecar:restart",
+        handler: sidecar::ipc_restart,
+    },
+    Owned {
         channel: "sidecar:select-project",
         handler: sidecar::ipc_select_project,
     },
@@ -875,8 +891,16 @@ const OWNED: &[Owned] = &[
         handler: crate::procs::ipc::ipc_system_info,
     },
     Owned {
+        channel: "system:notify",
+        handler: crate::procs::ipc::ipc_system_notify,
+    },
+    Owned {
         channel: "system:notify-test",
         handler: crate::procs::ipc::ipc_system_notify_test,
+    },
+    Owned {
+        channel: "system:open-external",
+        handler: crate::procs::ipc::ipc_system_open_external,
     },
     Owned {
         channel: "system:open-path",

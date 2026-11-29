@@ -1129,6 +1129,28 @@ describe("ipcMain with main's IpcRegistry", () => {
 		]);
 	});
 
+	it("supports runtime ipcMain test overrides on core-routed channels via IpcRegistry.runOrOverride", async () => {
+		const { BrowserWindow, ipcMain } = electron;
+		const win = new BrowserWindow({});
+		const registry = new IpcRegistry(ipcMain as never);
+		const caller = { win, browserWindow: win as never, sender: win.webContents };
+		expect(ipcMain.hasHandler("prefs:get")).toBe(false);
+		await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toBe(16);
+
+		ipcMain.removeHandler("prefs:get");
+		ipcMain.handle("prefs:get", (_event, payload) => ({
+			overridden: (payload as { key?: string } | undefined)?.key,
+		}));
+		expect(ipcMain.hasHandler("prefs:get")).toBe(true);
+		await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toEqual({
+			overridden: "fontSize",
+		});
+
+		ipcMain.removeHandler("prefs:get");
+		expect(ipcMain.hasHandler("prefs:get")).toBe(false);
+		await expect(registry.runOrOverride("prefs:get", caller, [{ key: "fontSize" }], () => 16)).resolves.toBe(16);
+	});
+
 	it("answers ipc.sendSync when a handler sets returnValue, even much later, and with null when none listens", async () => {
 		const { BrowserWindow, WebContentsView, ipcMain } = electron;
 		new BrowserWindow({});

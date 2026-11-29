@@ -1,10 +1,8 @@
-//! Direct core IPC handlers for non-hooked `sidecar:*` and `wsl-host:project-*` channels
-//! (6 channels, H(c), routed `tauri-shell -> momo-core` over `sidecar.ipcPort` and
+//! Direct core IPC handlers for all `sidecar:*` and `wsl-host:project-*` channels
+//! (7 channels, H(c), routed `tauri-shell -> momo-core` over `sidecar.ipcPort` and
 //! `sidecar.wslProjectIpcPort`):
-//! `sidecar:status-get`, `sidecar:select-project`, `sidecar:set-project`, `sidecar:default-workspace`,
-//! `wsl-host:project-get`, `wsl-host:project-set`.
-//!
-//! `sidecar:restart` stays on main while `e2e/desktop.e2e.ts` intercepts it.
+//! `sidecar:restart`, `sidecar:status-get`, `sidecar:select-project`, `sidecar:set-project`,
+//! `sidecar:default-workspace`, `wsl-host:project-get`, `wsl-host:project-set`.
 
 use serde_json::Value;
 
@@ -28,6 +26,10 @@ pub(super) fn register(registry: &mut Registry) {
 
 pub(super) fn ipc_default_workspace(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("defaultWorkspace", ctx, args)
+}
+
+pub(super) fn ipc_restart(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_void("restart", ctx, args)
 }
 
 pub(super) fn ipc_select_project(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -146,6 +148,17 @@ mod tests {
             );
             assert_eq!(call.await.unwrap().unwrap(), Some(expected));
         }
+
+        let restart = tokio::spawn(ipc_restart(
+            ctx(Some(4), None),
+            vec![json!({"tabId": "tab-1"})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "restart");
+        assert_eq!(parsed["data"]["args"]["args"], json!([{"tabId": "tab-1"}]));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(restart.await.unwrap().unwrap(), None);
 
         let wsl_get = tokio::spawn(ipc_wsl_project_get(
             ctx(Some(4), None),

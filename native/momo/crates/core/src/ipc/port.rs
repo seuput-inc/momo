@@ -78,6 +78,23 @@ impl IpcPort {
         })
     }
 
+    /// Forwards `(ctx, args)` to `method` expecting `{"defined": false}` (JS `undefined` -> `None`) or
+    /// `{"defined": true, "value": v}` (JS `v` -> `Some(v)`, preserving JSON `null`).
+    pub(crate) fn ask_optional_value(
+        &'static self,
+        method: &'static str,
+        ctx: IpcContext,
+        args: Vec<Value>,
+    ) -> Handled {
+        Box::pin(async move {
+            let val = self.ask(method, ctx, args).await?;
+            if val.get("defined").and_then(Value::as_bool) == Some(false) {
+                return Ok(None);
+            }
+            Ok(Some(val.get("value").cloned().unwrap_or(Value::Null)))
+        })
+    }
+
     /// Forwards `(ctx, args, bin)` to `method` on the connected `CorePort`, preserving raw binary tails both ways.
     pub(crate) fn ask_value_bin(
         &'static self,
@@ -240,6 +257,35 @@ mod tests {
                 Some(vec![99, 100])
             )
         );
+
+        TEST_PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn ask_optional_value_preserves_undefined_null_and_values() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        TEST_PORT.replace(None);
+
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 92_102, Value::Null).unwrap();
+        TEST_PORT.replace(Some(Arc::clone(&port)));
+
+        for (reply_json, expected) in [
+            (r#"{"defined":false}"#, None),
+            (r#"{"defined":true,"value":null}"#, Some(Value::Null)),
+            (r#"{"defined":true,"value":42}"#, Some(json!(42))),
+        ] {
+            let call = tokio::spawn(TEST_PORT.ask_optional_value("get", ctx(), vec![]));
+            let frame = frames.recv().await.unwrap();
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(parsed["data"]["method"], "get");
+            apply_answer(
+                &port,
+                parsed["data"]["ask"].as_u64().unwrap(),
+                Ok(reply_json),
+            );
+            assert_eq!(call.await.unwrap().unwrap(), expected);
+        }
 
         TEST_PORT.replace(None);
     }
