@@ -305,9 +305,10 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 		}
 	});
 
-	it("decode ignores inherited $bin properties and preserves non-plain and null-prototype objects", async () => {
-		const protoWithBin = Object.create({ $bin: btoa("evil") }) as Record<string, unknown>;
+	it("decode ignores inherited $bin properties, decodes nested own $bin on non-plain objects into plain objects, and preserves null-prototype and built-in objects", async () => {
+		const protoWithBin = Object.create({ $bin: btoa("evil"), secret: "hidden" }) as Record<string, unknown>;
 		protoWithBin.label = "inherited";
+		protoWithBin.nested = { $bin: btoa("nested") };
 		const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
 			data: { $bin: btoa("ok") },
 			name: "null-proto",
@@ -323,12 +324,16 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 			terminal: { shells: (tabId: string) => Promise<unknown> };
 		};
 		const invokeOut = (await api.terminal.shells("tab-1")) as {
-			protoWithBin: unknown;
+			protoWithBin: Record<string, unknown>;
 			nullProto: Record<string, unknown>;
 			timestamp: unknown;
 		};
-		expect(invokeOut.protoWithBin).toBe(protoWithBin);
 		expect(invokeOut.protoWithBin).not.toBeInstanceOf(Uint8Array);
+		expect("$bin" in invokeOut.protoWithBin).toBe(false);
+		expect("secret" in invokeOut.protoWithBin).toBe(false);
+		expect(invokeOut.protoWithBin.label).toBe("inherited");
+		expect(invokeOut.protoWithBin.nested).toBeInstanceOf(Uint8Array);
+		expect(Array.from(invokeOut.protoWithBin.nested as Uint8Array)).toEqual([110, 101, 115, 116, 101, 100]);
 		expect(invokeOut.timestamp).toBe(timestamp);
 		expect(Object.getPrototypeOf(invokeOut.nullProto)).toBeNull();
 		expect(invokeOut.nullProto.data).toBeInstanceOf(Uint8Array);

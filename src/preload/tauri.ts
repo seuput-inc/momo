@@ -52,14 +52,37 @@ function decode(value: unknown): unknown {
 		}
 		return copy ?? value;
 	}
+	if (
+		value instanceof Uint8Array ||
+		value instanceof ArrayBuffer ||
+		ArrayBuffer.isView(value) ||
+		value instanceof Date ||
+		value instanceof RegExp ||
+		value instanceof Map ||
+		value instanceof Set
+	)
+		return value;
 	const proto = Object.getPrototypeOf(value);
-	if (proto !== Object.prototype && proto !== null) return value;
 	const record = value as Record<string, unknown>;
 	if (Object.hasOwn(record, "$bin") && typeof record.$bin === "string") {
 		const raw = atob(record.$bin);
 		const bytes = new Uint8Array(raw.length);
 		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
 		return bytes;
+	}
+	if (proto !== Object.prototype && proto !== null) {
+		// Copy only own enumerable properties into a clean plain object so inherited prototype
+		// properties are never exposed and nested own `$bin` values are still decoded.
+		const clean: Record<string, unknown> = {};
+		for (const key of Object.keys(record)) {
+			Object.defineProperty(clean, key, {
+				value: decode(record[key]),
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		}
+		return clean;
 	}
 	let copy: Record<string, unknown> | undefined;
 	for (const key of Object.keys(record)) {

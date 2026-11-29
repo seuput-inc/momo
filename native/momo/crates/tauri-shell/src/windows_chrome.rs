@@ -235,6 +235,9 @@ pub(super) fn layout(
             unsafe {
                 DestroyWindow(child);
             }
+        } else {
+            // Invalidate the cached row so a subsequent retry cannot hit stale geometry.
+            forget(parent);
         }
         return Err(err);
     }
@@ -251,15 +254,29 @@ pub(super) fn layout(
         flags |= SWP_NOSIZE | SWP_NOMOVE;
     }
     #[cfg(test)]
-    tests::record_swp();
+    let swp_ok = {
+        tests::record_swp();
+        if tests::take_fail_next_swp() {
+            false
+        } else {
+            // SAFETY: position only the owned input child in a single call, never activate or move a different app window.
+            unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) != 0 }
+        }
+    };
+    #[cfg(not(test))]
     // SAFETY: position only the owned input child in a single call, never activate or move a different app window.
-    if unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) } == 0 {
+    let swp_ok = unsafe { SetWindowPos(child, HWND_TOP, 0, 0, width, target_height, flags) != 0 };
+    if !swp_ok {
         let err = error();
         if existing.is_none() {
             // SAFETY: discard the new child if initial positioning failed so nothing is orphaned.
             unsafe {
                 DestroyWindow(child);
             }
+        } else {
+            // `shape()` may have already replaced the child's region; clear the cached row so a
+            // retry back to the previous geometry is never skipped as a cache hit.
+            forget(parent);
         }
         return Err(err);
     }
@@ -729,6 +746,7 @@ mod tests {
         static INTERCEPT_MOVE_SIZE: RefCell<bool> = const { RefCell::new(false) };
         static SHAPE_CALLS: RefCell<usize> = const { RefCell::new(0) };
         static SWP_CALLS: RefCell<usize> = const { RefCell::new(0) };
+        static FAIL_NEXT_SWP: RefCell<bool> = const { RefCell::new(false) };
     }
 
     pub(super) fn record_shape() {
@@ -737,6 +755,10 @@ mod tests {
 
     pub(super) fn record_swp() {
         SWP_CALLS.with_borrow_mut(|count| *count += 1);
+    }
+
+    pub(super) fn take_fail_next_swp() -> bool {
+        FAIL_NEXT_SWP.with_borrow_mut(|flag| std::mem::replace(flag, false))
     }
 
     fn take_shape_calls() -> usize {
@@ -1326,6 +1348,111 @@ mod tests {
                 take_swp_calls(),
                 1,
                 "programmatic resize burst hides child once instead of 20 times"
+            );
+
+            DestroyWindow(parent);
+            pump_messages();
+        }
+    }
+
+    #[test]
+    fn failed_swp_after_reshape_clears_cached_row_so_retry_back_to_prior_geometry_is_not_skipped() {
+        // SAFETY: creates and destroys a non-activating frameless test window on this thread.
+        unsafe {
+            let class = windows_sys::w!("MomoFramelessRetryTest");
+            let instance = GetModuleHandleW(null());
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(frameless_parent_proc),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let style = WS_CAPTION
+                | WS_CLIPSIBLINGS
+                | WS_SYSMENU
+                | WS_SIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_MINIMIZEBOX;
+            let ex_style =
+                WS_EX_WINDOWEDGE | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
+            let parent = CreateWindowExW(
+                ex_style,
+                class,
+                windows_sys::w!("Momo Retry Test"),
+                style,
+                120,
+                120,
+                820,
+                520,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            assert!(!parent.is_null(), "CreateWindowExW failed: {}", error());
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            pump_messages();
+
+            let (actual, _, _) = geometry(parent);
+            let scale = f64::from(GetDpiForWindow(parent)) / 96.0;
+            let height = (36.0 * scale).round() as i32;
+            let bw = (46.0 * scale).round() as i32;
+            let id = Identity {
+                wc: 1,
+                win: Some(1),
+                generation: 1,
+            };
+            let payload_a = json!({
+                "width": actual,
+                "height": height,
+                "cells": [
+                    ["drag", 0, 0, actual, height],
+                    ["close", actual - bw, 0, actual, height]
+                ]
+            });
+            let payload_b = json!({
+                "width": actual,
+                "height": height,
+                "cells": [
+                    ["drag", 0, 0, actual, height],
+                    ["client", 0, 0, 120, height],
+                    ["close", actual - bw, 0, actual, height]
+                ]
+            });
+
+            // 1. Install geometry A.
+            assert_eq!(
+                layout(parent, id, &payload_a, 1.0),
+                Ok(LayoutOutcome::Applied)
+            );
+            assert!(ROWS.with_borrow(|rows| rows.contains_key(&parent)));
+
+            // 2. Reshape to geometry B, then fail SetWindowPos -> cached row must be cleared.
+            take_shape_calls();
+            take_swp_calls();
+            FAIL_NEXT_SWP.with_borrow_mut(|flag| *flag = true);
+            assert!(layout(parent, id, &payload_b, 1.0).is_err());
+            assert_eq!(take_shape_calls(), 1, "B reshaped before SWP failed");
+            assert_eq!(take_swp_calls(), 1);
+            assert!(
+                ROWS.with_borrow(|rows| !rows.contains_key(&parent)),
+                "stale cache A must be cleared after failed SWP following reshape"
+            );
+
+            // 3. Retry back to geometry A: must NOT be skipped as a cache hit.
+            assert_eq!(
+                layout(parent, id, &payload_a, 1.0),
+                Ok(LayoutOutcome::Applied)
+            );
+            assert_eq!(take_shape_calls(), 1, "retry back to A must re-apply shape");
+            assert_eq!(
+                take_swp_calls(),
+                1,
+                "retry back to A must re-apply SetWindowPos"
             );
 
             DestroyWindow(parent);

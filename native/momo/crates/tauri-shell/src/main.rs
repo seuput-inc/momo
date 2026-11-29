@@ -1059,59 +1059,26 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
     });
     let observer = window.clone();
     let last_chrome = Mutex::new(None);
-    struct GeometrySync {
-        last: Instant,
-        scheduled: bool,
-        pending: Option<&'static str>,
-        closed: bool,
-    }
     // Coalesce rapid Resized/Moved geometry bursts so live border drags do not query 10+ OS
     // getters and serialize `win.state` on every single drag pixel.
-    let geometry_sync = Arc::new(Mutex::new(GeometrySync {
-        last: Instant::now()
-            .checked_sub(Duration::from_secs(1))
-            .unwrap_or_else(Instant::now),
-        scheduled: false,
-        pending: None,
-        closed: false,
-    }));
+    let geometry_sync = Arc::new(Mutex::new(GeometrySync::new(Instant::now())));
     let geometry_sync_destroy = geometry_sync.clone();
     let schedule_geometry = move |event_name: &'static str, force_now: bool| {
-        const GEOMETRY_SYNC_INTERVAL: Duration = Duration::from_millis(60);
         #[cfg(windows)]
         let dragging = observer
             .hwnd()
             .is_ok_and(|hwnd| window_activation::in_size_move(hwnd.0 as isize));
         #[cfg(not(windows))]
         let dragging = false;
-        let now = Instant::now();
         let (emit_now, spawn_trailing) = {
             let mut state = geometry_sync
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed {
-                return;
-            }
-            if force_now || (!dragging && now.duration_since(state.last) >= GEOMETRY_SYNC_INTERVAL)
-            {
-                state.last = now;
-                state.pending = None;
-                (true, false)
-            } else {
-                // Keep "resize" over "move" if both arrive in the same coalescing window.
-                if state.pending != Some("resize") {
-                    state.pending = Some(event_name);
-                }
-                let spawn = !state.scheduled;
-                if spawn {
-                    state.scheduled = true;
-                }
-                (false, spawn)
-            }
+            state.on_event(event_name, force_now, dragging, Instant::now())
         };
-        if emit_now {
+        if let Some(name) = emit_now {
             if win_state(&observer, win).is_ok() {
-                win_event(win, event_name);
+                win_event(win, name);
             }
             return;
         }
@@ -1124,16 +1091,7 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
                     let mut state = sync_state
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    state.scheduled = false;
-                    if state.closed {
-                        state.pending = None;
-                        return;
-                    }
-                    let pending = state.pending.take();
-                    if pending.is_some() {
-                        state.last = Instant::now();
-                    }
-                    pending
+                    state.take_trailing(Instant::now())
                 };
                 if let Some(name) = pending {
                     ui::run(move || {
@@ -1166,13 +1124,10 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
             }
         }
         WindowEvent::Destroyed => {
-            {
-                let mut state = geometry_sync_destroy
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.closed = true;
-                state.pending = None;
-            }
+            geometry_sync_destroy
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .close();
             runtime().registry.lock().expect("registry").begin_close(wc);
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = runtime().preview.close_parent(win).await {
@@ -2647,4 +2602,159 @@ fn destroy_app(wc: u64, call: Option<host::Call>) {
             (Ok(()), None) => {}
         }
     });
+}
+
+const GEOMETRY_SYNC_INTERVAL: Duration = Duration::from_millis(60);
+
+struct GeometrySync {
+    last: Instant,
+    scheduled: bool,
+    pending_resize: bool,
+    pending_move: bool,
+    closed: bool,
+}
+
+impl GeometrySync {
+    fn new(now: Instant) -> Self {
+        Self {
+            last: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
+            scheduled: false,
+            pending_resize: false,
+            pending_move: false,
+            closed: false,
+        }
+    }
+
+    /// Coalesces rapid `resize`/`move` bursts while keeping `resize` sticky so a trailing `move`
+    /// can never erase or downgrade a pending `resize`.
+    fn on_event(
+        &mut self,
+        event_name: &'static str,
+        force_now: bool,
+        dragging: bool,
+        now: Instant,
+    ) -> (Option<&'static str>, bool) {
+        if self.closed {
+            return (None, false);
+        }
+        let is_resize = event_name == "resize";
+        if force_now || (!dragging && now.duration_since(self.last) >= GEOMETRY_SYNC_INTERVAL) {
+            let emit = if is_resize || self.pending_resize {
+                "resize"
+            } else {
+                event_name
+            };
+            self.last = now;
+            self.pending_resize = false;
+            self.pending_move = false;
+            (Some(emit), false)
+        } else {
+            self.pending_resize |= is_resize;
+            self.pending_move |= !is_resize;
+            let spawn = !self.scheduled;
+            if spawn {
+                self.scheduled = true;
+            }
+            (None, spawn)
+        }
+    }
+
+    fn take_trailing(&mut self, now: Instant) -> Option<&'static str> {
+        self.scheduled = false;
+        if self.closed {
+            self.pending_resize = false;
+            self.pending_move = false;
+            return None;
+        }
+        let emit = if self.pending_resize {
+            Some("resize")
+        } else if self.pending_move {
+            Some("move")
+        } else {
+            None
+        };
+        self.pending_resize = false;
+        self.pending_move = false;
+        if emit.is_some() {
+            self.last = now;
+        }
+        emit
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.pending_resize = false;
+        self.pending_move = false;
+    }
+}
+
+#[cfg(test)]
+mod geometry_sync_tests {
+    use super::*;
+
+    #[test]
+    fn trailing_move_never_erases_pending_resize() {
+        let t0 = Instant::now();
+        let mut sync = GeometrySync::new(t0);
+
+        // First resize emits immediately.
+        assert_eq!(
+            sync.on_event("resize", false, false, t0),
+            (Some("resize"), false)
+        );
+
+        // Second resize 10ms later coalesces and spawns the trailing timer.
+        let t1 = t0 + Duration::from_millis(10);
+        assert_eq!(sync.on_event("resize", false, false, t1), (None, true));
+
+        // A move arriving after the 60ms interval (before the trailing timer fires) must emit
+        // "resize" rather than downgrading/erasing the pending resize to "move".
+        let t2 = t0 + Duration::from_millis(65);
+        assert_eq!(
+            sync.on_event("move", false, false, t2),
+            (Some("resize"), false)
+        );
+
+        // Trailing timer now has nothing left to emit.
+        assert_eq!(sync.take_trailing(t0 + Duration::from_millis(70)), None);
+    }
+
+    #[test]
+    fn sticky_resize_wins_over_moves_in_trailing_flush_and_close_cancels() {
+        let t0 = Instant::now();
+        let mut sync = GeometrySync::new(t0);
+
+        assert_eq!(
+            sync.on_event("move", false, false, t0),
+            (Some("move"), false)
+        );
+        assert_eq!(
+            sync.on_event("move", false, false, t0 + Duration::from_millis(5)),
+            (None, true)
+        );
+        assert_eq!(
+            sync.on_event("resize", false, false, t0 + Duration::from_millis(15)),
+            (None, false)
+        );
+        assert_eq!(
+            sync.on_event("move", false, false, t0 + Duration::from_millis(25)),
+            (None, false)
+        );
+        assert_eq!(
+            sync.take_trailing(t0 + Duration::from_millis(65)),
+            Some("resize")
+        );
+
+        // Closing cancels pending trailing events and suppresses later emissions.
+        assert_eq!(
+            sync.on_event("resize", false, false, t0 + Duration::from_millis(70)),
+            (None, true)
+        );
+        sync.close();
+        assert_eq!(sync.take_trailing(t0 + Duration::from_millis(140)), None);
+        assert_eq!(
+            sync.on_event("resize", true, false, t0 + Duration::from_millis(150)),
+            (None, false)
+        );
+    }
 }
