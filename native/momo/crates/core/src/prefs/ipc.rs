@@ -11,7 +11,7 @@
 //! across independently spawned `Dir::Invoke` tasks.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde_json::Value;
@@ -106,8 +106,10 @@ fn coded_fault(fault: Fault) -> Fault {
     }
 }
 
-/// Resolves `user_data` (including relative `--user-data-dir` paths) into an absolute, canonicalized `prefs.json`
-/// path matching `prefs::file_key` so local reads never fail on relative paths and share the one `FILES` lock.
+/// Resolves `user_data` (including relative `--user-data-dir` paths and `..` segments) lexically
+/// like Node's `path.join(path.resolve(userData), "prefs.json")`, preserving `symlink/..` parity
+/// with Node while `prefs::file_key` canonicalizes the deepest existing ancestor for the shared
+/// `FILES` lock.
 fn resolve_prefs_file(user_data: &Path) -> Result<String, Fault> {
     let abs = if user_data.is_absolute() {
         user_data.to_path_buf()
@@ -116,15 +118,7 @@ fn resolve_prefs_file(user_data: &Path) -> Result<String, Fault> {
             .map_err(|error| Fault::new("io", format!("cannot resolve userData: {error}")))?
             .join(user_data)
     };
-    let dir = std::fs::canonicalize(&abs).unwrap_or_else(|_| super::clean_path(&abs));
-    #[cfg(windows)]
-    let dir = {
-        let s = dir.to_string_lossy();
-        match s.strip_prefix(r"\\?\") {
-            Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-            _ => dir,
-        }
-    };
+    let dir = super::clean_path(&abs);
     Ok(dir.join("prefs.json").to_string_lossy().into_owned())
 }
 
@@ -201,6 +195,7 @@ pub(crate) fn ipc_mac_permissions_request(ctx: IpcContext, args: Vec<Value>) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     use serde_json::json;
@@ -503,5 +498,40 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, "prefs_unavailable");
+    }
+
+    #[test]
+    fn resolve_prefs_file_and_file_key_preserve_lexical_node_parity() {
+        let dir = tempfile::tempdir().unwrap();
+        // Before a nested profile directory exists on disk, `file_key` canonicalizes the deepest
+        // existing ancestor so it matches the key produced after the directory is created.
+        let future_profile = dir.path().join("nested").join("new-profile");
+        let resolved = resolve_prefs_file(&future_profile).unwrap();
+        assert_eq!(PathBuf::from(&resolved), future_profile.join("prefs.json"));
+        let key_before = super::super::file_key(Path::new(&resolved));
+        std::fs::create_dir_all(&future_profile).unwrap();
+        let key_after = super::super::file_key(&future_profile.join("prefs.json"));
+        assert_eq!(key_before, key_after);
+
+        // `symlink/..` resolves lexically to the symlink's parent (matching Node's `path.resolve`),
+        // not to the symlink target's parent.
+        let target = dir.path().join("real").join("deep");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.path().join("link");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&target, &link).is_ok();
+        if linked {
+            let through_link_parent = resolve_prefs_file(&link.join("..")).unwrap();
+            assert_eq!(
+                PathBuf::from(&through_link_parent),
+                dir.path().join("prefs.json")
+            );
+            assert_eq!(
+                super::super::file_key(Path::new(&through_link_parent)),
+                super::super::file_key(&dir.path().join("prefs.json")),
+            );
+        }
     }
 }

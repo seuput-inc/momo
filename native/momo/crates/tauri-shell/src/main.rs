@@ -1759,8 +1759,58 @@ fn ensure_current(identity: Identity) -> Result<(), Value> {
     }
 }
 
-#[tauri::command]
-async fn omp_ipc(webview: tauri::Webview, kind: String, payload: String) -> Result<Value, Value> {
+/// Synchronous Tauri invoke handler for `omp_ipc`.
+///
+/// Reserves per-webview FIFO ordering on the IPC receive thread before Tokio spawns `omp_ipc` or
+/// `spawn_blocking`, so back-to-back core calls (`prefs:set`, etc.) cannot reorder under async
+/// scheduling jitter while `webview.url()` stays off the UI thread.
+fn handle_omp_ipc(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    if invoke.message.command() != "omp_ipc" {
+        return false;
+    }
+    let webview = invoke.message.webview();
+    let (kind, payload) = match invoke.message.payload() {
+        tauri::ipc::InvokeBody::Json(body) => {
+            let Some(kind) = body.get("kind").and_then(Value::as_str) else {
+                invoke
+                    .resolver
+                    .reject(json!({"code":"invalid","message":"missing kind"}));
+                return true;
+            };
+            let Some(payload) = body.get("payload").and_then(Value::as_str) else {
+                invoke
+                    .resolver
+                    .reject(json!({"code":"invalid","message":"missing payload"}));
+                return true;
+            };
+            (kind.to_owned(), payload.to_owned())
+        }
+        tauri::ipc::InvokeBody::Raw(_) => {
+            invoke
+                .resolver
+                .reject(json!({"code":"invalid","message":"omp_ipc expects JSON arguments"}));
+            return true;
+        }
+    };
+    let order = if kind == "invoke" || kind == "send" {
+        Some(core_ipc::reserve_order(webview.label()))
+    } else {
+        None
+    };
+    invoke.resolver.respond_async(async move {
+        omp_ipc(webview, kind, payload, order)
+            .await
+            .map_err(tauri::ipc::InvokeError::from)
+    });
+    true
+}
+
+async fn omp_ipc(
+    webview: tauri::Webview,
+    kind: String,
+    payload: String,
+    order: Option<core_ipc::OrderTicket>,
+) -> Result<Value, Value> {
     // The notification popup's page is written from a fixed document and asks only by navigation (window.rs).
     if webview.label() == notification_popup::window::LABEL {
         return Err(json!({"code":"denied","message":"the notification popup has no IPC"}));
@@ -1875,9 +1925,13 @@ async fn omp_ipc(webview: tauri::Webview, kind: String, payload: String) -> Resu
                 ipc_router::Dir::Send
             };
             match ipc_router::route(dir, channel) {
-                ipc_router::Route::Refused(error) => return Err(error),
+                ipc_router::Route::Refused(error) => {
+                    drop(order);
+                    return Err(error);
+                }
                 // Answered here whatever the handler says: a native channel's call never reaches main.
                 ipc_router::Route::Native(handler) => {
+                    drop(order);
                     let channel = channel.to_owned();
                     let args = value["args"].clone();
                     let answer = tauri::async_runtime::spawn_blocking(move || {
@@ -1896,14 +1950,17 @@ async fn omp_ipc(webview: tauri::Webview, kind: String, payload: String) -> Resu
                 }
                 // Routed directly shell -> momo-core (H(c)): never reaches main, even on failure.
                 ipc_router::Route::Core => {
-                    let channel = channel.to_owned();
-                    let args = value["args"].clone();
-                    let answer = tauri::async_runtime::spawn_blocking(move || {
-                        let caller = ipc_router::Caller::Page(identity);
-                        ipc_router::call_core(&caller, dir, &channel, &args)
-                    })
-                    .await
-                    .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
+                    let turn = match order {
+                        Some(ticket) => Some(ticket.wait_turn().await),
+                        None => None,
+                    };
+                    let caller = ipc_router::Caller::Page(identity);
+                    let pending =
+                        ipc_router::start_core_call(&caller, dir, channel, &value["args"]);
+                    drop(turn);
+                    let answer = tauri::async_runtime::spawn_blocking(move || pending.wait())
+                        .await
+                        .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
                     ensure_current(identity)?;
                     let answer = answer?;
                     return Ok(if kind == "invoke" {
@@ -1912,7 +1969,9 @@ async fn omp_ipc(webview: tauri::Webview, kind: String, payload: String) -> Resu
                         json!({})
                     });
                 }
-                ipc_router::Route::Main => {}
+                ipc_router::Route::Main => {
+                    drop(order);
+                }
             }
             #[cfg(windows)]
             let args = {
@@ -2201,7 +2260,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let builder = preview::media::configure(builder);
     let app = builder
-        .invoke_handler(tauri::generate_handler![omp_ipc])
+        .invoke_handler(handle_omp_ipc)
         .register_asynchronous_uri_scheme_protocol("app", |context, request, responder| {
             let bootstrap = assets::is_bootstrap(request.uri());
             let wc = if bootstrap {

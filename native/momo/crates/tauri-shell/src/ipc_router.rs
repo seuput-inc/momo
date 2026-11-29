@@ -321,6 +321,44 @@ pub(crate) fn run(
     result
 }
 
+/// A core-owned IPC call already enqueued onto `core_ipc` in arrival order.
+pub(crate) struct PendingCoreCall {
+    caller: Value,
+    channel: String,
+    pending: Result<core_ipc::PendingCall, Value>,
+}
+
+impl PendingCoreCall {
+    pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
+        let result = match self.pending {
+            Ok(pending) => pending.wait(),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &result {
+            log(
+                "ipc.core.failed",
+                json!({"channel":self.channel,"caller":self.caller,"error":error}),
+            );
+        }
+        result
+    }
+}
+
+/// Enqueues a core-owned channel call synchronously onto `core_ipc` so arrival order is preserved
+/// before any blocking wait is handed off to a worker thread.
+pub(crate) fn start_core_call(
+    caller: &Caller,
+    dir: Dir,
+    channel: &str,
+    args: &Value,
+) -> PendingCoreCall {
+    PendingCoreCall {
+        caller: caller.describe(),
+        channel: channel.to_owned(),
+        pending: core_ipc::start_call(caller, dir, channel, args),
+    }
+}
+
 /// Calls a core-owned channel directly through `core_ipc`, logging any refusal with caller details.
 pub(crate) fn call_core(
     caller: &Caller,
@@ -328,15 +366,7 @@ pub(crate) fn call_core(
     channel: &str,
     args: &Value,
 ) -> Result<Option<Value>, Value> {
-    let result = core_ipc::call(caller, dir, channel, args);
-    if let Err(error) = &result {
-        let caller = caller.describe();
-        log(
-            "ipc.core.failed",
-            json!({"channel":channel,"caller":caller,"error":error}),
-        );
-    }
-    result
+    start_core_call(caller, dir, channel, args).wait()
 }
 
 /// Shapes an invoke answer for `omp_ipc` / `ipc.call`: `Some(v)` carries `{"value": v}`, `None` omits `"value"` so JS

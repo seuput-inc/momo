@@ -198,7 +198,7 @@ import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice 
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { openLocalPath } from "./open-path";
-import { parsePrefsGetPayload, prefsFile } from "./prefs-store";
+import { normalizePrefsBinary, parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
@@ -2686,7 +2686,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		set: async (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);
-			const args = call.args ?? [];
+			const args = normalizePrefsBinary(call.args ?? []);
 			await ipc.runOrOverride(IPC_COMMANDS.PREFS_SET, caller, args, () =>
 				setPreference(caller, args[0] as IpcPrefsSetPayload),
 			);

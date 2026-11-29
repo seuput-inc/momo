@@ -84,6 +84,131 @@ struct Inner {
     phase: Phase,
 }
 
+/// A core IPC call already enqueued onto `CoreIpc` in arrival order; call `wait()` off the UI thread.
+pub(crate) struct PendingCall {
+    wait: mpsc::Receiver<Result<Option<Value>, Value>>,
+}
+
+impl PendingCall {
+    pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
+        self.wait
+            .recv()
+            .unwrap_or_else(|_| Err(core_exited("momo-core ended")))
+    }
+}
+
+struct OrderTail {
+    seq: u64,
+    ready: oneshot::Receiver<()>,
+}
+
+struct DispatchOrder {
+    state: Mutex<(u64, HashMap<String, OrderTail>)>,
+}
+
+impl DispatchOrder {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new((0, HashMap::new())),
+        })
+    }
+
+    fn reserve(self: &Arc<Self>, key: &str) -> OrderTicket {
+        let (done, ready) = oneshot::channel();
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.0 += 1;
+        let seq = guard.0;
+        let prev = guard
+            .1
+            .insert(key.to_owned(), OrderTail { seq, ready })
+            .map(|tail| tail.ready);
+        drop(guard);
+        OrderTicket {
+            order: Arc::clone(self),
+            key: key.to_owned(),
+            seq,
+            prev,
+            done: Some(done),
+        }
+    }
+
+    fn release(&self, key: &str, seq: u64, done: Option<oneshot::Sender<()>>) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.1.get(key).is_some_and(|tail| tail.seq == seq) {
+            guard.1.remove(key);
+        }
+        drop(guard);
+        if let Some(tx) = done {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Ticket reserved synchronously on the IPC receive thread so consecutive calls from the same
+/// webview enqueue onto `CoreIpc` strictly in arrival order even across Tokio task and
+/// `spawn_blocking` scheduling jitter.
+pub(crate) struct OrderTicket {
+    order: Arc<DispatchOrder>,
+    key: String,
+    seq: u64,
+    prev: Option<oneshot::Receiver<()>>,
+    done: Option<oneshot::Sender<()>>,
+}
+
+impl OrderTicket {
+    pub(crate) async fn wait_turn(mut self) -> OrderGuard {
+        if let Some(prev) = self.prev.take() {
+            let _ = prev.await;
+        }
+        OrderGuard {
+            order: Arc::clone(&self.order),
+            key: std::mem::take(&mut self.key),
+            seq: self.seq,
+            done: self.done.take(),
+        }
+    }
+}
+
+impl Drop for OrderTicket {
+    fn drop(&mut self) {
+        let Some(done) = self.done.take() else {
+            return;
+        };
+        let order = Arc::clone(&self.order);
+        let key = std::mem::take(&mut self.key);
+        let seq = self.seq;
+        if let Some(prev) = self.prev.take() {
+            // Early error/drop before `wait_turn`: wait for `prev` before releasing `done` so a
+            // call queued behind us cannot leapfrog one queued ahead of us.
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = prev.await;
+                    order.release(&key, seq, Some(done));
+                });
+                return;
+            }
+        }
+        order.release(&key, seq, Some(done));
+    }
+}
+
+/// Held only across `start_call`, then dropped before waiting for core's reply so independent
+/// calls still complete concurrently while enqueue order stays strictly FIFO.
+pub(crate) struct OrderGuard {
+    order: Arc<DispatchOrder>,
+    key: String,
+    seq: u64,
+    done: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for OrderGuard {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            self.order.release(&self.key, self.seq, Some(done));
+        }
+    }
+}
+
 pub(crate) struct CoreIpc {
     inner: Mutex<Inner>,
 }
@@ -209,15 +334,15 @@ impl CoreIpc {
         fail_phase(previous, core_exited("momo-core owner ended"));
     }
 
-    /// Calls `channel` directly on the running `momo-core`. Blocks off the UI thread until answered (for `invoke`)
-    /// or queued on the core's writer stream (for `send`).
-    pub(crate) fn call(
+    /// Enqueues `channel` onto the running `momo-core` synchronously (preserving exact arrival order)
+    /// without blocking for the reply. Call `PendingCall::wait` off the UI thread for the answer.
+    pub(crate) fn start_call(
         &self,
         caller: &Caller,
         dir: Dir,
         channel: &str,
         args: &Value,
-    ) -> Result<Option<Value>, Value> {
+    ) -> Result<PendingCall, Value> {
         let caller = caller_json(caller);
         let (reply, wait) = mpsc::channel();
         {
@@ -245,8 +370,20 @@ impl CoreIpc {
                 }
             }
         }
-        wait.recv()
-            .unwrap_or_else(|_| Err(core_exited("momo-core ended")))
+        Ok(PendingCall { wait })
+    }
+
+    /// Calls `channel` directly on the running `momo-core`. Blocks off the UI thread until answered (for `invoke`)
+    /// or queued on the core's writer stream (for `send`).
+    #[cfg(test)]
+    pub(crate) fn call(
+        &self,
+        caller: &Caller,
+        dir: Dir,
+        channel: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, Value> {
+        self.start_call(caller, dir, channel, args)?.wait()
     }
 
     fn spawn_connect(
@@ -777,6 +914,7 @@ fn core_exited(message: &str) -> Value {
 }
 
 static GLOBAL: LazyLock<Arc<CoreIpc>> = LazyLock::new(|| Arc::new(CoreIpc::new()));
+static GLOBAL_ORDER: LazyLock<Arc<DispatchOrder>> = LazyLock::new(DispatchOrder::new);
 
 pub(crate) fn set_policy(policy: Value, user_data: &Path) {
     GLOBAL.set_policy(policy, user_data);
@@ -798,13 +936,17 @@ pub(crate) fn reset() {
     GLOBAL.reset();
 }
 
-pub(crate) fn call(
+pub(crate) fn reserve_order(key: &str) -> OrderTicket {
+    GLOBAL_ORDER.reserve(key)
+}
+
+pub(crate) fn start_call(
     caller: &Caller,
     dir: Dir,
     channel: &str,
     args: &Value,
-) -> Result<Option<Value>, Value> {
-    GLOBAL.call(caller, dir, channel, args)
+) -> Result<PendingCall, Value> {
+    GLOBAL.start_call(caller, dir, channel, args)
 }
 
 #[cfg(test)]
@@ -1212,6 +1354,143 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(bad_b64["code"], "invalid");
+
+        ipc.ended(1);
+        server.join().unwrap();
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(&addr);
+    }
+
+    #[test]
+    fn dispatch_order_preserves_arrival_order_across_out_of_order_tasks_and_early_drops() {
+        let addr = test_addr("order");
+        let mut listener = conn::Listener::bind(&addr).unwrap();
+        let ipc = Arc::new(CoreIpc::new());
+        ipc.set_policy(json!({}), Path::new("/tmp/order"));
+        ipc.starting(1);
+        ipc.started(1, addr.clone(), "tok-order".into());
+
+        let server = thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut reader = StdBufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let _hello = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(out, "{}", json!({"event": "ready", "version": 1})).unwrap();
+            out.flush().unwrap();
+            let start = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({"id": start["id"], "ok": true, "result": {}})
+            )
+            .unwrap();
+            out.flush().unwrap();
+
+            // Expect all 3 `prefs:set` calls strictly in arrival order ("first", "second", "third")
+            // even though their async tasks execute in reverse order and a dropped middle ticket sits between them.
+            let mut seen = Vec::new();
+            let mut ids = Vec::new();
+            for _ in 0..3 {
+                let req = read_std_frame(&mut reader).unwrap().unwrap();
+                seen.push(
+                    req["params"]["args"][0]["value"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+                ids.push(req["id"].clone());
+            }
+            assert_eq!(seen, vec!["first", "second", "third"]);
+            // Reply out of order (third, second, first) to prove waiting for replies stays concurrent.
+            for id in ids.into_iter().rev() {
+                writeln!(out, "{}", json!({"id": id, "ok": true, "result": {}})).unwrap();
+            }
+            out.flush().unwrap();
+            let _ = read_std_frame(&mut reader);
+        });
+
+        let order = DispatchOrder::new();
+        // Reserve 4 tickets synchronously on the receive thread: 1st, early-dropped 2nd, 3rd, 4th.
+        let t1 = order.reserve("w1");
+        let t_drop = order.reserve("w1");
+        let t2 = order.reserve("w1");
+        let t3 = order.reserve("w1");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let ipc3 = Arc::clone(&ipc);
+            let h3 = tokio::spawn(async move {
+                let turn = t3.wait_turn().await;
+                let pending = ipc3
+                    .start_call(
+                        &page_caller(1),
+                        Dir::Invoke,
+                        "prefs:set",
+                        &json!([{"key": "theme", "value": "third"}]),
+                    )
+                    .unwrap();
+                drop(turn);
+                tokio::task::spawn_blocking(move || pending.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+
+            let ipc2 = Arc::clone(&ipc);
+            let h2 = tokio::spawn(async move {
+                let turn = t2.wait_turn().await;
+                let pending = ipc2
+                    .start_call(
+                        &page_caller(1),
+                        Dir::Invoke,
+                        "prefs:set",
+                        &json!([{"key": "theme", "value": "second"}]),
+                    )
+                    .unwrap();
+                drop(turn);
+                tokio::task::spawn_blocking(move || pending.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+
+            // Drop the middle ticket early (simulating a validation error or non-Core route) before t1 finishes.
+            let h_drop = tokio::spawn(async move {
+                drop(t_drop);
+            });
+
+            let ipc1 = Arc::clone(&ipc);
+            let h1 = tokio::spawn(async move {
+                // Delay t1 deliberately so t3, t2, and t_drop all start ahead of it.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let turn = t1.wait_turn().await;
+                let pending = ipc1
+                    .start_call(
+                        &page_caller(1),
+                        Dir::Invoke,
+                        "prefs:set",
+                        &json!([{"key": "theme", "value": "first"}]),
+                    )
+                    .unwrap();
+                drop(turn);
+                tokio::task::spawn_blocking(move || pending.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+
+            h_drop.await.unwrap();
+            assert_eq!(h1.await.unwrap(), None);
+            assert_eq!(h2.await.unwrap(), None);
+            assert_eq!(h3.await.unwrap(), None);
+        });
+
+        // After every ticket completes, the tail map entry is cleaned up (no leak per window).
+        assert!(order.state.lock().unwrap().1.is_empty());
 
         ipc.ended(1);
         server.join().unwrap();
