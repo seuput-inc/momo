@@ -1,0 +1,878 @@
+//! The pool's tabs and the windows that show them: acquiring and releasing a tab, each window's view (active, visible,
+//! split, remembered), the full-channel wiring that follows it, viewers, and the lists windows are told.
+
+use serde_json::{Map, Value, json};
+
+use super::AutoCloseTurn;
+use super::split::{
+    SplitNode, as_split_layout, forget_split_tab, map_split_leaves, remembered_split_of,
+    split_tab_ids,
+};
+use super::state::{Closer, Ctx, Entry, Pool, R};
+use crate::web::router;
+
+/// The paired page an agent's release must not take a dirty tab from (`releaseTab`'s `unlessDirty`): the router
+/// (main's `WsRouter.host`) and the device whose live connections are asked.
+pub(super) struct FileEditGuard {
+    pub host: u64,
+    pub device: String,
+}
+
+impl FileEditGuard {
+    pub(super) fn parse(value: &Value) -> Option<FileEditGuard> {
+        Some(FileEditGuard {
+            host: value.get("host")?.as_u64()?,
+            device: value.get("device")?.as_str()?.to_owned(),
+        })
+    }
+}
+
+/// What a tab acquired for a window needs from main's side (`acquire`'s arguments).
+pub(super) struct Acquire {
+    pub cwd: String,
+    pub win: i64,
+    pub tab: String,
+    pub session_path: Option<String>,
+    pub kind: String,
+    pub worktree: Option<Value>,
+    pub fresh: bool,
+    pub placeholder: bool,
+    pub defer_start: bool,
+    pub title: Option<String>,
+    pub device: Option<String>,
+    pub task: Option<String>,
+    pub opener: Option<String>,
+    pub former_ids: Option<Vec<String>>,
+    pub backend: Option<crate::agent::BackendId>,
+    pub resume_handle: Option<crate::agent::ResumeHandle>,
+}
+
+enum AcquireSlot {
+    New,
+    Seeded(usize),
+}
+
+impl Ctx {
+    // ---- the window's "closed" listeners ----------------------------------------------------------------------
+
+    /// `#whenClosed`: one "closed" listener per window runs every tab's and viewer's closer (main registers it when
+    /// the first closer of a window is added).
+    pub(super) fn when_closed(&self, win: i64, closer: Closer) {
+        let first = self.with(|pool| {
+            let first = !pool.closers.contains(&win);
+            if first {
+                pool.closers.insert(win, Vec::new());
+            }
+            if let Some(list) = pool.closers.get_mut(&win)
+                && !list.contains(&closer)
+            {
+                list.push(closer);
+            }
+            first
+        });
+        if first {
+            self.push(&json!({"k": "listenClosed", "win": win}));
+        }
+    }
+
+    pub(super) fn not_when_closed(&self, win: i64, closer: Closer) {
+        self.with(|pool| {
+            if let Some(list) = pool.closers.get_mut(&win) {
+                list.retain(|candidate| *candidate != closer);
+            }
+        });
+    }
+
+    /// The window closed: every tab it owns is released and every tab it viewed is left, in the order they were added.
+    pub(super) async fn window_closed(&self, win: i64) -> R<()> {
+        let list = self
+            .with(|pool| pool.closers.remove(&win))
+            .unwrap_or_default();
+        for closer in list {
+            match closer {
+                Closer::Entry(seq) => {
+                    let tab = self.with(|pool| pool.by_seq(seq).map(|entry| entry.tab_id.clone()));
+                    if let Some(tab) = tab {
+                        self.release(&tab).await?;
+                    }
+                }
+                Closer::Viewer(seq, viewer) => {
+                    let tab = self.with(|pool| pool.by_seq(seq).map(|entry| entry.tab_id.clone()));
+                    if let Some(tab) = tab {
+                        self.leave_as_viewer(&tab, viewer).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---- starting, persisting ---------------------------------------------------------------------------------
+
+    /// `#ensureStarted`: spawn a tab's sidecar unless one is already under way or it has already run.
+    pub(super) async fn ensure_started(&self, tab: &str) -> R<()> {
+        let facts = self.facts(&[tab.to_string()]).await?;
+        if facts[tab]["status"].as_str() != Some("asleep") {
+            return Ok(());
+        }
+        let session_file =
+            self.with(|pool| pool.entry(tab).and_then(|entry| entry.session_file.clone()));
+        self.ask("start", json!({"tab": tab, "sessionFile": session_file}))
+            .await?;
+        Ok(())
+    }
+
+    /// `#notifyWindowTabsChanged`: the persistence hook hears the window's layout, except while a restore builds it.
+    pub(super) async fn notify_window_tabs_changed(&self, win: i64) -> R<()> {
+        self.notify_layout(win, None).await
+    }
+
+    async fn notify_layout(&self, win: i64, acquire: Option<&str>) -> R<()> {
+        let skip = self.with(|pool| !pool.window_tabs_hook || pool.restoring.contains(&win));
+        if skip {
+            return Ok(());
+        }
+        let layout = self.tab_layout_for_window(win).await?;
+        self.ask(
+            "onWindowTabsChanged",
+            json!({"win": win, "layout": layout, "acquire": acquire}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // ---- acquiring ----------------------------------------------------------------------------------------------
+
+    async fn acquire_slot(
+        &self,
+        tab: &str,
+        win: i64,
+        device: Option<&str>,
+        hosted: bool,
+        query: Value,
+    ) -> R<Option<AcquireSlot>> {
+        // A session the user deleted never comes back as a tab, whoever asks (a layout, a marker, a reopen; a hosted
+        // view names the host's own file). Main answers the rest: a handle still held, a worktree being removed.
+        let deleted = query["sessionPath"].as_str().is_some_and(|path| {
+            crate::sessions::deleted::has(path, if hosted { None } else { device })
+        });
+        let blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
+        let slot = self.with(|pool| {
+            let Some(at) = pool.index(tab) else {
+                return Some(AcquireSlot::New);
+            };
+            let entry = &mut pool.entries[at];
+            if !entry.recovering_acquire
+                || entry.win_id != win
+                || entry.device.as_deref() != device
+                || entry.hosted_view != hosted
+            {
+                return None;
+            }
+            entry.recovering_acquire = false;
+            Some(AcquireSlot::Seeded(at))
+        });
+        if blocked {
+            if matches!(slot, Some(AcquireSlot::Seeded(_))) {
+                self.release(tab).await?;
+            }
+            return Ok(None);
+        }
+        Ok(slot)
+    }
+
+    fn new_acquire_entry(&self, tab: String, win: i64, kind: String, status: String) -> usize {
+        self.with(|pool| {
+            let at = pool.entries.len();
+            let seq = pool.next_seq();
+            pool.entries.push(Entry::new(seq, tab, win, kind, status));
+            at
+        })
+    }
+
+    /// `acquire`: true when the tab was created (main holds its sidecar then); `added` says whether the pool holds an
+    /// entry even though a step after it threw, as the TypeScript's `catch` left it.
+    pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
+        let Some(slot) = self
+            .acquire_slot(
+                &args.tab,
+                args.win,
+                args.device.as_deref(),
+                false,
+                json!({
+                    "tab": args.tab, "sessionPath": args.session_path, "device": args.device, "cwd": args.cwd,
+                }),
+            )
+            .await?
+        else {
+            return Ok((false, self.with(|pool| pool.has(&args.tab))));
+        };
+        let tab = args.tab;
+        let at = match slot {
+            AcquireSlot::Seeded(at) => at,
+            AcquireSlot::New => {
+                let parent = args
+                    .opener
+                    .as_deref()
+                    .and_then(|id| {
+                        self.with(|pool| {
+                            pool.entry(id)
+                                .filter(|entry| entry.device.is_none() && !entry.hosted_view)
+                                .and_then(|entry| entry.session_file.clone())
+                        })
+                    })
+                    .or_else(|| {
+                        restored
+                            .filter(|r| r["openedByDevice"].is_null())
+                            .and_then(|r| r["openedBy"].as_str())
+                            .map(str::to_owned)
+                    });
+                let effective_backend = args.backend.or_else(|| {
+                    restored
+                        .and_then(|r| r.get("backend"))
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
+                        })
+                });
+                let effective_resume_handle = args.resume_handle.clone().or_else(|| {
+                    restored
+                        .and_then(|r| r.get("resumeHandle"))
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::agent::ResumeHandle>(v.clone()).ok()
+                        })
+                });
+                let Ok(spawned) = self
+                    .ask(
+                        "spawn",
+                        json!({
+                            "tab": tab, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
+                            "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
+                            "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
+                            "restorePending": restored.is_some() && args.session_path.is_none(),
+                            "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
+                            "placeholder": args.placeholder, "deferStart": args.defer_start,
+                            "backend": effective_backend,
+                            "resumeHandle": effective_resume_handle,
+                        }),
+                    )
+                    .await
+                else {
+                    return Ok((false, self.with(|pool| pool.has(&tab))));
+                };
+                let status = spawned["status"].as_str().unwrap_or("asleep").to_string();
+                let at = self.new_acquire_entry(tab.clone(), args.win, args.kind, status);
+                self.with(|pool| {
+                    let entry = &mut pool.entries[at];
+                    if let Some(backend) = effective_backend.or_else(|| {
+                        spawned
+                            .get("backend")
+                            .filter(|v| !v.is_null())
+                            .and_then(|v| {
+                                serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok()
+                            })
+                    }) {
+                        entry.backend = Some(backend);
+                    }
+                    if let Some(handle) = effective_resume_handle {
+                        entry.resume_handle = Some(handle);
+                    }
+                });
+                at
+            }
+        };
+        let (seq, needs_file, bound) = self.with(|pool| {
+            let bound = args
+                .opener
+                .is_some_and(|id| pool.bind_opener(&tab, &id).is_some());
+            let entry = &mut pool.entries[at];
+            entry.device = args.device;
+            entry.placeholder = args.placeholder;
+            entry.unstarted = args.session_path.is_none();
+            entry.worktree = args.worktree;
+            entry.title = args.title.filter(|title| !title.is_empty()).map(Some);
+            entry.task = args.task.filter(|task| !task.is_empty());
+            if let (Some(ids), Some(path)) = (args.former_ids, &args.session_path)
+                && !path.is_empty()
+            {
+                entry.former = Some((path.clone(), ids));
+            }
+            (entry.seq, entry.session_file.is_none(), bound)
+        });
+        if bound {
+            self.push_opener(&tab);
+        }
+        let outcome = self
+            .finish_acquire(
+                &tab,
+                args.win,
+                seq,
+                args.session_path
+                    .as_deref()
+                    .filter(|path| needs_file && !path.is_empty()),
+                args.defer_start,
+            )
+            .await;
+        Ok((outcome.is_ok(), self.with(|pool| pool.has(&tab))))
+    }
+
+    /// `acquireHostedView`: false when the session was deleted.
+    pub(super) async fn acquire_hosted_view(
+        &self,
+        win: i64,
+        tab: String,
+        kind: String,
+        status: String,
+        reading: Option<Value>,
+        session_path: String,
+    ) -> R<bool> {
+        let Some(slot) = self
+            .acquire_slot(
+                &tab,
+                win,
+                None,
+                true,
+                json!({"tab": tab, "sessionPath": session_path, "cwd": "", "hosted": true}),
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        let at = match slot {
+            AcquireSlot::New => self.new_acquire_entry(tab.clone(), win, kind, status),
+            AcquireSlot::Seeded(at) => at,
+        };
+        let (seq, needs_file) = self.with(|pool| {
+            let entry = &mut pool.entries[at];
+            entry.hosted_view = true;
+            // The device's tab may be mid-turn as this window joins it: its events so far reached nobody here.
+            if let Some(reading) = &reading {
+                entry.tracking.run = super::run::RunState::from_reading(reading, None, pool.now);
+            }
+            (entry.seq, entry.session_file.is_none())
+        });
+        self.finish_acquire(
+            &tab,
+            win,
+            seq,
+            needs_file.then_some(session_path.as_str()),
+            false,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    async fn finish_acquire(
+        &self,
+        tab: &str,
+        win: i64,
+        seq: u64,
+        session_path: Option<&str>,
+        defer_start: bool,
+    ) -> R<()> {
+        // On replay the handle can already have listeners, a newer file and a saved layout.
+        let saved = self.ask("acquired", json!({"tab": tab})).await?.as_bool() == Some(true);
+        if let Some(path) = session_path {
+            self.register_session_file(tab, path).await?;
+        }
+        if !defer_start {
+            let active = self.with(|pool| {
+                if let Some(active) = pool.active_by_window.get(&win) {
+                    return active == tab;
+                }
+                pool.active_by_window.insert(win, tab.to_string());
+                pool.visible_by_window.insert(win, vec![tab.to_string()]);
+                true
+            });
+            if active {
+                self.sync_full_wiring(win).await?;
+            }
+        }
+        self.when_closed(win, Closer::Entry(seq));
+        if !defer_start {
+            self.ensure_started(tab).await?;
+        }
+        if !saved {
+            self.notify_layout(win, Some(tab)).await?;
+        }
+        Ok(())
+    }
+
+    // ---- the full channel, by window --------------------------------------------------------------------------
+
+    pub(super) async fn sync_full_wiring(&self, win: i64) -> R<()> {
+        let (visible, tabs) = self.with(|pool| {
+            let visible = pool
+                .visible_by_window
+                .get(&win)
+                .cloned()
+                .unwrap_or_default();
+            let tabs: Vec<String> = pool
+                .shown_in(win)
+                .iter()
+                .map(|entry| entry.tab_id.clone())
+                .collect();
+            (visible, tabs)
+        });
+        for tab in tabs {
+            if !self.with(|pool| pool.entry(&tab).is_some_and(|entry| entry.shown_in(win))) {
+                continue;
+            }
+            if visible.contains(&tab) {
+                self.wire_full(&tab, win).await?;
+            } else {
+                self.unwire_full(&tab, win);
+            }
+        }
+        Ok(())
+    }
+
+    /// Full-channel wiring for window `win`, attached only while the tab is visible in it. Being wired is being shown,
+    /// so this is where a deferred tab's process gets spawned.
+    async fn wire_full(&self, tab: &str, win: i64) -> R<()> {
+        if self.with(|pool| pool.entry(tab).is_none_or(|entry| entry.wired_in(win))) {
+            return Ok(());
+        }
+        self.ensure_started(tab).await?;
+        let first = self.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            match &mut entry.full {
+                Some(wins) => {
+                    if !wins.contains(&win) {
+                        wins.push(win);
+                    }
+                    Some(false)
+                }
+                None => {
+                    entry.full = Some(vec![win]);
+                    Some(true)
+                }
+            }
+        });
+        if let Some(first) = first {
+            self.push(&json!({"k": "wireFull", "tab": tab, "win": win, "first": first}));
+        }
+        Ok(())
+    }
+
+    /// Stop forwarding the tab's full channel to window `win`; the last window takes the listeners off.
+    pub(super) fn unwire_full(&self, tab: &str, win: i64) {
+        let last = self.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            let wins = entry.full.as_mut()?;
+            if !wins.contains(&win) {
+                return None;
+            }
+            if wins.len() == 1 {
+                entry.full = None;
+                Some(true)
+            } else {
+                wins.retain(|candidate| *candidate != win);
+                Some(false)
+            }
+        });
+        if let Some(last) = last {
+            self.push(&json!({"k": "unwireFull", "tab": tab, "win": win, "last": last}));
+        }
+    }
+
+    // ---- releasing ----------------------------------------------------------------------------------------------
+
+    pub(super) async fn release(&self, tab: &str) -> R<()> {
+        self.release_entry(tab, None, None).await.map(|_| ())
+    }
+
+    /// Remove the entry before notifying or disposing anything. Return its window only if it was removed.
+    /// `unless_dirty`: an agent's release of a paired page's tab is refused while a live connection of that page
+    /// names it dirty, checked under the router's lock in the same step that removes it (`NoLateDirtyRelease`).
+    pub(super) async fn release_entry(
+        &self,
+        tab: &str,
+        expected: Option<AutoCloseTurn>,
+        unless_dirty: Option<&FileEditGuard>,
+    ) -> R<Option<i64>> {
+        let removed = self.with(|pool| {
+            let mut remove = || {
+                let at = pool.index(tab)?;
+                if let Some(expected) = &expected
+                    && !pool.can_release(&pool.entries[at], expected)
+                {
+                    return None;
+                }
+                let entry = pool.entries.remove(at);
+                let removed = (entry.seq, entry.win_id);
+                pool.detached.push(entry);
+                Some(removed)
+            };
+            match unless_dirty {
+                Some(guard) => router::unless_dirty(guard.host, &guard.device, tab, remove),
+                None => remove(),
+            }
+        });
+        let Some((seq, win)) = removed else {
+            return Ok(None);
+        };
+        // The tab is gone for everyone now (`byTabId.delete`): main stops handing out its sidecar.
+        self.push(&json!({"k": "gone", "tab": tab}));
+        let result = self.release_detached(tab, seq).await;
+        self.with(|pool| pool.detached.retain(|entry| entry.seq != seq));
+        result.map(|()| Some(win))
+    }
+
+    async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
+        self.push(&json!({"k": "modelWaitForget", "tab": tab}));
+        self.push(&json!({"k": "settleWatch", "op": "forget", "tab": tab}));
+        self.on_running_change().await?;
+        let session_file = self.with(|pool| {
+            pool.by_seq(seq)
+                .and_then(|entry| entry.session_file.clone())
+        });
+        self.unregister_session_file_of(seq).await?;
+        // Drop pending request-id routes pointing at the released entry: a late renderer response must fall back,
+        // never write to a dead sidecar.
+        self.with(|pool| {
+            pool.request_owners.retain(|_, owner| *owner != seq);
+            pool.answered.retain(|_, answered| answered.seq != seq);
+        });
+        let (device, hosted, title, task, former, win, devices) = self.with(|pool| {
+            let entry = pool.by_seq(seq).expect("a released entry is detached");
+            (
+                entry.device.clone(),
+                entry.hosted_view,
+                entry
+                    .title
+                    .clone()
+                    .flatten()
+                    .filter(|title| !title.is_empty()),
+                entry.task.clone(),
+                entry.former.clone(),
+                entry.win_id,
+                entry.device_views.clone(),
+            )
+        });
+        let mut activity = json!({"type": "released", "tabId": tab});
+        if let Some(file) = session_file.as_ref().filter(|_| !hosted) {
+            let cwd = self.cwd_of(tab).await?;
+            let mut session = Map::new();
+            session.insert("path".into(), Value::from(file.clone()));
+            if let Some(device) = device.as_ref().filter(|device| !device.is_empty()) {
+                session.insert("device".into(), Value::from(device.clone()));
+            }
+            session.insert(
+                "title".into(),
+                Value::from(
+                    title
+                        .or(task.filter(|task| !task.is_empty()))
+                        .unwrap_or_default(),
+                ),
+            );
+            session.insert("cwd".into(), Value::from(cwd));
+            let former_ids: Vec<String> = match &former {
+                Some((path, ids)) if path == file => ids.clone(),
+                _ => Vec::new(),
+            };
+            session.insert("formerIds".into(), json!(former_ids));
+            activity["session"] = Value::Object(session);
+        }
+        self.announce(activity).await?;
+        self.not_when_closed(win, Closer::Entry(seq));
+        // The devices viewing it hear the tab is gone while its omp still runs.
+        if !devices.is_empty() {
+            self.ask("endViews", json!({"tab": tab, "views": devices}))
+                .await?;
+        }
+        self.ask(
+            "dispose",
+            json!({
+                "tab": tab, "device": device, "hosted": hosted,
+                "sessionFile": session_file,
+                "ownerKey": session_file.as_ref().map(|file| super::state::owner_key(device.as_deref(), file)),
+            }),
+        )
+        .await?;
+        self.leave_window_view(tab, win).await?;
+        let viewers = self.with(|pool| {
+            pool.by_seq_mut(seq)
+                .map(|entry| std::mem::take(&mut entry.viewers))
+                .unwrap_or_default()
+        });
+        for viewer in viewers {
+            self.not_when_closed(viewer, Closer::Viewer(seq, viewer));
+            self.leave_window_view(tab, viewer).await?;
+            self.send_tab_list(viewer, None, None).await?;
+            let (destroyed, _) = self.window_facts(viewer).await?;
+            if !destroyed {
+                self.notify_window_tabs_changed(viewer).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `#leaveWindowView`: `tab` is gone from window `win`'s view (released, or the window left it): its visible set,
+    /// split and remembered splits forget it, and when it was the active tab the oldest other tab the window shows
+    /// takes over.
+    pub(super) async fn leave_window_view(&self, tab: &str, win: i64) -> R<()> {
+        enum Next {
+            Done,
+            Sync,
+            Elect,
+        }
+        let next = self.with(|pool| {
+            if let Some(visible) = pool.visible_by_window.get_mut(&win) {
+                visible.retain(|id| id != tab);
+            }
+            if let Some(split) = pool.split_by_window.get(&win).cloned()
+                && split.contains(tab)
+            {
+                let node = SplitNode::Split(Box::new(split));
+                let remaining = as_split_layout(map_split_leaves(&node, &mut |id| {
+                    (id != tab).then(|| SplitNode::Leaf(id.to_string()))
+                }));
+                match remaining {
+                    Some(remaining) => pool.split_by_window.insert(win, remaining),
+                    None => {
+                        pool.split_by_window.remove(&win);
+                    }
+                }
+            }
+            if let Some(remembered) = pool.remembered_by_window.get(&win).cloned() {
+                let kept = forget_split_tab(&remembered, tab);
+                if kept.is_empty() {
+                    pool.remembered_by_window.remove(&win);
+                } else {
+                    pool.remembered_by_window.insert(win, kept);
+                }
+            }
+            if !pool.entries.iter().any(|entry| entry.shown_in(win)) {
+                pool.active_by_window.remove(&win);
+                pool.visible_by_window.remove(&win);
+                pool.split_by_window.remove(&win);
+                pool.remembered_by_window.remove(&win);
+                return Next::Done;
+            }
+            if pool.active_by_window.get(&win).map(String::as_str) != Some(tab) {
+                return Next::Sync;
+            }
+            pool.active_by_window.remove(&win);
+            Next::Elect
+        });
+        match next {
+            Next::Done => Ok(()),
+            Next::Sync => self.sync_full_wiring(win).await,
+            Next::Elect => {
+                // During window teardown every entry self-releases; activating a sibling whose window is already gone
+                // would wire forwarders for nothing.
+                let (destroyed, _) = self.window_facts(win).await?;
+                if destroyed {
+                    return Ok(());
+                }
+                let elected = self.with(|pool| {
+                    let candidates: Vec<String> = pool
+                        .shown_in(win)
+                        .iter()
+                        .map(|entry| entry.tab_id.clone())
+                        .collect();
+                    let visible = pool.visible_by_window.get(&win).cloned();
+                    let candidate = candidates
+                        .iter()
+                        .find(|id| visible.as_ref().is_some_and(|visible| visible.contains(id)))
+                        .or_else(|| candidates.first())
+                        .cloned();
+                    let Some(candidate) = candidate else {
+                        pool.visible_by_window.remove(&win);
+                        return false;
+                    };
+                    if visible.as_ref().is_none_or(Vec::is_empty) {
+                        pool.visible_by_window.insert(win, vec![candidate.clone()]);
+                    }
+                    pool.active_by_window.insert(win, candidate);
+                    true
+                });
+                if elected {
+                    self.sync_full_wiring(win).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    // ---- viewers ----------------------------------------------------------------------------------------------
+
+    /// `attachViewer`: show another window's tab in `win` too. False when the tab is unknown.
+    pub(super) async fn attach_viewer(&self, win: i64, tab: &str) -> R<bool> {
+        enum Step {
+            Unknown,
+            Already,
+            Joined(u64, bool),
+        }
+        let step = self.with(|pool| {
+            let Some(entry) = pool.entry_mut(tab) else {
+                return Step::Unknown;
+            };
+            if entry.shown_in(win) {
+                return Step::Already;
+            }
+            entry.viewers.push(win);
+            let seq = entry.seq;
+            let claim = !pool.active_by_window.contains(&win);
+            if claim {
+                pool.active_by_window.insert(win, tab.to_string());
+                pool.visible_by_window.insert(win, vec![tab.to_string()]);
+            }
+            Step::Joined(seq, claim)
+        });
+        match step {
+            Step::Unknown => Ok(false),
+            Step::Already => Ok(true),
+            Step::Joined(seq, claim) => {
+                self.when_closed(win, Closer::Viewer(seq, win));
+                if claim {
+                    self.sync_full_wiring(win).await?;
+                }
+                self.send_tab_lists(tab).await?;
+                self.replay_viewer_questions(seq, win);
+                // A paired device's saved layout names the tabs it views too.
+                self.notify_window_tabs_changed(win).await?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// `detachViewer`: false when `win` is not a viewer of the tab.
+    pub(super) async fn detach_viewer(&self, win: i64, tab: &str) -> R<bool> {
+        let viewing = self.with(|pool| {
+            pool.entry(tab)
+                .is_some_and(|entry| entry.viewers.contains(&win))
+        });
+        if !viewing {
+            return Ok(false);
+        }
+        self.leave_as_viewer(tab, win).await?;
+        Ok(true)
+    }
+
+    /// `#leaveAsViewer`: window `win` stops viewing the tab: it closed it there, or the window itself closed.
+    pub(super) async fn leave_as_viewer(&self, tab: &str, win: i64) -> R<()> {
+        let seq = self.with(|pool| {
+            let entry = pool.entry_mut(tab)?;
+            let at = entry.viewers.iter().position(|viewer| *viewer == win)?;
+            entry.viewers.remove(at);
+            Some(entry.seq)
+        });
+        let Some(seq) = seq else {
+            return Ok(());
+        };
+        self.not_when_closed(win, Closer::Viewer(seq, win));
+        self.unwire_full(tab, win);
+        self.leave_window_view(tab, win).await?;
+        self.forget_drafts(tab, win).await?;
+        self.forget_subagent_level(tab, super::state::LevelKey::Window(win))
+            .await?;
+        self.send_tab_lists(tab).await?;
+        self.send_tab_list(win, None, None).await?;
+        let (destroyed, _) = self.window_facts(win).await?;
+        if !destroyed {
+            self.notify_window_tabs_changed(win).await?;
+        }
+        Ok(())
+    }
+
+    // ---- what windows are told --------------------------------------------------------------------------------
+
+    /// `#sendTabLists`: `TAB_LIST_CHANGED` to every window showing the tab.
+    pub(super) async fn send_tab_lists(&self, tab: &str) -> R<()> {
+        let wins = self.with(|pool| {
+            pool.entry_any(tab)
+                .map(Pool::windows_of)
+                .unwrap_or_default()
+        });
+        for win in wins {
+            self.send_tab_list(win, None, None).await?;
+        }
+        Ok(())
+    }
+
+    /// `#sendTabList`: a destroyed window is skipped before its tabs are listed. `closed`: tabs of this window main
+    /// itself closed, which the window drops.
+    pub(super) async fn send_tab_list(
+        &self,
+        win: i64,
+        closed: Option<&[String]>,
+        shown: Option<Value>,
+    ) -> R<()> {
+        let (destroyed, _) = self.window_facts(win).await?;
+        if destroyed {
+            return Ok(());
+        }
+        let tabs = self.tabs_for_window(win).await?;
+        let mut payload = Map::new();
+        payload.insert("tabs".into(), Value::Array(tabs));
+        if let Some(closed) = closed {
+            payload.insert("closed".into(), json!(closed));
+        }
+        if let Some(shown) = shown {
+            payload.insert("shown".into(), shown);
+        }
+        self.send(vec![win], "TAB_LIST_CHANGED", Value::Object(payload));
+        Ok(())
+    }
+
+    /// `tabsForWindow`: the window's tabs in acquisition order (GET_TABS boot reconciliation).
+    pub(super) async fn tabs_for_window(&self, win: i64) -> R<Vec<Value>> {
+        let ids = self.with(|pool| {
+            pool.shown_in(win)
+                .iter()
+                .map(|entry| entry.tab_id.clone())
+                .collect::<Vec<_>>()
+        });
+        let facts = self.facts(&ids).await?;
+        Ok(self.with(|pool| {
+            let active = pool.active_by_window.get(&win).cloned();
+            let visible = pool.visible_by_window.get(&win).cloned();
+            let split = pool.split_by_window.get(&win).cloned();
+            let remembered = pool
+                .remembered_by_window
+                .get(&win)
+                .cloned()
+                .unwrap_or_default();
+            pool.shown_in(win)
+                .into_iter()
+                .map(|entry| {
+                    let cwd = facts[entry.tab_id.as_str()]["cwd"].as_str().unwrap_or("");
+                    let mut tab = pool.tab_status(entry, cwd);
+                    if active.as_deref() == Some(entry.tab_id.as_str()) {
+                        tab.insert("active".into(), Value::from(true));
+                    }
+                    let is_visible = visible
+                        .as_ref()
+                        .is_some_and(|visible| visible.contains(&entry.tab_id));
+                    if is_visible {
+                        tab.insert("visible".into(), Value::from(true));
+                    }
+                    if let Some(split) = split.as_ref().filter(|_| is_visible) {
+                        tab.insert("split".into(), split.to_value());
+                    }
+                    if let Some(home) = remembered_split_of(&remembered, &entry.tab_id)
+                        && split_tab_ids(&SplitNode::Split(Box::new(home.clone())))
+                            .first()
+                            .map(String::as_str)
+                            == Some(entry.tab_id.as_str())
+                    {
+                        tab.insert("rememberedSplit".into(), home.to_value());
+                    }
+                    let shared_sidecar =
+                        facts[entry.tab_id.as_str()]["shared"].as_bool() == Some(true);
+                    if entry.win_id != win || entry.hosted_view || shared_sidecar {
+                        tab.insert("shared".into(), Value::from(true));
+                    }
+                    let viewer_count = entry.viewers.len() + entry.device_views.len();
+                    if viewer_count > 0 {
+                        tab.insert("viewerCount".into(), Value::from(viewer_count));
+                    }
+                    Value::Object(tab)
+                })
+                .collect()
+        }))
+    }
+}

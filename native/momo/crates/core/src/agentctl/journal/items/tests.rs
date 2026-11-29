@@ -1,0 +1,768 @@
+use std::fs;
+use std::io::{self, Seek, SeekFrom, Write};
+
+use rusqlite::{Connection, DEFAULT_NAME, FileControl, OpenFlags};
+use serde_json::json;
+use tempfile::tempdir;
+
+use super::{initialize, load};
+use crate::agentctl::journal::items::{ItemLink, ItemQuestion, ItemRecord, Items};
+use crate::agentctl::rules::mail::{Mail, MailKind};
+
+fn item(id: &str, bot: &str, number: u32) -> ItemRecord {
+    ItemRecord {
+        id: id.into(),
+        bot: bot.into(),
+        title: id.into(),
+        number,
+        session: format!("/{bot}"),
+        status: "planned".into(),
+        ..Default::default()
+    }
+}
+
+fn changed(items: &Items, id: &str) -> ItemRecord {
+    let mut row = items.get(id).unwrap().v1();
+    row.version += 1;
+    row.title = "changed".into();
+    row.event("today", "owner", "commented", Some("new"));
+    row
+}
+
+fn mail(id: &str) -> (String, Mail) {
+    (
+        "/b".into(),
+        Mail::new(id, "owner", "Owner", "", MailKind::Note, "notes", 12.5),
+    )
+}
+
+#[test]
+fn a_second_process_cannot_serve_a_stale_cache() {
+    const CHILD_PATH: &str = "MOMO_ITEMS_TEST_SECOND_WRITER";
+    if let Some(path) = std::env::var_os(CHILD_PATH) {
+        let error = Items::new(Some(path.into())).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let owner = Items::new(Some(path.clone())).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(format!(
+            "{module}::a_second_process_cannot_serve_a_stale_cache"
+        ))
+        .env(CHILD_PATH, &path)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    drop(owner);
+    assert!(Items::new(Some(path)).is_ok());
+}
+
+#[test]
+fn migration_keeps_the_original_and_ids_across_a_pruned_prefix_and_a_reload() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let original = json!([
+        {"lastIssued":{"b":9}},
+        {"id":"old", "bot":"b", "number":1, "session":"/b", "title":"old", "status":"needs_you", "touched":12.5,
+         "events":[{"at":"x", "actor":"bot", "kind":"made"},
+                   {"id":10, "at":"between", "actor":"bot", "kind":"edited"},
+                   {"at":"y", "actor":"bot", "kind":"asked"}], "question":{"text":"which?"}},
+        {"id":"pruned", "bot":"b", "number":2, "session":"/b", "title":"pruned", "status":"needs_you",
+         "events":[{"id":90, "at":"a", "actor":"owner", "kind":"answered", "question":7, "request":"legacy"}],
+         "question":{"id":89,"text":"still open"}}
+    ]).to_string();
+    fs::write(&path, &original).unwrap();
+    let mode = fs::metadata(&path).unwrap().permissions();
+    let mut items = Items::new(Some(path.clone())).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert!(fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(items.get("old").unwrap().question.as_ref().unwrap().id, 92);
+    assert_eq!(items.get("old").unwrap().events[0].id, 91);
+    assert_eq!(
+        items.get("pruned").unwrap().question.as_ref().unwrap().id,
+        89
+    );
+    assert_eq!(items.get("pruned").unwrap().events[0].question, Some(7));
+    items
+        .change("pruned", |r| {
+            for _ in 0..55 {
+                r.event("z", "bot", "edited", None);
+            }
+        })
+        .unwrap();
+    drop(items);
+    let items = Items::new(Some(path.clone())).unwrap();
+    assert_eq!(items.get("old").unwrap().touched, 12.5);
+    assert_eq!(items.next_number("b"), 10);
+    assert_eq!(
+        items
+            .visible(0.0)
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["old", "pruned"]
+    );
+    assert_eq!(
+        items
+            .get("old")
+            .unwrap()
+            .events
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        [91, 10, 92]
+    );
+    let pruned = items.get("pruned").unwrap();
+    assert_eq!(pruned.events.len(), 50);
+    assert_eq!(pruned.events[0].id, 98);
+    assert!(items.has_request("pruned", "legacy").unwrap());
+    assert!(!items.has_request("old", "legacy").unwrap());
+    assert_eq!(
+        items
+            .item_receipt("b", &json!("pruned"), "legacy", Some(7))
+            .unwrap(),
+        json!({"outcome":"answered"})
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    drop(items);
+    fs::set_permissions(&path, mode).unwrap();
+}
+
+#[test]
+fn malformed_originals_never_publish_a_prefix_and_can_be_repaired() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let good = serde_json::to_value(item("first", "b", 1)).unwrap();
+    let second = serde_json::to_value(item("second", "b", 2)).unwrap();
+    let mut cases = vec![
+        "".into(),
+        "{".into(),
+        "{}".into(),
+        "[]\0".into(),
+        "null".into(),
+        r#"[{"lastIssued":{"b":1},"lastIssued":{"b":2}}]"#.into(),
+        json!([good, null]).to_string(),
+    ];
+    for (field, value) in [
+        ("id", json!("first")),
+        ("number", json!(1)),
+        ("number", json!(0)),
+        ("title", json!(42)),
+        ("bot", json!("")),
+        ("status", json!("later")),
+        ("futureData", json!({"otherwise":"lost"})),
+        ("links", json!([{"kind":"url","ref":"a","unknown":true}])),
+        ("wait", json!(["positional tuple"])),
+        (
+            "events",
+            json!([{"id":3,"at":"a","actor":"bot","kind":"made"},{"id":3,"at":"b","actor":"bot","kind":"made"}]),
+        ),
+        (
+            "events",
+            json!([{"id":2,"at":"a","actor":"owner","kind":"answered","question":1},{"id":1,"at":"b","actor":"bot","kind":"asked"}]),
+        ),
+        (
+            "events",
+            json!([{"id":2,"at":"a","actor":"owner","kind":"answered","question":3}]),
+        ),
+        (
+            "events",
+            json!([{"id":u64::MAX,"at":"a","actor":"bot","kind":"made"}]),
+        ),
+    ] {
+        let mut bad = second.clone();
+        bad[field] = value;
+        cases.push(json!([good, bad]).to_string());
+    }
+    for original in cases {
+        fs::write(&path, &original).unwrap();
+        assert!(Items::new(Some(path.clone())).is_err(), "{original}");
+        assert!(!path.with_extension("sqlite3").exists());
+        assert!(!path.with_extension("sqlite3.committed").exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+    }
+    let mode = fs::metadata(&path).unwrap().permissions();
+    fs::write(&path, json!([good]).to_string()).unwrap();
+    assert!(
+        Items::new(Some(path.clone()))
+            .unwrap()
+            .get("first")
+            .is_some()
+    );
+    fs::set_permissions(path, mode).unwrap();
+}
+
+#[test]
+fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    fs::write(&path, "[]").unwrap();
+    let mode = fs::metadata(&path).unwrap().permissions();
+    let database = path.with_extension("sqlite3");
+    let mut items = Items::new(Some(path.clone())).unwrap();
+    items.add(item("post-import", "b", 1)).unwrap();
+    let size: u32 = items
+        .db
+        .query_row("PRAGMA page_size", [], |r| r.get(0))
+        .unwrap();
+    // Damage a live b-tree root at EOF, not unused slack at the end of its page.
+    let last_is_root: bool = items.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE rootpage=(SELECT page_count FROM pragma_page_count))",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert!(last_is_root);
+    assert_eq!(
+        Items::new(Some(path.clone())).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(items);
+    let clean = fs::read(&database).unwrap();
+    let zeros = vec![0; size as usize];
+    {
+        let mut f = fs::OpenOptions::new().write(true).open(&database).unwrap();
+        f.seek(SeekFrom::End(-i64::from(size))).unwrap();
+        f.write_all(&zeros).unwrap();
+    }
+    assert!(Items::new(Some(path.clone())).is_err());
+    for damaged in [
+        [clean.as_slice(), zeros.as_slice()].concat(),
+        [clean.as_slice(), &[0]].concat(),
+        vec![0; clean.len()],
+        Vec::new(),
+    ] {
+        fs::write(&database, &damaged).unwrap();
+        assert!(Items::new(Some(path.clone())).is_err());
+        assert_eq!(fs::read(&database).unwrap(), damaged);
+    }
+    for damage in [
+        "DROP TABLE item_mail",
+        "DROP INDEX item_mail_session",
+        "DROP INDEX item_mail_wake",
+        "PRAGMA user_version=3",
+        "PRAGMA application_id=0",
+    ] {
+        fs::write(&database, &clean).unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(damage)
+            .unwrap();
+        assert!(Items::new(Some(path.clone())).is_err());
+    }
+    fs::remove_file(&database).unwrap();
+    assert!(Items::new(Some(path.clone())).is_err());
+    assert!(!database.exists());
+    fs::write(&database, clean).unwrap();
+    assert!(
+        Items::new(Some(path.clone()))
+            .unwrap()
+            .get("post-import")
+            .is_some()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
+    fs::set_permissions(path, mode).unwrap();
+}
+
+#[test]
+fn batch_receipts_and_chat_intents_survive_reload_and_removal_keeps_the_high_water() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let mut s = Items::new(Some(path.clone())).unwrap();
+    s.add(item("i", "b", 1)).unwrap();
+    s.add(item("j", "b", 2)).unwrap();
+    let changes = vec![changed(&s, "j"), changed(&s, "i")];
+    let mails = vec![mail("batch")];
+    s.commit_owner_scoped(
+        changes,
+        Some("key"),
+        Some("question_changed"),
+        &mails,
+        &["gone", "j", "i", "i"],
+        &[],
+    )
+    .unwrap();
+    s.commit_owner_scoped(vec![], Some("skip"), None, &[], &["gone"], &[])
+        .unwrap();
+    drop(s);
+    // Upgrade a valid v1 database with live receipts and unacknowledged mail.
+    Connection::open(path.with_extension("sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "DROP INDEX item_mail_wake; DROP INDEX item_mail_session; PRAGMA user_version=1;",
+        )
+        .unwrap();
+    let mut s = Items::new(Some(path.clone())).unwrap();
+    assert_eq!(
+        s.receipt("key").unwrap(),
+        Some(Some("question_changed".into()))
+    );
+    assert_eq!(s.receipt("skip").unwrap(), Some(None));
+    assert_eq!(s.receipt("absent").unwrap(), None);
+    assert_eq!(
+        s.batch_result("key").unwrap().unwrap(),
+        json!({
+            "ids":["gone","j","i","i"],"changed":[{"id":"j","version":1},{"id":"i","version":1}],"refused":"question_changed"
+        })
+    );
+    assert_eq!(s.pending_mail().unwrap(), mails);
+    assert_eq!(s.next_mail_session().unwrap().as_deref(), Some("/b"));
+    assert!(!s.mail_wakes_session("/b").unwrap());
+    assert_eq!(s.first_mail("/b").unwrap().as_ref(), Some(&mails[0].1));
+    assert_eq!(s.get("i").unwrap().events[0].id, 2);
+    s.ack_mail("batch").unwrap();
+    let update = changed(&s, "i");
+    s.commit_owner_scoped(vec![update], None, None, &[mail("next")], &["i"], &[])
+        .unwrap();
+    s.remove_bot("b").unwrap();
+    assert!(s.pending_mail().unwrap().is_empty());
+    drop(s);
+    let mut s = Items::new(Some(path)).unwrap();
+    assert_eq!(s.receipt("skip").unwrap(), Some(None));
+    let mut next = item("next", "b", 1);
+    next.event("now", "bot", "made", None);
+    assert_eq!(s.add(next).unwrap().events[0].id, 4);
+}
+
+#[test]
+fn vfs_disk_full_at_commit_does_not_publish_the_batch_or_consume_ids() {
+    // The memdb VFS has a byte quota in xWrite. With spill off, the first database write is
+    // COMMIT, after every row, receipt and mail INSERT succeeded. No host filesystem is filled.
+    let connect = || {
+        Connection::open_with_flags_and_vfs("/items-quota", OpenFlags::default(), "memdb").unwrap()
+    };
+    let reader = connect();
+    let mut db = connect();
+    db.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON; PRAGMA cache_spill=OFF")
+        .unwrap();
+    initialize(&mut db, None).unwrap();
+    let mut items = load(db, None).unwrap();
+    let first = items.add(item("a", "b", 1)).unwrap();
+    let second = items.add(item("b", "b", 2)).unwrap();
+    let mut limit = 0;
+    items
+        .db
+        .file_control(DEFAULT_NAME, FileControl::SizeLimit(&mut limit))
+        .unwrap();
+    assert!(limit > 0);
+    let mut large = mail("large");
+    large.1.text = "x".repeat(512 * 1024);
+    let changes = |items: &Items| {
+        let mut a = changed(items, "a");
+        a.links.push(ItemLink {
+            kind: "session".into(),
+            target: "worker".into(),
+            ..Default::default()
+        });
+        vec![a, changed(items, "b")]
+    };
+    let base = items.feed_revision();
+    let error = items
+        .commit_owner_scoped(
+            changes(&items),
+            Some("retry"),
+            None,
+            &[large],
+            &["a", "b"],
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert!(error.to_string().starts_with("commit item batch:"));
+    assert_eq!(items.feed_revision(), base);
+    assert_eq!(items.items_linked("b", &["worker"])["links"], json!([]));
+    assert_eq!(items.latest_event("b"), 0);
+    assert_eq!(
+        items.feed_rows(Some(base)),
+        json!({"set":[],"remove":[],"counts":{}})
+    );
+    assert_eq!(items.get("a"), Some(&first));
+    assert_eq!(items.get("b"), Some(&second));
+    assert_eq!(items.receipt("retry").unwrap(), None);
+    assert!(items.pending_mail().unwrap().is_empty());
+    // Start from the VFS image through a separate connection and pager cache.
+    drop(items);
+    reader
+        .execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON")
+        .unwrap();
+    let mut items = load(reader, None).unwrap();
+    assert_eq!(items.get("a"), Some(&first));
+    assert_eq!(items.get("b"), Some(&second));
+    assert_eq!(items.receipt("retry").unwrap(), None);
+    assert!(items.pending_mail().unwrap().is_empty());
+    limit = 2 * 1024 * 1024;
+    items
+        .db
+        .file_control(DEFAULT_NAME, FileControl::SizeLimit(&mut limit))
+        .unwrap();
+    items
+        .commit_owner_scoped(
+            changes(&items),
+            Some("retry"),
+            None,
+            &[mail("ok")],
+            &["a", "b"],
+            &[],
+        )
+        .unwrap();
+    assert_eq!(items.get("b").unwrap().events[0].id, 2);
+    assert_eq!(items.latest_event("b"), 2);
+    assert_eq!(
+        items.items_linked("b", &["worker"])["links"],
+        json!([{"session":"worker","number":1,"title":"changed"}])
+    );
+    assert_eq!(items.pending_mail().unwrap(), [mail("ok")]);
+}
+
+#[test]
+fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let mut store = Items::new(Some(path.clone())).unwrap();
+    let link = |kind: &str, target: &str| ItemLink {
+        kind: kind.into(),
+        target: target.into(),
+        ..Default::default()
+    };
+    let mut first = item("z", "b", 9);
+    first.links = vec![
+        link("session", "file"),
+        link("url", "tab"),
+        link("session", "file"),
+    ];
+    store.add(first).unwrap();
+    let mut second = item("a", "b", 3);
+    second.links = vec![link("session", "tab"), link("session", "file")];
+    second.status = "done".into();
+    second.closed = Some(0.0);
+    second.event("day", "bot", "done", None);
+    store.add(second).unwrap();
+    let mut other = item("other", "c", 1);
+    other.links = vec![link("session", "file")];
+    other.event("day", "bot", "made", None);
+    store.add(other).unwrap();
+
+    let keys = ["tab", "file", "tab", "missing"];
+    let expected = json!([
+        {"session":"file","number":9,"title":"z"}, {"session":"file","number":9,"title":"z"},
+        {"session":"tab","number":3,"title":"a"}, {"session":"file","number":3,"title":"a"}
+    ]);
+    assert_eq!(store.items_linked("b", &keys)["links"], expected);
+    assert_eq!(store.latest_event("b"), 1);
+    drop(store);
+    let mut store = Items::new(Some(path)).unwrap();
+    assert_eq!(store.items_linked("b", &keys)["links"], expected);
+    let day_seven = 7.0 * 86_400_000.0;
+    assert_eq!(store.linking(keys, day_seven - 1.0), ["z", "a", "other"]);
+    assert_eq!(store.linking(keys, day_seven), ["z", "other"]);
+    assert_eq!(store.full_reads(), 0);
+    assert_eq!(store.latest_event("b"), 1);
+    store
+        .change("z", |r| {
+            r.links = vec![link("session", "tab")];
+            r.title = "renamed".into();
+            r.event("day", "bot", "edited", None);
+        })
+        .unwrap();
+    assert_eq!(store.latest_event("b"), 3);
+    assert_eq!(
+        store.items_linked("b", &["tab"])["links"],
+        json!([
+            {"session":"tab","number":9,"title":"renamed"}, {"session":"tab","number":3,"title":"a"}
+        ])
+    );
+    assert_eq!(
+        store.items_linked("b", &["file"])["links"],
+        json!([
+            {"session":"file","number":3,"title":"a"}
+        ])
+    );
+    assert_eq!(store.items_linked("b", &[])["links"], json!([]));
+    store.remove_bot("b").unwrap();
+    assert_eq!(store.items_linked("b", &keys)["links"], json!([]));
+    assert_eq!(store.latest_event("b"), 0);
+    assert_eq!(
+        store.items_linked("c", &keys)["links"],
+        json!([
+            {"session":"file","number":1,"title":"other"}
+        ])
+    );
+}
+
+#[test]
+fn closed_keysets_keep_day_eight_ties_unread_and_reopens() {
+    let mut store = Items::new(None).unwrap();
+    let now = 8.0 * 86_400_000.0;
+    for n in 1..=101 {
+        let mut row = item(&format!("i{n}"), "b", n);
+        row.status = "done".into();
+        row.closed = Some(0.0);
+        row.updated_at = "1970-01-01".into();
+        row.event(
+            "1970-01-01",
+            if n == 51 { "bot" } else { "owner" },
+            "commented",
+            None,
+        );
+        store.add(row).unwrap();
+    }
+    assert!(store.v1(now).is_empty());
+    let seed = store.feed_rows(None);
+    assert_eq!(seed["open"], json!([]));
+    assert_eq!(seed["counts"]["b"]["closedTotal"], 101);
+    let page = store.items_page("b", None, None, now);
+    assert_eq!(page["closed"].as_array().unwrap().len(), 50);
+    assert_eq!(page["closed"][0]["number"], 101);
+    let exactly_fifty = store.items_page("b", Some((0.0, 51)), None, now);
+    assert_eq!(exactly_fifty["closed"].as_array().unwrap().len(), 50);
+    assert!(exactly_fifty["next"].is_null());
+    assert_eq!(page["next"], json!({"at":0,"number":52}));
+    let second = store.items_page("b", Some((0.0, 52)), None, now);
+    assert_eq!(second["closed"][0]["number"], 51);
+    assert_eq!(second["next"], json!({"at":0,"number":2}));
+    let third = store.items_page("b", Some((0.0, 2)), None, now);
+    assert_eq!(third["closed"].as_array().unwrap().len(), 1);
+    assert_eq!(third["closed"][0]["number"], 1);
+    assert!(third["next"].is_null());
+    let unread = store.items_page("b", None, Some(0), now);
+    assert_eq!(unread["closedTotal"], 101);
+    assert_eq!(unread["unreadTotal"], 1);
+    assert_eq!(unread["closed"][0]["number"], 51);
+    let base = store.feed_revision();
+    store
+        .change("i51", |item| {
+            item.status = "working".into();
+            item.closed = None;
+        })
+        .unwrap();
+    let delta = store.feed_rows(Some(base));
+    assert_eq!(delta["set"][0]["id"], "i51");
+    assert_eq!(delta["counts"]["b"]["openCount"], 1);
+    assert_eq!(delta["counts"]["b"]["closedTotal"], 100);
+    assert_ne!(
+        delta["counts"]["b"]["archiveRevision"],
+        seed["counts"]["b"]["archiveRevision"]
+    );
+    assert_eq!(store.items_page("b", None, Some(0), now)["unreadTotal"], 0);
+    let base = store.feed_revision();
+    store.remove_bot("b").unwrap();
+    let removed = store.feed_rows(Some(base));
+    assert!(
+        removed["remove"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("i51"))
+    );
+    assert_eq!(removed["counts"]["b"]["closedTotal"], 0);
+}
+
+#[test]
+fn detail_uses_positions_not_global_id_order_and_fetches_only_referenced_asks() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut events = vec![
+        json!({"at":"1970-01-02", "actor":"bot", "kind":"asked","id":99,"text":"scope?"}),
+        json!({"at":"day", "actor":"owner","kind":"edited"}),
+    ];
+    for n in 1..=49 {
+        events.push(json!({"id":n, "at":"day", "actor":"owner","kind":"commented"}));
+    }
+    events.push(
+        json!({"id":50,"at":"day","actor":"owner","kind":"answered","question":99,"request":"yes"}),
+    );
+    let original = json!([{"id":"i","bot":"b","number":8,"session":"chat","title":"title","status":"working",
+        "description":"detail only", "links":[{"kind":"session","ref":"/chat"},{"kind":"url","ref":"private-url"}],
+        "events":events}]).to_string();
+    initialize(&mut db, Some(&original)).unwrap();
+    let store = load(db, None).unwrap();
+    let seed = store.feed_rows(None);
+    let row = &seed["open"][0];
+    assert_eq!(row["sessionLinks"], json!(["/chat"]));
+    for key in ["events", "links", "description", "doneMeans", "closeNote"] {
+        assert!(row.get(key).is_none());
+    }
+    assert_eq!(row["othersLast"], 0);
+    assert_eq!(row["lastEvent"], 50);
+    let detail = store.item_detail("b", &json!(8), None, None).unwrap();
+    assert_eq!(detail["item"]["description"], "detail only");
+    assert!(detail["item"].get("events").is_none());
+    assert_eq!(detail["events"].as_array().unwrap().len(), 50);
+    assert_eq!(detail["events"][0]["id"], 1);
+    assert_eq!(detail["beforeEvent"], 1);
+    assert!(detail["afterEvent"].is_null());
+    assert_eq!(
+        detail["asks"],
+        json!([{"at":"1970-01-02","actor":"bot","kind":"asked","id":99,"text":"scope?"}])
+    );
+    let prior = store.item_detail("b", &json!("i"), Some(1), None).unwrap();
+    assert_eq!(prior["events"].as_array().unwrap().len(), 2);
+    assert_eq!(prior["events"][0]["id"], 99);
+    assert_eq!(prior["events"][1]["id"], 100);
+    assert_eq!(prior["afterEvent"], 100);
+    assert!(prior["beforeEvent"].is_null());
+    let replay = store
+        .item_detail("b", &json!("i"), None, Some(100))
+        .unwrap();
+    assert_eq!(replay, detail);
+    assert_eq!(
+        store
+            .item_detail("other", &json!("i"), None, None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        store
+            .item_detail("b", &json!("i"), Some(888), None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn receipt_proves_the_requested_item_and_question_even_after_tail_rollover() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let mut s = Items::new(Some(path.clone())).unwrap();
+    let mut first = item("a", "b", 1);
+    first.event("day", "bot", "asked", Some("first?"));
+    first
+        .event("day", "owner", "commented", Some("original"))
+        .request = Some("legacy".into());
+    let answer = first.event("day", "owner", "answered", Some("yes"));
+    answer.request = Some("answered".into());
+    answer.question = Some(1);
+    for _ in 0..51 {
+        first.event("day", "owner", "edited", None);
+    }
+    s.add(first).unwrap();
+    s.add(item("c", "b", 2)).unwrap();
+    let change = changed(&s, "a");
+    s.commit_owner_scoped(vec![change], Some("batch"), None, &[], &["a"], &[])
+        .unwrap();
+    s.commit_owner_scoped(
+        vec![],
+        Some("reject"),
+        Some("question_changed"),
+        &[],
+        &["a", "c"],
+        &[("c", Some(7))],
+    )
+    .unwrap();
+    drop(s);
+    let s = Items::new(Some(path)).unwrap();
+    let outcome = |id, q, key| s.item_receipt("b", &json!(id), key, q).unwrap()["outcome"].clone();
+    assert_eq!(outcome("a", None, "legacy"), "commented");
+    assert_eq!(outcome("c", None, "legacy"), "unknown");
+    assert_eq!(outcome("a", Some(1), "answered"), "answered");
+    assert_eq!(outcome("a", Some(7), "answered"), "unknown");
+    assert_eq!(outcome("a", Some(7), "reject"), "unknown");
+    assert_eq!(outcome("c", Some(7), "reject"), "question_changed");
+    assert_eq!(outcome("a", None, "batch"), "changed");
+    assert_eq!(outcome("a", Some(1), "batch"), "unknown");
+    assert_eq!(outcome("c", Some(9), "reject"), "unknown");
+    assert_eq!(outcome("c", None, "missing"), "unknown");
+    assert!(
+        s.batch_result("reject")
+            .unwrap()
+            .unwrap()
+            .get("refusedItems")
+            .is_none()
+    );
+}
+
+#[test]
+fn summary_and_delta_preserve_question_time_tail_and_insertion_order() {
+    let mut store = Items::new(None).unwrap();
+    let mut row = item("z", "b", 1);
+    row.status = "needs_you".into();
+    row.question = Some(ItemQuestion {
+        text: "pick one".into(),
+        options: vec!["one".into(), "two".into()],
+        ..Default::default()
+    });
+    row.event("1970-01-02", "bot", "asked", Some("pick one"));
+    store.add(row).unwrap();
+    store.add(item("a", "b", 2)).unwrap();
+    let seed = store.feed_rows(None);
+    assert_eq!(seed["open"][0]["id"], "z");
+    assert_eq!(seed["open"][1]["id"], "a");
+    assert_eq!(seed["open"][0]["askedAt"], 86_400_000);
+    assert_eq!(
+        seed["open"][0]["question"]["options"],
+        json!(["one", "two"])
+    );
+    let base = store.feed_revision();
+    store
+        .change("z", |r| {
+            for _ in 0..50 {
+                r.event("day", "owner", "commented", None);
+            }
+        })
+        .unwrap();
+    let delta = store.feed_rows(Some(base));
+    assert_eq!(delta["set"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["counts"], json!({}));
+    assert_eq!(delta["set"][0]["lastEvent"], 51);
+    assert_eq!(delta["set"][0]["othersLast"], 0);
+    assert!(delta["set"][0]["askedAt"].is_null());
+    assert_eq!(delta["set"][0]["question"]["id"], 1);
+    assert!(store.feed_rows(Some(u64::MAX)).get("open").is_some());
+    for n in 3..=520 {
+        store.add(item(&n.to_string(), "b", n)).unwrap();
+    }
+    let reseed = store.feed_rows(Some(base));
+    assert_eq!(reseed["open"].as_array().unwrap().len(), 520);
+    assert!(reseed.get("set").is_none());
+}
+
+#[test]
+fn a_legacy_archive_wake_changes_order_and_revision_in_both_clock_directions() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut waking = item("waking", "b", 1);
+    waking.status = "done".into();
+    waking.updated_at = "1970-01-01".into();
+    waking.snoozed_until = Some("1970-01-03".into());
+    let mut other = item("other", "b", 2);
+    other.status = "done".into();
+    other.updated_at = "1970-01-02".into();
+    initialize(&mut db, Some(&json!([waking, other]).to_string())).unwrap();
+    let mut store = load(db, None).unwrap();
+    let wake = 2.0 * 86_400_000.0;
+    assert!(!store.refresh_archive_clock(wake - 1.0));
+    assert_eq!(
+        store.items_page("b", None, None, wake - 1.0)["closed"][0]["id"],
+        "other"
+    );
+    let base = store.feed_revision();
+    assert!(store.refresh_archive_clock(wake));
+    let delta = store.feed_rows(Some(base));
+    assert_eq!(delta["counts"]["b"]["closedTotal"], 2);
+    assert_eq!(
+        delta["counts"]["b"]["archiveRevision"],
+        store.feed_revision()
+    );
+    assert_eq!(delta["set"], json!([]));
+    assert_eq!(delta["remove"], json!([]));
+    assert_eq!(
+        store.items_page("b", None, None, wake)["closed"][0]["id"],
+        "waking"
+    );
+    assert!(!store.refresh_archive_clock(wake + 1.0));
+    assert!(store.refresh_archive_clock(wake - 1.0));
+    assert_eq!(
+        store.items_page("b", None, None, wake - 1.0)["closed"][0]["id"],
+        "other"
+    );
+    store
+        .change("waking", |row| row.status = "working".into())
+        .unwrap();
+    assert!(!store.refresh_archive_clock(wake));
+}

@@ -1,0 +1,698 @@
+# Pre-flight on every push to main (the blocking checks release.yml runs:
+# types, biome, surface policy, vitest, the build, Windows `test:platform`,
+# Momo's Rust on Linux and Windows, all in parallel; the macOS checks
+# (the native smoke, Rust on macOS, the parity vitest, the memory build) are mac-main.yml
+# beside it), so a release finds nothing red that a push did not already
+# show; a pull request (and a manual run) runs the Linux jobs
+# alone, `native`'s Linux leg among them. Windows packaging, the real-omp e2e
+# and the NSIS/DMG packages stay in release.yml.
+#
+# The queue is managed by the workflow, not by whoever dispatches (.omp/rules/e2e-ci-windows.md › CI › The check
+# queue): each push branch has one run going and the newest waiting, a dispatch replaces its own older run, `gate`
+# (queue-gate.yml) cancels a commit's second identical run.
+# A push's macOS checks run separately in mac-main.yml so a runner wait does not delay the Linux and Windows verdict.
+#
+# Pull requests (including from forks) run only the Linux jobs with a read-only
+# token and no secrets; no job here uses `pull_request_target`.
+#
+# The full Playwright suite is manual here (`gh workflow run ci.yml -f e2e=true`):
+# it builds out/ on Linux and runs the Windows shards of e2e-shards.yml (Playwright
+# drives the Tauri host's page through WebView2; macOS's WKWebView has no DevTools port),
+# which e2e-nightly.yml also runs every night (a release does not).
+#
+# The real Windows install of the app's automatic setup is manual too
+# (`gh workflow run ci.yml -f install_check=true`): Bun's installer, the
+# pinned PortableGit (downloaded by main with byte progress) and
+# `bun install -g` omp into a temp USERPROFILE.
+#
+# The packaged one-click Windows setup is checked by hand as well
+# (`gh workflow run ci.yml -f installer_check=true`): silently, as a double-click,
+# and over an all-users install from the assisted installer.
+#
+# A release batch requests the Windows app set with windows_candidate on dev. An ordinary
+# win_e2e dispatch keeps its own Playwright grep, captures and update-lock probe.
+name: ci
+
+# What a dispatch was asked to run, in the run's name: queue-gate.yml compares it to find the same commit already green.
+# Keep it, `concurrency.group` and the `with:` of `gate` in step (src/main/packaging-config.test.ts pins them).
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('ci [{0}]', inputs.windows_candidate && format('release-windows={0}', inputs.windows_candidate) || format('{0}{1}{2}{3}{4}{5}{6}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_platform && 'win-platform ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '')) || '' }}
+
+on:
+  push:
+    branches: [main, dev]
+    # Nothing a check reads: Markdown, the design docs and screenshots, the
+    # license and third-party notice texts, the issue forms, the scheduled
+    # checks' own workflows.
+    paths-ignore: ["**.md", "docs/**", "LICENSE", "THIRD_PARTY_NOTICES.txt", ".github/ISSUE_TEMPLATE/**", ".github/workflows/setup-assets-health.yml"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE", "THIRD_PARTY_NOTICES.txt", ".github/ISSUE_TEMPLATE/**", ".github/workflows/setup-assets-health.yml"]
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: "Run every Linux and Windows job a push to main runs, on this ref (a branch's verdict while it is worked on)"
+        type: boolean
+        default: false
+      mac:
+        description: "Also run the macOS jobs a push to main runs (mac-smoke, mac-native, memory, native macOS): with batch, the gate right before landing"
+        type: boolean
+        default: false
+      e2e:
+        description: "Also run the full Playwright e2e suite on Windows"
+        type: boolean
+        default: false
+      install_check:
+        description: "Also run the real automatic-setup install (Bun, PortableGit, omp) on Windows"
+        type: boolean
+        default: false
+      win_platform:
+        description: "Also run bun run test:platform on Windows (main's pushes cancel each other)"
+        type: boolean
+        default: false
+      win_e2e:
+        description: "Also run the @smoke e2e (fake omp) and the omp update lock check on Windows, with captures"
+        type: boolean
+        default: false
+      win_e2e_grep:
+        description: "Playwright --grep for the Windows e2e (default: every @smoke spec)"
+        type: string
+        default: "@smoke"
+      windows_candidate:
+        description: "Release batch only: run the required Windows app set alone on dev at this full commit SHA"
+        type: string
+      installer_check:
+        description: "Also package the Windows setup and install it (silent, double-click, over an all-users install)"
+        type: boolean
+        default: false
+      legacy_tag:
+        description: "All-users seed: fixture (v0.26.0 NSIS options) or an actual assisted-installer release tag"
+        type: string
+        default: fixture
+      force:
+        description: "Run even when this commit already has a green run with these inputs (otherwise the run cancels itself)"
+        type: boolean
+        default: false
+
+# Main: one run going and the newest push waiting. A push that finds a run going waits (cancel-in-progress false), and a
+# newer push replaces the one waiting, so main never holds more than two runs, no run is cancelled once it started and
+# a verdict arrives every run-length however fast pushes come (with one group for the branch and cancel-in-progress
+# true, each push killed the run before it and no commit ever got a verdict). A release commit (its jobs are all
+# skipped, release.yml checks it) cancels what runs and waits, so the runners it needs are free.
+# A candidate waits for the same SHA's running proof, then the gate checks for its receipt.
+# Other dispatches keep the newest run with their inputs.
+concurrency:
+  group: ${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}-{1}', github.ref, inputs.windows_candidate && format('release-windows={0}', inputs.windows_candidate) || format('{0}{1}{2}{3}{4}{5}{6}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_platform && 'win-platform ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '')) }}
+  cancel-in-progress: "${{ !inputs.windows_candidate && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v'))) }}"
+
+permissions:
+  contents: read
+
+jobs:
+  # The queue gate cancels a dispatch whose commit already has a green run with the same inputs. Skipped on
+  # a push, where the jobs below start at once. The jobs depend on it so a duplicate starts none.
+  gate:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      actions: write # cancels this run when its commit is already green
+    uses: ./.github/workflows/queue-gate.yml
+    with:
+      workflow: ci.yml
+      force: ${{ inputs.force && !inputs.windows_candidate }}
+
+  # An all-skipped run would look green to the queue gate on a later dispatch of this SHA.
+  reject-windows-candidate:
+    if: inputs.windows_candidate != '' && (github.ref != 'refs/heads/dev' || github.sha != inputs.windows_candidate)
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '::error::windows_candidate must be the full commit SHA of this dev dispatch.' && exit 1
+
+  # Pre-flight: the same blocking checks release.yml runs (types, biome, surface
+  # policy, vitest, Windows `test:platform`, macOS @smoke, `native` and
+  # `mac-native`), in parallel on every push to main, so a release finds
+  # nothing red that a push did not already
+  # show. A `release: vX.Y.Z` push also starts release.yml, which runs them
+  # again before packaging, so the push run would only repeat them. A failed
+  # job writes its first error lines to its job summary (scripts/ci-failure.sh).
+  #
+  # Types, biome, the surface policy, and a test in every fix commit of the push
+  # or pull request (scripts/lint-fix-tests.mjs; the full history without blobs).
+  static:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+      - run: bun run check:types
+      - run: bunx biome check --max-diagnostics=none src e2e resources scripts
+      - run: node scripts/lint-surfaces.mjs
+      - name: All host and preload paths have a Rust migration disposition
+        run: bun scripts/rust-runtime-scope.ts --check-inventory
+      # The committed notices against node_modules and every Cargo.lock, never regenerated first: a lock changed without
+      # `bun scripts/gen-crate-notices.ts <workspace>` and `bun run gen:licenses` fails here (the Tauri list was stale on
+      # main for three commits because only mac-checks.yml ran this, and only when native/memory changed).
+      - name: Third-party notices match the lockfiles
+        run: bun run licenses:check
+      # A pushed range whose base git cannot find (a new branch, a dispatch) checks the head commit alone.
+      - name: Fix commits carry a test
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then BASE="$HEAD_SHA~1"; fi
+          bun scripts/lint-fix-tests.mjs "$BASE..$HEAD_SHA"
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # vitest as release.yml's `check`: the node project and the renderer project
+  # in two shards each, four jobs at once, against the newest published omp: the
+  # tests that read the installed stock omp (its settings, provider ids, tool
+  # renderers, the `*-stock` bridge suites) skip without one, and two omp
+  # releases in a row broke settings copy that only a developer's run caught.
+  # Those suites took the node project from 199 s to 299 s in one job, hence its
+  # two shards. omp-latest.yml runs the same daily, so a new omp shows without a push.
+  check:
+    name: check (${{ matrix.name }})
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ startsWith(matrix.args, '--project=node') && 25 || 15 }}
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: node 1/2
+            args: --project=node --shard=1/2
+          - name: node 2/2
+            args: --project=node --shard=2/2
+          - name: renderer 1/2
+            args: --project=renderer --shard=1/2
+          - name: renderer 2/2
+            args: --project=renderer --shard=2/2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # Tests import electron, whose index.js throws without the binary: the shared install fetches it.
+      - uses: ./.github/actions/install
+        with:
+          native: ${{ startsWith(matrix.args, '--project=renderer') && 'false' || 'true' }}
+      - uses: ./.github/actions/install-omp
+      - run: bunx vitest run ${{ matrix.args }}
+      # The work card's verdict over 254 real cards and its generated invariants, by name, even when the run above
+      # failed elsewhere: a red here is a card that changed colour or a check that changed its word
+      # (src/renderer/components/chat/work/work-verdict-replay.test.tsx; `-u` only after reviewing each moved card).
+      - name: Work card verdict over real journals
+        if: ${{ !cancelled() && matrix.name == 'node 1/2' }}
+        run: bunx vitest run src/renderer/components/chat/work/work-verdict-replay.test.tsx src/renderer/components/chat/work/work-verdict.property.test.ts scripts/work-verdict-corpus.test.ts
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The production build (also what the macOS job launches): release.yml's
+  # `build` job.
+  build:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+      - run: bun run build
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Momo's own Rust (native/momo): fmt (Linux), clippy and `cargo test` on
+  # every OS it ships or tests on, as release.yml's `native`. A pull request runs
+  # the Linux leg alone, a push to main and a batch run add Windows (the job `if`
+  # cannot read the matrix, so the list itself depends on the event); the macOS
+  # leg is in mac-checks.yml with the other macOS jobs.
+  native:
+    name: native (${{ matrix.name }})
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(format('[{0}{1}]', '{"os":"ubuntu-latest","name":"linux"}', (github.event_name == 'push' || inputs.batch) && ',{"os":"windows-latest","name":"windows"}' || '')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/native-check
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Momo's native binaries for the three win-platform shards, built once per run. A native-source change
+  # misses the `momo-bin` cache, and each shard built them itself: 10-11 min of shard 1's 20 (main
+  # 45678932216, 45679208132, 45686198219, cancelled at the limit). Here a miss builds and saves the cache
+  # at once (.github/actions/install), so every shard's install restores it and only checks it.
+  win-native-bin:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && ((github.event_name == 'push' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "true"
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # release.yml's `win` pre-flight half: the tests outside src/renderer on
+  # Windows (paths, PATH lookup, cmd.exe shims, spawn, named pipes, file modes),
+  # in three shards as release.yml's `win-platform`.
+  # Pushes to main and batch runs: a pull request runs Linux alone.
+  win-platform:
+    name: win-platform (${{ matrix.shard }}/3)
+    needs: [gate, win-native-bin]
+    if: "!cancelled() && needs.win-native-bin.result == 'success' && ((github.event_name == 'push' && (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v'))) || (github.event_name == 'workflow_dispatch' && (inputs.win_platform || inputs.batch)))"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # See release.yml's win job: bun's cache on the workspace volume.
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+      # Vitest starts the files that took longest last time first (its results cache): without it the
+      # git-heavy files (disk care, autopilot) could start last and leave one worker alone at the end.
+      - name: Restore vitest's file durations
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vite/vitest
+          key: vitest-results-win-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: vitest-results-win-${{ matrix.shard }}-
+      - run: bun run test:platform --shard=${{ matrix.shard }}/3
+      - name: Save vitest's file durations
+        if: ${{ !cancelled() && hashFiles('node_modules/.vite/vitest/**/results.json') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vite/vitest
+          key: vitest-results-win-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # mac-main.yml calls the same checks on a push to main.
+  mac:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && github.event_name == 'workflow_dispatch' && inputs.mac"
+    permissions:
+      contents: read
+      actions: read # the failure reports read this run's jobs
+    uses: ./.github/workflows/mac-checks.yml
+
+  # The manual full suite: the same sharded layout as release.yml's gate
+  # (e2e-shards.yml). The shards need the app bundle, so it is built and
+  # uploaded first, on Linux (the bundle is byte-identical on every OS).
+  build-out:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && inputs.e2e && needs.gate.result == 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+      - run: bun run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: out
+          path: out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Launches the built app on Windows (the Tauri host, WebView2): the full suite, against the latest published omp
+  # (no provider credentials, each suite uses an isolated agent dir).
+  e2e:
+    needs: build-out
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e-shards.yml
+
+  # The app's automatic setup (src/main/setup/) for real on a fresh Windows
+  # profile: scripts/setup-install-check.ts runs Bun's installer, PortableGit
+  # (the runner's preinstalled Git for Windows hidden, so the managed copy is
+  # what omp finds) and `bun install -g` omp through the app's runner into a
+  # temp USERPROFILE/BUN_INSTALL, then asserts omp is detected at the minimum
+  # version, the registry PATH refresh saw Bun, and stock omp's shell is that
+  # Git Bash, not cmd.exe.
+  install-check:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && inputs.install_check"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+      - run: bun scripts/setup-install-check.ts --hide-system-git
+
+  installer-backup:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && inputs.installer_check"
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - name: Verify memory upgrade backups on Windows
+        working-directory: native/memory
+        run: cargo test --locked --release -p ai-memory-store --lib v85_backup::tests
+
+  installer-package:
+    needs: gate
+    if: "!cancelled() && !inputs.windows_candidate && inputs.installer_check"
+    runs-on: windows-latest
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    env:
+      ELECTRON_BUILDER_COMPRESSION_LEVEL: "4" # Same NSIS payload compression as release.yml.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # See release.yml's win job: bun's cache on the workspace volume.
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          electron: "false"
+          native: "true"
+          builder: "true"
+      # The Tauri host (system WebView) and the pinned Node for the package (the tauri-shell action: a cached build).
+      - uses: ./.github/actions/tauri-shell
+      # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); packaging verifies it.
+      - name: Stage the Preview browser
+        run: bun scripts/stage-preview-browser.ts
+      - run: bun run build
+      # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
+      - id: memory-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        name: Build the memory binary
+        run: bun run build:memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+      - if: steps.memory-cache.outputs.cache-hit == 'true'
+        name: Check the cached memory binary
+        run: bun run build:memory -- --check
+      - name: Unpack the pinned agent-desktop
+        run: bun run build:agent-desktop
+      - name: Package
+        run: bunx electron-builder --config electron-builder.win.yml --win --x64 --publish never
+      - name: Stage the setup and an actual assisted NSIS seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEGACY_TAG: ${{ inputs.legacy_tag }}
+        run: |
+          set -euo pipefail
+          cp "dist/momo-$(node -p 'require("./package.json").version')-setup.exe" momo-windows-setup.exe
+          if [ "$LEGACY_TAG" = fixture ]; then
+            cp "dist/momo-$(node -p 'require("./package.json").version')-setup.exe" legacy-setup.exe
+            echo "All-users seed: real candidate payload with v0.26.0 assisted NSIS options, not an old released application"
+          else
+            gh release download "$LEGACY_TAG" --pattern momo-windows-setup.exe --output legacy-setup.exe
+          fi
+          ls -l momo-windows-setup.exe legacy-setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-setup-${{ github.run_attempt }}
+          path: momo-windows-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: legacy-setup-${{ github.run_attempt }}
+          path: legacy-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  installer-proof:
+    needs: installer-package
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [silent, ui, legacy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate-setup-${{ needs.installer-package.outputs.attempt }}
+          path: installer-inputs
+      - if: matrix.mode == 'legacy'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: legacy-setup-${{ needs.installer-package.outputs.attempt }}
+          path: installer-inputs
+      - name: Install and uninstall (${{ matrix.mode }})
+        shell: pwsh
+        run: >-
+          ./scripts/windows-installer-check.ps1 -Setup installer-inputs/momo-windows-setup.exe
+          -Mode ${{ matrix.mode }} -Captures installer-captures -LegacySetup installer-inputs/legacy-setup.exe
+      - if: always() && matrix.mode == 'ui'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.run_attempt == 1 && 'installer-check' || format('installer-check-{0}', github.run_attempt) }}
+          path: installer-captures/
+          if-no-files-found: error
+          retention-days: 7
+
+  installer-check:
+    needs: [installer-package, installer-backup, installer-proof]
+    if: "!cancelled() && !inputs.windows_candidate && inputs.installer_check"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require packaging, backup and every install mode to pass
+        env:
+          PACKAGE: ${{ needs.installer-package.result }}
+          BACKUP: ${{ needs.installer-backup.result }}
+          PROOF: ${{ needs.installer-proof.result }}
+        run: |
+          printf 'Package: %s, backup: %s, install modes: %s\n' "$PACKAGE" "$BACKUP" "$PROOF"
+          test "$PACKAGE" = success && test "$BACKUP" = success && test "$PROOF" = success
+
+  # Only the fixed release-batch step supplies evidence. A manual grep is a diagnostic run.
+  win-e2e:
+    needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      ((!inputs.windows_candidate && inputs.win_e2e) || (github.ref == 'refs/heads/dev' && github.sha == inputs.windows_candidate))
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # See release.yml's win job: bun's cache on the workspace volume.
+      - name: Put bun's cache on the workspace volume
+        shell: bash
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+        with:
+          native: "true"
+          builder: "true"
+      # The Tauri host (system WebView) and the pinned Node: the packaged app and every e2e launch them (the tauri-shell
+      # action: a cached build). Built with test-automation: Playwright attaches to WebView2's DevTools port, which only
+      # that build leaves open (a released host removes the WEBVIEW2_* variables). installer-check above stays on the
+      # release host: it installs and launches the app, attaching nothing.
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      - if: inputs.windows_candidate != ''
+        uses: ./.github/actions/install-omp
+      # The pinned, signed Brave runtime Preview browses with; packaging verifies it, and the unpackaged host the e2e
+      # launches finds it under resources/preview-browser/<platform>-<arch>.
+      - name: Stage the Preview browser
+        run: bun scripts/stage-preview-browser.ts
+      - run: bun run build
+      # The memory binary, built or restored from its cache and checked, as in release.yml's win job.
+      - id: memory-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        name: Build the memory binary
+        run: bun run build:memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+      - if: steps.memory-cache.outputs.cache-hit == 'true'
+        name: Check the cached memory binary
+        run: bun run build:memory -- --check
+      - name: Unpack the pinned agent-desktop
+        run: bun run build:agent-desktop
+      # e2e/first-launch-window.e2e.ts launches dist/win-unpacked/Momo.exe, the packaged app whose memory sets its
+      # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
+      - name: Package (unpacked)
+        run: bunx electron-builder --config electron-builder.win.yml --win --x64 --dir --publish never
+      # Sysinternals Handle: the first-launch spec lists which process holds which libuv pipe after each quit.
+      - name: Sysinternals Handle
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://download.sysinternals.com/files/Handle.zip -OutFile "$env:RUNNER_TEMP\Handle.zip"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Handle.zip" -DestinationPath "$env:RUNNER_TEMP\handle"
+          $exe = Join-Path $env:RUNNER_TEMP 'handle\handle64.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+            throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
+          "OMP_GUI_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+      - name: ai-memory, sidecar and packaging unit tests on Windows (staging, paths, the logon entry, the stop path)
+        if: inputs.windows_candidate == ''
+        run: bunx vitest run src/main/ai-memory src/main/sidecar.test.ts src/main/packaging-config.test.ts
+      # Real PowerShell, a real handle list and a real detached descendant (SpawnSpec.isolated); its own step, so its
+      # C# compile does not load the timing-sensitive files above.
+      - name: Setup runner unit tests on Windows (the supervisor, isolated commands)
+        if: inputs.windows_candidate == ''
+        run: bunx vitest run src/main/setup/runner.test.ts
+      - name: omp update while omp runs
+        if: inputs.windows_candidate == ''
+        run: bun scripts/omp-update-lock-check.ts
+      - name: Playwright browsers
+        run: bunx playwright install chromium
+      - name: Playwright e2e
+        if: inputs.windows_candidate == ''
+        env:
+          E2E_GREP: ${{ inputs.win_e2e_grep || '@smoke' }}
+          OMP_GUI_DESKTOP_CAPTURES: captures/desktop
+          OMP_GUI_SETUP_CAPTURES: captures/setup
+          OMP_GUI_SPLIT_SELECT_CAPTURES: captures/split-select
+          OMP_GUI_SCM_CAPTURES: captures/source-control
+          OMP_GUI_PREVIEW_SCREENSHOTS: captures/preview
+          OMP_GUI_REAL_AI_MEMORY_SERVICE: "1"
+        run: bunx playwright test --grep "$env:E2E_GREP"
+      - name: Required Windows app set
+        if: inputs.windows_candidate != ''
+        shell: bash
+        env:
+          # Fail rather than falling back to the staged development app in the packaged first-launch tests.
+          OMP_GUI_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
+          OMP_GUI_REAL_AI_MEMORY_SERVICE: "1"
+        run: bunx playwright test --grep @smoke --forbid-only --reporter=list,./scripts/windows-release-reporter.mjs
+      - if: failure() || (always() && !inputs.windows_candidate)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-windows-captures
+          path: |
+            captures/
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7

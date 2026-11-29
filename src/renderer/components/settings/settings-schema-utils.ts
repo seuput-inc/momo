@@ -1,0 +1,105 @@
+/** Settings schema helpers: condition-gated visibility and GUI support. */
+
+import type { SettingEntry } from "../../../shared/rpc-types";
+import { GUI_DISPLAY_LEGACY_PATHS } from "../../lib/display-preferences";
+
+/**
+ * Renderer counterpart of stock's private `CONDITIONS` table
+ * (pi-coding-agent config/settings-ui.ts): the settings-backed visibility
+ * gates a schema entry names in `condition`. Stock evaluates them against its
+ * global settings instance, so the GUI re-evaluates them against its live
+ * values; settings-schema-utils.test.ts pins each one to stock. `parent` is
+ * the setting that opens the gate (the inactive row's "Configure" link).
+ * Project-source gates use schema provenance so a disregarded project list is
+ * never promoted through a global editor. Host gates remain visible.
+ */
+const SETTING_CONDITIONS: Record<string, { parent: string; visible: (values: Record<string, unknown>) => boolean }> = {
+	advisorEnabled: { parent: "advisor.enabled", visible: values => values["advisor.enabled"] === true },
+	autoThinkingActive: {
+		parent: "defaultThinkingLevel",
+		visible: values => values.defaultThinkingLevel === "auto",
+	},
+	usageAwareFallbackEnabled: {
+		parent: "retry.usageAwareFallback",
+		visible: values => values["retry.usageAwareFallback"] === true,
+	},
+	vimModeEnabled: { parent: "tui.vimMode", visible: values => values["tui.vimMode"] === true },
+	composerPredictionsEnabled: {
+		parent: "composer.predictions",
+		visible: values => values["composer.predictions"] === true,
+	},
+};
+
+const PROJECT_SOURCE_GATES: Readonly<Record<string, true>> = {
+	contextFilesExtraNotProject: true,
+	restrictedFoldersNotProject: true,
+	perCallModelAllowNotProject: true,
+	unpausedProvidersNotProject: true,
+};
+
+/** Match stock's value and source gates; host-only conditions stay visible. */
+export function isSettingVisible(entry: SettingEntry, values: Record<string, unknown>): boolean {
+	if (entry.condition === undefined) return true;
+	if (Object.hasOwn(PROJECT_SOURCE_GATES, entry.condition)) return !entry.provenance?.layers.includes("project");
+	return SETTING_CONDITIONS[entry.condition]?.visible(values) ?? true;
+}
+
+/** The setting that enables a condition gate, for linking an inactive row to it. */
+export function conditionParent(condition: string | undefined): string | undefined {
+	return condition === undefined ? undefined : SETTING_CONDITIONS[condition]?.parent;
+}
+
+/** Terminal display settings and equivalents owned by GUI preferences. */
+const TERMINAL_DISPLAY_SETTINGS = new Set([
+	...GUI_DISPLAY_LEGACY_PATHS,
+	"tui.resizeScrollback",
+	"statusLine.preset",
+	"display.showTurnTime",
+	"theme.dark",
+	"theme.light",
+	"tui.tight",
+	"colorBlindMode",
+	"spelling.typoDetection",
+	"spelling.autocomplete",
+	"spelling.autocorrect",
+	// Vim mode's indicator, start mode, typed-command display and clipboard yanks act only in the TUI composer and
+	// status line (stock: interactive-mode, ui/composer); an rpc-ui session builds neither. Keeping the schema rows
+	// out of the GUI prevents controls that can never affect this renderer from being advertised under a gate.
+	"tui.vimModeDisplay",
+	"tui.vimShowCommand",
+	"tui.vimStartMode",
+	"tui.vimYankToClipboard",
+	"tui.mouse",
+	"tui.maxInlineImageColumns",
+	"tui.maxInlineImageRows",
+	"tui.maxInlineImages",
+	"statusLine.leftSegments",
+	"statusLine.rightSegments",
+	"statusLine.segmentOptions",
+	// omp 18.17 settings only the TUI acts on: pi-tui's repaint ceiling, spinner clock, motion preset, Markdown
+	// palette and bash visualization, the background self-update an interactive launch alone runs, and extension
+	// transcript presenters only interactive-mode applies. An rpc-ui session builds none of them.
+	"tui.maxFps",
+	"tui.spinnerInterval",
+	"tui.motion",
+	"tui.colorfulMarkdown",
+	"display.shellVisualization",
+	"update.auto",
+	"extensionRenderers.transcriptPresenters",
+]);
+
+/**
+ * Stock's own memory backends (`memory.backend`, `memories.*`, mnemopi, hindsight, sharpshooter, autolearn: the
+ * schema's `memory` tab) are not offered: ai-memory is Momo's memory (Settings › Memory (ai-memory)). Nor are
+ * stock's plan-mode settings (`plan.*`): Momo has no plan mode (removed 27 Nov 2026).
+ */
+const STOCK_UNLISTED_PATH = /^(memory|memories|mnemopi|hindsight|sharpshooter|autolearn|plan)\./;
+
+export function isSettingSupportedInGui(entry: { path?: string; tab?: string; tuiOnly?: boolean }): boolean {
+	if (entry.tuiOnly === true || TERMINAL_DISPLAY_SETTINGS.has(entry.path ?? "")) return false;
+	return entry.tab !== "memory" && !STOCK_UNLISTED_PATH.test(entry.path ?? "");
+}
+
+export function isSettingVisibleInGui(entry: SettingEntry, values: Record<string, unknown>): boolean {
+	return isSettingSupportedInGui(entry) && isSettingVisible(entry, values);
+}

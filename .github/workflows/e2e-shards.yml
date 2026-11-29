@@ -1,0 +1,102 @@
+# The full Playwright suite on GitHub's Windows runners, split over a matrix of
+# shards and run against the `out/` bundle another job of the same run uploaded.
+# Called by e2e-nightly.yml and by ci.yml's manual `e2e=true`, each after its
+# own `build-out` job; release.yml no longer calls it. It never runs on its own.
+#
+# Windows because that is where Playwright can drive the app: the Tauri host's page is WebView2, which opens a
+# DevTools port for the test child (e2e/fixture/shell-launch.ts). macOS's WKWebView has no CDP endpoint, so no
+# Playwright spec can launch the app there; macOS is checked by `scripts/tauri-native-smoke.ts` (mac-checks.yml's
+# `mac-smoke`, release.yml's `mac`). The staged host (resources/momo-tauri/win32-x64) runs the built `out/` as an
+# unpackaged app, as the harness always did; Preview's own browser is staged beside it.
+#
+# On runs 44970103705 and 44971979122 the slowest of 18 shards spent 568 s and 588 s in test
+# bodies. Dealing the same selectors and replaying their logged durations at 20 gave 434 s and
+# 432 s. That excludes setup and queue time. A focused dispatch still uses one worker.
+name: e2e-shards
+
+on:
+  workflow_call:
+    inputs:
+      out-artifact:
+        description: "Name of this run's artifact that holds the built out/ bundle"
+        type: string
+        default: out
+      specs:
+        description: "Space-separated e2e spec files to run alone in one shard; empty runs the whole suite"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: e2e (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: windows-latest
+    # Windows setup (install, the Tauri test host) takes about 20 minutes before Playwright's 35-minute global timeout.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.specs != '' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]') }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ strategy.job-total }}
+      SPECS_INPUT: ${{ inputs.specs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      # See release.yml's win job: bun's cache on the workspace volume.
+      - name: Put bun's cache on the workspace volume
+        run: echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/install
+      # The Tauri host (WebView2) and the pinned Node, which every e2e launches (the tauri-shell action: a cached build),
+      # built with test-automation: only that build leaves WebView2's DevTools port open for Playwright.
+      - uses: ./.github/actions/tauri-shell
+        with:
+          test-automation: "true"
+      # Preview uses staged Brave; phone and web specs launch Playwright's headless Chromium or WebKit.
+      - name: Prepare Preview and Playwright browsers
+        run: |
+          bun scripts/stage-preview-browser.ts &
+          preview=$!
+          status=0
+          bunx playwright install --only-shell chromium webkit || status=$?
+          wait "$preview" || status=$?
+          exit "$status"
+      # The runner is ephemeral: real-core and deep-audit run the real omp.
+      - uses: ./.github/actions/install-omp
+      # The bundle is the same bytes whichever OS built it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.out-artifact }}
+          path: out
+      - name: Playwright, this shard's spec files
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/e2e-shard.txt"
+          if [ -n "$SPECS_INPUT" ]; then
+            read -r -a SPECS <<< "$SPECS_INPUT"
+            for spec in "${SPECS[@]}"; do
+              [[ "$spec" =~ ^e2e/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.e2e\.ts$ && -f "$spec" ]] || { echo "::error::not an e2e spec file: $spec"; exit 1; }
+              printf '%s\n' "${spec#e2e/}"
+            done > "$list"
+          else
+            bun scripts/e2e-shard.ts "$SHARD/$SHARDS" > "$list"
+          fi
+          test -s "$list"
+          bunx playwright test --global-timeout=2100000 --test-list "$list"
+      - if: failure() || cancelled() || inputs.specs == 'e2e/bot-face-upgrade.e2e.ts' || inputs.specs == 'e2e/oauth-login.e2e.ts'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-windows-shard-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 3

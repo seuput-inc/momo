@@ -1,0 +1,112 @@
+/* Usage gauges (components/common/UsageGauges.tsx): shared by the work board, the sidebar usage lines and the
+   Settings accounts list. */
+
+.omp-usage-gauges {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--sc-space-2);
+}
+
+.omp-usage-gauges[data-count="1"] {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+/* The work board's third gauge: the account's model-scoped window after its two ("5H · 7D · Fable"), on the same line. */
+.omp-usage-gauges[data-count="3"] {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Every window, each in its column of the provider's set (Settings accounts list): the same window lines up down the
+   list, and a window an account does not report leaves its column empty. */
+.omp-usage-gauges[data-columns] {
+	grid-template-columns: repeat(var(--omp-usage-columns), minmax(0, 1fr));
+}
+
+.omp-usage-gauge {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 3px;
+}
+
+/* The label and value sit inside the bar. The fill is a low wash of the text colour, so the one text colour
+   reads over both the fill and the track in light and dark. */
+.omp-usage-gauge-bar {
+	position: relative;
+	display: block;
+	height: 22px;
+	overflow: hidden;
+	border-radius: var(--sc-radius-sm);
+	background: transparent;
+	box-shadow: inset 0 0 0 var(--sc-hairline) var(--sc-border-subtle);
+}
+
+.omp-usage-gauge-fill {
+	position: absolute;
+	inset: 0;
+	background: color-mix(in srgb, var(--sc-text) 14%, transparent);
+	/* The share used is the fill's scale (UsageGauges.tsx), so a new reading moves a transform, not a layout. */
+	transform-origin: left;
+	transition: transform var(--sc-duration-med) var(--sc-ease-standard);
+}
+
+.omp-usage-gauge[data-state="near"] .omp-usage-gauge-fill {
+	background: color-mix(in srgb, var(--sc-warning) 26%, transparent);
+}
+
+.omp-usage-gauge[data-state="limit"] .omp-usage-gauge-fill {
+	background: color-mix(in srgb, var(--sc-danger) 26%, transparent);
+}
+
+.omp-usage-gauge-text {
+	position: relative;
+	display: flex;
+	height: 100%;
+	align-items: center;
+	justify-content: space-between;
+	/* Label and percent never touch ("5H64%" on the board's narrow head): a gap that holds however tight the bar. */
+	gap: var(--sc-space-1-5);
+	padding-inline: var(--sc-space-2);
+	white-space: nowrap;
+	color: var(--sc-text);
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+
+/* The window's name is the quiet half; the percent carries the weight, in tabular numerals. */
+.omp-usage-gauge-text > :first-child {
+	color: var(--sc-text-secondary);
+	font-weight: 400;
+}
+
+/* Over a near or limit fill secondary falls under 4.5:1 (dark: 4.18:1 over the warning fill): the name takes the text
+   colour there, as the percent does. The fills' shares are the contrast table's (lib/theme-contrast.ts USAGE_*_FILL):
+   34 % warning put even the text colour under 4.5:1 on gruvbox-dark and hc-dark. */
+.omp-usage-gauge:is([data-state="near"], [data-state="limit"]) .omp-usage-gauge-text > :first-child {
+	color: var(--sc-text);
+}
+
+.omp-usage-gauge-reset {
+	overflow: hidden;
+	padding-inline: 2px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--sc-text-subtle);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Compact: one 18px line, no reset row (the tooltip has it). */
+.omp-usage-gauges[data-compact] {
+	flex: 1 1 auto;
+	min-width: 0;
+	gap: var(--sc-space-1-5);
+}
+
+.omp-usage-gauges[data-compact] .omp-usage-gauge-bar {
+	height: 18px;
+}
+
+.omp-usage-gauges[data-compact] .omp-usage-gauge-text {
+	padding-inline: var(--sc-space-1-5);
+	font-size: var(--sc-font-2xs);
+}

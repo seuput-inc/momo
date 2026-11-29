@@ -1,0 +1,919 @@
+/**
+ * Wiring tests for multi-backend SidecarManager (P0-1 & P0-2):
+ * - Non-OMP `backend` and `resumeHandle` reach Rust `sidecar.open`.
+ * - `switchBackend()` disposes the old lane and opens a fresh `sidecar.open` with the new backend.
+ * - Non-OMP `sidecar.spawned` (`executionHost: "agent"`) + translated transcript frames deliver
+ *   live assistant text and turn completion to `"events"` subscribers.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
+import type { AgentSessionEvent } from "../shared/rpc-types";
+
+type CoreListener = (data: unknown, bin: Uint8Array | null, generation: number) => void;
+
+const coreState = vi.hoisted(() => {
+	const listeners = new Map<string, Set<CoreListener>>();
+	const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+	const openResolvers: Array<() => void> = [];
+	const mockCore = {
+		generation: 1,
+		stops: 0,
+		on(event: string, listener: CoreListener) {
+			let set = listeners.get(event);
+			if (!set) {
+				set = new Set();
+				listeners.set(event, set);
+			}
+			set.add(listener);
+		},
+		call: vi.fn((method: string, params: Record<string, unknown>) => {
+			calls.push({ method, params });
+			if (method === "sidecar.open") {
+				return new Promise<void>(resolve => {
+					openResolvers.push(resolve);
+				});
+			}
+			return Promise.resolve({ result: {} });
+		}),
+		emit(event: string, data: unknown, bin: Uint8Array | null = null, generation = 1) {
+			for (const listener of listeners.get(event) ?? []) {
+				listener(data, bin, generation);
+			}
+		},
+		reset() {
+			calls.length = 0;
+			openResolvers.length = 0;
+			mockCore.call.mockClear();
+		},
+	};
+	return { mockCore, calls, openResolvers };
+});
+
+vi.mock("./core/process", () => ({
+	CoreError: class CoreError extends Error {
+		constructor(
+			public readonly code: string,
+			message: string,
+		) {
+			super(message);
+		}
+	},
+	core: () => coreState.mockCore,
+}));
+
+const { SidecarManager } = await import("./sidecar");
+const { resolveEffectiveBackend } = await import("./sidecar-factory");
+const { awaitInitialBackendDetection, followSetupState, resetOmpAvailability } = await import("./omp-availability");
+
+const CODEX_BACKEND: IpcAgentBackendId = { kind: "provider_cli", provider: "codex" };
+const DIRECT_ANTHROPIC: IpcAgentBackendId = { kind: "direct_api", provider: "anthropic" };
+
+describe("SidecarManager multi-backend wiring", () => {
+	afterEach(() => {
+		coreState.mockCore.reset();
+	});
+
+	it("passes non-OMP backend and resumeHandle to Rust sidecar.open and reopens on switchBackend", () => {
+		const resumeHandle = { backend: CODEX_BACKEND, nativeId: "thread-99", cwd: "/repo" };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: CODEX_BACKEND,
+			resumeHandle,
+		});
+
+		sidecar.start();
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		expect(openCall).toBeDefined();
+		expect(openCall?.params.backend).toEqual(CODEX_BACKEND);
+		expect(openCall?.params.resumeHandle).toEqual(resumeHandle);
+		expect(sidecar.backend).toEqual(CODEX_BACKEND);
+
+		const firstTab = openCall?.params.tab as string;
+
+		// Switching backend disposes the old lane and opens a fresh lane with the new backend.
+		sidecar.switchBackend(DIRECT_ANTHROPIC);
+
+		const disposeCall = coreState.calls.find(c => c.method === "sidecar.dispose" && c.params.tab === firstTab);
+		expect(disposeCall).toBeDefined();
+
+		const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+		expect(opens.length).toBe(2);
+		expect(opens[1]?.params.tab).not.toBe(firstTab);
+		expect(opens[1]?.params.backend).toEqual(DIRECT_ANTHROPIC);
+		expect(opens[1]?.params.resumeHandle).toBeUndefined();
+		expect(sidecar.backend).toEqual(DIRECT_ANTHROPIC);
+
+		sidecar.dispose();
+	});
+
+	it("delivers non-OMP translated transcript frames and agentEvent to live subscribers", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+		});
+
+		const receivedEvents: AgentSessionEvent[] = [];
+		const rawAgentEvents: unknown[] = [];
+		sidecar.on("events", (batch: AgentSessionEvent[]) => receivedEvents.push(...batch));
+		sidecar.on("agentEvent", (ev: unknown) => rawAgentEvents.push(ev));
+
+		sidecar.start();
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = openCall?.params.tab as string;
+		const cmd = (coreState.calls.find(c => c.method === "sidecar.start")?.params.seq as number) ?? 2;
+
+		// Core emits sidecar.spawned with executionHost: "agent" so SidecarManager wires EventBatcher + RpcClient.
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+		});
+		expect(sidecar.rpcClient).not.toBeNull();
+		expect(sidecar.processAlive).toBe(true);
+
+		const sendFrame = (obj: Record<string, unknown>) => {
+			const bin = new Uint8Array(Buffer.from(JSON.stringify(obj), "utf8"));
+			coreState.mockCore.emit("sidecar.frame", { tab, cmd }, bin, 1);
+		};
+
+		const timestamp = 1_700_000_000_000;
+		const assistantPartial = {
+			role: "assistant",
+			content: [{ type: "text", text: "Hello from Direct API" }],
+			timestamp,
+		};
+		sendFrame({ type: "agent_start", sessionId: "direct:tab-1" });
+		sendFrame({ type: "turn_start" });
+		sendFrame({
+			type: "message_start",
+			messageId: "agent-anthropic-1",
+			message: { role: "assistant", content: [], timestamp },
+		});
+		sendFrame({
+			type: "message_update",
+			messageId: "agent-anthropic-1",
+			message: assistantPartial,
+			assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "Hello from Direct API" },
+		});
+		sendFrame({
+			type: "message_end",
+			messageId: "agent-anthropic-1",
+			message: { ...assistantPartial, stopReason: "stop" },
+		});
+		sendFrame({ type: "turn_end", message: { ...assistantPartial, stopReason: "stop" } });
+		sendFrame({ type: "agent_end", messages: [{ ...assistantPartial, stopReason: "stop" }], isTerminal: true });
+
+		coreState.mockCore.emit("sidecar.agentEvent", {
+			tab,
+			cmd,
+			backend: DIRECT_ANTHROPIC,
+			event: { type: "text_delta", text: "Hello from Direct API" },
+		});
+
+		// EventBatcher flushes within one frame (~16ms).
+		await new Promise(resolve => setTimeout(resolve, 40));
+
+		expect(receivedEvents.map(e => e.type)).toEqual([
+			"agent_start",
+			"turn_start",
+			"message_start",
+			"message_update",
+			"message_end",
+			"turn_end",
+			"agent_end",
+		]);
+		const updateEv = receivedEvents.find(e => e.type === "message_update");
+		expect(updateEv && "assistantMessageEvent" in updateEv && updateEv.assistantMessageEvent.type).toBe("text_delta");
+		expect(rawAgentEvents.length).toBe(1);
+
+		sidecar.dispose();
+	});
+
+	it("R2-P0-1: stale sidecar.open completion or failure cannot remove a newly opened lane subscription", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+
+		sidecar.start();
+		expect(coreState.openResolvers.length).toBe(1);
+		const resolveFirstOpen = coreState.openResolvers[0]!;
+
+		// Switch backend before the first lane's open promise resolves.
+		sidecar.switchBackend(DIRECT_ANTHROPIC);
+		expect(coreState.openResolvers.length).toBe(2);
+
+		const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+		const secondTab = opens[1]?.params.tab as string;
+
+		// Resolve the STALE first open promise and flush microtasks.
+		resolveFirstOpen();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Events emitted for the newly opened second lane MUST still be received!
+		const statuses: string[] = [];
+		sidecar.on("status", (payload: { status: string }) => statuses.push(payload.status));
+		const startSeq = (coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq as number) ?? 2;
+		coreState.mockCore.emit("sidecar.status", {
+			tab: secondTab,
+			cmd: startSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+
+		expect(statuses).toContain("ready");
+		expect(sidecar.status).toBe("ready");
+
+		// A subsequent command must reuse the active lane (not open a duplicate 3rd lane because #opened stayed true).
+		sidecar.adoptCwd("/repo/sub");
+		expect(coreState.calls.filter(c => c.method === "sidecar.open").length).toBe(2);
+
+		sidecar.dispose();
+	});
+
+	it("R2-P0-3: generates fresh UUID v4 lane identifiers instead of PID-counter strings", () => {
+		const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+		const a = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+		});
+		const b = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+		});
+
+		a.start();
+		b.start();
+
+		const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+		const tabA = opens[0]?.params.tab as string;
+		const tabB = opens[1]?.params.tab as string;
+
+		expect(tabA).toMatch(uuidV4);
+		expect(tabB).toMatch(uuidV4);
+		expect(tabA).not.toBe(tabB);
+
+		a.dispose();
+		b.dispose();
+	});
+
+	it("R2-P1-4: recomputes host/WSL launch options cleanly when switching between WSL OMP and CLI backends", () => {
+		const wslProject = {
+			profile: "C:/Users/test/AppData/Roaming/momo",
+			bridgeDir: "C:/app/gui-bridge",
+			tabTag: "wsl-tag-1",
+		};
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: { kind: "omp" },
+			wslProject,
+			recomputeHostOptions: nextBackend =>
+				nextBackend?.kind === "omp"
+					? { wslProject: { ...wslProject, tabTag: "wsl-tag-recomputed" }, wslFallbackText: () => "fallback" }
+					: { wslProject: undefined, wslFallbackText: undefined },
+		});
+
+		sidecar.start();
+		const firstOpen = coreState.calls.find(c => c.method === "sidecar.open");
+		expect(firstOpen?.params.wslProject).toEqual(wslProject);
+
+		// Switching from WSL OMP -> local CLI must strip stale wslProject.
+		sidecar.switchBackend(CODEX_BACKEND);
+		const opensAfterCli = coreState.calls.filter(c => c.method === "sidecar.open");
+		expect(opensAfterCli.length).toBe(2);
+		expect(opensAfterCli[1]?.params.backend).toEqual(CODEX_BACKEND);
+		expect(opensAfterCli[1]?.params.wslProject).toBeUndefined();
+		expect(sidecar.wslTabTag).toBeUndefined();
+
+		// Switching back to OMP recomputes fresh WSL host options.
+		sidecar.switchBackend({ kind: "omp" });
+		const opensAfterOmp = coreState.calls.filter(c => c.method === "sidecar.open");
+		expect(opensAfterOmp.length).toBe(3);
+		expect((opensAfterOmp[2]?.params.wslProject as { tabTag?: string } | undefined)?.tabTag).toBe(
+			"wsl-tag-recomputed",
+		);
+		expect(sidecar.wslTabTag).toBe("wsl-tag-recomputed");
+
+		sidecar.dispose();
+	});
+
+	it("R2-P1-2: CLI-only first run selects detected CLI backend when no explicit pref is saved", () => {
+		const claude: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+		// No explicit backend, no saved pref, detected CLI backend -> picks detected CLI backend instead of OMP.
+		expect(
+			resolveEffectiveBackend(undefined, {
+				fresh: true,
+				savedDefault: undefined,
+				detectedDefault: claude,
+			}),
+		).toEqual(claude);
+		// Explicit saved pref overrides detected default.
+		expect(
+			resolveEffectiveBackend(undefined, {
+				fresh: true,
+				savedDefault: DIRECT_ANTHROPIC,
+				detectedDefault: claude,
+			}),
+		).toEqual(DIRECT_ANTHROPIC);
+		// Explicit per-tab backend overrides both.
+		expect(
+			resolveEffectiveBackend(CODEX_BACKEND, {
+				fresh: true,
+				savedDefault: DIRECT_ANTHROPIC,
+				detectedDefault: claude,
+			}),
+		).toEqual(CODEX_BACKEND);
+		// Non-fresh / remote / web tabs do not overwrite existing session backend with detected default.
+		expect(
+			resolveEffectiveBackend(undefined, {
+				fresh: false,
+				savedDefault: undefined,
+				detectedDefault: claude,
+			}),
+		).toBeUndefined();
+	});
+
+	it("R3-P1-3: pre-detection fresh tab awaits initial backend discovery on CLI-only systems instead of locking to OMP", async () => {
+		resetOmpAvailability();
+		const claude: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+		const resolvedEvents: IpcAgentBackendId[] = [];
+		const wslProject = {
+			profile: "C:\\Users\\test\\AppData\\Roaming\\momo",
+			bridgeDir: "C:\\bridge",
+			tabTag: "wsl-tag-pre-detect",
+		};
+
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			fresh: true,
+			omp: async () => ({ ok: false, error: "omp not found" }),
+			wslProject,
+			recomputeHostOptions: nextBackend =>
+				nextBackend && nextBackend.kind !== "omp"
+					? { wslProject: undefined, wslFallbackText: undefined }
+					: { wslProject, wslFallbackText: undefined },
+			resolveInitialBackend: () => awaitInitialBackendDetection(2_000),
+		});
+		sidecar.on("backendResolved", (b: IpcAgentBackendId) => resolvedEvents.push(b));
+
+		// Tab starts BEFORE setup detection has settled: must NOT immediately open an OMP lane.
+		sidecar.start();
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(0);
+
+		// Machine setup completes on a CLI-only host (OMP missing, claude_code available).
+		followSetupState({
+			phase: "done",
+			ompReady: false,
+			defaultBackend: claude,
+			items: [
+				{
+					id: "omp",
+					presence: { kind: "missing", reason: "not-found" },
+					phase: "idle",
+					message: null,
+					error: null,
+				},
+			],
+		} as unknown as Parameters<typeof followSetupState>[0]);
+
+		await vi.waitFor(() => {
+			expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(1);
+		});
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		expect(openCall?.params.backend).toEqual(claude);
+		expect(openCall?.params.wslProject).toBeUndefined();
+		expect(sidecar.backend).toEqual(claude);
+		expect(resolvedEvents).toEqual([claude]);
+
+		sidecar.dispose();
+		resetOmpAvailability();
+	});
+
+	it("R3-P1-5: rejected checkpoint/sleep leaves lane active and RPC handle unretired until sleep succeeds", async () => {
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			backend: DIRECT_ANTHROPIC,
+			omp: async () => ({ ok: false, error: "unused" }),
+		});
+		sidecar.start();
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: 2,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: 2,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		expect(sidecar.status).toBe("ready");
+		expect(sidecar.processAlive).toBe(true);
+		const liveRpc = sidecar.rpcClient;
+		expect(liveRpc).not.toBeNull();
+
+		// Reject the first `sidecar.sleep` (simulating checkpoint failure).
+		coreState.mockCore.call.mockImplementationOnce(
+			async (method: string, params: Record<string, unknown>): Promise<void> => {
+				coreState.calls.push({ method, params });
+				throw new Error("disk full while writing checkpoint");
+			},
+		);
+
+		await expect(sidecar.sleep()).rejects.toThrow("disk full while writing checkpoint");
+		expect(sidecar.status).toBe("ready");
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.rpcClient).toBe(liveRpc);
+
+		// Now allow `sidecar.sleep` to succeed: only then does the lane transition to asleep & retire RPC.
+		await sidecar.sleep();
+		expect(sidecar.status).toBe("asleep");
+		expect(sidecar.processAlive).toBe(false);
+		expect(sidecar.rpcClient).toBeNull();
+
+		sidecar.dispose();
+	});
+
+	it("R4-P1-3: worktree-gated pre-open does not skip sidecar.start after initial backend resolution", async () => {
+		resetOmpAvailability();
+		const claude: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+		const resolvedEvents: IpcAgentBackendId[] = [];
+		const gateDeferred = Promise.withResolvers<string | null>();
+		const wslProject = {
+			profile: "C:\\Users\\test\\AppData\\Roaming\\momo",
+			bridgeDir: "C:\\bridge",
+			tabTag: "wsl-tag-gated",
+		};
+
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			fresh: true,
+			omp: async () => ({ ok: false, error: "omp not found" }),
+			wslProject,
+			recomputeHostOptions: nextBackend =>
+				nextBackend && nextBackend.kind !== "omp"
+					? { wslProject: undefined, wslFallbackText: undefined }
+					: { wslProject, wslFallbackText: undefined },
+			resolveInitialBackend: () => awaitInitialBackendDetection(2_000),
+		});
+		sidecar.on("backendResolved", (b: IpcAgentBackendId) => resolvedEvents.push(b));
+
+		// SidecarPool installs the worktree start gate BEFORE calling start().
+		sidecar.setStartGate(async () => gateDeferred.promise);
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(0);
+		expect(coreState.calls.filter(c => c.method === "sidecar.gate")).toHaveLength(0);
+
+		sidecar.start();
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(0);
+		expect(coreState.calls.filter(c => c.method === "sidecar.start")).toHaveLength(0);
+
+		// Machine setup completes on a CLI-only host (claude_code detected).
+		followSetupState({
+			phase: "done",
+			ompReady: false,
+			defaultBackend: claude,
+			items: [
+				{
+					id: "omp",
+					presence: { kind: "missing", reason: "not-found" },
+					phase: "idle",
+					message: null,
+					error: null,
+				},
+			],
+		} as unknown as Parameters<typeof followSetupState>[0]);
+
+		await vi.waitFor(() => {
+			expect(coreState.calls.filter(c => c.method === "sidecar.start")).toHaveLength(1);
+		});
+
+		const methods = coreState.calls.map(c => c.method);
+		expect(methods).toEqual(["sidecar.open", "sidecar.gate", "sidecar.start"]);
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		expect(openCall?.params.backend).toEqual(claude);
+		expect(openCall?.params.wslProject).toBeUndefined();
+		expect(sidecar.backend).toEqual(claude);
+		expect(resolvedEvents).toEqual([claude]);
+
+		gateDeferred.resolve(null);
+		sidecar.dispose();
+		resetOmpAvailability();
+	});
+
+	it("R4-P1-4: delayed sleep confirmation from generation N never retires generation N+1 RPC after wake", async () => {
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			backend: DIRECT_ANTHROPIC,
+			omp: async () => ({ ok: false, error: "unused" }),
+		});
+		sidecar.start();
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: 2,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: 2,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		const rpcGen1 = sidecar.rpcClient;
+		expect(rpcGen1).not.toBeNull();
+
+		// Hold the generation-N `sidecar.sleep` confirmation pending.
+		const sleepGate = Promise.withResolvers<void>();
+		coreState.mockCore.call.mockImplementationOnce(
+			async (method: string, params: Record<string, unknown>): Promise<{ result: Record<string, never> }> => {
+				coreState.calls.push({ method, params });
+				await sleepGate.promise;
+				return { result: {} };
+			},
+		);
+
+		const delayedSleep = sidecar.sleep();
+
+		// Before sleep confirms, wake the tab (generation N+1) and spawn its fresh RPC handle.
+		const wakeCall = sidecar.wake();
+		const wakeCallRecord = coreState.calls.find(c => c.method === "sidecar.wake");
+		const wakeSeq = Number(wakeCallRecord?.params.seq ?? 4);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: wakeSeq,
+			spawnId: 2,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: wakeSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		await wakeCall;
+
+		const rpcGen2 = sidecar.rpcClient;
+		expect(rpcGen2).not.toBeNull();
+		expect(rpcGen2).not.toBe(rpcGen1);
+		expect(sidecar.status).toBe("ready");
+		expect(sidecar.processAlive).toBe(true);
+
+		// Now let the delayed generation-N sleep confirmation resolve.
+		sleepGate.resolve();
+		await delayedSleep;
+
+		// Generation N+1's RPC handle and ready state MUST remain intact.
+		expect(sidecar.rpcClient).toBe(rpcGen2);
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.status).toBe("ready");
+
+		sidecar.dispose();
+	});
+
+	it("R5-P1-2: switching backend during in-flight initial detection supersedes detection and reaches ready", async () => {
+		const detection = Promise.withResolvers<IpcAgentBackendId | undefined>();
+		const claude: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+		const resolvedEvents: IpcAgentBackendId[] = [];
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			fresh: true,
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			resolveInitialBackend: () => detection.promise,
+		});
+		sidecar.on("backendResolved", (b: IpcAgentBackendId) => resolvedEvents.push(b));
+
+		// Start kicks off initial backend detection and predicts `starting` before any lane is opened.
+		sidecar.start();
+		expect(sidecar.status).toBe("starting");
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(0);
+
+		// Explicitly switch backend while detection is still pending.
+		sidecar.switchBackend(DIRECT_ANTHROPIC);
+
+		// Must immediately open and start the newly requested backend instead of remaining stuck in `starting`.
+		const opens = coreState.calls.filter(c => c.method === "sidecar.open");
+		const starts = coreState.calls.filter(c => c.method === "sidecar.start");
+		expect(opens).toHaveLength(1);
+		expect(starts).toHaveLength(1);
+		expect(opens[0]?.params.backend).toEqual(DIRECT_ANTHROPIC);
+		expect(sidecar.backend).toEqual(DIRECT_ANTHROPIC);
+
+		// Late completion of the superseded initial detection must NOT disturb the chosen backend or open another lane.
+		detection.resolve(claude);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(1);
+		expect(sidecar.backend).toEqual(DIRECT_ANTHROPIC);
+		expect(resolvedEvents).toEqual([]);
+
+		// Core spawns and marks the chosen lane ready.
+		const tab = String(opens[0]?.params.tab);
+		const startSeq = Number(starts[0]?.params.seq ?? 2);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: startSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+
+		expect(sidecar.status).toBe("ready");
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.rpcClient).not.toBeNull();
+
+		sidecar.dispose();
+	});
+
+	it("R5-P1-3: sleep/wake race returning woke=false retires superseded RPC without touching a newer live RPC", async () => {
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			backend: DIRECT_ANTHROPIC,
+			omp: async () => ({ ok: false, error: "unused" }),
+		});
+		sidecar.start();
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: 2,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: 2,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		const rpcGen1 = sidecar.rpcClient;
+		expect(rpcGen1).not.toBeNull();
+
+		// 1. `sleep()` in flight -> `wake()` returns `{ woke: false }` -> `sleep()` confirms: old RPC MUST be retired.
+		const sleepGate = Promise.withResolvers<void>();
+		coreState.mockCore.call.mockImplementationOnce(
+			async (method: string, params: Record<string, unknown>): Promise<{ result: Record<string, never> }> => {
+				coreState.calls.push({ method, params });
+				await sleepGate.promise;
+				return { result: {} };
+			},
+		);
+		coreState.mockCore.call.mockImplementationOnce(
+			async (
+				method: string,
+				params: Record<string, unknown>,
+			): Promise<{ result: { woke: boolean; status: string; cwd: string } }> => {
+				coreState.calls.push({ method, params });
+				return { result: { woke: false, status: "ready", cwd: "/repo" } };
+			},
+		);
+
+		const pendingSleep = sidecar.sleep();
+		const wakeResult = await sidecar.wake();
+		expect(wakeResult).toEqual({ woke: false, status: "ready", cwd: "/repo" });
+
+		// Sleep has not yet confirmed, so rpcGen1 stays live until confirmation arrives.
+		expect(sidecar.rpcClient).toBe(rpcGen1);
+
+		sleepGate.resolve();
+		await pendingSleep;
+
+		expect(sidecar.rpcClient).toBeNull();
+		expect(sidecar.processAlive).toBe(false);
+		expect(sidecar.status).toBe("asleep");
+		await expect(rpcGen1!.stock({ type: "get_state" })).rejects.toThrow("Sidecar disconnected");
+
+		// 2. Wake spawns a fresh generation (`rpcGen2`); a late `woke: false` from an older wake must NOT touch `rpcGen2`.
+		sidecar.start();
+		const startSeq = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq ?? 5);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: 2,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: startSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		const rpcGen2 = sidecar.rpcClient;
+		expect(rpcGen2).not.toBeNull();
+		expect(rpcGen2).not.toBe(rpcGen1);
+
+		const wakeGate = Promise.withResolvers<{ result: { woke: boolean; status: string; cwd: string } }>();
+		coreState.mockCore.call.mockImplementationOnce(
+			async (
+				method: string,
+				params: Record<string, unknown>,
+			): Promise<{ result: { woke: boolean; status: string; cwd: string } }> => {
+				coreState.calls.push({ method, params });
+				return wakeGate.promise;
+			},
+		);
+		const staleWake = sidecar.wake();
+		// A newer generation (`rpcGen3`) spawns before `staleWake` resolves with `woke: false`.
+		const wakeSeq = Number(coreState.calls.filter(c => c.method === "sidecar.wake").at(-1)?.params.seq ?? 6);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: wakeSeq,
+			spawnId: 3,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: wakeSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		const rpcGen3 = sidecar.rpcClient;
+		expect(rpcGen3).not.toBeNull();
+		expect(rpcGen3).not.toBe(rpcGen2);
+
+		wakeGate.resolve({ result: { woke: false, status: "asleep", cwd: "/repo" } });
+		await staleWake;
+
+		expect(sidecar.rpcClient).toBe(rpcGen3);
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.status).toBe("ready");
+
+		sidecar.dispose();
+	});
+
+	it("R6-P1-1: stale sleep confirmation from gen N never records into a newer wake generation or retires gen N+1 RPC", async () => {
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			backend: DIRECT_ANTHROPIC,
+			omp: async () => ({ ok: false, error: "unused" }),
+		});
+		sidecar.start();
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: 2,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: 2,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		const rpcGen1 = sidecar.rpcClient;
+		expect(rpcGen1).not.toBeNull();
+
+		// 1. Start sleep(gen N) and hold its confirmation pending.
+		const sleepGenNGate = Promise.withResolvers<void>();
+		coreState.mockCore.call.mockImplementationOnce(
+			async (method: string, params: Record<string, unknown>): Promise<{ result: Record<string, never> }> => {
+				coreState.calls.push({ method, params });
+				await sleepGenNGate.promise;
+				return { result: {} };
+			},
+		);
+		const staleSleep = sidecar.sleep();
+
+		// 2. Wake into gen N+1 and spawn its fresh live RPC (`rpcGen2`).
+		const wake1 = sidecar.wake();
+		const wake1Seq = Number(coreState.calls.filter(c => c.method === "sidecar.wake").at(-1)?.params.seq ?? 4);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: wake1Seq,
+			spawnId: 2,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: wake1Seq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+		await wake1;
+		const rpcGen2 = sidecar.rpcClient;
+		expect(rpcGen2).not.toBeNull();
+		expect(rpcGen2).not.toBe(rpcGen1);
+
+		// 3. A subsequent no-op wake on the already-ready gen N+1 is in flight when stale sleep(gen N) confirms.
+		const wake2Gate = Promise.withResolvers<{ result: { woke: boolean; status: string; cwd: string } }>();
+		coreState.mockCore.call.mockImplementationOnce(
+			async (
+				method: string,
+				params: Record<string, unknown>,
+			): Promise<{ result: { woke: boolean; status: string; cwd: string } }> => {
+				coreState.calls.push({ method, params });
+				return wake2Gate.promise;
+			},
+		);
+		const noopWakeOnGen2 = sidecar.wake();
+
+		// Stale sleep(gen N) finishes first — must NOT record `#sleptDuringGen` onto gen N+1's wake.
+		sleepGenNGate.resolve();
+		await staleSleep;
+
+		// No-op wake resolves `{ woke: false, status: "ready" }` — must NOT retire `rpcGen2` or predict `asleep`!
+		wake2Gate.resolve({ result: { woke: false, status: "ready", cwd: "/repo" } });
+		await noopWakeOnGen2;
+
+		expect(sidecar.rpcClient).toBe(rpcGen2);
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.status).toBe("ready");
+
+		sidecar.dispose();
+	});
+
+	it("R6-P1-2: restart during in-flight initial detection clears detection flag so subsequent start reaches ready", async () => {
+		const detection = Promise.withResolvers<IpcAgentBackendId | undefined>();
+		const claude: IpcAgentBackendId = { kind: "provider_cli", provider: "claude_code" };
+		const sidecar = new SidecarManager({
+			cwd: "/repo",
+			fresh: true,
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			resolveInitialBackend: () => detection.promise,
+		});
+
+		// Kick off initial backend detection (openGen = 0, detection in flight).
+		sidecar.start();
+		expect(sidecar.status).toBe("starting");
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(0);
+
+		// Restart while detection is in flight — opens the lane and advances openGen.
+		sidecar.restart();
+		expect(coreState.calls.filter(c => c.method === "sidecar.open")).toHaveLength(1);
+		expect(coreState.calls.filter(c => c.method === "sidecar.restart")).toHaveLength(1);
+
+		// Late completion of the superseded detection must not leave `#resolvingDefaultBackend` stuck true.
+		detection.resolve(claude);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// A subsequent `start()` MUST NOT be ignored and must reach ready.
+		const startsBefore = coreState.calls.filter(c => c.method === "sidecar.start").length;
+		sidecar.start();
+		const starts = coreState.calls.filter(c => c.method === "sidecar.start");
+		expect(starts.length).toBe(startsBefore + 1);
+
+		const openCall = coreState.calls.find(c => c.method === "sidecar.open");
+		const tab = String(openCall?.params.tab);
+		const startSeq = Number(starts.at(-1)?.params.seq ?? 3);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: startSeq,
+			payload: { status: "ready", cwd: "/repo" },
+		});
+
+		expect(sidecar.status).toBe("ready");
+		expect(sidecar.processAlive).toBe(true);
+		expect(sidecar.rpcClient).not.toBeNull();
+
+		sidecar.dispose();
+	});
+});

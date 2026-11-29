@@ -1,0 +1,719 @@
+//! Tests of the runtime against a fake main: what it keeps and sends again (reports, a routine's wake-up), how a
+//! wake-up ends, which tabs are openers and what a deleted session leaves out of the closed list. What main does with
+//! the tells is main's (the vitest suite `host.test.ts` runs the whole through the real core).
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use super::activity::{Activity, ActivityKind, Outcome};
+use super::{Runtime, RuntimeConfig, start};
+use crate::agentctl::journal::system_clock;
+use crate::agentctl::service::host::{Caps, HostState};
+use crate::agentctl::service::tuning::Tuning;
+use crate::agentctl::service::{AgentControl, Files, JournalFile};
+use crate::ports::Port;
+
+type Told = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// What a fake main replies to hold an ask.
+const HOLD: &str = "__hold__";
+
+fn port_for(
+    id: u64,
+    state: Value,
+) -> (
+    Arc<Port<HostState>>,
+    tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+) {
+    let (writer, reader) = tokio::io::duplex(1 << 20);
+    let (tx, _task) = crate::wire::spawn_writer(writer);
+    let events = crate::server::test_events(&tx);
+    // The writer holds the sender weakly through `Events`: keep it for the test's life.
+    std::mem::forget(tx);
+    let port =
+        Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
+    (port, BufReader::new(reader).lines())
+}
+
+/// Plays main: records every ask and tell, answers an ask with `reply(method, args)`.
+fn play_main(
+    port: Arc<Port<HostState>>,
+    mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> Told {
+    let told: Told = Arc::default();
+    let record = told.clone();
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            let data = &event["data"];
+            let method = data["method"].as_str().unwrap_or("").to_owned();
+            let args = data["args"].clone();
+            record.lock().unwrap().push((method.clone(), args.clone()));
+            if let Some(ask) = data["ask"].as_u64() {
+                match reply(&method, &args) {
+                    // Main holds the ask: it is answered never (a git that reads for as long as the test runs).
+                    Err(message) if message == HOLD => {}
+                    Ok(value) => crate::ports::apply_answer(&port, ask, Ok(&value.to_string())),
+                    Err(message) => crate::ports::apply_answer(&port, ask, Err((&message, None))),
+                }
+            }
+        }
+    });
+    told
+}
+
+fn tab(id: &str, path: &str) -> Value {
+    json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": path })
+}
+
+fn state(tabs: Vec<Value>) -> Value {
+    let windows: Map<String, Value> = tabs
+        .iter()
+        .map(|tab| (tab["tabId"].as_str().unwrap().to_owned(), json!("w")))
+        .collect();
+    json!({ "enabled": true, "tabs": tabs, "windowOf": windows })
+}
+
+pub(super) fn rig(
+    id: u64,
+    state: Value,
+    files: Files,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> (AgentControl, Arc<Runtime>, Told) {
+    let (port, lines) = port_for(id, state);
+    let told = play_main(port.clone(), lines, reply);
+    let control = AgentControl::new(
+        port,
+        Caps::default(),
+        &files,
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    let runtime = start(
+        control.clone(),
+        id,
+        RuntimeConfig {
+            sweep_ms: 0,
+            ..RuntimeConfig::default()
+        },
+    );
+    (control, runtime, told)
+}
+
+fn with_outbox() -> Files {
+    Files {
+        mail_outbox: Some(JournalFile { file: None }),
+        ..Files::default()
+    }
+}
+
+fn told_of(told: &Told, method: &str) -> Vec<Value> {
+    told.lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == method)
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+fn mail_details(id: &str) -> Value {
+    json!({ "id": id, "from": "kid", "kind": "done" })
+}
+
+const DELIVERY: crate::agentctl::rules::mail::MailDelivery =
+    crate::agentctl::rules::mail::MailDelivery {
+        trigger_turn: true,
+        aside: true,
+    };
+
+#[tokio::test]
+async fn a_report_is_kept_until_the_receiver_s_journal_holds_it() {
+    // The bridge says queued, not journaled: the report stays kept.
+    let (control, _runtime, _told) = rig(
+        7_401,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        with_outbox(),
+        |method, _| match method {
+            "mail" => Ok(json!({ "duplicate": false })),
+            other => Err(format!("no {other}")),
+        },
+    );
+    control
+        .host
+        .mail("boss", "text", &mail_details("m-1"), DELIVERY)
+        .await
+        .unwrap();
+    let outbox = control.host.outbox().unwrap();
+    assert_eq!(outbox.pending().len(), 1);
+    assert_eq!(outbox.pending()[0].session_path, "/s/boss.jsonl");
+    control.host.port().close();
+
+    // The bridge already holds it in its journal: settled at once.
+    let (control, _runtime, _told) = rig(
+        7_402,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        with_outbox(),
+        |_, _| Ok(json!({ "duplicate": true, "journaled": true })),
+    );
+    control
+        .host
+        .mail("boss", "text", &mail_details("m-2"), DELIVERY)
+        .await
+        .unwrap();
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_report_to_an_outside_caller_or_a_tab_with_no_session_file_is_kept_nowhere() {
+    let mut bare = tab("bare", "");
+    bare.as_object_mut().unwrap().remove("sessionPath");
+    let (control, _runtime, told) = rig(7_403, state(vec![bare]), with_outbox(), |_, _| {
+        Ok(Value::Null)
+    });
+    control
+        .host
+        .mail("bare", "t", &mail_details("m-3"), DELIVERY)
+        .await
+        .unwrap();
+    control
+        .host
+        .mail("outside:cli#1", "t", &mail_details("m-4"), DELIVERY)
+        .await
+        .unwrap();
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    // Both still went to main, which sends the first to its omp and the second to its event stream.
+    assert_eq!(told_of(&told, "mail").len(), 2);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_pass_sends_a_kept_report_again_to_the_tab_that_holds_its_session_until_it_is_journaled()
+{
+    let answers: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![
+        json!({ "duplicate": true, "journaled": false }),
+        json!({ "duplicate": true, "journaled": true }),
+    ]));
+    let queue = answers.clone();
+    let (control, runtime, told) = rig(
+        7_404,
+        state(vec![tab("boss9", "/s/boss.jsonl")]),
+        with_outbox(),
+        move |method, _| match method {
+            "mail" => Ok(queue.lock().unwrap().remove(0)),
+            other => Err(format!("no {other}")),
+        },
+    );
+    // Kept when the report was accepted by an omp that is gone now.
+    control
+        .host
+        .outbox()
+        .unwrap()
+        .keep(crate::agentctl::journal::mail_outbox::OutboxMail {
+            id: "m-5".into(),
+            session_path: "/s/boss.jsonl".into(),
+            device: None,
+            from: None,
+            from_device: None,
+            content: "c".into(),
+            details: mail_details("m-5"),
+            delivery: DELIVERY,
+            attachments: None,
+            attachments_corrupt: false,
+            at: control.now(),
+        });
+    for _ in 0..2 {
+        control.redeliver_mail_now().await;
+    }
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    let sent = told_of(&told, "mail");
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|args| args["tabId"] == "boss9"));
+    // Settled: a further pass sends nothing.
+    runtime.redeliver_mail();
+    tokio::task::yield_now().await;
+    assert_eq!(told_of(&told, "mail").len(), 2);
+    control.host.port().close();
+}
+
+/// The `wakeDone` of `run`, once main was told (a tell reaches the fake main on its own task).
+async fn done(told: &Told, run: &str) -> Option<Value> {
+    for _ in 0..200 {
+        if let Some(found) = told_of(told, "wakeDone")
+            .into_iter()
+            .find(|args| args["runId"] == run)
+        {
+            return Some(found);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    None
+}
+
+/// Lets what was told so far reach the fake main.
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+}
+
+fn activity(kind: ActivityKind, tab: &str, outcome: Option<(&str, Option<&str>)>) -> Activity {
+    Activity {
+        kind,
+        tab_id: tab.to_owned(),
+        request_id: None,
+        answered: None,
+        outcome: outcome.map(|(reason, message)| Outcome {
+            stop_reason: Some(reason.to_owned()),
+            error_message: message.map(str::to_owned),
+        }),
+        parent: None,
+        announce: false,
+        session: None,
+    }
+}
+
+fn wake_main(method: &str, _args: &Value) -> Result<Value, String> {
+    match method {
+        "reach" => Ok(json!("boss")),
+        "mail" => Ok(Value::Null),
+        other => Err(format!("no {other}")),
+    }
+}
+
+async fn woken(id: u64, run: &str) -> (AgentControl, Arc<Runtime>, Told) {
+    let (control, runtime, told) = rig(
+        id,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        with_outbox(),
+        wake_main,
+    );
+    runtime
+        .wake(run, "/s/boss.jsonl", "check the build", "Look at it", 130)
+        .await
+        .unwrap();
+    (control, runtime, told)
+}
+
+#[tokio::test]
+async fn a_wake_up_is_kept_and_handed_to_the_tab_that_holds_the_session() {
+    let (control, _runtime, told) = woken(7_405, "run-1").await;
+    // Kept for the receiver's journal, sent to its tab as a note that starts a turn.
+    let kept = control.host.outbox().unwrap().pending();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, "wake-run-1");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while told_of(&told, "mail").is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let sent = &told_of(&told, "mail")[0];
+    assert_eq!(sent["tabId"], "boss");
+    assert_eq!(
+        sent["delivery"],
+        json!({ "triggerTurn": true, "deliverAs": "aside" })
+    );
+    assert_eq!(sent["details"]["id"], "wake-run-1");
+    assert_eq!(sent["details"]["kind"], "note");
+    assert!(sent["content"].as_str().unwrap().contains("Look at it"));
+    assert!(
+        sent["content"]
+            .as_str()
+            .unwrap()
+            .contains("One of your routines started this turn")
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_wake_up_ends_with_the_turn_it_started() {
+    let (control, runtime, told) = woken(7_406, "run-a").await;
+    // Another tab's activity ends nothing.
+    runtime.activity(activity(ActivityKind::Idle, "other", Some(("stop", None))));
+    settle().await;
+    assert!(told_of(&told, "wakeDone").is_empty());
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    runtime.activity(activity(
+        ActivityKind::Idle,
+        "boss",
+        Some(("error", Some("rate limited"))),
+    ));
+    let ended = done(&told, "run-a").await.unwrap();
+    assert_eq!(ended["code"], Value::Null);
+    assert_eq!(ended["error"], "rate limited");
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_turn_that_started_and_ended_in_one_batch_ends_the_run_too_and_a_stop_is_its_own_code() {
+    let (control, runtime, told) = woken(7_407, "run-q").await;
+    runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
+    assert_eq!(done(&told, "run-q").await.unwrap()["code"], 0);
+
+    runtime
+        .wake("run-s", "/s/boss.jsonl", "t", "p", 130)
+        .await
+        .unwrap();
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    let (holder, started) = runtime.wake_stop("run-s");
+    assert_eq!((holder.as_deref(), started), (Some("boss"), true));
+    assert_eq!(done(&told, "run-s").await.unwrap()["code"], 130);
+
+    runtime
+        .wake("run-x", "/s/boss.jsonl", "t", "p", 130)
+        .await
+        .unwrap();
+    runtime.activity(activity(
+        ActivityKind::Idle,
+        "boss",
+        Some(("aborted", None)),
+    ));
+    assert_eq!(done(&told, "run-x").await.unwrap()["code"], 130);
+
+    runtime
+        .wake("run-c", "/s/boss.jsonl", "t", "p", 130)
+        .await
+        .unwrap();
+    runtime.activity(activity(ActivityKind::Released, "boss", None));
+    assert_eq!(
+        done(&told, "run-c").await.unwrap()["error"],
+        "The session's tab closed before its turn ended"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_up_that_starts_no_turn_fails_its_run() {
+    let (control, _runtime, told) = woken(7_408, "run-t").await;
+    assert!(told_of(&told, "wakeDone").is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(120_001)).await;
+    assert_eq!(
+        done(&told, "run-t").await.unwrap()["error"],
+        "The session started no turn on the wake-up within 2 minutes"
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_wake_up_whose_session_cannot_be_reached_fails_and_keeps_nothing() {
+    let (control, runtime, _told) =
+        rig(
+            7_409,
+            state(vec![]),
+            with_outbox(),
+            |method, _| match method {
+                "reach" => Err("No window to open the session in.".into()),
+                other => Err(format!("no {other}")),
+            },
+        );
+    let error = runtime
+        .wake("run-f", "/s/gone.jsonl", "t", "p", 130)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message(), "No window to open the session in.");
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    assert!(runtime.rt().wakes.is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn the_openers_are_the_tabs_that_opened_a_session_the_auto_close_may_close() {
+    let mut kid = tab("kid", "/s/kid.jsonl");
+    kid["autoClosable"] = json!(true);
+    let mut run_child = tab("run-child", "/s/run.jsonl");
+    run_child["autoClosable"] = json!(true);
+    let mut from_outside = tab("by-outside", "/s/o.jsonl");
+    from_outside["autoClosable"] = json!(true);
+    let mut people = tab("person", "/s/p.jsonl");
+    people["autoClosable"] = json!(false);
+    let mut st = state(vec![
+        tab("boss", "/s/boss.jsonl"),
+        kid,
+        run_child,
+        from_outside,
+        people,
+    ]);
+    st["parents"] = json!({
+        "kid": { "callerTabId": "boss" },
+        "run-child": { "callerTabId": "boss", "tag": "autopilot-child" },
+        "by-outside": { "callerTabId": "outside:cli#1" },
+        "person": { "callerTabId": "boss" },
+    });
+    let (control, runtime, _told) = rig(7_410, st, Files::default(), |_, _| Ok(Value::Null));
+    // An outside caller has no session to collect into, and a tab the rules do not close counts for none. (The
+    // Autopilot child's `autoClosable` is false from main; here it is marked on, as main never does, and counts.)
+    assert_eq!(runtime.openers(), vec!["boss".to_owned()]);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_tab_no_opener_names_gets_back_the_one_the_call_journal_names() {
+    use crate::agentctl::journal::call_journal::CallBegin;
+    // Relaunched after a core loss: the child's tab has a new id, its layout named no opener.
+    let mut kid = tab("kid-now", "/s/kid.jsonl");
+    kid["formerIds"] = json!(["kid-before"]);
+    let mut remote = tab("remote-kid", "/s/r.jsonl");
+    remote["formerIds"] = json!(["remote-before"]);
+    // A call that joined a session another window holds noted its view (a repeated call is answered by what it opened
+    // or joined): a view is never anyone's child.
+    let mut view = tab("joined-view", "/s/held.jsonl");
+    view["viewing"] = json!(true);
+    let mut explicit = tab("has-parent", "/s/sibling.jsonl");
+    explicit["openedBySession"] = json!("/s/closed-parent.jsonl");
+    let mut disputed = tab("disputed", "/s/disputed.jsonl");
+    disputed["formerIds"] = json!(["kid-before", "remote-before"]);
+    let st = state(vec![
+        tab("boss-now", "/s/boss.jsonl"),
+        kid,
+        remote,
+        tab("person", "/s/p.jsonl"),
+        view,
+        explicit,
+        disputed,
+    ]);
+    let files = Files {
+        calls: Some(JournalFile { file: None }),
+        ..Files::default()
+    };
+    let (control, runtime, told) = rig(7_413, st, files, |_, _| Ok(Value::Null));
+    {
+        let mut calls = control.calls().unwrap();
+        for (key, opened) in [
+            ("\n/s/boss.jsonl\ncall-1", "kid-before"),
+            // A paired device's session opened this one: no session here is its opener.
+            ("dev\n/s/boss.jsonl\ncall-2", "remote-before"),
+            ("\n/s/boss.jsonl\ncall-3", "joined-view"),
+            ("\n/s/boss.jsonl\ncall-4", "has-parent"),
+        ] {
+            calls
+                .begin(CallBegin {
+                    key: key.into(),
+                    tool: "momo_session_open".into(),
+                    caller_tab_id: "boss-before".into(),
+                    intent: None,
+                    opened: None,
+                })
+                .unwrap();
+            calls.note(key, opened).unwrap();
+        }
+    }
+    runtime.recover_openers().await;
+    assert_eq!(
+        told_of(&told, "setOpener"),
+        vec![json!({ "tabId": "kid-now", "openerTabId": "boss-now" })]
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_deleted_session_leaves_the_closed_list_and_its_ids_keep_naming_it() {
+    let record = |path: &str, device: Option<&str>| {
+        let mut row = json!({ "path": path, "openedBySession": "/s/parent.jsonl", "title": path, "cwd": "/repo", "closedAt": 1.0, "tabIds": ["t-1"] });
+        if let Some(device) = device {
+            row["device"] = json!(device);
+        }
+        row
+    };
+    let mut st = state(vec![]);
+    st["closedChildren"] = json!([
+        record("/s/kid.jsonl", None),
+        record("/s/kid.jsonl", Some("dev-1")),
+        record("/s/other.jsonl", None)
+    ]);
+    st["deleted"] = json!({ "byPath": [{ "path": "/s/kid.jsonl", "device": "dev-1", "at": 7.0 }] });
+    let (control, runtime, told) = rig(7_411, st, Files::default(), |_, _| Ok(Value::Null));
+    runtime.forget_deleted();
+    settle().await;
+    let rows = told_of(&told, "closedChildren");
+    assert_eq!(rows.len(), 1);
+    let kept: Vec<&str> = rows[0]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["device"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(kept, ["", ""], "only the device's own record went");
+    assert!(
+        control
+            .fates()
+            .of("/s/kid.jsonl", Some("dev-1"))
+            .is_some_and(|fate| fate.session.ids == ["t-1"])
+    );
+
+    // Nothing deleted: main is told nothing.
+    let (control, runtime, told) = rig(7_412, state(vec![]), Files::default(), |_, _| {
+        Ok(Value::Null)
+    });
+    runtime.forget_deleted();
+    settle().await;
+    assert!(told_of(&told, "closedChildren").is_empty());
+    control.host.port().close();
+}
+
+/// A boss with one child it opened (`autoClosable`), the child running a turn.
+fn family() -> Value {
+    let mut kid = tab("kid", "/s/kid.jsonl");
+    kid["autoClosable"] = json!(true);
+    kid["busy"] = json!(true);
+    kid["lastRun"] = json!({ "stopReason": "stop" });
+    let mut st = state(vec![tab("boss", "/s/boss.jsonl"), kid]);
+    st["parents"] = json!({ "kid": { "callerTabId": "boss" } });
+    st
+}
+
+fn quiet_main(method: &str, _args: &Value) -> Result<Value, String> {
+    match method {
+        "command" => Ok(json!({ "type": "response", "success": true, "data": {} })),
+        other => Err(format!("no {other}")),
+    }
+}
+
+fn asks_of(told: &Told, method: &str) -> usize {
+    told_of(told, method).len()
+}
+
+#[tokio::test]
+async fn a_timer_review_of_an_opener_never_starts_while_its_last_one_still_reads() {
+    let (control, runtime, told) = rig(7_420, family(), Files::default(), |method, _| {
+        // Whatever a review asks main for (the child's state, git) never answers.
+        if method == "command" {
+            Err(HOLD.to_owned())
+        } else {
+            Err(format!("no {method}"))
+        }
+    });
+    runtime.sweep_all();
+    for _ in 0..200 {
+        if asks_of(&told, "command") > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let started = asks_of(&told, "command");
+    assert!(started > 0, "the review began reading");
+    assert!(runtime.rt().sweep_reviews.contains("boss"));
+    // The next tick finds the last one still reading: it starts nothing.
+    runtime.sweep_all();
+    settle().await;
+    assert_eq!(asks_of(&told, "command"), started);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_running_child_is_read_again_only_when_it_moved_and_a_list_went_out() {
+    let (control, runtime, told) = rig(7_421, family(), Files::default(), quiet_main);
+    // Nothing was sent yet: a board that asks has nothing to compare to.
+    runtime.live_review("boss").await;
+    assert_eq!(asks_of(&told, "command"), 0);
+
+    runtime.push_review("boss");
+    for _ in 0..400 {
+        if !told_of(&told, "reviewSent").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let sent = told_of(&told, "reviewSent");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["tabId"], "boss");
+    assert_eq!(sent[0]["review"]["items"][0]["tabId"], "kid");
+    // Its running child is told to the opener's prompt suggestions once.
+    settle().await;
+    assert_eq!(told_of(&told, "nextPromptChildren").len(), 1);
+    let after_list = asks_of(&told, "command");
+
+    // The child did nothing since the list went out: a board that asks reads nothing.
+    runtime.live_review("boss").await;
+    settle().await;
+    assert_eq!(asks_of(&told, "command"), after_list);
+
+    // It moved on (a tool call): the next ask reads it again; with nothing moved since, it reads nothing.
+    let mut step = activity(ActivityKind::Step, "kid", None);
+    step.parent = Some("boss".to_owned());
+    runtime.activity(step);
+    runtime.live_review("boss").await;
+    settle().await;
+    let after_live = asks_of(&told, "command");
+    assert!(after_live > after_list, "the moved child was read again");
+    runtime.live_review("boss").await;
+    settle().await;
+    assert_eq!(asks_of(&told, "command"), after_live);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn an_opener_s_closed_tab_closes_its_resting_children_only() {
+    let child = |id: &str, entry: u64, extra: Value| {
+        let mut tab = tab(id, &format!("/s/{id}.jsonl"));
+        tab["autoClosable"] = json!(true);
+        tab["closeTurn"] = json!({ "pool": 1, "entry": entry, "turn": 0 });
+        for (key, value) in extra.as_object().unwrap() {
+            tab[key] = value.clone();
+        }
+        tab
+    };
+    let mut family = state(vec![
+        tab("boss", "/s/boss.jsonl"),
+        child("rest", 2, json!({})),
+        child("busy", 3, json!({ "busy": true })),
+        child("seen", 4, json!({ "looked": true })),
+    ]);
+    family["parents"] = json!({
+        "rest": { "callerTabId": "boss" },
+        "busy": { "callerTabId": "boss" },
+        "seen": { "callerTabId": "boss" },
+    });
+    let (control, runtime, told) = rig(7_430, family, Files::default(), |_, _| Ok(Value::Null));
+    assert_eq!(control.children_of("boss").len(), 3);
+    let mut released = activity(ActivityKind::Released, "boss", None);
+    released.session = Some(serde_json::from_value(json!({ "path": "/s/boss.jsonl" })).unwrap());
+    runtime.activity(released);
+    let mut closes = Vec::new();
+    for _ in 0..100 {
+        closes = told_of(&told, "view")
+            .into_iter()
+            .filter(|view| view["event"]["how"] == "close")
+            .map(|view| view["event"]["tabId"].as_str().unwrap_or("").to_owned())
+            .collect::<Vec<_>>();
+        if !closes.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(closes, vec!["rest".to_owned()]);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_wake_of_a_paused_bot_s_chat_is_refused_and_reaches_nothing() {
+    let dir = crate::fs::disk::make_temp_dir("momo-bots-wake-").unwrap();
+    let file = dir.join("bots.json");
+    std::fs::write(
+        &file,
+        json!([{ "id": "bot-1", "name": "Ada", "folder": "/bots/ada", "home": "/s/boss.jsonl", "sessions": ["/s/boss.jsonl"], "paused": true }])
+            .to_string(),
+    )
+    .unwrap();
+    let (control, runtime, told) = rig(
+        7_480,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        Files {
+            bots: Some(file),
+            ..with_outbox()
+        },
+        |_, _| Ok(Value::Null),
+    );
+    let refused = runtime
+        .wake("run-p", "/s/boss.jsonl", "t", "p", 130)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message(), "The bot Ada is paused");
+    assert!(told_of(&told, "reach").is_empty());
+    assert!(control.host.outbox().unwrap().pending().is_empty());
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}

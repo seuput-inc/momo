@@ -1,0 +1,260 @@
+/**
+ * Settings while the focused tab runs on a paired host: a banner names the
+ * host, app-scoped sections carry "This device" in the nav and inside mixed
+ * sections, and an unreachable host's sections show its offline notice
+ * instead of stale or local data. A local tab shows none of it.
+ */
+
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostView, RemoteLinkState, RemoteState } from "../../../shared/ipc-types";
+import { I18nProvider } from "../../lib/i18n";
+import { useRemoteStore } from "../../stores/remote";
+import { useSessionStore } from "../../stores/session";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
+import { useUiStore } from "../../stores/ui";
+import { fakeMobileWeb, readyMobileWebState } from "../../test-support/mobile-web";
+import { SettingsPage } from "./SettingsPage";
+
+const { document, window, Event, CustomEvent, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis, {
+	document,
+	window,
+	Event,
+	CustomEvent,
+	HTMLElement,
+	Element,
+	Node,
+	IS_REACT_ACT_ENVIRONMENT: true,
+	requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
+	cancelAnimationFrame: (id: number) => clearTimeout(id),
+});
+
+const notConnected = { type: "response", command: "test", success: false, error: "not connected" };
+Object.assign(window as unknown as Record<string, unknown>, {
+	omp: {
+		mobileWeb: fakeMobileWeb().api,
+		remote: {
+			getState: vi.fn(async () => {
+				throw new Error("the test applies the state itself");
+			}),
+			watchTailnet: vi.fn(async () => []),
+			onTailnet: vi.fn(() => () => {}),
+		},
+		prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
+		system: { info: vi.fn(async () => ({ deviceLanguage: "en-US" })) },
+		sidecar: { restart: vi.fn(async () => {}) },
+		events: { onConfigUpdate: vi.fn(() => () => {}) },
+		rpc: {
+			getSettingsSchema: vi.fn(async () => notConnected),
+			getSettings: vi.fn(async () => notConnected),
+		},
+		schedules: {
+			command: vi.fn(async () => ({ paused: false, schedules: [], runs: [], nextRuns: {} })),
+			readLog: vi.fn(async () => ""),
+			onState: vi.fn(() => () => {}),
+			onHostState: vi.fn(() => () => {}),
+		},
+	},
+});
+
+const HOST_ID = "host-studio";
+
+function remoteState(state: RemoteLinkState): RemoteState {
+	const hosts: HostView[] = [{ deviceId: HOST_ID, name: "Studio", state }];
+	return {
+		tailnet: "ready",
+		host: {
+			enabled: false,
+			name: "laptop",
+			port: null,
+			addresses: [],
+			listenError: null,
+			peers: [],
+			keepAwake: true,
+			keepingAwake: false,
+			usedBy: [],
+		},
+		hosts,
+		forgotten: [],
+	};
+}
+
+/** One focused tab, on the paired host or on this device. */
+function focusTab(device: string | undefined, link: RemoteLinkState = "online"): void {
+	useRemoteStore.getState().apply(remoteState(link));
+	useTabsStore.setState({
+		tabs: [{ id: "t1", cwd: "/Users/kim/app", status: "starting", kind: "agent", unreadDone: false, device }],
+		activeTabId: "t1",
+	});
+	setFocusedSessionRuntime("t1");
+	// Not ready: the schema loader stays idle, so only the scope decides what renders.
+	useSessionStore.setState({ status: link === "online" ? "starting" : "error" });
+}
+
+let root: Root | null = null;
+
+async function openSettings(section: string): Promise<void> {
+	useUiStore.setState({ settingsTab: section });
+	root = createRoot(document.body as unknown as globalThis.Element);
+	await act(async () => {
+		root?.render(
+			<I18nProvider>
+				<SettingsPage />
+			</I18nProvider>,
+		);
+	});
+}
+
+function query(selector: string) {
+	return document.querySelector(selector);
+}
+
+function navTag(section: string): boolean {
+	return query(`[data-settings-nav="${section}"] [data-this-device-tag]`) !== null;
+}
+
+afterEach(async () => {
+	await act(async () => {
+		root?.unmount();
+	});
+	root = null;
+	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+	useTabsStore.getState().reset();
+	useRemoteStore.getState().reset();
+	useSessionStore.getState().reset();
+	setFocusedSessionRuntime(null);
+});
+
+describe("Settings for a tab on a paired host", () => {
+	it("names the host and tags this device's app sections in the nav", async () => {
+		focusTab(HOST_ID);
+		await openSettings("appearance");
+		const banner = query(`[data-settings-device-banner="${HOST_ID}"]`);
+		expect(banner?.textContent).toContain(
+			"These are Studio's settings. App settings (appearance, shortcuts, language, updates) follow this device.",
+		);
+		// The device is chosen from the strip at the top of the page; the banner holds no second control for it.
+		expect(banner?.querySelector("[data-device-chip], button")).toBeNull();
+		expect(
+			query(`[data-settings-device-switch] [data-settings-device="${HOST_ID}"]`)?.getAttribute("aria-selected"),
+		).toBe("true");
+		expect(["general", "appearance", "keyboard"].map(navTag)).toEqual([true, true, true]);
+		// The narrow nav keeps its labels whole: the tag there is the device icon, named for screen readers.
+		expect(query('[data-settings-nav="appearance"] [data-this-device-tag]')?.getAttribute("aria-label")).toBe(
+			"This device",
+		);
+		expect(
+			["models", "agent", "tools", "permissions", "workspace", "connections", "updates", "advanced"].some(navTag),
+		).toBe(false);
+		expect(query('[data-settings-nav="models"]')?.getAttribute("data-settings-scope")).toBe("host");
+		// The section header says whose settings these are only while a paired host's tab is focused.
+		expect(query("[data-settings-section-scope]")?.getAttribute("data-settings-section-scope")).toBe("app");
+		// An app section renders as usual, with no offline notice.
+		expect(query("[data-host-offline]")).toBeNull();
+	});
+
+	it("shows an offline notice in place of the host's sections, without the omp connection banner", async () => {
+		focusTab(HOST_ID, "offline");
+		await openSettings("models");
+		const notice = query("[data-host-offline]");
+		expect(notice?.textContent).toContain("Studio is offline");
+		expect(notice?.textContent).toContain("These settings live on Studio. They show again once it reconnects.");
+		expect(query("[data-settings-connection-notice]")).toBeNull();
+		expect(query("#settings-models-accounts")).toBeNull();
+	});
+
+	it("names the scope of each group in a mixed section", async () => {
+		focusTab(HOST_ID);
+		await openSettings("connections");
+		expect(
+			[...document.querySelectorAll("[data-settings-group-scope]")].map(node =>
+				node.getAttribute("data-settings-group-scope"),
+			),
+		).toEqual(["app", "host", "app"]);
+	});
+
+	it("shows Schedules as the selected host's, read from that host, and its offline notice", async () => {
+		focusTab(HOST_ID);
+		await openSettings("schedules");
+		expect(navTag("schedules")).toBe(false);
+		const scope = query("[data-settings-section-scope]");
+		expect(scope?.getAttribute("data-settings-section-scope")).toBe("host");
+		expect(scope?.textContent).toBe("Selected host: Studio");
+		expect(window.omp.schedules.command).toHaveBeenLastCalledWith({ action: "get" }, HOST_ID);
+		await act(async () => {
+			root?.unmount();
+		});
+		focusTab(HOST_ID, "offline");
+		await openSettings("schedules");
+		expect(query("[data-host-offline]")?.textContent).toContain("Studio is offline");
+		expect(query("[data-schedules-master]")).toBeNull();
+	});
+
+	it("keeps this device's settings available while the host is offline", async () => {
+		focusTab(HOST_ID, "connecting");
+		await openSettings("general");
+		expect(query("#setting-gui-language")).not.toBeNull();
+		expect(query(".settings-column [data-this-device-tag]")?.textContent).toBe("This device");
+		// Said once, on the section's scope line, never again under each row it applies to.
+		expect(Array.from(document.querySelectorAll("[data-settings-host-note]"), node => node.textContent)).toEqual([
+			"Tabs on Studio follow that device's own setting.",
+		]);
+		expect(document.body.textContent?.split("follow that device's own setting").length).toBe(2);
+		expect(query("[data-host-offline]")).toBeNull();
+		expect(query("#setting-steeringMode")).toBeNull();
+	});
+
+	it("shows none of it for a tab on this device", async () => {
+		focusTab(undefined);
+		await openSettings("general");
+		expect(query("[data-settings-device-banner]")).toBeNull();
+		expect(query("[data-this-device-tag]")).toBeNull();
+		expect(query("[data-host-offline]")).toBeNull();
+		expect(query("[data-settings-host-note]")).toBeNull();
+		expect(query("#setting-steeringMode")).toBeNull();
+		// No "This device" / "Selected host" lines anywhere for a local tab.
+		expect(query("[data-settings-section-scope]")).toBeNull();
+		expect(query("[data-settings-group-scope]")).toBeNull();
+	});
+
+	it("is a labelled region inside the app's one main landmark, not a second main", async () => {
+		focusTab(undefined);
+		await openSettings("general");
+		expect(query("[data-settings-page] main")).toBeNull();
+		const region = query(".settings-column");
+		expect(region?.tagName).toBe("SECTION");
+		expect(query(`#${region?.getAttribute("aria-labelledby")}`)?.textContent).toBe("General");
+	});
+});
+
+describe("A section that fails on bad data", () => {
+	it("shows its own error inside the page and leaves the section list working", async () => {
+		focusTab(undefined);
+		// Mobile web answers with a state missing its account list: the section throws while it renders.
+		const broken = readyMobileWebState({ allowedUsers: undefined as unknown as string[] });
+		const bad = fakeMobileWeb(broken);
+		const omp = (window as unknown as { omp: { mobileWeb: unknown } }).omp;
+		const good = omp.mobileWeb;
+		omp.mobileWeb = bad.api;
+		const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await openSettings("connections");
+			expect(query(".settings-column")).not.toBeNull();
+			expect(query("[data-settings-nav]")).not.toBeNull();
+			expect(document.body.textContent).toContain("This panel crashed");
+			expect(document.body.textContent).not.toContain("stopped rendering");
+			// Another section is one click away and renders normally.
+			await act(async () => {
+				(query('[data-settings-section="appearance"]') as unknown as HTMLElement).click();
+			});
+			expect(document.body.textContent).not.toContain("This panel crashed");
+		} finally {
+			quiet.mockRestore();
+			omp.mobileWeb = good;
+		}
+	});
+});

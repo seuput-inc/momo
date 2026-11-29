@@ -1,0 +1,65 @@
+# Duplicate-run checks for dispatches.
+# Every workflow a session can dispatch calls this first (`needs: gate`), so a raw `gh workflow run` follows the same
+# rule as `bun scripts/ci-run.ts`: a dispatch whose commit already has a successful run of the same workflow with the
+# same inputs (the run name, which every caller builds from its inputs) cancels itself, unless `force` or a re-run
+# (attempt 2 and later). A failed or cancelled run covers nothing, and a run still going is not a twin: the caller's
+# concurrency group already lets the newest dispatch replace it.
+name: queue-gate
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: "The calling workflow's file name (the lookup of its earlier runs)"
+        type: string
+        required: true
+      dedupe:
+        description: "Cancel this run when its commit already has a green run of the same name"
+        type: boolean
+        default: true
+      force:
+        description: "Run even when the commit already has a green run of the same name"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # `gh run cancel` on this run when its commit is already green
+    steps:
+      # Fails open: a lookup that errors leaves the run going.
+      - name: The same commit and inputs are checked once
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dedupe && !inputs.force && github.run_attempt == 1 }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          WORKFLOW: ${{ inputs.workflow }}
+        run: |
+          set -euo pipefail
+          title=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .display_title)
+          # No inputs in the name means no way to tell two dispatches apart: leave this run alone.
+          case "$title" in *"["*"]"*) ;; *) echo "::warning::run name '$title' carries no inputs: not compared"; exit 0 ;; esac
+          twin=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$SHA&event=workflow_dispatch&status=success&per_page=100" |
+            jq -r --arg title "$title" --arg me "$RUN_ID" \
+              '[.workflow_runs[] | select(.display_title == $title and (.id | tostring) != $me)] | first | .id // empty')
+          if [ -z "$twin" ]; then
+            echo "No green run of '$title' on ${SHA:0:12} yet."
+            exit 0
+          fi
+          msg="Commit ${SHA:0:12} already has a green '$title': https://github.com/$REPO/actions/runs/$twin. This run is cancelled; pass force=true to run it anyway."
+          echo "::notice title=Already checked::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          # The API, not `gh run cancel`: that asks git for the repository, and this job has no checkout.
+          gh api --method POST "repos/$REPO/actions/runs/$RUN_ID/cancel"
+          # The cancel ends this job; reaching the end of the wait means it did not.
+          sleep 120
+          exit 1

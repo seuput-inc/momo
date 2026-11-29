@@ -1,0 +1,214 @@
+# Keeps the built-in skill packs in scripts/skill-packs.ts current. Daily, or on dispatch,
+# scripts/skill-packs.ts compares each pin with the newest upstream release
+# (a descendant of the pin touching the pack's upstream paths). For each pack behind
+# it moves the pin, runs the pack's sync script, regenerates the notices and
+# runs the pack's drift, stock and packaging tests and licenses:check; a pack
+# that passes becomes one commit `chore(skills): bump <name> to <version>` on
+# main, and the ordinary release cadence ships it. A sync rule that no longer
+# matches or a failing test commits nothing and opens or updates ONE issue
+# ("Skill pack bump failed") with the log; a clean run closes it.
+#
+# Trust: the job that runs upstream code (syncs and tests) has a read-only token and no stored credentials;
+# only the push job, which runs no third-party code (git am, git push), can
+# write contents. A push made with GITHUB_TOKEN starts no workflow, so the push
+# job dispatches ci.yml on main afterwards to verify the bump.
+#
+# Run it now: gh workflow run skills-bump.yml
+name: skills-bump
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: skills-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    outputs:
+      outdated: ${{ steps.check.outputs.outdated }}
+      bumped: ${{ steps.bump.outputs.bumped }}
+      failed: ${{ steps.bump.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Which packs are behind
+        id: check
+        run: bun scripts/skill-packs.ts check --github-output
+      - if: steps.check.outputs.outdated != ''
+        uses: ./.github/actions/install
+      # ECC's stock test builds a real omp session; without omp it would skip.
+      - if: steps.check.outputs.outdated != ''
+        uses: ./.github/actions/install-omp
+      - name: Bump each pack that is behind
+        id: bump
+        if: steps.check.outputs.outdated != ''
+        env:
+          OUTDATED: ${{ steps.check.outputs.outdated }}
+          OUT: ${{ runner.temp }}/skills-bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p "$OUT/logs" "$OUT/patches"
+          start=$(git rev-parse HEAD)
+          bumped=""
+          failed=""
+          for name in $OUTDATED; do
+            base=$(git rev-parse HEAD)
+            if bun scripts/skill-packs.ts bump "$name" > "$OUT/logs/$name.log" 2>&1; then
+              git add -A
+              if ! git diff --cached --quiet; then
+                git commit -q -m "chore(skills): bump $name to $(bun scripts/skill-packs.ts version "$name")"
+                bumped="$bumped $name"
+              fi
+            else
+              git reset -q --hard "$base"
+              git clean -fdq
+              failed="$failed $name"
+            fi
+            echo "::group::$name"; cat "$OUT/logs/$name.log"; echo "::endgroup::"
+          done
+          git format-patch -q -o "$OUT/patches" "$start..HEAD"
+          echo "bumped=${bumped# }" >> "$GITHUB_OUTPUT"
+          echo "failed=${failed# }" >> "$GITHUB_OUTPUT"
+      - if: always() && steps.check.outputs.outdated != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skills-bump
+          path: ${{ runner.temp }}/skills-bump
+          retention-days: 14
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  push:
+    needs: bump
+    if: needs.bump.outputs.bumped != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the bump commits to main
+      actions: write # dispatch ci.yml: a GITHUB_TOKEN push starts no workflow
+    outputs:
+      pushed: ${{ steps.commit.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skills-bump
+          path: ${{ runner.temp }}/skills-bump
+      - name: Commit to main
+        id: commit
+        env:
+          PATCHES: ${{ runner.temp }}/skills-bump/patches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git am -3 "$PATCHES"/*.patch
+          # main may move meanwhile: rebase onto it and try again, never force.
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then echo "pushed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "push $attempt was rejected; rebasing onto origin/main"
+            git fetch origin main
+            git rebase origin/main
+          done
+          exit 1
+      - name: Verify the bump with ci.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main -f win_platform=true
+
+  report:
+    needs: [bump, push]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      # The push job is skipped when nothing was bumped; any other result than success means a bump never landed.
+      PUSH_FAILED: ${{ needs.push.result != 'success' && needs.push.result != 'skipped' }}
+    steps:
+      - if: needs.bump.outputs.failed != '' || needs.bump.result != 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: skills-bump
+          path: ${{ runner.temp }}/skills-bump
+      - name: Open or update the bump issue
+        if: needs.bump.outputs.failed != '' || needs.bump.result != 'success' || env.PUSH_FAILED == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          FAILED: ${{ needs.bump.outputs.failed }}
+          BUMPED: ${{ needs.bump.outputs.bumped }}
+          PUSH_RESULT: ${{ needs.push.result }}
+          PUSHED: ${{ needs.push.outputs.pushed }}
+          LOGS: ${{ runner.temp }}/skills-bump/logs
+        with:
+          script: |
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const title = "Skill pack bump failed";
+            const { owner, repo } = context.repo;
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const failed = (process.env.FAILED || "").split(" ").filter(Boolean);
+            const sections = failed.map(name => {
+              const file = path.join(process.env.LOGS, `${name}.log`);
+              const log = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "(no log)";
+              const tail = log.split("\n").slice(-150).join("\n").slice(-15000);
+              return `## ${name}\n\nNothing was committed for ${name}. Last lines of \`bun scripts/skill-packs.ts bump ${name}\`:\n\n\`\`\`\`text\n${tail}\n\`\`\`\``;
+            });
+            const pushFailed = process.env.PUSH_FAILED === "true";
+            const bumped = (process.env.BUMPED || "").split(" ").filter(Boolean);
+            const body = [
+              `The scheduled skill pack bump did not go through: ${run}`,
+              failed.length || pushFailed ? "" : "The bump job itself failed before any pack was tried; see the run.",
+              pushFailed
+                ? process.env.PUSHED === "true"
+                  ? `## push\n\nThe bump of ${bumped.join(", ") || "a pack"} is on main, but dispatching ci.yml to verify it failed. Run \`gh workflow run ci.yml -f win_platform=true\` or wait for the next push; see the run.`
+                  : `## push\n\nThe bump of ${bumped.join(", ") || "a pack"} passed its checks but never reached main: the push job ended \`${process.env.PUSH_RESULT}\` (git am, rebase or push). Nothing is on main for it; see the run.`
+                : "",
+              ...sections,
+              "",
+              "A sync rule that no longer matches is adapted in scripts/sync-<pack>.ts (never silenced); see .omp/rules/builtin-packs.md.",
+            ].join("\n\n");
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: "all", per_page: 100 });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body, state: "open" });
+              core.info(`Updated #${existing.number}`);
+            } else {
+              const created = await github.rest.issues.create({ owner, repo, title, body });
+              core.info(`Opened #${created.data.number}`);
+            }
+      - name: Close the bump issue once every pack goes through
+        if: needs.bump.result == 'success' && needs.bump.outputs.failed == '' && env.PUSH_FAILED != 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const title = "Skill pack bump failed";
+            const { owner, repo } = context.repo;
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: "open", per_page: 100 });
+            for (const issue of issues.filter(entry => !entry.pull_request && entry.title === title)) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `Every skill pack is current or bumped again: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}` });
+              await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: "closed" });
+            }
+      - name: Fail the run while a pack is stuck
+        if: needs.bump.outputs.failed != '' || needs.bump.result != 'success' || env.PUSH_FAILED == 'true'
+        run: exit 1

@@ -1,0 +1,1422 @@
+//! Cross-platform installed-CLI and Direct-API discovery for macOS, Windows, and Linux.
+//!
+//! Resolves `claude`, `codex`, `agy` (Antigravity), and `omp` without Windows bare-name gotchas:
+//! - On Windows, never matches extensionless POSIX shim scripts and never falls back to a bare
+//!   command name that `CreateProcess` would search in `cwd` or `System32`.
+//! - On Unix, verifies the file execute bit (`0o111`) before reporting a binary available.
+//! - Follows the user-install-first rule: user `PATH` and well-known user directories always take
+//!   precedence over managed copies.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::sync::oneshot;
+
+use crate::agent::types::{
+    AgentError, BackendId, DirectApiProvider, DiscoverySource, InstallStatus, InstalledBackend,
+    ProviderCliKind,
+};
+
+/// Safe runnable Windows extensions checked when `PATHEXT` is absent or overly broad.
+const DEFAULT_WINDOWS_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+/// Descriptor mapping one CLI backend to its canonical executable stem and version probe flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CliDescriptor {
+    pub backend: BackendId,
+    pub binary_name: &'static str,
+    pub version_args: &'static [&'static str],
+}
+
+/// Resolved executable + argv specification ready to spawn on macOS, Windows, or Linux.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// True on Windows when `program` is a `.cmd` / `.bat` shim that must run via `%ComSpec%`.
+    #[serde(default)]
+    pub use_cmd_shim: bool,
+}
+
+impl CliCommandSpec {
+    pub fn new(program: PathBuf, args: Vec<String>, is_windows: bool) -> Self {
+        let use_cmd_shim = is_windows && is_windows_cmd_shim(&program);
+        Self {
+            program,
+            args,
+            use_cmd_shim,
+        }
+    }
+}
+
+/// Structured discovery report for one backend, including its resolved path and version probe spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledBackendInfo {
+    pub backend: BackendId,
+    pub binary_name: String,
+    pub status: InstallStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DiscoverySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_probe: Option<CliCommandSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl InstalledBackendInfo {
+    pub fn is_available(&self) -> bool {
+        self.status == InstallStatus::Available
+    }
+
+    /// Projects this detailed discovery report into the registry's [`InstalledBackend`] summary.
+    pub fn to_installed_backend(&self) -> InstalledBackend {
+        InstalledBackend {
+            backend: self.backend,
+            status: self.status,
+            source: self.source,
+            executable_path: self.binary_path.clone(),
+            version: self.version.clone(),
+            detail: self.detail.clone(),
+        }
+    }
+}
+
+/// Injectable filesystem/environment snapshot for deterministic cross-platform discovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryEnv {
+    pub path_dirs: Vec<PathBuf>,
+    pub extra_dirs: Vec<PathBuf>,
+    pub managed_dirs: Vec<PathBuf>,
+    pub pathext: Vec<String>,
+    pub is_windows: bool,
+}
+
+impl DiscoveryEnv {
+    /// Captures the live host environment (`PATH`, `PATHEXT`, and well-known user bin locations).
+    pub fn from_host() -> Self {
+        let is_windows = cfg!(windows);
+        let path_dirs = std::env::var_os("PATH")
+            .map(|raw| std::env::split_paths(&raw).collect())
+            .unwrap_or_default();
+        let extra_dirs = default_extra_dirs(
+            is_windows,
+            std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .as_deref(),
+            std::env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .as_deref(),
+        );
+        let pathext = if is_windows {
+            parse_windows_pathext(std::env::var_os("PATHEXT").as_deref())
+        } else {
+            Vec::new()
+        };
+        Self {
+            path_dirs,
+            extra_dirs,
+            managed_dirs: Vec::new(),
+            pathext,
+            is_windows,
+        }
+    }
+}
+
+/// Returns the static CLI descriptor for each external CLI backend (`claude`, `codex`, `agy`, `omp`).
+pub const fn cli_descriptor(backend: BackendId) -> Option<CliDescriptor> {
+    match backend {
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => Some(CliDescriptor {
+            backend,
+            binary_name: "claude",
+            version_args: &["--version"],
+        }),
+        BackendId::ProviderCli(ProviderCliKind::Codex) => Some(CliDescriptor {
+            backend,
+            binary_name: "codex",
+            version_args: &["--version"],
+        }),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity) => Some(CliDescriptor {
+            backend,
+            binary_name: "agy",
+            version_args: &["--version"],
+        }),
+        BackendId::Omp => Some(CliDescriptor {
+            backend,
+            binary_name: "omp",
+            version_args: &["--version"],
+        }),
+        BackendId::ProviderCli(ProviderCliKind::GenericPty) | BackendId::DirectApi(_) => None,
+    }
+}
+
+/// Returns `true` when `path` has a Windows `.cmd` or `.bat` batch shim extension.
+pub fn is_windows_cmd_shim(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// Quotes one argument for Windows `cmd.exe /d /s /c "..."` invocation of `.cmd`/`.bat` shims.
+pub fn quote_cmd_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg.bytes().any(|b| {
+            matches!(
+                b,
+                b' ' | b'\t' | b'"' | b'&' | b'|' | b'<' | b'>' | b'^' | b'%' | b'(' | b')'
+            )
+        })
+    {
+        return arg.to_owned();
+    }
+    let escaped = arg.replace('"', "\"\"").replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
+/// Discovers a single external CLI backend against an explicit [`DiscoveryEnv`].
+pub fn detect_cli_in(backend: BackendId, env: &DiscoveryEnv) -> InstalledBackendInfo {
+    let Some(desc) = cli_descriptor(backend) else {
+        return InstalledBackendInfo {
+            backend,
+            binary_name: backend.canonical_name().to_owned(),
+            status: InstallStatus::Missing,
+            source: None,
+            binary_path: None,
+            version_probe: None,
+            version: None,
+            detail: Some(format!("{backend} does not use a managed CLI binary")),
+        };
+    };
+
+    let candidate_names = candidate_filenames(desc.binary_name, env);
+    let user_hit = find_in_dirs(&env.path_dirs, &candidate_names, env.is_windows)
+        .or_else(|| find_in_dirs(&env.extra_dirs, &candidate_names, env.is_windows));
+    let found = user_hit
+        .map(|path| (path, DiscoverySource::UserInstall))
+        .or_else(|| {
+            find_in_dirs(&env.managed_dirs, &candidate_names, env.is_windows)
+                .map(|path| (path, DiscoverySource::ManagedCopy))
+        });
+
+    match found {
+        Some((path, source)) => {
+            let probe = CliCommandSpec::new(
+                path.clone(),
+                desc.version_args.iter().map(|s| (*s).to_owned()).collect(),
+                env.is_windows,
+            );
+            InstalledBackendInfo {
+                backend,
+                binary_name: desc.binary_name.to_owned(),
+                status: InstallStatus::Available,
+                source: Some(source),
+                binary_path: Some(path),
+                version_probe: Some(probe),
+                version: None,
+                detail: None,
+            }
+        }
+        None => InstalledBackendInfo {
+            backend,
+            binary_name: desc.binary_name.to_owned(),
+            status: InstallStatus::Missing,
+            source: None,
+            binary_path: None,
+            version_probe: None,
+            version: None,
+            detail: Some(format!("`{}` not found on PATH", desc.binary_name)),
+        },
+    }
+}
+
+/// Discovers a single external CLI backend on the live host.
+pub fn detect_cli(backend: BackendId) -> InstalledBackendInfo {
+    detect_cli_in(backend, &DiscoveryEnv::from_host())
+}
+
+/// Discovers all four supported external CLIs (`claude`, `codex`, `agy`, `omp`) in `env`.
+pub fn detect_all_clis_in(env: &DiscoveryEnv) -> Vec<InstalledBackendInfo> {
+    let backends = [
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::Omp,
+    ];
+    backends
+        .into_iter()
+        .map(|backend| detect_cli_in(backend, env))
+        .collect()
+}
+
+/// Discovers all four supported external CLIs on the live host.
+pub fn detect_all_clis() -> Vec<InstalledBackendInfo> {
+    detect_all_clis_in(&DiscoveryEnv::from_host())
+}
+
+fn normalize_ollama_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    if with_scheme.ends_with("/chat/completions") || with_scheme.ends_with("/v1") {
+        with_scheme
+    } else {
+        format!("{with_scheme}/v1")
+    }
+}
+
+/// Resolves a provider's environment-configured base URL using the exact same precedence in both
+/// discovery (`detect_direct_api_in`) and execution (`DirectApiAdapter::build_http_request`).
+pub fn resolve_env_base_url_in(
+    provider: DirectApiProvider,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let non_empty = |key: &str| {
+        get_env(key)
+            .map(|val| val.trim().to_owned())
+            .filter(|val| !val.is_empty())
+    };
+    match provider {
+        DirectApiProvider::Anthropic => non_empty("ANTHROPIC_BASE_URL"),
+        DirectApiProvider::OpenAi => non_empty("OPENAI_BASE_URL"),
+        DirectApiProvider::OpenRouter => non_empty("OPENROUTER_BASE_URL"),
+        DirectApiProvider::OpenAiCompatible => {
+            if let Some(url) =
+                non_empty("OPENAI_COMPATIBLE_BASE_URL").or_else(|| non_empty("OPENAI_BASE_URL"))
+            {
+                return Some(url);
+            }
+            non_empty("OLLAMA_HOST").map(|raw| normalize_ollama_base_url(&raw))
+        }
+    }
+}
+
+/// Discovers whether a Direct LLM API provider has credentials or a local endpoint configured.
+///
+/// Never copies secret values into `detail` or logs.
+pub fn detect_direct_api_in(
+    provider: DirectApiProvider,
+    get_env: impl Fn(&str) -> Option<String>,
+) -> InstalledBackendInfo {
+    let backend = BackendId::DirectApi(provider);
+    let non_empty = |key: &str| get_env(key).is_some_and(|val| !val.trim().is_empty());
+
+    let (ready, detail) = match provider {
+        DirectApiProvider::Anthropic => (
+            non_empty("ANTHROPIC_API_KEY"),
+            "ANTHROPIC_API_KEY configured",
+        ),
+        DirectApiProvider::OpenAi => (non_empty("OPENAI_API_KEY"), "OPENAI_API_KEY configured"),
+        DirectApiProvider::OpenRouter => (
+            non_empty("OPENROUTER_API_KEY"),
+            "OPENROUTER_API_KEY configured",
+        ),
+        DirectApiProvider::OpenAiCompatible => (
+            non_empty("OPENAI_COMPATIBLE_API_KEY")
+                || resolve_env_base_url_in(provider, &get_env).is_some(),
+            "OpenAI-compatible endpoint/key configured",
+        ),
+    };
+
+    if ready {
+        InstalledBackendInfo {
+            backend,
+            binary_name: provider.to_string(),
+            status: InstallStatus::Available,
+            source: Some(DiscoverySource::EnvironmentCredentials),
+            binary_path: None,
+            version_probe: None,
+            version: None,
+            detail: Some(detail.to_owned()),
+        }
+    } else {
+        let missing_hint = match provider {
+            DirectApiProvider::Anthropic => "ANTHROPIC_API_KEY not set",
+            DirectApiProvider::OpenAi => "OPENAI_API_KEY not set",
+            DirectApiProvider::OpenRouter => "OPENROUTER_API_KEY not set",
+            DirectApiProvider::OpenAiCompatible => {
+                "set OPENAI_BASE_URL, OLLAMA_HOST, or OPENAI_COMPATIBLE_API_KEY"
+            }
+        };
+        InstalledBackendInfo {
+            backend,
+            binary_name: provider.to_string(),
+            status: InstallStatus::Unauthenticated,
+            source: None,
+            binary_path: None,
+            version_probe: None,
+            version: None,
+            detail: Some(missing_hint.to_owned()),
+        }
+    }
+}
+
+/// Discovers whether a Direct LLM API provider is configured in the live process environment.
+pub fn detect_direct_api(provider: DirectApiProvider) -> InstalledBackendInfo {
+    detect_direct_api_in(provider, |key| std::env::var(key).ok())
+}
+
+/// Builds a `tokio::process::Command` from a resolved [`CliCommandSpec`] with piped stdio and
+/// `kill_on_drop(true)`.
+pub(crate) fn build_tokio_command(
+    spec: &CliCommandSpec,
+    cwd: Option<&Path>,
+    env: &BTreeMap<String, String>,
+    env_remove: &[&str],
+) -> Command {
+    #[cfg(windows)]
+    let mut cmd = if spec.use_cmd_shim {
+        use std::os::windows::process::CommandExt as _;
+        let comspec =
+            std::env::var_os("ComSpec").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
+        let mut command = Command::new(comspec);
+        let mut line = quote_cmd_arg(&spec.program.to_string_lossy());
+        for arg in &spec.args {
+            line.push(' ');
+            line.push_str(&quote_cmd_arg(arg));
+        }
+        command.as_std_mut().raw_arg(format!("/d /s /c \"{line}\""));
+        command
+    } else {
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        command
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        command
+    };
+
+    #[cfg(unix)]
+    crate::sys::own_group(cmd.as_std_mut());
+
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    for key in env_remove {
+        cmd.env_remove(key);
+    }
+    if !env.is_empty() {
+        cmd.envs(env);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd
+}
+
+/// Bounded stderr capture cap (64 KiB) retained per CLI process to prevent pipe buffer deadlocks
+/// while preserving diagnostic tail context on non-zero exits.
+pub(crate) const STDERR_TAIL_LIMIT_BYTES: usize = 64 * 1024;
+
+/// Generation-scoped cancellation slot preventing an older finishing turn from clearing a newer
+/// turn's active cancellation handle.
+pub(crate) struct TurnCancelSlot {
+    next_gen: AtomicU64,
+    active: StdMutex<Option<(u64, oneshot::Sender<()>)>>,
+}
+
+impl Default for TurnCancelSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TurnCancelSlot {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_gen: AtomicU64::new(1),
+            active: StdMutex::new(None),
+        }
+    }
+
+    /// Registers a new turn generation, cancelling any prior active turn.
+    pub(crate) fn begin(&self) -> (u64, oneshot::Receiver<()>) {
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, previous)) = guard.replace((generation, tx)) {
+            let _ = previous.send(());
+        }
+        (generation, rx)
+    }
+
+    /// Cancels whichever turn is currently active, returning `true` if one existed.
+    pub(crate) fn cancel(&self) -> bool {
+        let prev = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some((_, tx)) = prev {
+            let _ = tx.send(());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the active handle ONLY when its generation matches `generation`.
+    pub(crate) fn finish(&self, generation: u64) -> bool {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .as_ref()
+            .is_some_and(|(gen_id, _)| *gen_id == generation)
+        {
+            *guard = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Spawns a concurrent background task draining `stderr` into a bounded tail buffer
+/// (`STDERR_TAIL_LIMIT_BYTES`) so verbose CLI diagnostics can never fill the OS pipe and deadlock.
+pub(crate) fn spawn_bounded_stderr(stderr: Option<ChildStderr>) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let Some(mut stderr) = stderr else {
+            return String::new();
+        };
+        let mut ring: VecDeque<u8> = VecDeque::with_capacity(4096);
+        let mut buf = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if n >= STDERR_TAIL_LIMIT_BYTES {
+                        ring.clear();
+                        ring.extend(&buf[n - STDERR_TAIL_LIMIT_BYTES..n]);
+                    } else {
+                        let overflow = ring
+                            .len()
+                            .saturating_add(n)
+                            .saturating_sub(STDERR_TAIL_LIMIT_BYTES);
+                        if overflow > 0 {
+                            ring.drain(..overflow);
+                        }
+                        ring.extend(&buf[..n]);
+                    }
+                }
+            }
+        }
+        let bytes: Vec<u8> = ring.into_iter().collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    })
+}
+
+/// Formats a bounded diagnostic message when a CLI child exits with a non-zero status.
+pub(crate) fn format_nonzero_exit(cli_name: &str, status: ExitStatus, stderr_tail: &str) -> String {
+    let code_desc = match status.code() {
+        Some(code) => format!("exited with status {code}"),
+        None => "terminated by signal".to_owned(),
+    };
+    if stderr_tail.is_empty() {
+        format!("{cli_name} {code_desc}")
+    } else {
+        format!("{cli_name} {code_desc}: {stderr_tail}")
+    }
+}
+
+/// Bounded drain window for `stderr` after a CLI child has exited or been terminated so an
+/// inherited-stderr grandchild cannot block turn completion or cancellation indefinitely.
+pub(crate) const STDERR_POST_EXIT_DRAIN: Duration = Duration::from_millis(500);
+
+#[cfg(any(unix, test))]
+static ACTIVE_CLI_PGIDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<u32>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+#[cfg(any(unix, test))]
+pub(crate) fn register_active_pgid(pgid: u32) {
+    ACTIVE_CLI_PGIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(pgid);
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn unregister_active_pgid(pgid: u32) {
+    ACTIVE_CLI_PGIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&pgid);
+}
+
+#[cfg(test)]
+pub(crate) fn is_active_pgid_registered(pgid: u32) -> bool {
+    ACTIVE_CLI_PGIDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&pgid)
+}
+
+/// Terminates all tracked POSIX CLI process groups during core shutdown/cleanup so no CLI
+/// child or grandchild survives an owner teardown.
+pub fn terminate_all_cli_process_groups() {
+    #[cfg(any(unix, test))]
+    {
+        let pgids: Vec<u32> = ACTIVE_CLI_PGIDS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .collect();
+        #[cfg(unix)]
+        {
+            for pgid in &pgids {
+                let _ = crate::sys::signal_group(*pgid, false);
+            }
+            for pgid in &pgids {
+                let _ = crate::sys::signal_group(*pgid, true);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = pgids;
+    }
+}
+
+/// Builds the POSIX parent-death watchdog script for `-pgid`: on parent-pipe EOF (without clean
+/// `"ok"` disarm), sends `SIGTERM` to `-pgid`, polls child group liveness with `kill -0 -{pgid}`
+/// over a bounded grace interval (~250 ms), and escalates to `SIGKILL` on `-pgid` if ANY process
+/// in the group remains alive before exiting.
+#[cfg(any(unix, test))]
+fn unix_watchdog_script(pgid: u32) -> String {
+    format!(
+        "IFS= read -r line; if [ \"$line\" != ok ]; then kill -TERM -{pgid} 2>/dev/null; i=0; while [ \"$i\" -lt 25 ] && kill -0 -{pgid} 2>/dev/null; do sleep 0.01 2>/dev/null || sleep 1; i=$((i + 1)); done; if kill -0 -{pgid} 2>/dev/null; then kill -KILL -{pgid} 2>/dev/null; fi; fi"
+    )
+}
+
+#[cfg(unix)]
+struct UnixParentDeathWatchdog {
+    stdin: Option<std::process::ChildStdin>,
+    child: Option<std::process::Child>,
+}
+
+#[cfg(unix)]
+impl UnixParentDeathWatchdog {
+    /// Spawns a tiny sibling process watching a pipe from `momo-core`. On clean teardown we
+    /// write `"ok\n"` so it exits without signaling a possibly recycled PGID; if `momo-core`
+    /// crashes or receives `SIGKILL`, the kernel closes the pipe with EOF (no `"ok"`) and the
+    /// watchdog sends `SIGTERM` to `-pgid`, polls `kill -0 -{pgid}` over a bounded grace window,
+    /// and escalates to `SIGKILL` if any process in the group remains alive.
+    fn spawn(pgid: u32) -> Option<Self> {
+        let script = unix_watchdog_script(pgid);
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take();
+        Some(Self {
+            stdin,
+            child: Some(child),
+        })
+    }
+
+    fn disarm(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            use std::io::Write as _;
+            let _ = stdin.write_all(b"ok\n");
+            let _ = stdin.flush();
+        }
+        if let Some(mut child) = self.child.take() {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    let _ = child.wait();
+                });
+            } else {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixParentDeathWatchdog {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+/// Owns a spawned CLI process tree so cancellation, drop, or abnormal parent termination ends
+/// `.cmd` wrappers and all descendant processes (Windows Job Object with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` attached while suspended; Unix process-group kill via
+/// `signal_group` + owner PGID registry + parent-death pipe watchdog).
+pub(crate) struct ChildProcessTree {
+    #[cfg(windows)]
+    tree: crate::sys::ProcessTree,
+    #[cfg(unix)]
+    pgid: Option<u32>,
+    #[cfg(unix)]
+    reaped: bool,
+    #[cfg(unix)]
+    watchdog: Option<UnixParentDeathWatchdog>,
+}
+
+/// Spawns `cmd` as a managed CLI child with atomic process-tree containment.
+///
+/// On Windows, the child is created with `CREATE_SUSPENDED | CREATE_NO_WINDOW`, attached to a
+/// dedicated kill-on-close Job Object, and only then resumed via `ResumeThread`. If Job Object
+/// attachment or thread resumption fails, the suspended child is immediately terminated and an
+/// [`AgentError::SpawnFailed`] error is returned so no child can escape containment.
+pub(crate) fn spawn_managed_child(
+    cmd: &mut Command,
+    cli_name: &str,
+) -> Result<(Child, ChildProcessTree), AgentError> {
+    #[cfg(windows)]
+    {
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
+            message: format!("failed to spawn {cli_name}: {error}"),
+        })?;
+        match attach_and_resume_windows(&child) {
+            Ok(tree) => Ok((child, ChildProcessTree { tree })),
+            Err(error) => {
+                let _ = child.start_kill();
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+                Err(AgentError::SpawnFailed {
+                    message: format!("failed to attach {cli_name} to Job Object: {error}"),
+                })
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
+            message: format!("failed to spawn {cli_name}: {error}"),
+        })?;
+        let pgid = child.id();
+        let watchdog = pgid.and_then(|id| {
+            register_active_pgid(id);
+            UnixParentDeathWatchdog::spawn(id)
+        });
+        Ok((
+            child,
+            ChildProcessTree {
+                pgid,
+                reaped: false,
+                watchdog,
+            },
+        ))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
+            message: format!("failed to spawn {cli_name}: {error}"),
+        })?;
+        Ok((child, ChildProcessTree {}))
+    }
+}
+
+#[cfg(windows)]
+fn attach_and_resume_windows(child: &Child) -> std::io::Result<crate::sys::ProcessTree> {
+    let handle = child
+        .raw_handle()
+        .ok_or_else(|| std::io::Error::other("child process handle unavailable"))?;
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("child process id unavailable"))?;
+    let tree = crate::sys::ProcessTree::of(handle)?;
+    if let Err(error) = crate::sys::resume_process(pid) {
+        tree.end();
+        return Err(error);
+    }
+    Ok(tree)
+}
+
+impl ChildProcessTree {
+    /// Marks the child as cleanly reaped so `Drop` does not signal a recycled PID on Unix.
+    pub(crate) fn mark_reaped(&mut self) {
+        #[cfg(unix)]
+        {
+            self.reaped = true;
+            if let Some(pgid) = self.pgid {
+                unregister_active_pgid(pgid);
+            }
+            if let Some(mut watchdog) = self.watchdog.take() {
+                watchdog.disarm();
+            }
+        }
+    }
+
+    /// Terminates the entire process tree and waits cleanly for the root child to exit.
+    pub(crate) async fn terminate_and_wait(&mut self, child: &mut Child) {
+        #[cfg(windows)]
+        {
+            self.tree.end();
+            let _ = child.wait().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while self.tree.alive() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+        }
+        #[cfg(unix)]
+        {
+            if let Some(pgid) = self.pgid {
+                let _ = crate::sys::signal_group(pgid, false);
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            let exited = tokio::time::timeout_at(deadline, child.wait()).await;
+            if exited.is_ok() {
+                // Even if the direct child exited immediately on SIGTERM, descendants in `-pgid`
+                // may still be alive; poll group liveness for the remainder of the grace interval
+                // and escalate to SIGKILL on `-pgid` if any process in the group survives.
+                if let Some(pgid) = self.pgid {
+                    while crate::sys::group_alive(pgid) && tokio::time::Instant::now() < deadline {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    if crate::sys::group_alive(pgid) {
+                        let _ = crate::sys::signal_group(pgid, true);
+                    }
+                }
+            } else {
+                if let Some(pgid) = self.pgid {
+                    let _ = crate::sys::signal_group(pgid, true);
+                }
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+            }
+            self.mark_reaped();
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn is_tree_alive(&self) -> bool {
+        self.tree.alive()
+    }
+}
+
+impl Drop for ChildProcessTree {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            if !self.reaped
+                && let Some(pgid) = self.pgid
+            {
+                let _ = crate::sys::signal_group(pgid, true);
+                unregister_active_pgid(pgid);
+            }
+            if let Some(mut watchdog) = self.watchdog.take() {
+                watchdog.disarm();
+            }
+        }
+        // On Windows, `crate::sys::ProcessTree`'s `Drop` closes the kill-on-close Job handle,
+        // automatically terminating any remaining descendant processes.
+    }
+}
+
+/// Completes a CLI child process lifecycle after `stdout` closes (or after cancellation), keeping
+/// `cancel_rx` active through BOTH `child.wait()` and bounded `stderr` draining so a lingering
+/// child or inherited-stderr grandchild can never block turn cancellation indefinitely.
+///
+/// Returns `(interrupted, exit_status, stderr_tail)`.
+pub(crate) async fn finish_cli_child(
+    child: &mut Child,
+    process_tree: &mut ChildProcessTree,
+    mut stderr_task: tokio::task::JoinHandle<String>,
+    cancel_rx: &mut oneshot::Receiver<()>,
+    already_interrupted: bool,
+) -> (bool, Option<ExitStatus>, String) {
+    if already_interrupted {
+        process_tree.terminate_and_wait(child).await;
+        let stderr_tail = match tokio::time::timeout(STDERR_POST_EXIT_DRAIN, &mut stderr_task).await
+        {
+            Ok(Ok(tail)) => tail,
+            _ => {
+                stderr_task.abort();
+                String::new()
+            }
+        };
+        return (true, None, stderr_tail);
+    }
+
+    let (mut interrupted, mut exit_status) = tokio::select! {
+        status = child.wait() => (false, status.ok()),
+        _ = &mut *cancel_rx => {
+            process_tree.terminate_and_wait(child).await;
+            (true, None)
+        }
+    };
+
+    let stderr_tail = if interrupted {
+        match tokio::time::timeout(STDERR_POST_EXIT_DRAIN, &mut stderr_task).await {
+            Ok(Ok(tail)) => tail,
+            _ => {
+                stderr_task.abort();
+                String::new()
+            }
+        }
+    } else {
+        let deadline = tokio::time::sleep(STDERR_POST_EXIT_DRAIN);
+        tokio::pin!(deadline);
+        tokio::select! {
+            result = &mut stderr_task => {
+                process_tree.mark_reaped();
+                result.unwrap_or_default()
+            }
+            _ = &mut *cancel_rx => {
+                interrupted = true;
+                exit_status = None;
+                process_tree.terminate_and_wait(child).await;
+                stderr_task.abort();
+                String::new()
+            }
+            _ = &mut deadline => {
+                process_tree.mark_reaped();
+                stderr_task.abort();
+                String::new()
+            }
+        }
+    };
+
+    (interrupted, exit_status, stderr_tail)
+}
+
+/// Runs the version probe on a discovered [`InstalledBackendInfo`] with a strict timeout.
+pub async fn probe_cli_version(info: &mut InstalledBackendInfo, timeout: Duration) {
+    let Some(spec) = info.version_probe.as_ref() else {
+        return;
+    };
+    let mut cmd = build_tokio_command(spec, None, &BTreeMap::new(), &[]);
+    cmd.stdin(Stdio::null());
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let line = stdout
+                .lines()
+                .chain(stderr.lines())
+                .map(str::trim)
+                .find(|line| !line.is_empty());
+            if let Some(version) = line {
+                info.version = Some(version.to_owned());
+            }
+        }
+        Ok(Ok(output)) => {
+            info.status = InstallStatus::Broken;
+            info.detail = Some(format!(
+                "version probe exited with status {:?}",
+                output.status.code()
+            ));
+        }
+        Ok(Err(error)) => {
+            info.status = InstallStatus::Broken;
+            info.detail = Some(format!("version probe spawn failed: {error}"));
+        }
+        Err(_) => {
+            info.detail = Some("version probe timed out".to_owned());
+        }
+    }
+}
+
+fn default_extra_dirs(
+    is_windows: bool,
+    home: Option<&Path>,
+    user_profile: Option<&Path>,
+    app_data: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if is_windows {
+        if let Some(profile) = user_profile {
+            dirs.push(profile.join(".bun").join("bin"));
+            dirs.push(profile.join(".local").join("bin"));
+        }
+        if let Some(roaming) = app_data {
+            dirs.push(roaming.join("npm"));
+        }
+        if let Some(local) = local_app_data {
+            dirs.push(local.join("Programs"));
+        }
+    } else {
+        if let Some(home_dir) = home {
+            dirs.push(home_dir.join(".local").join("bin"));
+            dirs.push(home_dir.join(".bun").join("bin"));
+            dirs.push(home_dir.join(".npm-global").join("bin"));
+        }
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
+
+fn parse_windows_pathext(raw: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let mut exts = Vec::new();
+    if let Some(text) = raw.and_then(|value| value.to_str()) {
+        for part in text.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = if trimmed.starts_with('.') {
+                trimmed.to_ascii_lowercase()
+            } else {
+                format!(".{}", trimmed.to_ascii_lowercase())
+            };
+            if DEFAULT_WINDOWS_EXTS.contains(&normalized.as_str()) && !exts.contains(&normalized) {
+                exts.push(normalized);
+            }
+        }
+    }
+    if exts.is_empty() {
+        DEFAULT_WINDOWS_EXTS
+            .iter()
+            .map(|ext| (*ext).to_owned())
+            .collect()
+    } else {
+        exts
+    }
+}
+
+fn candidate_filenames(stem: &str, env: &DiscoveryEnv) -> Vec<String> {
+    if !env.is_windows {
+        return vec![stem.to_owned()];
+    }
+    let exts = if env.pathext.is_empty() {
+        DEFAULT_WINDOWS_EXTS
+            .iter()
+            .map(|ext| (*ext).to_owned())
+            .collect()
+    } else {
+        env.pathext.clone()
+    };
+    // Never include the bare extensionless stem on Windows: npm installs a POSIX shell script
+    // beside `.cmd` that fails under CreateProcess.
+    exts.into_iter().map(|ext| format!("{stem}{ext}")).collect()
+}
+
+fn find_in_dirs(dirs: &[PathBuf], names: &[String], is_windows: bool) -> Option<PathBuf> {
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate, is_windows) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path, is_windows: bool) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if is_windows {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn make_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, b"#!/bin/sh\necho 1.0.0\n").unwrap();
+        #[cfg(unix)]
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+        path
+    }
+
+    #[test]
+    fn windows_discovery_skips_extensionless_posix_shim_and_marks_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        // npm writes an extensionless POSIX script next to claude.cmd
+        make_file(dir.path(), "claude", false);
+        let cmd_path = make_file(dir.path(), "claude.cmd", false);
+        let exe_path = make_file(dir.path(), "codex.exe", false);
+        make_file(dir.path(), "codex.cmd", false);
+
+        let env = DiscoveryEnv {
+            path_dirs: vec![dir.path().to_path_buf()],
+            extra_dirs: Vec::new(),
+            managed_dirs: Vec::new(),
+            pathext: vec![".exe".to_owned(), ".cmd".to_owned()],
+            is_windows: true,
+        };
+
+        let claude = detect_cli_in(BackendId::ProviderCli(ProviderCliKind::ClaudeCode), &env);
+        assert!(claude.is_available());
+        assert_eq!(claude.binary_path.as_deref(), Some(cmd_path.as_path()));
+        assert_eq!(claude.source, Some(DiscoverySource::UserInstall));
+        let probe = claude.version_probe.as_ref().unwrap();
+        assert!(probe.use_cmd_shim);
+        assert_eq!(probe.args, ["--version"]);
+
+        let codex = detect_cli_in(BackendId::ProviderCli(ProviderCliKind::Codex), &env);
+        assert!(codex.is_available());
+        assert_eq!(codex.binary_path.as_deref(), Some(exe_path.as_path()));
+        assert!(!codex.version_probe.as_ref().unwrap().use_cmd_shim);
+
+        // Missing CLI never falls back to a bare executable name.
+        let agy = detect_cli_in(BackendId::ProviderCli(ProviderCliKind::Antigravity), &env);
+        assert_eq!(agy.status, InstallStatus::Missing);
+        assert!(agy.binary_path.is_none());
+        assert!(agy.version_probe.is_none());
+    }
+
+    #[test]
+    fn user_path_wins_over_managed_copy_and_respects_unix_execute_bit() {
+        let user_dir = tempfile::tempdir().unwrap();
+        let managed_dir = tempfile::tempdir().unwrap();
+
+        // Non-executable file in user dir should be ignored on Unix.
+        make_file(user_dir.path(), "omp", false);
+        let managed_omp = make_file(managed_dir.path(), "omp", true);
+        let user_claude = make_file(user_dir.path(), "claude", true);
+        make_file(managed_dir.path(), "claude", true);
+
+        let env = DiscoveryEnv {
+            path_dirs: vec![user_dir.path().to_path_buf()],
+            extra_dirs: Vec::new(),
+            managed_dirs: vec![managed_dir.path().to_path_buf()],
+            pathext: Vec::new(),
+            is_windows: false,
+        };
+
+        let claude = detect_cli_in(BackendId::ProviderCli(ProviderCliKind::ClaudeCode), &env);
+        assert_eq!(claude.binary_path.as_deref(), Some(user_claude.as_path()));
+        assert_eq!(claude.source, Some(DiscoverySource::UserInstall));
+
+        let omp = detect_cli_in(BackendId::Omp, &env);
+        #[cfg(unix)]
+        {
+            assert_eq!(omp.binary_path.as_deref(), Some(managed_omp.as_path()));
+            assert_eq!(omp.source, Some(DiscoverySource::ManagedCopy));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = managed_omp;
+            assert!(omp.is_available());
+        }
+    }
+
+    #[test]
+    fn direct_api_discovery_checks_env_without_exposing_secrets() {
+        let secret = "sk-ant-super-secret-value";
+        let info = detect_direct_api_in(DirectApiProvider::Anthropic, |key| {
+            (key == "ANTHROPIC_API_KEY").then(|| secret.to_owned())
+        });
+        assert!(info.is_available());
+        assert_eq!(info.source, Some(DiscoverySource::EnvironmentCredentials));
+        assert!(!info.detail.as_deref().unwrap_or("").contains(secret));
+
+        let missing = detect_direct_api_in(DirectApiProvider::OpenRouter, |_| None);
+        assert_eq!(missing.status, InstallStatus::Unauthenticated);
+    }
+
+    #[test]
+    fn windows_cmd_quoting_handles_spaces_quotes_and_percents() {
+        assert_eq!(quote_cmd_arg("--version"), "--version");
+        assert_eq!(
+            quote_cmd_arg("C:\\Program Files\\claude.cmd"),
+            "\"C:\\Program Files\\claude.cmd\""
+        );
+        assert_eq!(quote_cmd_arg("100% \"ok\""), "\"100%% \"\"ok\"\"\"");
+    }
+
+    #[test]
+    fn turn_cancel_slot_generation_prevents_old_cleanup_from_cancelling_new_turn() {
+        let slot = TurnCancelSlot::new();
+        let (gen1, mut rx1) = slot.begin();
+        let (gen2, mut rx2) = slot.begin();
+        assert!(gen2 > gen1);
+
+        // Turn 1 was cancelled when turn 2 began.
+        assert!(rx1.try_recv().is_ok());
+
+        // Turn 1's cleanup runs AFTER turn 2 started: it must NOT clear or cancel turn 2.
+        assert!(!slot.finish(gen1));
+        assert!(matches!(
+            rx2.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+
+        // Cancelling now still reaches turn 2.
+        assert!(slot.cancel());
+        assert!(rx2.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn bounded_stderr_drains_over_128kib_without_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let mut cmd = {
+            let script = dir.path().join("noisy.cmd");
+            // Emit ~160 KiB to stderr (2000 lines * ~85 bytes) then print marker to stdout.
+            let body = concat!(
+                "@echo off\r\n",
+                "for /L %%i in (1,1,2000) do @echo STDERR-NOISE-LINE-%%i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ 1>&2\r\n",
+                "echo DONE-STDOUT\r\n"
+            );
+            std::fs::write(&script, body).unwrap();
+            let spec = CliCommandSpec::new(script, vec![], true);
+            build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[])
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let spec = CliCommandSpec::new(
+                PathBuf::from("/bin/sh"),
+                vec![
+                    "-c".to_owned(),
+                    "i=0; while [ $i -lt 2500 ]; do printf 'STDERR-NOISE-%04d-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\\n' $i >&2; i=$((i+1)); done; echo DONE-STDOUT".to_owned(),
+                ],
+                false,
+            );
+            build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[])
+        };
+
+        let (mut child, mut tree) = spawn_managed_child(&mut cmd, "noisy").unwrap();
+        let stderr_task = spawn_bounded_stderr(child.stderr.take());
+        let mut stdout = child.stdout.take().unwrap();
+        let mut out_bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), stdout.read_to_end(&mut out_bytes))
+            .await
+            .expect("stdout must not deadlock while verbose stderr is drained")
+            .unwrap();
+        let status = child.wait().await.unwrap();
+        tree.mark_reaped();
+        let stderr_tail = stderr_task.await.unwrap();
+
+        assert!(status.success());
+        assert!(String::from_utf8_lossy(&out_bytes).contains("DONE-STDOUT"));
+        assert!(stderr_tail.len() <= STDERR_TAIL_LIMIT_BYTES);
+        assert!(stderr_tail.contains("STDERR-NOISE"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_job_object_terminates_cmd_wrapper_and_grandchild_process_tree() {
+        use tokio::io::AsyncBufReadExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("wrapper.cmd");
+        // Spawn a long-lived child process inside the .cmd wrapper.
+        std::fs::write(
+            &script,
+            "@echo off\r\necho READY\r\nping -n 30 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let spec = CliCommandSpec::new(script, vec![], true);
+        let mut cmd = build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[]);
+        let (mut child, mut tree) = spawn_managed_child(&mut cmd, "wrapper").unwrap();
+        let _stderr = spawn_bounded_stderr(child.stderr.take());
+
+        // Wait until the wrapper prints READY (so ping.exe is starting/running).
+        let stdout = child.stdout.take().unwrap();
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let first = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.as_deref().map(str::trim), Some("READY"));
+
+        // Give cmd.exe a moment to launch ping.exe inside the job.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(tree.is_tree_alive());
+
+        tree.terminate_and_wait(&mut child).await;
+        assert!(
+            !tree.is_tree_alive(),
+            "Job Object must terminate wrapper and grandchild processes"
+        );
+    }
+
+    #[tokio::test]
+    async fn finish_cli_child_cancels_during_post_stdout_wait_and_stderr_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let mut cmd = {
+            let script = dir.path().join("linger.cmd");
+            // Keep running after stdout is closed/dropped by the caller to exercise cancel during child.wait().
+            std::fs::write(&script, "@echo off\r\nping -n 30 127.0.0.1 >nul\r\n").unwrap();
+            let spec = CliCommandSpec::new(script, vec![], true);
+            build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[])
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let spec = CliCommandSpec::new(
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_owned(), "exec 1>&-; sleep 30".to_owned()],
+                false,
+            );
+            build_tokio_command(&spec, Some(dir.path()), &BTreeMap::new(), &[])
+        };
+
+        let (mut child, mut tree) = spawn_managed_child(&mut cmd, "linger").unwrap();
+        let stderr_task = spawn_bounded_stderr(child.stderr.take());
+        drop(child.stdout.take());
+        drop(child.stdin.take());
+
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = cancel_tx.send(());
+        });
+
+        let (interrupted, exit_status, _stderr) = tokio::time::timeout(
+            Duration::from_secs(5),
+            finish_cli_child(&mut child, &mut tree, stderr_task, &mut cancel_rx, false),
+        )
+        .await
+        .expect("cancel must interrupt lingering post-stdout wait/stderr drain promptly");
+
+        assert!(interrupted);
+        assert!(exit_status.is_none());
+        #[cfg(windows)]
+        assert!(!tree.is_tree_alive());
+    }
+
+    #[test]
+    fn resolve_env_base_url_matches_discovery_for_all_providers() {
+        let env = |pairs: &[(&str, &str)]| {
+            let map: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            move |key: &str| map.get(key).cloned()
+        };
+
+        let ollama_env = env(&[("OLLAMA_HOST", "127.0.0.1:11435")]);
+        assert!(
+            detect_direct_api_in(DirectApiProvider::OpenAiCompatible, &ollama_env).is_available()
+        );
+        assert_eq!(
+            resolve_env_base_url_in(DirectApiProvider::OpenAiCompatible, &ollama_env).as_deref(),
+            Some("http://127.0.0.1:11435/v1")
+        );
+
+        let compat_env = env(&[
+            ("OPENAI_BASE_URL", "https://gateway.example.com/v1"),
+            ("OLLAMA_HOST", "127.0.0.1:11435"),
+        ]);
+        assert!(
+            detect_direct_api_in(DirectApiProvider::OpenAiCompatible, &compat_env).is_available()
+        );
+        assert_eq!(
+            resolve_env_base_url_in(DirectApiProvider::OpenAiCompatible, &compat_env).as_deref(),
+            Some("https://gateway.example.com/v1")
+        );
+
+        let ant_env = env(&[(
+            "ANTHROPIC_BASE_URL",
+            "https://anthropic-proxy.example.com/v1",
+        )]);
+        assert_eq!(
+            resolve_env_base_url_in(DirectApiProvider::Anthropic, &ant_env).as_deref(),
+            Some("https://anthropic-proxy.example.com/v1")
+        );
+    }
+
+    #[test]
+    fn unix_watchdog_script_polls_group_liveness_and_escalates_to_sigkill() {
+        let script = unix_watchdog_script(4242);
+        assert!(script.contains("kill -TERM -4242"));
+        assert!(script.contains("kill -0 -4242"));
+        assert!(script.contains("kill -KILL -4242"));
+        assert!(script.contains("[ \"$line\" != ok ]"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn posix_terminate_escalates_to_sigkill_for_lingering_descendant_after_parent_exits_on_sigterm()
+     {
+        // Spawn a process-group leader that forks a grandchild trapping SIGTERM, while the leader
+        // itself exits promptly on SIGTERM. `terminate_and_wait` must still detect the live group
+        // via `kill(-pgid, 0)` and escalate to `SIGKILL` on `-pgid`.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("(/bin/sh -c 'trap \"\" TERM; sleep 30') & echo $!; wait")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        crate::sys::own_group(cmd.as_std_mut());
+
+        let (mut child, mut tree) = spawn_managed_child(&mut cmd, "posix-watchdog-test").unwrap();
+        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut pid_line = String::new();
+        tokio::io::AsyncBufReadExt::read_line(&mut stdout, &mut pid_line)
+            .await
+            .unwrap();
+        let grandchild_pid: u32 = pid_line.trim().parse().expect("grandchild pid printed");
+        assert!(crate::sys::alive(grandchild_pid));
+
+        tree.terminate_and_wait(&mut child).await;
+        // Brief poll for the kernel to reap the SIGKILLed grandchild.
+        for _ in 0..20 {
+            if !crate::sys::alive(grandchild_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            !crate::sys::alive(grandchild_pid),
+            "grandchild trapping SIGTERM must be killed via SIGKILL escalation on -pgid"
+        );
+    }
+}

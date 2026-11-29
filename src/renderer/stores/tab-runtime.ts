@@ -1,0 +1,131 @@
+import type { StoreApi } from "zustand/vanilla";
+import { restartCutsOf } from "../../shared/restart-cuts";
+import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { createAutopilotStore } from "./autopilot";
+import { type ComposerStore, createComposerStore } from "./composer";
+import { createExtensionUiStore } from "./extension-ui";
+import { createMessagesStore, type MessagesStore } from "./messages";
+import { createModelStore } from "./model";
+import { createQueueStore } from "./queue";
+import { createSessionStore, type SessionStore } from "./session";
+import {
+	addRuntimeStore,
+	deleteSessionRuntime,
+	registerSessionRuntime,
+	replacedSessionResponse,
+	type SessionRuntime,
+	sessionRuntime,
+	sessionRuntimeStore,
+} from "./session-runtime-context";
+import { createSettingsStore } from "./settings";
+import { createSubagentGraphStore } from "./subagent-graph";
+import { createSubagentsStore, type SubagentsStore } from "./subagents";
+import { tabReady } from "./tab-ready-gate";
+import { createTodoStore } from "./todo";
+import { createToolsStore } from "./tools";
+
+const SESSION_CHANGING_COMMANDS = new Set<RpcCommand["type"]>([
+	"new_session",
+	"switch_session",
+	"branch",
+	"fork",
+	"handoff",
+	"fresh",
+	"tan",
+	"switch_leaf",
+	"clear_context",
+]);
+
+/**
+ * Hand the tab's subagents store the agents its transcript says a restart ended (`restartCuts`), now and whenever
+ * the committed or live messages change: the one place the rule meets the roster, so every surface reading the
+ * store (sidebar, Agents page, subagent panel, work lanes, a paired device's page) says the same.
+ */
+export function bindRestartCuts(messages: StoreApi<MessagesStore>, subagents: StoreApi<SubagentsStore>): void {
+	const apply = (state: MessagesStore) => {
+		const { agents, deliveredBy } = restartCutsOf(state.messages, state.liveMessages);
+		subagents.getState().setRestartCuts(agents, deliveredBy);
+	};
+	messages.subscribe((state, previous) => {
+		if (state.messages !== previous.messages || state.liveMessages !== previous.liveMessages) apply(state);
+	});
+	apply(messages.getState());
+}
+
+export function createTabRuntime(tabId: string): SessionRuntime {
+	let generation = 0;
+	const command = async (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
+		// An old dialog/continuation must not send a mutation to this tab's new owner.
+		if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+		// Hydration reasserts progress; keep events while an inline surface owns a lease.
+		if (
+			rpcCommand.type === "set_subagent_subscription" &&
+			rpcCommand.level === "progress" &&
+			(sessionRuntimeStore<SubagentsStore>(tabId, "subagents")?.getState().eventConsumers ?? 0) > 0
+		) {
+			rpcCommand = { ...rpcCommand, level: "events" };
+		}
+		const changesSession = SESSION_CHANGING_COMMANDS.has(rpcCommand.type);
+		if (changesSession) generation++;
+		const requestGeneration = generation;
+		const origin = sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId;
+		// A tab whose omp is still starting holds the command back (tab-ready-gate.ts); one that is not goes out now.
+		const starting = tabReady(tabId);
+		if (starting) {
+			await starting;
+			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+		}
+		const response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
+		// Session metadata can retire this runtime before its own lifecycle ACK.
+		// Preserve the execution outcome; callers guard any subsequent UI writes.
+		if (changesSession) return response;
+		if (
+			requestGeneration !== generation ||
+			sessionRuntime(tabId) !== runtime ||
+			(origin && sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId !== origin)
+		) {
+			return {
+				...replacedSessionResponse(rpcCommand),
+				code: response.success ? "rpc_delivery_unknown" : response.code,
+			};
+		}
+		return response;
+	};
+
+	const runtime: SessionRuntime = { tabId, command, stores: new Map() };
+	addRuntimeStore(runtime, "autopilot", createAutopilotStore());
+	addRuntimeStore(runtime, "composer", createComposerStore());
+	addRuntimeStore(runtime, "extensionUi", createExtensionUiStore());
+	const messages = createMessagesStore();
+	const subagents = createSubagentsStore(command);
+	bindRestartCuts(messages, subagents);
+	addRuntimeStore(runtime, "messages", messages);
+	addRuntimeStore(runtime, "model", createModelStore(command));
+	addRuntimeStore(runtime, "queue", createQueueStore(command));
+	addRuntimeStore(runtime, "session", createSessionStore());
+	addRuntimeStore(runtime, "settings", createSettingsStore(command));
+	addRuntimeStore(runtime, "subagentGraph", createSubagentGraphStore());
+	addRuntimeStore(runtime, "subagents", subagents);
+	addRuntimeStore(runtime, "todo", createTodoStore());
+	addRuntimeStore(runtime, "tools", createToolsStore());
+	return registerSessionRuntime(runtime);
+}
+
+export function ensureTabRuntime(tabId: string): SessionRuntime {
+	return sessionRuntime(tabId) ?? createTabRuntime(tabId);
+}
+
+/** Replace stale session state, retaining unsent input only across a process restart. */
+export function replaceTabRuntime(tabId: string): SessionRuntime {
+	const recovering = sessionRuntime(tabId)?.recovering;
+	const composer = recovering ? sessionRuntimeStore<ComposerStore>(tabId, "composer") : null;
+	deleteSessionRuntime(tabId);
+	const runtime = createTabRuntime(tabId);
+	runtime.recovering = recovering;
+	if (composer) {
+		// The pending send still owns this draft. Its ACK/failure must settle into
+		// the recovered task even when an unsaved Core session gets a fresh id.
+		addRuntimeStore(runtime, "composer", composer);
+	}
+	return runtime;
+}

@@ -1,0 +1,72 @@
+# Running parallel sessions
+
+## Open
+
+`momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each: `message`, `folder`, `model` (`provider/id`), `mode` (`goal` only, and it needs a `message`, which becomes the goal; leave it out for a plain first message), `worktree` (`true`, or `{branch, base}` where `base` is `HEAD` (default), `default` (the remote's default branch) or any branch, tag or commit the repo resolves). Shared: `show` (`background` default, `focus`, `split-right`, `split-down`). It returns the ids. On a paired host's tab it opens on that host.
+
+Before you open: say which parts you will run. Write each first message with the brief template in SKILL.md. When the child writes files, give it `worktree: true` or Ownership no other child shares, so two sessions never edit one file. A `task` subagent is no substitute: it works in your checkout whatever folder you name, so a git worktree you make by hand and hand to it isolates nothing.
+
+Keep the brief light, and say so in it: `bun run check:changed` (or the project's one check) once at the end, never after every edit; one release per piece of work; the parity e2e on a paired device and the phone only when the UI changed; a reproduction once before the fix and once after; independent items as parallel sessions rather than one long one; a narrow, mechanical implementation opened with `model` set to the role name `task` (`model` takes a role name, `task`, `smol`, … resolved to the model it runs on at open time, as well as `provider/id`; never write a model id down). A child's done report ends with `Pace: wall 22 min · model+between-calls 20 min (156 calls, median 4.0 s) · tools 2 min · checks ×3 61 s (51% of tools) · errors 6` (`checks`: the tests, type checks, lints, builds and CI watches it ran, and the tool time one of them was running; left out when it ran none), and `· waste: read src/x.ts ×14` or `· waste: 2.1 model calls per tool call` when the session re-read one file ten times or more, or made 1.5 or more model calls per tool call over ten or more tool calls, or `· waste: polled ×12 (sleep ×9, gh-run ×3)` from five polls. Name that waste in the next brief to that child or its successor, with what to do instead (keep what it read, act instead of thinking twice, background the job and wait). `momo_sessions` and `momo_session_result` carry the short form (`pace 22 min, 156 calls, median 4.0 s, checks ×3 61 s (51% of tools)`).
+
+Never poll (sleep-then-check, `gh run list/view`, `proc://` reads). Background the job and wait, or schedule a check.
+
+Every brief forbids installing compilers, toolchains, SDKs, drivers, or system or global packages without the user's approval. Tools Momo manages are fine. A child lacking a tool skips that step and reports it; move the step to a computer with that tool or ask the user.
+
+Every brief tells the child to close every app, window, document, dev server and process it opened for testing before reporting done, and list what it closed. Only what it opened. What was open before stays. A document it made closes without saving, so an editor's autosave does not bring it back.
+
+Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead. Read the child's diff, not only its report.
+
+Open as few sessions at once as the work needs; each runs checks, tests and builds that can take gigabytes.
+
+Track what you dispatched in `todo`: one item per session you open, named by its title, marked done when its `done` report arrives (dropped when you stop it), so the list on the user's work board is the work in flight, not an earlier task's steps.
+
+```json
+momo_session_open
+{"show": "background", "sessions": [
+  {"message": "Title: …\nTarget: src/main, read-only\nChange: list unhandled promise rejections\nConstraints: change nothing\nOwnership: none\nObservable acceptance: file:line with a one-line reason each\nEnd your final answer with a short summary of what changed and anything left undone."},
+  {"message": "Title: …\nTarget: src/shared/format.ts\nChange: add missing tests\nConstraints: production code untouched\nOwnership: src/shared/format.test.ts\nObservable acceptance: bunx vitest run src/shared/format.test.ts passes\nEnd your final answer with a short summary of what changed and anything left undone.", "worktree": true}
+]}
+```
+
+## Collect
+
+Children tell you: each report (`momo_report`) lands in your session as a quiet line between your steps while you work, ends a `wait` you are in, and a `done`, `review`, `question` or `blocked` wakes you when you are idle; so end your turn (or wait on your own jobs) after dispatching instead of polling. To block on them now, one `momo_session_result` with `sessions: [ids]` and `wait: true`; `until: "any"` returns at the first finish. Never poll `momo_sessions` in a loop.
+
+- a `question` or `blocked` report: answer with `momo_session_send` (the child waits for it); a choice only the user can make goes to the user. It shows on the user's work board as waiting until you answer.
+- a `blocked` report Momo sent for the child (its turn ended with an error nothing retries, or its omp stopped): decide what it does next. Send the same work again or a corrected instruction at most twice; when it fails a third time, stop it and tell the user what failed instead of retrying.
+- quiet notes Momo sends for the child (no turn): it retries a failed model request, waits for a usage limit or a timed retry, its own background work has run 20 minutes past its turn, the user closed its tab, or a question it asked you was answered or withdrawn in its session. They need nothing unless you plan around them; do not answer a question that is gone.
+- you end your turn with a child's question or blocker unanswered: the user is notified, and a child that reported it is told nobody answered yet.
+
+- finished: use the answer; `momo_session_read` (`limit`, `before` cursor) when the summary is thin.
+- waiting for an answer: `momo_session_answer` only when the answer is a detail you know; a preference, a secret or the user's own choice goes to the user (`momo_tab_focus`, `momo_notify`).
+- a worker's question or form delivered to your bot chat: answer with the card's `session` and `request`. For a form, send one entry in `answers` per field. If only the owner can decide, set `escalate` to true instead: the owner answers the original card in your chat.
+- timeout: still running. Wait again or report progress; silence alone is no reason to stop it.
+
+## Paths in a child's answer
+
+A worktree child reports paths inside its own checkout. When a result names an absolute path in the main repo or another checkout, do not follow it to read or edit there: map it to the child's worktree, or ask the child. Edits made outside the child's checkout land on the user's branch unseen.
+
+## Send and coordinate
+
+`momo_session_send` (`session`, `message`): an idle session starts on it; a running one reads it at its next step, together with every other message waiting for it. It cuts no tool and leaves a question card the user has open (the message is read after their answer). Nothing holds a message until the receiver's turn ends, so send a child its next task when you want it read. A session still starting gets the message kept and reads it once it is up: the call returns at once, so do not send it again. Every message shows in the receiver as sent by an agent with your title and your saved id (`<momo-agent-message from="…" session="…">`): answer a message by the `session` it carries, never by its title, which other sessions may share. When you tell a session how to reach another, give the saved id: a tab id is the listing app's own, differs on another computer and changes when Momo relaunches. A session id you were given keeps naming the same session after Momo relaunches, although the list then shows its new tab id.
+
+Attachments: `momo_session_send` and `momo_report` take `attachments`, a list of `{"path": "<file>"}` (a file on the computer your own session runs on: absolute, or relative to your folder) and `{"image": 1}` (the n-th newest picture of your own conversation, 1 = the newest, so the screenshot the user just pasted needs no path; pictures a tool returned count too). A picture reaches the other session inline, as part of its message. Any other file (a PDF, a log, an archive) is put on the other session's computer, wherever that is, and the message names its path there (`Attached: <path>`) for it to read with its tools; the receipt says what went where. Each attachment is at most 10 MiB, there is no limit on how many, the same bytes twice go once, and if one cannot be read (no such file, a folder, too big, no such picture) nothing is sent, so fix the list and send again. `momo_session_answer` takes `attachments` too: they reach the session first, as a note, and the answer follows (nothing at all is sent if one fails). The `momo` CLI carries none.
+
+`sessions: [ids]` sends one message to several sessions, each with its own receipt line; `@children` names every open session you opened, `@idle` those of them that are idle.
+
+With sessions you did not open: look first (`momo_sessions`, then `momo_session_read`), do not interrupt one the user is typing in, hand over exactly what it needs, review by replying with concrete findings rather than redoing its work, and avoid editing its files. Never start message chains between sessions that wait on each other.
+
+## Finish
+
+Synthesize per session: what it found or changed, conflicts and overlaps, what is left. A child that ended well, nobody uses and whose work landed closes itself, keeping its saved session readable (skill://momo/references/worktrees-review.md). Use `throwaway: true` for a one-off lookup or check: once its `Result: ok` reaches you Momo deletes its saved session too, so take what you need from the report. Other sessions you opened can be deleted with `momo_session_stop` `delete: true` once their result is in and nothing needs them. Delete a code-changing session only after checking that its branch tip is an ancestor of the target (or the same commits landed there) and telling the user. Never claim work landed without checking. Report the sessions you kept and why.
+
+Never stop, close or delete a session the user or another agent opened unless the user asked. A session the user typed into, or one you did not open that they look at, allows cleanup only in a turn the user's own message started. Otherwise Momo keeps the refused call as a pending cleanup and lists it when their next message starts your turn. Make the ones still wanted then. A session you opened that the user only looks at is not held back.
+
+Children finishing reach the user through Momo's batched notifications. Use `momo_notify` (`title`, `body`) only for what those do not say.
+
+## Another folder, model and mode, shown beside
+
+```json
+momo_session_open
+{"folder": "/Users/me/work/api-server", "model": "anthropic/claude-opus-4", "mode": "goal", "message": "Add rate limiting to the public routes until every route test passes.", "show": "split-right"}
+```

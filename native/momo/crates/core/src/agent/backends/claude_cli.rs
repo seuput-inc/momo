@@ -1,0 +1,1141 @@
+//! Concrete [`AgentAdapter`] for Claude Code (`claude -p --output-format stream-json --verbose`).
+//!
+//! Spawns the user's installed `claude` CLI directly over `tokio::process` pipes (zero Node SDK
+//! dependency), feeds stdout NDJSON lines through [`ClaudeStreamParser`], preserves `session_id`
+//! across turns and hibernation via `--resume`, and cleanly kills active child processes on
+//! `interrupt`, `hibernate`, or `stop`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use serde_json::Value;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use super::detect::{
+    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
+    finish_cli_child, format_nonzero_exit, spawn_bounded_stderr, spawn_managed_child,
+};
+use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
+use crate::agent::journal::{CliTranscriptJournal, JournalStore};
+use crate::agent::parsers::claude_stream::ClaudeStreamParser;
+use crate::agent::types::{
+    AgentCapabilities, AgentError, AgentEvent, ApprovalMode, BackendId, InstalledBackend,
+    ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
+};
+
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+const CLAUDE_ENV_REMOVE: &[&str] = &["CLAUDECODE"];
+
+/// Maps Momo [`ApprovalMode`] onto Claude Code `--permission-mode` values.
+pub const fn claude_permission_mode(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Ask => "default",
+        ApprovalMode::AutoApprove => "acceptEdits",
+        ApprovalMode::ReadOnly => "plan",
+        ApprovalMode::FullAccess => "bypassPermissions",
+    }
+}
+
+/// Builds the exact `claude` CLI invocation spec for a print/stream-json turn or persistent stream.
+pub fn build_claude_command(
+    binary: PathBuf,
+    spec: &SessionSpec,
+    turn: Option<&TurnInput>,
+    resume_id: Option<&str>,
+    is_windows: bool,
+) -> CliCommandSpec {
+    let mut args = vec![
+        "-p".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--verbose".to_owned(),
+        "--include-partial-messages".to_owned(),
+    ];
+
+    if turn.is_none() {
+        args.push("--input-format".to_owned());
+        args.push("stream-json".to_owned());
+    }
+
+    let effective_resume = resume_id
+        .filter(|id| !id.is_empty())
+        .or_else(|| spec.resume.as_ref().map(|handle| handle.native_id.as_str()))
+        .filter(|id| !id.is_empty());
+    if let Some(id) = effective_resume {
+        args.push("--resume".to_owned());
+        args.push(id.to_owned());
+    }
+
+    let effective_model = turn
+        .and_then(|input| input.model_override.as_deref())
+        .filter(|model| !model.is_empty())
+        .or_else(|| spec.model.as_deref().filter(|model| !model.is_empty()));
+    if let Some(model) = effective_model {
+        args.push("--model".to_owned());
+        args.push(model.to_owned());
+    }
+
+    args.push("--permission-mode".to_owned());
+    args.push(claude_permission_mode(spec.approval_mode).to_owned());
+
+    if let Some(system_prompt) = spec
+        .system_prompt
+        .as_deref()
+        .filter(|prompt| !prompt.is_empty())
+    {
+        args.push("--append-system-prompt".to_owned());
+        args.push(system_prompt.to_owned());
+    }
+
+    args.extend(spec.extra_args.iter().cloned());
+    CliCommandSpec::new(binary, args, is_windows)
+}
+
+/// Pumps NDJSON lines from `reader` through [`ClaudeStreamParser`] into `tx`, returning the
+/// observed [`ResumeHandle`] (if Claude emitted a `session_id`).
+pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
+    reader: R,
+    parser: &mut ClaudeStreamParser,
+    tx: &mpsc::Sender<AgentEvent>,
+) -> Result<Option<ResumeHandle>, AgentError> {
+    let mut reader = reader;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).await?;
+        if read == 0 {
+            break;
+        }
+        match parser.parse_line(&line) {
+            Ok(events) => {
+                for event in events {
+                    if tx.send(event).await.is_err() {
+                        return Ok(parser.resume_handle());
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx
+                    .send(AgentEvent::Error {
+                        code: error.code().to_owned(),
+                        message: error.to_string(),
+                        retryable: false,
+                    })
+                    .await;
+            }
+        }
+    }
+    Ok(parser.resume_handle())
+}
+
+async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
+    mut reader: R,
+    parser: &mut ClaudeStreamParser,
+    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+    runtime: &ClaudeSessionRuntime,
+) -> Result<(Option<ResumeHandle>, bool), AgentError> {
+    let mut line = String::new();
+    let mut saw_turn_finished = false;
+    let mut synced_resume_id: Option<String> = None;
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).await?;
+        if read == 0 {
+            break;
+        }
+        match parser.parse_line(&line) {
+            Ok(events) => {
+                if let Some(handle) = parser.resume_handle()
+                    && synced_resume_id.as_deref() != Some(handle.native_id.as_str())
+                {
+                    synced_resume_id = Some(handle.native_id.clone());
+                    if let Err(error) = runtime.set_resume_handle(handle) {
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                AgentEvent::Error {
+                                    code: error.code().to_owned(),
+                                    message: error.to_string(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                }
+                for event in events {
+                    if matches!(event, AgentEvent::TurnFinished { .. }) {
+                        saw_turn_finished = true;
+                    }
+                    if let Err(error) = runtime.observe_event(&event) {
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                AgentEvent::Error {
+                                    code: error.code().to_owned(),
+                                    message: error.to_string(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                    if tx.send((my_gen, event)).await.is_err() {
+                        return Ok((parser.resume_handle(), saw_turn_finished));
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = tx
+                    .send((
+                        my_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
+        }
+    }
+    Ok((parser.resume_handle(), saw_turn_finished))
+}
+
+struct ClaudeSessionRuntime {
+    spec: SessionSpec,
+    binary: PathBuf,
+    is_windows: bool,
+    event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+    resume_handle: StdMutex<Option<ResumeHandle>>,
+    transcript: StdMutex<CliTranscriptJournal>,
+    active_cancel: TurnCancelSlot,
+}
+
+impl ClaudeSessionRuntime {
+    fn cancel_active_turn(&self) -> bool {
+        self.active_cancel.cancel()
+    }
+
+    fn current_resume_handle(&self) -> Option<ResumeHandle> {
+        self.resume_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
+        *self
+            .resume_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .bind_native_id(&handle.native_id)
+    }
+
+    fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .flush_checkpoint(&handle.native_id)?;
+        *self
+            .resume_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+        Ok(())
+    }
+
+    fn record_user(
+        &self,
+        prompt: &str,
+        attachments: &[crate::agent::types::TurnAttachment],
+    ) -> Result<(), AgentError> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_user(prompt, attachments)
+    }
+
+    fn observe_event(&self, event: &AgentEvent) -> Result<(), AgentError> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .observe_event(event)
+    }
+
+    fn transcript_messages(&self) -> Vec<Value> {
+        self.transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .omp_messages()
+    }
+}
+
+/// Concrete [`AgentAdapter`] driving Claude Code over `--output-format stream-json`.
+pub struct ClaudeCliAdapter {
+    binary_override: Option<PathBuf>,
+    discovery_env: Option<DiscoveryEnv>,
+    journal_store: Option<Arc<JournalStore>>,
+    sessions: Arc<StdMutex<HashMap<String, Arc<ClaudeSessionRuntime>>>>,
+}
+
+impl Default for ClaudeCliAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClaudeCliAdapter {
+    pub fn new() -> Self {
+        Self {
+            binary_override: None,
+            discovery_env: None,
+            journal_store: None,
+            sessions: Arc::new(StdMutex::new(HashMap::new())),
+        }
+    }
+
+    /// Pins an explicit `claude` binary path (useful for tests and custom installs).
+    pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
+        Self {
+            binary_override: Some(binary.into()),
+            discovery_env: None,
+            journal_store: None,
+            sessions: Arc::new(StdMutex::new(HashMap::new())),
+        }
+    }
+
+    /// Uses a custom [`DiscoveryEnv`] instead of reading the host environment.
+    pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
+        Self {
+            binary_override: None,
+            discovery_env: Some(env),
+            journal_store: None,
+            sessions: Arc::new(StdMutex::new(HashMap::new())),
+        }
+    }
+
+    /// Persists CLI session transcripts in `store` so restored sessions hydrate prior history.
+    pub fn with_journal_store(mut self, store: Arc<JournalStore>) -> Self {
+        self.journal_store = Some(store);
+        self
+    }
+
+    fn resolve_binary(&self) -> Result<(PathBuf, bool), AgentError> {
+        let is_windows = self
+            .discovery_env
+            .as_ref()
+            .map_or(cfg!(windows), |env| env.is_windows);
+        if let Some(path) = &self.binary_override {
+            return Ok((path.clone(), is_windows));
+        }
+        let info = match &self.discovery_env {
+            Some(env) => detect_cli_in(self.id(), env),
+            None => detect_cli(self.id()),
+        };
+        info.binary_path
+            .map(|path| (path, is_windows))
+            .ok_or_else(|| AgentError::NotInstalled {
+                backend: self.id(),
+                detail: info
+                    .detail
+                    .unwrap_or_else(|| "claude CLI binary not found on PATH".to_owned()),
+            })
+    }
+
+    fn lookup_session(&self, session_id: &str) -> Result<Arc<ClaudeSessionRuntime>, AgentError> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session_id)
+            .cloned()
+            .ok_or(AgentError::SessionNotReady {
+                state: SessionLifecycleState::Stopped,
+            })
+    }
+}
+
+impl AgentAdapter for ClaudeCliAdapter {
+    fn id(&self) -> BackendId {
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+    }
+
+    fn capabilities(&self) -> AgentCapabilities {
+        AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode)
+    }
+
+    fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+        let report = if let Some(path) = &self.binary_override {
+            let mut installed = InstalledBackend::available(
+                self.id(),
+                crate::agent::types::DiscoverySource::UserInstall,
+            );
+            installed.executable_path = Some(path.clone());
+            installed
+        } else {
+            let info = match &self.discovery_env {
+                Some(env) => detect_cli_in(self.id(), env),
+                None => detect_cli(self.id()),
+            };
+            info.to_installed_backend()
+        };
+        Box::pin(async move { report })
+    }
+
+    fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+        let resolved = self.resolve_binary();
+        let backend = self.id();
+        let caps = self.capabilities();
+        let sessions = Arc::clone(&self.sessions);
+        let journal_store = self.journal_store.clone();
+        Box::pin(async move {
+            let (binary, is_windows) = resolved?;
+            if let Some(resume) = &spec.resume
+                && resume.backend != backend
+            {
+                return Err(AgentError::InvalidResumeHandle {
+                    expected: backend,
+                    found: resume.backend,
+                });
+            }
+            let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+            let initial_resume = spec.resume.clone();
+            let session_id = spec.session_id.clone();
+            let transcript = CliTranscriptJournal::new(
+                backend,
+                spec.cwd.clone(),
+                spec.model.clone(),
+                journal_store,
+                initial_resume.as_ref().map(|h| h.native_id.as_str()),
+            );
+
+            let runtime = Arc::new(ClaudeSessionRuntime {
+                spec,
+                binary,
+                is_windows,
+                event_tx: tx.clone(),
+                resume_handle: StdMutex::new(initial_resume.clone()),
+                transcript: StdMutex::new(transcript),
+                active_cancel: TurnCancelSlot::new(),
+            });
+            sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(session_id.clone(), runtime);
+
+            let _ = tx
+                .send((
+                    None,
+                    AgentEvent::SessionStateChanged {
+                        state: SessionLifecycleState::Ready,
+                        detail: None,
+                    },
+                ))
+                .await;
+
+            let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
+            if let Some(handle) = initial_resume {
+                session.set_resume_handle(handle);
+            }
+            Ok(session)
+        })
+    }
+
+    fn send_turn<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        input: TurnInput,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.id());
+        let backend = self.id();
+        Box::pin(async move {
+            if !input.attachments.is_empty() {
+                return Err(AgentError::UnsupportedCapability {
+                    backend,
+                    capability: "attachments".to_owned(),
+                });
+            }
+            let runtime = runtime?;
+            let my_gen = input.turn_gen;
+            runtime.record_user(&input.prompt, &input.attachments)?;
+            let resume_id = runtime
+                .current_resume_handle()
+                .map(|handle| handle.native_id);
+            let cmd_spec = build_claude_command(
+                runtime.binary.clone(),
+                &runtime.spec,
+                Some(&input),
+                resume_id.as_deref(),
+                runtime.is_windows,
+            );
+            let mut cmd = build_tokio_command(
+                &cmd_spec,
+                Some(&runtime.spec.cwd),
+                &runtime.spec.env,
+                CLAUDE_ENV_REMOVE,
+            );
+
+            let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "claude CLI")?;
+            let stderr_task = spawn_bounded_stderr(child.stderr.take());
+
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(input.prompt.as_bytes()).await?;
+                if !input.prompt.ends_with('\n') {
+                    stdin.write_all(b"\n").await?;
+                }
+                stdin.shutdown().await?;
+            }
+
+            let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
+                message: "claude CLI child stdout pipe unavailable".to_owned(),
+            })?;
+
+            let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+
+            let runtime_bg = Arc::clone(&runtime);
+            tokio::spawn(async move {
+                let mut parser = ClaudeStreamParser::new();
+                let reader = BufReader::new(stdout);
+                let tx = runtime_bg.event_tx.clone();
+                let mut stream_interrupted = false;
+                let mut saw_turn_finished = false;
+
+                tokio::select! {
+                    result = pump_claude_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg) => {
+                        match result {
+                            Ok((Some(handle), finished)) => {
+                                if let Err(error) = runtime_bg.set_resume_handle(handle) {
+                                    let _ = tx
+                                        .send((
+                                            my_gen,
+                                            AgentEvent::Error {
+                                                code: error.code().to_owned(),
+                                                message: error.to_string(),
+                                                retryable: false,
+                                            },
+                                        ))
+                                        .await;
+                                }
+                                saw_turn_finished = finished;
+                            }
+                            Ok((None, finished)) => {
+                                saw_turn_finished = finished;
+                            }
+                            Err(error) => {
+                                let _ = tx
+                                    .send((
+                                        my_gen,
+                                        AgentEvent::Error {
+                                            code: error.code().to_owned(),
+                                            message: error.to_string(),
+                                            retryable: error.is_retryable(),
+                                        },
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+                    _ = &mut cancel_rx => {
+                        stream_interrupted = true;
+                    }
+                }
+
+                let (interrupted, exit_status, stderr_tail) = finish_cli_child(
+                    &mut child,
+                    &mut process_tree,
+                    stderr_task,
+                    &mut cancel_rx,
+                    stream_interrupted,
+                )
+                .await;
+
+                if let Some(handle) = parser.resume_handle()
+                    && let Err(error) = runtime_bg.set_resume_handle(handle)
+                {
+                    let _ = tx
+                        .send((
+                            my_gen,
+                            AgentEvent::Error {
+                                code: error.code().to_owned(),
+                                message: error.to_string(),
+                                retryable: false,
+                            },
+                        ))
+                        .await;
+                }
+                if interrupted {
+                    let ev = AgentEvent::TurnFinished {
+                        turn_id: input.turn_id,
+                        reason: TurnFinishReason::Interrupted,
+                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                    };
+                    if let Err(error) = runtime_bg.observe_event(&ev) {
+                        let _ = tx
+                            .send((
+                                my_gen,
+                                AgentEvent::Error {
+                                    code: error.code().to_owned(),
+                                    message: error.to_string(),
+                                    retryable: false,
+                                },
+                            ))
+                            .await;
+                    }
+                    let _ = tx.send((my_gen, ev)).await;
+                } else if let Some(status) = exit_status
+                    && !status.success()
+                {
+                    let _ = tx
+                        .send((
+                            my_gen,
+                            AgentEvent::Error {
+                                code: "cli_exit_error".to_owned(),
+                                message: format_nonzero_exit("claude CLI", status, &stderr_tail),
+                                retryable: false,
+                            },
+                        ))
+                        .await;
+                    if !saw_turn_finished {
+                        let ev = AgentEvent::TurnFinished {
+                            turn_id: input.turn_id,
+                            reason: TurnFinishReason::Error,
+                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                        };
+                        if let Err(error) = runtime_bg.observe_event(&ev) {
+                            let _ = tx
+                                .send((
+                                    my_gen,
+                                    AgentEvent::Error {
+                                        code: error.code().to_owned(),
+                                        message: error.to_string(),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
+                        }
+                        let _ = tx.send((my_gen, ev)).await;
+                    }
+                }
+                runtime_bg.active_cancel.finish(turn_gen);
+            });
+
+            Ok(())
+        })
+    }
+
+    fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
+        let runtime = self.lookup_session(session.id());
+        Box::pin(async move {
+            let runtime = runtime?;
+            let _ = runtime.cancel_active_turn();
+            Ok(())
+        })
+    }
+
+    fn hibernate<'a>(
+        &'a self,
+        session: &'a mut AgentSession,
+    ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+        let session_id = session.id().to_owned();
+        let sessions = Arc::clone(&self.sessions);
+        let runtime = sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&session_id)
+            .cloned();
+        Box::pin(async move {
+            let handle = if let Some(rt) = runtime {
+                let found = rt
+                    .current_resume_handle()
+                    .or_else(|| session.resume_handle().cloned())
+                    .or_else(|| rt.spec.resume.clone());
+                let Some(handle) = found else {
+                    return Err(AgentError::InvalidSpec {
+                        message: "Claude session has no observed session_id to hibernate with"
+                            .to_owned(),
+                    });
+                };
+                rt.flush_checkpoint(&handle)?;
+                let _ = rt.cancel_active_turn();
+                sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&session_id);
+                let _ = rt.event_tx.try_send((
+                    None,
+                    AgentEvent::SessionStateChanged {
+                        state: SessionLifecycleState::Hibernated,
+                        detail: None,
+                    },
+                ));
+                handle
+            } else {
+                let Some(handle) = session.resume_handle().cloned() else {
+                    return Err(AgentError::InvalidSpec {
+                        message: "Claude session has no observed session_id to hibernate with"
+                            .to_owned(),
+                    });
+                };
+                handle
+            };
+
+            session.set_pid(None);
+            session.set_state(SessionLifecycleState::Hibernated);
+            session.set_resume_handle(handle.clone());
+            Ok(handle)
+        })
+    }
+
+    fn resume(
+        &self,
+        handle: ResumeHandle,
+        mut spec: SessionSpec,
+    ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+        let expected = self.id();
+        if handle.backend != expected {
+            return Box::pin(async move {
+                Err(AgentError::InvalidResumeHandle {
+                    expected,
+                    found: handle.backend,
+                })
+            });
+        }
+        spec.resume = Some(handle);
+        self.start(spec)
+    }
+
+    fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
+        let messages = self
+            .lookup_session(session.id())
+            .map(|rt| rt.transcript_messages())
+            .unwrap_or_default();
+        Box::pin(async move { messages })
+    }
+
+    fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
+        let session_id = session.id().to_owned();
+        let runtime = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&session_id);
+        Box::pin(async move {
+            if let Some(rt) = runtime {
+                let _ = rt.cancel_active_turn();
+                let _ = rt.event_tx.try_send((
+                    None,
+                    AgentEvent::SessionStateChanged {
+                        state: SessionLifecycleState::Stopped,
+                        detail: None,
+                    },
+                ));
+            }
+            session.set_pid(None);
+            session.set_state(SessionLifecycleState::Stopped);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn builds_exact_claude_stream_json_argv_with_resume_model_and_permissions() {
+        let mut spec = SessionSpec::new("tab-claude", "/repo");
+        spec.model = Some("claude-sonnet-4-6".to_owned());
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        spec.system_prompt = Some("Be concise.".to_owned());
+        spec.extra_args = vec!["--max-turns".to_owned(), "12".to_owned()];
+
+        let mut turn = TurnInput::text("Inspect Cargo.toml");
+        turn.model_override = Some("claude-opus-4-6".to_owned());
+
+        let cmd = build_claude_command(
+            PathBuf::from("C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd"),
+            &spec,
+            Some(&turn),
+            Some("sess-999"),
+            true,
+        );
+
+        assert!(cmd.use_cmd_shim);
+        assert_eq!(
+            cmd.args,
+            [
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--resume",
+                "sess-999",
+                "--model",
+                "claude-opus-4-6",
+                "--permission-mode",
+                "acceptEdits",
+                "--append-system-prompt",
+                "Be concise.",
+                "--max-turns",
+                "12",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pumps_mock_claude_ndjson_stream_and_preserves_resume_handle() {
+        let ndjson = concat!(
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-sess-7\",\"model\":\"claude-sonnet-4-6\"}\n",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-sonnet-4-6\"}}}\n",
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello!\"}}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"cl-sess-7\"}\n",
+        );
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut parser = ClaudeStreamParser::new();
+        let handle = pump_claude_stream(BufReader::new(Cursor::new(ndjson)), &mut parser, &tx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            handle,
+            ResumeHandle::new(
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                "cl-sess-7"
+            )
+        );
+        drop(tx);
+
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            events.push(ev);
+        }
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::TextDelta { text, .. } if text == "Hello!"
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn hibernate_and_resume_preserve_claude_resume_handle_and_reject_mismatched_backend() {
+        let adapter = ClaudeCliAdapter::with_binary("/usr/local/bin/claude");
+        let mut spec = SessionSpec::new("tab-2", "/tmp");
+        spec.resume = Some(ResumeHandle::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            "cl-resume-42",
+        ));
+
+        let mut session = adapter.start(spec).await.unwrap();
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+        assert_eq!(session.state(), SessionLifecycleState::Hibernated);
+        assert_eq!(handle.native_id, "cl-resume-42");
+
+        let resumed = adapter
+            .resume(handle.clone(), SessionSpec::new("tab-2", "/tmp"))
+            .await
+            .unwrap();
+        assert_eq!(resumed.resume_handle(), Some(&handle));
+
+        let err = adapter
+            .resume(
+                ResumeHandle::new(BackendId::Omp, "/tmp/omp.jsonl"),
+                SessionSpec::new("tab-3", "/tmp"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_resume_handle");
+    }
+
+    #[tokio::test]
+    async fn claude_adapter_drains_verbose_stderr_without_deadlock_and_surfaces_nonzero_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let script = {
+            let path = dir.path().join("fake-claude-fail.cmd");
+            std::fs::write(
+                &path,
+                concat!(
+                    "@echo off\r\n",
+                    "for /L %%i in (1,1,2000) do @echo CLAUDE-STDERR-NOISE-%%i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ 1>&2\r\n",
+                    "echo FINAL-FATAL-DIAGNOSTIC 1>&2\r\n",
+                    "exit /b 42\r\n"
+                ),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let script = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("fake-claude-fail.sh");
+            std::fs::write(
+                &path,
+                "#!/bin/sh\ni=0\nwhile [ $i -lt 2500 ]; do\n  echo \"CLAUDE-STDERR-NOISE-$i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\" >&2\n  i=$((i+1))\ndone\necho FINAL-FATAL-DIAGNOSTIC >&2\nexit 42\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let adapter = ClaudeCliAdapter::with_binary(&script);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-stderr-fail", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("hello"))
+            .await
+            .unwrap();
+
+        let mut events = Vec::new();
+        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
+            .await
+            .expect("adapter must not deadlock on >128 KiB stderr")
+        {
+            let done = matches!(ev, AgentEvent::TurnFinished { .. });
+            events.push(ev);
+            if done {
+                break;
+            }
+        }
+
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::Error { code, message, .. }
+                if code == "cli_exit_error"
+                    && message.contains("42")
+                    && message.contains("FINAL-FATAL-DIAGNOSTIC")
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn claude_adapter_persists_transcript_across_restore_and_tags_turn_gen() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal_dir = dir.path().join("journals");
+        let store = Arc::new(JournalStore::new(&journal_dir));
+
+        let ndjson_path = dir.path().join("claude-turn.ndjson");
+        std::fs::write(
+            &ndjson_path,
+            concat!(
+                "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-restore-99\",\"model\":\"claude-sonnet-4-6\"}\n",
+                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Restored hello from Claude!\"}]}}\n",
+                "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-restore-99\"}\n"
+            ),
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let script = {
+            let path = dir.path().join("fake-claude-ok.cmd");
+            std::fs::write(
+                &path,
+                format!("@echo off\r\ntype \"{}\"\r\n", ndjson_path.display()),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let script = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("fake-claude-ok.sh");
+            let escaped = ndjson_path.display().to_string().replace('\'', "'\\''");
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\ncat >/dev/null\ncat '{escaped}'\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        let adapter1 =
+            ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
+        let mut session1 = adapter1
+            .start(SessionSpec::new("tab-cli-restore-1", dir.path()))
+            .await
+            .unwrap();
+        let mut rx = session1.take_events().unwrap();
+
+        let mut input = TurnInput::text("Remember this prompt");
+        input.turn_gen = Some(7);
+        adapter1.send_turn(&session1, input).await.unwrap();
+
+        let mut tagged_turn_events = Vec::new();
+        while let Some((gen_tag, ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv_tagged())
+                .await
+                .expect("turn must finish promptly")
+        {
+            if !matches!(ev, AgentEvent::SessionStateChanged { .. }) {
+                tagged_turn_events.push((gen_tag, ev.clone()));
+            }
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+        assert!(!tagged_turn_events.is_empty());
+        assert!(
+            tagged_turn_events.iter().all(|(tag, _)| *tag == Some(7)),
+            "every emitted turn event must carry captured turn_gen=Some(7): {tagged_turn_events:?}"
+        );
+
+        let handle = adapter1.hibernate(&mut session1).await.unwrap();
+        assert_eq!(handle.native_id, "cl-restore-99");
+
+        // Simulate a fresh adapter instance after app restart and resume the session.
+        let adapter2 = ClaudeCliAdapter::with_binary(&script).with_journal_store(store);
+        let resumed = adapter2
+            .resume(handle, SessionSpec::new("tab-cli-restore-2", dir.path()))
+            .await
+            .unwrap();
+        let messages = adapter2.session_messages(&resumed).await;
+        assert_eq!(
+            messages.len(),
+            2,
+            "restored CLI session must reload user + assistant history"
+        );
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"][0]["text"], "Remember this prompt");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(
+            messages[1]["content"][0]["text"],
+            "Restored hello from Claude!"
+        );
+    }
+
+    #[tokio::test]
+    async fn hibernate_fails_and_preserves_live_session_when_cli_journal_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // Regular file at the journal root forces `create_if_absent` / `append_entry` to fail.
+        let blocking_file = dir.path().join("blocked-journal-root");
+        std::fs::write(&blocking_file, b"not a directory").unwrap();
+        let bad_store = Arc::new(JournalStore::new(&blocking_file));
+
+        let adapter =
+            ClaudeCliAdapter::with_binary("/usr/local/bin/claude").with_journal_store(bad_store);
+        let handle = ResumeHandle::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            "cl-fail-checkpoint",
+        );
+        let mut spec = SessionSpec::new("tab-cli-checkpoint-fail", dir.path());
+        spec.resume = Some(handle.clone());
+        let mut session = adapter.start(spec).await.unwrap();
+
+        let err = adapter
+            .hibernate(&mut session)
+            .await
+            .expect_err("hibernate must fail when CLI journal checkpoint write fails");
+        assert!(
+            matches!(err, AgentError::Transport { .. }),
+            "expected Transport IO error from journal failure, got: {err:?}"
+        );
+        // Live session must remain intact and registered (never falsely marked Hibernated).
+        assert_ne!(session.state(), SessionLifecycleState::Hibernated);
+        assert!(
+            adapter.lookup_session(session.id()).is_ok(),
+            "live runtime must stay registered after failed hibernate checkpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn pump_records_resume_handle_before_turn_finished_even_before_stdout_eof() {
+        let (mut writer, reader) = tokio::io::duplex(4096);
+        let (tx, mut rx) = mpsc::channel(16);
+        let runtime = Arc::new(ClaudeSessionRuntime {
+            spec: SessionSpec::new("tab-before-eof", "/repo"),
+            binary: PathBuf::from("/usr/local/bin/claude"),
+            is_windows: false,
+            event_tx: tx.clone(),
+            resume_handle: StdMutex::new(None),
+            transcript: StdMutex::new(CliTranscriptJournal::new(
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                PathBuf::from("/repo"),
+                None,
+                None,
+                None,
+            )),
+            active_cancel: TurnCancelSlot::new(),
+        });
+
+        let runtime_bg = Arc::clone(&runtime);
+        let pump_task = tokio::spawn(async move {
+            let mut parser = ClaudeStreamParser::new();
+            pump_claude_stream_inner(
+                BufReader::new(reader),
+                &mut parser,
+                &tx,
+                Some(3),
+                &runtime_bg,
+            )
+            .await
+        });
+
+        writer
+            .write_all(
+                concat!(
+                    "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-before-eof-1\",\"model\":\"claude-sonnet-4-6\"}\n",
+                    "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n",
+                    "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-before-eof-1\"}\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+
+        // Keep `writer` open (NO stdout EOF yet!): wait until `TurnFinished` arrives.
+        while let Some((tag, ev)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("TurnFinished must arrive before EOF")
+        {
+            assert_eq!(tag, Some(3));
+            if matches!(ev, AgentEvent::TurnFinished { .. }) {
+                break;
+            }
+        }
+
+        // `runtime.current_resume_handle()` MUST already be populated BEFORE stdout EOF so an
+        // immediate `hibernate()` right after `TurnFinished` never fails on Linux/macOS.
+        assert_eq!(
+            runtime.current_resume_handle(),
+            Some(ResumeHandle::new(
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                "cl-before-eof-1",
+            ))
+        );
+
+        drop(writer);
+        let (handle, finished) = pump_task.await.unwrap().unwrap();
+        assert!(finished);
+        assert_eq!(
+            handle,
+            Some(ResumeHandle::new(
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                "cl-before-eof-1",
+            ))
+        );
+    }
+}

@@ -1,0 +1,1500 @@
+//! `momo_session_open`: `#openCommands`, `#resolveModel`, `#openMany`, `#openOne`, `#openText`, `#ensureStarted`
+//! and the public `openSessions`.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::time::Instant;
+
+use super::{CloseHow, TabClose};
+use crate::agentctl::journal::items::ItemWork;
+use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
+use crate::agentctl::service::AgentControl;
+use crate::agentctl::service::fail::{Fail, R, fail};
+use crate::agentctl::service::host::Deadline;
+use crate::agentctl::service::js::one_line;
+use crate::agentctl::service::messages::sent_answer;
+use crate::agentctl::service::resolve::{DeviceScope, Wanted};
+use crate::agentctl::service::text::{
+    folder_key, label, open_in_text, response_data, start_failure, unreached_text, with_dispatch,
+};
+use crate::agentctl::service::types::{
+    ChildWorktree, ControlDevice, ControlTab, ItemOpen, ModelInfo, OpenArgs, OpenOne, OpenedChild,
+    RpcResponse, SpawnRequest, SpawnWorktree, StoredSession, WorktreeArg, WorktreeRemoval,
+};
+use crate::agentctl::service::util::Flight;
+use crate::agentctl::service::wrap::{agent_task_title, dispatch_mark, wrap_agent_message};
+
+struct OpeningItem<'a> {
+    control: &'a AgentControl,
+    id: &'a str,
+    effect: ItemOpen,
+}
+
+impl Drop for OpeningItem<'_> {
+    fn drop(&mut self) {
+        if let Some(flight) = self.control.mem().item_opens.remove(self.id) {
+            flight.settle(());
+        }
+    }
+}
+
+/// One session of an open, as it came out: its tab and what was set up, or why it did not open.
+#[derive(Clone, Debug, Default)]
+pub struct OpenResult {
+    /// "" when the session did not open.
+    pub tab_id: String,
+    pub error: Option<String>,
+    pub held: Option<String>,
+    pub notes: Vec<String>,
+    pub worktree: Option<String>,
+    pub started: bool,
+    /// Where it opened: its folder, and the computer when that is a paired one.
+    pub where_: Option<String>,
+}
+
+/// The commands of an open (worker marker, model, first message or goal) to one child, none with a
+/// deadline (`#openCommands`).
+pub struct OpenCommand<'a> {
+    control: &'a AgentControl,
+    tab_id: &'a str,
+    caller_tab_id: &'a str,
+    until: Option<Instant>,
+}
+
+static RESERVED: AtomicU64 = AtomicU64::new(0);
+
+impl AgentControl {
+    pub(in crate::agentctl::service) fn accept_item_open(
+        &self,
+        caller_id: &str,
+        effect: &ItemOpen,
+        tab_id: &str,
+    ) -> R<bool> {
+        let state = self.host.state();
+        let caller = state
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == caller_id)
+            .ok_or_else(|| Fail::Tool("The assigning bot chat is gone.".into()))?;
+        let (bot, mut work) = self
+            .items()
+            .get(&effect.item)
+            .filter(|item| item.is_open())
+            .and_then(|item| Some((item.bot.clone(), item.work.clone()?)))
+            .ok_or_else(|| Fail::Tool("No such managed open.".into()))?;
+        if !self.item_assigner(caller, &bot)
+            || work.released
+            || Some(&work.requested_by) != caller.session_path.as_ref()
+            || work.generation != effect.generation
+            || work.effect_key != effect.effect_key
+        {
+            return fail("The managed open is no longer authorized.");
+        }
+        let mut store = self.items();
+        if store
+            .get(&effect.item)
+            .is_none_or(|item| !item.is_open() || item.work.as_ref() != Some(&work))
+        {
+            return fail("The item's reservation changed.");
+        }
+        if work.accepted_tab.is_some() {
+            return Ok(false);
+        }
+        work.accepted_tab = Some(tab_id.to_owned());
+        store.commit_work(&effect.item, work).map_err(Fail::Tool)?;
+        Ok(true)
+    }
+
+    /// The commands of an open to the child `tab_id`. None has a deadline (the owner's rule: no fixed time limit ends
+    /// work as an error): a command is waited for as long as the child lives, and only a child that closed, exited or
+    /// failed ends it, with the reason its omp gave. A child that answers `sidecar_not_ready` or
+    /// `sidecar_not_connected` is briefly not ready: wait for its status to read ready again (an `error` for at most
+    /// `open_ready_retry_ms`), then send the command once more.
+    pub(in crate::agentctl::service) fn open_commands<'a>(
+        &'a self,
+        tab_id: &'a str,
+        caller_tab_id: &'a str,
+    ) -> OpenCommand<'a> {
+        OpenCommand {
+            control: self,
+            tab_id,
+            caller_tab_id,
+            until: None,
+        }
+    }
+
+    /// `#resolveModel`: `wanted` is a `provider/id`, a model id, or one of the person's model roles (`task`, `smol`,
+    /// ...: stock's `modelRoles` in config.yml, read through the caller's omp at open time), which names what that
+    /// role runs on now. Never a model id written down anywhere in Momo (the owner's rule, 4 Nov 2026).
+    async fn resolve_model(&self, send: &mut OpenCommand<'_>, wanted: &str) -> R<ModelInfo> {
+        let answer = send.send(json!({ "type": "get_available_models" })).await?;
+        let data = response_data(&answer, "Reading the model list")?;
+        let models: Vec<ModelInfo> = data
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|model| serde_json::from_value(model.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lowered = wanted.to_lowercase();
+        let named = |model: &ModelInfo| format!("{}/{}", model.provider, model.id);
+        if !wanted.contains('/') {
+            let answer = send
+                .send(json!({ "type": "get_model_roles", "compact": true }))
+                .await?;
+            let roles = response_data(&answer, "Reading the model roles")?;
+            let role = roles
+                .get("roles")
+                .and_then(Value::as_array)
+                .and_then(|roles| {
+                    roles.iter().find(|entry| {
+                        entry
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.to_lowercase() == lowered)
+                    })
+                });
+            if let Some(role) = role {
+                let id = role.get("id").and_then(Value::as_str).unwrap_or("");
+                let selector = role
+                    .pointer("/effective/model")
+                    .and_then(Value::as_str)
+                    .or_else(|| role.get("model").and_then(Value::as_str))
+                    .filter(|selector| !selector.is_empty());
+                let found = selector.and_then(|selector| {
+                    models
+                        .iter()
+                        .find(|model| named(model).to_lowercase() == selector.to_lowercase())
+                });
+                if let Some(found) = found {
+                    return Ok(found.clone());
+                }
+                return fail(match selector {
+                    Some(selector) => format!(
+                        "The {id} role is set to \"{selector}\", which no available model matches. Fix the role in Settings › Models, or give provider/id."
+                    ),
+                    None => format!(
+                        "The {id} role names no model. Set it in Settings › Models, or give provider/id."
+                    ),
+                });
+            }
+        }
+        if let Some(exact) = models
+            .iter()
+            .find(|model| named(model).to_lowercase() == lowered)
+        {
+            return Ok(exact.clone());
+        }
+        let by_id: Vec<&ModelInfo> = models
+            .iter()
+            .filter(|model| model.id.to_lowercase() == lowered)
+            .collect();
+        if by_id.len() == 1 {
+            return Ok(by_id[0].clone());
+        }
+        let near: Vec<String> = models
+            .iter()
+            .filter(|model| named(model).to_lowercase().contains(&lowered))
+            .take(8)
+            .map(named)
+            .collect();
+        fail(if by_id.len() > 1 {
+            format!(
+                "Model \"{wanted}\" is offered by several providers: {}. Give provider/id.",
+                by_id
+                    .iter()
+                    .map(|model| named(model))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else if near.is_empty() {
+            format!("No model \"{wanted}\". Use provider/id as the model picker lists it.")
+        } else {
+            format!("No model \"{wanted}\". Close matches: {}.", near.join(", "))
+        })
+    }
+
+    /// What `opened` (the caller's set of tabs it opened) gains: a tab, or a reservation for one still starting.
+    fn opened_add(&self, caller_tab_id: &str, id: &str) {
+        let mut mem = self.mem();
+        let set = mem.opened.entry(caller_tab_id.to_owned()).or_default();
+        if !set.iter().any(|held| held == id) {
+            set.push(id.to_owned());
+        }
+    }
+
+    fn opened_delete(&self, caller_tab_id: &str, id: &str) {
+        if let Some(set) = self.mem().opened.get_mut(caller_tab_id) {
+            set.retain(|held| held != id);
+        }
+    }
+
+    /// `#openMany`: every session of an open, at once; one that fails is a result with an error, never a failure of
+    /// the others.
+    pub(in crate::agentctl::service) async fn open_many(
+        &self,
+        caller: &ControlTab,
+        tabs: &[ControlTab],
+        items: &[OpenOne],
+        show: Option<&str>,
+        tag: Option<&str>,
+    ) -> R<Vec<OpenResult>> {
+        if items
+            .iter()
+            .any(|item| item.mode.as_deref().is_some_and(|mode| mode != "goal"))
+        {
+            return fail(
+                r#"Plan mode was removed from Momo: open the session with mode "goal" (the message becomes its goal) or with no mode (a plain first message)."#,
+            );
+        }
+        if self.stopping(&caller.tab_id) {
+            return fail("Autopilot is ending: start nothing new.");
+        }
+        // Read for what it records (the tabs main kept the opener of), before the reservations are added.
+        let _ = self.opened_by(&self.host.state(), &caller.tab_id, tabs);
+        // Marked before the first await, so "opened by you" covers sessions still starting.
+        let reservations: Vec<String> = items
+            .iter()
+            .map(|_| {
+                format!(
+                    "pending:{}-{}",
+                    RESERVED.fetch_add(1, Ordering::Relaxed),
+                    self.now()
+                )
+            })
+            .collect();
+        for key in &reservations {
+            self.opened_add(&caller.tab_id, key);
+        }
+        let outcomes = crate::agentctl::service::util::join::all(
+            items
+                .iter()
+                .zip(&reservations)
+                .map(|(item, reservation)| {
+                    crate::agentctl::service::util::join::boxed(async move {
+                        let outcome = self.open_one(caller, item, reservation, tag).await;
+                        self.opened_delete(&caller.tab_id, reservation);
+                        outcome
+                    })
+                })
+                .collect(),
+        )
+        .await;
+        let results: Vec<OpenResult> = outcomes
+            .into_iter()
+            .map(|outcome| match outcome {
+                Ok(result) => result,
+                Err(error) => OpenResult {
+                    error: Some(error.message()),
+                    ..OpenResult::default()
+                },
+            })
+            .collect();
+        let first = results.iter().find(|result| !result.tab_id.is_empty());
+        if let (Some(show), Some(first)) = (show, first)
+            && show != "background"
+        {
+            self.host.view(&caller.tab_id, &first.tab_id, show);
+        }
+        let state = self.host.state();
+        let live = state.tabs(&caller.tab_id);
+        Ok(results
+            .into_iter()
+            .map(|result| {
+                let tab = if result.tab_id.is_empty() {
+                    None
+                } else {
+                    live.as_ref()
+                        .and_then(|tabs| tabs.iter().find(|entry| entry.tab_id == result.tab_id))
+                };
+                let where_ = tab.map(|tab| {
+                    format!(
+                        "{}{}",
+                        tab.cwd,
+                        tab.device_name
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .map_or_else(String::new, |name| format!(" on {name}"))
+                    )
+                });
+                OpenResult { where_, ..result }
+            })
+            .collect())
+    }
+
+    /// `#openOne`.
+    async fn open_one(
+        &self,
+        caller: &ControlTab,
+        args: &OpenOne,
+        reservation: &str,
+        tag: Option<&str>,
+    ) -> R<OpenResult> {
+        let owner = if args.reopen.as_deref().is_none_or(str::is_empty)
+            && caller.device.is_none()
+            && self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|tab| tab.tab_id == caller.tab_id)
+        {
+            self.bots().of_folder(&caller.cwd).map(|bot| bot.id.clone())
+        } else {
+            None
+        };
+        let worktree_arg: Option<SpawnWorktree> = match &args.worktree {
+            Some(WorktreeArg::Flag(true)) => Some(SpawnWorktree::default()),
+            Some(WorktreeArg::Flag(false)) | None => None,
+            Some(WorktreeArg::Spec(spec)) => Some(spec.clone()),
+        };
+        // `device`: absent, this computer (`Some(None)`) or a paired host.
+        let mut device: Option<Option<String>> = None;
+        let mut target: DeviceScope = None;
+        if let Some(name) = &args.device {
+            let named = self.device(name)?;
+            let reached: Option<ControlDevice> = match named {
+                Some(named) => Some(self.reach(named).await?),
+                None => None,
+            };
+            device = Some(reached.as_ref().map(|device| device.id.clone()));
+            target = Some(reached);
+        }
+        let mut session_path: Option<String> = None;
+        // The saved session a reopen names.
+        let mut reopened: Option<StoredSession> = None;
+        // A reopen of a session open in a tab elsewhere: where, as the lists say it. It joins that tab (`join`).
+        let mut joined: Option<String> = None;
+        if let Some(reopen) = args.reopen.as_deref().filter(|reopen| !reopen.is_empty()) {
+            let (found, unreached) = self.stored_session(reopen, target.as_ref()).await?;
+            let Some(row) = found else {
+                return fail(format!(
+                    "No saved session \"{reopen}\" {}{}. List them with momo_sessions {{\"scope\":\"stored\"}} (with device for a paired device's).",
+                    match &target {
+                        Some(Some(target)) => format!("on {}", target.name),
+                        Some(None) => "on this computer".to_owned(),
+                        None => "on this computer or a paired device".to_owned(),
+                    },
+                    unreached_text(&unreached)
+                ));
+            };
+            if row.hidden {
+                return fail("The user hid that session from other agents.");
+            }
+            let now = self.current_row(&row).await;
+            let open = self.live_tab(
+                &self.host.state().tabs(&caller.tab_id).unwrap_or_default(),
+                &now,
+            );
+            if let Some(open) = open {
+                return fail(format!(
+                    "That session is already open as {}: use it directly (momo_session_send, momo_session_read).",
+                    open.tab_id
+                ));
+            }
+            if let Some(asked) = &device
+                && *asked != row.device
+            {
+                return fail(
+                    "A saved session opens on the device it is saved on; leave device out with reopen.",
+                );
+            }
+            if let Some(elsewhere) = &now.elsewhere {
+                let computer = match now.device.as_deref().filter(|device| !device.is_empty()) {
+                    Some(device) => now.device_name.as_deref().unwrap_or(device),
+                    None => "this computer",
+                };
+                joined = Some(open_in_text(computer, elsewhere.holder.as_deref()));
+            }
+            if let (Some(joined), Some(true)) = (&joined, args.throwaway) {
+                return fail(format!(
+                    "That session is {joined}: it is not yours to throw away. Reopen it without throwaway."
+                ));
+            }
+            let home = row
+                .device
+                .as_deref()
+                .and_then(|id| self.host.state().device(id).cloned());
+            if let Some(home) = home {
+                self.reach(home).await?;
+            }
+            // It opens in the folder it worked in, never another: the same folder named again is no conflict.
+            if let Some(folder) = &args.folder
+                && folder_key(folder) != folder_key(&row.cwd)
+            {
+                return fail(format!(
+                    "A saved session opens in the folder it worked in ({}), never another: leave folder out with reopen. To work in {folder}, open a new session there and name this one in its brief (its transcript: momo_session_read {{\"session\":\"{}\"}}).",
+                    row.cwd, row.id
+                ));
+            }
+            session_path = Some(row.path.clone());
+            device = Some(row.device.clone());
+            reopened = Some(row);
+        }
+        // Its row reads as the work it was opened for from its first frame, not "New session" until stock names it.
+        let task = match (&args.message, &session_path) {
+            (Some(message), None) if !message.is_empty() => {
+                agent_task_title(&wrap_agent_message(message, &caller.title, None))
+            }
+            _ => None,
+        };
+        let paired_item = args.item.is_some() && device.as_ref().is_some_and(Option::is_some);
+        if paired_item {
+            let Some(bot) = owner
+                .as_deref()
+                .filter(|bot| self.item_assigner(caller, bot))
+            else {
+                return fail("Only a registered chat of this bot can assign its items.");
+            };
+            let on_board = args.item.as_deref().is_some_and(|id| {
+                self.items()
+                    .get(id)
+                    .is_some_and(|item| item.bot == bot && item.is_open())
+            });
+            if !on_board {
+                return fail("No open item with that address on this board.");
+            }
+            if !self
+                .host
+                .ask::<bool>("itemHostReady", json!({"device":device}))
+                .await
+                .unwrap_or(false)
+            {
+                return fail("This worker host has not confirmed item fencing support.");
+            }
+        }
+        let assignment = if let Some(id) = &owner {
+            let guard = self.bot_moves.lock().await;
+            if self
+                .bots()
+                .of_folder(&caller.cwd)
+                .is_none_or(|bot| &bot.id != id)
+                || !self.host.state().tabs.iter().any(|tab| {
+                    tab.tab_id == caller.tab_id
+                        && tab.device.is_none()
+                        && tab.session_path == caller.session_path
+                        && tab.cwd == caller.cwd
+                })
+            {
+                self.opened_delete(&caller.tab_id, reservation);
+                return fail("The bot chat that asked to open this worker changed or was deleted.");
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        let opening_item = if let Some(id) = &args.item {
+            let Some((bot, sender)) = owner.as_deref().zip(caller.session_path.as_deref()) else {
+                return fail("item works only from a bot's chat.");
+            };
+            if !self.item_assigner(caller, bot) {
+                return fail("Only a registered chat of this bot can assign its items.");
+            }
+            let request = crate::agentctl::service::ITEM_OPEN_REQUEST
+                .try_with(Clone::clone)
+                .ok();
+            let reserved = {
+                let mut store = self.items();
+                let item = store
+                    .get(id)
+                    .filter(|item| item.bot == bot && item.is_open())
+                    .ok_or_else(|| {
+                        Fail::Tool("No open item with that address on this board.".into())
+                    })?;
+                let current = item.work.as_ref();
+                if let Some((incoming, _)) = &request
+                    && current.is_some_and(|w| {
+                        w.retired
+                            .iter()
+                            .any(|(who, key)| who == sender && key == &incoming.id)
+                    })
+                {
+                    return fail("This open request belongs to a released generation.");
+                }
+                if let Some(work) = current.filter(|w| {
+                    !w.released
+                        && !w.session.as_deref().is_some_and(|path| {
+                            self.host
+                                .state()
+                                .deleted_at_path(path, w.device.as_deref())
+                                .is_some()
+                        })
+                }) {
+                    if work.requested_by != sender {
+                        return fail(work.receipt(id));
+                    }
+                    let retry = request.as_ref().zip(work.request.as_ref()).filter(
+                        |((incoming, _), saved)| {
+                            sender == work.requested_by && incoming.id == saved.id
+                        },
+                    );
+                    if let Some(((incoming, _), saved)) = retry
+                        && incoming.fingerprint != saved.fingerprint
+                    {
+                        return fail(
+                            "This item open request was already used with different input.",
+                        );
+                    }
+                    if retry.is_some()
+                        && work.device.as_ref() == device.as_ref().and_then(Option::as_ref)
+                        && work.accepted_tab.is_none()
+                        && !self.mem().item_opens.contains_key(id)
+                    {
+                        Some(ItemOpen {
+                            item: id.clone(),
+                            generation: work.generation,
+                            effect_key: work.effect_key.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                } else if request.as_ref().is_some_and(|(_, resent)| *resent) {
+                    return fail("No durable item reservation matches this resent open.");
+                } else {
+                    if let Some(w) = current
+                        && w.requested_by == sender
+                        && w.request
+                            .as_ref()
+                            .zip(request.as_ref())
+                            .is_some_and(|(old, (new, _))| old.id == new.id)
+                    {
+                        return fail("This open request belongs to a released generation.");
+                    }
+                    let generation = current
+                        .map_or(Some(1), |w| w.generation.checked_add(1))
+                        .ok_or_else(|| Fail::Tool("No more item generations.".into()))?;
+                    let mut retired = current.map(|w| w.retired.clone()).unwrap_or_default();
+                    if let Some((w, r)) = current.and_then(|w| Some((w, w.request.as_ref()?))) {
+                        retired.push((w.requested_by.clone(), r.id.clone()));
+                    }
+                    let mut random = [0; 16];
+                    crate::sys::random(&mut random).map_err(|e| Fail::other(e.to_string()))?;
+                    let effect = ItemOpen {
+                        item: id.clone(),
+                        generation,
+                        effect_key: crate::hex(&random),
+                    };
+                    store
+                        .commit_work(
+                            id,
+                            ItemWork {
+                                device: device.clone().flatten(),
+                                released: false,
+                                retired,
+                                generation: effect.generation,
+                                effect_key: effect.effect_key.clone(),
+                                accepted_tab: None,
+                                requested_by: sender.to_owned(),
+                                request: request.map(|(key, _)| key),
+                                session: None,
+                            },
+                        )
+                        .map_err(Fail::Tool)?;
+                    Some(effect)
+                }
+            };
+            let Some(effect) = reserved else {
+                let opening = self.mem().item_opens.get(id).cloned();
+                drop(assignment);
+                if let Some(opening) = opening {
+                    opening.wait().await;
+                }
+                if !self.item_assigner(caller, bot) {
+                    return fail("The assigning bot chat changed.");
+                }
+                let state = self.host.state();
+                let mut store = self.items();
+                let mut work = store
+                    .get(id)
+                    .filter(|item| item.bot == bot && item.is_open())
+                    .and_then(|item| item.work.clone())
+                    .ok_or_else(|| Fail::Tool("The item's reservation changed.".into()))?;
+                if work.session.is_none()
+                    && let Some(accepted) = &work.accepted_tab
+                {
+                    let mut matches = state.tabs.iter().filter(|tab| {
+                        tab.device == work.device
+                            && !tab.viewing
+                            && !tab.session_moved
+                            && tab.opened_by_session.as_ref() == Some(&work.requested_by)
+                            && (tab.tab_id == *accepted || tab.former_ids.contains(accepted))
+                    });
+                    if let Some(path) = matches.next().and_then(|tab| tab.session_path.as_ref())
+                        && !path.is_empty()
+                        && matches.next().is_none()
+                    {
+                        work.session = Some(path.clone());
+                        store.commit_work(id, work.clone()).map_err(Fail::Tool)?;
+                    }
+                }
+                if work.requested_by != sender {
+                    return fail(work.receipt(id));
+                }
+                return Ok(OpenResult {
+                    held: Some(work.receipt(id)),
+                    ..Default::default()
+                });
+            };
+            self.mem().item_opens.insert(id.clone(), Flight::new());
+            Some(OpeningItem {
+                control: self,
+                id,
+                effect,
+            })
+        } else {
+            None
+        };
+        // A paired spawn waits on the network. Recheck the assigning chat under the bot lock after it returns.
+        let assignment = if paired_item {
+            drop(assignment);
+            None
+        } else {
+            assignment
+        };
+        let spawned = self
+            .host
+            .spawn(
+                &caller.tab_id,
+                &SpawnRequest {
+                    item_open: opening_item.as_ref().map(|open| open.effect.clone()),
+                    folder: if session_path.is_some() {
+                        None
+                    } else {
+                        args.folder.clone()
+                    },
+                    worktree: worktree_arg,
+                    device,
+                    session_path: session_path.clone(),
+                    restore_saved: session_path.is_some() && args.restore == Some(true),
+                    tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
+                    task,
+                    join: joined.is_some(),
+                },
+            )
+            .await;
+        self.opened_delete(&caller.tab_id, reservation);
+        let spawned = match spawned {
+            Ok(spawned) => spawned,
+            Err(Fail::FolderMissing { folder, saved }) => {
+                let (Some(reopen), Some(reopened)) = (args.reopen.as_deref(), &reopened) else {
+                    return Err(Fail::FolderMissing { folder, saved });
+                };
+                if reopen.is_empty() {
+                    return Err(Fail::FolderMissing { folder, saved });
+                }
+                return fail(self.folder_gone(
+                    &folder,
+                    saved.as_ref(),
+                    reopen,
+                    &reopened.path,
+                    reopened.device.as_deref(),
+                    Wanted::Reopen,
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        let tab_id = spawned.tab_id.clone();
+        if let Some(open) = &opening_item
+            && !self
+                .items()
+                .get(open.id)
+                .and_then(|item| item.work.as_ref())
+                .is_some_and(|work| {
+                    !work.released
+                        && work.effect_key == open.effect.effect_key
+                        && work.accepted_tab.as_ref() == Some(&tab_id)
+                })
+        {
+            return fail(
+                "The worker host did not confirm the reserved open; no first message was sent.",
+            );
+        }
+        let assignment = if paired_item {
+            let guard = self.bot_moves.lock().await;
+            if !owner
+                .as_deref()
+                .is_some_and(|bot| self.item_assigner(caller, bot))
+            {
+                return fail("The assigning bot chat changed during the paired open.");
+            }
+            Some(guard)
+        } else {
+            assignment
+        };
+        let worktree = spawned.worktree.clone();
+        let bot_spawn = match owner.as_deref() {
+            Some(id) => Some((
+                id,
+                self.record_bot_spawn(
+                    id,
+                    caller,
+                    &tab_id,
+                    target
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|host| host.id.as_str()),
+                    worktree
+                        .as_ref()
+                        .map(|tree| tree.path.as_str())
+                        .or(args.folder.as_deref())
+                        .unwrap_or(&caller.cwd),
+                )?,
+            )),
+            None => None,
+        };
+        drop(assignment);
+        // A session joined where it is open stays whoever's it was: never "opened by you".
+        if joined.is_none() {
+            self.opened_add(&caller.tab_id, &tab_id);
+        }
+        if let Some(key) = crate::agentctl::service::call_key()
+            && let Some(mut journal) = self.calls()
+            && let Err(error) = journal.note(&key, &tab_id)
+        {
+            eprintln!("[call-journal] opened tab not noted: {error}");
+        }
+        let set_up = self
+            .set_up(
+                caller,
+                args,
+                &tab_id,
+                &spawned.worktree,
+                spawned.prepared.as_deref(),
+                session_path.is_some(),
+                joined.as_deref(),
+                tag,
+                bot_spawn,
+            )
+            .await;
+        let error = match set_up {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        // A child that cannot be set up does not linger half-configured, nor does the worktree made for it.
+        self.opened_delete(&caller.tab_id, &tab_id);
+        self.mem().throwaway.remove(&tab_id);
+        let tab_device = self
+            .host
+            .state()
+            .tabs(&caller.tab_id)
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id))
+            .and_then(|tab| tab.device);
+        let Some(made) = worktree else {
+            // Closed in the background: the caller is not kept waiting for a tab that is going. The close starts
+            // here, before the open answers (its ask of the window or main's release is sent first, as the
+            // TypeScript's call ran to its first await), and goes on by itself.
+            let control = self.clone();
+            let (caller_id, closing_id) = (caller.tab_id.clone(), tab_id.clone());
+            let wait_ms = self.tuning.close_wait_ms;
+            let mut closing = Box::pin(async move {
+                let _ = control
+                    .close_tab(
+                        &caller_id,
+                        &closing_id,
+                        CloseHow {
+                            auto: false,
+                            expected_turn: None,
+                            wait_ms,
+                            cleared: false,
+                        },
+                    )
+                    .await;
+            });
+            tokio::select! {
+                biased;
+                () = &mut closing => {}
+                () = std::future::ready(()) => {
+                    tokio::spawn(closing);
+                }
+            }
+            return Err(error);
+        };
+        let message = error.message();
+        // Its worktree goes only once the tab is gone and its omp has exited (it works there until then): a tab
+        // still open (the window kept it, or it is slow to close) works there, so the worktree stays and is named.
+        let closed = self
+            .close_tab(
+                &caller.tab_id,
+                &tab_id,
+                CloseHow {
+                    auto: false,
+                    expected_turn: None,
+                    wait_ms: self.tuning.close_wait_ms,
+                    cleared: false,
+                },
+            )
+            .await
+            .unwrap_or(TabClose::Kept);
+        if closed != TabClose::Closed {
+            return Err(Fail::other(format!(
+                "{message} (its tab is still open, so its worktree {} and branch {} were kept)",
+                made.path, made.branch
+            )));
+        }
+        let removal = self
+            .host
+            .discard_worktree(&made.reference(), tab_device.as_deref())
+            .await
+            .ok()
+            .flatten();
+        if removal == Some(WorktreeRemoval::Removed) {
+            return Err(error);
+        }
+        Err(Fail::other(match removal {
+            Some(WorktreeRemoval::BranchKept) => format!(
+                "{message} (its worktree {} was removed; git kept the branch {})",
+                made.path, made.branch
+            ),
+            _ => format!(
+                "{message} (git kept its worktree {} and branch {}: something changed there or it is in use)",
+                made.path, made.branch
+            ),
+        }))
+    }
+
+    /// The part of `#openOne` that can fail once the tab exists: wait for it, set it up, send its first message.
+    #[allow(clippy::too_many_arguments)]
+    async fn set_up(
+        &self,
+        caller: &ControlTab,
+        args: &OpenOne,
+        tab_id: &str,
+        worktree: &Option<crate::agentctl::service::types::TabWorktree>,
+        prepared: Option<&str>,
+        reopened: bool,
+        joined: Option<&str>,
+        tag: Option<&str>,
+        bot_spawn: Option<(&str, bool)>,
+    ) -> R<OpenResult> {
+        self.when_ready(tab_id, &caller.tab_id, None).await?;
+        let mut send = self.open_commands(tab_id, &caller.tab_id);
+        if let Some((id, true)) = bot_spawn {
+            let state = self.host.state();
+            if let Some(tab) = state.tabs.iter().find(|tab| tab.tab_id == tab_id) {
+                let learned;
+                let path = match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
+                    Some(path) => Some(path),
+                    None => {
+                        let reply = send.send(json!({ "type": "get_state" })).await?;
+                        learned = response_data(&reply, "Reading the new worker's session file")?;
+                        learned.get("sessionFile").and_then(Value::as_str)
+                    }
+                };
+                if let Some(path) = path.filter(|path| !path.is_empty())
+                    && !self.bind_bot_spawn(id, caller, tab, path).await
+                {
+                    return Ok(OpenResult {
+                        error: Some("The worker's assignment changed during startup.".to_owned()),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let mut notes: Vec<String> = Vec::new();
+        // What sets the child up before its first message, each with what it does (for its error).
+        let mut setup: Vec<(&str, Value)> = Vec::new();
+        // Journaled in the child, so its main agent gets the worker contract (gui-bridge agent-control.ts) from its
+        // first turn on, across relaunches; a session the user opened (and reopened here) never carries it.
+        if let Some(joined) = joined {
+            notes.push(format!(
+                "joined: it is {joined}, so this tab views that one (no second omp, not your child)"
+            ));
+        } else if reopened {
+            notes.push("reopened".to_owned());
+        } else {
+            let from = if caller.title.is_empty() {
+                "another session"
+            } else {
+                &caller.title
+            };
+            let mut worker = json!({ "type": "agent_control_worker", "from": from });
+            if args.item.is_some() {
+                worker["managed"] = true.into();
+                if tab_id.starts_with("item-") {
+                    worker["itemTab"] = tab_id.into();
+                }
+            }
+            setup.push(("Marking the session as a worker", worker));
+        }
+        if let Some(wanted) = args.model.as_deref().filter(|model| !model.is_empty()) {
+            let model = self.resolve_model(&mut send, wanted).await?;
+            setup.push((
+                "Setting the model",
+                json!({ "type": "set_model", "provider": model.provider, "modelId": model.id }),
+            ));
+            notes.push(format!("model {}/{}", model.provider, model.id));
+        }
+        if let Some(worktree) = worktree {
+            notes.push(format!("worktree {}", worktree.branch));
+            // Made from the parent's HEAD (the default) it starts at where it lands: nothing to read.
+            let based = matches!(
+                &args.worktree,
+                Some(WorktreeArg::Spec(SpawnWorktree { base: Some(base), .. })) if base != "HEAD"
+            );
+            if based && !reopened && joined.is_none() {
+                notes.extend(self.starts_behind(&caller.tab_id, tab_id, worktree).await);
+            }
+        }
+        if let Some(prepared) = prepared.filter(|prepared| !prepared.is_empty()) {
+            notes.push(prepared.to_owned());
+        }
+        let message = args
+            .message
+            .as_deref()
+            .filter(|message| !message.is_empty());
+        // The first message as the child gets it: a goal's objective goes as stock's `set_goal`, which starts the
+        // objective turn itself; anything else as a prompt carrying its dispatch.
+        let mut first = message.map(|message| {
+            if args.mode.as_deref() == Some("goal") {
+                let prompt = caller.wrap_message(message, &caller.title, None);
+                return (
+                    None,
+                    json!({ "type": "set_goal", "objective": message, "message": prompt }),
+                );
+            }
+            let dispatch = self.mailbox.dispatch(tab_id);
+            let command = json!({
+                "type": "prompt",
+                "message": caller.wrap_message(
+                    &with_dispatch(message, Some(&dispatch), None),
+                    &caller.title,
+                    Some(&dispatch),
+                ),
+                "streamingBehavior": "followUp",
+            });
+            (Some(dispatch), command)
+        });
+        // Kept (send-outbox.json) before any of it goes out: a quit between this tab and its first message (an update's
+        // restart, 19 Nov 2026) left a child "not started", untitled and without its brief. The sweep then hands the
+        // setup and the message to the child's next omp once (`redeliver_sends`, `Owed::prompt`), after the relaunch.
+        let child = self
+            .host
+            .state()
+            .tabs(&caller.tab_id)
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id));
+        if bot_spawn.is_some() && child.as_ref().is_none_or(|tab| !tab.still_new_worker()) {
+            return Ok(OpenResult {
+                error: Some("The new worker's tab changed during startup.".to_owned()),
+                ..Default::default()
+            });
+        }
+        let mut receipt = None;
+        if let Some(id) = &args.item {
+            if !bot_spawn.is_some_and(|(bot, _)| self.item_assigner(caller, bot)) {
+                return fail("The assigning bot chat changed.");
+            }
+            let path = match child.as_ref().and_then(|tab| tab.session_path.clone()) {
+                Some(path) if !path.is_empty() => path,
+                _ => {
+                    let reply = send.send(json!({ "type": "get_state" })).await?;
+                    response_data(&reply, "Reading the managed worker's session")?
+                        .get("sessionFile")
+                        .and_then(Value::as_str)
+                        .filter(|path| !path.is_empty())
+                        .ok_or_else(|| {
+                            Fail::Tool("The managed worker has no saved address.".into())
+                        })?
+                        .to_owned()
+                }
+            };
+            let mut store = self.items();
+            let mut work = store
+                .get(id)
+                .filter(|item| item.is_open())
+                .and_then(|item| item.work.clone())
+                .filter(|work| {
+                    !work.released
+                        && work.accepted_tab.as_deref() == Some(tab_id)
+                        && child.as_ref().is_some_and(|tab| work.device == tab.device)
+                        && work.session.is_none()
+                        && Some(&work.requested_by) == caller.session_path.as_ref()
+                })
+                .ok_or_else(|| Fail::Tool("The item's reservation changed.".into()))?;
+            if work.device.is_some()
+                && let Some((_, command)) = &mut first
+            {
+                command["itemFirst"] = tab_id.into();
+            }
+            work.session = Some(path);
+            receipt = Some(work.receipt(id));
+            store.commit_work(id, work).map_err(Fail::Tool)?;
+        }
+        let kept = match (&self.send_outbox, &first, joined, message, child) {
+            (Some(outbox), Some((dispatch, command)), None, Some(message), Some(child)) => {
+                child.session_path.clone().map(|path| {
+                    let mark = dispatch
+                        .as_deref()
+                        .map_or_else(|| format!("open-goal:{tab_id}"), dispatch_mark);
+                    let mut entry = OutboxSend::new(
+                        mark,
+                        dispatch.as_deref().and_then(|d| d[1..].parse::<i64>().ok()),
+                        path,
+                        child.device.clone(),
+                        caller
+                            .session_path
+                            .clone()
+                            .unwrap_or_else(|| caller.tab_id.clone()),
+                        message.to_owned(),
+                        command["message"].as_str().unwrap_or(message).to_owned(),
+                        self.now(),
+                    );
+                    entry.from_device = caller.device.clone().filter(|device| !device.is_empty());
+                    entry.before = setup.iter().map(|(_, command)| command.clone()).collect();
+                    entry.goal = dispatch.is_none();
+                    (outbox, entry)
+                })
+            }
+            _ => None,
+        };
+        let steps = async {
+            if let Some((outbox, entry)) = &kept {
+                outbox.keep(entry.clone());
+            }
+            for (what, command) in &setup {
+                let answer = send.send(command.clone()).await?;
+                let result = response_data(&answer, what)?;
+                if command["managed"] == true && result["itemFence"] != 1 {
+                    return fail("The worker bridge does not support item fencing.");
+                }
+            }
+            self.host
+                .before_first_prompt(&OpenedChild {
+                    tab_id: tab_id.to_owned(),
+                    caller_tab_id: caller.tab_id.clone(),
+                    worktree: worktree.as_ref().map(|worktree| ChildWorktree {
+                        path: worktree.path.clone(),
+                        branch: worktree.branch.clone(),
+                    }),
+                    tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
+                })
+                .await?;
+            // Before its first message: a quick lookup may end before this call returns.
+            if args.throwaway == Some(true) {
+                self.mem().throwaway.insert(tab_id.to_owned());
+                notes.push(
+                    "throwaway: closed and deleted once its Result: ok answer reaches you"
+                        .to_owned(),
+                );
+            }
+            let Some((dispatch, command)) = &first else {
+                return Ok(());
+            };
+            // The omp it is handed to: that one holds it from now on, so the sweep never hands it there again.
+            let instance = match (&kept, dispatch) {
+                (Some((_, entry)), Some(_)) => self
+                    .host
+                    .sent_marks(tab_id, std::slice::from_ref(&entry.mark))
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|answer| sent_answer(&answer))
+                    .map(|answer| answer.instance),
+                _ => None,
+            }
+            .unwrap_or_else(|| format!("tab:{tab_id}"));
+            let answer = send.send(command.clone()).await?;
+            if dispatch.is_none() {
+                response_data(&answer, "Setting the goal")?;
+                notes.push("goal set".to_owned());
+            } else {
+                response_data(&answer, "Sending the first message")?;
+            }
+            if let Some((outbox, entry)) = &kept {
+                // A goal's entry holds no marker its journal could show: done once stock took it.
+                if entry.goal {
+                    outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
+                } else {
+                    outbox.handed(entry, &instance);
+                }
+            }
+            Ok::<(), Fail>(())
+        };
+        let done = match &kept {
+            Some((outbox, entry)) => {
+                outbox
+                    .lane(
+                        &receiver_key(&entry.session_path, entry.device.as_deref()),
+                        steps,
+                    )
+                    .await
+            }
+            None => steps.await,
+        };
+        if let (Err(_), Some((outbox, entry))) = (&done, &kept) {
+            // The open fails and its child goes: nothing is owed to it.
+            outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
+        }
+        done?;
+        Ok(OpenResult {
+            tab_id: tab_id.to_owned(),
+            error: None,
+            notes,
+            worktree: worktree.as_ref().map(|worktree| worktree.branch.clone()),
+            started: args.message.is_some(),
+            where_: None,
+            held: receipt,
+        })
+    }
+
+    /// How far a new worktree already starts behind where its branch lands (a `base` older than the parent's HEAD),
+    /// as an open note; none when it does not or its branch cannot be read (that never fails the open).
+    async fn starts_behind(
+        &self,
+        caller_tab_id: &str,
+        tab_id: &str,
+        worktree: &crate::agentctl::service::types::TabWorktree,
+    ) -> Option<String> {
+        let device = self
+            .host
+            .state()
+            .tabs(caller_tab_id)
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id))
+            .and_then(|tab| tab.device);
+        let facts = self
+            .host
+            .branch_facts(&worktree.reference(), device.as_deref())
+            .await
+            .ok()?;
+        (facts.commits_behind > 0).then(|| {
+            format!(
+                "the worktree starts {} commit{} behind {}",
+                facts.commits_behind,
+                if facts.commits_behind == 1 { "" } else { "s" },
+                facts.base_branch.as_deref().unwrap_or("the parent's HEAD")
+            )
+        })
+    }
+
+    /// `#openText`.
+    fn open_text(results: &[OpenResult]) -> String {
+        let mut lines: Vec<String> = results
+            .iter()
+            .map(|result| {
+                if let Some(receipt) = &result.held {
+                    return receipt.clone();
+                }
+                if result.tab_id.is_empty() {
+                    return format!(
+                        "Could not open a session: {}",
+                        result.error.as_deref().unwrap_or("undefined")
+                    );
+                }
+                format!(
+                    "Opened session {}{}{}. {}",
+                    result.tab_id,
+                    result
+                        .where_
+                        .as_ref()
+                        .map_or_else(String::new, |where_| format!(" in {where_}")),
+                    if result.notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", result.notes.join(", "))
+                    },
+                    if result.started {
+                        "It is working on your message.".to_owned()
+                    } else {
+                        format!(
+                            "It is idle; give it work with momo_session_send {{\"session\":\"{}\",\"message\":\"…\"}}.",
+                            result.tab_id
+                        )
+                    }
+                )
+            })
+            .collect();
+        let ids: Vec<&str> = results
+            .iter()
+            .filter(|result| !result.tab_id.is_empty() && result.held.is_none())
+            .map(|result| result.tab_id.as_str())
+            .collect();
+        if !ids.is_empty() && results.iter().any(|result| result.started) {
+            lines.push(format!(
+                "They report back to you with momo_report (done, question): end your turn and you are woken. To block now instead: momo_session_result {{\"sessions\":{},\"wait\":true}}.",
+                serde_json::to_string(&ids).unwrap_or_default()
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// `momo_session_open`: the `T.open` arm of `#dispatch`.
+    pub(in crate::agentctl::service) async fn open_tool(
+        &self,
+        caller: &ControlTab,
+        tabs: &[ControlTab],
+        args: OpenArgs,
+    ) -> R<String> {
+        let OpenArgs {
+            sessions,
+            show,
+            single,
+        } = args;
+        if sessions.is_some() && single.item.is_some() {
+            return fail("Give each worker its own item in sessions[].");
+        }
+        let mut items = sessions.unwrap_or_else(|| vec![single]);
+        // From a bot's chat: an open names the item it works on, and takes the bot's model unless it names one.
+        let bot = self
+            .bot_of_folder(&caller.cwd)
+            .filter(|_| caller.device.is_none());
+        let mut addressed = std::collections::HashSet::new();
+        for item in &mut items {
+            if let Some(key) = item.item.as_deref() {
+                let Some(bot) = &bot else {
+                    return fail("item works only from a bot's chat.");
+                };
+                let store = self.items();
+                let found = store.write_address(&bot.id, key).map_err(Fail::Tool)?;
+                if !found.visible_at(self.now()) {
+                    return fail(format!(
+                        "No item \"{key}\" of the bot {}. momo_item {{\"action\":\"list\"}} lists them.",
+                        bot.name
+                    ));
+                }
+                if !addressed.insert(found.id.clone()) {
+                    return fail(
+                        "Give each worker a different item; the same item cannot open two workers.",
+                    );
+                }
+                item.item = Some(found.id.clone());
+            }
+            if item.reopen.is_none()
+                && item.model.as_deref().is_none_or(str::is_empty)
+                && let Some(model) = bot.as_ref().and_then(|bot| bot.model.clone())
+            {
+                item.model = Some(model);
+            }
+            if let Some(bot) = &bot
+                && bot_worktree(&bot.folder, item)
+            {
+                item.worktree = Some(WorktreeArg::Flag(true));
+            }
+        }
+        let results = self
+            .open_many(caller, tabs, &items, show.as_deref(), None)
+            .await?;
+        for (item, result) in items.iter().zip(&results) {
+            if let Some(key) = item.item.as_deref()
+                && !result.tab_id.is_empty()
+            {
+                self.link_opened(caller, key, &result.tab_id)?;
+            }
+        }
+        let text = Self::open_text(&results);
+        if results
+            .iter()
+            .all(|result| result.tab_id.is_empty() && result.held.is_none())
+        {
+            return fail(text);
+        }
+        Ok(text)
+    }
+
+    /// `openSessions`: the programmatic open (Autopilot): the same path as the tool, with a tag the tool never sets.
+    pub async fn open_sessions(
+        &self,
+        caller_tab_id: &str,
+        sessions: Vec<OpenOne>,
+        tag: Option<String>,
+    ) -> R<Vec<String>> {
+        let Some(tabs) = self.host.state().tabs(caller_tab_id) else {
+            return fail("This session's tab is gone.");
+        };
+        let Some(caller) = tabs.iter().find(|tab| tab.tab_id == caller_tab_id) else {
+            return fail("This session's tab is gone.");
+        };
+        Ok(self
+            .open_many(caller, &tabs, &sessions, None, tag.as_deref())
+            .await?
+            .into_iter()
+            .map(|entry| entry.tab_id)
+            .collect())
+    }
+
+    /// `#ensureStarted`: a tab that has no omp yet is started and waited for; a stopped one is the user's to restart.
+    pub(in crate::agentctl::service) async fn ensure_started(
+        &self,
+        target: &ControlTab,
+        caller_tab_id: &str,
+    ) -> R<()> {
+        if target.status.is_up() {
+            return Ok(());
+        }
+        use crate::agentctl::service::types::TabStatus;
+        if matches!(target.status, TabStatus::Error | TabStatus::Exited) {
+            let why = target
+                .failure
+                .as_deref()
+                .filter(|failure| !crate::agentctl::service::js::trim(failure).is_empty())
+                .map_or_else(String::new, |failure| {
+                    format!(": {}", one_line(failure, 300))
+                });
+            return fail(format!(
+                "{} is stopped ({}{why}); the user has to restart it.",
+                label(target),
+                target.status.as_str()
+            ));
+        }
+        if target.status == TabStatus::Asleep {
+            self.host.start(&target.tab_id);
+        }
+        self.when_ready(&target.tab_id, caller_tab_id, None).await
+    }
+}
+
+impl OpenCommand<'_> {
+    /// Why the child can answer nothing any more, or None while it lives.
+    fn ended(&self) -> Option<String> {
+        use crate::agentctl::service::types::TabStatus;
+        let tab = self
+            .control
+            .host
+            .state()
+            .tabs(self.caller_tab_id)
+            .and_then(|tabs| tabs.into_iter().find(|entry| entry.tab_id == self.tab_id));
+        let Some(tab) = tab else {
+            return Some("The new session's tab closed before it was set up.".to_owned());
+        };
+        (tab.status == TabStatus::Exited || (tab.status == TabStatus::Error && !tab.session_held))
+            .then(|| start_failure(&tab))
+    }
+
+    /// The command's answer, however long the child takes; a child that ended answers with why.
+    async fn answer_of(&self, command: &Value) -> R<RpcResponse> {
+        let answer = self
+            .control
+            .host
+            .command(self.tab_id, command, Deadline::None);
+        tokio::pin!(answer);
+        loop {
+            // The answer first: main's answers and snapshots reach the core in the order main saw them, so an answer
+            // main had before the tab's status changed wins the race, as the TypeScript's `Promise.race` gave it.
+            tokio::select! {
+                biased;
+                settled = &mut answer => {
+                    return match settled {
+                        Ok(response) => Ok(response),
+                        // An omp that died answers nothing more: its tab's status says so.
+                        Err(error) => match self.ended() {
+                            Some(why) => Ok(RpcResponse::refused(why)),
+                            None => Err(error),
+                        },
+                    };
+                }
+                () = self.control.host.next_change(self.control.tuning.poll_ms) => {
+                    if let Some(why) = self.ended() {
+                        // The TypeScript sent the command and only then began to wait: a status main set while it took
+                        // the command (a refusal says the tab is not ready, the tab reads `error` at that moment) was
+                        // no change to it. Main writes its answers and snapshots in the order it settles them, so one
+                        // round trip shows whether main had already answered: then the answer counts, as it did.
+                        let _ = self.control.host.fresh().await;
+                        tokio::select! {
+                            biased;
+                            settled = &mut answer => {
+                                if let Ok(response) = settled {
+                                    return Ok(response);
+                                }
+                            }
+                            () = std::future::ready(()) => {}
+                        }
+                        return Ok(RpcResponse::refused(why));
+                    }
+                }
+            }
+        }
+    }
+
+    /// One command of the open, sent again while the child is briefly not ready.
+    pub async fn send(&mut self, command: Value) -> R<RpcResponse> {
+        let tuning = &self.control.tuning;
+        loop {
+            let response = self.answer_of(&command).await?;
+            if response.success {
+                return Ok(response);
+            }
+            let said = response
+                .error
+                .clone()
+                .unwrap_or_else(|| "No answer".to_owned());
+            let because = |why: Option<String>| match why {
+                Some(why) if !why.is_empty() && why != said => {
+                    RpcResponse::refused(format!("{said}. {why}"))
+                }
+                _ => response.clone(),
+            };
+            if !matches!(
+                response.code.as_deref(),
+                Some("sidecar_not_ready" | "sidecar_not_connected")
+            ) {
+                return Ok(because(self.ended()));
+            }
+            let until = *self.until.get_or_insert_with(|| {
+                Instant::now() + Duration::from_millis(tuning.open_ready_retry_ms)
+            });
+            if Instant::now() >= until {
+                return Ok(because(self.ended()));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            self.control
+                .host
+                .next_change(left.as_millis().min(u128::from(tuning.open_ready_pause_ms)) as u64)
+                .await;
+            if let Err(error) = self
+                .control
+                .when_ready(self.tab_id, self.caller_tab_id, Some(until))
+                .await
+            {
+                return Ok(because(error.is_tool().then(|| error.message())));
+            }
+        }
+    }
+}
+
+/// Whether a bot's open of `one` (from a chat in `bot_folder`) gets a worktree of its own (Orca's `bot-preamble.ts:74`,
+/// `--worktree new-child`): a fresh session on this computer whose folder is a project in a git checkout (it or a
+/// folder above it holds `.git`), unless the bot said `worktree` itself.
+fn bot_worktree(bot_folder: &str, one: &OpenOne) -> bool {
+    one.worktree.is_none()
+        && one.reopen.is_none()
+        && one.device.is_none()
+        && one.folder.as_deref().is_some_and(|folder| {
+            folder != bot_folder
+                && Path::new(folder)
+                    .ancestors()
+                    .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        })
+}
+
+#[cfg(test)]
+mod bot_worktree_tests {
+    use super::bot_worktree;
+    use crate::agentctl::service::types::{OpenOne, WorktreeArg};
+
+    #[test]
+    fn a_bots_code_work_in_a_git_project_opens_in_a_worktree_unless_it_says_otherwise() {
+        let root = std::env::temp_dir().join(format!("bot-worktree-{}", std::process::id()));
+        let project = root.join("repo");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        let open = |folder: &std::path::Path| OpenOne {
+            folder: Some(folder.to_string_lossy().into_owned()),
+            ..OpenOne::default()
+        };
+        assert!(bot_worktree("/bots/ada", &open(&project)));
+        assert!(bot_worktree("/bots/ada", &open(&project.join("src"))));
+        assert!(!bot_worktree("/bots/ada", &open(&root.join("plain"))));
+        assert!(!bot_worktree("/bots/ada", &OpenOne::default()));
+        let said = OpenOne {
+            worktree: Some(WorktreeArg::Flag(false)),
+            ..open(&project)
+        };
+        assert!(!bot_worktree("/bots/ada", &said));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

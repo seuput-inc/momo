@@ -1,0 +1,2334 @@
+/**
+ * Sidecar lifecycle manager: main's client of a tab's lane in the core (`native/momo/crates/core/src/sidecar`, which
+ * spawns the system `omp --mode rpc-ui` with the gui-bridge extension, owns its stdio and bridge socket and handles
+ * ready, restart and stop) and the mirror of what the lane says. Main keeps how a spawn is made, the routing of
+ * frames to the EventBatcher and the pool's events, and the GUI-side commands (src/main/local) it answers in-process.
+ */
+
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { basename } from "node:path";
+import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
+import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gui-bridge/modes/auto-title-contracts";
+import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
+import { JUDGE_ASSIST_SET } from "../../resources/gui-bridge/modes/judge-assist-contracts";
+import type { NextPromptSettings } from "../../resources/gui-bridge/modes/next-prompt-contracts";
+import type { UserProfile } from "../../resources/gui-bridge/modes/user-profile-contracts";
+import type { PromptOriginEnv } from "../../resources/gui-bridge/prompt-origin-contracts";
+import type { AccountRotationMode } from "../shared/account-rotation";
+import type { AgentBrowser } from "../shared/default-browser";
+import type { IpcAgentBackendId } from "../shared/ipc-types";
+import { parseModelRestoreFailure } from "../shared/model-restore";
+import type {
+	AgentSessionEvent,
+	RpcCommand,
+	RpcResponse,
+	SidecarStatus,
+	SidecarStatusPayload,
+} from "../shared/rpc-types";
+import { BTW_FRAME_TYPES, LIVE_FRAME_TYPES } from "../shared/rpc-types";
+import type { RpcTurnEdits } from "../shared/turn-edits";
+import { AGENT_CONTROL_DEFINITIONS } from "./agent-control/tools";
+import { isNoModelBootFailure } from "./boot-model";
+import { withoutControlEnv } from "./control-socket/env";
+import { CoreError, core } from "./core/process";
+import { desktopExitReceipt } from "./desktop-slot-exit";
+import { EventBatcher } from "./event-batcher";
+import { withoutFrameBookkeeping } from "./frame-bookkeeping";
+import { localHandlerFor, runLocalCommand } from "./local";
+import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
+import { nativeBinPath } from "./native-bin";
+import {
+	type BuiltinLaunch,
+	type OmpLaunch,
+	ompArgs,
+	type SessionOpen,
+	type SessionSettings,
+	sessionEnv,
+	sessionPath,
+	withCreditSpendRuns,
+	withoutSessionEnv,
+} from "./omp-launch";
+import { ompLogTail } from "./omp-log-tail";
+import { OMP_TELEMETRY_OFF, type OmpResolution, ompBunDefaults, ompPathEnv } from "./omp-runtime";
+import { VISUALIZE_DEFINITION } from "./preview/visuals";
+import { createLinkEventDecoder } from "./remote/link-events";
+import { RpcClient, RpcTimeoutError } from "./rpc-client";
+import type { SessionProcesses, SessionProcessHandle } from "./session-processes";
+import type { DesktopSlotProcess } from "./sidecar-types";
+import { tookStep } from "./slow-steps";
+import { needsShell, spawnArgs, spawnCommand } from "./spawn";
+import { TERMINAL_READ_DEFINITION } from "./terminal/agent-tool";
+
+/** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
+const LOCAL_SEND_TIMEOUT_MS = 120_000;
+const GUI_BRIDGE_COMMANDS: Record<string, true> = {
+	get_advisor_stats: true,
+	get_checkout_peers: true,
+	get_autopilot: true,
+	get_directories: true,
+	regenerate_session_title: true,
+	abort_maintenance: true,
+	get_force_tool: true,
+	get_context_report: true,
+	preview_share_session: true,
+	get_copy_targets: true,
+	get_last_link: true,
+	get_settings_schema: true,
+	get_model_role_metadata: true,
+	get_model_setup_facts: true,
+	get_session_spend: true,
+	get_recent_models: true,
+	get_next_prompt: true,
+	worktree_lifecycle_settings: true,
+};
+const QUEUE_COMMANDS: Record<string, true> = {
+	get_queue: true,
+	queue_remove: true,
+	queue_clear: true,
+	queue_edit: true,
+	queue_move: true,
+	dequeue: true,
+	queue_take_held: true,
+	queue_hold: true,
+};
+/** A request the core answers when it is done (the longest a timer may be set for): the call has no deadline of its own. */
+const NO_DEADLINE_MS = 2 ** 31 - 1;
+/** The lane's own deadline of a bridge request, and what main's wait for its answer sits behind it. */
+const CORE_ANSWER_SLACK_MS = 10_000;
+/**
+ * How long a started omp may stay silent before its tab says so. Stock omp answers `get_state` within seconds; past this
+ * the tab reads `starting` with `slow` and the omp's stderr tail, its place in the start queue goes to the next tab, and
+ * the omp is still waited for. A live omp is never stopped or failed for being slow (the owner's rule, 9 Nov 2026: the
+ * 45 s stop-and-retry of 0.119.7 killed every omp of a MacBook before it could answer); only Restart stops it.
+ */
+const START_SLOW_MS = 20_000;
+/** How long a recovering tab's start may wait on its resolve before the inputs it still waits on are logged. */
+const RECOVERY_SLOW_MS = 30_000;
+/**
+ * How long a start waits on one input it resolves (omp, the proxy, the login shell's environment, the built-in
+ * extensions, the browsers) before it goes on as if that input had failed, logged (`reportStartInput`). Each is
+ * seconds at most when it works (the login shell's probe has 4 s); past `RECOVERY_SLOW_MS`, so a recovering tab's
+ * `resolve-slow` line still names what it waits on first.
+ */
+const START_INPUT_MS = 45_000;
+/**
+ * How long after a lost core a tab may go without a new omp before the person and its opener are told (once). Every
+ * input of the start is bounded (`START_INPUT_MS`), the start queue holds a place 15 s, and the session's owner is
+ * waited for 60 s: past three minutes something no bound covers holds the tab.
+ */
+const RECOVERY_NOTICE_MS = 180_000;
+
+/** A step of a tab's way back after a lost core (`SidecarOptions.reportRecovery`). */
+export type LaneRecoveryStep = "lane-lost" | "resolve-slow" | "resolved" | "launch" | "spawned" | "ready" | "stuck";
+
+/**
+ * The environment a spawn gets, as node's `spawn` hands it to the child: values that are undefined are left out and,
+ * on Windows, where names are case-insensitive, the first of a name's spellings in sorted order is the only one.
+ */
+function childEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+	const out: Record<string, string> = {};
+	const seen = new Set<string>();
+	for (const key of Object.keys(env).sort()) {
+		if (process.platform === "win32") {
+			const name = key.toUpperCase();
+			if (seen.has(name)) continue;
+			seen.add(name);
+		}
+		const value = env[key];
+		if (value !== undefined) out[key] = value;
+	}
+	return out;
+}
+
+/** `ctx.send` over the stock path: resolves with `response.data`, rejects with `response.error`. */
+function stockSender(client: RpcClient, timeoutMs: number): LocalCommandContext["send"] {
+	return async <T>(command: { type: string; [k: string]: unknown }): Promise<T> => {
+		// GUI-side handlers speak stock command names; RpcCommand only types the renderer's set.
+		const stockCommand = command as RpcCommand;
+		const response = await client.stock(stockCommand, timeoutMs);
+		if (!response.success) throw new Error(response.error);
+		// The caller names the stock response shape it asked for.
+		return response.data as T;
+	};
+}
+
+/** Event types routed to the EventBatcher. Hoisted: one lookup table for the
+ * process, not one allocation per frame. */
+const AGENT_EVENT_TYPES: Record<string, true> = {
+	agent_start: true,
+	agent_end: true,
+	turn_start: true,
+	turn_end: true,
+	message_start: true,
+	message_update: true,
+	message_end: true,
+	tool_execution_start: true,
+	tool_execution_update: true,
+	tool_execution_end: true,
+	auto_compaction_start: true,
+	auto_compaction_end: true,
+	manual_compaction_start: true,
+	manual_compaction_end: true,
+	auto_retry_start: true,
+	auto_retry_end: true,
+	retry_fallback_applied: true,
+	retry_fallback_succeeded: true,
+	model_changed: true,
+	ttsr_triggered: true,
+	todo_reminder: true,
+	todo_auto_clear: true,
+	irc_message: true,
+	notice: true,
+	thinking_level_changed: true,
+	goal_updated: true,
+	// The bridge's goal time limit (modes/goal.ts): the renderer toasts it, main pauses (sidecar-factory.ts).
+	goal_time_limit_reached: true,
+	// The bridge's autopilot status (modes/autopilot.ts), overlaid by main's coordinator first (`frameTransform`).
+	// Its other frames (`autopilot_cycle_end`, `autopilot_stop_requested`, `autopilot_settled`) are for main only:
+	// they leave through `frame` and reach no window.
+	autopilot_update: true,
+	// The built-in prompt suggestions (bridge modes/next-prompt.ts): candidates, and the feature's state/availability.
+	next_prompt_update: true,
+	next_prompt_config: true,
+	// The other live sessions in this session's worktree or repository (modes/checkout-peers.ts): the board's row.
+	checkout_peers: true,
+	queue_update: true,
+	token_rate: true,
+	// The main loop's provider request went out / was answered (bridge turn-stages.ts): the working cue's model wait.
+	model_request: true,
+	read_group_metadata: true,
+};
+
+/**
+ * Stock frame type → the event that re-emits the frame itself (pool wiring,
+ * remote hosts). Every frame also goes out as `frame`; `ready`, `response`,
+ * `available_commands_update` (emits its `commands`) and the batched agent
+ * events are dispatched on their own.
+ */
+const FRAME_EVENTS: Record<string, string> = {
+	extension_ui_request: "extensionUi",
+	host_tool_call: "hostToolCall",
+	host_uri_request: "hostUriRequest",
+	subagent_lifecycle: "subagentFrame",
+	subagent_progress: "subagentFrame",
+	subagent_event: "subagentFrame",
+	model_catalog_update: "modelCatalogUpdate",
+	config_update: "configUpdate",
+	prompt_result: "promptResult",
+	session_settled: "sessionSettled",
+	command_output: "commandOutput",
+	session_info_update: "sessionInfoUpdate",
+	extension_error: "extensionError",
+	...Object.fromEntries([...LIVE_FRAME_TYPES].map(type => [type, "liveFrame"])),
+	...Object.fromEntries(Object.keys(BTW_FRAME_TYPES).map(type => [type, "btwFrame"])),
+};
+
+/**
+ * Frames that settle a run: the pool turns them into the tab's status, which a window reads as the run's end. Agent
+ * events batched before one leave first, so a window has the run's agent_end (and its committed messages) by then.
+ */
+const RUN_SETTLE_FRAMES: Record<string, true> = { prompt_result: true, session_settled: true };
+
+type Frame = Record<string, unknown>;
+
+/** The live session's identity as last reported by `get_state`. */
+export interface SidecarSessionIdentity {
+	sessionId?: string;
+	sessionFile?: string;
+	/** The session's name; read only when the id changes, since a rename arrives as session_info_update. */
+	sessionName?: string;
+}
+
+/** Host-only. The receiver rechecks immediately before an effect, after any asynchronous work. */
+export interface BotCallSource {
+	recheck(): Promise<string | null>;
+}
+
+export interface SidecarOptions {
+	/** Resolves the system omp (path + version gate); consulted on every start(). */
+	omp: () => Promise<OmpResolution>;
+	/** The gui-bridge extension directory. Absent: no `-e`, no bridge (tests). */
+	bridgeDir?: string;
+	wslProject?: {
+		profile: string;
+		bridgeDir: string;
+		choiceCwd?: string;
+		tabTag: string;
+		parent?: string;
+		parentUnknown?: true;
+		resumePending?: true;
+	};
+	wslFallbackText?: (reason: "notRegistered" | "notReady" | "noAuth" | "unavailable") => string;
+	/** Recomputes host-specific launch options (such as `wslProject` / `wslFallbackText`) whenever the backend changes. */
+	recomputeHostOptions?: (
+		backend: IpcAgentBackendId | undefined,
+	) => Pick<SidecarOptions, "wslProject" | "wslFallbackText">;
+	/**
+	 * Optional async initial-backend resolver for unspecified fresh local tabs created before machine
+	 * setup's first backend detection finishes (prevents pinning CLI-only first runs to OMP).
+	 */
+	resolveInitialBackend?: () => Promise<IpcAgentBackendId | undefined>;
+	/** Optional app-only MCP root, resolved before a spawn; never touches stock config. */
+	builtinMcp?: () => Promise<BuiltinLaunch>;
+	/** Whether the Momo control tools are registered with the GUI's host tools (Settings switch); default off. */
+	hostTools?: () => boolean;
+	cwd: string;
+	/** Only the dedicated, local Bots opener supplies this grant. Never a renderer launch option. */
+	botChatId?: string;
+	botChatPort?: number;
+	botChatSessionPath?: string;
+	extraFlags?: string[];
+	/** Fresh GUI tabs must not inherit the CLI's persistent autoResume setting. */
+	fresh?: boolean;
+	/** Execution backend for this tab; omitted defaults to stock OMP in Rust `sidecar.open`. */
+	backend?: IpcAgentBackendId;
+	/** Backend-neutral resume handle persisted across hibernation and restarts. */
+	resumeHandle?: unknown;
+	/** Optional model identifier for non-OMP backends. */
+	model?: string;
+	/** Optional Direct LLM API configuration when `backend` is `direct_api`. */
+	directApi?: unknown;
+	/**
+	 * Session kind: "agent" (default) or "chat" (a conversation outside any
+	 * project). Both spawn the same argv with omp's full tool set; omp itself
+	 * has no notion of the kind, so the GUI records chat sessions in its own
+	 * metadata (session-kinds.ts) for the sidebar's Chats section.
+	 */
+	kind?: "agent" | "chat";
+	/**
+	 * Resolves proxy env vars (PI_PROXY / HTTPS_PROXY / …) injected at spawn —
+	 * the GUI proxy pref or the macOS system proxy. Finder-launched apps have
+	 * no shell env, so without this a proxy-only network (e.g. codex's
+	 * chatgpt.com backend behind a firewall) hangs every provider request.
+	 * Called on every start()/restart(); crash-loop respawns reuse the last
+	 * result. Resolution failure degrades to no proxy env, never a spawn block.
+	 */
+	proxyEnv?: () => Promise<Record<string, string>>;
+	/**
+	 * Resolves the login-shell PATH overlay injected at spawn. Finder-launched
+	 * apps inherit launchd's bare PATH, so agent-spawned tools configured by
+	 * bare name (MCP servers, CLI helpers) die with ENOENT while the terminal
+	 * TUI works. Same point-of-use pattern as proxyEnv: called on every
+	 * start()/restart(), failure degrades to the inherited PATH.
+	 */
+	shellEnv?: () => Promise<Record<string, string>>;
+	/**
+	 * Waits until no other live omp owns the stored session this start opens (session-free.ts): one that still owns it
+	 * would make the new omp move the session to another file. `owned` (still held when the wait ran out) opens
+	 * nothing: the tab is `error` with `sessionOwnedText`, and Restart waits again. Absent (tests): no wait.
+	 */
+	sessionFree?: (sessionPath: string) => Promise<"free" | "owned">;
+	/** The localized reason a start gave up on a session another omp holds. */
+	sessionOwnedText?: () => string;
+	/**
+	 * The reply language's English name (`Korean`; the Settings choice, else the
+	 * device language), passed to omp as `OMP_GUI_REPLY_LANGUAGE` for the
+	 * gui-bridge's reply-language instruction. Same point-of-use pattern as
+	 * proxyEnv: read on every spawn, and by `syncReplyLanguage()` for the live
+	 * session. Undefined: no instruction.
+	 */
+	replyLanguage?: () => string | undefined;
+	/**
+	 * The browser agents use (`ego` or `builtin`: the Default browser pref met with whether ego-browser is
+	 * installed), passed to omp as `OMP_GUI_BROWSER` for the gui-bridge's browser section. Resolved on every
+	 * `start()` (a restart after an exit reuses it) and by `syncDefaultBrowser()` for the live session. Absent: no
+	 * variable, the section stays off.
+	 */
+	defaultBrowser?: () => Promise<AgentBrowser> | AgentBrowser;
+	defaultBrowserFallback?: () => AgentBrowser | undefined;
+	/**
+	 * ego-browser's folder when it is installed (null when not): added to the session's PATH, since the browser
+	 * section has agents run a bare `ego-browser` and it is also found where the login shell's PATH may not look
+	 * (`~/.local/bin`). Added whatever the choice, so a live switch to ego-browser finds it too.
+	 */
+	egoBrowserDir?: () => Promise<string | null>;
+	/**
+	 * Settings › General › Profile (how the agent addresses the user, their
+	 * development experience), passed to omp as JSON in `OMP_GUI_USER_PROFILE`
+	 * and pushed by `syncUserProfile()` (same point-of-use pattern as
+	 * replyLanguage). Absent or empty: no profile section.
+	 */
+	userProfile?: () => UserProfile;
+	/**
+	 * The prompt-suggestion switches (prefs `nextPromptSuggestions`,
+	 * `nextPromptInline`), passed to omp as JSON in `OMP_GUI_NEXT_PROMPT` on
+	 * every spawn and pushed by `syncNextPrompt()` (same point-of-use pattern as
+	 * replyLanguage). Absent: the bridge's default (on).
+	 */
+	nextPrompt?: () => NextPromptSettings;
+	/**
+	 * The automatic-title switches (prefs `autoTitle`, `autoTitleEvolve`), passed to omp as JSON in
+	 * `OMP_GUI_AUTO_TITLE` on every spawn and pushed by `syncAutoTitle()` (same point-of-use pattern as
+	 * nextPrompt). The spawn adds `suppressed`, read from the environment omp is started with.
+	 * Absent: the bridge's default (on).
+	 */
+	autoTitle?: () => AutoTitleSettings;
+	/**
+	 * Whether judge-model assists are on (pref `judgeAssist`, default on), passed as `OMP_GUI_JUDGE_ASSIST` ("0" or
+	 * "1") on every spawn and pushed by `syncJudgeAssist()`. The bridge still asks the judge only while stock's
+	 * `hasNativeJudge` holds. Absent: the bridge's default (on).
+	 */
+	judgeAssist?: () => boolean;
+	/**
+	 * The paired device a host tab runs for (and this host's name), passed as
+	 * JSON in `OMP_GUI_PROMPT_ORIGIN`: the bridge journals it per user message
+	 * (prompt-origin.ts). Absent for this machine's own tabs.
+	 */
+	promptOrigin?: PromptOriginEnv;
+	/**
+	 * What this tab's omp is told about the control socket (`controlEnvFor`, src/main/control-socket/env.ts): this
+	 * computer's own tabs get its address, a tab run for a paired device or the phone page only `MOMO_CONTROL_OFF`.
+	 * Read on every spawn. Absent: nothing.
+	 */
+	controlEnv?: () => Record<string, string>;
+	/** Pool's tab id, not this process's private lane id. */
+	itemWorkerTab?: string;
+	itemWorkerPeer?: string;
+	itemsFile?: string;
+	/**
+	 * The delegation strength this tab starts with (prefs `delegationMode`, the
+	 * composer chip's last choice), passed as `OMP_GUI_DELEGATION` on every
+	 * spawn; a live change goes straight to the tab's bridge. Absent or
+	 * `default`: the user's own task settings.
+	 */
+	delegation?: () => DelegationMode;
+	/**
+	 * The Settings › Models & providers account-rotation mode, passed to omp as
+	 * `OMP_GUI_ACCOUNT_ROTATION` and pushed by `syncAccountRotation()` (same
+	 * point-of-use pattern as replyLanguage). Absent: stock selection.
+	 */
+	accountRotation?: () => AccountRotationMode;
+	/** The even-rotation ledger every local omp shares (`OMP_GUI_ACCOUNT_ROTATION_STATE`). */
+	accountRotationLedger?: string;
+	/**
+	 * Settings › Models & accounts › Credit use (prefs `creditSpend`, default off), passed as `OMP_GUI_CREDIT_SPEND` on
+	 * every spawn and pushed by `syncCreditSpend()`. Absent: the bridge's default (off).
+	 */
+	creditSpend?: () => boolean;
+	/** The Momo model-role picks every local omp shares (`OMP_GUI_MOMO_ROLES`, momo-role-contracts.ts). */
+	momoRolesFile?: string;
+	/**
+	 * The flags the tab cwd's launch profile adds (`launchFlags` of the core's prefs), read at every spawn. Absent: no
+	 * profile flags, and no prefs file is touched.
+	 */
+	launchFlags?: (cwd: string) => string[];
+	/** How long a closed tab's omp gets to end on its own (stdin closed) before its stop's SIGTERM; 0 or absent: none. */
+	gracefulStopMs?: () => number;
+	/**
+	 * Rewrites a frame before anything sees it (Autopilot's coordinator adds the children and the ship queue to
+	 * `autopilot_update`). Must be synchronous and return a frame of the same type.
+	 */
+	frameTransform?: (frame: Record<string, unknown>) => Record<string, unknown>;
+	/**
+	 * Persists a crash report (reason + stderr tail) for post-mortem diagnosis.
+	 * Same point-of-use injection as `proxyEnv`/`shellEnv`: the real
+	 * implementation is `writeRuntimeLog`, which resolves its path through
+	 * Electron's `app`, so the manager must keep working without it.
+	 */
+	reportFailure?: (report: SidecarFailureReport) => void;
+	/** Logs a start that has not answered after `START_SLOW_MS`, with what it said so far; once per spawn. */
+	reportSlowStart?: (report: SlowStartReport) => void;
+	/**
+	 * Each step of the tab's way back after the core that ran its lane ended (source `core-loss`): `lane-lost`, then
+	 * `resolve-slow` (what the start still waits on after `RECOVERY_SLOW_MS`), `resolved`, `launch` and `spawned`, each
+	 * with how long since the loss. Nothing is reported outside a recovery.
+	 */
+	reportRecovery?: (step: LaneRecoveryStep, details: Record<string, string | number | boolean>) => void;
+	/** The last lines omp `pid` wrote to its own log (default `ompLogTail`; tests inject). */
+	readOmpLog?: (pid: number, spawnedAt: Date) => Promise<string[]>;
+	/** The core could not lower its child's scheduling priority; the spawn still succeeded. */
+	reportPriorityFailure?: (reason: string) => void;
+	/**
+	 * A catalog `provider/model` selector for `runtime` (src/main/boot-model.ts).
+	 * Absent: a spawn that exits for lack of a usable model just crash-loops.
+	 */
+	bootModel?: (runtime: OmpRuntime) => Promise<string>;
+	/**
+	 * The app's one queue of omp starts (the core's, `sidecar/queue.rs`: two at once, a place held 15 s at most). Present:
+	 * this tab's starts go through it, and a field here reconfigures it for the starts after (tests). Absent (tests):
+	 * every start goes at once.
+	 */
+	startQueue?: { startsAtOnce?: number; startSlotCapMs?: number };
+	/** The file that names the omps the app runs for the next launch's reap (`omp-processes.ts`); the lane writes it. Absent (tests): none kept. */
+	ledgerFile?: string;
+	/** The journal of the person's queued messages (`<userData>/held-queue.json`, core `sidecar/held_queue.rs`); the lane writes it. Absent (tests): kept in memory. */
+	heldQueueFile?: string;
+	/** How long `agent_end` (and every frame behind it) may wait for its entry ids (the lane's default: 5 s). */
+	entryIdTimeoutMs?: number;
+	/** Test seam, the lane's clocks: `stopGraceMs`, `killWaitMs`, `stderrDrainMs`, `restartDelaysMs`. */
+	tuning?: { stopGraceMs?: number; killWaitMs?: number; stderrDrainMs?: number; restartDelaysMs?: number[] };
+	/**
+	 * Whose the processes this tab's omps start are (`session-processes.ts`): the tab's tag goes into every spawn's
+	 * environment, and what still carries it ends once the tab is disposed. Absent (tests): no tag.
+	 */
+	sessionProcesses?: Pick<SessionProcesses, "open">;
+	/** How long a started omp may stay silent before its tab reads slow (`START_SLOW_MS`; tests shorten it). */
+	startSlowMs?: number;
+	/** How long a recovering start may wait on its resolve before `resolve-slow` (`RECOVERY_SLOW_MS`; tests shorten it). */
+	recoverySlowMs?: number;
+	/** How long a start may wait on one input it resolves before it goes on without it (`START_INPUT_MS`; tests shorten it). */
+	startInputMs?: number;
+	/** Logs an input a start went on without, past `START_INPUT_MS` (source `omp-start-input`). */
+	reportStartInput?: (input: string, details: Record<string, string | number | boolean>) => void;
+	/** How long after a lost core a tab without a new omp is told (`RECOVERY_NOTICE_MS`; tests shorten it). */
+	recoveryNoticeMs?: number;
+	/**
+	 * A tab the core's loss took is not ready `RECOVERY_NOTICE_MS` later; once per loss. Answers the message the tab's
+	 * status shows meanwhile (an `error` with Restart), or nothing.
+	 */
+	onRecoveryStuck?: (stuck: RecoveryStuck) => string | undefined;
+}
+
+/** A tab not ready `RECOVERY_NOTICE_MS` after the core that ran it was lost, as handed to `onRecoveryStuck`. */
+export interface RecoveryStuck {
+	/** The tab's lane id, as its `core-loss` lines name it. */
+	lane: string;
+	sessionPath: string | null;
+	waitedMs: number;
+}
+
+/** A start past `START_SLOW_MS`, as handed to `reportSlowStart`. */
+export interface SlowStartReport {
+	waitedMs: number;
+	stderr: string[];
+	/** The omp's own log tail (`ompLogTail`): what it said when stderr says nothing. */
+	ompLog: string[];
+	/** omp printed `ready` (it reached its RPC loop's setup), so the wait is in what follows. */
+	ready: boolean;
+	/** The stock commands sent and not answered, oldest first: the one omp is held in leads. */
+	unanswered: string[];
+	cwd: string;
+}
+
+/** One crash-loop step, as handed to `reportFailure`. */
+export interface SidecarFailureReport {
+	/** Exit/signal reason with the leading stderr line appended. */
+	reason: string;
+	/** Respawn about to be scheduled, or the exhausted count on the final error. */
+	attempt: number;
+	maxAttempts: number;
+	/** stderr tail captured from this spawn (up to STDERR_TAIL_LINES). */
+	stderr: string[];
+	cwd: string;
+}
+
+/**
+ * The workspace's launch profile flags. Any failure (prefs unreadable, the core away) degrades to no flags, never a
+ * spawn block. Profile changes require a sidecar restart: flags are spawn-time argv, there is no live apply.
+ */
+function loadLaunchProfileFlags(read: ((cwd: string) => string[]) | undefined, cwd: string): string[] {
+	if (!read) return [];
+	try {
+		return read(cwd);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Runs once, between a fresh tab's first bridge connect and its `ready`, while
+ * the tab still reports `starting` (src/main/worktree-lifecycle.ts). Resolves
+ * the cwd the tab must restart in as a fresh session, or null to report ready
+ * where it is. A rejection counts as null.
+ */
+export type SidecarStartGate = (bridge: BridgeClient, cwd: string) => Promise<string | null>;
+
+/**
+ * What a lane of the core says (`native/momo/crates/core/src/sidecar`): every event names its tab and `cmd`, the
+ * highest message of that tab the lane had applied when it sent the event. An ask also names itself (`ask`) and is
+ * answered by the request of the same name in the past tense, carrying that number.
+ */
+interface LaneEvent {
+	tab: string;
+	cmd: number;
+}
+interface FrameEvent extends LaneEvent {
+	botCallSpawn?: number;
+	desktopSpawnId?: number;
+}
+interface LaneAsk extends LaneEvent {
+	ask: number;
+	/** The generation of the core that asked (`CoreProcess.generation`), added when the ask is taken from the listener. */
+	generation: number;
+}
+interface ResolveAsk extends LaneAsk {
+	sessionPath: string | null;
+}
+interface LaunchAsk extends LaneAsk {
+	open: SessionOpen;
+	model?: string;
+	bridgeAddress?: string | null;
+}
+interface ExitAsk extends LaneAsk {
+	stderr: string;
+	booted: boolean;
+	/** This spawn already carried `--model @default` / a catalog model: the matching recovery is spent (one respawn each). */
+	fallbackArmed: boolean;
+	noModelArmed: boolean;
+}
+interface SlowAsk extends LaneAsk {
+	pid: number;
+	spawnedAt: number | string;
+}
+interface SessionWaitAsk extends LaneAsk {
+	sessionPath: string;
+}
+interface StatusEvent extends LaneEvent {
+	payload: SidecarStatusPayload;
+}
+interface PidEvent extends LaneEvent {
+	pid?: number;
+	executionHost?: "wsl" | "agent";
+	spawnId: number;
+	wrapped: boolean;
+	priorityError?: string;
+}
+interface SessionEvent extends LaneEvent {
+	identity: SidecarSessionIdentity | null;
+}
+interface TabSessionEvent extends LaneEvent {
+	sessionPath: string | null;
+	isNew: boolean;
+}
+interface BridgeStateEvent extends LaneEvent {
+	connected: boolean;
+	error?: string;
+}
+interface TextEvent extends LaneEvent {
+	text: string;
+}
+interface FailureEvent extends LaneEvent {
+	report: SidecarFailureReport;
+}
+interface SlowReportEvent extends LaneEvent {
+	report: SlowStartReport;
+}
+
+interface AnswerEvent extends LaneEvent {
+	/** The number of the message (`sidecar.command`, `sidecar.barrier`) this answers. */
+	seq: number;
+}
+
+type LaneListener = (name: string, data: LaneEvent, bin: Uint8Array | null, generation: number) => void;
+
+/** Every live manager by its tab id: the core's events name the tab they are for. */
+const lanes = new Map<string, LaneListener>();
+let listening = false;
+
+const LANE_EVENTS = [
+	"resolve",
+	"launch",
+	"exit",
+	"gateAsk",
+	"slow",
+	"sessionWait",
+	"status",
+	"wslFallback",
+	"spawned",
+	"exited",
+	"frame",
+	"answer",
+	"session",
+	"tabSession",
+	"bridgeState",
+	"bridgeLost",
+	"stderr",
+	"failure",
+	"slowReport",
+	"agentEvent",
+	"agentBackend",
+	"resumeHandle",
+	"disposed",
+] as const;
+
+/** Subscribes once, across every core this app starts: the listeners belong to the process object, not to a start. */
+function listen(): void {
+	if (listening) return;
+	listening = true;
+	for (const name of LANE_EVENTS) {
+		core().on(`sidecar.${name}`, (data, bin, generation) => {
+			const event = data as LaneEvent;
+			lanes.get(event.tab)?.(name, event, bin, generation);
+		});
+	}
+}
+
+/** The core's own failures: a request it could not answer. The lane's and the bridge's faults are told apart by code. */
+const CORE_CODES: Record<string, true> = { core_exited: true, core_unavailable: true, timeout: true };
+
+/**
+ * Rebuilds what `GuiBridgeClient.request` rejected with from the lane's fault: a bridge that sent a code gives a
+ * `LocalCommandError` of it (the codes the GUI explains: `unsupported_omp`), one that sent none a plain error.
+ */
+function bridgeError(error: unknown): unknown {
+	if (!(error instanceof CoreError) || CORE_CODES[error.code] === true) return error;
+	if (error.code === "bridge_error") return new Error(error.message);
+	if (error.code === "bridge_disconnected")
+		return new LocalCommandError("GUI bridge is not connected", "bridge_unavailable");
+	return new LocalCommandError(error.message, error.code);
+}
+
+/** The tab's omp's gui-bridge, as main's code knows it: each request goes through the tab's lane in the core. */
+class BridgeRelay implements BridgeClient {
+	connected = false;
+	#closed = false;
+	readonly #tab: string;
+	readonly #nextSeq: () => number;
+
+	readonly generation: number;
+	readonly spawnId: number;
+
+	constructor(
+		tab: string,
+		nextSeq: () => number,
+		generation: number,
+		spawnId: number,
+		readonly wrapped: boolean,
+	) {
+		this.#tab = tab;
+		this.#nextSeq = nextSeq;
+		this.generation = generation;
+		this.spawnId = spawnId;
+	}
+
+	/** The omp this relay was made for is gone: a request no longer reaches the tab's next omp. */
+	close(): void {
+		this.#closed = true;
+		this.connected = false;
+	}
+
+	/**
+	 * `options.timeoutMs`: a request the bridge has not answered by then rejects (`bridge_timeout`). Without it a
+	 * request waits as long as the bridge takes (a user prompt, a login).
+	 */
+	request<T = unknown>(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<T> {
+		return this.#request("sidecar.bridge", { method, params }, options);
+	}
+
+	guiCommand(command: RpcCommand["type"]): Promise<unknown> {
+		return this.#request("sidecar.guiBridge", { command });
+	}
+
+	async turnEdits(signal: AbortSignal): Promise<RpcTurnEdits> {
+		signal.throwIfAborted();
+		const turn = await this.#request<
+			Pick<RpcTurnEdits, "cwd" | "messages"> & { startedAt: unknown; endedAt: unknown }
+		>("sidecar.turnEdits", undefined, { signal });
+		// Legacy journal dates used this host's Date.parse, not the bridge's Bun parser.
+		const epochMs = (stamp: unknown) => {
+			const ms = typeof stamp === "string" ? Date.parse(stamp) : stamp;
+			return typeof ms === "number" && Number.isFinite(ms) ? ms : null;
+		};
+		return { ...turn, startedAt: epochMs(turn.startedAt), endedAt: epochMs(turn.endedAt) };
+	}
+
+	queueCommand(command: RpcCommand): Promise<unknown> {
+		return this.#request("sidecar.queue", { command, bridgeConnected: this.connected });
+	}
+
+	async #request<T>(
+		route: "sidecar.bridge" | "sidecar.guiBridge" | "sidecar.queue" | "sidecar.turnEdits",
+		target?:
+			| { method: string; params: unknown }
+			| { command: string }
+			| { command: RpcCommand; bridgeConnected: boolean },
+		{ timeoutMs, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+	): Promise<T> {
+		if (this.#closed || core().generation !== this.generation) {
+			if (route === "sidecar.queue") throw new Error("Sidecar disconnected");
+			throw new LocalCommandError("GUI bridge closed", "bridge_unavailable");
+		}
+		try {
+			// `seq` is taken before the first await: messages leave in the order main makes them.
+			const { result } = await core().call<{ result: T }>(
+				route,
+				{
+					tab: this.#tab,
+					seq: this.#nextSeq(),
+					spawnId: this.spawnId,
+					...target,
+					...(timeoutMs === undefined ? {} : { timeoutMs }),
+				},
+				{
+					timeoutMs: timeoutMs === undefined ? NO_DEADLINE_MS : timeoutMs + CORE_ANSWER_SLACK_MS,
+					generation: this.generation,
+					signal,
+				},
+			);
+			return result.result;
+		} catch (error) {
+			if (
+				route === "sidecar.queue" &&
+				error instanceof CoreError &&
+				(error.code === "queue_error" || error.code === "sidecar_disconnected")
+			)
+				throw new Error(error.message);
+			throw bridgeError(error);
+		}
+	}
+}
+
+/** Which of the lane's messages change what the mirror predicts at once (see the fences in `SidecarManager`). */
+interface Fences {
+	/** The omp is gone from the mirror's view: what the lane says of an omp before it applied this is of the old one. */
+	life?: boolean;
+	/** The status is predicted: a status the lane sent before it applied this describes what came before. */
+	status?: boolean;
+	/** The cwd is predicted. */
+	cwd?: boolean;
+}
+
+/**
+ * One tab's omp: the client of its lane in the core (`native/momo/crates/core/src/sidecar`, which spawns omp,
+ * owns its stdio and its bridge socket and runs the ready/restart/stop state machine) and the mirror of what the lane
+ * says, written from its events and, for the few calls whose effect the TypeScript always had at once, from the call.
+ *
+ * What stays here is main's: how a spawn is made (the lane asks, `#onLaunch`), the frames' routing (`#onFrame`), the
+ * GUI-side commands (`RpcClient`) and everything a caller reads synchronously.
+ *
+ * Mirror and predictions: `start()` and `restart()` read `starting`, `restart()`/`kill()`/`sleep()`/`dispose()` read
+ * the omp gone, `sleep()` of a live omp reads `asleep`, `restart(cwd)`/`adoptCwd(cwd)` the cwd, all before the lane
+ * answers. The lane's own event for one of those is kept out by a fence (`cmd` lower than the message's number: it
+ * describes the state before it), and the status it echoes is not emitted a second time.
+ */
+export class SidecarManager extends EventEmitter {
+	#tab: string = randomUUID();
+	/** The number of the last message main sent the lane; each message of the tab takes the next one. */
+	#seq = 0;
+	/** Monotonic generation incremented on every lane open/reopen so stale open completions cannot clean up a newer lane. */
+	#openGen = 0;
+	/** Monotonic lifecycle generation incremented on every open, start, restart, wake, kill, spawn, backend switch, or dispose so delayed sleep confirmations cannot retire a newer RPC handle. */
+	#lifecycleGen = 0;
+	/** `#lifecycleGen` of a `wake()` that resolved with `woke: false` (did not spawn a replacement). */
+	#noopWakeGen = 0;
+	/** `#lifecycleGen` observed when a superseded `sleep()` confirmed in the core. */
+	#sleptDuringGen = 0;
+	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
+	#opened = false;
+	#botLaunch: { id: string; port: number; path: string | null } | undefined;
+	#botLane = false;
+	#guestExitUnknown = false;
+	#alive = false;
+	#pid: number | undefined;
+	#rpcClient: RpcClient | null = null;
+	#desktopProcess: (DesktopSlotProcess & { owner: number }) | null = null;
+	/** The running omp's bridge; null while none runs. */
+	#bridge: BridgeRelay | null = null;
+	#batcher: EventBatcher | null = null;
+	/** Who shows the tab now (`setShown`): the pool's windows, paired devices, views. */
+	readonly #shownBy = new Set<string>();
+	/**
+	 * The lane sends every `message_update` after the first of its message reduced (`sidecar/stream.rs`); this rebuilds
+	 * them whole, as a paired device rebuilds a host's. The lane sends whole again wherever this may lack the base.
+	 */
+	readonly #rebuild = createLinkEventDecoder();
+	/** What waits for the lane's answer event of a message (`seq`): a stock command's response, a barrier. */
+	readonly #answers = new Map<number, (bin: Uint8Array | null) => void>();
+	#lifeFence = 0;
+	#statusFence = 0;
+	#cwdFence = 0;
+	/** The JSON of the status last predicted: the lane's echo of it is not emitted again. */
+	#echo: string | null = null;
+	/**
+	 * `asleep` until something calls start(): a restored background tab costs nothing until it is shown. start() flips
+	 * to `starting` at once, so "is a spawn already under way?" is answerable from this field alone.
+	 */
+	#status: SidecarStatus = "asleep";
+	/**
+	 * The last `status` event's detail. An early failure (e.g. omp not found) fires before the window subscribes; the
+	 * renderer's boot snapshot (SIDECAR_STATUS_GET) reads this so the reason is not lost.
+	 */
+	#statusDetail: Omit<SidecarStatusPayload, "status" | "cwd"> = {};
+	#options: SidecarOptions;
+	#runtime: OmpRuntime | null = null;
+	#proxyEnvVars: Record<string, string> = {};
+	#builtinMcp: BuiltinLaunch = { args: [] };
+	#defaultBrowser: AgentBrowser | undefined;
+	#egoBrowserDir: string | null = null;
+	#shellEnvVars: Record<string, string> = {};
+	/** The session this tab is on, for every spawn of it: the lane's, told by `sidecar.tabSession` (a lost core opens a lane on it). */
+	#sessionPath: string | null = null;
+	#isNew: boolean;
+	#pendingDefaultBackend: boolean;
+	#resolvingDefaultBackend = false;
+	#resolveBackendToken = 0;
+	/** The user's own environment turned stock's automatic titles off for this spawn (see AutoTitleSettings). */
+	#titleSuppressed = false;
+	/** Last session identity `get_state` reported; null when a session change made it unknown. */
+	#session: SidecarSessionIdentity | null = null;
+	#disposed = false;
+	/** One-shot gate held until the first spawn's `ready` (see SidecarStartGate). */
+	#startGate: SidecarStartGate | null = null;
+	/** True when `setStartGate` arrived before initial backend resolution opened the lane, so `#ensureOpen` must send `sidecar.gate`. */
+	#startGatePending = false;
+	/** The tab's process tag, made at its first spawn and kept for every later one. */
+	#processes: SessionProcessHandle | null = null;
+	/** When the core that ran this tab's lane ended, until the tab is ready again (`reportRecovery`). */
+	#lostAt: number | null = null;
+	/** `RECOVERY_NOTICE_MS` after a loss that started this tab again (`#armStuck`). */
+	#stuckTimer: NodeJS.Timeout | undefined;
+	/** The start under way since the lane asked for its inputs, and when each stage of it was reached (`#startStep`). */
+	#opening: { at: number; steps: string[] } | null = null;
+
+	constructor(options: SidecarOptions) {
+		super();
+		if (options.botChatId !== undefined) {
+			const { botChatId, botChatPort, botChatSessionPath, ...ordinary } = options;
+			this.#options = ordinary;
+			if (botChatPort !== undefined)
+				this.#botLaunch = { id: botChatId, port: botChatPort, path: botChatSessionPath ?? null };
+		} else this.#options = options;
+		this.#isNew = options.fresh === true;
+		this.#pendingDefaultBackend = options.backend === undefined && options.resolveInitialBackend !== undefined;
+		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
+		listen();
+	}
+
+	get status(): SidecarStatus {
+		return this.#status;
+	}
+
+	/** Last status with its message/restart detail, for late subscribers. */
+	get statusPayload(): SidecarStatusPayload {
+		return { status: this.#status, cwd: this.#options.cwd, ...this.#statusDetail };
+	}
+
+	get wslTabTag(): string | undefined {
+		return this.#options.wslProject?.tabTag;
+	}
+
+	get cwd(): string {
+		return this.#options.cwd;
+	}
+
+	get kind(): "agent" | "chat" {
+		return this.#options.kind ?? "agent";
+	}
+
+	get backend(): IpcAgentBackendId | undefined {
+		return this.#options.backend;
+	}
+
+	switchBackend(backend: IpcAgentBackendId): void {
+		if (this.#disposed) return;
+		const wasResolving = this.#resolvingDefaultBackend;
+		this.#pendingDefaultBackend = false;
+		if (this.#resolvingDefaultBackend) {
+			this.#resolvingDefaultBackend = false;
+			this.#resolveBackendToken += 1;
+		}
+		const hostOptions = this.#options.recomputeHostOptions
+			? this.#options.recomputeHostOptions(backend)
+			: backend.kind === "omp"
+				? { wslProject: this.#options.wslProject, wslFallbackText: this.#options.wslFallbackText }
+				: { wslProject: undefined, wslFallbackText: undefined };
+		this.#options = {
+			...this.#options,
+			backend,
+			resumeHandle: undefined,
+			wslProject: hostOptions.wslProject,
+			wslFallbackText: hostOptions.wslFallbackText,
+		};
+		this.#guestExitUnknown = false;
+		this.#sessionPath = null;
+		this.#isNew = true;
+		this.#session = null;
+		if (!this.#opened) {
+			this.#openGen += 1;
+			this.#lifecycleGen += 1;
+			if (wasResolving || this.#status === "starting") this.start();
+			return;
+		}
+		const oldTab = this.#tab;
+		const disposeSeq = ++this.#seq;
+		this.#openGen += 1;
+		this.#lifecycleGen += 1;
+		this.#opened = false;
+		this.#markGone();
+		this.#batcher?.dispose();
+		this.#batcher = null;
+		lanes.delete(oldTab);
+		void core()
+			.call("sidecar.dispose", { tab: oldTab, seq: disposeSeq }, { timeoutMs: NO_DEADLINE_MS })
+			.catch(() => undefined);
+		this.#tab = randomUUID();
+		this.#seq = 0;
+		this.#lifeFence = 0;
+		this.#statusFence = 0;
+		this.#cwdFence = 0;
+		lanes.set(this.#tab, (name, data, bin, generation) => this.#onLane(name, data, bin, generation));
+		this.start();
+	}
+
+	/**
+	 * Adopts a newly detected non-OMP default backend when a fresh local tab was opened before
+	 * backend detection settled and ended up waiting/errored without OMP installed.
+	 */
+	adoptDefaultBackend(backend: IpcAgentBackendId): boolean {
+		if (this.#disposed || backend.kind === "omp") return false;
+		if (this.#options.backend !== undefined || !this.#isNew || this.#alive) return false;
+		if (this.#status !== "waiting" && this.#status !== "error") return false;
+		this.switchBackend(backend);
+		this.emit("backendResolved", backend);
+		return true;
+	}
+
+	/** Non-null exactly while an omp runs (as the child and its client were set together). */
+	get rpcClient(): RpcClient | null {
+		return this.#rpcClient;
+	}
+
+	/** A child process is running (whatever `status` says — a failed health check reports `error` over a live child). */
+	get processAlive(): boolean {
+		return this.#alive;
+	}
+
+	/** The running omp's pid, for its process tree's measured footprint (memory-sampler.ts). */
+	get pid(): number | undefined {
+		return this.#pid;
+	}
+
+	/** The tab's process tag (`SessionProcesses`), once its first omp was started; its control row's ports read by it. */
+	get processTag(): string | undefined {
+		return this.#processes?.tag;
+	}
+
+	start(): void {
+		if (this.#disposed) return;
+		if (this.#resolvingDefaultBackend) return;
+		if (this.#pendingDefaultBackend && this.#options.resolveInitialBackend) {
+			const resolve = this.#options.resolveInitialBackend;
+			this.#pendingDefaultBackend = false;
+			this.#resolvingDefaultBackend = true;
+			const resolveToken = ++this.#resolveBackendToken;
+			this.#lifecycleGen += 1;
+			const openGen = this.#openGen;
+			this.#predict("starting");
+			void resolve()
+				.catch(() => undefined)
+				.then(resolved => {
+					if (this.#disposed || this.#openGen !== openGen || this.#resolveBackendToken !== resolveToken) return;
+					this.#resolvingDefaultBackend = false;
+					if (this.#opened) {
+						if (resolved && resolved.kind !== "omp" && this.#options.backend === undefined) {
+							if (this.#startGate !== null) this.#startGatePending = true;
+							this.switchBackend(resolved);
+							this.emit("backendResolved", resolved);
+							return;
+						}
+						this.#lifecycleGen += 1;
+						this.#tell("sidecar.start", {}, { status: true });
+						this.#predict("starting");
+						return;
+					}
+					if (resolved && resolved.kind !== "omp" && this.#options.backend === undefined) {
+						const hostOptions = this.#options.recomputeHostOptions
+							? this.#options.recomputeHostOptions(resolved)
+							: { wslProject: undefined, wslFallbackText: undefined };
+						this.#options = {
+							...this.#options,
+							backend: resolved,
+							wslProject: hostOptions.wslProject,
+							wslFallbackText: hostOptions.wslFallbackText,
+						};
+						this.emit("backendResolved", resolved);
+					}
+					this.#lifecycleGen += 1;
+					this.#ensureOpen(null);
+					this.#tell("sidecar.start", {}, { status: true });
+					this.#predict("starting");
+				})
+				.finally(() => {
+					if (this.#resolveBackendToken === resolveToken) {
+						this.#resolvingDefaultBackend = false;
+					}
+				});
+			return;
+		}
+		this.#lifecycleGen += 1;
+		this.#ensureOpen(null);
+		this.#tell("sidecar.start", {}, { status: true });
+		this.#predict("starting");
+	}
+
+	/** Creates the tab's lane in the core: at the first call that needs it, so a restored tab that is never shown costs nothing. */
+	#ensureOpen(initialPath?: string | null): void {
+		if (this.#opened) return;
+		this.#opened = true;
+		const openGen = ++this.#openGen;
+		// Opening the lane directly (e.g. via `restart()` or `wake()`) supersedes any in-flight
+		// initial backend detection so `#resolvingDefaultBackend` never remains stuck `true`.
+		this.#pendingDefaultBackend = false;
+		if (this.#resolvingDefaultBackend) {
+			this.#resolvingDefaultBackend = false;
+			this.#resolveBackendToken += 1;
+		}
+		this.#lifecycleGen += 1;
+		const openedTab = this.#tab;
+		const options = this.#options;
+		const bot = this.#botLaunch?.path === initialPath ? this.#botLaunch : undefined;
+		this.#botLaunch = undefined;
+		this.#botLane = bot !== undefined;
+		if (bot) this.#sessionPath = bot.path;
+		const stops = core().stops;
+		const tuning = { ...(options.startQueue ?? { startsAtOnce: 0 }), ...options.tuning };
+		core()
+			.call(
+				bot ? "sidecar.openBot" : "sidecar.open",
+				{
+					...(bot ? { botId: bot.id, botChatPort: bot.port } : {}),
+					tab: openedTab,
+					seq: ++this.#seq,
+					cwd: options.cwd,
+					kind: this.kind,
+					fresh: options.fresh === true,
+					isNew: this.#isNew,
+					sessionPath: this.#sessionPath,
+					eventFilter: Object.keys(AGENT_EVENT_TYPES),
+					itemWorkerTab: options.itemWorkerTab,
+					itemWorkerPeer: options.itemWorkerPeer,
+					itemsFile: options.itemsFile,
+					bridge: Boolean(options.bridgeDir),
+					...(options.backend ? { backend: options.backend } : {}),
+					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
+					...(options.model ? { model: options.model } : {}),
+					...(options.directApi ? { directApi: options.directApi } : {}),
+					...(options.wslProject ? { wslProject: options.wslProject } : {}),
+					...(options.ledgerFile ? { ledgerFile: options.ledgerFile } : {}),
+					...(options.heldQueueFile ? { heldQueueFile: options.heldQueueFile } : {}),
+					startSlowMs: options.startSlowMs ?? START_SLOW_MS,
+					...(options.entryIdTimeoutMs === undefined ? {} : { entryIdTimeoutMs: options.entryIdTimeoutMs }),
+					tuning,
+				},
+				// The lane answers when the tab is disposed and every omp it started has exited: this request is how main
+				// learns of a core that ended with omps running.
+				{ timeoutMs: NO_DEADLINE_MS },
+			)
+			.then(
+				() => {
+					if (this.#openGen !== openGen || this.#tab !== openedTab) {
+						if (openedTab !== this.#tab) lanes.delete(openedTab);
+						return;
+					}
+					this.#opened = false;
+					lanes.delete(openedTab);
+				},
+				(error: unknown) => {
+					if (this.#openGen !== openGen || this.#tab !== openedTab) {
+						if (openedTab !== this.#tab) lanes.delete(openedTab);
+						return;
+					}
+					this.#laneLost(error, stops, openGen, openedTab);
+				},
+			);
+		if (this.#startGatePending && this.#startGate !== null) {
+			this.#startGatePending = false;
+			this.#tell("sidecar.gate");
+		}
+	}
+
+	/**
+	 * The core ended while this tab's lane lived (its omps went with it: stdin's end on POSIX, the job on Windows): a
+	 * lane opens again on the session the tab is on, and starts, unless the tab slept or was closed. A core that
+	 * `stop()` ended on purpose (the quit) is not started again.
+	 */
+	#laneLost(error: unknown, stops: number, openGen: number, openedTab: string): void {
+		if (this.#openGen !== openGen || this.#tab !== openedTab) return;
+		this.#opened = false;
+		this.#botLane = false;
+		if (this.#options.wslProject) this.#guestExitUnknown = true;
+		this.#markGone();
+		this.#batcher?.dispose();
+		this.#batcher = null;
+		const message = error instanceof Error ? error.message : String(error);
+		if (this.#disposed) {
+			this.#closeProcesses();
+			lanes.delete(openedTab);
+			return;
+		}
+		const code = error instanceof CoreError ? error.code : "unknown";
+		if (error instanceof CoreError && error.code === "core_exited") {
+			if (core().stops !== stops) return;
+			const asleep = this.#status === "asleep";
+			console.warn(`[sidecar] ${message}: opening the tab's lane again`);
+			this.#lostAt = Date.now();
+			this.#recovered("lane-lost", { code, start: !asleep });
+			// A tab that slept starts when shown: its start is no part of this loss.
+			if (asleep) this.#endRecovery();
+			else this.#armStuck(this.#lostAt);
+			this.#setStatus("restarting", { message });
+			this.#ensureOpen();
+			if (!asleep) this.start();
+			return;
+		}
+		this.#lostAt = Date.now();
+		this.#recovered("lane-lost", { code, start: false });
+		this.#endRecovery();
+		this.#setStatus("error", { message });
+	}
+
+	/**
+	 * One step of the way back after a lost core, with how long since the loss; nothing outside a recovery. `lane` is
+	 * this manager's own lane id (no pool or host tab id); `session` is the session file's name, which carries its id
+	 * (as `session-owner` lines name it), so a loss of several tabs at once reads per session.
+	 */
+	#recovered(step: LaneRecoveryStep, details: Record<string, string | number | boolean> = {}): void {
+		const lostAt = this.#lostAt;
+		if (lostAt === null) return;
+		this.#options.reportRecovery?.(step, {
+			lane: this.#tab,
+			...(this.#sessionPath ? { session: basename(this.#sessionPath) } : {}),
+			ms: Date.now() - lostAt,
+			...details,
+		});
+	}
+
+	/** A stage of the start under way; at `ready` the whole start goes to the slow-step probe (`tab-open`). */
+	#startStep(step: string): void {
+		const opening = this.#opening;
+		if (!opening) return;
+		const ms = Date.now() - opening.at;
+		opening.steps.push(`${step} ${ms}ms`);
+		if (step !== "ready") return;
+		this.#opening = null;
+		tookStep("tab-open", "start", ms, { lane: this.#tab, stages: opening.steps.join(" > ") });
+	}
+
+	/** The way back after a lost core is over: the next omp spawned, or the tab shows why it waits. */
+	#endRecovery(): void {
+		this.#lostAt = null;
+		clearTimeout(this.#stuckTimer);
+		this.#stuckTimer = undefined;
+	}
+
+	/**
+	 * A tab the core's loss took that is not ready again `RECOVERY_NOTICE_MS` later (no omp, or one that never
+	 * answered) is told once (`onRecoveryStuck`): the person and the session that opened it learn it from one notice,
+	 * not from a tab that reads `starting` for hours (the Mac mini, 18 Nov 2026). The start goes on meanwhile.
+	 */
+	#armStuck(lostAt: number): void {
+		clearTimeout(this.#stuckTimer);
+		this.#stuckTimer = setTimeout(() => {
+			this.#stuckTimer = undefined;
+			if (this.#lostAt !== lostAt || this.#disposed) return;
+			this.#recovered("stuck");
+			// The tab's own banner says it, in every window, a paired computer's view and the phone (its Restart starts
+			// it again); the start goes on and its next status replaces this one.
+			const message = this.#options.onRecoveryStuck?.({
+				lane: this.#tab,
+				sessionPath: this.#sessionPath,
+				waitedMs: Date.now() - lostAt,
+			});
+			// A tab already failed (its crash budget spent) keeps the reason it shows.
+			if (message && this.#status !== "error") this.#setStatus("error", { message });
+		}, this.#options.recoveryNoticeMs ?? RECOVERY_NOTICE_MS);
+		this.#stuckTimer.unref?.();
+	}
+
+	/** One message to the tab's lane, numbered in the order main sends them; the lane applies them in that order. */
+	#send(method: string, params: object = {}, fences: Fences = {}, timeoutMs?: number): Promise<unknown> {
+		const seq = ++this.#seq;
+		if (fences.life) this.#lifeFence = seq;
+		if (fences.status) this.#statusFence = seq;
+		if (fences.cwd) this.#cwdFence = seq;
+		return core()
+			.call(method, { tab: this.#tab, seq, ...params }, timeoutMs === undefined ? {} : { timeoutMs })
+			.then(answer => answer.result);
+	}
+
+	/** `#send` that nobody waits for: a failure is a note (a lane that is gone has nothing left to do). */
+	#tell(method: string, params: object = {}, fences: Fences = {}): void {
+		this.#send(method, params, fences).catch((error: unknown) =>
+			console.warn(`[sidecar] ${method}: ${error instanceof Error ? error.message : String(error)}`),
+		);
+	}
+
+	/**
+	 * An answer to one of the lane's asks (it drops one it no longer waits for). It goes only to the core that asked:
+	 * the next core numbers its asks from 1 again, and the tab may have a lane there.
+	 */
+	#answer(method: string, { ask, generation }: LaneAsk, params: object = {}): void {
+		core()
+			.call(method, { tab: this.#tab, ask, ...params }, { generation })
+			.catch(() => {
+				// A core that ended meanwhile took the lane with it.
+			});
+	}
+
+	/** The mirror's own status, emitted at once; `echoes`: the lane's event of the same payload is not emitted again. */
+	#setStatus(status: SidecarStatus, detail: Omit<SidecarStatusPayload, "status" | "cwd"> = {}, echoes = false): void {
+		this.#status = status;
+		this.#statusDetail = detail;
+		const payload = { status, cwd: this.#options.cwd, ...detail };
+		this.#echo = echoes ? JSON.stringify(payload) : null;
+		this.emit("status", payload);
+	}
+
+	#predict(status: SidecarStatus): void {
+		this.#setStatus(status, {}, true);
+	}
+
+	/** The omp is gone from the mirror's view (stopped, or the core that ran it ended). */
+	#markGone(): void {
+		this.#alive = false;
+		this.#desktopProcess = null;
+		this.#pid = undefined;
+		this.#rpcClient?.retire();
+		this.#rpcClient = null;
+		this.#bridge?.close();
+		this.#bridge = null;
+		// Frames the lane releases after the stop (an `agent_end` held for its entry ids) still go through the batcher.
+		this.#batcher?.flushNow();
+	}
+
+	// ---- What the lane says -------------------------------------------------------------------------------------
+
+	#onLane(name: string, data: LaneEvent, bin: Uint8Array | null, generation: number): void {
+		switch (name) {
+			case "resolve":
+				return this.#onResolve({ ...(data as ResolveAsk), generation });
+			case "launch":
+				return this.#onLaunch({ ...(data as LaunchAsk), generation });
+			case "exit":
+				return this.#onExit({ ...(data as ExitAsk), generation });
+			case "gateAsk":
+				return this.#onGate({ ...(data as LaneAsk), generation });
+			case "slow":
+				return this.#onSlow({ ...(data as SlowAsk), generation });
+			case "sessionWait":
+				return this.#onSessionWait({ ...(data as SessionWaitAsk), generation });
+			case "status":
+				return this.#onStatus(data as StatusEvent);
+			case "wslFallback": {
+				if (this.#staleAsk(data.cmd) || !this.#options.wslFallbackText) return;
+				const { reason } = data as LaneEvent & { reason?: unknown };
+				const message = this.#options.wslFallbackText(
+					reason === "notRegistered" || reason === "notReady" || reason === "noAuth" ? reason : "unavailable",
+				);
+				this.emit("events", [{ type: "notice", level: "warning", message }]);
+				return;
+			}
+			case "spawned":
+				return this.#onSpawned(data as PidEvent, generation);
+			case "exited":
+				return this.#onExited(data);
+			case "frame":
+				return this.#onFrame(data as FrameEvent, bin, generation);
+			case "answer":
+				return this.#onAnswer(data as AnswerEvent, bin);
+			case "session":
+				return this.#onSession(data as SessionEvent);
+			case "tabSession":
+				return this.#onTabSession(data as TabSessionEvent);
+			case "bridgeState":
+				return this.#onBridgeState(data as BridgeStateEvent);
+			case "bridgeLost":
+				if (!this.#staleOmp(data.cmd) && this.#bridge) this.#bridge.connected = false;
+				return;
+			case "stderr":
+				return this.#onStderr(data as TextEvent);
+			case "failure":
+				if (!this.#disposed) this.#options.reportFailure?.((data as FailureEvent).report);
+				return;
+			case "slowReport":
+				if (!this.#disposed) this.#options.reportSlowStart?.((data as SlowReportEvent).report);
+				return;
+			case "agentEvent":
+				if (!this.#disposed && !this.#staleOmp(data.cmd)) this.emit("agentEvent", data);
+				return;
+			case "agentBackend":
+				if (!this.#disposed && !this.#staleOmp(data.cmd)) this.emit("agentBackend", data);
+				return;
+			case "resumeHandle": {
+				if (this.#disposed || this.#staleOmp(data.cmd)) return;
+				const handle = (data as LaneEvent & { resumeHandle?: unknown }).resumeHandle;
+				if (handle !== undefined) {
+					this.#options = { ...this.#options, resumeHandle: handle };
+					this.emit("resumeHandle", handle);
+				}
+				return;
+			}
+			case "disposed":
+				if (data.tab !== this.#tab) return;
+				this.#guestExitUnknown = (data as LaneEvent & { wslStopConfirmed?: boolean }).wslStopConfirmed === false;
+				this.#closeProcesses();
+				lanes.delete(this.#tab);
+				return;
+		}
+	}
+
+	/** What the tab's omps started ends once they have exited, so an omp's own cleanup of its tools comes first. */
+	#closeProcesses(): void {
+		const processes = this.#processes;
+		this.#processes = null;
+		void processes?.close();
+	}
+
+	/** What the lane says of the omp it ran before a later `restart`/`kill`/`sleep`/`dispose` is of that omp, gone. */
+	#staleOmp(cmd: number): boolean {
+		return this.#disposed || cmd < this.#lifeFence;
+	}
+
+	/** An ask a later start, restart, stop or close superseded needs no answer: the lane has dropped it. */
+	#staleAsk(cmd: number): boolean {
+		return this.#staleOmp(cmd) || cmd < this.#statusFence;
+	}
+
+	#onStatus(event: StatusEvent): void {
+		if (this.#staleAsk(event.cmd)) return;
+		const { status, cwd, ...detail } = event.payload;
+		this.#status = status;
+		this.#statusDetail = detail;
+		if (status === "ready") this.#startStep("ready");
+		// The way back ends when the tab can work again: a spawned omp that never answers is still a tab not back.
+		if (status === "ready" && this.#lostAt !== null) {
+			this.#recovered("ready");
+			this.#endRecovery();
+		}
+		// A cwd the lane sent before it applied a predicted one (`restart(cwd)`, `adoptCwd`) is the old one.
+		if (cwd !== undefined && event.cmd >= this.#cwdFence && cwd !== this.#options.cwd)
+			this.#options = { ...this.#options, cwd };
+		const payload = { status, cwd: this.#options.cwd, ...detail };
+		const echo = this.#echo === JSON.stringify(payload);
+		this.#echo = null;
+		if (!echo) this.emit("status", payload);
+	}
+
+	#onSpawned(event: PidEvent, generation: number): void {
+		if (this.#staleOmp(event.cmd)) return;
+		this.#lifecycleGen += 1;
+		const { pid } = event;
+		this.#markGone();
+		this.#batcher?.dispose();
+		const runtime = this.#runtime;
+		if (event.priorityError) this.#options.reportPriorityFailure?.(event.priorityError);
+		this.#alive = true;
+		this.#pid = pid;
+		this.#session = null;
+		this.#processes?.setPid(pid);
+		// Guest bridge admission and non-OMP agent backends have no OMP GUI bridge.
+		const relay =
+			event.executionHost === "wsl" || event.executionHost === "agent"
+				? null
+				: new BridgeRelay(this.#tab, () => ++this.#seq, generation, event.spawnId, event.wrapped);
+		this.#bridge = relay;
+		this.#batcher = new EventBatcher(events => {
+			this.emit("events", events);
+		});
+		const client: RpcClient = new RpcClient({
+			send: (command, timeoutMs) => this.#command(command, timeoutMs),
+			local: command => {
+				if (!relay) return undefined;
+				const type = command.type;
+				const read = type === "get_turn_edits" ? new AbortController() : undefined;
+				const handler =
+					GUI_BRIDGE_COMMANDS[type] === true
+						? () => relay.guiCommand(type)
+						: read
+							? () => relay.turnEdits(read.signal)
+							: QUEUE_COMMANDS[type] === true
+								? () => relay.queueCommand(command)
+								: localHandlerFor(type);
+				if (!handler || !runtime) return undefined;
+				const response = this.#localContext(client, runtime, relay)
+					.then(ctx => runLocalCommand(handler, command, ctx))
+					.then(async response => {
+						// Same as an omp response: the frames omp sent before it go first, an `agent_end` held for its
+						// entry ids and its tail included.
+						await this.#barrier();
+						return response;
+					});
+				return read ? { response, cancel: () => read.abort() } : response;
+			},
+		});
+		this.#rpcClient = client;
+		this.#recovered("spawned");
+		this.#startStep("spawned");
+		this.emit("spawned");
+	}
+
+	/**
+	 * A stock command to the tab's lane: the lane writes it to omp and answers with an event (`sidecar.answer`), in order
+	 * with the frames omp wrote before and after the response, so the frames before it have been delivered when the
+	 * caller gets it and none behind it has. The request settles behind that event.
+	 */
+	async #command(command: RpcCommand, timeoutMs: number): Promise<RpcResponse> {
+		// `seq` is taken before the first await: messages leave in the order main makes them.
+		const seq = ++this.#seq;
+		const answered = Promise.withResolvers<RpcResponse>();
+		this.#answers.set(seq, bin => {
+			if (!bin) return;
+			const frame = JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("utf8")) as Frame;
+			const response = this.#transform(withoutFrameBookkeeping(frame));
+			this.#flushBeforeResponse();
+			answered.resolve(response as unknown as RpcResponse);
+		});
+		const finite = Number.isFinite(timeoutMs);
+		const call = core().call(
+			"sidecar.command",
+			{ tab: this.#tab, seq, command, ...(finite ? { timeoutMs } : {}) },
+			{ timeoutMs: finite ? timeoutMs : NO_DEADLINE_MS },
+		);
+		try {
+			// Settled by the answer event, in its place among the frames: the request's own reply comes from another task
+			// of the core and may overtake a later command's answer.
+			return await Promise.race([answered.promise, call.then(() => answered.promise)]);
+		} catch (error) {
+			if (!(error instanceof CoreError)) throw error;
+			if (error.code === "timeout") throw new RpcTimeoutError(timeoutMs, command.type);
+			// The lane's own refusals (`sidecar_disconnected`: "Sidecar disconnected") are plain errors with its message.
+			throw new Error(error.message);
+		} finally {
+			this.#answers.delete(seq);
+		}
+	}
+
+	/** Resolves once every frame omp sent before now, an `agent_end` held for its entry ids and its tail included, was delivered. */
+	async #barrier(): Promise<void> {
+		const seq = ++this.#seq;
+		const released = Promise.withResolvers<void>();
+		this.#answers.set(seq, () => {
+			this.#flushBeforeResponse();
+			released.resolve();
+		});
+		const call = core().call("sidecar.barrier", { tab: this.#tab, seq }, { timeoutMs: NO_DEADLINE_MS });
+		try {
+			await Promise.race([released.promise, call]);
+		} catch {
+			this.#flushBeforeResponse();
+		} finally {
+			this.#answers.delete(seq);
+		}
+	}
+
+	/** The answer to a message of main's, in its place among the frames: what waits for it takes it as it is read. */
+	#onAnswer(event: AnswerEvent, bin: Uint8Array | null): void {
+		this.#answers.get(event.seq)?.(bin);
+	}
+
+	#onExited(event: LaneEvent): void {
+		if (this.#staleOmp(event.cmd)) return;
+		this.#markGone();
+		this.#batcher?.dispose();
+		this.#batcher = null;
+	}
+
+	#onStderr(event: TextEvent): void {
+		// omp's own words, also those of an omp that was stopped meanwhile.
+		console.error(`[sidecar stderr] ${event.text}`);
+		if (!this.#disposed) this.emit("stderr", event.text);
+	}
+
+	#onSession(event: SessionEvent): void {
+		if (this.#staleOmp(event.cmd)) return;
+		const previous = this.#session;
+		const next = event.identity;
+		this.#session = next;
+		if (!next) return;
+		if (next.sessionFile) this.#processes?.update({ sessionPath: next.sessionFile });
+		if (previous?.sessionId !== next.sessionId || previous?.sessionFile !== next.sessionFile) {
+			this.emit("session", next);
+		}
+	}
+
+	#onTabSession(event: TabSessionEvent): void {
+		if (this.#disposed) return;
+		this.#sessionPath = event.sessionPath;
+		this.#isNew = event.isNew;
+	}
+
+	#onBridgeState(event: BridgeStateEvent): void {
+		if (this.#staleOmp(event.cmd)) return;
+		const relay = this.#bridge;
+		if (!relay) return;
+		const ompVersion = this.#runtime?.version ?? "unknown";
+		if (!event.connected) {
+			const error = event.error ?? "GUI bridge is not connected";
+			console.warn(`[sidecar] gui-bridge unavailable: ${error}`);
+			this.emit("bridge", { connected: false, ompVersion, error });
+			return;
+		}
+		relay.connected = true;
+		this.emit("bridge", { connected: true, ompVersion, bridge: relay });
+		// generate_image is off in stock; the bridge turns it on while the user
+		// hasn't decided and a connected account can make images.
+		this.syncImageGeneration();
+		// The setting may have changed between spawn (env) and connect.
+		this.syncReplyLanguage();
+		this.syncDefaultBrowser();
+		this.syncUserProfile();
+		this.syncNextPrompt();
+		this.#syncShown();
+		this.syncAutoTitle();
+		this.syncJudgeAssist();
+		this.syncAccountRotation();
+		this.syncCreditSpend();
+		void relay.request("stream_metadata.start").catch(error => {
+			// An omp that ended or restarted meanwhile closed its bridge: nothing is missing.
+			if (this.#bridge === relay) console.warn("[sidecar] stock stream metadata unavailable:", error);
+		});
+	}
+
+	/** A frame omp wrote, or the bridge pushed, as the lane delivers it: after its hold, in order. */
+	#onFrame(event: FrameEvent, bin: Uint8Array | null, generation: number): void {
+		if (this.#staleOmp(event.cmd) || !bin) return;
+		let frame: unknown;
+		try {
+			frame = JSON.parse(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength).toString("utf8"));
+		} catch {
+			return;
+		}
+		if (typeof frame !== "object" || frame === null) return;
+		// Request bookkeeping no window reads leaves here, before any copy of the frame is made (frame-bookkeeping.ts).
+		let obj = withoutFrameBookkeeping(frame as Frame);
+		if (
+			obj.type === "desktop_slot_acquire" ||
+			obj.type === "desktop_slot_touch" ||
+			obj.type === "desktop_slot_release"
+		) {
+			const relay = this.#bridge;
+			if (!relay || relay.spawnId !== event.desktopSpawnId || relay.generation !== generation) return;
+		}
+		// Before anything in main reads it.
+		if (obj.type === "message_update")
+			[obj] = this.#rebuild.events([obj as unknown as AgentSessionEvent]) as unknown as Frame[];
+		const relay = this.#bridge;
+		const source: BotCallSource | undefined =
+			obj.type === "host_tool_call" &&
+			relay &&
+			relay.spawnId === event.botCallSpawn &&
+			relay.generation === generation
+				? { recheck: () => this.#checkBotCall(relay) }
+				: undefined;
+		this.#dispatchFrame(obj, source);
+	}
+
+	#transform(frame: Frame): Frame {
+		return this.#options.frameTransform?.(frame) ?? frame;
+	}
+
+	/**
+	 * Frames omp sent before a response go out first: it can be a snapshot
+	 * (`get_state`, a transcript page, a subagent's messages) that already holds
+	 * them, and a batch would deliver them after it, replayed on top of that
+	 * snapshot in the renderer. Agent events leave the batcher here;
+	 * `beforeResponse` lets the pool send the subagent frames it batches.
+	 */
+	#flushBeforeResponse(): void {
+		this.#batcher?.flushNow();
+		this.emit("beforeResponse");
+	}
+
+	#dispatchFrame(frame: Frame, source?: BotCallSource): void {
+		const obj = this.#transform(frame);
+		const type = obj.type as string;
+		// A response nobody waits for (its caller timed out) is a frame, as it always was.
+		if (type === "response") this.#flushBeforeResponse();
+		if (AGENT_EVENT_TYPES[type] === true) {
+			this.#batcher?.push(obj as AgentSessionEvent);
+		} else if (type === "available_commands_update") {
+			this.emit("commandsUpdate", obj.commands);
+		} else if (Object.hasOwn(FRAME_EVENTS, type)) {
+			// A fast ask must see the user message that started its turn before the pool decides who answers it.
+			if (
+				RUN_SETTLE_FRAMES[type] === true ||
+				(type === "extension_ui_request" && (obj.method === "ask" || obj.method === "form"))
+			)
+				this.#batcher?.flushNow();
+			if (type === "host_tool_call" && source) this.emit("hostToolCall", obj, source);
+			else this.emit(FRAME_EVENTS[type], obj);
+		}
+		this.emit("frame", obj);
+	}
+
+	// ---- What the lane asks -------------------------------------------------------------------------------------
+
+	/**
+	 * omp + env resolution takes up to a few seconds: the lane asks, main runs what a start has always resolved and
+	 * keeps the results for the spawn's launch ask.
+	 */
+	#onResolve(ask: ResolveAsk): void {
+		this.#opening = { at: Date.now(), steps: [] };
+		const { omp, proxyEnv, shellEnv } = this.#options;
+		const fallback = () => ({}) as Record<string, string>;
+		const browserFallback = this.#options.defaultBrowserFallback?.();
+		const bound = this.#options.startInputMs ?? START_INPUT_MS;
+		// What the start still waits on, named for a recovery's `resolve-slow` report.
+		const pending = new Set<string>();
+		// Every input but the session's owner has a bound, past which the start goes on with what it would take for a
+		// failed one (logged): the Tauri host answered none of its calls for 6 h while its main thread hung, and every
+		// recovering tab sat in `resolve-slow pending proxyEnv` (the Mac mini, 18 Nov 2026). The owner's wait has its
+		// own bound (`SESSION_FREE_WAIT_MS`) and a held session is a state the tab shows, not a start that hangs.
+		const waited = <T>(name: string, value: Promise<T> | T, otherwise: (() => T) | null): Promise<T> => {
+			pending.add(name);
+			const settled = Promise.resolve(value);
+			if (otherwise === null) return settled.finally(() => pending.delete(name));
+			const { promise, resolve } = Promise.withResolvers<T>();
+			const timer = setTimeout(() => {
+				pending.delete(name);
+				this.#options.reportStartInput?.(name, {
+					lane: this.#tab,
+					...(this.#sessionPath ? { session: basename(this.#sessionPath) } : {}),
+					ms: bound,
+				});
+				resolve(otherwise());
+			}, bound);
+			timer.unref?.();
+			void settled.then(resolve).finally(() => {
+				clearTimeout(timer);
+				pending.delete(name);
+			});
+			return promise;
+		};
+		const slow =
+			this.#lostAt === null
+				? undefined
+				: setTimeout(
+						() => this.#recovered("resolve-slow", { pending: [...pending].join(",") }),
+						this.#options.recoverySlowMs ?? RECOVERY_SLOW_MS,
+					);
+		slow?.unref?.();
+		const noOmp = (error: string): OmpResolution => ({ ok: false, error });
+		void Promise.all([
+			waited(
+				"omp",
+				omp().catch((err: unknown): OmpResolution => noOmp(err instanceof Error ? err.message : String(err))),
+				() => noOmp(`omp was not found within ${bound / 1000} s`),
+			),
+			waited("proxyEnv", proxyEnv ? proxyEnv().catch(fallback) : {}, fallback),
+			waited("shellEnv", shellEnv ? shellEnv().catch(fallback) : {}, fallback),
+			waited("builtinMcp", this.#options.builtinMcp?.().catch(() => ({ args: [] })) ?? { args: [] }, () => ({
+				args: [],
+			})),
+			waited(
+				"sessionFree",
+				ask.sessionPath && this.#options.sessionFree
+					? this.#options.sessionFree(ask.sessionPath).catch(() => "free" as const)
+					: ("free" as const),
+				null,
+			),
+			waited(
+				"defaultBrowser",
+				Promise.resolve(this.#options.defaultBrowser?.()).catch(() => browserFallback),
+				() => browserFallback,
+			),
+			waited("egoBrowserDir", this.#options.egoBrowserDir?.().catch(() => null) ?? null, () => null),
+		]).then(([resolution, proxyVars, shellVars, builtinMcp, session, defaultBrowser, egoBrowserDir]) => {
+			clearTimeout(slow);
+			// A start that a restart or a stop superseded while this resolved must not spawn.
+			if (this.#staleAsk(ask.cmd)) {
+				this.#recovered("resolved", { outcome: "superseded" });
+				return;
+			}
+			if (session === "owned") {
+				this.#recovered("resolved", { outcome: "owned" });
+				// A held session is a wait the tab shows (`sessionHeld`), not a way back that hangs.
+				this.#endRecovery();
+				this.#answer("sidecar.resolved", ask, {
+					outcome: "owned",
+					message: this.#options.sessionOwnedText?.() ?? "This session is still open in another omp process.",
+				});
+				return;
+			}
+			if (!resolution.ok) {
+				this.#recovered("resolved", { outcome: "waiting" });
+				// No usable omp: nothing ran, nothing failed. Machine setup installs it and main starts this tab then.
+				this.#answer("sidecar.resolved", ask, { outcome: "waiting", message: resolution.error });
+				return;
+			}
+			this.#runtime = resolution.runtime;
+			this.#proxyEnvVars = proxyVars;
+			this.#shellEnvVars = shellVars;
+			this.#builtinMcp = builtinMcp;
+			this.#defaultBrowser = defaultBrowser;
+			this.#egoBrowserDir = egoBrowserDir;
+			this.#recovered("resolved", { outcome: "ok" });
+			this.#startStep("resolved");
+			this.#answer("sidecar.resolved", ask, { outcome: "ok" });
+		});
+	}
+
+	/** The Momo settings this spawn starts with, each read now (the same closures the `sync*` pushes read). */
+	#settings(): SessionSettings {
+		const options = this.#options;
+		this.#titleSuppressed = titleSuppressedByEnv({ ...process.env, ...this.#shellEnvVars });
+		const autoTitle = options.autoTitle?.();
+		return {
+			replyLanguage: options.replyLanguage?.(),
+			userProfile: options.userProfile?.(),
+			nextPrompt: options.nextPrompt?.(),
+			autoTitle: autoTitle ? { ...autoTitle, suppressed: this.#titleSuppressed } : undefined,
+			judgeAssist: options.judgeAssist?.(),
+			delegation: options.delegation?.(),
+			accountRotation: options.accountRotation?.(),
+			accountRotationLedger: options.accountRotationLedger,
+			creditSpend: options.creditSpend?.(),
+			momoRolesFile: options.momoRolesFile,
+			browser: this.#defaultBrowser,
+		};
+	}
+
+	/** How the next omp starts: what `ompArgs`/`sessionEnv` and the spawn's environment make of the settings read now. */
+	#onLaunch(ask: LaunchAsk): void {
+		if (this.#staleAsk(ask.cmd)) return;
+		const runtime = this.#runtime;
+		try {
+			if (!runtime) throw new Error("omp is not resolved");
+			const { bridgeDir, cwd, extraFlags } = this.#options;
+			const whose = {
+				cwd,
+				sessionPath: this.#sessionPath ?? undefined,
+				...(this.#options.promptOrigin ? { device: this.#options.promptOrigin.name } : {}),
+			};
+			if (this.#processes) this.#processes.update(whose);
+			else this.#processes = this.#options.sessionProcesses?.open(whose) ?? null;
+			const launch: OmpLaunch = {
+				open: ask.open,
+				...(bridgeDir && ask.bridgeAddress ? { bridge: { dir: bridgeDir, address: ask.bridgeAddress } } : {}),
+				...(ask.model ? { model: ask.model } : {}),
+				builtin: this.#builtinMcp,
+				userFlags: [...(extraFlags ?? []), ...loadLaunchProfileFlags(this.#options.launchFlags, cwd)],
+				settings: this.#settings(),
+				...(this.#options.promptOrigin ? { origin: this.#options.promptOrigin } : {}),
+				...(this.#processes ? { processTag: this.#processes.tag } : {}),
+				...(this.#processes?.scratch ? { scratchDir: this.#processes.scratch } : {}),
+				...(this.#processes ? { keepCli: nativeBinPath("momo") } : {}),
+			};
+			const args = ompArgs(launch);
+			const bin = runtime.bin;
+			console.log(`[sidecar] spawning omp ${runtime.version} (${args.length} args, cwd: ${cwd})`);
+			const owned = sessionEnv(launch);
+			const env = childEnv({
+				// Bun's own defaults for omp first, so the user's environment still wins (`ompBunDefaults`).
+				...ompBunDefaults(),
+				// Login-shell env over the app's own, then the GUI proxy pref (and inherited proxy env) over
+				// rc-file proxy exports. What another Momo session left in either is never this tab's
+				// (`SESSION_OWNED_ENV`), nor another Momo's control socket (`withoutControlEnv`).
+				...withoutControlEnv(withoutSessionEnv({ ...process.env, ...this.#shellEnvVars })),
+				...this.#proxyEnvVars,
+				PATH: sessionPath(
+					ompPathEnv(
+						bin,
+						this.#shellEnvVars.PATH ?? process.env.PATH ?? "",
+						this.#egoBrowserDir ? [this.#egoBrowserDir] : [],
+					),
+					owned,
+				),
+				...owned,
+				...this.#options.controlEnv?.(),
+				// Stock sets it for the agent's tool calls only; one inherited from the shell Momo was started in (a dev
+				// run from a session's shell) would make the person's `!` commands look like an agent's to the gh guard.
+				PI_TOOL_CALL_ID: "",
+				PI_RPC_EMIT_TITLE: "1",
+				PI_NO_PTY: "1",
+				PI_NOTIFICATIONS: "off",
+				...OMP_TELEMETRY_OFF,
+			});
+			this.#answer("sidecar.launched", ask, {
+				start: { bin: spawnCommand(bin), args: spawnArgs(bin, args), env, cwd, shell: needsShell(bin) },
+				hostTools: this.#hostTools(),
+			});
+			this.#recovered("launch", { ok: true });
+			this.#startStep("launch");
+		} catch (err) {
+			this.#recovered("launch", { ok: false });
+			this.#answer("sidecar.launched", ask, { error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+
+	/**
+	 * An omp exited before `ready` for a reason that is no clean exit: a session whose saved model cannot be restored
+	 * would fail identically on every retry (one respawn on `--model @default`, outside the crash budget); stock exits
+	 * for lack of a usable model when none has credentials (one respawn on an explicit catalog model, so onboarding can
+	 * connect a provider). Anything else is a crash.
+	 */
+	#onExit(ask: ExitAsk): void {
+		if (this.#staleAsk(ask.cmd)) return;
+		const answer = (plan: "restart" | { fallback: string } | { bootModel: string }) =>
+			this.#answer("sidecar.exitPlan", ask, { plan });
+		if (ask.booted) return answer("restart");
+		const missing = ask.fallbackArmed ? null : parseModelRestoreFailure(ask.stderr);
+		if (missing) {
+			console.warn(`[sidecar] session model ${missing} unavailable at boot — resuming on the default model`);
+			return answer({ fallback: missing });
+		}
+		const resolve = this.#options.bootModel;
+		const runtime = this.#runtime;
+		if (!resolve || !runtime || ask.noModelArmed || !isNoModelBootFailure(ask.stderr)) return answer("restart");
+		resolve(runtime).then(
+			selector => {
+				console.warn(`[sidecar] omp has no usable model — booting on ${selector} so onboarding can connect one`);
+				answer({ bootModel: selector });
+			},
+			(error: unknown) => {
+				console.warn("[sidecar] no catalog model to boot on:", error);
+				answer("restart");
+			},
+		);
+	}
+
+	/** Runs the tab's start gate between the first bridge connect and `ready` (worktree-lifecycle.ts). */
+	#onGate(ask: LaneAsk): void {
+		if (this.#staleAsk(ask.cmd)) return;
+		const gate = this.#startGate;
+		this.#startGate = null;
+		const bridge = this.#bridge;
+		const run = gate && bridge?.connected ? gate(bridge, this.#options.cwd).catch(() => null) : Promise.resolve(null);
+		void run.then(cwd => this.#answer("sidecar.gated", ask, { cwd }));
+	}
+
+	/** The omp's own log tail, for a start that has not answered (`reportSlowStart`, the slow tab's message). */
+	#onSlow(ask: SlowAsk): void {
+		if (this.#staleAsk(ask.cmd)) return;
+		const read = this.#options.readOmpLog ?? ompLogTail;
+		void read(ask.pid, new Date(ask.spawnedAt))
+			.catch(() => [] as string[])
+			.then(lines => this.#answer("sidecar.slowLog", ask, { lines }));
+	}
+
+	/**
+	 * A tab left `error` because another omp keeps its session starts by itself once that omp lets go (it may close
+	 * minutes later: a terminal, or a last launch still finishing a long tool), so the person never has to notice and
+	 * press Restart. Each round is another `sessionFree` wait.
+	 */
+	#onSessionWait(ask: SessionWaitAsk): void {
+		if (this.#staleAsk(ask.cmd)) return;
+		const sessionFree = this.#options.sessionFree;
+		void (
+			sessionFree ? sessionFree(ask.sessionPath).catch(() => "free" as const) : Promise.resolve("free" as const)
+		).then(outcome => this.#answer("sidecar.sessionFreed", ask, { outcome }));
+	}
+
+	/** Context for one GUI-side command; learns the session identity first when a session change left it unknown. */
+	async #localContext(client: RpcClient, runtime: OmpRuntime, bridge: BridgeRelay): Promise<LocalCommandContext> {
+		const send = stockSender(client, LOCAL_SEND_TIMEOUT_MS);
+		if (!this.#session) await client.stock({ type: "get_state" }).catch(() => undefined);
+		const { bridgeDir, creditSpend } = this.#options;
+		return {
+			cwd: this.#options.cwd,
+			sessionFile: this.#session?.sessionFile,
+			// A PR draft and the commit-message button run an omp beside the session, with no bridge: the Credit use
+			// switch goes with the first and is checked by this tab's omp before the second.
+			omp: bridgeDir
+				? withCreditSpendRuns(runtime, {
+						bridgeDir,
+						enabled: () => creditSpend?.() ?? false,
+						commitCheck: () => bridge.request("credit_spend_commit_check"),
+					})
+				: runtime,
+			send,
+			bridge,
+			worktreeWait: frame => this.emit("worktreeWait", frame),
+			...(this.#processes ? { leftProcesses: this.#processes.leftover, processes: this.#processes } : {}),
+		};
+	}
+
+	// ---- Pushes to the live omp ---------------------------------------------------------------------------------
+
+	/**
+	 * Ask this omp to re-read credentials and switch its image tool to match
+	 * (gui-bridge `image_generation_sync`). Fire-and-forget: a tab without a
+	 * connected bridge simply catches up on its next connect.
+	 */
+	syncImageGeneration(): void {
+		void this.#bridge?.request("image_generation_sync").catch(() => {});
+	}
+
+	/**
+	 * An extension update landed or another session changed MCP servers: the live session reloads plugin state,
+	 * stock reconnects the MCP servers whose package changed, and the bridge's `mcp_sync` follows the MCP
+	 * configuration and credentials on disk. Rejects on a bridge failure (the caller ignores it).
+	 */
+	async reloadExtensions(plan: { reload: boolean; reconnect: string[]; mcp?: McpLiveChange }): Promise<void> {
+		const bridge = this.#bridge;
+		if (!bridge) throw new Error("Bridge is disconnected");
+		if (plan.reload) await bridge.request("extension_update.reload");
+		if (plan.reconnect.length > 0) await bridge.request("extension_update.reconnect", { names: plan.reconnect });
+		if (plan.mcp) await bridge.request("mcp_sync", plan.mcp.all ? {} : { names: plan.mcp.names });
+	}
+
+	/**
+	 * (Re-)register the GUI-executed host tools on this omp (stock `set_host_tools` replaces the set): the
+	 * terminals and visuals always, the Momo control tools while their Settings switch is on. Sent once the
+	 * protocol is negotiated (the lane sends the launch answer's set), and again here when the switch changes on a
+	 * ready omp; one that is not ready yet gets the current set from its own spawn.
+	 */
+	syncHostTools(): void {
+		if (!this.#rpcClient || this.#status !== "ready") return;
+		void this.#rpcClient.command({ type: "set_host_tools", tools: this.#hostTools() }).catch(() => {});
+	}
+
+	/** The GUI-executed tools: the lane registers them with the omp's protocol negotiation (the launch answer), before its first `get_state`. */
+	#hostTools() {
+		return [
+			TERMINAL_READ_DEFINITION,
+			VISUALIZE_DEFINITION,
+			...(this.#options.hostTools?.() ? AGENT_CONTROL_DEFINITIONS : []),
+		];
+	}
+
+	/**
+	 * Push the current reply language to this omp (gui-bridge
+	 * `reply_language_set`); its next turn's system prompt follows. Fire-and-
+	 * forget like syncImageGeneration: an unconnected bridge syncs on connect.
+	 */
+	syncReplyLanguage(): void {
+		const language = this.#options.replyLanguage?.() ?? null;
+		void this.#bridge?.request("reply_language_set", { language }).catch(() => {});
+	}
+
+	/**
+	 * Push the resolved default browser to this omp (gui-bridge `default_browser_set`); its next turn's system
+	 * prompt follows. Fire-and-forget like syncReplyLanguage: an unconnected bridge syncs on connect.
+	 */
+	syncDefaultBrowser(): void {
+		const bridge = this.#bridge;
+		const resolve = this.#options.defaultBrowser;
+		if (!bridge || !resolve) return;
+		void Promise.resolve(resolve())
+			.then(browser => bridge.request("default_browser_set", { browser }))
+			.catch(() => {});
+	}
+
+	/**
+	 * Push the current profile to this omp (gui-bridge `user_profile_set`);
+	 * its next turn's system prompt follows. Fire-and-forget like
+	 * syncReplyLanguage: an unconnected bridge syncs on connect.
+	 */
+	syncUserProfile(): void {
+		const profile = this.#options.userProfile?.();
+		if (profile) void this.#bridge?.request("user_profile_set", profile).catch(() => {});
+	}
+
+	/**
+	 * Push the current prompt-suggestion switches to this omp (gui-bridge
+	 * `next_prompt_set`); the bridge starts or stops suggesting and answers
+	 * with a `next_prompt_config` frame. Fire-and-forget like syncReplyLanguage:
+	 * an unconnected bridge syncs on connect, and an omp without the feature
+	 * refuses it and stays stock.
+	 */
+	syncNextPrompt(): void {
+		const settings = this.#options.nextPrompt?.();
+		if (settings) {
+			void this.#bridge
+				?.request("next_prompt_set", { suggestions: settings.suggestions, inline: settings.inline })
+				.catch(() => {});
+		}
+	}
+
+	setShown(viewer: string, shown: boolean): void {
+		const before = this.#shownBy.size > 0;
+		if (shown) this.#shownBy.add(viewer);
+		else this.#shownBy.delete(viewer);
+		if (before !== this.#shownBy.size > 0) this.#syncShown();
+	}
+
+	/** Fire-and-forget like syncNextPrompt: an unconnected bridge hears it on connect, an older omp refuses it. */
+	#syncShown(): void {
+		void this.#bridge?.request("next_prompt_shown", { shown: this.#shownBy.size > 0 }).catch(() => {});
+	}
+
+	/**
+	 * Push the current automatic-title switches to this omp (gui-bridge `auto_title_set`); it also hands the
+	 * bridge the live session to watch. Fire-and-forget like syncNextPrompt: an unconnected bridge syncs on
+	 * connect, and an omp without the feature refuses it and stays stock.
+	 */
+	syncAutoTitle(): void {
+		const settings = this.#options.autoTitle?.();
+		if (settings) {
+			void this.#bridge
+				?.request("auto_title_set", {
+					enabled: settings.enabled,
+					evolve: settings.evolve,
+					suppressed: this.#titleSuppressed,
+				})
+				.catch(() => {});
+		}
+	}
+
+	/**
+	 * Push the judge-assist switch to this omp (gui-bridge `judge_assist_set`). Fire-and-forget like syncAutoTitle:
+	 * an unconnected bridge syncs on connect, and an omp without the feature refuses it and stays stock.
+	 */
+	syncJudgeAssist(): void {
+		const enabled = this.#options.judgeAssist?.();
+		if (enabled !== undefined) void this.#bridge?.request(JUDGE_ASSIST_SET, { enabled }).catch(() => {});
+	}
+
+	/**
+	 * A direct request to this omp's own bridge, not through the RPC client: main-side assists that must not meter a
+	 * paired device's quota or name it the tab's driver (notify-triage.ts). Rejects while no bridge is connected.
+	 */
+	bridgeRequest(method: string, params?: unknown, timeoutMs?: number): Promise<unknown> {
+		return this.#bridge
+			? this.#bridge.request(method, params, timeoutMs === undefined ? undefined : { timeoutMs })
+			: Promise.reject(new Error("gui-bridge not connected"));
+	}
+
+	/**
+	 * Push the current account-rotation mode to this omp (gui-bridge
+	 * `account_rotation_set`); its next prompt follows. Fire-and-forget like
+	 * syncReplyLanguage: an unconnected bridge syncs on connect, and an omp
+	 * without the feature refuses it (`unsupported_omp`) and stays stock.
+	 */
+	syncAccountRotation(): void {
+		const mode = this.#options.accountRotation?.();
+		if (mode) void this.#bridge?.request("account_rotation_set", { mode }).catch(() => {});
+	}
+
+	/** Push the credit-use switch to this omp (gui-bridge `credit_spend_set`); its next request follows. */
+	syncCreditSpend(): void {
+		const enabled = this.#options.creditSpend?.();
+		if (enabled !== undefined) void this.#bridge?.request("credit_spend_set", { enabled }).catch(() => {});
+	}
+
+	/** Send a side-channel frame (bypasses command queue). */
+	sendSideChannel(frame: object): void {
+		if (this.#alive) this.#tell("sidecar.send", { frame });
+	}
+
+	/**
+	 * Adopt a new logical cwd WITHOUT a respawn. `switch_session` onto a file
+	 * rooted in another workspace re-roots the agent with no main-observable
+	 * event, leaving `get cwd()` (and the tab chip reading it) frozen at the
+	 * spawn cwd. The RPC passthrough reports the post-switch cwd here so every
+	 * consumer — status payloads, future plain `restart()` spawns,
+	 * launch-profile lookup — follows the live session. Project switch goes
+	 * through `restart(cwd)` instead (explicit re-root). Returns true when the
+	 * cwd actually changed.
+	 */
+	adoptCwd(cwd: string): boolean {
+		if (cwd === this.#options.cwd) return false;
+		this.#botLaunch = undefined;
+		this.#options = { ...this.#options, cwd };
+		if (this.#opened) this.#tell("sidecar.cwd", { cwd }, { cwd: true });
+		return true;
+	}
+
+	/** Hold the first spawn at `starting` until `gate` settles (set before that spawn's `ready`). */
+	setStartGate(gate: SidecarStartGate): void {
+		this.#startGate = gate;
+		if ((this.#pendingDefaultBackend || this.#resolvingDefaultBackend) && !this.#opened) {
+			this.#startGatePending = true;
+			return;
+		}
+		this.#startGatePending = false;
+		this.#ensureOpen();
+		this.#tell("sidecar.gate");
+	}
+
+	/** For focusing an already dedicated tab, not for attributing a tool call. */
+	async currentBotChatId(): Promise<string | null> {
+		if (!this.#botLane || !this.#opened || this.#disposed) return null;
+		const generation = core().generation;
+		const answer = await core()
+			.call<string | null>("sidecar.currentBotChat", { tab: this.#tab, seq: ++this.#seq }, { generation })
+			.catch(() => null);
+		return !this.#disposed && this.#botLane && core().generation === generation ? (answer?.result ?? null) : null;
+	}
+
+	async #checkBotCall(relay: BridgeRelay): Promise<string | null> {
+		if (this.#bridge !== relay || core().generation !== relay.generation) return null;
+		const seq = ++this.#seq;
+		const answer = await core()
+			.call<string | null>(
+				"sidecar.recheckBotCall",
+				{ tab: this.#tab, seq, spawnId: relay.spawnId },
+				{ generation: relay.generation },
+			)
+			.catch(() => null);
+		// A newer command may already have switched the session while the lane's answer travelled back.
+		return this.#seq === seq && this.#bridge === relay && core().generation === relay.generation
+			? (answer?.result ?? null)
+			: null;
+	}
+
+	desktopSlotProcess(owner: number, acquire: boolean): DesktopSlotProcess | null {
+		if (this.#desktopProcess) return this.#desktopProcess.owner === owner ? this.#desktopProcess : null;
+		if (!acquire) return null;
+		const relay = this.#bridge;
+		const client = this.#rpcClient;
+		const pid = this.#pid;
+		const corePid = core().pid;
+		if (!relay || !client || !pid || !corePid || core().generation !== relay.generation) return null;
+		const call = async (action: "watch" | "abort" | "restart"): Promise<boolean> => {
+			if (this.#bridge !== relay || !core().pid || core().generation !== relay.generation) return false;
+			const answer = await core().call<boolean>(
+				"sidecar.desktopProcess",
+				{ tab: this.#tab, seq: ++this.#seq, spawnId: relay.spawnId, action },
+				{ generation: relay.generation, timeoutMs: NO_DEADLINE_MS },
+			);
+			return answer.result;
+		};
+		const receipt = desktopExitReceipt(
+			{ launcher: pid, owner, core: corePid, wrapped: relay.wrapped },
+			call("watch"),
+			() => core().generation !== relay.generation,
+		);
+		this.#desktopProcess = {
+			client,
+			owner,
+			...receipt,
+			stop: restart => {
+				void call(restart ? "restart" : "abort").catch(() => undefined);
+			},
+		};
+		return this.#desktopProcess;
+	}
+
+	/** Resolves once the current omp and every one this tab stopped before it have exited (at once when none runs). */
+	async whenExited(): Promise<void> {
+		if (this.#opened) {
+			try {
+				await this.#send("sidecar.whenExited", {}, {}, NO_DEADLINE_MS);
+				return;
+			} catch (error) {
+				if (error instanceof CoreError && error.code === "wsl_stop_unknown") throw error;
+				if (!this.#options.wslProject) return;
+				this.#guestExitUnknown = true;
+			}
+		}
+		if (this.#guestExitUnknown && this.#options.wslProject) {
+			const { profile } = this.#options.wslProject;
+			const { result } = await core().call<string[]>("sessions.wslIssuedFolders", { profile });
+			if (result.includes(this.#options.cwd))
+				throw new CoreError("wsl_stop_unknown", "WSL session exit is unconfirmed.");
+		}
+	}
+
+	/**
+	 * Stop the tab's omp and start it again: in `cwd` when given (a session there, `resumeSessionPath` or a new one),
+	 * else on `resumeSessionPath` or the session the tab is on.
+	 */
+	restart(cwd?: string, resumeSessionPath?: string): void {
+		if (
+			!this.#disposed &&
+			!this.#opened &&
+			cwd === undefined &&
+			resumeSessionPath &&
+			this.#botLaunch?.path === resumeSessionPath
+		) {
+			// The pool's first open of a saved file is normally spelled restart(undefined, file).
+			this.#ensureOpen(resumeSessionPath);
+			this.start();
+			return;
+		}
+		if (cwd) this.#options = { ...this.#options, cwd };
+		if (this.#disposed) return;
+		this.#pendingDefaultBackend = false;
+		if (this.#resolvingDefaultBackend) {
+			this.#resolvingDefaultBackend = false;
+			this.#resolveBackendToken += 1;
+		}
+		this.#lifecycleGen += 1;
+		this.#ensureOpen();
+		this.#tell(
+			"sidecar.restart",
+			{ ...(cwd ? { cwd } : {}), ...(resumeSessionPath ? { resumeSessionPath } : {}) },
+			{ life: true, status: true, cwd: cwd !== undefined },
+		);
+		this.#markGone();
+		this.#predict("starting");
+	}
+
+	kill(): void {
+		this.#botLaunch = undefined;
+		if (!this.#opened || this.#disposed) return;
+		this.#lifecycleGen += 1;
+		this.#tell("sidecar.kill", {}, { life: true });
+		this.#markGone();
+	}
+
+	/**
+	 * Stop the omp / hibernate the agent of an idle tab and read `asleep`, as a restored tab reads before its first start:
+	 * the pool restarts it on its session file when it is shown or messaged (`idle-release.ts`). Awaits checkpoint/sleep
+	 * confirmation from the core BEFORE retiring the RPC handle or marking `asleep`; if checkpoint fails, the lane stays
+	 * live with its RPC handle intact and the error propagates.
+	 */
+	async sleep(): Promise<void> {
+		this.#botLaunch = undefined;
+		if (this.#disposed || (!this.#alive && !(this.#opened && this.#botLane))) return;
+		const openGen = this.#openGen;
+		const lifecycleGen = this.#lifecycleGen;
+		const sleepingRpc = this.#rpcClient;
+		const pending = this.#send("sidecar.sleep", {});
+		const seq = this.#seq;
+		await pending;
+		if (this.#disposed || this.#openGen !== openGen) return;
+		const superseded = this.#lifecycleGen !== lifecycleGen || this.#lifeFence > seq || this.#statusFence > seq;
+		if (superseded) {
+			// A concurrent `wake()` (or other lifecycle transition) bumped `#lifecycleGen`/fences before `sleep()`
+			// confirmed. Never touch a newer generation's live RPC handle or record a stale sleep confirmation onto a
+			// newer wake generation; only if the exact handle stopped by this `sleep()` is still attached do we retire
+			// it cleanly and move to `asleep` when a racing `wake()` returned `woke: false`.
+			if (sleepingRpc !== null && this.#rpcClient === sleepingRpc) {
+				this.#markGone();
+				this.#sleptDuringGen = this.#lifecycleGen;
+				if (this.#noopWakeGen === this.#lifecycleGen && this.#status !== "asleep") {
+					this.#predict("asleep");
+				}
+			}
+			return;
+		}
+		this.#lifeFence = Math.max(this.#lifeFence, seq);
+		this.#statusFence = Math.max(this.#statusFence, seq);
+		this.#markGone();
+		if (this.#status !== "asleep") this.#predict("asleep");
+	}
+
+	/**
+	 * Transparently wake a hibernated (`asleep`) tab on its preserved session handle through the core's `sidecar.wake`
+	 * RPC; idempotent when the lane is already starting or ready.
+	 */
+	async wake(): Promise<{ woke: boolean; status: SidecarStatus; sessionPath?: string; cwd: string } | null> {
+		if (this.#disposed) return null;
+		this.#ensureOpen();
+		const openGen = this.#openGen;
+		const wakeGen = ++this.#lifecycleGen;
+		const rpcAtWake = this.#rpcClient;
+		if (this.#status === "asleep") this.#predict("starting");
+		try {
+			const result = (await this.#send("sidecar.wake", {}, { life: true, status: true })) as {
+				woke: boolean;
+				status: SidecarStatus;
+				sessionPath?: string;
+				cwd: string;
+			};
+			if (!this.#disposed && this.#openGen === openGen && this.#lifecycleGen === wakeGen && result?.woke === false) {
+				this.#noopWakeGen = wakeGen;
+				if (result.status === "asleep" || this.#sleptDuringGen === wakeGen) {
+					if (rpcAtWake !== null && this.#rpcClient === rpcAtWake) {
+						this.#markGone();
+					}
+					if (this.#status !== "asleep") this.#predict("asleep");
+				}
+			}
+			return result;
+		} catch {
+			return null;
+		}
+	}
+
+	dispose(): void {
+		if (!this.#disposed) {
+			this.#disposed = true;
+			this.#resolvingDefaultBackend = false;
+			this.#resolveBackendToken += 1;
+			this.#startGatePending = false;
+			this.#lifecycleGen += 1;
+			clearTimeout(this.#stuckTimer);
+			if (this.#opened) {
+				// Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its
+				// stdin ends; SIGTERM kills it before. With a grace period its stdin closes first.
+				this.#tell("sidecar.dispose", { stdinGraceMs: this.#options.gracefulStopMs?.() ?? 0 }, { life: true });
+			} else {
+				lanes.delete(this.#tab);
+			}
+			this.#markGone();
+			this.#batcher?.dispose();
+			this.#batcher = null;
+		}
+		this.removeAllListeners();
+	}
+}

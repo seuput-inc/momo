@@ -1,0 +1,704 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
+import type { AvailableModelsResult, ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
+import { formatClock } from "../../lib/format";
+import { I18nProvider, translate } from "../../lib/i18n";
+import { useModelStore } from "../../stores/model";
+import { useSessionStore } from "../../stores/session";
+import { useUiStore } from "../../stores/ui";
+
+const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
+Object.assign(globalThis as Record<string, unknown>, {
+	document,
+	window,
+	Event,
+	HTMLElement,
+	Node,
+	IS_REACT_ACT_ENVIRONMENT: true,
+	requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
+});
+const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
+if (typeof elementPrototype.scrollIntoView !== "function") elementPrototype.scrollIntoView = () => {};
+
+const ok = (data: unknown) => ({ type: "response", command: "x", success: true, data });
+let recent: unknown = { selectors: ["openai/gpt-5", "gone/model", "anthropic/claude"] };
+const setModel = vi.fn(async (provider: string, id: string) => ok({ provider, id }));
+const command = vi.fn(async () => ok({}));
+const setModelRole = vi.fn(async () => ok({}));
+const setThinkingLevel = vi.fn(async (level: string) => ok({ thinkingLevel: level, thinkingConfigured: level }));
+const getModelReleaseDates = vi.fn(async () => ok({ dates: { old: 100, "new-a": 200, "new-b": 200 } }));
+Reflect.set(window, "omp", {
+	rpc: {
+		getRecentModels: vi.fn(async () => ok(recent)),
+		getModelReleaseDates,
+		getSettings: vi.fn(async () => ok({ values: {} })),
+		command,
+		setModel,
+		setModelRole,
+		setThinkingLevel,
+	},
+	events: { onConfigUpdate: vi.fn(() => () => {}) },
+});
+
+// Loaded after the linkedom globals exist: react-dom reads `window`/`document` at import.
+const { createRoot } = await import("react-dom/client");
+const { ModelPicker } = await import("./ModelPicker");
+
+const MODELS = [
+	{ provider: "anthropic", id: "claude", name: "Claude", description: "Careful writer" },
+	{ provider: "openai", id: "gpt-5", name: "GPT-5" },
+	{ provider: "openai", id: "gpt-mini", name: "GPT mini" },
+] as ModelInfo[];
+
+let container: HTMLElement;
+let root: Root;
+
+function connectedRows(models: ModelInfo[]) {
+	return [...new Set(models.map(model => model.provider))].map(id => ({
+		id,
+		name: id,
+		authenticated: true,
+		disabled: false,
+		loginAvailable: false,
+		modelCount: models.filter(m => m.provider === id).length,
+	}));
+}
+
+async function mount(models: ModelInfo[] = MODELS, catalogRead?: Promise<AvailableModelsResult>): Promise<void> {
+	useSessionStore.setState({ status: "ready" });
+	const existing = useModelStore.getState().providers;
+	const providers = existing.length ? existing : connectedRows(models);
+	useModelStore.setState({
+		availableModels: models,
+		providers,
+		refreshProviders: async () => ({
+			...((await catalogRead) ?? { models, discoveryStates: [], refreshPending: false, generation: 1 }),
+			providers,
+		}),
+	});
+	useUiStore.setState({ modelPickerOpen: true });
+	container = document.createElement("div") as unknown as HTMLElement;
+	document.body.appendChild(container as never);
+	root = createRoot(container as unknown as Element);
+	await act(async () => {
+		root.render(
+			<I18nProvider>
+				<ModelPicker />
+			</I18nProvider>,
+		);
+	});
+	await act(async () => {});
+}
+
+function groupNames(): string[] {
+	return Array.from(document.querySelectorAll("[data-model-group]")).map(group =>
+		String(group.getAttribute("aria-label")),
+	);
+}
+
+async function switchProvider(id: string) {
+	const tab = document.querySelector(`[role="tab"][data-tab-id="${id}"]`);
+	if (!(tab instanceof HTMLElement)) throw new Error(`Missing provider tab ${id}`);
+	await act(async () => tab.click());
+}
+
+function rows(groupId: string): string[] {
+	return Array.from(document.querySelectorAll(`[data-model-group="${groupId}"] [role="option"]`)).map(option =>
+		String(option.textContent),
+	);
+}
+
+afterEach(async () => {
+	await act(async () => root?.unmount());
+	container?.remove();
+	recent = { selectors: ["openai/gpt-5", "gone/model", "anthropic/claude"] };
+	setModel.mockClear();
+	command.mockClear();
+	setModelRole.mockClear();
+	getModelReleaseDates.mockReset();
+	getModelReleaseDates.mockResolvedValue(ok({ dates: { old: 100, "new-a": 200, "new-b": 200 } }));
+	useModelStore.getState().reset();
+	useSessionStore.getState().reset();
+	useUiStore.setState({ modelPickerOpen: false });
+});
+
+describe("ModelPicker while a fallback answers", () => {
+	it("checks the person's model, never the stand-in that answers", async () => {
+		useModelStore.setState({ model: MODELS[1], chosenModel: MODELS[0] });
+		await mount();
+		const checked = Array.from(document.querySelectorAll('[data-model-group] [role="option"]'))
+			.filter(option => option.querySelector(`[aria-label="${translate("modelPicker.current")}"]`))
+			.map(option => String(option.textContent));
+		expect(checked.length).toBeGreaterThan(0);
+		expect(checked.every(text => text.includes("Claude") && !text.includes("GPT-5"))).toBe(true);
+	});
+});
+
+describe("ModelPicker Recent group", () => {
+	it("puts stock's recently used models on top, skipping ones no longer available", async () => {
+		await mount();
+		expect(groupNames()[0]).toBe("Recent");
+		expect(rows("recent")).toEqual([expect.stringContaining("Claude")]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual([expect.stringContaining("GPT-5")]);
+		expect(rows("openai")).toHaveLength(2);
+
+		const options = Array.from(document.querySelectorAll('[data-model-group="recent"] [role="option"]'));
+		await act(async () => (options[0] as unknown as { click(): void }).click());
+		expect(setModel).toHaveBeenCalledWith("openai", "gpt-5");
+	});
+
+	it("shows no Recent group without a usage history", async () => {
+		recent = { selectors: [] };
+		await mount();
+		expect(groupNames()).not.toContain("Recent");
+	});
+});
+
+describe("ModelPicker account availability", () => {
+	it("withholds a failed key even from Recent, then restores its verified models after recovery", async () => {
+		const provider = "anthropic-api-key-2";
+		const fetchedAt = 1_800_000_000_000;
+		const state = { provider, fetchedAt, optional: false, stale: false, models: [] };
+		const other = "anthropic-api-key";
+		const failures = [
+			{
+				...state,
+				stale: true,
+				lastConfirmedAt: fetchedAt - 300_000,
+				models: ["last-confirmed-id"],
+				status: "unavailable" as const,
+			},
+			{ ...state, provider: other, status: "unavailable" as const },
+		];
+		useModelStore.setState({ discoveryStates: failures });
+		recent = { selectors: [`${provider}/opus`, `${other}/opus`] };
+		await mount(
+			[provider, other].map(provider => ({
+				provider,
+				id: "opus",
+				name: "Opus",
+				pickerAvailability: "account-verified",
+			})),
+		);
+		expect(document.body.textContent).toContain(
+			translate("providers.keyModelQueryFailed", { time: formatClock(fetchedAt) }),
+		);
+		expect(document.querySelector(`[data-key-query-failed="${provider}"] li`)?.textContent).toBe("last-confirmed-id");
+		expect(document.querySelector(`[data-key-query-failed="${other}"] li`)).toBeNull();
+		expect(document.querySelector('[role="option"]')).toBeNull();
+		expect(document.body.textContent).not.toContain(translate("modelPicker.connectProvider"));
+		const retry = (id: string) => document.querySelector<HTMLElement>(`[data-key-query-failed="${id}"] button`);
+		const original = useModelStore.getState().refreshProviders;
+		const refresh = vi.fn<typeof original>(async (force, key) => {
+			if (key === provider)
+				useModelStore.setState({ discoveryStates: [{ ...state, status: "ok", models: ["opus"] }, failures[1]] });
+			return original(force, key);
+		});
+		await act(async () => useModelStore.setState({ refreshProviders: refresh }));
+		expect(retry(other)).not.toBeNull();
+		await act(async () => retry(provider)?.click());
+		expect(refresh).toHaveBeenCalledWith(false, provider);
+		expect(rows(provider)).toEqual(["Opus"]);
+		expect(retry(provider)).toBeNull();
+		expect(retry(other)).not.toBeNull();
+		const recovered = document.querySelector<HTMLElement>('[data-model-group="recent"] [role="option"]');
+		expect(recovered).toBeTruthy();
+		await act(async () => recovered?.click());
+		expect(setModel).toHaveBeenCalledWith(provider, "opus");
+	});
+
+	const notice = "We haven’t confirmed which models this account can use yet.";
+	const supported = {
+		provider: "openai-codex",
+		id: "supported",
+		name: "Supported",
+		pickerAvailability: "account-verified",
+	} as const;
+	const withheld = {
+		provider: "openai-codex",
+		id: "shared",
+		name: "Withheld",
+		pickerAvailability: "account-unverified",
+	} as const;
+	const api = { provider: "openai", id: "shared", name: "API route" };
+
+	it.skipIf(!hasCodexProbe)("shows only this account's stock catalog across a switch and temporary 429s", async () => {
+		const states = codexPickerSequence();
+		const alternate = { provider: "openai", id: "fixture-private", name: "API route" };
+		recent = { selectors: ["openai-codex/fixture-private", "openai/fixture-private"] };
+		await mount([...states.a, alternate]);
+		await switchProvider("openai-codex");
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
+		const show = async (models: ModelInfo[]) =>
+			act(async () => useModelStore.setState({ availableModels: [...models, alternate] }));
+		await show(states.firstFailure);
+		expect(rows("openai-codex")).toEqual([]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual(["API route"]);
+		expect(document.body.textContent).toContain(notice);
+		await show(states.mixed);
+		await switchProvider("openai-codex");
+		expect(rows("recent")).toEqual([expect.stringContaining("fixture-private")]);
+		for (const models of [states.b, states.limited]) {
+			await show(models);
+			expect(rows("openai-codex")).toEqual([expect.stringContaining("fixture-common")]);
+			expect(rows("recent")).toEqual([]);
+			expect(document.body.textContent).not.toContain(notice);
+		}
+		expect(states.extraReads).toBe(0);
+	});
+
+	it.skipIf(!hasCodexProbe)("withholds the previous mixed route while checking an OAuth-only account", async () => {
+		const { mixed, firstFailure } = codexPickerSequence();
+		const next = Promise.withResolvers<AvailableModelsResult>();
+		recent = { selectors: ["openai-codex/fixture-private"] };
+		await mount(mixed, next.promise);
+		expect(rows("recent")).toEqual([]);
+		await act(async () => {
+			useModelStore.setState({ availableModels: firstFailure });
+			next.resolve({ models: firstFailure, generation: 1, discoveryStates: [], refreshPending: false });
+		});
+		expect(rows("openai-codex")).toEqual([]);
+		expect(document.body.textContent).toContain(notice);
+	});
+
+	it("does not offer the previous in-memory account row while the opening catalog read is pending", async () => {
+		const read = Promise.withResolvers<AvailableModelsResult>();
+		recent = { selectors: ["openai-codex/supported", "openai/shared"] };
+		await mount([supported, api], read.promise);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual(["API route"]);
+		expect(rows("openai-codex")).toEqual([]);
+		await act(async () =>
+			read.resolve({ models: [supported, api], generation: 1, discoveryStates: [], refreshPending: false }),
+		);
+		await switchProvider("openai-codex");
+		expect(rows("openai-codex")).toEqual(["Supported"]);
+	});
+
+	it("keeps supported and API routes, excludes unconfirmed Recent rows, and restores a verified row after retry", async () => {
+		recent = { selectors: ["openai-codex/shared", "openai/shared"] };
+		await mount([supported, withheld, api]);
+		expect(rows("openai-codex")).toEqual(["Supported"]);
+		expect(rows("recent")).toEqual([]);
+		await switchProvider("openai");
+		expect(rows("recent")).toEqual(["API route"]);
+		expect(rows("openai")).toEqual(["API route"]);
+		expect(document.body.textContent).toContain(notice);
+		const refresh = vi.fn(useModelStore.getState().refreshProviders);
+		await act(async () => useModelStore.setState({ refreshProviders: refresh }));
+		const retry = Array.from(document.querySelectorAll("button")).find(
+			button => button.textContent === translate("common.retry"),
+		);
+		expect(retry).toBeDefined();
+		await act(async () => retry?.click());
+		expect(refresh).toHaveBeenCalledWith(true);
+		await act(async () =>
+			useModelStore.setState({
+				availableModels: [supported, { ...withheld, pickerAvailability: "account-verified" }, api],
+			}),
+		);
+		await switchProvider("openai-codex");
+		expect(rows("recent")).toEqual(["Withheld"]);
+		expect(document.body.textContent).not.toContain(notice);
+	});
+
+	it("does not suggest connecting another provider when all rows await confirmation", async () => {
+		await mount([withheld]);
+		expect(document.querySelector('[role="option"]')).toBeNull();
+		expect(document.body.textContent).toContain(notice);
+		expect(document.body.textContent).not.toContain(translate("modelPicker.connectProvider"));
+	});
+});
+
+describe("ModelPicker pick", () => {
+	it("offers auto first only for models shared by connected keys; explicit routes stay selectable", async () => {
+		const a = "anthropic-api-key";
+		const b = `${a}-2`;
+		await mount([
+			{ provider: a, id: "shared", pickerAvailability: "account-verified" },
+			{ provider: b, id: "shared", pickerAvailability: "account-verified" },
+			{ provider: b, id: "private", pickerAvailability: "account-verified" },
+			{ provider: a, id: "private", pickerAvailability: "account-unverified" },
+		]);
+		expect(groupNames()[0]).toBe("Claude API (auto)");
+		expect(rows("claude-api-auto")).toEqual(["shared"]);
+		expect(rows(b)).toContain("private");
+		const first = document.querySelector('[role="option"]');
+		if (!(first instanceof HTMLElement)) throw new Error("Missing auto option");
+		await act(async () => first.click());
+		expect(command).toHaveBeenCalledWith({ type: "set_claude_api_auto_model", modelId: "shared" });
+		expect(setModel).not.toHaveBeenCalled();
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+	it("keeps connected routes distinct for the same model and reopens on the saved route", async () => {
+		const ids = ["anthropic", "anthropic-api-key", "anthropic-api-key-2", "openai-codex", "signed-out"];
+		const models = ids.map(provider => ({ provider, id: "same", name: "Same" }));
+		useModelStore.setState({
+			model: models[3],
+			providers: ids.map(id => ({
+				id,
+				name: id === "anthropic-api-key" ? "Studio" : id,
+				authenticated: id !== "signed-out",
+				disabled: false,
+				loginAvailable: false,
+				modelCount: 1,
+			})),
+		});
+		await mount(models);
+		const tabs = () => Array.from(document.querySelectorAll('[role="tab"]'));
+		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(
+			ids.filter(id => id !== "anthropic-api-key-2" && id !== "signed-out"),
+		);
+		const active = () =>
+			tabs()
+				.find(tab => tab.getAttribute("aria-selected") === "true")
+				?.getAttribute("data-tab-id");
+		expect(active()).toBe("openai-codex");
+		for (const route of [models[0], models[2]]) {
+			const group = route === models[0] ? "anthropic" : "anthropic-api-key";
+			await switchProvider(group);
+			if (group === "anthropic-api-key") {
+				const list = document.querySelector('[role="listbox"]');
+				expect(list?.textContent).toContain("Studio");
+				expect(list?.textContent).toContain("API key 2");
+				expect(list?.textContent).not.toContain("anthropic-api-key");
+			}
+			const row = document.querySelector(`[data-model-group="${route.provider}"] [role="option"]`);
+			if (!(row instanceof HTMLElement)) throw new Error(`Missing model ${route.provider}/same`);
+			await act(async () => row.click());
+			expect(setModel).toHaveBeenLastCalledWith(route.provider, "same");
+			// Reopening hydrates the session's qualified selection, not the last browsed tab.
+			const saved = setModel.mock.lastCall;
+			if (!saved) throw new Error("No session selection");
+			const [provider, id] = saved;
+			await act(async () => useModelStore.setState({ model: { provider, id } }));
+			await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+			expect(active()).toBe(group);
+		}
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+	// The owner's rule (14 Nov 2026): switching one session's model never changes the default model new sessions open
+	// on; only Settings › Models & accounts › Model roles writes `modelRoles.default`.
+	it("switches this session only and writes no model role", async () => {
+		await mount();
+		await switchProvider("openai");
+		// A rendered option row (linkedom's element, typed as the DOM's).
+		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		await act(async () => option.click());
+		expect(setModel).toHaveBeenCalledWith("openai", "gpt-5");
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
+	it("asks the providers again from its Refresh models button", async () => {
+		await mount();
+		const refresh = vi.fn(useModelStore.getState().refreshProviders);
+		await act(async () => useModelStore.setState({ refreshProviders: refresh }));
+		const button = document.querySelector("[data-model-refresh]") as unknown as HTMLElement;
+		expect(button.getAttribute("aria-label")).toBe("Refresh models");
+		await act(async () => button.click());
+		expect(refresh).toHaveBeenCalledWith(true);
+	});
+});
+
+describe("ModelPicker compact layout", () => {
+	it("renders one-line rows: provider mark and name, secondary info off the row", async () => {
+		await mount();
+		await switchProvider("openai");
+		const option = document.querySelector('[data-model-group="openai"] [role="option"]') as unknown as HTMLElement;
+		expect(option.querySelector("[data-provider-mark]")).not.toBeNull();
+		expect(option.textContent).toBe("GPT-5");
+		// No second line: the option holds the mark and one label span only.
+		expect(option.querySelectorAll("span").length).toBeLessThanOrEqual(3);
+	});
+
+	it("filters while typing and Enter picks the highlighted row", async () => {
+		await mount();
+		await switchProvider("openai");
+		const input = document.querySelector("input") as unknown as HTMLInputElement;
+		const record = input as unknown as Record<string, unknown>;
+		const propsKey = Object.getOwnPropertyNames(record).find(key => key.startsWith("__reactProps$"));
+		const props = record[propsKey ?? ""] as {
+			onChange(event: object): void;
+			onKeyDown(event: object): void;
+		};
+		input.value = "mini";
+		await act(async () => props.onChange({ target: input, currentTarget: input }));
+		expect(groupNames()).toEqual(["openai"]);
+		expect(rows("openai")).toEqual(["GPT mini"]);
+		const fresh = record[propsKey ?? ""] as typeof props;
+		await act(async () =>
+			fresh.onKeyDown({ key: "Enter", preventDefault() {}, nativeEvent: { isComposing: false, keyCode: 13 } }),
+		);
+		expect(setModel).toHaveBeenCalledWith("openai", "gpt-mini");
+	});
+});
+
+describe("ModelPicker highlighted row's details", () => {
+	it("says the highlighted model's facts as the field's description, following the arrow keys", async () => {
+		recent = { selectors: [] };
+		await mount();
+		await switchProvider("openai");
+		const input = document.querySelector("input") as unknown as HTMLInputElement;
+		const detail = () => {
+			const id = input.getAttribute("aria-describedby");
+			return id ? document.getElementById(id)?.textContent : undefined;
+		};
+		expect(detail()).toContain("GPT-5");
+		const record = input as unknown as Record<string, unknown>;
+		const propsKey = Object.getOwnPropertyNames(record).find(key => key.startsWith("__reactProps$"));
+		const props = record[propsKey ?? ""] as { onKeyDown(event: object): void };
+		await act(async () =>
+			props.onKeyDown({ key: "ArrowDown", preventDefault() {}, nativeEvent: { isComposing: false, keyCode: 40 } }),
+		);
+		expect(detail()).toContain("GPT mini");
+	});
+});
+
+describe("ModelPicker thinking row", () => {
+	const radios = () => Array.from(document.querySelectorAll("[data-model-picker-thinking] [role=radio]"));
+
+	it("offers the segmented effort row for a model that reasons: model and effort in one place", async () => {
+		useModelStore.setState({
+			availableThinkingLevels: ["low", "medium", "high"],
+			thinkingLevel: "medium",
+			thinkingConfigured: "medium",
+		});
+		await mount();
+		expect(radios().map(radio => radio.textContent)).toEqual(["Off", "Auto", "Low", "Medium", "High"]);
+		const checked = radios().filter(radio => radio.getAttribute("aria-checked") === "true");
+		expect(checked.map(radio => radio.textContent)).toEqual(["Medium"]);
+
+		await act(async () => (radios()[4] as unknown as { click(): void }).click());
+		expect(setThinkingLevel).toHaveBeenCalledWith("high");
+		expect(useModelStore.getState().thinkingConfigured).toBe("high");
+		// The effort pick is not a model pick: the dialog stays and no model switched.
+		expect(setModel).not.toHaveBeenCalled();
+	});
+
+	it("leaves the row out for a model that does not reason", async () => {
+		useModelStore.setState({ availableThinkingLevels: [] });
+		await mount();
+		expect(document.querySelector("[data-model-picker-thinking]")).toBeNull();
+	});
+});
+
+describe("ModelPicker OpenRouter group", () => {
+	const routerModels: ModelInfo[] = [
+		{ provider: "openrouter", id: "unknown-a", name: "Unknown A" },
+		{ provider: "openrouter", id: "old", name: "Old" },
+		{ provider: "openrouter", id: "new-a", name: "New A" },
+		{ provider: "openrouter", id: "unknown-b", name: "Unknown B" },
+		{ provider: "openrouter", id: "new-b", name: "New B" },
+	];
+	const disclosure = () =>
+		document.querySelector('[data-model-group="openrouter"] button[aria-expanded]') as unknown as HTMLElement;
+	const inputProps = () => {
+		const input = document.querySelector("input") as unknown as HTMLInputElement;
+		const record = input as unknown as Record<string, unknown>;
+		const key = Object.getOwnPropertyNames(record).find(name => name.startsWith("__reactProps$")) ?? "";
+		return { input, props: record[key] as { onChange(event: object): void; onKeyDown(event: object): void } };
+	};
+	const key = async (name: string) => {
+		await act(async () =>
+			inputProps().props.onKeyDown({
+				key: name,
+				preventDefault() {},
+				nativeEvent: { isComposing: false, keyCode: name === "Enter" ? 13 : 40 },
+			}),
+		);
+	};
+
+	it("reveals a raw catalog arriving during a pending read and navigates only its visible options", async () => {
+		recent = { selectors: [] };
+		const response = Promise.withResolvers<AvailableModelsResult>();
+		await mount([], response.promise);
+		await key("Enter");
+		expect(setModel).not.toHaveBeenCalled();
+		await act(async () =>
+			useModelStore.setState({ availableModels: routerModels, providers: connectedRows(routerModels) }),
+		);
+		const { input, props } = inputProps();
+		input.value = "new b";
+		await act(async () => props.onChange({ target: input, currentTarget: input }));
+		expect(rows("openrouter")).toEqual(["New B"]);
+		const option = document.querySelector('[role="option"]');
+		expect(input.getAttribute("aria-activedescendant")).toBe(option?.getAttribute("id"));
+		await key("Enter");
+		expect(setModel).toHaveBeenCalledWith("openrouter", "new-b");
+		response.resolve({ models: routerModels, discoveryStates: [], refreshPending: false, generation: 1 });
+	});
+
+	it("keeps current, recent, search and selection usable while release metadata is pending", async () => {
+		const response = Promise.withResolvers<ModelReleaseDatesResult>();
+		getModelReleaseDates.mockImplementationOnce(async () => ok(await response.promise));
+		recent = { selectors: ["openrouter/old"] };
+		useModelStore.setState({ chosenModel: routerModels[2], model: routerModels[2] });
+		await mount(routerModels);
+		expect(rows("current")).toEqual(["New A"]);
+		expect(rows("recent")).toEqual(["Old"]);
+		const { input, props } = inputProps();
+		input.value = "new b";
+		await act(async () => props.onChange({ target: input, currentTarget: input }));
+		expect(rows("openrouter")).toEqual(["New B"]);
+		await key("Enter");
+		expect(setModel).toHaveBeenCalledWith("openrouter", "new-b");
+		expect(setModelRole).not.toHaveBeenCalled();
+		await act(async () => response.resolve({ dates: {} }));
+	});
+
+	it("keeps the catalog selectable when release metadata fails", async () => {
+		getModelReleaseDates.mockRejectedValueOnce(new Error("offline"));
+		await mount(routerModels);
+		await act(async () => disclosure().click());
+		expect(rows("openrouter")).toEqual(routerModels.map(model => model.name));
+		await key("Enter");
+		expect(setModel).toHaveBeenCalledWith("openrouter", "unknown-a");
+	});
+
+	it("keeps release ordering across raw catalog pushes and a late date read without restoring removed models", async () => {
+		const response = Promise.withResolvers<ModelReleaseDatesResult>();
+		getModelReleaseDates.mockImplementationOnce(async () => ok(await response.promise));
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openrouter");
+		await act(async () => disclosure().click());
+		expect(rows("openrouter")).toEqual(routerModels.map(model => model.name));
+		await act(async () =>
+			useModelStore.setState({ availableModels: [routerModels[1], routerModels[3], routerModels[4]] }),
+		);
+		await act(async () => response.resolve({ dates: { old: 100, "new-a": 200, "new-b": 200 } }));
+		expect(rows("openrouter")).toEqual(["New B", "Old", "Unknown B"]);
+		await act(async () =>
+			useModelStore.setState({
+				availableModels: [
+					routerModels[1],
+					{ provider: "anthropic", id: "new-b", name: "Other provider" },
+					routerModels[4],
+				],
+			}),
+		);
+		expect(rows("openrouter")).toEqual(["New B", "Old"]);
+		await switchProvider("anthropic");
+		expect(rows("anthropic")).toEqual(["Other provider"]);
+	});
+
+	it("folds initially, sorts only OpenRouter, and resets on reopening", async () => {
+		recent = { selectors: [] };
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openrouter");
+		expect(disclosure().getAttribute("aria-expanded")).toBe("false");
+		expect(disclosure().textContent).toContain("5");
+		expect(rows("openrouter")).toEqual([]);
+		await act(async () => disclosure().click());
+		expect(disclosure().getAttribute("aria-expanded")).toBe("true");
+		expect(rows("openrouter")).toEqual(["New A", "New B", "Old", "Unknown A", "Unknown B"]);
+		expect(rows("openai")).toEqual([]);
+		await act(async () => disclosure().click());
+		expect(rows("openrouter")).toEqual([]);
+		await act(async () => disclosure().click());
+		await act(async () => useUiStore.setState({ modelPickerOpen: false }));
+		await act(async () => useUiStore.setState({ modelPickerOpen: true }));
+		await switchProvider("openrouter");
+		expect(disclosure().getAttribute("aria-expanded")).toBe("false");
+		expect(rows("openrouter")).toEqual([]);
+	});
+
+	it("reveals search results and Enter switches only this session", async () => {
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openrouter");
+		const { input, props } = inputProps();
+		input.value = "new b";
+		await act(async () => props.onChange({ target: input, currentTarget: input }));
+		expect(disclosure()).toBeNull();
+		expect(rows("openrouter")).toEqual(["New B"]);
+		await key("Enter");
+		expect(setModel).toHaveBeenCalledWith("openrouter", "new-b");
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
+	it("restores the previous fold state when search is cleared", async () => {
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openrouter");
+		const search = async (value: string) => {
+			const { input, props } = inputProps();
+			input.value = value;
+			await act(async () => props.onChange({ target: input, currentTarget: input }));
+		};
+		await search("new");
+		expect(rows("openrouter")).toEqual(["New A", "New B"]);
+		await search("");
+		expect(disclosure().getAttribute("aria-expanded")).toBe("false");
+		expect(rows("openrouter")).toEqual([]);
+		await act(async () => disclosure().click());
+		await search("new");
+		await search("");
+		expect(disclosure().getAttribute("aria-expanded")).toBe("true");
+		expect(rows("openrouter")).toHaveLength(5);
+	});
+
+	it("leaves Enter and arrows to an active IME composition", async () => {
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openrouter");
+		const { input, props } = inputProps();
+		input.value = "new b";
+		await act(async () => props.onChange({ target: input, currentTarget: input }));
+		const active = input.getAttribute("aria-activedescendant");
+		for (const name of ["ArrowDown", "Enter"]) {
+			await act(async () =>
+				inputProps().props.onKeyDown({
+					key: name,
+					preventDefault() {
+						throw new Error("IME key was intercepted");
+					},
+					nativeEvent: { isComposing: true },
+				}),
+			);
+		}
+		expect(input.getAttribute("aria-activedescendant")).toBe(active);
+		expect(setModel).not.toHaveBeenCalled();
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
+	it("keeps current and recent rows selectable while arrows skip folded rows", async () => {
+		recent = { selectors: ["openrouter/old"] };
+		useModelStore.setState({ chosenModel: routerModels[2], model: routerModels[2] });
+		await mount([...MODELS, ...routerModels]);
+		expect(groupNames()[0]).toBe(translate("modelPicker.current"));
+		expect(rows("current")).toEqual(["New A"]);
+		expect(rows("recent")).toEqual(["Old"]);
+		expect(rows("openrouter")).toEqual([]);
+		await key("ArrowDown");
+		await key("Enter");
+		expect(setModel).toHaveBeenCalledWith("openrouter", "old");
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
+	it("keeps arrow navigation within visible rows when the provider is folded", async () => {
+		recent = { selectors: [] };
+		await mount([...MODELS, ...routerModels]);
+		await switchProvider("openai");
+		const visible = Array.from(document.querySelectorAll('[role="option"]'));
+		for (let i = 0; i < 10; i++) await key("ArrowDown");
+		expect(inputProps().input.getAttribute("aria-activedescendant")).toBe(visible.at(-1)?.getAttribute("id"));
+		expect(visible.map(row => row.textContent)).toEqual(["GPT-5", "GPT mini"]);
+	});
+
+	it("allows picking the current OpenRouter model while folded", async () => {
+		useModelStore.setState({ chosenModel: routerModels[2], model: routerModels[2] });
+		await mount([...MODELS, ...routerModels]);
+		const option = document.querySelector('[data-model-group="current"] [role="option"]') as unknown as HTMLElement;
+		await act(async () => option.click());
+		expect(setModel).toHaveBeenCalledWith("openrouter", "new-a");
+		expect(setModelRole).not.toHaveBeenCalled();
+	});
+
+	it("does not add Current for an unavailable OpenRouter model", async () => {
+		useModelStore.setState({ chosenModel: routerModels[2], model: routerModels[2] });
+		await mount(MODELS);
+		expect(groupNames()).not.toContain(translate("modelPicker.current"));
+	});
+});

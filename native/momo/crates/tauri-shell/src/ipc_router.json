@@ -1,0 +1,15 @@
+{
+  "invoke": [
+    "disk-full:get",
+    "runtime:log-path",
+    "runtime:log-tail",
+    "session:consume-pending",
+    "system:desktop-away",
+    "system:notify-settings",
+    "system:open-dialog",
+    "system:save-dialog",
+    "system:save-image",
+    "updater:version"
+  ],
+  "send": ["progress:set", "tray:state-push"]
+}

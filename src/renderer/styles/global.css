@@ -1,0 +1,1364 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+
+/* ============================================================================
+   Typography — font stacks and size steps come from tokens.css (--sc-font-*);
+   @theme only exposes them as Tailwind utilities.
+   ============================================================================ */
+
+@theme {
+	--font-display: var(--sc-font-sans);
+	--font-body: var(--sc-font-sans);
+	--font-mono: var(--sc-font-mono);
+	/* `animate-spin` turns on the shared spinner clock (tokens.css). */
+	--animate-spin: spin var(--sc-motion-spin) linear infinite;
+
+	/* momo type scale — `text-sc-*` sets size and its paired line-height.
+	   New and migrated surfaces use these steps; see components/common/README.md. */
+	--text-sc-2xs: var(--sc-font-2xs);
+	--text-sc-2xs--line-height: var(--sc-leading-snug);
+	--text-sc-xs: var(--sc-font-xs);
+	--text-sc-xs--line-height: var(--sc-leading-snug);
+	--text-sc-sm: var(--sc-font-sm);
+	--text-sc-sm--line-height: var(--sc-leading-snug);
+	--text-sc-md: var(--sc-font-md);
+	--text-sc-md--line-height: var(--sc-leading-snug);
+	--text-sc-lg: var(--sc-font-lg);
+	--text-sc-lg--line-height: var(--sc-leading-normal);
+	--text-sc-xl: var(--sc-font-xl);
+	--text-sc-xl--line-height: var(--sc-leading-tight);
+	--text-sc-2xl: var(--sc-font-2xl);
+	--text-sc-2xl--line-height: var(--sc-leading-tight);
+	--text-sc-3xl: var(--sc-font-3xl);
+	--text-sc-3xl--line-height: var(--sc-leading-tight);
+
+	/* Legacy steps (text-omp-*) — same sizes as their sc equivalents; never
+	   raw pixel classes (lint-surfaces.mjs). xxs and xl have no sc twin and
+	   retire as surfaces migrate. */
+	--text-omp-xxs: calc(var(--gui-font-size, 15px) * 10 / 15);
+	--text-omp-xs: var(--sc-font-2xs);
+	--text-omp-sm: var(--sc-font-xs);
+	--text-omp-md: var(--sc-font-sm);
+	--text-omp-lg: var(--sc-font-md);
+	--text-omp-xl: calc(var(--gui-font-size, 15px) * 15.5 / 15);
+
+	/* Tailwind rounded-* steps (legacy geometry; --sc-radius-* is the spec). */
+	--radius-sm: 0.375rem;
+	--radius-md: 0.5rem;
+	--radius-lg: 0.625rem;
+	--radius-xl: 0.875rem;
+	--radius-2xl: 1.125rem;
+	--radius-3xl: 1.5rem;
+}
+
+/* Shared semantic aliases follow every named theme and system mode. Keeping
+   literal colors here would leak the default palette into custom transcripts. */
+:root {
+	--omp-transcript-rail: var(--omp-border);
+	--omp-transcript-rule: var(--omp-border-muted);
+	--omp-transcript-event: var(--omp-dim);
+	--omp-transcript-event-live: var(--omp-accent);
+	--omp-transcript-launch: var(--omp-accent);
+	--omp-transcript-user-bg: var(--omp-user-msg-bg);
+	--omp-transcript-user-border: var(--omp-user-msg-border);
+	--omp-transcript-code-bg: var(--omp-code-bg);
+	--omp-ansi-black: var(--omp-dim);
+	--omp-ansi-red: var(--omp-error);
+	--omp-ansi-green: var(--omp-success);
+	--omp-ansi-yellow: var(--omp-warning);
+	--omp-ansi-blue: var(--omp-syntax-keyword);
+	--omp-ansi-magenta: var(--omp-syntax-number);
+	--omp-ansi-cyan: var(--omp-syntax-function);
+	--omp-ansi-white: var(--omp-text-secondary);
+	--omp-ansi-bright-black: var(--omp-muted);
+	--omp-ansi-bright-red: var(--omp-error);
+	--omp-ansi-bright-green: var(--omp-success);
+	--omp-ansi-bright-yellow: var(--omp-warning);
+	--omp-ansi-bright-blue: var(--omp-syntax-keyword);
+	--omp-ansi-bright-magenta: var(--omp-syntax-number);
+	--omp-ansi-bright-cyan: var(--omp-syntax-function);
+	--omp-ansi-bright-white: var(--omp-text);
+	/* Chart series: a named theme writes its own six inline (lib/themes.ts themeExtrasFor);
+	   these are what a stylesheet-only paint reads. */
+	--omp-chart-1: var(--sc-accent);
+	--omp-chart-2: var(--sc-info);
+	--omp-chart-3: var(--sc-success);
+	--omp-chart-4: var(--sc-warning);
+	--omp-chart-5: var(--sc-danger);
+	--omp-chart-6: var(--sc-text-muted);
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+	height: 100%;
+	overflow: hidden;
+}
+
+/* Paint the canvas on <html> too: a dark theme must not show a light frame
+   behind the body while the window resizes or before React mounts. */
+:root {
+	background: var(--sc-bg);
+}
+
+body {
+	font-family: var(--font-body);
+	font-size: var(--gui-font-size, 15px);
+	line-height: var(--sc-leading-normal);
+	letter-spacing: var(--sc-tracking-normal);
+	color: var(--sc-text);
+	background: var(--sc-bg);
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+}
+
+.font-display {
+	font-family: var(--font-display);
+}
+
+/* Base layer, so a component's own font utility (Kbd uses the sans face for
+   ⌘⇧⌥ glyphs) wins over the element default. */
+@layer base {
+	code,
+	pre,
+	kbd,
+	.font-mono {
+		font-family: var(--font-mono);
+		font-feature-settings: "liga" 1, "calt" 1;
+	}
+}
+
+/* ============================================================================
+   App surface — keep the workspace flat; depth belongs to actual overlays
+
+   SURFACE POLICY (enforced by scripts/lint-surfaces.mjs):
+   1. Canvas      — this section only: body, workspace main, settings canvas.
+   2. Chrome      — navigation frame tokens (--omp-sidebar-bg, --omp-titlebar-bg).
+   3. Floating    — real overlays: --omp-modal-bg / --omp-overlay-bg /
+                    --omp-toast-bg, dropdown menus (--omp-bg-elevated).
+   4. States      — hover/focus/selected washes and semantic fills (error,
+                    success, warning, info, diff, tool, user/custom message,
+                    badges, buttons), code blocks (--omp-code-bg), and form
+                    fields (--omp-input-bg) keep their paint.
+   5. Content     — COLORLESS. Cards, rows, chips, panels, and page sections
+                    render transparent over the canvas and separate with
+                    hairline borders. Static bg-primary/secondary/
+                    tertiary fills on content surfaces are lint errors.
+   ============================================================================ */
+
+.omp-workspace-main {
+	background: var(--omp-bg-primary);
+}
+
+/* Windows 11 Mica (B79, `html[data-mica]` from lib/window-chrome.ts): the
+   window's backdrop shows through the canvas behind the sidebar chrome, which
+   keeps a tint of its own colour; the workspace above still paints its canvas. */
+html[data-mica="true"],
+html[data-mica="true"] body {
+	background: transparent;
+}
+
+html[data-mica="true"] .omp-session-sidebar {
+	background: color-mix(in srgb, var(--sc-surface-1) 62%, transparent);
+}
+
+
+
+/* ============================================================================
+   Scrollbars
+   ============================================================================ */
+
+/* Mirrors the scrollbar width below (pseudo-element sizes stay literal) so
+   surfaces beside a `scrollbar-gutter: stable` scroller — the composer under
+   the transcript — can reserve the same gutter and share one column edge. */
+:root {
+	--omp-scrollbar-size: 8px;
+}
+
+/* Mouse and trackpad only. Any `::-webkit-scrollbar` rule that matches turns
+   Chrome's overlay scrollbar into a drawn 8 px track, which a phone then shows
+   beside its content (Chrome on Android, a paired phone's Run sheet); touch
+   keeps the platform's overlay bar, matching `--omp-scrollbar-size: 0` in
+   mobile.css. `:where` keeps the selectors' specificity at the pseudo-element. */
+:where(html:not([data-input="touch"])) ::-webkit-scrollbar {
+	width: 8px;
+	height: 8px;
+}
+
+:where(html:not([data-input="touch"])) ::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+:where(html:not([data-input="touch"])) ::-webkit-scrollbar-thumb {
+	background-color: var(--sc-scrollbar-thumb);
+	border-radius: 99px;
+	border: 2px solid transparent;
+	background-clip: content-box;
+	transition: background-color var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+:where(html:not([data-input="touch"])) ::-webkit-scrollbar-thumb:hover {
+	background-color: var(--sc-scrollbar-thumb-hover);
+}
+
+:where(html:not([data-input="touch"])) ::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+/* ============================================================================
+   Selection & focus
+   ============================================================================ */
+
+::selection {
+	background: var(--sc-selection);
+	color: var(--sc-text);
+}
+
+/* One focus ring for every control. Layered (base) so a primitive's own
+   focus-visible utility wins; no forced radius — the outline follows the
+   element's own border-radius, so pills get round rings. */
+@layer base {
+	:focus-visible {
+		outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+		outline-offset: var(--sc-focus-offset);
+	}
+}
+
+/* No focus style after a pointer press until a key that is not a modifier goes
+   down: lib/focus-modality.ts sets html[data-focus-modality="pointer"] then,
+   unless a text field holds the focus. Chromium counts a lone Shift as keyboard
+   use and would show the focus of whatever the click focused.
+   - A ring is an outline on the element or on its ::before/::after; this rule's
+     !important wins over each control's own ring rule.
+   - Tailwind's `focus-visible:` (and `group-focus-visible:`, …) utilities match
+     only outside the attribute: the variant below replaces Tailwind's own, with
+     :where() so a utility keeps the specificity it had.
+   - Any other `:focus-visible` rule in these stylesheets that paints more than an
+     outline (a background, a width) adds the same guard,
+     :where(:not(html[data-focus-modality="pointer"] *)) (styles/tokens.test.ts). */
+html[data-focus-modality="pointer"] :focus-visible,
+html[data-focus-modality="pointer"] :focus-visible::before,
+html[data-focus-modality="pointer"] :focus-visible::after {
+	outline: none !important;
+}
+
+@custom-variant focus-visible (&:focus-visible:where(:not(html[data-focus-modality="pointer"] *)));
+
+/* ============================================================================
+   Window drag regions
+   ============================================================================ */
+
+.drag-region {
+	-webkit-app-region: drag;
+}
+
+.no-drag {
+	-webkit-app-region: no-drag;
+}
+
+/* A layer drawn over the window (dialogs, sheets, popovers, menus) takes its own clicks. Chromium sums up the window's
+   drag area from every element that declares one, whatever lies on top of it: a dialog over the 36px top bars, such as
+   the picture viewer's bar or a tall model picker, had its clicks there taken as a window drag, so its close button
+   never answered. Each layer cuts its whole box out of the drag area while it is shown. */
+:is(.omp-dialog-overlay, .omp-action-sheet-overlay, [data-sheet-placement], .omp-pop-in) {
+	-webkit-app-region: no-drag;
+}
+
+/* Desktop columns start below the window row. Only overlays that reach the window edge reserve its buttons. */
+:root {
+	--sc-caption-buttons: 0px;
+	/* The height of the band the caption buttons take at the window's top edge (0 where there are none). */
+	--sc-caption-band: 0px;
+}
+
+html[data-desktop-chrome="caption"] {
+	--sc-caption-band: var(--sc-topbar-h);
+}
+
+/* Overlays that reach the window's top edge: a right or full-screen sheet's header holds its close ✕ at the top-right
+   corner, where Windows draws its own ✕ over it (the native buttons take every click), so the header keeps its
+   controls left of them; a dialog's panel and the room it is centered in stop under the band (components.css sizes
+   every dialog by --sc-dialog-room), so a tall one's header never slides under the buttons. The compact window's
+   panel sheet has its own header, .omp-panel-topbar below. */
+:is([data-sheet-placement="right"], [data-sheet-placement="full"]) .omp-sheet-head {
+	padding-right: calc(var(--sc-space-3) + var(--sc-caption-buttons));
+}
+
+html[data-desktop-chrome="caption"] [data-sheet-placement] .omp-panel-topbar {
+	padding-right: calc(var(--sc-space-2) + var(--sc-caption-buttons));
+}
+
+html[data-desktop-chrome="caption"] body > .omp-dialog-overlay {
+	padding-top: calc(var(--sc-space-4) + var(--sc-caption-band));
+}
+
+
+.omp-panel-topbar[data-view-header] [data-panel-title] {
+	position: absolute;
+	inset: 0 auto auto 0;
+	width: 1px;
+	max-height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+
+/* The side panel's views (Orca's activity bar marker): the shown view is the full text colour over a 2 px line along
+   its bottom, the others muted; no wash. `box-shadow`, never `::after`, which carries a touch control's hit area. */
+[data-panel-views] > button {
+	color: var(--sc-text-muted);
+}
+
+[data-panel-views] > button:hover {
+	color: var(--sc-text);
+}
+
+[data-panel-views] > button[aria-pressed="true"] {
+	background: transparent;
+	color: var(--sc-text);
+	box-shadow: inset 0 -2px 0 var(--sc-text);
+	border-end-start-radius: 0;
+	border-end-end-radius: 0;
+}
+
+.omp-inspector [data-view-header] {
+	border-bottom: var(--sc-hairline) solid var(--sc-divider);
+}
+
+html:not([data-input="touch"]) .omp-inspector [data-panel-views]:not([data-bot-views]) > button {
+	width: var(--sc-topbar-h);
+	height: var(--sc-topbar-h);
+}
+
+.omp-inspector [data-panel-views]:not([data-bot-views]) > button[aria-pressed="true"] {
+	box-shadow: none;
+	background: linear-gradient(var(--sc-text), var(--sc-text)) center bottom / 50% 2px no-repeat;
+}
+
+.omp-inspector [data-panel-views]:not([data-bot-views]) > button > svg {
+	width: var(--sc-icon-md);
+	height: var(--sc-icon-md);
+}
+
+.omp-inspector [data-bot-views] {
+	gap: var(--sc-space-0-5);
+}
+
+.omp-inspector [data-bot-views] > button {
+	padding-inline: var(--sc-space-2);
+	font-size: var(--sc-font-xs);
+	font-weight: var(--sc-weight-medium);
+	line-height: 1.333333;
+}
+
+html:not([data-input="touch"]) .omp-inspector [data-bot-views] > button:not([aria-pressed="true"]) {
+	width: var(--sc-control-sm);
+	padding-inline: 0;
+}
+
+.omp-inspector [data-bot-views] > button[aria-pressed="true"] {
+	border-radius: var(--sc-radius-md);
+	border-width: 0;
+	background: var(--sc-hover);
+	box-shadow: none;
+}
+
+.omp-inspector .omp-explorer > :first-child {
+	min-height: var(--sc-control-md);
+	padding: 0 var(--sc-space-2);
+	font-size: var(--sc-font-xs);
+}
+
+html:not([data-input="touch"]) .omp-inspector {
+	& [data-panel-close] {
+		width: var(--sc-control-md);
+		height: var(--sc-space-6);
+	}
+	& [data-panel-close] > svg,
+	& [data-inspector-bot] header [aria-haspopup="menu"] > svg {
+		width: var(--sc-icon-md);
+		height: var(--sc-icon-md);
+	}
+	& [data-inspector-bot] header [aria-haspopup="menu"] {
+		width: var(--sc-control-md);
+		height: var(--sc-control-md);
+	}
+	& .omp-explorer > :first-child button {
+		width: var(--sc-space-6);
+		height: var(--sc-space-6);
+	}
+	& .omp-explorer > :first-child button > svg {
+		width: var(--sc-space-3);
+		height: var(--sc-space-3);
+	}
+}
+
+.omp-inspector .omp-explorer [data-files-search-mode] {
+	font-size: var(--sc-font-xs);
+	font-weight: var(--sc-weight-medium);
+	line-height: 1.333333;
+}
+
+.omp-inspector .omp-explorer [data-files-search-mode][aria-checked="true"] {
+	background: color-mix(in srgb, var(--sc-text) 13%, var(--sc-surface-3));
+	box-shadow: none;
+}
+
+html:not([data-input="touch"]) .omp-inspector .omp-explorer [data-files-search-mode] {
+	height: var(--sc-space-6);
+}
+
+.omp-inspector .omp-explorer input[type="search"] {
+	height: var(--sc-control-md);
+	background: var(--sc-surface-3);
+	border-color: var(--sc-border-subtle);
+	font-size: var(--sc-font-xs);
+}
+
+.omp-inspector .omp-explorer-empty {
+	padding: var(--sc-space-2);
+}
+
+.omp-inspector .omp-explorer-empty > div > div {
+	font-size: var(--sc-font-2xs);
+	font-weight: 400;
+	color: var(--sc-text-muted);
+}
+
+.omp-inspector [data-inspector-bot] > [data-empty-state] > div {
+	gap: var(--sc-space-2);
+}
+
+.omp-inspector [data-inspector-bot] > [data-empty-state] > div > div {
+	font-size: var(--sc-font-sm);
+	font-weight: 500;
+}
+
+.omp-inspector [data-inspector-bot] > [data-empty-state] p {
+	line-height: 1.333333;
+	text-wrap: wrap;
+	font-size: var(--sc-font-xs);
+	font-weight: 400;
+}
+
+
+/* ============================================================================
+   Motion system (docs/motion-design.md). Every duration, curve and distance is
+   a token (tokens.css); enters decelerate, exits run one step shorter and
+   accelerate; one-shot motion only, except the working cues; transform and
+   opacity only, so nothing lays out or repaints per frame.
+   ============================================================================ */
+
+@keyframes omp-fade-up {
+	from {
+		opacity: 0;
+		transform: translateY(var(--sc-motion-rise));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes omp-fade-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+/* A dialog: grows from the pop scale while rising into place. */
+@keyframes omp-scale-in {
+	from {
+		opacity: 0;
+		transform: translateY(var(--sc-motion-rise)) scale(var(--sc-motion-pop-scale));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes omp-toast-in {
+	from {
+		opacity: 0;
+		transform: translateY(calc(var(--sc-motion-rise) * 2)) scale(var(--sc-motion-pop-scale));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+/* A menu or popover: grows from its anchor (`transform-origin`, set by the surface; top center otherwise). */
+@keyframes omp-pop-in {
+	from {
+		opacity: 0;
+		transform: scale(var(--sc-motion-pop-scale));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes omp-slide-in-right {
+	from {
+		opacity: 0;
+		transform: translateX(calc(var(--sc-motion-rise) * 4));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+/* A one-shot mark of something finished (a turn's done check): pops past full size once and settles. */
+@keyframes omp-done-pop {
+	0% {
+		opacity: 0;
+		transform: scale(0.6);
+	}
+	60% {
+		opacity: 1;
+		transform: scale(1.12);
+	}
+	100% {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes omp-pulse-dot {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.4;
+		transform: scale(0.82);
+	}
+}
+
+@keyframes omp-indeterminate-progress {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(334%);
+	}
+}
+
+@keyframes omp-fade-out {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0;
+	}
+}
+
+@keyframes omp-scale-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateY(calc(var(--sc-motion-rise) * 0.5)) scale(var(--sc-motion-pop-scale));
+	}
+}
+
+@keyframes omp-pop-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: scale(var(--sc-motion-pop-scale));
+	}
+}
+
+@keyframes omp-toast-out {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateY(var(--sc-motion-rise)) scale(var(--sc-motion-pop-scale));
+	}
+}
+
+/* Enters. */
+.omp-fade-up {
+	animation: omp-fade-up var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-fade-in {
+	animation: omp-fade-in var(--sc-duration-fast) var(--sc-ease-enter) both;
+}
+
+.omp-scale-in {
+	animation: omp-scale-in var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-toast-in {
+	animation: omp-toast-in var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-pop-in {
+	transform-origin: var(--omp-pop-origin, top center);
+	animation: omp-pop-in var(--sc-duration-fast) var(--sc-ease-enter) both;
+}
+
+.omp-slide-in-right {
+	animation: omp-slide-in-right var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-done-pop {
+	animation: omp-done-pop var(--sc-duration-slow) var(--sc-ease-enter) both;
+}
+
+/* Exits: one step shorter than the enter they undo, accelerating away. Keyframes alone are not a class: an overlay
+ * that swaps to an exit class gets `animation: none` unless the utility exists, and snaps instead of leaving. A
+ * presence hook keeps the element mounted for exactly that duration (hooks/use-overlay-presence.ts). */
+.omp-fade-out {
+	animation: omp-fade-out var(--sc-duration-fast) var(--sc-ease-exit) both;
+}
+
+.omp-scale-out {
+	animation: omp-scale-out var(--sc-duration-fast) var(--sc-ease-exit) both;
+}
+
+.omp-pop-out {
+	transform-origin: var(--omp-pop-origin, top center);
+	animation: omp-pop-out var(--sc-duration-instant) var(--sc-ease-exit) both;
+}
+
+.omp-toast-out {
+	animation: omp-toast-out var(--sc-duration-fast) var(--sc-ease-exit) both;
+}
+
+/* The shape of content nothing is known of yet (a first visit): still. A sweep repainted every frame it was up
+   (background-position is no compositor property) for a wait that now only a first visit sees. */
+.omp-skeleton {
+	border-radius: var(--radius-md);
+	background: var(--omp-bg-tertiary);
+}
+
+/* The View Transitions API's cross-fade (lib/view-transition.ts) at the interaction duration, opacity only: no slide,
+   no scale of the root snapshot. */
+::view-transition-group(root) {
+	animation-duration: var(--sc-duration-fast);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: var(--sc-duration-fast);
+	animation-timing-function: var(--sc-ease-standard);
+	mix-blend-mode: normal;
+}
+
+/* A page or section that replaces another: one opacity fade in, nothing after it (still under software compositing). */
+.omp-page-in {
+	animation: omp-fade-in var(--sc-duration-fast) var(--sc-ease-standard) both;
+}
+
+html[data-gpu="software"] .omp-page-in,
+html[data-gpu="software"] .omp-updating-hint {
+	animation: none;
+	opacity: 1;
+}
+
+/* A quiet "updating" hint for rows painted from the last known state while the live read answers: text, no
+   spinner, over the content (no layout shift). It stays hidden for the first 0.7 s, so a read that answers at once
+   never flashes it; one opacity fade in, nothing running after it. */
+.omp-updating-hint {
+	opacity: 0;
+	animation: omp-fade-in var(--sc-duration-med) var(--sc-ease-standard) 700ms forwards; /* motion-ok: delay before the hint shows */
+}
+
+.omp-pulse-dot {
+	animation: omp-pulse-dot 1.6s var(--sc-ease-loop) infinite; /* motion-ok: waiting signal */
+}
+
+.omp-indeterminate-progress {
+	width: 30%;
+	animation: omp-indeterminate-progress 1.1s cubic-bezier(0.65, 0, 0.35, 1) infinite; /* motion-ok: switching progress */
+}
+
+.omp-disclosure-chevron {
+	transition:
+		transform var(--sc-duration-fast) var(--sc-ease-spring),
+		rotate var(--sc-duration-fast) var(--sc-ease-spring);
+}
+
+/* ============================================================================
+   Interactive micro-interactions
+   ============================================================================ */
+
+/* Press feedback for a compact control (a button, a chip, an icon button): it gives a little under the pointer at
+   once and springs back on release. `scale` is its own property, so a control's `transform` stays untouched. A row
+   or a card that spans the column never scales (it reads as the page shifting): it gets `--sc-pressed` instead. */
+.omp-pressable {
+	transition:
+		background-color var(--sc-duration-fast) var(--sc-ease-standard),
+		border-color var(--sc-duration-fast) var(--sc-ease-standard),
+		color var(--sc-duration-fast) var(--sc-ease-standard),
+		box-shadow var(--sc-duration-fast) var(--sc-ease-standard),
+		opacity var(--sc-duration-fast) var(--sc-ease-standard),
+		scale var(--sc-duration-med) var(--sc-ease-spring);
+}
+
+.omp-pressable:active:not(:disabled, [aria-disabled="true"]) {
+	scale: var(--sc-motion-press-scale);
+	transition-duration: var(--sc-duration-instant);
+}
+
+/* Hover, focus and selection color changes were instant on every control that
+   forgot a transition utility — a tab, a menu item, a settings row — which reads
+   as a flicker rather than a response. Covering the interactive elements once
+   beats a `transition-colors` class at thirty callsites, and stays subordinate:
+   it sits in the base layer, so a callsite's own `transition-*` utility wins and
+   keeps its own properties and timing. */
+@layer base {
+	button,
+	a[href],
+	summary,
+	[role="button"],
+	[role="menuitem"],
+	[role="menuitemcheckbox"],
+	[role="option"],
+	[role="tab"] {
+		transition:
+			background-color var(--sc-duration-fast) var(--sc-ease-standard),
+			border-color var(--sc-duration-fast) var(--sc-ease-standard),
+			color var(--sc-duration-fast) var(--sc-ease-standard);
+	}
+}
+
+/* ============================================================================
+   Session sidebar (Sidebar.tsx) — header, rows, empty states, footer chips
+   ============================================================================ */
+
+.omp-session-sidebar {
+	/* The current session must read apart from a hovered row (5% wash). */
+	--sc-sidebar-row-selected: color-mix(in srgb, var(--sc-text) 9%, transparent);
+}
+
+
+/* Rows rest one step quieter; hover and the current session lift to full text. */
+.omp-sidebar-session-row button[data-roving-item] {
+	color: var(--sc-text-secondary);
+}
+
+.omp-sidebar-session-row:hover button[data-roving-item],
+.omp-sidebar-session-row[data-active="true"] button[data-roving-item] {
+	color: var(--sc-text);
+}
+
+/* Orca's card (the owner's decision, 25 Nov 2026): the current session a 9 % wash inside a hairline, a hovered row 4 %.
+   The hairline is an inset outline, not a shadow: a row paints only inside its box (`content-visibility`), and the
+   drop line and a split pane's ring are its box-shadow. */
+:is(.omp-sidebar-session-row, .omp-sidebar-bot-row)[data-active="true"] {
+	background-color: var(--sc-sidebar-row-selected);
+	outline: 1px solid color-mix(in srgb, var(--sc-text) 10%, transparent);
+	outline-offset: -1px;
+}
+
+.omp-sidebar-session-row:not([data-active="true"]):hover {
+	background-color: color-mix(in srgb, var(--sc-text) 4%, transparent);
+}
+
+.omp-sidebar-session-row:is([data-pane-shown="true"], [data-pane-focus="true"]) {
+	outline: none;
+}
+
+/* A row ⌘/Shift-click picked for a batch action: an accent wash, under the current row's own look. */
+.omp-sidebar-session-row[data-picked] {
+	background-color: color-mix(in srgb, var(--sc-accent) 14%, transparent);
+	outline: 1px solid color-mix(in srgb, var(--sc-accent) 45%, transparent);
+	outline-offset: -1px;
+}
+
+/* An unseen finish reads bold as well as by its ✓ (Orca's unread card). */
+.omp-sidebar-session-row[data-unseen] button[data-roving-item] {
+	font-weight: var(--sc-weight-semibold);
+}
+
+/* A session made current from outside the list outlines its row once as the list brings it into view (Orca's reveal
+   highlight): an accent outline that fades back to the row's own. */
+:is(.omp-sidebar-session-row, .omp-sidebar-bot-row)[data-reveal] {
+	animation: omp-row-reveal calc(var(--sc-duration-slow) * 3) var(--sc-ease-exit);
+}
+
+@keyframes omp-row-reveal { /* motion-ok: one paint-only outline on one row, once, inside its contained box */
+	from {
+		outline: 2px solid var(--sc-accent);
+		outline-offset: -2px;
+	}
+}
+
+/* The search over every session is Orca's pill: a quiet wash, no border until it has focus. */
+.omp-session-sidebar input[data-sidebar-filter] {
+	border-radius: var(--sc-radius-full);
+	background-color: var(--sc-hover);
+	font-weight: var(--sc-weight-medium);
+}
+
+.omp-session-sidebar input[data-sidebar-filter]:not(:focus) {
+	border-color: transparent;
+	box-shadow: none;
+}
+
+/* The list's scrollbar thumb shows only under the pointer (Orca's slim scrollbar); its room stays reserved. */
+:where(html:not([data-input="touch"])) .omp-session-sidebar .omp-sidebar-list:not(:hover)::-webkit-scrollbar-thumb {
+	background-color: transparent;
+}
+
+/* On the selected row's wash the quiet text (an age, a mark) and a waiting title's attention colour fell under 4.5:1 (light
+   4.17 and 4.22, solarized-light lower): they read at secondary there, the attention colour a fifth toward the text
+   color. Pinned by the "over sidebar selection" pairs of lib/theme-contrast.ts. */
+:is(.omp-sidebar-session-row, .omp-sidebar-bot-row)[data-active="true"] {
+	--sc-text-subtle: var(--sc-text-secondary);
+	--sc-text-muted: var(--sc-text-secondary);
+}
+
+.omp-sidebar-session-row[data-active="true"] .omp-live-text[data-working="waiting"] {
+	color: color-mix(in srgb, var(--sc-attention) 80%, var(--sc-text));
+}
+
+/* While a split shows several sessions, the pane that has focus carries the selection (its wash and the same accent
+   ring as `.omp-session-pane--active`, inset on all four sides so the rounded row never shows a cut edge); the other
+   panes' rows are only outlined (a hairline, no wash): on screen, not the one typed into. A grey wash on every pane's
+   row, however light (4 %), still read as four selected rows with a ring on one; one fill is the focused one. */
+.omp-sidebar-session-row[data-pane-shown="true"] {
+	background-color: transparent;
+	box-shadow: inset 0 0 0 1px var(--sc-border-subtle);
+}
+
+.omp-sidebar-session-row[data-pane-focus="true"] {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--omp-accent) 62%, transparent);
+}
+
+/* A sidebar row whose session is being switched to (the transcript still shows the outgoing one). */
+.omp-sidebar-session-row[data-switch-pending="true"] {
+	box-shadow: inset 2px 0 0 var(--sc-accent);
+}
+
+/* Korean copy wraps at word boundaries; long paths/errors still break. */
+.omp-sidebar-empty {
+	word-break: keep-all;
+	overflow-wrap: anywhere;
+}
+
+/* An empty list or a filter with no match: one quiet line with its action at its end, as a host's empty section. */
+.omp-sidebar-empty-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--sc-space-1);
+	padding: var(--sc-space-0-5) var(--sc-space-1) var(--sc-space-0-5) 10px;
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-muted);
+	word-break: keep-all;
+}
+
+/* Footer shortcut hints: quiet text, not chips. */
+.omp-sidebar-kbd kbd {
+	border-color: transparent;
+	background-color: transparent;
+	padding-inline: 2px;
+	color: var(--sc-text-subtle);
+}
+
+/* Empty-state entrance — logo, title, subtitle and starter cards cascade in. */
+.omp-empty-canvas > * {
+	animation: omp-fade-up var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-empty-canvas > *:nth-child(2) {
+	animation-delay: calc(var(--sc-duration-fast) * 0.35);
+}
+
+.omp-empty-canvas > *:nth-child(3) {
+	animation-delay: calc(var(--sc-duration-fast) * 0.7);
+}
+
+.omp-empty-canvas > *:nth-child(4) {
+	animation-delay: calc(var(--sc-duration-fast) * 1.05);
+}
+
+.omp-starter-grid > * {
+	animation: omp-fade-up var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+.omp-starter-grid > *:nth-child(2) {
+	animation-delay: calc(var(--sc-duration-fast) * 0.9);
+}
+
+.omp-starter-grid > *:nth-child(3) {
+	animation-delay: calc(var(--sc-duration-fast) * 1.15);
+}
+
+.omp-starter-grid > *:nth-child(4) {
+	animation-delay: calc(var(--sc-duration-fast) * 1.4);
+}
+
+/* Sidebar widths live in Sidebar.tsx (248px docked, resizable; 56px rail). */
+
+@media (max-height: 700px) {
+	.omp-empty-canvas {
+		justify-content: flex-start;
+		padding-top: 1rem;
+		padding-bottom: 1rem;
+	}
+
+	.omp-empty-logo {
+		display: none;
+	}
+
+	.omp-starter-grid {
+		margin-top: 1rem;
+	}
+
+	.omp-starter-card {
+		min-height: 0;
+		padding: 0.75rem;
+	}
+
+	.omp-starter-icon {
+		width: 2rem;
+		height: 2rem;
+	}
+}
+
+/* Docked side panel. Below 1000px it is a right Sheet instead (PanelContainer). */
+.omp-inspector {
+	container: omp-inspector / inline-size;
+	animation: omp-slide-in-right var(--sc-duration-med) var(--sc-ease-enter) both;
+}
+
+/* ============================================================================
+   Settings page — sub-nav + one centered column; rows align their controls
+   in one right column and stack in narrow containers. The nav title and the
+   section title share the 24px top inset every destination page header uses
+   (PageLayout pt-6), so the two headings start on one line.
+   ============================================================================ */
+
+.settings-root {
+	container: settings-root / inline-size;
+}
+
+.settings-nav {
+	width: 13.5rem;
+}
+
+/* A narrow page (the sidebar plus the page under ~820px) gives the sections the full width: the nav becomes a bar on
+   top, title, search and every section a chip, instead of a 240px column beside a 300px body. A phone's stacked list
+   (mobile.css) starts from this rule and turns it back into rows. */
+@container settings-root (max-width: 700px) {
+	.settings-page {
+		flex-direction: column;
+	}
+	.settings-nav {
+		width: auto;
+		max-height: 50%;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--sc-space-1) var(--sc-space-2);
+		overflow-y: auto;
+		border-right-width: 0;
+		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+		padding-top: var(--sc-space-4);
+		padding-bottom: var(--sc-space-3);
+	}
+	.settings-nav > h1 {
+		flex: none;
+	}
+	.settings-nav > div:has(input) {
+		flex: 1 1 12rem;
+	}
+	.settings-nav > [role="group"] {
+		display: contents;
+	}
+	.settings-nav > [role="group"] > div:first-child {
+		display: none;
+	}
+	.settings-nav [data-settings-nav] {
+		width: auto;
+	}
+	.settings-nav [data-settings-nav] > span:nth-child(3) {
+		display: none;
+	}
+	/* Beside the section (every shell but a phone's stacked list) the bar is ONE row that scrolls sideways, the open
+	   section's chip kept in view (SettingsPage). Wrapped, the twelve chips took five rows (~240px, a third of an
+	   800×800 window) above the section; a tablet's bar already worked this way (mobile.css). */
+	.settings-page:not([data-stacked]) .settings-nav {
+		max-height: none;
+		flex-wrap: nowrap;
+		overflow: auto hidden;
+		padding-top: var(--sc-space-3);
+		padding-bottom: var(--sc-space-2);
+	}
+	.settings-page:not([data-stacked]) .settings-nav > * {
+		flex: none;
+	}
+	.settings-page:not([data-stacked]) .settings-nav > div:has(input) {
+		flex: 0 0 12rem;
+	}
+	.settings-page:not([data-stacked]) .settings-nav [data-settings-nav] {
+		white-space: nowrap;
+	}
+}
+
+.settings-content {
+	container: settings-content / inline-size;
+}
+
+.settings-column {
+	max-width: 56rem;
+	margin-inline: auto;
+	padding: var(--sc-space-4) var(--sc-space-8) var(--sc-space-12);
+}
+
+.settings-section + .settings-section,
+.settings-sections > * + .settings-section {
+	margin-top: var(--sc-space-4);
+}
+
+.settings-section-nested + .settings-section-nested {
+	margin-top: var(--sc-space-3);
+}
+
+/* A group none of whose rows rendered (a stock setting this omp lacks, a mode switched off) would leave
+   its heading over a gap. Only a group with header actions stays: those are controls in their own right. */
+.settings-section:not([data-settings-actions]):has(> .settings-section-body:empty) {
+	display: none;
+}
+
+/* "Advanced" folds a section's rarely changed groups behind a hairline at its end. */
+.settings-sections > * + .settings-advanced {
+	margin-top: var(--sc-space-4);
+}
+
+.settings-advanced {
+	border-top: var(--sc-hairline) solid var(--sc-divider);
+	padding-top: var(--sc-space-2);
+}
+
+.settings-advanced-body > :first-child {
+	margin-top: var(--sc-space-3);
+}
+
+.settings-advanced-body > * + :not(:empty) {
+	margin-top: var(--sc-space-6);
+}
+
+/* Rows inside a section (or the tab panel a section holds, Memory's) are separated by hairlines,
+   never boxes. */
+:is(.settings-section-body, .settings-section-body > [role="tabpanel"]) > [data-setting-row] + [data-setting-row] {
+	border-top: var(--sc-hairline) solid var(--sc-divider);
+}
+
+/* Deep-link and search target feedback (Orca `.settings-target-highlight` parity, compositor-only opacity fade). */
+[data-settings-target-highlight] {
+	position: relative;
+}
+
+[data-settings-target-highlight]::after {
+	content: "";
+	position: absolute;
+	inset: 0 calc(-1 * var(--sc-space-2));
+	border-radius: var(--sc-radius-md);
+	background: color-mix(in srgb, var(--sc-text) 8%, transparent);
+	pointer-events: none;
+	animation: omp-target-fade calc(var(--sc-duration-slow) * 6) var(--sc-ease-exit) forwards;
+}
+
+@keyframes omp-target-fade {
+	0%,
+	55% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+.settings-field-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(10rem, 15rem);
+	align-items: center;
+	gap: var(--sc-space-3);
+}
+
+.settings-field-row-compact {
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.settings-field-control {
+	text-align: end;
+	min-width: 0;
+	width: 100%;
+}
+
+/* What a row shows under its label (the model a role runs on): under the label text, past the icon. A row that stacks
+   puts the control above it, so it then lines up with that control. */
+[data-settings-row-detail] {
+	padding-inline-start: calc(var(--sc-icon-lg) + var(--sc-space-2));
+}
+
+.settings-theme-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+	gap: var(--sc-space-2);
+}
+
+@container settings-content (max-width: 720px) {
+	.settings-column {
+		padding-inline: var(--sc-space-6);
+	}
+}
+
+@container settings-content (max-width: 440px) {
+	.settings-field-row:not(.settings-field-row-compact) {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--sc-space-2);
+	}
+
+	[data-settings-row-detail] {
+		padding-inline-start: 0;
+	}
+}
+
+.settings-embedded-panel {
+	min-height: 0;
+}
+
+.skills-master-detail {
+	display: grid;
+	grid-template-columns: minmax(13.75rem, 17.5rem) minmax(0, 1fr);
+	/* Consume the available settings viewport. The previous 52rem ceiling
+	   left most of high-resolution windows blank, especially below 100% GUI
+	   scale, and made the skill document look like a cropped preview. */
+	height: max(28rem, calc(100dvh - 11.5rem));
+	background: transparent;
+}
+
+.skills-preview-pane {
+	background: transparent;
+}
+
+.skills-list-pane,
+.skills-detail-pane,
+.ssh-list-pane,
+.ssh-detail-pane,
+.security-findings-pane,
+.security-insights-pane {
+	min-height: 0;
+}
+
+.skills-list-pane,
+.ssh-list-pane,
+.security-findings-pane {
+	border-right: var(--sc-hairline) solid var(--sc-divider);
+}
+
+.ssh-master-detail {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(20rem, 22.5rem);
+	height: clamp(26rem, calc(100dvh - 13rem), 47.5rem);
+}
+
+.security-revision-grid {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.security-master-detail {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(14.375rem, 1fr);
+	min-height: 14rem;
+}
+
+.security-finding-detail {
+	grid-template-columns: minmax(0, 1.4fr) minmax(13.75rem, 1fr);
+}
+
+@container settings-content (max-width: 1040px) {
+	.ssh-master-detail {
+		grid-template-columns: minmax(0, 1fr);
+		height: auto;
+	}
+
+	.ssh-list-pane {
+		min-height: 16rem;
+		border-right: 0;
+		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	}
+
+	.ssh-detail-pane {
+		max-height: none;
+	}
+}
+
+@container settings-content (max-width: 840px) {
+	.skills-master-detail,
+	.security-master-detail {
+		grid-template-columns: minmax(0, 1fr);
+		height: auto;
+	}
+
+	.skills-list-pane {
+		height: min(17rem, 42dvh);
+		border-right: 0;
+		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	}
+
+	.skills-detail-pane {
+		min-height: 24rem;
+	}
+
+	.security-findings-pane {
+		border-right: 0;
+		border-bottom: var(--sc-hairline) solid var(--sc-divider);
+	}
+}
+
+@container settings-content (max-width: 700px) {
+	.security-revision-grid,
+	.security-finding-detail {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+/* ============================================================================
+   Reduced motion
+   ============================================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+	/* Animations end at once, still firing animationend (exits wait on it). Transitions do not run at all: at 0.01 ms
+	   every element still began one on any style change, so code that styled an element and measured it in the same
+	   task read the old value (mermaid's labels came out 0 wide and a five-node flowchart 2107×2188). Nothing waits
+	   on transitionend. */
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important; /* motion-ok: reduced motion ends every animation at once */
+		animation-iteration-count: 1 !important;
+		transition-duration: 0s !important;
+		transition-delay: 0s !important;
+	}
+
+
+	.omp-indeterminate-progress {
+		width: 100%;
+		transform: none;
+		opacity: 0.55;
+	}
+}
+
+/* Software compositing (`html[data-gpu="software"]`, set by main's `#markSoftwareCompositing`: no GPU, a crash
+   fallback, a CI runner) paints every frame on the CPU. One-shot motion is instant through the tokens above; the
+   loops (spinners, arcs, pulses, sweeps, carets) keep running, held to ten frames a second by lib/cue-clock.ts, the
+   way an unfocused window shows them: a still cue read as the app having stopped (the owner, 4 Nov 2026). */
+
+/* A floating surface (a popover, a menu, Jump to latest): Orca's glass, the raised surface at
+   `--sc-floating-mix` (the theme's `floating`; lib/theme-contrast.ts holds its text to the floor over the page and the
+   thing behind it), the page blurred through it, a floating shadow and a hairline of light along its top edge.
+   Software compositing blurs on the CPU every frame under a streaming transcript, so there it is the plain raised
+   surface. In the components layer, so a caller's own background or shadow utility still wins. */
+@layer components {
+	.omp-floating {
+		background: color-mix(in srgb, var(--sc-elevated) var(--sc-floating-mix), transparent);
+		backdrop-filter: blur(24px) saturate(1.2);
+		box-shadow: var(--sc-shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.12);
+	}
+
+	html[data-gpu="software"] .omp-floating {
+		background: var(--sc-elevated);
+		backdrop-filter: none;
+	}
+}
+
+/* While a theme swaps (lib/themes.ts `holdTransitions`, two frames) no transition runs, so nothing eases from the old
+   palette's colors into the new one. */
+html[data-theme-switching],
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
+	transition: none !important;
+}
+
+/* GUI density changes conversation spacing without scaling text or scroll
+   coordinates: it retunes the transcript spacing scale (components.css). */
+[data-density="tight"] .omp-transcript-editorial {
+	--omp-turn-gap: var(--sc-space-3);
+	--omp-prompt-gap: var(--sc-space-1);
+	--omp-reply-pad-top: var(--sc-space-1);
+	--omp-reply-pad-bottom: var(--sc-space-2);
+	--omp-event-pad: var(--sc-space-1);
+}
+[data-density="tight"] .omp-transcript-editorial .omp-user-bubble {
+	padding: 8px 12px;
+}
+[data-density="tight"] .settings-field-row {
+	gap: 0.625rem;
+}
+
+/* GUI color-blind mode — Okabe-Ito color-blind-safe hues for the semantic tokens,
+   shaded per scheme so each reads as text (4.5:1) on every theme's surfaces of that
+   scheme (themes.contrast.test.ts, "color-blind mode"). !important is required:
+   named themes also set these vars inline on <html>, and a stylesheet rule only wins
+   with !important. Both the --sc-* palette and the legacy --omp-* names are pinned. */
+:root[data-colorblind="true"] {
+	--cb-accent: #005d92;
+	--cb-accent-hover: #004f7c;
+	--cb-accent-fg: #ffffff;
+	--cb-success: #00654a;
+	--cb-warning: #755100;
+	--cb-danger: #934100;
+}
+:root[data-colorblind="true"][data-theme="dark"] {
+	--cb-accent: #9ecae2;
+	--cb-accent-hover: #a6cee4;
+	--cb-accent-fg: #0b0b1a;
+	--cb-success: #86d2bd;
+	--cb-warning: #eeba48;
+	--cb-danger: #edb88f;
+}
+:root[data-colorblind="true"] {
+	--sc-accent: var(--cb-accent) !important;
+	--sc-accent-hover: var(--cb-accent-hover) !important;
+	--sc-accent-fg: var(--cb-accent-fg) !important;
+	--sc-success: var(--cb-success) !important;
+	--sc-warning: var(--cb-warning) !important;
+	--sc-danger: var(--cb-danger) !important;
+	--omp-accent: var(--cb-accent) !important;
+	--omp-success: var(--cb-success) !important;
+	--omp-warning: var(--cb-warning) !important;
+	--omp-error: var(--cb-danger) !important;
+	--omp-accent-dim: color-mix(in srgb, var(--cb-accent) 12%, transparent) !important;
+	--omp-success-dim: color-mix(in srgb, var(--cb-success) 12%, transparent) !important;
+	--omp-error-dim: color-mix(in srgb, var(--cb-danger) 10%, transparent) !important;
+}
+
+.settings-embedded-panel.settings-plugin-detail-open {
+	min-height: min(65dvh, 640px);
+}
+

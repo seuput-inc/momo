@@ -1,0 +1,83 @@
+{
+	"version": 1,
+	"tla": {
+		"minJava": 11,
+		"tla2tools": {
+			"version": "1.8.0",
+			"file": "tla2tools.jar",
+			"url": "https://github.com/seuput-inc/ompdesk-formal-tools/releases/download/tla2tools-1.8.0-d8fb231/tla2tools.jar",
+			"sha256": "e1f11b75c4b5bc4478ba0ac5cb6ae28e40a01b0016bc33e0aa97da22dfdbcd7f"
+		},
+		"communityModules": {
+			"version": "202611060952",
+			"file": "CommunityModules-deps.jar",
+			"url": "https://github.com/tlaplus/CommunityModules/releases/download/202611060952/CommunityModules-deps.jar",
+			"sha256": "a3b27c40f1fb5085f30c6ead37e918457f8cfc62c1e50a1dc668ef592ad2b5fb"
+		},
+		"jre": {
+			"platforms": {
+				"darwin-arm64": {
+					"version": "21.0.13+9",
+					"url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13_9.tar.gz",
+					"sha256": "225bab0a09491ef06835488cd942f5d2befa9a0410a2484f0c8bbcf7506ec09a",
+					"format": "tar.gz"
+				},
+				"darwin-x64": {
+					"version": "21.0.13+9",
+					"url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_x64_mac_hotspot_21.0.13_9.tar.gz",
+					"sha256": "c909674b1c10c261b9a3fb7e9c0efebd303e33f88a4fe84be7135b5e2d711f89",
+					"format": "tar.gz"
+				},
+				"win32-x64": {
+					"version": "21.0.13+9",
+					"url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jre_x64_windows_hotspot_21.0.13_9.zip",
+					"sha256": "2332c0b4cff6bed722da3567c91d5e47568bcba863fa4945d0a8d6fc76158628",
+					"format": "zip"
+				}
+			}
+		}
+	},
+	"lean": {
+		"version": "4.36.0",
+		"toolchain": "leanprover/lean4:v4.36.0",
+		"elan": {
+			"version": "4.3.0",
+			"platforms": {
+				"darwin-arm64": {
+					"url": "https://github.com/leanprover/elan/releases/download/v4.3.0/elan-aarch64-apple-darwin.tar.gz",
+					"sha256": "214c1b610222cf21c76b2b9e31020cfab3bae90e21826f4aac4901c6aa0922b0",
+					"format": "tar.gz"
+				},
+				"darwin-x64": {
+					"url": "https://github.com/leanprover/elan/releases/download/v4.3.0/elan-x86_64-apple-darwin.tar.gz",
+					"sha256": "ecef112ec83c42a5f5006315da1e3d049047f8136ad0444d4a114cb4cb1eeedf",
+					"format": "tar.gz"
+				},
+				"win32-x64": {
+					"url": "https://github.com/leanprover/elan/releases/download/v4.3.0/elan-x86_64-pc-windows-msvc.zip",
+					"sha256": "58dfd3e290560027abe28a4351aee22c216c61e2dda4e259935683ab412e83d8",
+					"format": "zip"
+				}
+			}
+		},
+		"archive": {
+			"platforms": {
+				"darwin-arm64": {
+					"url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin_aarch64.zip",
+					"sha256": "35ea8a8eba3d014feb16414610454322f6aad7679f8f0d9f09fb63754bb16e39",
+					"format": "zip"
+				},
+				"darwin-x64": {
+					"url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin.zip",
+					"sha256": "39d519550cc574ff8814f5a7d3da9bcc8fd8e27c37ac79ef75a23b66b18fa5e2",
+					"format": "zip"
+				},
+				"win32-x64": {
+					"url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-windows.zip",
+					"sha256": "5af5f955df6cfe37082d71c56c7d47fe620faa9f59e14b917b43976c08dc676b",
+					"format": "zip"
+				}
+			}
+		}
+	}
+}

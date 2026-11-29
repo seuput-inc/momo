@@ -1,0 +1,22 @@
+[package]
+name = "momo-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "momo"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The local commands (`run --heavy`, `heavy`, `check`), which work without a running Momo.
+momo-checks = { path = "../checks" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

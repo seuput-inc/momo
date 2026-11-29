@@ -1,0 +1,63 @@
+/* momo Light — default light palette, built from `momoLight` (lib/theme-palettes.ts: Orca's near-monochrome
+   neutrals). applyThemeByName() writes the built map inline when the theme is picked by name; this file paints the
+   same values before any script runs (styles/tokens.test.ts keeps the two equal).
+   Only palette primitives live here; scales, derived washes and the --omp-*
+   compatibility aliases are theme-independent (tokens.css). */
+
+:root[data-theme="light"] {
+	color-scheme: light;
+
+	/* ── momo palette (--sc-*) ─────────────────────────────────────── */
+	/* Surfaces */
+	--sc-bg: #ffffff;
+	--sc-surface-1: #f5f5f5;
+	--sc-surface-2: #f5f5f5;
+	--sc-surface-3: #ebebeb;
+	--sc-elevated: #ffffff;
+	--sc-field: #ffffff;
+	--sc-overlay: rgba(0, 0, 0, 0.4);
+	/* Text */
+	--sc-text: #0a0a0a;
+	--sc-text-secondary: #404040;
+	--sc-text-muted: #5c5c5c;
+	--sc-text-subtle: #666666;
+	/* Lines */
+	--sc-divider: #ededed;
+	--sc-border-subtle: #e5e5e5;
+	--sc-border: #858585;
+	/* Accent: near the text color, so a primary button, a switch and a selection read black on white */
+	--sc-accent: #171717;
+	--sc-accent-hover: #333333;
+	--sc-accent-fg: #fafafa;
+	/* Status */
+	--sc-success: #147638;
+	--sc-warning: #935f00;
+	--sc-danger: #c8102e;
+	--sc-danger-fg: #ffffff;
+	--sc-info: #0a5cc2;
+	/* A session waiting on the person, an unseen finish and work under way: hues of their own, never the accent */
+	--sc-attention: #b83c0b;
+	--sc-unread: #2563eb;
+	--sc-working: #a16207;
+	/* Elevation: Orca's three levels (a hairline lift, a floating menu, a dialog with a top highlight) */
+	--sc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+	--sc-shadow-md: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.08);
+	--sc-shadow-lg: 0 20px 60px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+	/* ── Domain tokens with a light-specific value; the rest live in tokens.css ── */
+	--sc-selection: rgba(10, 10, 10, 0.16);
+	--omp-user-msg-bg: var(--sc-surface-2);
+	--omp-tool-error-bg: rgba(200, 16, 46, 0.06);
+	--omp-md-code: #0a0a0a;
+	--omp-md-quote-border: #bfbfbf;
+	--omp-md-link: #0a56b4;
+	--omp-link: #0a56b4;
+	--omp-diff-added-bg: rgba(20, 118, 56, 0.1);
+	--omp-diff-removed-bg: rgba(200, 16, 46, 0.1);
+	--omp-syntax-keyword: #4646c0;
+	--omp-syntax-function: #0f6b75;
+	--omp-syntax-string: #865100;
+	--omp-syntax-number: #a3365c;
+	--omp-syntax-type: #2b6b3a;
+	--omp-scrollbar-thumb: #b6b6b6;
+}

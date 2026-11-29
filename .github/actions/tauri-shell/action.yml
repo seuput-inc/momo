@@ -1,0 +1,61 @@
+name: Momo's Tauri shell and Node
+description: Stage the actual system-WebView host, original rollback launcher and pinned Node services.
+
+inputs:
+  test-automation:
+    description: "'true' builds the host with the test-automation cargo feature (the embedded WebDriver server) for a test; a released build never has it."
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # The host's Windows version resource carries the app's version (tauri.conf.json reads package.json), so a new version
+    # is a new host.
+    - name: The app version
+      id: app
+      shell: bash
+      run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+    - name: Restore the staged Tauri shell
+      id: shell-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/momo-tauri
+        key: momo-tauri-${{ runner.os }}-${{ runner.arch }}-${{ inputs.test-automation == 'true' && 'test-automation' || 'release' }}-v${{ steps.app.outputs.version }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/crates/core/src/owner.rs', 'native/momo/Cargo.toml', 'native/momo/crates/tauri-shell/**', '!native/momo/crates/tauri-shell/target/**', 'native/momo/crates/shell/**', '!native/momo/crates/shell/target/**', 'native/momo/crates/shell-preview/**', '!native/momo/crates/shell-preview/target/**', 'native/momo/crates/sysproxy/**', 'scripts/build-tauri.ts', 'scripts/cargo.ts', 'src/shared/app-compatibility.json', 'resources/brand/tray*.png') }}
+    - if: steps.shell-cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/native-toolchain
+      with:
+        workspaces: |
+          native/momo/crates/tauri-shell
+          native/momo/crates/shell-preview
+    - name: Build the Tauri shell and rollback launcher
+      if: steps.shell-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TEST_AUTOMATION: ${{ inputs.test-automation }}
+      run: |
+        set -euo pipefail
+        # The cargo cache keeps the path crates outside this workspace (the shell's own, the preview's, sysproxy) as if
+        # they were registry crates, and a build restored from another branch's cache took them as fresh while their
+        # sources had changed (mac-smoke, run 45857521403: shell_core's idle_seconds from main's build). They are rebuilt
+        # from source every time; the dependencies stay cached.
+        (cd native/momo/crates/tauri-shell && cargo clean -p momo-shell -p momo-shell-preview -p momo-sysproxy)
+        FLAG=""
+        if [ "$TEST_AUTOMATION" = "true" ]; then FLAG="--test-automation"; fi
+        bun run build:tauri -- $FLAG
+    - if: steps.shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/momo-tauri
+        key: ${{ steps.shell-cache.outputs.cache-primary-key }}
+    - name: Verify staged host inputs and bytes
+      shell: bash
+      env:
+        TEST_AUTOMATION: ${{ inputs.test-automation }}
+      run: |
+        set -euo pipefail
+        FLAG=""
+        if [ "$TEST_AUTOMATION" = "true" ]; then FLAG="--test-automation"; fi
+        bun run build:tauri -- --check $FLAG
+    - name: Fetch the pinned Node
+      shell: bash
+      run: bun run build:node

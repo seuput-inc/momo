@@ -1,0 +1,251 @@
+{
+	"checker": {
+		"kind": "tlc",
+		"config": "MC_mut.cfg",
+		"workers": 4,
+		"timeoutSec": 1800
+	},
+	"properties": [
+		"TypeOK",
+		"HeldConverges",
+		"OpenersConverge",
+		"ListConverges",
+		"NoReappear",
+		"SameVersionSameRows",
+		"OneAsk",
+		"FreshAfterRequest"
+	],
+	"waive": {
+		"TypeOK": "Shape check only: no behaviour change breaks it without also breaking a property above it."
+	},
+	"mutations": [
+		{
+			"name": "id-change-silent",
+			"why": "F3 as it was: the pool lets a window tab's file go on a session-id change without onSessionFilesChanged; another device's read in the gap becomes the snapshot and the later close says nothing.",
+			"file": "SessionListing.tla",
+			"search": "          /\\ Announce(f2, rec)\n",
+			"replace": "          /\\ UNCHANGED <<snap, evTimer>>\n",
+			"breaks": "HeldConverges",
+			"isolate": true,
+			"equivalent": "Since the host shares one numbered list, any read that finds the list changed publishes it and the delta goes to every device: the snapshot another device's read recorded can no longer hide a change from this one, so the F3 gap (listingChanged() silent on a session-id change) no longer leaves a device stale. The pool's announce stays (it is cheap and keeps the snapshot honest); the F3 unit tests still pin it."
+		},
+		{
+			"name": "drop-announce-on-close",
+			"why": "A tab closing no longer calls listingChanged(): devices keep listing a released session as held.",
+			"file": "SessionListing.tla",
+			"search": "    /\\ LET f2 == [file EXCEPT ![t] = NoS] IN file' = f2 /\\ Announce(f2, rec)",
+			"replace": "    /\\ LET f2 == [file EXCEPT ![t] = NoS] IN file' = f2 /\\ UNCHANGED <<snap, evTimer>>",
+			"breaks": "HeldConverges",
+			"isolate": true
+		},
+		{
+			"name": "drop-announce-on-open",
+			"why": "A tab opening a stored session no longer calls listingChanged(): devices miss that a tab holds it now.",
+			"file": "SessionListing.tla",
+			"search": "    /\\ file[t] = NoS /\\ t \\notin pendReg /\\ nChanges < MaxChanges\n    /\\ LET f2 == [file EXCEPT ![t] = s] IN file' = f2 /\\ Announce(f2, rec)",
+			"replace": "    /\\ file[t] = NoS /\\ t \\notin pendReg /\\ nChanges < MaxChanges\n    /\\ LET f2 == [file EXCEPT ![t] = s] IN file' = f2 /\\ UNCHANGED <<snap, evTimer>>",
+			"breaks": "HeldConverges",
+			"isolate": true
+		},
+		{
+			"name": "signature-ignores-openers",
+			"why": "listingSignature compares only the held sessions: a closed-child record appearing or going changes no signature, so the host never reads and publishes it.",
+			"file": "SessionListing.tla",
+			"search": "    IF snap # Unk /\\ Listing(f2, r2) # snap",
+			"replace": "    IF snap # Unk /\\ Held(f2) # snap.held",
+			"breaks": "OpenersConverge",
+			"isolate": true
+		},
+		{
+			"name": "snapshot-not-recorded-by-a-read",
+			"why": "The host's reads stop recording #listingSnapshot: listingChanged() keeps returning early and never re-announces.",
+			"file": "SessionListing.tla",
+			"search": "snap' = Listing(file, rec)",
+			"replace": "snap' = snap",
+			"breaks": "HeldConverges",
+			"isolate": true,
+			"all": true
+		},
+		{
+			"name": "sameRow-ignores-heldOnHost",
+			"why": "reconcile() keeps the old row when only heldOnHost differs (sameRow forgot the field): the window keeps its stale held flag.",
+			"file": "SessionListing.tla",
+			"search": "SetShow(d, new) == fshow' = [fshow EXCEPT ![d] = new]",
+			"replace": "SetShow(d, new) == fshow' = [fshow EXCEPT ![d] = [s \\in Sessions |-> IF fshow[d][s] # NoRow /\\ new[s] # NoRow THEN [j |-> new[s].j, h |-> fshow[d][s].h, o |-> new[s].o] ELSE new[s]]]",
+			"breaks": "HeldConverges",
+			"isolate": true
+		},
+		{
+			"name": "sameRow-ignores-openedBySession",
+			"why": "reconcile() keeps the old row when only openedBySession differs: the window keeps nesting a child under the wrong opener.",
+			"file": "SessionListing.tla",
+			"search": "SetShow(d, new) == fshow' = [fshow EXCEPT ![d] = new]",
+			"replace": "SetShow(d, new) == fshow' = [fshow EXCEPT ![d] = [s \\in Sessions |-> IF fshow[d][s] # NoRow /\\ new[s] # NoRow THEN [j |-> new[s].j, h |-> new[s].h, o |-> fshow[d][s].o] ELSE new[s]]]",
+			"breaks": "OpenersConverge",
+			"isolate": true
+		},
+		{
+			"name": "event-never-sent",
+			"why": "The host's SESSIONS_CHANGED push (delta or bare) is dropped: a device never hears of a change after its first read.",
+			"file": "SessionListing.tla",
+			"search": "EmitAll(l, m) == [d \\in Devices |-> IF up[d] THEN Append(l[d], m) ELSE l[d]]",
+			"replace": "EmitAll(l, m) == l",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "hsl-applies-on-mismatched-version",
+			"why": "HostSessionList applies a change whose base is not the host version its copy holds (the guard `hostVersion === base` is gone): after a missed change it applies a delta to rows it was not made for.",
+			"file": "SessionListing.tla",
+			"search": "\nBaseOk(h, b) == h = b",
+			"replace": "\nBaseOk(h, b) == TRUE",
+			"breaks": [
+				"SameVersionSameRows",
+				"ListConverges"
+			],
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "feed-applies-on-mismatched-version",
+			"why": "The window's feed applies a change whose base is not the version of its copy (`copy?.version === delta.base` is gone).",
+			"file": "SessionListing.tla",
+			"search": "FeedBaseOk(h, b) == h = b",
+			"replace": "FeedBaseOk(h, b) == TRUE",
+			"breaks": [
+				"SameVersionSameRows",
+				"ListConverges"
+			],
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "hsl-skips-reread-on-gap",
+			"why": "HostSessionList ignores a change it cannot apply (a missed version) instead of marking its copy stale and telling the windows.",
+			"file": "SessionListing.tla",
+			"search": "HslGap(d) == MarkStale(d)",
+			"replace": "HslGap(d) == UNCHANGED <<dstale, ip>>",
+			"breaks": "ListConverges",
+			"config": "MC_delta.cfg",
+			"equivalent": "The only way the computer's copy misses a version is a link drop (A6), and the link coming back marks the copy stale (LinkUp) before any later change could expose the gap; the gap branch repeats that. See link-up-does-not-mark-stale for the mutation that does make a missed version stick.",
+			"isolate": true
+		},
+		{
+			"name": "link-up-does-not-mark-stale",
+			"why": "A link that came back does not mark the computer's copy of the host's list stale: the changes made while it was away stay missing until another change names a version the copy cannot apply.",
+			"file": "SessionListing.tla",
+			"search": "LinkBack(d) == MarkStale(d)",
+			"replace": "LinkBack(d) == UNCHANGED <<dstale, ip>>",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "hsl-ignores-announced-version",
+			"why": "HostSessionList stops re-reading when a change named a later version than the answer it got (the finally branch of #read): a change that reached the computer while the read was under way, for a version the answer does not hold (a delta of the same drain whose base the copy does not hold), would then stay missing. Reachable on the in-order link since the read's answer and its continuation are two steps (F7).",
+			"file": "SessionListing.tla",
+			"search": "           late == ann[d] > 0 /\\ m.ver < ann[d]",
+			"replace": "           late == FALSE",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "hsl-keeps-older-answer",
+			"why": "HostSessionList's read takes whatever the host answered, even when its continuation runs after a change of the held version applied (the frames of one link drain: the answer's promise resolves, the change applies, then the read continues): the older answer overwrites the newer copy and hostVersion, and a session the change removed comes back (F7).",
+			"file": "SessionListing.tla",
+			"search": "ReplyBehind(h, v) == h > 0 /\\ v < h",
+			"replace": "ReplyBehind(h, v) == FALSE",
+			"breaks": [
+				"NoReappear",
+				"ListConverges"
+			],
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "feed-skips-reread-on-gap",
+			"why": "The window's feed does not read again for a change it cannot apply (a missed version, or a bare event from a copy marked stale).",
+			"file": "SessionListing.tla",
+			"search": "FeedGap(d) == fdeb' = [fdeb EXCEPT ![d] = TRUE]",
+			"replace": "FeedGap(d) == UNCHANGED fdeb",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "feed-ignores-announced-version",
+			"why": "The feed forgets the version a change named while its read was under way: an answer older than that change stays on screen.",
+			"file": "SessionListing.tla",
+			"search": "FeedRaced(fa, v) == fa > 0 /\\ v < fa",
+			"replace": "FeedRaced(fa, v) == FALSE",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "feed-applies-delta-during-read",
+			"why": "The feed applies a change while its read is under way instead of noting its version: the older answer lands after it and overwrites it, a deleted row comes back.",
+			"file": "SessionListing.tla",
+			"search": "           noted == isD /\\ fin[d]",
+			"replace": "           noted == FALSE",
+			"breaks": [
+				"NoReappear",
+				"ListConverges"
+			],
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "lost-queued-refresh",
+			"why": "A refresh asked for while a read was in flight is forgotten when the read lands: the last change never reaches the window.",
+			"file": "SessionListing.tla",
+			"search": "           again == fq[d] \\/ raced",
+			"replace": "           again == raced",
+			"breaks": "ListConverges",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "refresh-while-in-flight-reads-again",
+			"why": "refresh() starts another read while one is under way instead of queueing one: two asks at the device computer's copy.",
+			"file": "SessionListing.tla",
+			"search": "    IN IF fin[d]\n          THEN /\\ fq' = [fq EXCEPT ![d] = TRUE] /\\ need' = [need EXCEPT ![d] = n]",
+			"replace": "    IN IF FALSE\n          THEN /\\ fq' = [fq EXCEPT ![d] = TRUE] /\\ need' = [need EXCEPT ![d] = n]",
+			"breaks": "OneAsk",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "delta-clears-stale",
+			"why": "F4 as it was: an applied change marks the copy current, so a request's stale() is forgotten and the next ask answers from a copy that still lists what the request deleted.",
+			"file": "SessionListing.tla",
+			"search": "StaleAfterSet(st) == st",
+			"replace": "StaleAfterSet(st) == FALSE",
+			"breaks": "FreshAfterRequest",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "no-stale-after-request",
+			"why": "A delete, rename or move through a device no longer marks its copy of the host's list stale: the next ask answers from the copy before it.",
+			"file": "SessionListing.tla",
+			"search": "PostStale(st) == TRUE",
+			"replace": "PostStale(st) == st",
+			"breaks": "FreshAfterRequest",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		},
+		{
+			"name": "stale-during-read-forgotten",
+			"why": "A stale() that comes while a read of the host is under way is lost when the read lands: the read counts as fresher than the request it started before.",
+			"file": "SessionListing.tla",
+			"search": "          /\\ dstale' = [dstale EXCEPT ![d] = late \\/ (drd[d] = \"dirty\" /\\ dstale[d])]",
+			"replace": "          /\\ dstale' = [dstale EXCEPT ![d] = late]",
+			"breaks": "FreshAfterRequest",
+			"isolate": true,
+			"config": "MC_delta.cfg"
+		}
+	]
+}

@@ -1,0 +1,205 @@
+/**
+ * The projects a device's sidebar lists, kept apart from its sessions (as Codex desktop keeps its saved workspace
+ * roots apart from its threads). A project the person opened or added stays listed when its last session goes, and
+ * leaves only by the person's "Remove from sidebar", which deletes no file and no session. A project only sessions
+ * brought in (an agent's session ran in that folder; `by: "sessions"`) leaves with its last session unless it is
+ * pinned. Each computer keeps its own list (a paired host's sidebar section shows the host's), in main's prefs under
+ * `SIDEBAR_PROJECTS_PREF`.
+ *
+ * A project is a folder: a main checkout, a subfolder of one, or a plain folder. A linked worktree is never one; it
+ * names the project it was cut from (main resolves it before a path is stored).
+ */
+
+import { type AutopilotRun, isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import { readSidebarPrefs, type SidebarChange, type SidebarEntryField, type SidebarPrefs } from "./sidebar-prefs";
+
+export const SIDEBAR_PROJECTS_COMMAND = "sidebar-projects:command";
+/** Pushed on every change: an `IpcSidebarProjects` (`device` unset for this computer's own list). */
+export const SIDEBAR_PROJECTS_STATE = "sidebar-projects:state";
+export const SIDEBAR_PROJECTS_PREF = "sidebarProjects";
+
+export interface SidebarProject {
+	path: string;
+	/** When it entered the list (ms; a folder found with sessions: its newest session's start): an empty project's
+	 *  place among the others by recency. */
+	addedAt: number;
+	/** Its folder is gone from disk: still listed (dimmed), until the person removes it or it comes back. */
+	missing?: true;
+	/**
+	 * Listed only because sessions ran in its folder (no person opened or added it): it leaves the list with its last
+	 * session, unless pinned, and comes back with the next. The person opening or adding it clears this.
+	 */
+	by?: "sessions";
+}
+
+/** A drive folder or this machine's WSL UNC share, not an SMB server or Win32 device namespace. */
+export function isLocalWindowsProject(path: string): boolean {
+	return /^(?:[a-z]:[\\/]|[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/](?!\.{1,2}(?:[\\/]|$))[^\\/:*?"<>|]+(?:[\\/]|$))/i.test(
+		path,
+	);
+}
+
+/**
+ * The host's arrangement a paired view draws and edits. The keyed entries (groups, colors, emoji, parents) are absent
+ * from a host older than them.
+ */
+export type SidebarLayout = Pick<
+	SidebarPrefs,
+	"pinnedGroups" | "pinnedSessions" | "archivedSessions" | "groupOrder" | "sessionOrder"
+> &
+	Partial<Pick<SidebarPrefs, SidebarEntryField>>;
+
+export type SidebarLayoutChange = Extract<
+	SidebarChange,
+	{
+		op:
+			| "set-group-pinned"
+			| "set-session-pinned"
+			| "set-sessions-archived"
+			| "set-group-order"
+			| "set-session-order"
+			| "set-entry"
+			| "rename-project-group";
+	}
+>;
+
+export interface SidebarProjectsState {
+	/** This host's shareable arrangement, absent on a host without layout support. */
+	layout?: SidebarLayout;
+	projects: SidebarProject[];
+	/**
+	 * Folders the person removed: their sessions stay on disk but list under no project until the person opens the
+	 * folder again (a session found there later does not bring it back).
+	 */
+	removed: string[];
+	/**
+	 * Each session folder that is a linked worktree → the project it was cut from, as git on that computer says (a
+	 * paired device cannot ask the host's git): its sessions are rows of that project, never a project of their own. A
+	 * worktree removed since (listed in `gone`) keeps naming its project, so a session of it a tab holds stays there.
+	 */
+	worktrees: Record<string, string>;
+	/**
+	 * What each linked worktree folder in `worktrees` is (an agent's, an Autopilot run's, any other), as git on that
+	 * computer says while the folder is there: a paired device cannot ask the host's git, and an agent worktree's
+	 * sessions fold into their project as they do in the host's own sidebar (`sidebarRows`). Absent from an older
+	 * host.
+	 */
+	worktreeKinds?: Record<string, WorktreeKind>;
+	/**
+	 * Which Autopilot run each live worktree folder in `worktrees` belongs to (the run's own folder or one of its
+	 * children's, by the branch git on that computer reads): a paired device groups a run's children under the run's
+	 * row as this computer's sidebar does (`sidebarRows`' `runOf`). Absent from an older host.
+	 */
+	autopilotRuns?: Record<string, AutopilotRun>;
+	/**
+	 * Session folders that are gone from disk (a removed worktree, a deleted folder), as that computer sees it: a paired
+	 * device places their sessions by `sidebarRows`, as this computer's own sidebar does (a gone worktree's
+	 * sessions leave, a gone project's stay under it, dimmed). Absent from an older host.
+	 */
+	gone?: string[];
+}
+
+export type SidebarProjectsRequest =
+	| { action: "get" }
+	| { action: "add"; path: string }
+	| { action: "remove"; path: string }
+	| { action: "layout"; change: SidebarLayoutChange };
+
+export interface IpcSidebarProjects {
+	/** The paired host whose list this is; unset for this computer's. */
+	device?: string;
+	state: SidebarProjectsState;
+}
+
+/** `device`: the paired host whose section it is; absent = this computer. */
+export interface SidebarProjectsApi {
+	command(request: SidebarProjectsRequest, device?: string): Promise<SidebarProjectsState>;
+	/** A list changed: this computer's (`device` unset) or a paired host's (pushed over the link). */
+	onState(callback: (update: IpcSidebarProjects) => void): () => void;
+}
+
+export const EMPTY_SIDEBAR_PROJECTS: SidebarProjectsState = { projects: [], removed: [], worktrees: {} };
+
+/**
+ * A stored value read back: anything malformed falls away, duplicates keep their first entry. Nothing is trimmed here:
+ * only main's `sync` drops a project sessions brought in, and a removed one must stay removed.
+ */
+export function parseSidebarProjects(value: unknown): SidebarProjectsState {
+	const record = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+	const seen = new Set<string>();
+	const projects: SidebarProject[] = [];
+	for (const entry of Array.isArray(record.projects) ? record.projects : []) {
+		if (!entry || typeof entry !== "object") continue;
+		const { path, addedAt, missing, by } = entry as Record<string, unknown>;
+		if (typeof path !== "string" || path.length === 0 || seen.has(path)) continue;
+		seen.add(path);
+		projects.push({
+			path,
+			addedAt: typeof addedAt === "number" && Number.isFinite(addedAt) ? addedAt : 0,
+			...(missing === true ? { missing: true as const } : {}),
+			...(by === "sessions" ? { by: "sessions" as const } : {}),
+		});
+	}
+	const removed = [
+		...new Set(
+			(Array.isArray(record.removed) ? record.removed : []).filter(
+				(path): path is string => typeof path === "string" && path.length > 0 && !seen.has(path),
+			),
+		),
+	];
+	const worktrees: Record<string, string> = {};
+	const rawWorktrees = record.worktrees;
+	if (rawWorktrees && typeof rawWorktrees === "object" && !Array.isArray(rawWorktrees))
+		for (const [cwd, project] of Object.entries(rawWorktrees))
+			if (cwd && typeof project === "string" && project) worktrees[cwd] = project;
+	const gone = Array.isArray(record.gone)
+		? [...new Set(record.gone.filter((path): path is string => typeof path === "string" && path.length > 0))]
+		: [];
+	const worktreeKinds: Record<string, WorktreeKind> = {};
+	const rawKinds = record.worktreeKinds;
+	if (rawKinds && typeof rawKinds === "object" && !Array.isArray(rawKinds))
+		for (const [cwd, kind] of Object.entries(rawKinds))
+			if (cwd && (kind === "autopilot" || kind === "agent" || kind === "other")) worktreeKinds[cwd] = kind;
+	const autopilotRuns: Record<string, AutopilotRun> = {};
+	const rawRuns = record.autopilotRuns;
+	if (rawRuns && typeof rawRuns === "object" && !Array.isArray(rawRuns))
+		for (const [cwd, value] of Object.entries(rawRuns)) {
+			const run = value as Partial<AutopilotRun> | null;
+			if (cwd && typeof run?.run === "string" && run.run && typeof run.child === "boolean")
+				autopilotRuns[cwd] = { run: run.run, child: run.child };
+		}
+	const layout = record.layout && typeof record.layout === "object" ? readSidebarPrefs(record.layout) : null;
+	return {
+		projects,
+		removed,
+		worktrees,
+		...(layout
+			? {
+					layout: {
+						pinnedGroups: layout.pinnedGroups,
+						pinnedSessions: layout.pinnedSessions,
+						archivedSessions: layout.archivedSessions,
+						groupOrder: layout.groupOrder,
+						sessionOrder: layout.sessionOrder,
+						projectGroups: layout.projectGroups,
+						projectColors: layout.projectColors,
+						projectEmoji: layout.projectEmoji,
+						sessionEmoji: layout.sessionEmoji,
+						sessionParents: layout.sessionParents,
+					},
+				}
+			: {}),
+		...(Object.keys(worktreeKinds).length > 0 ? { worktreeKinds } : {}),
+		...(Object.keys(autopilotRuns).length > 0 ? { autopilotRuns } : {}),
+		...(gone.length > 0 ? { gone } : {}),
+	};
+}
+
+/**
+ * The folders of a computer's list that were Momo worktrees and are gone (disk care removed them once their work
+ * landed, or they were discarded): their sessions are finished. Main closes a restored tab on one that nobody has
+ * shown since (`SidecarPool.closeAsleepTabsIn`), on that computer and on every device with a tab on it.
+ */
+export function finishedWorktreeFolders(state: Pick<SidebarProjectsState, "gone">): Set<string> {
+	return new Set((state.gone ?? []).filter(isMomoWorktreeFolder));
+}

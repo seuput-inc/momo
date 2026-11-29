@@ -1,0 +1,62 @@
+/** Dev harness: the servers `get_mcp_servers` lists (Settings › Tools & extensions › MCP), one of each reason a row shows. */
+import type { RpcMcpServersResult } from "../../shared/rpc-types";
+
+export const MCP_SERVERS: RpcMcpServersResult = {
+	servers: [
+		{
+			name: "codexDocs",
+			transport: "http",
+			status: "disconnected",
+			toolCount: 0,
+			enabled: false,
+			authed: false,
+			url: "https://developers.openai.com/mcp",
+			offReason: { kind: "otherTool", tool: "Codex", provider: "codex" },
+		},
+		{
+			name: "computer-use",
+			transport: "stdio",
+			status: "disconnected",
+			toolCount: 0,
+			enabled: false,
+			authed: false,
+			command: "/Applications/Codex.app/Contents/Resources/computer-use-mcp",
+			offReason: { kind: "otherTool", tool: "Codex", provider: "codex" },
+		},
+		{
+			name: "old-tool",
+			transport: "stdio",
+			status: "disconnected",
+			toolCount: 0,
+			enabled: false,
+			authed: false,
+			scope: "user",
+			command: "npx -y old-tool-mcp",
+			offReason: { kind: "disabled" },
+		},
+		{
+			name: "higgsfield",
+			transport: "http",
+			status: "disconnected",
+			toolCount: 0,
+			enabled: true,
+			authed: false,
+			scope: "user",
+			url: "https://mcp.higgsfield.ai/mcp",
+			authState: "required",
+			lastError: "HTTP 401: Unauthorized",
+		},
+		{
+			name: "mobbin",
+			transport: "http",
+			status: "connected",
+			toolCount: 12,
+			enabled: true,
+			authed: true,
+			scope: "user",
+			url: "https://mcp.mobbin.com/mcp",
+			authState: "authorized",
+			alsoIn: "Claude Code",
+		},
+	],
+};

@@ -1,0 +1,596 @@
+/**
+ * Bots and their items (Orca's local-first bot model on stock omp sessions; the owner's decision, 25 Nov 2026,
+ * reversing the bot's removal in 0a5d4f0d7). A bot is a folder on this computer (`~/.omp/bots/<slug>` unless the
+ * owner picks one) whose sessions are its chats: every session whose folder is the bot's is one of them, its home chat
+ * the one the registry names. `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
+ * there is what it remembers. Items are what a bot works on for its owner and what it needs from them; a group is
+ * bots the owner put together, talking with the owner in the group's room. The core's agent control holds all of it
+ * (`native/momo/crates/core/src/agentctl`); this file is the contract main, the renderer and the tests share.
+ *
+ * Dependency-free (types aside).
+ */
+import type { LOOK_EVERY } from "./bot-limits";
+import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
+import type { ModelRolesResult } from "./rpc-types";
+import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
+import type { ApprovalMode } from "./tool-approval";
+
+/**
+ * Whether this build has bots: the registry and a way to make the first one (`momo_bot create`, the `momo bot`
+ * CLI). The Bots navigation row and page (orca-look-shell) show only while it is true.
+ */
+export const BOTS_AVAILABLE = true;
+export const BOTS_COMMAND = "bots:command";
+export const BOTS_STATE = "bots:state";
+export const ITEMS_V2_QUERY = "bots:itemsV2";
+export const ITEMS_V2_CHANGE = "bots:itemsChange";
+export const ITEMS_V2_CHANGED = "bots:itemsV2Changed";
+export interface ItemsV2Change {
+	device: string | null;
+	reseed: boolean;
+}
+
+/** Where a new bot's folder goes, under the home folder, unless the owner picks one. */
+export const BOTS_FOLDER = ".omp/bots";
+/** Days an open item may go untouched before it reads as stale, unless the bot says otherwise. */
+export const ITEM_STALE_DAYS = 7;
+/** Days a closed item stays in the state after it closed. */
+export const ITEM_CLOSED_KEPT_DAYS = 7;
+/** A bot answer ending in this line (any Markdown around it) is a quiet result: nothing is posted or notified. */
+export const NO_REPLY = "NO_REPLY";
+
+export interface Bot {
+	id: string;
+	/** Read-time capability of this bot's host: itemBatch records the command and its result. */
+	itemReceipts?: true;
+	name: string;
+	/** Absolute folder its chats run in. */
+	folder: string;
+	/** Its home chat's session file: the one chat that always exists (null until its first chat). */
+	home: string | null;
+	/** This computer's first chat started from Bots. A shortcut, never a runtime identity. */
+	chatHome?: string;
+	/** Session files of its chats on this computer, oldest first. */
+	sessions: string[];
+	/** A paused bot is woken by nothing: its mail is held until it is resumed, sends to it are refused. */
+	paused: boolean;
+	/** `--model` selector its new chats and its routines use; null = omp's default. */
+	model: string | null;
+	/** Its routines run every tool without asking (`--yolo`); a chat still asks as any session does. */
+	autoApprove: boolean;
+	/** The approval mode its chats start in (stock's `--approval-mode`); null starts them as any chat. Owner-only. */
+	chatApproval?: ApprovalMode | null;
+	/** Paired devices (by id) whose agents may message it; empty = this computer's only. */
+	reach: string[];
+	/** Absent with empty reach: legacy, denied until the owner chooses. False: explicit reach list. */
+	allPaired?: boolean;
+	/** First paired computer whose bot was refused while access was undecided. Local owner only. */
+	legacyPeerRequest?: string;
+	/** Days an open item goes untouched before it reads as stale; null = never. */
+	staleDays: number | null;
+	/** Its Look around routine (a schedule id in Settings › Schedules); null while none is saved. */
+	lookAround: string | null;
+	/** Its Look around setting (absent in a state from before it). */
+	lookSetting?: BotLookSetting;
+	/** Sessions its chats opened or were handed, oldest first (absent in a state from before them). */
+	workers?: BotWorker[];
+	/** Saved worker and opener files on a paired host; its worker activity and launch details stay there. */
+	workerLinks?: { session: string; openedBySession: string }[];
+	/** Project folders whose skills its chats load besides its own. */
+	skillProjects?: string[];
+	/** The flags its chats start with (`--approval-mode`, a `--config` overlay); main adds them to every spawn. */
+	launch?: string[];
+	/** Its memory upkeep routine (a schedule id); null when off. */
+	tidy: string | null;
+	/** Notification kinds turned off for its chats (`BOT_QUIET_KINDS`); empty = all on. */
+	quiet: BotQuietKind[];
+	/** The first paragraph of its SOUL.md that is not a heading, about 120 characters: what it is for. */
+	specialty?: string;
+	createdAt: string;
+	/** The newest item event the owner had seen when they last opened its Items tab (`itemsOpened`). */
+	itemsSeen?: number;
+	/** A paired host's bot (its device id), as this computer's views list it; absent = this computer's own. */
+	device?: string;
+	/** Its first run lasts: its home chat is sent the kickoff and carries the first-run rules until the owner's first
+	 *  turn there ends (the core's `bot_first_run.rs`). */
+	firstRun?: boolean;
+	peerPending?: "home" | "kickoff" | "limit";
+	/** The kickoffs sent to its home chat (their mail ids), oldest first. */
+	kickoffs?: string[];
+	/** The newest kickoff's turn ended without a word: its page offers Try again. */
+	kickoffSilent?: boolean;
+}
+
+export function canChooseLegacyPeers(bot: Bot): boolean {
+	return !bot.device && !bot.paused && bot.allPaired === undefined && bot.reach.length === 0;
+}
+
+/** Look around's presets (`LOOK_EVERY` of `bot-limits.ts`). */
+export type LookEvery = (typeof LOOK_EVERY)[number];
+
+/** When a bot looks around and for what (Orca's `BotLookAround`); a new bot's is on, every 4 hours, weekdays. */
+export interface BotLookSetting {
+	on: boolean;
+	every: LookEvery;
+	weekdaysOnly: boolean;
+	/** What to look for, in the owner's words; empty is anything waiting on them. */
+	focus: string;
+}
+
+/** One next step a look suggested: Start puts `ask` in the bot's message box. */
+export interface BotSuggestion {
+	id: string;
+	title: string;
+	why: string;
+	ask: string;
+	link?: string;
+	/** Epoch ms it was first suggested. */
+	createdAt: number;
+}
+
+/** A bot's Suggestions list, apart from its items (Up next). */
+export interface BotLooks {
+	bot: string;
+	/** Open suggestions, oldest first. */
+	items: BotSuggestion[];
+	/** When the owner last saw the list (epoch ms, 0 never): a suggestion made after it is new. */
+	seenAt: number;
+	lastLookedAt: number | null;
+}
+
+/** One session a bot's chat opened or was handed, and what its tab does now. */
+export interface BotWorker {
+	/** Its session file, else its tab id until it has one. */
+	session: string;
+	device?: string;
+	/** Missing from older records. The opener alone does not prove who created the session. */
+	origin?: "opened" | "handed";
+	/** The opening chat's saved file on the bot's host; absent from older records. */
+	openedBySession?: string;
+	title: string;
+	cwd: string;
+	/** Its worktree's branch. */
+	branch: string | null;
+	/** When the bot was first seen with it (ISO). */
+	since: string;
+	state: "working" | "idle" | "closed";
+	/** The tab holding it on this computer, while one does. */
+	tabId?: string;
+}
+
+/** What a bot's chats can notify (Orca's per-bot notification toggles): an approval or question, a finished turn, a failure. */
+export const BOT_QUIET_KINDS = ["permission", "done", "failed"] as const;
+export type BotQuietKind = (typeof BOT_QUIET_KINDS)[number];
+/** The longest purpose a new bot is given (Orca's `BOT_PURPOSE_MAX_LENGTH`; the core refuses a longer one). */
+export const BOT_PURPOSE_MAX = 200;
+/** Prefix for a host refusal after its durable lookup confirmed there is no bot for this create. */
+export const BOT_CREATE_REFUSED = "[bot_create_refused] ";
+export const ITEM_STATUSES = ["planned", "working", "waiting", "needs_you", "done", "canceled"] as const;
+/** `waiting`: on something outside the bot and its owner; `needs_you`: on the owner's answer. */
+export type ItemStatus = (typeof ITEM_STATUSES)[number];
+export const ITEM_OPEN_STATUSES: readonly ItemStatus[] = ["planned", "working", "waiting", "needs_you"];
+
+export interface ItemDecision {
+	question: string;
+	options: string[];
+	recommended?: number;
+	/** The owner may pick several of its options. */
+	multi?: boolean;
+}
+
+export interface ItemQuestion {
+	/** The bot's words: the question itself, or with `decisions` the words around them. */
+	text: string;
+	/** Quick answers the owner can pick (may be empty: then only a written answer). */
+	options: string[];
+	/** Index into `options` the bot recommends. */
+	recommended?: number;
+	/** The event that asked it: an answer names it, so one to a question the bot has since replaced is refused. */
+	id?: number;
+	/** Several questions asked at once (at most `ITEM_DECISIONS_MAX`), answered together. */
+	decisions?: ItemDecision[];
+}
+
+/** Questions one ask holds, at most. */
+export const ITEM_DECISIONS_MAX = 5;
+/** What a Waiting item waits on, at most: one line. */
+export const ITEM_WAIT_MAX = 200;
+/** A comment or an answer, at most. */
+export const ITEM_TEXT_MAX = 8_000;
+
+export type ItemLinkKind = "session" | "pr" | "url" | "file" | "schedule";
+
+export interface ItemLink {
+	kind: ItemLinkKind;
+	/** A session file, a URL, an absolute path or a schedule id. */
+	ref: string;
+	title?: string;
+	/** A linked session's state as read now (sessions only). */
+	state?: "working" | "waiting" | "done" | "failed" | "stopped" | "gone";
+}
+
+export interface ItemEvent {
+	/** Counted across all items: what an item's question, an answer and a bot's seen mark name. */
+	id: number;
+	at: string;
+	actor: "bot" | "owner";
+	kind:
+		| "made"
+		| "edited"
+		| "status"
+		| "commented"
+		| "asked"
+		| "answered"
+		| "withdrawn"
+		| "self_decided"
+		| "linked"
+		| "snoozed"
+		| "unsnoozed"
+		| "worker";
+	/** A comment's, an ask's or an answer's words; a status's new status; a link's ref; a snooze's time; `made`: its status. */
+	text?: string;
+	/** `status`: the status it left, and why (what it waits on, a close note). */
+	from?: string;
+	note?: string;
+	/** `edited`: the field and its words before and after. */
+	field?: "title" | "description" | "doneMeans";
+	before?: string;
+	after?: string;
+	/** An owner comment's or answer's request id: the same request again changes nothing. */
+	request?: string;
+	/** The original ask for an owner answer, withdrawal, or bot decision. */
+	question?: number;
+	/** `unsnoozed`: a question or a close ended it before its time. */
+	early?: boolean;
+	/** `worker`: the linked session (`link`) and how it ended (`done`, `blocked`); `text` is its report's first line. */
+	link?: string;
+	state?: string;
+}
+
+export interface Item {
+	id: string;
+	bot: string;
+	/** Per bot, from 1. */
+	number: number;
+	/** The bot chat it belongs to (a session file): the owner's changes are mailed there. */
+	session: string;
+	title: string;
+	description?: string;
+	/** What "done" means for it. */
+	doneMeans?: string;
+	status: ItemStatus;
+	/** Set while `status` is `needs_you`. */
+	question?: ItemQuestion;
+	/** What a `waiting` item waits on, and until when if known. */
+	wait?: { text: string; until?: string; at?: string };
+	links: ItemLink[];
+	/** Hidden from the board until then. */
+	snoozedUntil?: string;
+	createdAt: string;
+	updatedAt: string;
+	closedAt?: string;
+	closeNote?: string;
+	/** Newest last, capped. */
+	events: ItemEvent[];
+	/** Raised by every change; a change's mail is named by it, so a repeat is delivered once. */
+	version: number;
+	/** Read-time: open and untouched for its bot's `staleDays`. */
+	stale?: boolean;
+	/** Read-time: every live session it links waits for a usage limit; the earliest reset (ISO). */
+	limitUntil?: string;
+	/** A paired host's item (its device id), as this computer's views list it; absent = this computer's own. */
+	device?: string;
+}
+
+export interface BotsState {
+	bots: Bot[];
+	/** Open items, and closed ones for `ITEM_CLOSED_KEPT_DAYS`. */
+	items: Item[];
+	/** The bot groups and their rooms (absent in a state read before groups). */
+	rooms?: Room[];
+	/** Each bot's Suggestions list, for bots whose Look around is on (absent in a state read before it). */
+	looks?: BotLooks[];
+	/** The owner's answer named a question the bot has since replaced: nothing was written. */
+	refused?: "question_changed";
+	/** Command reply only: the stored outcome, not the items' current versions in this snapshot. */
+	itemBatchResult?: { ids: string[]; changed: { id: string; version: number }[]; refused: string | null };
+	/** This delete needs a new confirmation. Only the command reply carries it. */
+	deleteChanged?: BotDeletePreview;
+	/** The paired hosts' bots as this computer last heard them (absent while none is held). */
+	remote?: RemoteBots[];
+}
+
+/**
+ * A paired host's bots and items (orca-bots-remote): a bot lives and runs on the computer that made it; every
+ * computer paired to it lists it from this copy and sends its changes to that host, which makes them. The copy stays
+ * while the host is offline (`online` false), and nothing of it is written on this computer.
+ */
+export interface RemoteBots {
+	device: string;
+	/** The host's name when its copy last came. */
+	name: string;
+	online: boolean;
+	bots: Bot[];
+	items: Item[];
+}
+
+/** A computer's bots and items as its paired devices get them, at one version (`epoch.n`, a new epoch each run). */
+export interface SharedBots {
+	version: string;
+	state: Pick<BotsState, "bots" | "items">;
+	refused?: BotsState["refused"];
+	itemBatchResult?: BotsState["itemBatchResult"];
+	deleteChanged?: BotDeletePreview;
+}
+
+/** What changed of a computer's shared bots from `base` to `version`: rows new or different, and ids gone. */
+export interface SharedBotsDelta {
+	base: string;
+	version: string;
+	set: { bots: Bot[]; items: Item[] };
+	remove: { bots: string[]; items: string[] };
+}
+
+/** One member asked to reply to a room post: `failed` says why in `error` (a bot with no chat yet). */
+export interface RoomTurn {
+	bot: string;
+	/** Its name when it was asked. */
+	name: string;
+	state: "asked" | "replied" | "stopped" | "failed";
+	at: string;
+	error?: string;
+}
+
+export interface RoomMessage {
+	id: string;
+	seq: number;
+	at: string;
+	/** `owner`, or the bot's id. */
+	author: string;
+	/** The bot's name when it posted; empty for the owner. */
+	name: string;
+	text: string;
+	/** The members it asked to reply. */
+	turns: RoomTurn[];
+	/** Hand-offs from the owner's post to this one. */
+	hops: number;
+}
+
+/** Who answers the owner in a room: everyone, only those @mentioned, or one bot (`bot:<id>`) and any @mentioned. */
+export type RoomReplyMode = "all" | "mentions" | `bot:${string}`;
+
+/** A bot group and its room (Orca's bot groups): its members answer the owner there, each in its own home chat. */
+export interface Room {
+	id: string;
+	name: string;
+	/** Its bots' ids. */
+	members: string[];
+	replyMode: RoomReplyMode;
+	createdAt: string;
+	/** The newest posts, oldest first. */
+	messages: RoomMessage[];
+	lastSeq: number;
+	/** Per member, the newest post it was shown. */
+	seen: Record<string, number>;
+}
+
+/** A group's name, at most; one post, at most. */
+export const ROOM_NAME_MAX = 80;
+export const ROOM_POST_MAX = 20_000;
+
+/** A skill a new bot starts with: written once as `.omp/skills/<name>/SKILL.md` in its folder. */
+export interface BotSeedSkill {
+	/** a-z, 0-9 and `-`. */
+	name: string;
+	content: string;
+}
+
+export interface BotTemplateRoutine {
+	label: string;
+	frequency: Extract<ScheduleFrequency, { kind: "daily" | "interval" }>;
+}
+
+export interface BotDeletePreview {
+	chats: number;
+	workers: number;
+	kept: number;
+	/** SHA-256 of this bot's device-qualified sessions and their deletion decisions. */
+	digest: string;
+}
+
+export type ItemBatchChange = { status: ItemStatus; note?: string; wait?: string } | { snoozeUntil: string | null };
+
+export type BotsRequest =
+	| { action: "get" }
+	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
+	| ({
+			action: "create";
+			name: string;
+			model?: string | null;
+			/** What it is for, `BOT_PURPOSE_MAX` characters at most: its SOUL.md's first paragraph unless `soul` is given. */
+			purpose?: string;
+			/** Its whole SOUL.md (a template's seed). A file already in the folder is kept. */
+			soul?: string;
+			skills?: BotSeedSkill[];
+			routines?: readonly BotTemplateRoutine[];
+			/** The first message Momo sends its home chat in place of the plain kickoff (a template's, an import's). */
+			kickoff?: string;
+	  } & ({ device: string; folder?: never } | { device?: undefined; folder?: string }))
+	| {
+			action: "update";
+			id: string;
+			name?: string;
+			paused?: boolean;
+			model?: string | null;
+			autoApprove?: boolean;
+			reach?: string[];
+			staleDays?: number | null;
+			/** A change to its Look around: only the fields named change; on with no home chat yet waits for one. */
+			lookAround?: Partial<BotLookSetting>;
+			/** The approval mode its chats start in; null starts them as any chat. */
+			chatApproval?: ApprovalMode | null;
+			/** Project folders whose skills its chats load (absolute, `BOT_SKILL_PROJECTS_MAX` at most). */
+			skillProjects?: string[];
+			/** Turn its memory upkeep routine on (daily at `time`, default 03:00) or off. */
+			tidy?: { on: boolean; time?: string };
+			quiet?: BotQuietKind[];
+	  }
+	| { action: "delete"; id: string; expected: BotDeletePreview }
+	/** The owner's change to an item (`id`), or one move of several (`ids`): each chat is mailed once. */
+	| {
+			action: "item";
+			/** When present, route only to this host (null pins this computer). */
+			device?: string | null;
+			id?: string;
+			ids?: string[];
+			status?: ItemStatus;
+			/** Why it moved (a close note); with `wait`, what a Waiting item waits on. */
+			note?: string;
+			wait?: string;
+			/** An answer to its question: one of its options, or written; `question` names the question it answers. */
+			answer?: { choice?: number; text?: string; question?: number };
+			comment?: string;
+			/** The caller's request id. Legacy hosts deduplicate comments and answers only. */
+			requestId?: string;
+			snoozeUntil?: string | null;
+	  }
+	| ({ action: "itemBatch"; ids: string[]; device: string | null; requestId: string } & ItemBatchChange)
+	/** The owner opened the bot's Items tab: its items as they are now are seen. */
+	| { action: "itemsOpened"; id: string; device?: string | null }
+	/** Its page opened (the kickoff's one retry, `asked` false) or the owner's Try again (`asked`): sent again only
+	 *  when its turn ended without a word and the owner wrote nothing there. */
+	| { action: "kickoff"; id: string; asked?: boolean }
+	| { action: "roomCreate"; name: string; bots: string[] }
+	/** The owner's Start or Dismiss of one of the bot's suggestions. */
+	| { action: "suggestion"; id: string; suggestion: string; act: "start" | "dismiss" }
+	/** The owner saw the bot's Suggestions: what is listed now is no longer new. */
+	| { action: "looksSeen"; id: string }
+	/** A new bot from a package file (`BOT_PACKAGE_SUFFIX`); its name is made unique. */
+	| { action: "importPackage"; selectionId: string }
+	| { action: "roomUpdate"; id: string; name?: string; bots?: string[]; replyMode?: RoomReplyMode }
+	| { action: "roomDelete"; id: string }
+	/** The owner's post; `messageId` makes a resend post once. */
+	| { action: "roomPost"; id: string; text: string; messageId: string }
+	/** Ends every ask still open; a member chat at work is stopped. */
+	| { action: "roomStop"; id: string }
+	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */
+	| { action: "handTo"; id: string; session: string; text: string }
+	/**
+	 * A connector of the bot (`shared/bot-connectors.ts`): its routine waking the bot's home chat, saved new or, with
+	 * `schedule`, that routine of the bot changed in place (its id, so a Slack app's request URL, stays).
+	 */
+	| { action: "connect"; id: string; on: ScheduleEvent; schedule?: string }
+	| { action: "disconnect"; id: string; schedule: string };
+
+type Unrouted<T> = T extends unknown ? Omit<T, "device"> : never;
+export type ItemChangeRequest = Unrouted<Extract<BotsRequest, { action: "item" | "itemBatch" | "itemsOpened" }>>;
+export type ItemChangeResult = Pick<BotsState, "refused" | "itemBatchResult">;
+
+/**
+ * One of a bot's own files (`SOUL.md`, `MEMORY.md`, `memory/<name>.md`, `memory/history/<name>.md`): read, or written
+ * when `content` is given. A write names the `expectedMtimeMs` it read; a file changed since is kept (`changed`).
+ */
+export interface BotFileRequest {
+	action: "file";
+	id: string;
+	file: string;
+	content?: string;
+	expectedMtimeMs?: number;
+	force?: boolean;
+}
+
+export interface BotFile {
+	exists: boolean;
+	content: string;
+	mtimeMs: number;
+	/** The `.md` files in its `memory/` folder (topic files and the archive). */
+	topics: string[];
+	/** The `.md` files in `memory/history/` (memory upkeep's copies and change lists), oldest first. */
+	history: string[];
+	/** A write found the file changed on disk since `expectedMtimeMs`: nothing was written; this is what is there. */
+	changed?: true;
+}
+
+/** A bot of another app on this computer an import can bring over (Orca's `bot-import-sources.ts`). */
+export interface BotImportSource {
+	app: "openclaw" | "hermes" | "openbot";
+	name: string;
+	folder: string;
+}
+
+/** The bot as one package file at `file` (an absolute path the owner picked), answered with that path. */
+export interface BotExportRequest {
+	action: "export";
+	id: string;
+	file: string;
+}
+
+export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
+export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
+type BotFolderPreview = { folder: string; peerCreate?: true };
+export type BotsCall =
+	| BotsRequest
+	| { action: "deletePreview"; id: string }
+	| BotFileRequest
+	| { action: "importSources" }
+	| BotExportRequest
+	| BotCreateFolder
+	| BotCreateModels;
+export type BotsAnswer<C extends BotsCall> = C extends BotFileRequest
+	? BotFile
+	: C extends { action: "importSources" }
+		? { sources: BotImportSource[] }
+		: C extends BotExportRequest
+			? { file: string }
+			: C extends BotCreateFolder
+				? BotFolderPreview
+				: C extends BotCreateModels
+					? ModelRolesResult
+					: C extends { action: "deletePreview" }
+						? BotDeletePreview
+						: BotsState;
+
+export interface BotsApi {
+	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
+	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
+	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;
+	command(request: BotsRequest): Promise<BotsState>;
+	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
+	createModels(device?: string): Promise<ModelRolesResult>;
+	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
+	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
+	importSources(): Promise<{ sources: BotImportSource[] }>;
+	pickPackage(typeLabel: string): Promise<string | null>;
+	exportPackage(request: Omit<BotExportRequest, "action">): Promise<{ file: string }>;
+	onState(callback: (state: BotsState) => void): () => void;
+}
+
+/**
+ * Whether a bot's (or a routine's) answer is a quiet result: its last non-empty line, Markdown dressing aside
+ * (`**`, `_`, backticks, a heading's or a list's mark, a trailing period), is `NO_REPLY`. After Orca's
+ * `bot-quiet-result.ts`, re-implemented.
+ */
+export function isQuietResult(answer: string): boolean {
+	const last = answer
+		.trim()
+		.split("\n")
+		.map(line => line.trim())
+		.filter(Boolean)
+		.at(-1);
+	if (!last) return false;
+	return last.replace(/^(?:#+\s*|[-*>]\s+)/, "").replace(/^[*_`~\s]+|[*_`~.\s]+$/g, "") === NO_REPLY;
+}
+
+/** The open items a bot chat's owner has to answer (Needs you), unsnoozed at `now`. */
+export function itemsNeedingYou<T extends Pick<Item, "status" | "session" | "snoozedUntil">>(
+	items: readonly T[],
+	session: string | null,
+	now: number,
+): T[] {
+	return items.filter(
+		item =>
+			item.status === "needs_you" &&
+			(session === null || item.session === session) &&
+			!(item.snoozedUntil && Date.parse(item.snoozedUntil) > now),
+	);
+}

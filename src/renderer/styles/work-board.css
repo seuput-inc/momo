@@ -1,0 +1,561 @@
+/* Work board (components/layout/work-board/WorkBoard.tsx). Layout — the slot, the reserve it takes from the columns and
+   the dock strips it replaces — lives in components.css; this file is how the board itself looks. Colourless
+   first: text weights and hairlines carry the structure, colour appears only as a state (working = info,
+   done = success, needs you = attention). */
+
+.omp-work-board {
+	display: flex;
+	flex-direction: column;
+	gap: var(--sc-space-2);
+	max-height: 100%;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding-block: var(--sc-space-4) var(--sc-space-3);
+	pointer-events: auto;
+	scrollbar-width: thin;
+}
+
+/* Head: the pulse, one clause of what matters most (what needs the person, else what runs, else what the last turn
+   left) and a figure for what runs, then the project of a linked worktree and the meters line. It never wraps: the
+   clause clips before it takes a second line. The board has no close: it docks whenever a pane has room and nothing
+   opened it again (the user's call, 22 Oct 2026). */
+.omp-work-board-head {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: var(--sc-space-2);
+	row-gap: var(--sc-space-1-5);
+	padding-inline: var(--sc-space-1-5);
+	padding-block-end: var(--sc-space-1);
+	/* A touch reach stops at the head's padding: a control at the board's edge reached past it and the board, a
+	   scroller, grew a horizontal scrollbar. */
+	--hit-gap-x: calc(2 * var(--sc-space-1-5));
+}
+
+.omp-work-board-pulse {
+	width: 6px;
+	height: 6px;
+	border-radius: 99px;
+	background: var(--sc-text-subtle);
+}
+
+/* The board's one running animation. Live rows stay still: while the transcript streams, every animated row
+   (a pulse and a sweep per row) cost the GPU process about 2% of a core, about 13% for a busy board, whatever
+   the kind of animation (flow-performance `daily`, 1600 px); the head pulse alone costs about 1%. Rows still arrive
+   and leave once (useListMotion in BoardSection, usePresence): one-shot, and still afterwards. */
+.omp-work-board-pulse[data-state="working"] {
+	background: var(--sc-info);
+	animation: omp-pulse-dot 1.6s var(--sc-ease-loop) infinite; /* motion-ok: working signal */
+}
+
+.omp-work-board-pulse[data-state="waiting"] {
+	background: var(--sc-attention);
+}
+
+/* The board's name is for screen readers: the sentence under the pulse says what the board is saying. */
+.omp-work-board-name {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.omp-work-board-status {
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--sc-font-sm);
+	font-weight: 600;
+	line-height: 18px;
+	color: var(--sc-text);
+}
+
+.omp-work-board-status [data-tone="attention"] {
+	color: var(--sc-attention);
+}
+
+.omp-work-board-status [data-tone="danger"] {
+	color: var(--sc-danger);
+}
+
+/* A linked worktree's project and what it is for (`acme-web · Autopilot`); the full path is its tooltip. */
+.omp-work-board-project {
+	grid-column: 1 / -1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-subtle);
+}
+
+/* The plan's progress sits in its section's head, between the title and the end of the fold button: the kit's
+   segmented bar takes the width the line leaves, then "1/3"; its track clips, so a long plan never spills over the
+   count. */
+.omp-work-board-progress {
+	display: flex;
+	flex: 1 1 0;
+	margin-inline-start: var(--sc-space-1-5);
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-subtle);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.omp-work-board-title {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--sc-space-2);
+	margin: 0;
+	font-size: var(--sc-font-xs);
+	font-weight: 600;
+	color: var(--sc-text-secondary);
+}
+
+/* The strip's panel scrolls its sections under its own border, so what lies at either edge fades out instead of being
+   cut through its text (phone audit, 390 and 844 × 390): the last 24 px at the bottom, the first 8 px at the top
+   (the board's own 8 px of padding, so a body at rest loses nothing). A zone's head is no sticky bar: pinned, it lay
+   over the first row of its section while that scrolled under it, 11 px of the goal row's tap taken (responsive audit
+   `overlap` / `stolen-tap`). The padding under the last row (the board's and this one) keeps a list that fits, or one
+   scrolled to its end, from fading its last row's text. */
+.omp-work-strip-body {
+	padding-block-end: var(--sc-space-2);
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		#000 var(--sc-space-2),
+		#000 calc(100% - var(--sc-space-6)),
+		transparent
+	);
+}
+
+.omp-work-board-fold {
+	display: inline-flex;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 24px;
+	align-items: center;
+	gap: var(--sc-space-1);
+	padding-inline: var(--sc-space-1-5);
+	border-radius: var(--sc-radius-sm);
+	color: inherit;
+	cursor: pointer;
+}
+
+.omp-work-board-fold:hover {
+	background: var(--sc-hover);
+	color: var(--sc-text);
+}
+
+.omp-work-board-fold:focus-visible,
+button.omp-work-board-row:focus-visible {
+	outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+	outline-offset: -1px;
+}
+
+.omp-work-board-chevron {
+	width: 12px;
+	height: 12px;
+	flex: none;
+	color: var(--sc-text-subtle);
+}
+
+.omp-work-board-chevron[data-open] {
+	transform: rotate(90deg);
+}
+
+.omp-work-board-count,
+.omp-work-board-aside {
+	font-variant-numeric: tabular-nums;
+	color: var(--sc-text-subtle);
+	white-space: nowrap;
+}
+
+/* A section's count sits at the right end of its head, before its aside. */
+.omp-work-board-count {
+	margin-inline-start: auto;
+	font-weight: 500;
+}
+
+.omp-work-board-aside {
+	padding-inline-end: var(--sc-space-1-5);
+}
+
+.omp-work-board-summary {
+	min-width: 0;
+	flex: 1 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-align: start;
+	font-weight: 400;
+	color: var(--sc-text-muted);
+}
+
+.omp-work-board-list {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+/* Rows. */
+.omp-work-board-item {
+	position: relative;
+}
+
+.omp-work-board-row {
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	align-items: flex-start;
+	gap: var(--sc-space-2);
+	padding: 2px var(--sc-space-1-5);
+	border-radius: var(--sc-radius-sm);
+	font-size: var(--sc-font-sm);
+	line-height: 20px;
+	text-align: start;
+	color: var(--sc-text-secondary);
+}
+
+button.omp-work-board-row {
+	cursor: pointer;
+	transition: background-color var(--sc-duration-fast) var(--sc-ease-standard);
+}
+
+button.omp-work-board-row:hover {
+	background: var(--sc-hover);
+	color: var(--sc-text);
+}
+
+.omp-work-board-lead {
+	display: flex;
+	width: 14px;
+	height: 20px;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+}
+
+/* A lead mark that names the kind of thing (a subagent, a job, a file, a branch), tinted by its state. */
+.omp-work-board-kind {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	color: var(--sc-text-subtle);
+}
+
+.omp-work-board-kind[data-tone="info"] {
+	color: var(--sc-info);
+}
+
+.omp-work-board-kind[data-tone="success"] {
+	color: var(--sc-success);
+}
+
+.omp-work-board-kind[data-tone="warning"] {
+	color: var(--sc-warning);
+}
+
+.omp-work-board-kind[data-tone="attention"] {
+	color: var(--sc-attention);
+}
+
+.omp-work-board-kind[data-tone="danger"] {
+	color: var(--sc-danger);
+}
+
+.omp-work-board-meta {
+	flex: none;
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-subtle);
+	font-variant-numeric: tabular-nums;
+}
+
+.omp-work-board-sub {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+	color: var(--sc-text-subtle);
+}
+
+/* An opened row's tooltip, whole under its label (Orca's dashboard row); it opens without a transition (Cost rules). */
+.omp-work-board-detail {
+	min-width: 0;
+	margin-top: 2px;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+	color: var(--sc-text-subtle);
+}
+
+/* A row's buttons sit under it, aligned with its text (an Autopilot run's controls and its two text fields). */
+.omp-work-board-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--sc-space-1);
+	padding: 0 var(--sc-space-1-5) var(--sc-space-1-5) 26px;
+}
+
+/* A row of controls that takes the board's whole width (an Autopilot run's three), not indented under a lead mark. */
+.omp-work-board-actions-full {
+	padding-left: var(--sc-space-1-5);
+}
+
+/* What a row opens in place under it (an Autopilot cycle's commit, time, change and revert), aligned with its text. */
+.omp-work-board-detail {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 2px;
+	padding: 0 var(--sc-space-1-5) var(--sc-space-1-5) 26px;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+	color: var(--sc-text-muted);
+}
+
+/* An Autopilot tab's head: the run's state and active time on one line, its totals on the next. */
+.omp-work-board-run {
+	grid-column: 1 / -1;
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 2px;
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-muted);
+}
+
+.omp-work-board-run-state {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	font-size: var(--sc-font-sm);
+	color: var(--sc-text);
+}
+
+.omp-work-board-provider {
+	width: 14px;
+	height: 14px;
+}
+
+.omp-work-board-provider svg {
+	width: 12px;
+	height: 12px;
+}
+
+.omp-work-board-more {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	padding: 2px var(--sc-space-1-5) 2px 26px;
+	border-radius: var(--sc-radius-sm);
+	font-size: var(--sc-font-xs);
+	text-align: start;
+	color: var(--sc-text-subtle);
+}
+
+button.omp-work-board-more {
+	cursor: pointer;
+}
+
+button.omp-work-board-more:hover {
+	background: var(--sc-hover);
+	color: var(--sc-text);
+}
+
+/* What waits on the user and a failed check come first, each a washed block: the section is the callout, its rows stay
+   plain on it. */
+.omp-work-board-section[data-tone] {
+	padding-block: var(--sc-space-1);
+	border-radius: var(--sc-radius-md);
+}
+
+.omp-work-board-section[data-tone="attention"] {
+	background: var(--sc-attention-soft);
+}
+
+.omp-work-board-section[data-tone="danger"] {
+	background: var(--sc-danger-soft);
+}
+
+.omp-work-board-section[data-tone="attention"] .omp-work-board-title {
+	color: var(--sc-attention-on-soft);
+}
+
+/* The attention wash takes the quiet text's contrast under 4.5:1 (dark: a waiting child's step read 4.33:1): on a washed
+   row it reads at secondary, as on the sidebar's selected row (lib/theme-contrast.ts "secondary over an attention wash"). */
+.omp-work-board-section[data-tone="attention"] button.omp-work-board-row,
+button.omp-work-board-row[data-board-opened][data-status="waiting"] {
+	--sc-text-subtle: var(--sc-text-secondary);
+	--sc-text-muted: var(--sc-text-secondary);
+}
+
+.omp-work-board-section[data-tone="attention"] button.omp-work-board-row {
+	color: var(--sc-text);
+}
+
+.omp-work-board-section[data-tone="attention"] button.omp-work-board-row:hover {
+	background: color-mix(in srgb, var(--sc-attention) 14%, transparent);
+}
+
+.omp-work-board-section[data-tone="danger"] .omp-work-board-title {
+	color: var(--sc-danger-on-soft);
+}
+
+.omp-work-board-section[data-tone="danger"] button.omp-work-board-row:hover {
+	background: color-mix(in srgb, var(--sc-danger) 14%, transparent);
+}
+
+/* An opened session that waits on the user: only its own row wears the wash, the list stays plain. */
+button.omp-work-board-row[data-board-opened][data-status="waiting"] {
+	background: var(--sc-attention-soft);
+	color: var(--sc-text);
+}
+
+button.omp-work-board-row[data-board-opened][data-status="waiting"]:hover {
+	background: color-mix(in srgb, var(--sc-attention) 18%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.omp-work-board-pulse {
+		animation: none;
+	}
+}
+
+/* Right-hand figures share one column width, so elapsed times line up row to row. */
+.omp-work-board-meta {
+	min-width: 4.5ch;
+	text-align: end;
+}
+
+/* A row arrives with a rise and glides with its neighbours (useListMotion in BoardSection, keyed rows only: the first
+   render of a board plays nothing); one that leaves (usePresence keeps it for the exit token) fades and steps aside. */
+.omp-work-board-item[data-exiting] {
+	pointer-events: none;
+	animation: omp-board-leave var(--sc-duration-fast) var(--sc-ease-exit) both;
+}
+
+@keyframes omp-board-leave {
+	from {
+		opacity: 1;
+		transform: none;
+	}
+	to {
+		opacity: 0;
+		transform: translateX(var(--sc-motion-rise));
+	}
+}
+
+/* The head's meters line: the subscription accounts' gauges (AccountLimit.tsx) and a metered provider's charge
+   (SessionSpendLine.tsx) side by side; what does not fit goes to the next line whole, never squeezed until its
+   percent and amount are cut ("5H 9", "$0.00" on a narrow board, the user's report 27 Oct 2026). Each item's details
+   are its tooltip. */
+.omp-work-board-meters {
+	grid-column: 1 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sc-space-1) var(--sc-space-2);
+	min-width: 0;
+}
+
+.omp-work-board-meters:empty {
+	display: none;
+}
+
+.omp-work-board-meters > * {
+	flex: 0 0 auto;
+	max-width: 100%;
+}
+
+.omp-work-board-meters:has(.omp-work-board-account) [data-board-spend-name] {
+	display: none;
+}
+
+.omp-work-board-account {
+	position: relative;
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	padding: 2px var(--sc-space-1);
+	border-radius: var(--sc-radius-sm);
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-muted);
+	cursor: pointer;
+}
+
+.omp-work-board-account:hover {
+	background: var(--sc-hover);
+}
+
+.omp-work-board-account:focus-visible {
+	outline: var(--sc-focus-width) solid var(--sc-focus-ring);
+	outline-offset: -1px;
+}
+
+/* A metered provider's real charge: its name gives way first, the amount never. */
+.omp-work-board-spend {
+	display: flex;
+	flex: 0 1 auto;
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	padding: 2px var(--sc-space-1);
+	font-size: var(--sc-font-xs);
+	color: var(--sc-text-secondary);
+}
+
+/* What a row of Needs you is, in a word of fixed width before its label ("Ask", "Check"); colour only as the state it
+   names. */
+.omp-work-board-tag {
+	flex: none;
+	min-width: 2.6em;
+	font-size: var(--sc-font-xs);
+	font-weight: 600;
+	color: var(--sc-text-muted);
+}
+
+.omp-work-board-tag[data-tone="attention"] {
+	color: var(--sc-attention-on-soft);
+}
+
+.omp-work-board-tag[data-tone="danger"] {
+	color: var(--sc-danger-on-soft);
+}
+
+/* How many things run, beside the clause when something else comes first (what needs the person). */
+.omp-work-board-figure {
+	font-size: var(--sc-font-xs);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	color: var(--sc-info);
+}
+
+/* A section's title never clips (the plan's bar takes what it leaves). */
+.omp-work-board-zone-title {
+	flex: none;
+	white-space: nowrap;
+}
+
+/* The Work tree's icon button, in the head of the section that lists the sessions this one opened. */
+.omp-work-board-action {
+	flex: none;
+	color: var(--sc-text-subtle);
+}

@@ -1,0 +1,300 @@
+{
+	"checker": {
+		"kind": "tlc",
+		"config": "MC.cfg",
+		"workers": 4,
+		"timeoutSec": 600
+	},
+	"properties": [
+		"TypeOK",
+		"NoRetryIntoUserRun",
+		"NoRetryAfterCallOff",
+		"MarkerNetwork",
+		"OneOfWaitOrScheduled",
+		"OneProbePerHost",
+		"OfflineOnlyOnNoAnswer",
+		"WaitEnds",
+		"ProbeEnds",
+		"NoRetryAfterSessionChangeWhileHeld",
+		"NoSendWhileMoveInFlight",
+		"GoalHeard",
+		"NoSendAfterPersonsPrompt",
+		"NoGiveUp",
+		"LimitWaitGoesOn"
+	],
+	"waive": {
+		"TypeOK": "Shape check only: no behaviour change breaks it without also breaking a property above it."
+	},
+	"mutations": [
+		{
+			"name": "keep-held-wait-on-new-user-run",
+			"why": "sync() no longer ends a held wait when the user starts a new run (#judge's `fact.running && !fact.lastRun` clause covers only the probe): flush later sends retry into the user's live run.",
+			"file": "TurnResume.tla",
+			"search": "Ends_wait(t) == End_personsRun(t, FALSE) \\/ End_moved(t, wsg[t])",
+			"replace": "Ends_wait(t) == End_moved(t, wsg[t])",
+			"breaks": "NoRetryIntoUserRun",
+			"config": "MC_p1.cfg"
+		},
+		{
+			"name": "probe-ignores-session-change",
+			"why": "#verifyNetwork's continuation stops comparing the session file and `touched` count: a session or branch change during the probe still ends in a held wait and a retry.",
+			"file": "TurnResume.tla",
+			"search": "Ends_probeAnswer(t, o) == End_stopped(t) \\/ End_moved(t, psg[t]) \\/ End_otherOutcome(t, o)",
+			"replace": "Ends_probeAnswer(t, o) == End_stopped(t) \\/ End_otherOutcome(t, o)",
+			"breaks": "NoRetryAfterCallOff",
+			"config": "MC_p2.cfg"
+		},
+		{
+			"name": "marker-ignores-wait",
+			"why": "deriveMarkers stops giving awaitingConnection the `network` reason: a crash during the wait no longer retries.",
+			"file": "TurnResume.tla",
+			"search": "IF awaiting[ct] THEN \"network\" ELSE IF stopped[ct] THEN \"none\"",
+			"replace": "IF FALSE THEN \"network\" ELSE IF stopped[ct] THEN \"none\"",
+			"breaks": "MarkerNetwork",
+			"config": "MC_p4.cfg"
+		},
+		{
+			"name": "fire-hold-without-sync",
+			"why": "F1 as it was: #fire hands the attempt to the connection wait offline and returns without sync(), so the marker file is not rewritten while the wait holds.",
+			"file": "TurnResume.tla",
+			"search": "/\\ pc' = \"s_watch\" /\\ ct' = t /\\ rp' = rp        \\* the sync() after #hold in #fire",
+			"replace": "/\\ UNCHANGED ctlV",
+			"breaks": "MarkerNetwork",
+			"config": "MC_p4.cfg"
+		},
+		{
+			"name": "held-wait-ignores-session-change",
+			"why": "F4 as it was: movedSince never sees a move, so no check ends a hold on a session or branch change, and flush retries the failed turn into the session the tab shows now.",
+			"file": "TurnResume.tla",
+			"search": "End_moved(t, since) == sg[t] > since",
+			"replace": "End_moved(t, since) == FALSE",
+			"breaks": "NoRetryAfterSessionChangeWhileHeld",
+			"config": "MC_held.cfg"
+		},
+		{
+			"name": "flush-skips-recheck",
+			"why": "Review M1: flush() runs a held wait without looking again; a move no sync() saw (a paired device's switch on an idle tab) retries into the new session.",
+			"file": "TurnResume.tla",
+			"search": "moved == {t \\in Tabs : waiting[t] /\\ Ends_continuing(t, wsg[t], FALSE)}",
+			"replace": "moved == {}",
+			"breaks": "NoRetryAfterSessionChangeWhileHeld",
+			"config": "MC_held.cfg"
+		},
+		{
+			"name": "ready-skips-recheck",
+			"why": "Review minor 2: #run sends once the omp is up without looking again; a move while the omp started (after flush, or after a scheduled retry fired) retries into the new session.",
+			"file": "TurnResume.tla",
+			"search": "cancels[t] = runWait[t] /\\ ~Ends_continuing(t, runSg[t], pk[t])",
+			"replace": "cancels[t] = runWait[t] /\\ ~End_personsPrompt(pk[t])",
+			"breaks": "NoRetryAfterCallOff",
+			"config": "MC_p2.cfg"
+		},
+		{
+			"name": "launch-hold-records-no-session",
+			"why": "launch() as it was: the relaunch's offline wait records no session or branch (wsg at the bound, so no later change counts), and flush continues the marker into the session the tab shows now.",
+			"file": "TurnResume.tla",
+			"search": "/\\ wsg' = [wsg EXCEPT ![t] = sg[t]]                \\* launch(): HeldWait.since",
+			"replace": "/\\ wsg' = [wsg EXCEPT ![t] = MaxSess]",
+			"breaks": "NoRetryAfterSessionChangeWhileHeld",
+			"config": "MC_held.cfg"
+		},
+		{
+			"name": "fire-keeps-armed-row-on-hold",
+			"why": "#fire stops releasing the scheduled retry before it hands the attempt to the connection wait: the tab shows a wait and a scheduled retry at once.",
+			"file": "TurnResume.tla",
+			"search": "/\\ armO' = [armO EXCEPT ![t] = 0]                         \\* #releaseScheduled",
+			"replace": "/\\ UNCHANGED armO",
+			"breaks": "OneOfWaitOrScheduled",
+			"config": "MC_p5.cfg"
+		},
+		{
+			"name": "unshared-probe",
+			"why": "verify() starts a probe for every ask instead of sharing the one in flight for the host.",
+			"file": "TurnResume.tla",
+			"search": "/\\ vN' = (IF vN = 0 THEN 1 ELSE vN)",
+			"replace": "/\\ vN' = vN + 1",
+			"breaks": "OneProbePerHost",
+			"config": "MC_p6.cfg"
+		},
+		{
+			"name": "offline-when-either-fails",
+			"why": "#reachable needs both asks to answer (`every` instead of `includes(true)`): a mistyped provider URL alone takes the state offline.",
+			"file": "TurnResume.tla",
+			"search": "LET reach == vLink0 /\\ (defOK \\/ hostOK)",
+			"replace": "LET reach == vLink0 /\\ (defOK /\\ hostOK)",
+			"breaks": "OfflineOnlyOnNoAnswer",
+			"config": "MC_p7.cfg"
+		},
+		{
+			"name": "remove-fairness-wait",
+			"why": "Nothing forces the runtime to run what is queued: a held wait may stay forever.",
+			"file": "TurnResume.tla",
+			"search": "Spec == Init /\\ [][Next]_vars /\\ Fairness",
+			"replace": "Spec == Init /\\ [][Next]_vars",
+			"breaks": "WaitEnds",
+			"config": "MC_live_wait.cfg"
+		},
+		{
+			"name": "remove-fairness-probe",
+			"why": "Nothing forces the probe to answer: a probe row may stay forever.",
+			"file": "TurnResume.tla",
+			"search": "Spec == Init /\\ [][Next]_vars /\\ Fairness",
+			"replace": "Spec == Init /\\ [][Next]_vars",
+			"breaks": "ProbeEnds",
+			"config": "MC_live_probe.cfg"
+		},
+		{
+			"name": "flush-leaves-wait-row",
+			"why": "flush() runs the continuation but forgets setAwaitingConnection(false): the wait row never goes.",
+			"file": "TurnResume.tla",
+			"search": "/\\ awaiting' = [t \\in Tabs |-> IF waiting[t] THEN FALSE ELSE awaiting[t]]",
+			"replace": "/\\ awaiting' = awaiting",
+			"breaks": "WaitEnds",
+			"config": "MC_live_wait.cfg"
+		},
+		{
+			"name": "probe-answer-lost",
+			"why": "The probe's answer never reaches the waiting tab (the .then is never called): the probe row stays.",
+			"file": "TurnResume.tla",
+			"search": "IN /\\ vRes' = vRes \\cup {<<w[1], w[2], result>> : w \\in vW}",
+			"replace": "IN /\\ vRes' = vRes",
+			"breaks": "ProbeEnds",
+			"config": "MC_live_probe.cfg"
+		},
+		{
+			"name": "flush-ignores-move-in-flight",
+			"why": "Finding 3 (review of v0.82.0): `#run` does not wait for a move command that is on its way (`movesSettled`); flush() sends the first command while `touched` has not counted the move yet, so it runs in the session the tab is about to show.",
+			"file": "TurnResume.tla",
+			"search": "direct == {t \\in go : ready /\\ mv[t] = \"none\"}",
+			"replace": "direct == {t \\in go : ready}",
+			"breaks": "NoSendWhileMoveInFlight",
+			"config": "MC_mv.cfg"
+		},
+		{
+			"name": "fire-ignores-move-in-flight",
+			"why": "Finding 3: a scheduled retry that fires while a move command is on its way sends stock retry at once instead of waiting for the answer (`#fire`/`#run` skip movesSettled).",
+			"file": "TurnResume.tla",
+			"search": "/\\ \\/ /\\ ready /\\ ~Moving(t)",
+			"replace": "/\\ \\/ /\\ ready",
+			"breaks": "NoSendWhileMoveInFlight",
+			"config": "MC_mv.cfg"
+		},
+		{
+			"name": "restore-done-skips-recheck",
+			"why": "Finding 2: the launch continuation's second command (stock retry, the unwritten prompt, the goal resume) goes out after a slow `restore_interrupted` without looking at the session and branch again, so a tab that moved meanwhile gets it in the other session.",
+			"file": "TurnResume.tla",
+			"search": "cancels[t] = restGen[t] /\\ ~Ends_continuing(t, rsg[t], rk[t])",
+			"replace": "cancels[t] = restGen[t] /\\ ~End_personsPrompt(rk[t])",
+			"breaks": "NoRetryAfterSessionChangeWhileHeld",
+			"config": "MC_held.cfg"
+		},
+		{
+			"name": "cancel-forgets-launch-goal",
+			"why": "Finding 1: Cancel / the resuming row's Stop drops the held launch continuation without goalSettled `cancelled`, so Autopilot (`#awaitingResume`) waits for ever and the board shows running while nothing runs.",
+			"file": "TurnResume.tla",
+			"search": "/\\ apWait' = [apWait EXCEPT ![t] = IF waiting[t] /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]]",
+			"replace": "/\\ apWait' = apWait",
+			"breaks": "GoalHeard",
+			"config": "MC_goal.cfg"
+		},
+		{
+			"name": "drop-forgets-launch-goal",
+			"why": "Finding 1: a new prompt or a session or branch move on a held tab drops the launch continuation in sync() without goalSettled `cancelled`.",
+			"file": "TurnResume.tla",
+			"search": "IF drop /\\ waiting[t] /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]",
+			"replace": "IF FALSE THEN FALSE ELSE apWait[t]",
+			"breaks": "GoalHeard",
+			"config": "MC_goal.cfg"
+		},
+		{
+			"name": "flush-forgets-moved-launch-goal",
+			"why": "Finding 1: flush() lets a held launch wait go and its tab moved: the continuation ends without telling Autopilot.",
+			"file": "TurnResume.tla",
+			"search": "IF t \\in moved /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]",
+			"replace": "IF FALSE THEN FALSE ELSE apWait[t]",
+			"breaks": "GoalHeard",
+			"config": "MC_goal.cfg"
+		},
+		{
+			"name": "continuation-abort-forgets-goal",
+			"why": "Finding 2: a continuation that looks again once the omp is up (or a move's answer is in) and finds its tab moved ends without goalSettled.",
+			"file": "TurnResume.tla",
+			"search": "apWait' = [apWait EXCEPT ![t] = IF o = LaunchO THEN FALSE ELSE apWait[t]]",
+			"replace": "apWait' = apWait",
+			"breaks": "GoalHeard",
+			"config": "MC_goal.cfg"
+		},
+		{
+			"name": "run-ignores-persons-prompt",
+			"why": "A11 before its fix: `#run` does not compare `ResumeFact.prompted`; a person's prompt while the continuation waits for a move's answer or its omp is not told from the continuation's own run, and stock retry (or the launch's restore) goes out after it.",
+			"file": "TurnResume.tla",
+			"search": "cancels[t] = runWait[t] /\\ ~Ends_continuing(t, runSg[t], pk[t])",
+			"replace": "cancels[t] = runWait[t] /\\ ~End_moved(t, runSg[t])",
+			"breaks": "NoSendAfterPersonsPrompt",
+			"config": "MC_p8.cfg"
+		},
+		{
+			"name": "restore-ignores-persons-prompt",
+			"why": "A11 before its fix: after a slow `restore_interrupted` the launch's second command (stock retry, the unwritten prompt, the goal resume) goes out although the person sent a prompt meanwhile.",
+			"file": "TurnResume.tla",
+			"search": "cancels[t] = restGen[t] /\\ ~Ends_continuing(t, rsg[t], rk[t])",
+			"replace": "cancels[t] = restGen[t] /\\ ~End_moved(t, rsg[t])",
+			"breaks": "NoSendAfterPersonsPrompt",
+			"config": "MC_p8.cfg"
+		},
+		{
+			"name": "plan-capped-after-judge",
+			"why": "The scheduled retry's old cap (`used >= delays.length`) in #planRetry as the run's judging reaches it: after the last listed attempt a transient failure plans nothing and the red card stands.",
+			"file": "TurnResume.tla",
+			"search": "/\\ IF ~MayRetry(t, o)",
+			"replace": "/\\ IF attempts[t] >= MaxAttempts \\/ ~MayRetry(t, o)",
+			"breaks": "NoGiveUp",
+			"config": "MC_p9.cfg"
+		},
+		{
+			"name": "plan-capped-after-probe",
+			"why": "The same cap on the path of a failed lookup whose probe answered (`#verifyNetwork` ends in #planRetry).",
+			"file": "TurnResume.tla",
+			"search": "/\\ planning' = (IF holds /\\ kindOf[o] # \"fatal\"",
+			"replace": "/\\ planning' = (IF holds /\\ kindOf[o] # \"fatal\" /\\ attempts[t] < MaxAttempts",
+			"breaks": "NoGiveUp",
+			"config": "MC_p9.cfg"
+		},
+		{
+			"name": "offline-never-reprobed",
+			"why": "ConnectivityMonitor has no re-probe of its own (as before 30 Oct 2026): an offline state whose `online` event was missed stays offline, and a continuation held for the connection waits for ever.",
+			"file": "TurnResume.tla",
+			"search": "/\\ Idle /\\ ~online /\\ ~recovering",
+			"replace": "/\\ FALSE /\\ Idle /\\ ~online /\\ ~recovering",
+			"breaks": "WaitEnds",
+			"config": "MC_live_wait.cfg"
+		},
+		{
+			"name": "limit-look-fires-while-busy",
+			"why": "The limit wait as before b0c90dd3 (12 Nov 2026): #look reaches #fire while the failed turn's background work keeps the tab running, stillHolds ends it as `busy` and the turn never goes on.",
+			"file": "TurnResume.tla",
+			"search": "    /\\ ~(kindOf[armO[t]] \\in Limits /\\ run[t] = \"running\")    \\* #look: a limit wait outlasts the failed turn's background work\n",
+			"replace": "",
+			"breaks": "LimitWaitGoesOn",
+			"config": "MC_live_limit.cfg"
+		},
+		{
+			"name": "limit-never-armed",
+			"why": "#planRetry refuses every limit, as the scheduled retry did before af976b2b (NOT_TRANSIENT): a turn that ended at a provider's limit sits until the person comes back.",
+			"file": "TurnResume.tla",
+			"search": "                         /\\ IF ~MayRetry(t, o)\n",
+			"replace": "                         /\\ IF ~MayRetry(t, o) \\/ kindOf[o] \\in Limits\n",
+			"breaks": "LimitWaitGoesOn",
+			"config": "MC_live_limit.cfg"
+		},
+		{
+			"name": "remove-fairness-settle",
+			"why": "Nothing says the failed turn's background work ever ends (assumption A-settle): the limit wait then rightly holds for ever, so the property needs it.",
+			"file": "TurnResume.tla",
+			"search": "SpecSettles == Spec /\\ SF_vars(\\E t \\in Tabs : Settle(t))",
+			"replace": "SpecSettles == Spec",
+			"breaks": "LimitWaitGoesOn",
+			"config": "MC_live_limit.cfg"
+		}
+	]
+}

@@ -1,0 +1,605 @@
+/* Sidebar-only polish; shared controls and the theme scales stay unchanged. */
+/* A session row is two fixed lines whatever its title (the owner's approved design, 15 Nov 2026): the repository's
+   picture spans both, the title is the first, the state, branch, family count and ⋯ the second.
+   Its density is ONE token, `--omp-session-row-h`, set once here (the owner's "slim" choice, 19 Nov 2026: 40 px for a
+   mouse, 48 px under a finger, whose 44 px hit height stays). The picture, the row's padding and the project, Chats and
+   archive headers follow from it. The empty place a row leaves while the person points at the list
+   (`data-sidebar-gap`, layout/sidebar/sidebar-hold.ts) is the same height. */
+:is(.omp-session-sidebar, .omp-sidebar-session-rename) {
+	--omp-session-row-h: 2.5rem;
+	--omp-session-pic: calc(var(--omp-session-row-h) - 1rem);
+	/* The two lines' content (a 1.25 line-height title, an 18 px second line) is 36 px; the rest is the padding. */
+	--omp-session-pad: max(0px, calc((var(--omp-session-row-h) - 2.25rem) / 2));
+	--omp-sidebar-head-h: calc(var(--omp-session-row-h) * 0.6);
+}
+
+html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) {
+	--omp-session-row-h: 3rem;
+	--omp-session-pic: 1.75rem;
+	--omp-sidebar-head-h: 2rem;
+}
+
+/* The sidebar is rows to press and drag, not text to select (the owner's report: a drag across rows selected their
+   words). One rule for the whole sidebar, a window's and the phone's drawer alike; a text field (the search, an inline
+   rename) selects as always. Tooltips and menus are portalled outside it. Touch input, long press and swipe are
+   pointer events and are untouched. Pinned by `e2e/sidebar-no-select.e2e.ts`. */
+.omp-session-sidebar {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.omp-session-sidebar :is(input, textarea, [contenteditable="true"]) {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.omp-session-sidebar .omp-sidebar-session-row,
+.omp-session-sidebar [data-sidebar-gap="session"],
+.omp-sidebar-session-rename {
+	min-height: var(--omp-session-row-h);
+}
+
+.omp-session-sidebar .omp-sidebar-session-row {
+	padding-block: var(--omp-session-pad);
+}
+
+.omp-session-sidebar .omp-sidebar-session-row button[data-roving-item] {
+	line-height: var(--sc-leading-tight);
+}
+
+.omp-session-sidebar .omp-sidebar-bot-row {
+	gap: var(--sc-space-1-5);
+	padding: var(--sc-space-1) var(--sc-space-1-5);
+}
+
+.omp-sidebar-bot-row [data-bot-row] {
+	line-height: calc(20 / 13);
+}
+
+/* A finger gets the full end of the row, not a hit box extending into its neighbour. */
+html[data-input="touch"] .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) {
+	padding-inline-end: var(--sc-row-action);
+	min-height: var(--sc-touch-target);
+}
+
+html[data-input="touch"] .omp-sidebar-bot-fold {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: 0;
+	width: var(--sc-row-action);
+	height: 100%;
+	--hit-gap-x: 0px;
+	--hit-gap-y: 0px;
+}
+
+/* A project, Chats or archive header (`.omp-sidebar-head`): 24 px for a mouse at the slim density, its two buttons
+   square to it; under a finger 32 px (mobile.css raises a project header to `--sc-row-touch`). */
+.omp-session-sidebar .omp-sidebar-head {
+	height: var(--omp-sidebar-head-h);
+	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
+}
+
+.omp-session-sidebar [data-fold-summary] {
+	margin-inline-start: auto;
+	padding-inline-start: var(--sc-space-1);
+	font-variant-numeric: tabular-nums;
+}
+
+.omp-session-sidebar [data-sidebar-options] > button {
+	color: var(--sc-text-muted);
+}
+
+.omp-session-sidebar [data-sidebar-options="changed"] > button {
+	color: var(--sc-accent);
+}
+
+html:not([data-input="touch"]) .omp-session-sidebar .omp-sidebar-head {
+	--sc-control-sm: var(--omp-sidebar-head-h);
+}
+
+/* The second line's controls are 18 px: the family chip and the ⋯ (an 18 px square, so the branch beside a chip keeps
+   a short name whole in a 248 px sidebar) keep the row at two lines. Under a finger mobile.css widens the ⋯ to its
+   44 px slot and both hit areas past the line without growing it. */
+.omp-session-sidebar .omp-sidebar-session-row :is(.omp-family-chip, [data-sidebar-row-menu]) {
+	height: 1.125rem;
+}
+
+.omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
+	width: 1.125rem;
+}
+
+/* A session row out of view skips style, layout and paint. With 500 stored
+   sessions, every frame of a streaming card re-layerized the paint chunks of
+   hundreds of rows no one could see (the renderer near 100% CPU), and a filter
+   keystroke that brought 400 rows back spent ~33 ms styling them. Everything a
+   row paints (hover wash, focus ring, actions) stays inside its box. */
+.omp-session-sidebar .omp-sidebar-session-row {
+	content-visibility: auto;
+	/* The size is the content box's; the row's padding comes on top. As
+	   `auto var(--sc-control-lg)` a row never rendered stood 44px against a
+	   rendered 36px, and with the list's scroll anchoring off, each row above the
+	   view that rendered while scrolling up moved the rows on screen by 8px. */
+	contain-intrinsic-size: auto calc(var(--omp-session-row-h) - 2 * var(--omp-session-pad));
+}
+
+/* The session list keeps its scrollbar's room whether it scrolls or not, so a row's width is its own and never how
+   tall the whole list is. A desktop scrollbar is drawn (global.css › Scrollbars, 9 px) and took that room from every
+   row of every project and device section while the list scrolled: a pick that folded or unfolded a project, a family
+   opened on its row or a row added moved the cut of every other title (the owner's report, 9 Nov 2026). A finger's
+   scrollbar is an overlay, which reserves nothing here. */
+.omp-session-sidebar .omp-sidebar-list {
+	scrollbar-gutter: stable;
+}
+
+/* Orca's 280 px sidebar in a narrow desktop window: it gives the session at least 200 px (no less than its own 220 px
+   minimum), so the composer's controls stay inside their box in a 420 px window. */
+html:not([data-shell]) .omp-session-sidebar {
+	max-width: max(220px, calc(100vw - 200px));
+}
+
+/* The status lane leads the row, then the picture (Orca's card status lane, the owner's decision of 25 Nov 2026):
+   the lane starts where its group header's content does (the header button's `pl-2`), nested in a project group or
+   not, so the list reads as one left edge under the project's chevron. */
+.omp-session-sidebar .omp-sidebar-session-row {
+	padding-left: var(--sc-space-2);
+}
+
+.omp-session-leading {
+	display: flex;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+}
+
+/* One 16 px column whatever it shows, so a title never moves when the state does; the words are the row's tooltip. */
+.omp-status-lane {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: var(--sc-icon-md);
+	height: var(--sc-icon-md);
+	color: var(--sc-text-subtle);
+	font-size: var(--sc-icon-sm);
+}
+
+.omp-status-lane > svg {
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+}
+
+.omp-status-lane-dot {
+	width: var(--sc-space-1-5);
+	height: var(--sc-space-1-5);
+	border-radius: var(--sc-radius-full);
+	background: currentColor;
+}
+
+.omp-status-lane:is([data-status-lane="approval"], [data-status-lane="question"], [data-status-lane="childWaiting"]) {
+	color: var(--sc-attention);
+}
+
+.omp-status-lane[data-status-lane="failed"] {
+	color: var(--sc-danger);
+}
+
+/* Not up yet (connecting, held, waiting for the network): a hollow dashed ring, never a spinner. */
+.omp-status-lane[data-status-lane="pending"] .omp-status-lane-dot {
+	width: var(--sc-space-2);
+	height: var(--sc-space-2);
+	border: 1.5px dashed currentColor;
+	background: transparent;
+}
+
+.omp-status-lane[data-status-lane="pr"] {
+	color: var(--sc-success);
+}
+
+/* The branch PR's checks tint its glyph (stores/branch-prs.ts): failing, still running; a draft stays muted. */
+.omp-status-lane[data-status-lane="pr"][data-pr-checks="failure"] {
+	color: var(--sc-danger);
+}
+
+.omp-status-lane[data-status-lane="pr"][data-pr-checks="pending"] {
+	color: var(--sc-warning);
+}
+
+.omp-status-lane[data-status-lane="pr"][data-pr-checks="draft"] {
+	color: var(--sc-text-muted);
+}
+
+.omp-status-lane[data-status-lane="open"] .omp-status-lane-dot {
+	opacity: 0.45;
+}
+
+/* The nav cells (SidebarNav.tsx) sit two to a row in reading order at every width (the owner's request, 26 Nov 2026,
+   restated 27 Nov 2026 for the narrowest sidebar); an odd last cell keeps a column's width, and All sessions takes a
+   whole row (its label and two counts do not fit a half cell). Where a half cell is too narrow for its words (a 220 px
+   sidebar, Korean's longer labels) the label is cut after its icon and the kit tooltip names it whole. */
+.omp-sidebar-nav {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 1px var(--sc-space-0-5);
+}
+
+.omp-sidebar-nav > [data-sidebar-nav-row="board"] {
+	grid-column: 1 / -1;
+}
+
+.omp-sidebar-session-rename-nested {
+	padding-left: var(--sc-space-3);
+}
+
+/* An Autopilot run's child session, under the run's row: one icon step further in. */
+.omp-session-sidebar .omp-sidebar-session-row.omp-sidebar-session-run-child {
+	padding-left: calc(var(--sc-space-2) + var(--sc-icon-md));
+}
+
+/* A project header, this computer's and a paired computer's alike: `--omp-sidebar-head-h` for a mouse (24 px at the
+   slim density). Under a finger mobile.css makes this computer's a `--sc-row-touch` row; a paired computer's keeps
+   `--sc-control-lg`, as before. */
+.omp-session-sidebar :is([data-workspace-group], [data-device-group] > div:first-child) {
+	min-height: var(--omp-sidebar-head-h);
+}
+
+html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-child {
+	min-height: var(--sc-control-lg);
+}
+
+.omp-sidebar-project-menu {
+	position: absolute;
+	right: calc(var(--sc-control-sm) + var(--sc-space-1));
+}
+
+/* The ⋯ overlays the project's end on a fade: the title never changes width when it appears. */
+.omp-session-sidebar [data-workspace-group]:is(:hover, :focus-within) > button {
+	mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent calc(100% - 1.25rem));
+}
+
+/* A session's state lives on its left edge (a `data-signal` on the row; never colour alone: the row's text and
+   tooltip carry the word). The bar sits INSIDE the row's rounded box, clear of the corners, and follows the row's
+   indentation: left unpositioned (`inset-inline-start: auto`) an absolutely positioned child of this flex row
+   starts at the content edge, the padding that indents nested sessions and subagents, and the negative margin
+   pulls it just left of the icon.
+   waiting = attention and error = danger, both still. A running row has no bar: its own title carries the
+   composer's sweeping light (common/LiveShimmer.tsx, components.css `.omp-live-text`). */
+.omp-sidebar-session-row[data-signal="waiting"]::before,
+.omp-sidebar-session-row[data-signal="error"]::before {
+	content: "";
+	position: absolute;
+	inset-block: var(--sc-space-1-5);
+	margin-inline-start: calc(-1 * var(--sc-space-2));
+	width: 2px;
+	border-radius: var(--sc-radius-full);
+	pointer-events: none;
+}
+
+/* A session's family (subagents and the sessions its agent opened): ONE line a child, 28 px, one indent level in.
+   The status, folder and model are the row's tooltip; the glyph, title and one token + age are all it draws. On a
+   phone `mobile.css` raises it to --sc-row-touch (36 px) and bounds the hit areas with --hit-gap. */
+.omp-session-sidebar .omp-family-row {
+	min-height: 28px;
+}
+
+.omp-session-sidebar .omp-family-row:active {
+	background-color: var(--sc-pressed);
+}
+
+.omp-sidebar-session-row[data-signal="waiting"]::before {
+	background: var(--sc-attention);
+}
+
+.omp-sidebar-session-row[data-signal="error"]::before {
+	background: var(--sc-danger);
+}
+
+.omp-session-sidebar .omp-sidebar-session-row:active,
+.omp-session-sidebar [data-workspace-group]:active,
+.omp-session-sidebar [data-device-group] > div:first-child:active {
+	background-color: var(--sc-pressed);
+}
+
+/* A session row dragged to a new place in its list: the accent line marks where it lands (inside the row's box, which
+   paints contained), the dragged row steps back. Colour is never the only cue: the row itself moves on the drop. */
+.omp-session-sidebar .omp-sidebar-session-row[data-session-drop="before"] {
+	box-shadow: inset 0 2px 0 var(--sc-accent);
+}
+
+.omp-session-sidebar .omp-sidebar-session-row[data-session-drop="after"] {
+	box-shadow: inset 0 -2px 0 var(--sc-accent);
+}
+
+.omp-session-sidebar .omp-sidebar-session-row[data-session-dragging="true"] {
+	opacity: 0.5;
+}
+
+/* The attention word shares the row with the title: a translation longer than the English and Korean words (97 px
+   at most) ends in an ellipsis, the word staying the tooltip and the row's accessible text. It gives way to the title
+   first: beside a child count it cut the title to "Fix the f…". */
+.omp-session-sidebar .omp-sidebar-approval {
+	max-width: 7.5rem;
+	min-width: 0;
+	flex-shrink: 1;
+	white-space: nowrap;
+	font-weight: var(--sc-weight-regular);
+}
+
+/* A row's second line (`SessionRowLine`, `data-sidebar-row-end`): the marks (✓, a missing folder, the waiting badge),
+   then the age and the branch, which give way on a short line in the owner's order (19 Nov 2026): the age first and
+   whole, then the branch down to about eight characters, then the branch with its mark, never the mark alone (the
+   row's tooltip names it). The family chip and the ⋯ beside the line never give way.
+   The give-way box is row-reversed and wraps into an invisible second line: the branch is laid out first, so the age
+   is the item that wraps out of sight when both do not fit. A working row keeps its age there, hidden, as the arc's
+   reserve (composer.md › The age slot), and draws the arc out of the flow at the box's start, with the box's start
+   padded by the arc and its gap and the reserve pulled back by as much: the reserve wraps exactly when an idle age
+   would, so with room the branch never moves when work starts or ends, and without it only the reserve goes while the
+   arc stays.
+   Nothing on the line is a control (the chip and the ⋯ sit beside it, raised), so a click anywhere on it is the row's:
+   it passes through to the row button's stretched click target, which the positioned give-way box would otherwise
+   cover, and a click or a phone's tap on the age or the branch opened nothing. The row's tooltip names the branch. */
+.omp-session-row-line {
+	display: flex;
+	flex: 1 1 0;
+	min-width: 0;
+	align-items: center;
+	gap: var(--sc-space-1-5);
+	line-height: var(--sc-leading-tight);
+	pointer-events: none;
+}
+
+.omp-session-row-line > * {
+	flex-shrink: 0;
+}
+
+/* The waiting badge goes down to its ⚠ in the pill (its 8 px sides, the 12 px glyph and the 6 px gap after it; the
+   word's tooltip and accessible text stay), the last thing on the line to give way. */
+.omp-session-row-line > .omp-sidebar-approval {
+	flex-shrink: 1;
+	min-width: 2.125rem;
+}
+
+.omp-session-row-give {
+	position: relative;
+	display: flex;
+	flex: 1 1 0;
+	flex-flow: row-reverse wrap;
+	justify-content: flex-end;
+	align-content: flex-start;
+	align-items: center;
+	column-gap: var(--sc-space-1-5);
+	min-width: 0;
+	height: 1lh;
+	overflow: hidden;
+}
+
+.omp-session-row-age:empty {
+	display: none;
+}
+
+/* The branch went (`SessionHeadLabel`: its floor does not fit the line): the age, which gives way first, goes too. */
+.omp-session-row-give[data-head-out] > .omp-session-row-age {
+	display: none;
+}
+
+/* The head's own box drops the whole head, mark too, onto an invisible second line once it cannot hold the head's
+   floor (`SessionHeadLabel` measures it and sets it as the head's flex basis and min-width: the mark and about eight
+   characters with the kept tail, or all of a shorter name): the head is
+   laid out at that floor after a 1 px first item, so it wraps exactly when the floor does not fit, and grows to its
+   whole name when there is room. The first item must be wider than 0: Chromium and WebKit put any item onto a line
+   still 0 wide, so a 0 px one kept the head on the line, cut at its edge. It is a line high, so the wrapped head sits
+   below the box's clip. The box itself sizes by the whole name, so the age above wraps first. */
+.omp-session-head-box {
+	display: flex;
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	align-content: flex-start;
+	align-items: center;
+	min-width: 0;
+	height: 1lh;
+	overflow: hidden;
+}
+
+.omp-session-head-sentinel {
+	flex: none;
+	width: 1px;
+	height: 1lh;
+}
+
+.omp-session-head-box > [data-session-head] {
+	flex: 1 1 0;
+	max-width: max-content;
+}
+
+/* A name no longer than the floor is laid out at its own width: whole, or wrapped out of sight. */
+.omp-session-head-box > [data-head-whole] {
+	flex: none;
+}
+
+/* The family chip on a session row gives its button's sides before the branch gives a letter (the owner's order: the
+   chip's room before the branch); its pill keeps the glyph and the count. */
+.omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {
+	padding-inline: 0;
+}
+
+.omp-sidebar-controls {
+	padding-bottom: var(--sc-space-2);
+}
+
+.omp-session-sidebar [data-sidebar-destinations] {
+	padding-block: var(--sc-space-2);
+}
+
+/* Orca's Bots/Projects split seam: a quiet hairline under the pinned Bots section. */
+.omp-session-sidebar [data-sidebar-bots] {
+	padding-bottom: var(--sc-space-1-5);
+	margin-bottom: var(--sc-space-1-5);
+	border-bottom: var(--sc-hairline) solid var(--sc-sidebar-section-divider);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.omp-session-sidebar *,
+	.omp-session-sidebar *::after {
+		animation: none;
+		transition: none;
+	}
+}
+
+/* The entire footer block, not just its accounts, stays inside a third of the sidebar's height. */
+.omp-sidebar-usage {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-height: 0;
+	max-height: min(16rem, 32dvh);
+	margin-bottom: var(--sc-space-2);
+}
+
+/* In the status bar's popover the block takes the room above the bar (the popover's `--omp-popover-room`). */
+.omp-sidebar-usage[data-usage-popover] {
+	width: 20rem;
+	max-width: 100%;
+	max-height: min(32rem, var(--omp-popover-room, 60dvh));
+	margin-bottom: 0;
+}
+
+.omp-status-usage-popover:has([data-usage-credits-heading]) {
+	max-width: calc(100vw - 1rem);
+}
+
+.omp-sidebar-usage[data-usage-popover]:has([data-usage-credits-heading]) {
+	--omp-credit-column: 5rem;
+	width: calc(20rem + var(--omp-credit-column) + 4px);
+}
+
+.omp-sidebar-usage-groups {
+	min-height: 0;
+	padding-bottom: 2px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.omp-sidebar-usage [data-provider-row] {
+	padding-block: 0;
+}
+
+.omp-sidebar-usage [data-provider-head] {
+	min-height: 24px;
+	padding-inline: 8px;
+}
+
+.omp-sidebar-usage-columns,
+.omp-account-compact > div {
+	display: grid;
+	grid-template-columns: var(--omp-usage-columns, 60px minmax(0, 1fr));
+	gap: 4px;
+	padding-inline: 8px;
+}
+
+.omp-sidebar-usage-columns {
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+	color: var(--sc-text-muted);
+}
+
+.omp-sidebar-usage-columns > div {
+	display: grid;
+	gap: 4px;
+	text-align: center;
+}
+
+[data-usage-popover] [data-provider-accounts]:has([data-usage-credits-heading]) {
+	--omp-usage-columns: 60px minmax(0, 1fr) var(--omp-credit-column);
+}
+
+.omp-sidebar-usage [data-usage-credits-heading],
+[data-usage-popover] [data-account-credits-slot] {
+	grid-column: 3;
+	text-align: end;
+	justify-content: end;
+}
+
+.omp-sidebar-usage:not([data-usage-popover]) [data-account-credits-slot] {
+	grid-column: 2;
+	grid-row: 2;
+}
+
+.omp-sidebar-usage:not([data-usage-popover]) .omp-account-compact:has([data-account-credits]) > div {
+	row-gap: 0;
+	padding-bottom: var(--sc-space-2);
+}
+
+.omp-account-compact [data-account-credits] {
+	max-width: 100%;
+	height: auto;
+	padding-inline: 0;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.omp-account-compact {
+	padding-block: 1px;
+}
+
+.omp-account-compact > div > * {
+	min-width: 0;
+	order: initial;
+}
+
+.omp-account-compact [data-account-label] {
+	max-width: 100%;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+}
+
+.omp-account-state {
+	white-space: nowrap;
+	font-size: var(--sc-font-xs);
+	line-height: 14px;
+}
+/* A finger folds a provider by its head: a touch row tall (the other sidebar headers' 36 px). */
+html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
+	min-height: var(--sc-row-touch);
+}
+
+.omp-sidebar-usage .omp-usage-gauges[data-compact] {
+	gap: 4px;
+}
+
+.omp-sidebar-usage .omp-usage-gauge {
+	gap: 0;
+}
+
+.omp-sidebar-usage .omp-usage-gauges[data-compact] .omp-usage-gauge-bar {
+	height: 16px;
+}
+
+.omp-sidebar-usage .omp-usage-gauges[data-compact] .omp-usage-gauge-text {
+	justify-content: center;
+	padding-inline: 0;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+}
+
+.omp-sidebar-usage .omp-usage-gauge-reset {
+	padding-inline: 0;
+	overflow: visible;
+	text-align: center;
+	font-size: var(--sc-font-xs);
+	line-height: 16px;
+}
+
+.omp-sidebar-usage .omp-usage-gauges[data-stacked-labels] .omp-usage-gauge-bar {
+	height: auto;
+	min-height: 32px;
+}
+
+.omp-sidebar-usage .omp-usage-gauges[data-stacked-labels] .omp-usage-gauge-text {
+	height: auto;
+	min-height: 32px;
+	flex-direction: column;
+	gap: 0;
+	white-space: normal;
+	text-align: center;
+	overflow-wrap: anywhere;
+}

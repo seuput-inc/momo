@@ -1,0 +1,1768 @@
+//! The agent-control service (`momo_*` tools; was `src/main/agent-control/service.ts`, class `AgentControl`): batch
+//! H3/H4a, the skeleton (9h). Built, not yet called: the TypeScript service still answers until the cutover.
+//!
+//! Layout:
+//! - `mod`: `AgentControl`, its shared state, the wire (`agentControl.open|call|close`) and the call pipeline (`run`,
+//!   `outcome`, `reconcile`, `dispatch`).
+//! - `host`: the seam to main (`HostState` snapshot, asks and tells over one `Port`); `tuning`: every wait.
+//! - `resolve`: how a name finds a session (`find`, `fate_of`, `stored_session`, `resolve_any`, `open`, devices and
+//!   links); `state`: a session's state line, pickup, names; `schedules`: the `ScheduleSource` over main's two asks.
+//! - `sessions`, `messages`, `work`: the tool bodies, one file per family worker (each file's header lists the
+//!   TypeScript methods it owns; every body answers `not_ported` until that worker ports it).
+//! - `text`, `wrap`, `js`, `types`, `fail`, `util`: the pure functions of `service.ts`, the shapes of the seam, the
+//!   failures a call can end in and small tools.
+//!
+//! How a call is told apart from the TypeScript: it is a `Result<_, Fail>` (a `ToolError` is `Fail::Tool`), a
+//! `ControlTab` is an owned value (`tabs` is the caller's snapshot of them, renamed titles included), the recorded
+//! call scope is the task-local `CALL_KEY`, and a `Promise.all` is `util::join::all` on the calling task (never
+//! `tokio::spawn`, which would drop the scope).
+
+pub mod attach;
+pub mod fail;
+pub mod host;
+pub mod js;
+pub mod messages;
+pub mod pace;
+pub(crate) mod paired_item;
+pub mod resolve;
+pub mod route;
+pub mod schedules;
+pub mod sessions;
+pub mod state;
+pub mod text;
+pub mod tuning;
+pub mod types;
+pub mod util;
+pub mod work;
+pub mod wrap;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use self::fail::{Fail, R, fail, outcome_of};
+use self::host::{Caps, Deadline, Host, HostState};
+use self::text::{call_intent, mutates, saved_id_of_path, stored_title};
+use self::tuning::Tuning;
+use self::types::{
+    AgentMessage, ClosedChild, ControlTab, CostSplit, HostBotCall, OpenOne, ReleasedSession,
+    StoredSession, Target, Tool, ToolOutcome,
+};
+use self::util::{Flight, OrderedMap};
+use crate::agentctl::journal::attachments::AttachmentStore;
+use crate::agentctl::journal::bots::Bots;
+use crate::agentctl::journal::call_journal::{CallBegin, CallJournal, CallRecord, CallResult};
+use crate::agentctl::journal::items::Items;
+use crate::agentctl::journal::looks::Looks;
+use crate::agentctl::journal::mail_outbox::MailOutbox;
+use crate::agentctl::journal::pending_cleanups::PendingCleanups;
+use crate::agentctl::journal::rooms::Rooms;
+use crate::agentctl::journal::send_outbox::SendOutbox;
+use crate::agentctl::journal::session_fates::{FatedSession, SessionFates, fate_by};
+use crate::agentctl::journal::{Clock, system_clock};
+use crate::agentctl::rules::mail::{Deliver, Mail, Mailbox, delivery_for, mail_details, mail_text};
+use crate::ports::Port;
+use crate::server::{Call, Fault, Registry, Reply};
+
+tokio::task_local! {
+    /// The recorded call a piece of work belongs to (`#callScope`): an open notes each tab it makes under this key.
+    static CALL_KEY: String;
+}
+
+tokio::task_local! {
+    static ITEM_OPEN_REQUEST: (crate::agentctl::journal::items::OpenRequest, bool);
+}
+
+tokio::task_local! {
+    static ITEM_MAIL_RESENT: bool;
+}
+
+/// The key of the recorded call the running work belongs to, if any.
+pub fn call_key() -> Option<String> {
+    CALL_KEY.try_with(Clone::clone).ok()
+}
+
+/// A child asked once to report after a turn that ended with neither a verdict line nor a done report.
+#[derive(Clone, Debug)]
+pub struct Nudge {
+    /// The dispatch it was asked on.
+    pub dispatch: Option<String>,
+    /// The answer it had then.
+    pub answer: String,
+    pub ran: bool,
+    /// Whether its opener has been told it still did not.
+    pub told_opener: bool,
+}
+
+/// A session's last read cost and split, which stand while its omp cannot answer.
+#[derive(Clone, Debug)]
+pub struct Spend {
+    pub cost: f64,
+    pub split: Option<CostSplit>,
+}
+
+/// A shared result of one background piece of work (a `Promise` kept in a map).
+pub type Shared<T> = Flight<Result<T, Fail>>;
+
+/// Everything the TypeScript class held in fields, but the journals (their own fields of `Inner`). One lock: take it,
+/// read or change, drop it, never across an `await`.
+#[derive(Default)]
+pub struct Mem {
+    /// Tabs each calling tab opened, for the "opened by you" marks (`#opened`).
+    pub opened: HashMap<String, Vec<String>>,
+    /// Views a calling tab's current call joined to reach a session held elsewhere, closed when it ends.
+    pub joined: HashMap<String, Vec<String>>,
+    /// Tabs whose stop or close is in flight (`#closing`).
+    pub closing: HashSet<String>,
+    /// Children whose review item the person settled (`#reviewed`).
+    pub reviewed: HashSet<String>,
+    /// Files a child's last merge conflicted in, until it merges (`#conflicts`).
+    pub conflicts: HashMap<String, Vec<String>>,
+    /// Opened sessions whose answer the opener read since they last ran (`#collected`).
+    pub collected: HashSet<String>,
+    /// Children asked once to report, per tab (`#nudged`).
+    pub nudged: HashMap<String, Nudge>,
+    /// Callers whose `autoClose` pass is in flight (`#sweeping`).
+    pub sweeping: HashSet<String>,
+    /// Per child tab, the dispatch whose `done` report main sent for it (`#autoDoneFor`).
+    pub auto_done_for: HashMap<String, String>,
+    /// Saved sessions the last stored lists showed, by stock id (`#stored`).
+    pub stored: OrderedMap<StoredSession>,
+    /// Opened tabs to delete with their auto-close (`throwaway: true`); this launch only (`#throwaway`).
+    pub throwaway: HashSet<String>,
+    /// The tab that opened each session closed this launch, by `device\npath` (`#closedOpeners`).
+    pub closed_openers: HashMap<String, String>,
+    /// App actions each caller has running (`#appRuns`).
+    pub app_runs: HashMap<String, usize>,
+    /// The background sessions a caller's running app actions opened on other computers, by computer (`#utilityTabs`).
+    pub utility_tabs: HashMap<String, HashMap<String, Shared<String>>>,
+    /// Receipts of `momo_session_send` by `caller|target|request_id` (`#receipts`).
+    pub receipts: HashMap<String, String>,
+    /// How many messages (a steer, a report, a child's card, a prompt of the person's) reached each session, by tab id
+    /// (`#arrivals`): a blocking wait of that session returns when its count grows.
+    pub arrivals: HashMap<String, u64>,
+    /// How many blocking waits main owns each session is inside right now (`#blocked`).
+    pub blocked: HashMap<String, usize>,
+    /// Recorded calls still running in this process, by key: the same call made again joins it (`#calling`).
+    pub calling: HashMap<String, Flight<ToolOutcome>>,
+    pub item_opens: HashMap<String, Flight<()>>,
+    /// Sessions (`device\npath`) whose saved name `name_untitled` already looked up (`#namesSought`).
+    pub names_sought: HashSet<String>,
+    /// The turn in which each session (`sender\nreceiver`) sent its last mail: its `busySince` as main saw it then
+    /// (the core's clock and main's are two processes', on Windows a tick apart, so "the same turn" is told by
+    /// main's own stamp). A turn with another `busySince` is one it carried on with.
+    pub mailed_in: HashMap<String, Option<f64>>,
+    /// Sends with a request id still on their way (`#inflight`).
+    pub inflight: HashMap<String, Shared<String>>,
+    /// The question cards of each child its opener was already told of (`#cardsTold`).
+    pub cards_told: HashMap<String, HashSet<String>>,
+    /// The question cards of each tab routed to the bot whose request its run served (`route.rs`), by request id.
+    pub routes: HashMap<String, HashMap<String, route::Route>>,
+    /// Each session's last read cost and split (`#lastSpend`).
+    pub last_spend: HashMap<String, Spend>,
+    /// Closed children's last turns (`familyEdits`), by device, session file and close (`#closedTurns`).
+    pub closed_turns: HashMap<String, Shared<Value>>,
+    /// What each opened child's opener was told beyond the child's own reports (`rules::child_watch`).
+    pub watched: HashMap<String, crate::agentctl::rules::child_watch::ChildWatch>,
+    /// Tabs a control tool is closing right now (`close_tab`): their release is no close by the person.
+    pub tool_closing: HashSet<String>,
+    /// Main tracks v1 subscribers separately from v2 readers.
+    legacy_bot_audience: (bool, bool),
+    /// The bot context last handed to each bot chat's omp (JSON), so it goes again only when it changed.
+    pub bot_sent: HashMap<String, String>,
+    /// Bot chats whose bridge has no `agent_control.bot` (an older omp or bridge): logged once each.
+    pub bot_unsupported: HashSet<String>,
+    /// First-run home chats (`bot_first_run.rs`) by the last finished turn they were asked after (`lastRun.id`); one
+    /// absent is asked again at the next bot pass.
+    pub bot_first_asked: HashMap<String, Option<u64>>,
+    /// Bots whose Look around schedule could not be saved this launch (`arm_looks`): not tried again every pass.
+    pub look_unarmed: HashSet<String>,
+    /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
+    pub folder_unmoved: HashSet<String>,
+    /// A bot pass runs; another asked meanwhile runs once more when it ends.
+    pub bot_ticking: bool,
+    pub bot_tick_again: bool,
+    /// A mail outbox pass runs (the timer's, a resumed bot's); another asked meanwhile runs once more after it.
+    pub redelivering: bool,
+    pub redeliver_again: bool,
+}
+
+/// A session inside a blocking wait main owns; counted until this drops, however the wait ends.
+pub struct Blocked<'a>(&'a AgentControl, String);
+
+impl Drop for Blocked<'_> {
+    fn drop(&mut self) {
+        let mut mem = self.0.mem();
+        if let Some(count) = mem.blocked.get_mut(&self.1) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                mem.blocked.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// The service's shared state; reach it through `AgentControl`, which derefs to it.
+pub struct Inner {
+    pub host: Host,
+    pub tuning: Tuning,
+    pub clock: Clock,
+    mem: Mutex<Mem>,
+    /// Woken at every arrival (`arrive`), so a blocking wait notices at once.
+    pub arrived: tokio::sync::Notify,
+    fates: Mutex<SessionFates>,
+    cleanups: Mutex<PendingCleanups>,
+    calls: Option<Mutex<CallJournal>>,
+    /// Take `bots` before the items store when both are held.
+    bots: Mutex<Bots>,
+    /// The owner's rename and a bot pass may try to move the same directory concurrently.
+    bot_moves: tokio::sync::Mutex<()>,
+    items: Mutex<Items>,
+    peer_receipts: Mutex<paired_item::Receipts>,
+    items_feed: Mutex<work::items_feed::Views>,
+    item_delivery: tokio::sync::Mutex<()>,
+    /// The bot groups and their rooms (`rooms.json` beside `items.json`); never held with `bots` or `items`.
+    rooms: Mutex<Rooms>,
+    /// What this computer shares of its bots with paired devices, and its hosts' bots as last heard (`bots_share`);
+    /// never held with `bots`, `items` or `rooms`.
+    across: Mutex<work::bots_share::Across>,
+    /// Each bot's Look around suggestions (`looks.json` beside `items.json`); never held with another lock.
+    looks: Mutex<Looks>,
+    /// Where a new bot's folder goes (`~/.omp/bots`); None: a bot needs its folder named.
+    pub(crate) bots_root: Option<PathBuf>,
+    /// Where each bot's launch settings overlay goes (`bot-config/<id>.yml` beside `items.json`); None: none is kept.
+    pub(crate) bot_config_dir: Option<PathBuf>,
+    /// The send outbox, or None where main keeps none (a queued message then lives only in its omp).
+    pub send_outbox: Option<SendOutbox>,
+    /// Reports between sessions: dispatch ids, coalescing, the last report of each child (`#mailbox`).
+    pub mailbox: Mailbox,
+    /// `momo_app`'s control, built at its first use over this service's own ports (`work`'s `ServicePorts`).
+    pub(crate) app: std::sync::OnceLock<crate::agentctl::app::AppControl<work::ServicePorts>>,
+}
+
+/// The agent-control service of one app: cheap to clone, every clone is the same service.
+#[derive(Clone)]
+pub struct AgentControl(Arc<Inner>);
+
+impl Deref for AgentControl {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Inner {
+    /// The maps of `Mem`.
+    pub fn mem(&self) -> MutexGuard<'_, Mem> {
+        lock(&self.mem)
+    }
+
+    /// `#fates`.
+    pub fn fates(&self) -> MutexGuard<'_, SessionFates> {
+        lock(&self.fates)
+    }
+
+    /// `#cleanups`.
+    pub fn cleanups(&self) -> MutexGuard<'_, PendingCleanups> {
+        lock(&self.cleanups)
+    }
+
+    /// `host.calls`: None where main records no calls.
+    pub fn calls(&self) -> Option<MutexGuard<'_, CallJournal>> {
+        self.calls.as_ref().map(lock)
+    }
+
+    /// The bots.
+    pub fn bots(&self) -> MutexGuard<'_, Bots> {
+        lock(&self.bots)
+    }
+
+    /// The items.
+    pub fn items(&self) -> MutexGuard<'_, Items> {
+        lock(&self.items)
+    }
+
+    /// The bot groups and their rooms.
+    pub fn rooms(&self) -> MutexGuard<'_, Rooms> {
+        lock(&self.rooms)
+    }
+
+    /// The bots shared with paired devices and the paired hosts' copies.
+    pub(crate) fn across(&self) -> MutexGuard<'_, work::bots_share::Across> {
+        lock(&self.across)
+    }
+
+    /// Each bot's Look around suggestions.
+    pub fn looks(&self) -> MutexGuard<'_, Looks> {
+        lock(&self.looks)
+    }
+
+    /// `Date.now()`.
+    pub fn now(&self) -> f64 {
+        (self.clock)()
+    }
+}
+
+/// A journal file the open request names; `file: null` keeps it in memory only.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct JournalFile {
+    #[serde(default)]
+    pub file: Option<PathBuf>,
+}
+
+/// The files the journals live in (`<userData>/agent-*.json`): absent `fates` and `cleanups` mean memory only, as the
+/// TypeScript's `new SessionFates(null)`; absent `calls` and `sendOutbox` mean main keeps none.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Files {
+    pub fates: Option<PathBuf>,
+    pub cleanups: Option<PathBuf>,
+    pub calls: Option<JournalFile>,
+    pub send_outbox: Option<JournalFile>,
+    /// Where accepted reports wait for their receiver's journal (`mail-outbox.json`); absent: none are kept.
+    pub mail_outbox: Option<JournalFile>,
+    /// Where the bytes of the attachments an outbox entry still owes are kept, by content; absent: in memory only.
+    pub attachments: Option<PathBuf>,
+    /// The bots registry and the legacy items import path; absent: in memory only.
+    pub bots: Option<PathBuf>,
+    pub items: Option<PathBuf>,
+    /// Where a new bot's folder goes (`~/.omp/bots`).
+    pub bots_root: Option<PathBuf>,
+}
+
+impl AgentControl {
+    /// Opens the service over `port`. `clock` is `Date.now` (a test fixes it).
+    pub fn new(
+        port: Arc<Port<HostState>>,
+        caps: Caps,
+        files: &Files,
+        tuning: Tuning,
+        clock: Clock,
+    ) -> std::io::Result<AgentControl> {
+        let items = Items::new(files.items.clone())?;
+        let mut host = Host::new(port, caps)
+            .with_clock(clock.clone())
+            .with_attachments(Arc::new(AttachmentStore::with_clock(
+                files.attachments.clone(),
+                clock.clone(),
+            )));
+        if let Some(outbox) = &files.mail_outbox {
+            host = host.with_outbox(
+                Arc::new(MailOutbox::with_clock(outbox.file.clone(), clock.clone())),
+                clock.clone(),
+            );
+        }
+        let deliver_host = host.clone();
+        let deliver: Deliver = Arc::new(move |mail: Mail| {
+            let host = deliver_host.clone();
+            Box::pin(async move {
+                host.mail_attached(
+                    &mail.to,
+                    &mail_text(&mail),
+                    &mail_details(&mail),
+                    delivery_for(mail.kind),
+                    mail.attachments.as_ref(),
+                )
+                .await
+                .map_err(|error| error.message())?;
+                host.review_changed(&mail.to);
+                Ok(())
+            })
+        });
+        let mailbox =
+            Mailbox::with_coalesce(deliver, Duration::from_millis(tuning.mail_coalesce_ms));
+        let control = AgentControl(Arc::new(Inner {
+            host,
+            tuning,
+            fates: Mutex::new(SessionFates::with_clock(files.fates.clone(), clock.clone())),
+            cleanups: Mutex::new(PendingCleanups::new(files.cleanups.clone())),
+            calls: files.calls.as_ref().map(|journal| {
+                Mutex::new(CallJournal::with_clock(journal.file.clone(), clock.clone()))
+            }),
+            send_outbox: files
+                .send_outbox
+                .as_ref()
+                .map(|outbox| SendOutbox::with_clock(outbox.file.clone(), clock.clone())),
+            mailbox,
+            bots: Mutex::new(Bots::new(files.bots.clone())),
+            bot_moves: Default::default(),
+            items: Mutex::new(items),
+            peer_receipts: Mutex::new(paired_item::Receipts::new(files.items.as_deref())),
+            items_feed: Default::default(),
+            item_delivery: Default::default(),
+            rooms: Mutex::new(Rooms::new(
+                files
+                    .items
+                    .as_ref()
+                    .map(|items| items.with_file_name("rooms.json")),
+            )),
+            across: Mutex::new(work::bots_share::Across::started(
+                files
+                    .items
+                    .as_ref()
+                    .map(|items| items.with_file_name("bots-remote.json")),
+            )),
+            looks: Mutex::new(Looks::new(
+                files
+                    .items
+                    .as_ref()
+                    .map(|items| items.with_file_name("looks.json")),
+            )),
+            bots_root: files.bots_root.clone(),
+            bot_config_dir: files
+                .items
+                .as_ref()
+                .map(|items| items.with_file_name("bot-config")),
+            clock,
+            mem: Mutex::new(Mem::default()),
+            arrived: tokio::sync::Notify::new(),
+            app: std::sync::OnceLock::new(),
+        }));
+        control.hold_paused();
+        control.settle_moves();
+        Ok(control)
+    }
+
+    /// A message reached `tab_id`: a blocking wait of its own ends (`#arrived`).
+    pub fn arrive(&self, tab_id: &str) {
+        *self.mem().arrivals.entry(tab_id.to_owned()).or_default() += 1;
+        self.arrived.notify_waiters();
+    }
+
+    /// How many messages reached `tab_id` so far.
+    pub fn arrivals(&self, tab_id: &str) -> u64 {
+        self.mem().arrivals.get(tab_id).copied().unwrap_or(0)
+    }
+
+    /// `tab_id` stands inside a blocking tool call main owns until the guard drops (`#whileBlocked`).
+    pub fn block(&self, tab_id: &str) -> Blocked<'_> {
+        *self.mem().blocked.entry(tab_id.to_owned()).or_default() += 1;
+        Blocked(self, tab_id.to_owned())
+    }
+
+    /// Whether `tab_id` is inside a blocking wait of main's.
+    pub fn is_blocked(&self, tab_id: &str) -> bool {
+        self.mem().blocked.get(tab_id).is_some_and(|n| *n > 0)
+    }
+
+    // ---- public methods of the TypeScript class ---------------------------------------------------------------------
+
+    /// `childrenOf`: live tabs `caller_tab_id` opened.
+    pub fn children_of(&self, caller_tab_id: &str) -> Vec<String> {
+        let state = self.host.state();
+        let Some(tabs) = state.tabs(caller_tab_id) else {
+            return Vec::new();
+        };
+        self.opened_by(&state, caller_tab_id, &tabs)
+            .into_iter()
+            .filter(|id| !id.starts_with("pending:"))
+            .collect()
+    }
+
+    /// `clearQueue`: drop a tab's queued steers and follow-ups; the turn that runs is left alone.
+    pub async fn clear_queue(&self, tab_id: &str) -> R<()> {
+        let response = self
+            .host
+            .command(
+                tab_id,
+                &json!({ "type": "queue_clear" }),
+                Deadline::Ms(self.tuning.clear_queue_ms),
+            )
+            .await?;
+        text::response_data(&response, "Clearing the queue")?;
+        Ok(())
+    }
+
+    /// `released`: a tab closed. `session`: the saved session it held, when nobody closed it through the control tools
+    /// (those record who did): its ids keep naming that session (`fates`). Returns the note to its opener, when the
+    /// person or its window closed an agent's child, so a caller that wants it told can wait for it.
+    pub fn released(
+        &self,
+        tab_id: &str,
+        session: Option<&ReleasedSession>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let closing = self.mem().closing.contains(tab_id);
+        if let Some(session) = session
+            && !closing
+        {
+            let mut ids = vec![tab_id.to_owned()];
+            ids.extend(session.former_ids.iter().cloned());
+            ids.extend(saved_id_of_path(Some(&session.path)));
+            self.fates().closed(
+                FatedSession {
+                    ids,
+                    path: Some(session.path.clone()),
+                    device: session.device.clone().filter(|device| !device.is_empty()),
+                    title: if session.hidden {
+                        String::new()
+                    } else {
+                        session.title.clone()
+                    },
+                    hidden: session.hidden,
+                    cwd: session.cwd.clone(),
+                    opened_by_session: session
+                        .opened_by_session
+                        .clone()
+                        .filter(|opened| !opened.is_empty()),
+                    opened_by_device: session.opened_by_device.clone(),
+                },
+                fate_by::PERSON,
+            );
+        }
+        // A child closed by the person or its window (no tool closed it, no quit, which names no session) tells the
+        // session that opened it, which would otherwise wait for a report that never comes (after Orca's gone report,
+        // `workers/lifecycle/worker-exit-observation.ts`, MIT).
+        let by_tool = closing || self.mem().tool_closing.contains(tab_id);
+        let told = match session {
+            Some(session) if !by_tool && session.tell_opener && !session.hidden => {
+                self.tell_closed(tab_id, session)
+            }
+            _ => None,
+        };
+        self.app_released(tab_id);
+        {
+            let mut mem = self.mem();
+            mem.opened.remove(tab_id);
+            mem.collected.remove(tab_id);
+            mem.sweeping.remove(tab_id);
+            mem.closing.remove(tab_id);
+            mem.reviewed.remove(tab_id);
+            mem.conflicts.remove(tab_id);
+            mem.cards_told.remove(tab_id);
+            mem.routes.remove(tab_id);
+            mem.last_spend.remove(tab_id);
+            mem.watched.remove(tab_id);
+            mem.mailed_in
+                .retain(|key, _| !key.split('\n').any(|part| part == tab_id));
+        }
+        self.mailbox.forget(tab_id);
+        let Some(session) = session.filter(|s| s.device.is_none()) else {
+            return told;
+        };
+        let bound = {
+            let store = self.items();
+            store
+                .bound_worker(None, Some(&session.path))
+                .and_then(|(id, generation)| {
+                    let accepted = store.get(id)?.work.as_ref()?.accepted_tab.as_ref()?;
+                    (accepted == tab_id || session.former_ids.contains(accepted))
+                        .then(|| (id.to_owned(), generation))
+                })
+        };
+        let Some((id, generation)) = bound else {
+            return told;
+        };
+        let ctl = self.clone();
+        let tab = tab_id.to_owned();
+        let path = session.path.clone();
+        Some(tokio::spawn(async move {
+            // A window releasing its view and a process actually exiting are separate facts.
+            if ctl.host.exited(&tab).await.is_ok()
+                && !ctl
+                    .host
+                    .state()
+                    .tabs
+                    .iter()
+                    .any(|t| t.device.is_none() && t.session_path.as_deref() == Some(&path))
+            {
+                let mut store = ctl.items();
+                if let Some(mut work) = store.get(&id).and_then(|item| item.work.clone())
+                    && work.generation == generation
+                    && !work.released
+                {
+                    work.released = true;
+                    if let Err(error) = store.commit_work(&id, work) {
+                        eprintln!("[items] worker release not saved: {error}");
+                    }
+                }
+            }
+            if let Some(told) = told {
+                let _ = told.await;
+            }
+        }))
+    }
+
+    /// `openTarget`: the open session `session` names for `caller_tab_id`, by the tools' own name rules, refused when
+    /// hidden from agents (the control socket's waits).
+    pub async fn open_target(&self, caller_tab_id: &str, session: &str) -> R<crate::control::View> {
+        let state = self.host.state();
+        if !state.enabled {
+            return fail(TURNED_OFF);
+        }
+        let Some(tabs) = state.tabs(caller_tab_id) else {
+            return fail(TAB_GONE);
+        };
+        let Some(caller) = self.caller_of(&state, caller_tab_id, &tabs) else {
+            return fail(TAB_GONE);
+        };
+        let target = self
+            .open(
+                &tabs,
+                session,
+                &caller,
+                "wait for",
+                resolve::OpenOptions::default(),
+            )
+            .await?;
+        self.refuse_hidden(&target, &caller)?;
+        Ok(target.into())
+    }
+
+    /// `run`: one control-tool call. `call` is the host tool call: its id (stock's, the same when a paired host
+    /// re-sends the call after this computer relaunched) and whether the host says it re-sends one it had handed a
+    /// connection before (`resent`). A call that changes something is recorded under the caller's session file and
+    /// that id, so it runs at most once; a re-sent one this computer has no record of is reconciled like a pending
+    /// one and never run blindly.
+    pub async fn run(
+        &self,
+        caller_tab_id: &str,
+        tool: &str,
+        args: Value,
+        call: Option<CallId>,
+    ) -> ToolOutcome {
+        let Some(known_tool) = Tool::from_name(tool) else {
+            return ToolOutcome {
+                text: format!("{tool} failed: no such control tool"),
+                is_error: true,
+            };
+        };
+        let mut tabs = {
+            let step = async {
+                let state = self.host.state();
+                if !state.enabled {
+                    return fail(TURNED_OFF);
+                }
+                let Some(tabs) = state.tabs(caller_tab_id) else {
+                    return fail(TAB_GONE);
+                };
+                Ok(tabs)
+            };
+            match step.await {
+                Ok(tabs) => tabs,
+                Err(error) => return outcome_of(tool, &error),
+            }
+        };
+        // Only the calling tab on this host-tool event gets provenance, never an outside caller or a
+        // synthetic send on a bot's behalf. A folder or display name alone does not identify a bot chat.
+        if matches!(known_tool, Tool::Open | Tool::Send | Tool::Answer)
+            && let Some(path) = call.as_ref().and_then(|call| call.local_session.as_deref())
+            && text::saved_id(path).is_some()
+            && let Some(tab) = tabs.iter_mut().find(|tab| {
+                tab.tab_id == caller_tab_id
+                    && tab.device.is_none()
+                    && !tab.viewing
+                    && tab.status.is_up()
+                    && tab.session_path.as_deref() == Some(path)
+            })
+        {
+            let bots = self.bots();
+            let mut matches = bots
+                .all()
+                .iter()
+                .filter(|bot| bot.folder == tab.cwd && bot.has_session(path));
+            if let (Some(bot), None) = (matches.next(), matches.next()) {
+                let id = bot.id.clone();
+                tab.host_bot_call = Some(if known_tool == Tool::Answer {
+                    HostBotCall::Answer(id)
+                } else {
+                    HostBotCall::Message(id)
+                });
+            }
+        }
+        self.name_untitled(&mut tabs).await;
+        let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id).cloned();
+        // Item mail reconciles its own durable intent and checks current authorization even on replay.
+        if known_tool == Tool::Send && args.get("item").is_some() {
+            return ITEM_MAIL_RESENT
+                .scope(
+                    call.is_some_and(|c| c.resent),
+                    self.outcome(caller_tab_id, &tabs, known_tool, args),
+                )
+                .await;
+        }
+        if known_tool == Tool::Open
+            && (args.get("item").is_some()
+                || args["sessions"]
+                    .as_array()
+                    .is_some_and(|batch| batch.iter().any(|one| one.get("item").is_some())))
+        {
+            if args["sessions"]
+                .as_array()
+                .is_some_and(|batch| batch.iter().any(|one| one.get("item").is_none()))
+            {
+                return outcome_of(
+                    tool,
+                    &Fail::Tool(
+                        "Open managed items and ordinary sessions in separate calls.".into(),
+                    ),
+                );
+            }
+            return if let Some(call) = call {
+                let mut args = args;
+                args.sort_all_objects();
+                let request = crate::agentctl::journal::items::OpenRequest {
+                    id: call.id,
+                    fingerprint: crate::agentctl::journal::attachments::sha256_hex(
+                        args.to_string().as_bytes(),
+                    ),
+                };
+                ITEM_OPEN_REQUEST
+                    .scope(
+                        (request, call.resent),
+                        self.outcome(caller_tab_id, &tabs, known_tool, args),
+                    )
+                    .await
+            } else {
+                self.outcome(caller_tab_id, &tabs, known_tool, args).await
+            };
+        }
+        let key = match (&call, &caller) {
+            (Some(call), Some(caller))
+                if self.calls.is_some()
+                    && caller
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|path| !path.is_empty())
+                    && mutates(known_tool, &args) =>
+            {
+                Some((
+                    format!(
+                        "{}\n{}\n{}",
+                        caller.device.as_deref().unwrap_or(""),
+                        caller.session_path.as_deref().unwrap_or(""),
+                        call.id
+                    ),
+                    call.resent,
+                    caller.clone(),
+                ))
+            }
+            _ => None,
+        };
+        let Some((key, resent, caller)) = key else {
+            return self.outcome(caller_tab_id, &tabs, known_tool, args).await;
+        };
+        let joined = self.mem().calling.get(&key).cloned();
+        if let Some(joined) = joined {
+            return joined.wait().await.unwrap_or_else(|| ToolOutcome {
+                text: format!("{tool} failed: the call this one joined ended without an answer"),
+                is_error: true,
+            });
+        }
+        let known = self.calls().and_then(|journal| journal.get(&key));
+        if let Some(result) = known.as_ref().and_then(|record| record.result.clone()) {
+            return ToolOutcome {
+                text: result.text,
+                is_error: result.is_error,
+            };
+        }
+        let begin = |intent| CallBegin {
+            key: key.clone(),
+            tool: tool.to_owned(),
+            caller_tab_id: caller_tab_id.to_owned(),
+            intent,
+            opened: None,
+        };
+        let mut record = known;
+        if record.is_none() && resent {
+            self.begin_call(begin(call_intent(known_tool, &args, &caller)));
+            record = self.calls().and_then(|journal| journal.get(&key));
+        }
+        let flight = Flight::new();
+        let guard = flight.guard();
+        self.mem().calling.insert(key.clone(), flight.clone());
+        let outcome = match record {
+            Some(record) => self.reconcile(&record, &caller, &tabs).await,
+            None => {
+                self.begin_call(begin(call_intent(known_tool, &args, &caller)));
+                CALL_KEY
+                    .scope(
+                        key.clone(),
+                        self.outcome(caller_tab_id, &tabs, known_tool, args),
+                    )
+                    .await
+            }
+        };
+        if let Some(mut journal) = self.calls()
+            && let Err(error) = journal.finish(
+                &key,
+                CallResult {
+                    text: outcome.text.clone(),
+                    is_error: outcome.is_error,
+                },
+            )
+        {
+            eprintln!("[call-journal] result not saved: {error}");
+        }
+        flight.settle(outcome.clone());
+        drop(guard);
+        self.mem().calling.remove(&key);
+        outcome
+    }
+
+    fn begin_call(&self, call: CallBegin) {
+        if let Some(mut journal) = self.calls()
+            && let Err(error) = journal.begin(call)
+        {
+            eprintln!("[call-journal] call not saved: {error}");
+        }
+    }
+
+    async fn outcome(
+        &self,
+        caller_tab_id: &str,
+        tabs: &[ControlTab],
+        tool: Tool,
+        args: Value,
+    ) -> ToolOutcome {
+        let outcome = match self.dispatch(caller_tab_id, tabs, tool, args).await {
+            Ok(text) => ToolOutcome {
+                text,
+                is_error: false,
+            },
+            Err(error) => outcome_of(tool.name(), &error),
+        };
+        self.let_go_joined(caller_tab_id).await;
+        outcome
+    }
+
+    /// The views this call joined only to reach a session held elsewhere (`join_stored`) close as it ends: the
+    /// session's own tab keeps its omp, and a view nobody asked to see would otherwise stay in the caller's window.
+    async fn let_go_joined(&self, caller_tab_id: &str) {
+        let joined = self.mem().joined.remove(caller_tab_id).unwrap_or_default();
+        for tab_id in joined {
+            let how = sessions::CloseHow {
+                auto: true,
+                expected_turn: None,
+                wait_ms: self.tuning.close_wait_ms,
+                cleared: true,
+            };
+            let _ = self.close_tab(caller_tab_id, &tab_id, how).await;
+        }
+    }
+
+    /// A call recorded as begun before this computer restarted, with no result: its effect may have happened. What the
+    /// app holds now decides (the sessions it opened, the schedule it saved); it is never run a second time, and a
+    /// call whose effect cannot be found answers that its outcome is unknown.
+    async fn reconcile(
+        &self,
+        record: &CallRecord,
+        caller: &ControlTab,
+        tabs: &[ControlTab],
+    ) -> ToolOutcome {
+        let already = "This call had already run before Momo restarted; it was not run again.";
+        let unknown = |hint: &str| ToolOutcome {
+            text: format!(
+                "This {} call was started before Momo restarted, and its outcome is unknown after Momo restarted: it was not run again. {hint}",
+                record.tool
+            ),
+            is_error: true,
+        };
+        if let Some(open) = record
+            .intent
+            .as_ref()
+            .and_then(|intent| intent.open.as_ref())
+        {
+            let ids: HashSet<&str> = record.opened.iter().flatten().map(String::as_str).collect();
+            let mut titles: Vec<&String> = open.iter().collect();
+            let state = self.host.state();
+            let mut found: Vec<&ControlTab> = Vec::new();
+            for tab in tabs {
+                if tab.tab_id == caller.tab_id {
+                    continue;
+                }
+                if ids.contains(tab.tab_id.as_str())
+                    || tab.former_ids.iter().any(|id| ids.contains(id.as_str()))
+                {
+                    found.push(tab);
+                    continue;
+                }
+                // Opened but not noted yet (the app died in between): the caller's child opened for one of its tasks.
+                let Some(task) = tab.task.as_ref().filter(|task| !task.is_empty()) else {
+                    continue;
+                };
+                let Some(at) = titles.iter().position(|title| *title == task) else {
+                    continue;
+                };
+                if state.parent_of(&tab.tab_id) != Some(caller.tab_id.as_str()) {
+                    continue;
+                }
+                titles.remove(at);
+                found.push(tab);
+            }
+            let check =
+                "Check momo_sessions {\"mine\":true} before opening it again with a new call.";
+            if found.is_empty() {
+                return unknown(check);
+            }
+            let mut lines: Vec<String> = found
+                .iter()
+                .map(|tab| {
+                    format!(
+                        "Opened session {} in {}{}. {already}",
+                        tab.tab_id,
+                        tab.cwd,
+                        tab.device_name
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .map_or_else(String::new, |name| format!(" on {name}"))
+                    )
+                })
+                .collect();
+            if found.len() < open.len() {
+                lines.push(format!(
+                    "Whether the other {} opened is unknown after Momo restarted. {check}",
+                    open.len() - found.len()
+                ));
+            }
+            return ToolOutcome {
+                text: lines.join("\n"),
+                is_error: false,
+            };
+        }
+        if let Some(schedule) = record
+            .intent
+            .as_ref()
+            .and_then(|intent| intent.schedule.as_ref())
+        {
+            let check = "Check momo_schedule {\"action\":\"list\"} before creating it again.";
+            let found = async {
+                let device = match &schedule.device {
+                    None => None,
+                    Some(name) => self.device(name)?,
+                };
+                let rows =
+                    match self.schedule_source(device.as_ref().map(|device| device.id.as_str())) {
+                        Some(source) => source.list().await?,
+                        None => Vec::new(),
+                    };
+                Ok::<_, Fail>(rows.into_iter().rev().find(|row| row.name == schedule.name))
+            };
+            return match found.await {
+                Ok(Some(row)) => ToolOutcome {
+                    text: format!(
+                        "Scheduled “{}” {} in {}; id {}. {already}",
+                        row.name,
+                        wrap::describe_frequency(&row.frequency),
+                        row.cwd,
+                        row.id
+                    ),
+                    is_error: false,
+                },
+                _ => unknown(check),
+            };
+        }
+        unknown("Check what it was meant to change before trying again with a new call.")
+    }
+
+    /// `#stopping`: a stop of the caller's work is in flight; nothing new may start.
+    pub fn stopping(&self, caller_tab_id: &str) -> bool {
+        self.mem().closing.contains(caller_tab_id) || self.host.state().is_stopping(caller_tab_id)
+    }
+
+    /// A tab with neither a title nor a task (restored by a relaunch, or reopened) reads as its saved session's name,
+    /// else the task of its first message, from the session index of the computer it runs on. Looked up once per
+    /// session and handed to main (`setTask`), so the sidebar, the board and every later call have it too. A tool
+    /// call waits for the lookup at most `name_lookup_ms`; a later answer still reaches main.
+    pub async fn name_untitled(&self, tabs: &mut [ControlTab]) {
+        let key = |tab: &ControlTab| {
+            format!(
+                "{}\n{}",
+                tab.device.as_deref().unwrap_or(""),
+                tab.session_path.as_deref().unwrap_or("")
+            )
+        };
+        let nameless: Vec<usize> = {
+            let mem = self.mem();
+            tabs.iter()
+                .enumerate()
+                .filter(|(_, tab)| {
+                    tab.title.is_empty()
+                        && tab.task.as_deref().is_none_or(str::is_empty)
+                        && !tab.hidden
+                        && tab
+                            .session_path
+                            .as_deref()
+                            .is_some_and(|path| !path.is_empty())
+                        && !mem.names_sought.contains(&key(tab))
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        if nameless.is_empty() {
+            return;
+        }
+        let wanted: Vec<(String, String, Option<String>, String)> = nameless
+            .iter()
+            .map(|index| {
+                let tab = &tabs[*index];
+                (
+                    tab.tab_id.clone(),
+                    tab.session_path.clone().unwrap_or_default(),
+                    tab.device.clone(),
+                    key(tab),
+                )
+            })
+            .collect();
+        {
+            let mut mem = self.mem();
+            for (_, _, _, key) in &wanted {
+                mem.names_sought.insert(key.clone());
+            }
+        }
+        let names: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+        let mut devices: Vec<Option<String>> = Vec::new();
+        for (_, _, device, _) in &wanted {
+            if !devices.contains(device) {
+                devices.push(device.clone());
+            }
+        }
+        let mut lookups = Vec::new();
+        for device in devices {
+            let host = self.host.clone();
+            let names = names.clone();
+            let wanted = wanted.clone();
+            lookups.push(tokio::spawn(async move {
+                let rows = host
+                    .stored(device.as_deref(), None)
+                    .await
+                    .unwrap_or_default();
+                for (tab_id, path, tab_device, key) in &wanted {
+                    let Some(row) = rows
+                        .iter()
+                        .find(|row| row.path == *path && row.device == *tab_device)
+                    else {
+                        continue;
+                    };
+                    let name = if row.title.is_empty() {
+                        wrap::agent_task_title(&row.first_message).unwrap_or_default()
+                    } else {
+                        row.title.clone()
+                    };
+                    if name.is_empty() {
+                        continue;
+                    }
+                    lock(&names).insert(key.clone(), name.clone());
+                    host.set_task(tab_id, &name);
+                }
+            }));
+        }
+        let all = async {
+            for lookup in lookups {
+                let _ = lookup.await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(self.tuning.name_lookup_ms), all).await;
+        let names = lock(&names).clone();
+        for index in nameless {
+            if let Some(name) = names.get(&key(&tabs[index])) {
+                tabs[index].title = name.clone();
+                tabs[index].task = Some(name.clone());
+            }
+        }
+    }
+
+    /// Validate before resolving the caller, then move the parsed arguments to their tool body.
+    async fn dispatch(
+        &self,
+        caller_tab_id: &str,
+        tabs: &[ControlTab],
+        tool: Tool,
+        given: Value,
+    ) -> R<String> {
+        let parsed = self.host.parse_args(tool, &given, true).await?;
+        let state = self.host.state();
+        let Some(caller) = self.caller_of(&state, caller_tab_id, tabs) else {
+            return fail(TAB_GONE);
+        };
+        fn typed<T: serde::de::DeserializeOwned>(value: Value, tool: Tool) -> R<T> {
+            serde_json::from_value(value).map_err(|error| {
+                Fail::other(format!(
+                    "{}: arguments as validated could not be read: {error}",
+                    tool.name()
+                ))
+            })
+        }
+        match tool {
+            Tool::List => self.list(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Open => self.open_tool(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Send => {
+                let args: types::SendArgs = typed(parsed, tool)?;
+                if let Some(address) = &args.item {
+                    return self.send_item_mail(&caller, address, &args).await;
+                }
+                match &args.sessions {
+                    Some(names) => self.send_group(&caller, tabs, names, &args).await,
+                    None => {
+                        // `bot:<name>[@<device>]`: the bot's home chat, by its name.
+                        let target = match args.session.strip_prefix("bot:") {
+                            Some(name) => self.bot_target(&caller, tabs, name).await?,
+                            None => self.send_target(&caller, tabs, &args.session).await?,
+                        };
+                        self.send(&caller, &target, &args).await
+                    }
+                }
+            }
+            Tool::Result => {
+                let args: types::ResultArgs = typed(parsed, tool)?;
+                let several = args.sessions.is_some();
+                let ids: Vec<String> = match (&args.sessions, &args.session) {
+                    (Some(sessions), _) => sessions.clone(),
+                    (None, Some(session)) => vec![session.clone()],
+                    (None, None) => Vec::new(),
+                };
+                let caller_ref = &caller;
+                let targets = util::join::all(
+                    ids.iter()
+                        .map(|id| {
+                            util::join::boxed(self.resolve_any(tabs, id, caller_ref, "read", None))
+                        })
+                        .collect(),
+                )
+                .await
+                .into_iter()
+                .collect::<R<Vec<Target>>>()?;
+                self.result(&caller, targets, args, several).await
+            }
+            Tool::Read => {
+                let args: types::ReadArgs = typed(parsed, tool)?;
+                match self
+                    .resolve_any(tabs, &args.session, &caller, "read", None)
+                    .await?
+                {
+                    Target::Tab(tab) => self.read(&tab, &args).await,
+                    Target::Stored(row) => self.read_stored(&row, &args).await,
+                }
+            }
+            Tool::Answer => {
+                let args: types::AnswerArgs = typed(parsed, tool)?;
+                let target = self
+                    .open(
+                        tabs,
+                        &args.session,
+                        &caller,
+                        "answer",
+                        resolve::OpenOptions::default(),
+                    )
+                    .await?;
+                self.answer(&caller, &target, &args).await
+            }
+            Tool::Focus => {
+                let args: types::FocusArgs = typed(parsed, tool)?;
+                let options = resolve::OpenOptions {
+                    allow_self: true,
+                    reach: false,
+                };
+                let target = self
+                    .open(tabs, &args.session, &caller, "show", options)
+                    .await?;
+                self.refuse_hidden(&target, &caller)?;
+                let how = args.how.as_deref().unwrap_or("focus");
+                self.host.view(&caller.tab_id, &target.tab_id, how);
+                Ok(format!("Showing {} ({how}).", text::label(&target)))
+            }
+            Tool::Notify => {
+                let args: types::NotifyArgs = typed(parsed, tool)?;
+                self.host.notify(
+                    &caller.tab_id,
+                    &args.title,
+                    args.body.as_deref().unwrap_or(""),
+                );
+                Ok("Notification shown.".to_owned())
+            }
+            Tool::Stop => {
+                let args: types::StopArgs = typed(parsed, tool)?;
+                let device = match &args.device {
+                    None => None,
+                    Some(wanted) => Some(self.device(wanted)?),
+                };
+                let target = match self
+                    .resolve_any(tabs, &args.session, &caller, "stop", device)
+                    .await
+                {
+                    Ok(target) => target,
+                    // A second delete of what is already gone: nothing to do, and no error for the agent to read.
+                    Err(Fail::Deleted { fate, .. }) if args.delete == Some(true) => {
+                        return Ok(format!(
+                            "\"{}\" is already deleted{}: nothing to do.",
+                            text::unquoted(&args.session),
+                            crate::agentctl::journal::session_fates::fate_when(fate.at, &fate.by)
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                };
+                match target {
+                    Target::Tab(tab) => self.stop(&caller, tabs, &tab, &args).await,
+                    // Open in a tab no window of this app holds (a paired host's, or one this computer runs for a
+                    // paired device): stopped or closed through that tab, never answered as open nowhere.
+                    Target::Stored(row) if args.delete != Some(true) && row.elsewhere.is_some() => {
+                        match self.rejoin(&caller, &row).await? {
+                            resolve::Rejoined::Held(tab) => {
+                                self.stop(&caller, tabs, &tab, &args).await
+                            }
+                            resolve::Rejoined::Joined(tab) => {
+                                self.stop_joined(&caller, tabs, &tab, &row, &args).await
+                            }
+                            resolve::Rejoined::Nowhere(now) => {
+                                self.stop_stored(&caller, &now, &args).await
+                            }
+                        }
+                    }
+                    Target::Stored(row) => self.stop_stored(&caller, &row, &args).await,
+                }
+            }
+            Tool::Compare => {
+                let args: types::CompareArgs = typed(parsed, tool)?;
+                self.compare(&caller, tabs, args.sessions, args.criteria)
+                    .await
+            }
+            Tool::Report => self.report(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Merge => {
+                let args: types::MergeArgs = typed(parsed, tool)?;
+                let target = self
+                    .open(
+                        tabs,
+                        &args.session,
+                        &caller,
+                        "merge",
+                        resolve::OpenOptions::default(),
+                    )
+                    .await?;
+                self.merge(&caller, &target).await
+            }
+            Tool::Schedule => self.schedule(&caller, typed(parsed, tool)?).await,
+            Tool::Autopilot => self.autopilot(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::AppList => self.app_list(typed(parsed, tool)?).await,
+            Tool::App => self.app(&caller, typed(parsed, tool)?).await,
+            Tool::Bot => self.bot_tool(&caller, tabs, typed(parsed, tool)?).await,
+            Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
+            Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
+        }
+    }
+
+    /// `#callerOf`: the calling tab, or the process outside Momo that calls over the control socket.
+    pub fn caller_of(
+        &self,
+        state: &HostState,
+        caller_tab_id: &str,
+        tabs: &[ControlTab],
+    ) -> Option<ControlTab> {
+        tabs.iter()
+            .find(|tab| tab.tab_id == caller_tab_id)
+            .cloned()
+            .or_else(|| state.outside_caller(caller_tab_id))
+    }
+
+    /// `#storedTitleOf`: the name a saved session goes by in a text.
+    pub fn title_of(row: &StoredSession) -> String {
+        stored_title(row)
+    }
+}
+
+/// A host tool call's identity.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CallId {
+    pub id: String,
+    #[serde(default)]
+    pub resent: bool,
+    /// Saved file of the live local sidecar that emitted this call, captured by main outside the tool arguments.
+    #[serde(default, rename = "localSession")]
+    pub local_session: Option<String>,
+}
+
+pub const TURNED_OFF: &str = "Momo control tools are turned off (Settings › Tools & extensions). Ask the user to turn them on.";
+pub const TAB_GONE: &str = "This session's tab is gone.";
+
+// ---- the wire ----------------------------------------------------------------------------------------------------
+
+static INSTANCES: LazyLock<Mutex<HashMap<u64, AgentControl>>> = LazyLock::new(Default::default);
+
+fn instance(port: u64) -> Result<AgentControl, Fault> {
+    lock(&INSTANCES).get(&port).cloned().ok_or_else(|| {
+        Fault::new(
+            "no_instance",
+            format!("no agent-control service on port {port}"),
+        )
+    })
+}
+
+#[derive(Deserialize)]
+struct OpenParams {
+    port: u64,
+    state: Box<serde_json::value::RawValue>,
+    #[serde(default)]
+    files: Files,
+    #[serde(default)]
+    caps: Caps,
+    #[serde(default)]
+    tuning: Tuning,
+    /// Main's own runtime (the sweep of the opened sessions, review pushes, redelivery); a bare service has none.
+    #[serde(default)]
+    runtime: Option<crate::agentctl::runtime::RuntimeConfig>,
+}
+
+async fn open(call: Call) -> Result<Reply, Fault> {
+    let params: OpenParams = call.params()?;
+    let port = Port::<HostState>::open_raw(&call.events, params.port, &params.state)?;
+    let control = AgentControl::new(
+        port.clone(),
+        params.caps,
+        &params.files,
+        params.tuning,
+        system_clock(),
+    )
+    .map_err(|error| {
+        port.close();
+        Fault::new(
+            "items_store",
+            format!("Could not open the items store: {error}"),
+        )
+    })?;
+    control.tell_quiet_folders();
+    if let Some(config) = params.runtime {
+        let invalidate = || -> Box<dyn Fn() + Send + Sync> {
+            let port = port.clone();
+            Box::new(move || port.tell("sessionFatesChanged", &()))
+        };
+        control.fates().changed = Some(invalidate());
+        if let Some(mut calls) = control.calls() {
+            calls.pruned = Some(invalidate());
+        }
+        crate::agentctl::runtime::start(control.clone(), params.port, config);
+    }
+    lock(&INSTANCES).insert(params.port, control);
+    let id = params.port;
+    tokio::spawn(async move {
+        port.until_closed().await;
+        lock(&INSTANCES).remove(&id);
+    });
+    Reply::json(&())
+}
+
+#[derive(Deserialize)]
+struct PortParams {
+    port: u64,
+}
+
+async fn close(call: Call) -> Result<Reply, Fault> {
+    let params: PortParams = call.params()?;
+    if let Ok(control) = instance(params.port) {
+        control.host.port().close();
+    }
+    lock(&INSTANCES).remove(&params.port);
+    Reply::json(&())
+}
+
+/// A failure as the request's fault: `tool_error` is a `ToolError` (the message is the agent's own), `folder_missing`
+/// a `SessionFolderMissing`; any other keeps main's code, else `error`.
+pub fn fault_of(error: &Fail) -> Fault {
+    match error {
+        Fail::Tool(_) | Fail::Deleted { .. } => Fault::new("tool_error", error.message()),
+        Fail::FolderMissing { .. } => Fault::new("folder_missing", error.message()),
+        Fail::Other { code, message } => Fault::new(
+            code.clone().unwrap_or_else(|| "error".into()),
+            message.clone(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct CallParams {
+    port: u64,
+    method: String,
+    #[serde(default)]
+    args: Value,
+}
+
+fn args_of<T: serde::de::DeserializeOwned>(value: Value, method: &str) -> Result<T, Fault> {
+    serde_json::from_value(value)
+        .map_err(|error| Fault::new("invalid_params", format!("{method}: {error}")))
+}
+
+fn text_arg(value: &Value, key: &str, method: &str) -> Result<String, Fault> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Fault::new("invalid_params", format!("{method}: {key} is required")))
+}
+
+fn reply<T: serde::Serialize>(result: R<T>) -> Result<Reply, Fault> {
+    match result {
+        Ok(value) => Reply::json(&value),
+        Err(error) => Err(fault_of(&error)),
+    }
+}
+
+/// `agentControl.call {port, method, args}`: a public method of the TypeScript class by its name.
+async fn call_method(call: Call) -> Result<Reply, Fault> {
+    let params: CallParams = call.params()?;
+    let control = instance(params.port)?;
+    let (method, args) = (params.method.as_str(), params.args);
+    match method {
+        "run" => {
+            let caller = text_arg(&args, "callerTabId", method)?;
+            let tool = text_arg(&args, "tool", method)?;
+            let call_id: Option<CallId> = match args.get("call") {
+                Some(Value::Null) | None => None,
+                Some(value) => Some(args_of(value.clone(), method)?),
+            };
+            let given = args.get("args").cloned().unwrap_or(Value::Null);
+            Reply::json(&control.run(&caller, &tool, given, call_id).await)
+        }
+        "peerItemReceipt" => {
+            let peer = text_arg(&args, "peer", method)?;
+            let tab = text_arg(&args, "tab", method)?;
+            let state = control.host.state();
+            if !state.enabled {
+                return reply::<Value>(fail("Agent control is disabled."));
+            }
+            reply(lock(&control.peer_receipts).apply(
+                &peer,
+                &tab,
+                args_of(args["step"].clone(), method)?,
+                |path| state.deleted_at_path(path, None).is_some(),
+            ))
+        }
+        "ownerGrantsPeerItem" => {
+            let check: paired_item::Check = args_of(args["check"].clone(), method)?;
+            let allowed = control.owner_grants(
+                &text_arg(&args, "device", method)?,
+                &text_arg(&args, "tab", method)?,
+                &check,
+            );
+            Reply::json(
+                &json!({"allowed":allowed,"mailKey":check.mail.filter(|_| allowed).map(|m| m.key)}),
+            )
+        }
+        "acceptItemOpen" => reply(control.accept_item_open(
+            &text_arg(&args, "callerTabId", method)?,
+            &args_of(args["effect"].clone(), method)?,
+            &text_arg(&args, "tabId", method)?,
+        )),
+        "childrenOf" => Reply::json(&control.children_of(&text_arg(&args, "callerTabId", method)?)),
+        "personClosedChildren" => {
+            let fates = control.fates();
+            let calls = control.calls();
+            Reply::json(&fates.person_closed_children(calls.as_deref()))
+        }
+        "restoredSidebarFamilies" => {
+            let state = control.host.state();
+            let calls = control.calls();
+            let openers = calls
+                .as_deref()
+                .map(CallJournal::local_tab_openers)
+                .unwrap_or_default();
+            let families: Vec<_> = state
+                .tabs
+                .iter()
+                .filter(|tab| tab.device.is_none() && !tab.viewing && !tab.hidden)
+                .filter_map(|tab| {
+                    let path = tab.session_path.as_deref()?;
+                    let parent = if tab.opened_by_session.is_none()
+                        && !tab.session_moved
+                        && state.parent_of(&tab.tab_id).is_none()
+                    {
+                        super::journal::call_journal::recorded_opener(
+                            &openers,
+                            std::iter::once(tab.tab_id.as_str())
+                                .chain(tab.former_ids.iter().map(String::as_str)),
+                        )
+                        .filter(|parent| *parent != path)
+                    } else {
+                        None
+                    };
+                    Some((path, parent))
+                })
+                .collect();
+            Reply::json(&families)
+        }
+        "childAsked" => reply(
+            control
+                .child_asked(
+                    &text_arg(&args, "openerTabId", method)?,
+                    &text_arg(&args, "childTabId", method)?,
+                    &text_arg(&args, "requestId", method)?,
+                )
+                .await,
+        ),
+        "clearQueue" => reply(
+            control
+                .clear_queue(&text_arg(&args, "tabId", method)?)
+                .await,
+        ),
+        "released" => {
+            let session: Option<ReleasedSession> = match args.get("session") {
+                Some(Value::Null) | None => None,
+                Some(value) => Some(args_of(value.clone(), method)?),
+            };
+            // The note to its opener, when there is one, reaches main before the call answers.
+            if let Some(told) =
+                control.released(&text_arg(&args, "tabId", method)?, session.as_ref())
+            {
+                let _ = told.await;
+            }
+            Reply::json(&())
+        }
+        "childAskClosed" => {
+            control
+                .child_ask_closed(
+                    &text_arg(&args, "openerTabId", method)?,
+                    &text_arg(&args, "childTabId", method)?,
+                    &text_arg(&args, "requestId", method)?,
+                    args.get("choice").and_then(Value::as_str),
+                )
+                .await;
+            Reply::json(&())
+        }
+        "openSessions" => {
+            let sessions: Vec<OpenOne> =
+                args_of(args.get("sessions").cloned().unwrap_or(Value::Null), method)?;
+            let tag = args.get("tag").and_then(Value::as_str).map(str::to_owned);
+            reply(
+                control
+                    .open_sessions(&text_arg(&args, "callerTabId", method)?, sessions, tag)
+                    .await,
+            )
+        }
+        "openTarget" => reply(
+            control
+                .open_target(
+                    &text_arg(&args, "callerTabId", method)?,
+                    &text_arg(&args, "session", method)?,
+                )
+                .await,
+        ),
+        "personTyped" => {
+            // The note this may send reaches main before the call answers (main does not wait on it).
+            if let Some(told) = control.person_typed(&text_arg(&args, "tabId", method)?) {
+                let _ = told.await;
+            }
+            Reply::json(&())
+        }
+        "redeliverSends" => reply(control.redeliver_sends().await),
+        "reviewItems" => reply(
+            control
+                .review_items(&text_arg(&args, "callerTabId", method)?)
+                .await,
+        ),
+        "review" => reply(
+            control
+                .review(&text_arg(&args, "callerTabId", method)?)
+                .await,
+        ),
+        "familyEdits" => reply(
+            control
+                .family_edits(
+                    &text_arg(&args, "callerTabId", method)?,
+                    args.get("since").and_then(Value::as_f64),
+                )
+                .await,
+        ),
+        "liveReview" => {
+            let only: Option<Vec<String>> = match args.get("only") {
+                Some(Value::Null) | None => None,
+                Some(value) => Some(args_of(value.clone(), method)?),
+            };
+            reply(
+                control
+                    .live_review(
+                        &text_arg(&args, "callerTabId", method)?,
+                        args.get("last").cloned().unwrap_or(Value::Null),
+                        only,
+                    )
+                    .await,
+            )
+        }
+        // A quiet note into a session file on this computer (a schedule's result, a bot's notice): one per text.
+        "noteSession" => {
+            control
+                .note_session(
+                    &text_arg(&args, "sessionPath", method)?,
+                    &text_arg(&args, "text", method)?,
+                )
+                .await;
+            Reply::json(&())
+        }
+        // The owner's own change to the bots or their items (`BotsRequest`, Settings and the Bots page): the state after.
+        "bots" => reply(control.bots_command(args).await),
+        "botLaunchFor" => Reply::json(&control.bot_launch_for(&text_arg(&args, "cwd", method)?)),
+        "botsCached" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Cached {
+                device: String,
+                #[serde(default)]
+                legacy: bool,
+            }
+            let Cached { device, legacy } = args_of(args, method)?;
+            Reply::json(&control.across().copies.cached(&device, legacy))
+        }
+        "itemsLegacyAudience" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Audience {
+                local: bool,
+                peer: bool,
+            }
+            let Audience { local, peer } = args_of(args, method)?;
+            control.items_legacy_audience(local, peer);
+            Reply::json(&serde_json::json!({}))
+        }
+        "itemsChange" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Change {
+                device: Value,
+                request: Value,
+            }
+            let Change { device, request } = args_of(args, method)?;
+            reply(control.items_change(device, request).await)
+        }
+        "itemsChangeFrom" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Change {
+                request: Value,
+            }
+            let Change { request } = args_of(args, method)?;
+            reply(control.items_change_from(&request).await)
+        }
+        "itemsQuery" | "itemsQueryFrom" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Read {
+                request: Value,
+            }
+            let Read { request } = args_of(args, method)?;
+            if method == "itemsQueryFrom" {
+                reply(control.items_query_from(&request))
+            } else {
+                reply(control.items_query(request).await)
+            }
+        }
+        // A paired device asks for a bot's home chat by name (`host.bots.home`): refused unless that device may reach it.
+        "botHome" => reply(control.bot_home(
+            &text_arg(&args, "name", method)?,
+            &text_arg(&args, "device", method)?,
+            args.get("deviceName").and_then(Value::as_str),
+            args.get("fromBot").and_then(Value::as_bool) == Some(true),
+        )),
+        // A paired device's change to one of this computer's bots (`host.bots.command`): this computer's copy after it.
+        "botsFrom" => reply(
+            control
+                .bots_from(
+                    args.get("request").cloned().unwrap_or(Value::Null),
+                    args.get("device").and_then(Value::as_str).unwrap_or(""),
+                    args.get("deviceName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("A paired computer"),
+                    args.get("createKey").and_then(Value::as_str),
+                )
+                .await,
+        ),
+        "botPeerCreated" => reply(
+            control
+                .bots()
+                .peer_created(
+                    &text_arg(&args, "device", method)?,
+                    &text_arg(&args, "createKey", method)?,
+                )
+                .map_err(fail::Fail::Tool),
+        ),
+        "botPeerCandidate" => Reply::json(&control.peer_home_candidate(&args_of(args, method)?)),
+        "botPeerObserve" => reply(control.observe_peer_home(&args_of(args, method)?)),
+        "botPeerReceipt" | "botPeerLimited" => {
+            let limited = method == "botPeerLimited";
+            let journaled =
+                !limited && args.get("journaled").and_then(Value::as_bool) == Some(true);
+            let id = text_arg(&args, "id", method)?;
+            reply(control.settle_peer_home(&args_of(args, method)?, &id, journaled, limited))
+        }
+        // This computer's bots as its paired devices get them (`host.bots.list`).
+        "botsShare" => Reply::json(&control.bots_share()),
+        // What main heard of a paired host's bots: a copy, a change of it, its link, or that it is no longer paired.
+        "botsRemote" => Reply::json(&control.bots_remote(&args)),
+        // A paired host's bot posted in one of this computer's groups (`host.bots.roomPost`).
+        "botsRoomPost" => reply(control.bots_room_post(&args).await),
+        "autoClose" => reply(
+            control
+                .auto_close(&text_arg(&args, "callerTabId", method)?)
+                .await,
+        ),
+        other => Err(Fault::new(
+            "no_method",
+            format!("agentControl.call: no method {other}"),
+        )),
+    }
+}
+
+pub fn register(registry: &mut Registry) {
+    registry.add("agentControl.open", |call| Box::pin(open(call)));
+    registry.add("agentControl.call", |call| Box::pin(call_method(call)));
+    registry.add("agentControl.close", |call| Box::pin(close(call)));
+}
+
+/// `AgentMessage`s of a session, as the compare and the autoClose read them (kept so a family names one type).
+pub type Transcript = Vec<AgentMessage>;
+/// The closed children list main keeps (`closedChildren`).
+pub type ClosedChildren = Vec<ClosedChild>;
+
+pub(crate) fn launch_assignment(
+    file: &std::path::Path,
+    tab: Option<&str>,
+    session: Option<&str>,
+) -> Option<(String, u64)> {
+    let find = |store: &crate::agentctl::journal::items::Items| {
+        store
+            .bound_worker(tab, session)
+            .map(|(id, generation)| (id.to_owned(), generation))
+    };
+    for control in lock(&INSTANCES).values() {
+        let store = control.items();
+        if store.stored_at(file) {
+            return find(&store);
+        }
+    }
+    // A layout can restore its first tab before main has registered agent control.
+    let store = crate::agentctl::journal::items::Items::new(Some(file.into())).ok()?;
+    find(&store)
+}
+
+impl AgentControl {
+    fn worker_lease(&self, pid: u32, item: &str, generation: u64, session: &str) -> Option<bool> {
+        let state = self.host.state();
+        let mut tabs = state.tabs.iter().filter(|tab| tab.omp_pid == Some(pid));
+        let tab = tabs.next()?;
+        Some(
+            state.enabled
+                && tabs.next().is_none()
+                && tab.device.is_none()
+                && tab.session_path.as_deref() == Some(session)
+                && self.holds_item(tab, item, generation),
+        )
+    }
+}
+
+/// Only the core's live bridge lane supplies the process id. A copied path or a peer's tab is not a lease.
+pub(crate) fn permits_item_tool(pid: u32, check: &paired_item::Check) -> bool {
+    let instances = lock(&INSTANCES);
+    let mut matches = instances.values().filter_map(|ctl| {
+        ctl.worker_lease(pid, &check.item, check.generation, &check.session)
+            .map(|held| held && ctl.mail_granted(check, None))
+    });
+    matches.next() == Some(true) && matches.next().is_none()
+}

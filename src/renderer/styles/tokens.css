@@ -1,0 +1,367 @@
+/* momo design tokens — theme-independent layer.
+ *
+ * Palettes (the --sc-* color primitives) live in theme-light.css and
+ * theme-dark.css. This file holds everything that does not change per theme:
+ * the type, spacing, radius, control, icon, motion and z-index scales; the
+ * derived color washes (computed from the active palette with color-mix, so
+ * named themes and plugin overlays retint them for free); and the --omp-*
+ * compatibility aliases that keep unmigrated surfaces painting from the new
+ * palette. Usage rules: components/common/README.md and the style guide
+ * (OMP_GUI_STYLEGUIDE=1).
+ *
+ * Tailwind: write tokens as `bg-(--sc-surface-2)`, `text-(--sc-text-muted)`,
+ * `border-(--sc-border)`; type steps as `text-sc-md` (global.css @theme).
+ */
+
+:root {
+	/* ── Typography ─────────────────────────────────────────────────────
+	   Latin from Geist (Orca's face, the owner's choice of 25 Nov 2026); Hangul from the system Korean face (named
+	   first so it is not borrowed from a Chinese font); Chinese faces stay as a fallback for ideographs in model
+	   output. Code in the system monospace (SF Mono on a Mac), JetBrains Mono where the system has none. */
+	--sc-font-sans:
+		"Geist Variable", "Apple SD Gothic Neo", "Pretendard Variable", "Pretendard", "Malgun Gothic", "PingFang SC",
+		"Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+	--sc-font-mono:
+		"SF Mono", "SFMono-Regular", ui-monospace, "Cascadia Code", "JetBrains Mono", "D2Coding", Menlo, Consolas, monospace;
+
+	/* Size steps scale with the user font-size preference (--gui-font-size,
+	   default 15px). Pixel values below are at the default. */
+	--sc-font-2xs: calc(var(--gui-font-size, 15px) * 11 / 15); /* 11 — badges, counters (floor) */
+	--sc-font-xs: calc(var(--gui-font-size, 15px) * 12 / 15); /* 12 — captions, meta, kbd */
+	--sc-font-sm: calc(var(--gui-font-size, 15px) * 13 / 15); /* 13 — secondary UI, descriptions */
+	--sc-font-md: calc(var(--gui-font-size, 15px) * 14 / 15); /* 14 — default UI: buttons, fields, rows */
+	--sc-font-lg: var(--gui-font-size, 15px); /* 15 — reading body, dialog body */
+	--sc-font-xl: calc(var(--gui-font-size, 15px) * 17 / 15); /* 17 — dialog and section titles */
+	--sc-font-2xl: calc(var(--gui-font-size, 15px) * 20 / 15); /* 20 — page titles */
+	--sc-font-3xl: calc(var(--gui-font-size, 15px) * 26 / 15); /* 26 — empty-state hero */
+
+	--sc-leading-tight: 1.25; /* titles */
+	--sc-leading-snug: 1.4; /* single-line UI */
+	--sc-leading-normal: 1.55; /* body */
+	--sc-leading-relaxed: 1.7; /* long-form reading, Hangul paragraphs */
+
+	--sc-weight-regular: 400;
+	--sc-weight-medium: 500;
+	--sc-weight-semibold: 600;
+
+	--sc-tracking-tight: -0.011em; /* ≥ xl titles */
+	--sc-tracking-normal: 0.01em;
+
+	/* ── Spacing — 4px base ─────────────────────────────────────────────
+	   Tailwind's spacing unit is the same 4px, so p-2 = --sc-space-2. */
+	--sc-space-0-5: 2px;
+	--sc-space-1: 4px;
+	--sc-space-1-5: 6px;
+	--sc-space-2: 8px;
+	--sc-space-3: 12px;
+	--sc-space-4: 16px;
+	--sc-space-5: 20px;
+	--sc-space-6: 24px;
+	--sc-space-8: 32px;
+	--sc-space-10: 40px;
+	--sc-space-12: 48px;
+	--sc-space-16: 64px;
+
+	/* ── Radii ────────────────────────────────────────────────────────── */
+	--sc-radius-xs: 4px; /* kbd, inline code, checkbox */
+	--sc-radius-sm: 6px; /* small controls (28px), menu items */
+	--sc-radius-md: 8px; /* controls (32px), fields, list rows */
+	--sc-radius-lg: 10px; /* cards, popovers, menus, toasts */
+	--sc-radius-xl: 14px; /* dialogs, sheets, composer */
+	--sc-radius-full: 9999px; /* pills, switches, avatars */
+
+	/* ── Controls & icons ─────────────────────────────────────────────── */
+	--sc-control-sm: 28px; /* also the minimum hit target */
+	--sc-control-md: 32px;
+	--sc-control-lg: 36px;
+	--sc-hit-min: 28px;
+	--sc-icon-sm: 14px;
+	--sc-icon-md: 16px;
+	--sc-icon-lg: 20px;
+	/* ── Shell (Orca's composition, the owner's decision 25 Nov 2026) ───── */
+	--sc-topbar-h: 36px; /* every top bar: sidebar header, title bar, page bar, side panel header */
+	--sc-statusbar-h: 24px; /* the desktop status bar under the shell */
+	/* Divider and card rule width: one CSS pixel, one device pixel on dense
+	   (2dppx) screens below, so hairlines stay hairline-thin on Retina. */
+	--sc-hairline: 1px;
+
+	/* ── Motion ─────────────────────────────────────────────────────────
+	   The one motion scale (docs/motion-design.md). Durations by the size of
+	   the change: instant for a control's own state (hover, press, a toggle's
+	   knob), fast for small surfaces (menus, popovers, tooltips, a row), med
+	   for cards and dialogs (expand, enter, a list's reflow), slow for what
+	   crosses the window (sheets, drawers, the side panel). An exit runs one
+	   step shorter than its enter. Reduced motion and software compositing set
+	   every duration to (almost) zero below, so whatever reads a token is
+	   instant there; lib/motion.ts reads the same tokens for Web Animations. */
+	--sc-duration-instant: 90ms; /* motion-ok: token definition */
+	--sc-duration-fast: 150ms; /* motion-ok: token definition */
+	--sc-duration-med: 220ms; /* motion-ok: token definition */
+	--sc-duration-slow: 320ms; /* motion-ok: token definition */
+	/* One clock for every spinner (Tailwind's animate-spin reads it). */
+	--sc-motion-spin: 900ms; /* motion-ok: token definition */
+	/* The beat the work card's loops (ring, sweep, pulse, caret) are multiples of: a loop's own clock, never a
+	   duration token, so it is not zeroed where one-shots are instant (reduced motion rests those loops by their own
+	   rules; software compositing keeps them, held by the cue clock). */
+	--sc-motion-loop: 320ms; /* motion-ok: token definition */
+	/* standard: a change in place (color, a chevron, a knob). enter: something
+	   arriving, decelerating into place. exit: something leaving, accelerating
+	   away. emphasized: a large surface crossing the window. spring: a move or a
+	   resize the eye follows (a list's reflow, a card opening, a done mark),
+	   sampled from a damped spring as linear(). */
+	--sc-ease-standard: cubic-bezier(0.25, 1, 0.35, 1);
+	--sc-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+	--sc-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+	--sc-ease-emphasized: cubic-bezier(0.32, 0.72, 0, 1);
+	--sc-ease-spring: linear(
+		0,
+		0.056,
+		0.184,
+		0.338,
+		0.491,
+		0.628,
+		0.741,
+		0.831,
+		0.897,
+		0.945,
+		0.977,
+		0.997,
+		1.008,
+		1.013,
+		1.015,
+		1.015,
+		1.013,
+		1.01,
+		1.008,
+		1.006,
+		1
+	);
+	/* A loop's curve (breathing, a pulse, a bob: there and back, the same speed both ways). A loop's period is its own
+	   clock, never a duration token, which reads 0 where motion is off. */
+	--sc-ease-loop: cubic-bezier(0.37, 0, 0.63, 1);
+	/* How far things travel: an arriving surface rises this much, a popover
+	   grows from this scale, a pressed control shrinks to this one. */
+	--sc-motion-rise: 6px;
+	--sc-motion-pop-scale: 0.96;
+	--sc-motion-press-scale: 0.97;
+	/* Siblings arriving together start this far apart, at most 8 of them. */
+	--sc-motion-stagger: 30ms; /* motion-ok: token definition */
+
+	/* ── Layers ─────────────────────────────────────────────────────────
+	   Menus and popovers sit above dialogs: they open from inside them. */
+	--sc-z-raised: 1;
+	--sc-z-sticky: 10;
+	--sc-z-drawer: 30;
+	--sc-z-dialog: 50;
+	--sc-z-popover: 60; /* menus, popovers, select-like dropdowns */
+	--sc-z-toast: 70;
+	--sc-z-tooltip: 80;
+
+	/* ── Focus ────────────────────────────────────────────────────────── */
+	--sc-focus-ring: var(--sc-accent);
+	--sc-focus-width: 2px;
+	--sc-focus-offset: 2px;
+
+	/* ── Derived colors — follow whatever palette is active ───────────── */
+	--sc-hover: color-mix(in srgb, var(--sc-text) 5%, transparent);
+	--sc-pressed: color-mix(in srgb, var(--sc-text) 9%, transparent);
+	--sc-selected: color-mix(in srgb, var(--sc-text) 7%, transparent);
+	--sc-border-strong: color-mix(in srgb, var(--sc-border) 65%, var(--sc-text));
+	--sc-accent-soft: color-mix(in srgb, var(--sc-accent) 12%, transparent);
+	--sc-accent-border: color-mix(in srgb, var(--sc-accent) 55%, transparent);
+	--sc-focus-glow: color-mix(in srgb, var(--sc-accent) 22%, transparent);
+	--sc-selection: color-mix(in srgb, var(--sc-accent) 24%, transparent);
+	--sc-success-soft: color-mix(in srgb, var(--sc-success) 12%, transparent);
+	--sc-warning-soft: color-mix(in srgb, var(--sc-warning) 12%, transparent);
+	--sc-danger-soft: color-mix(in srgb, var(--sc-danger) 12%, transparent);
+	--sc-info-soft: color-mix(in srgb, var(--sc-info) 12%, transparent);
+	--sc-attention-soft: color-mix(in srgb, var(--sc-attention) 12%, transparent);
+	/* A status color as text on its own soft wash (badges, chips): a third toward the text color, so small type on the
+	   wash holds 4.5:1 over every surface, the sidebar's selected row included (lib/theme-contrast.ts STATUS_ON_SOFT_MIX). */
+	--sc-accent-on-soft: color-mix(in srgb, var(--sc-accent) 65%, var(--sc-text));
+	--sc-success-on-soft: color-mix(in srgb, var(--sc-success) 65%, var(--sc-text));
+	--sc-warning-on-soft: color-mix(in srgb, var(--sc-warning) 65%, var(--sc-text));
+	--sc-danger-on-soft: color-mix(in srgb, var(--sc-danger) 65%, var(--sc-text));
+	--sc-info-on-soft: color-mix(in srgb, var(--sc-info) 65%, var(--sc-text));
+	--sc-attention-on-soft: color-mix(in srgb, var(--sc-attention) 65%, var(--sc-text));
+	/* An answer's reading text: Orca's chat body, 88 % of the text over the page (lib/theme-contrast.ts CHAT_TEXT_MIX). */
+	--sc-chat-text: color-mix(in srgb, var(--sc-text) 88%, var(--sc-bg));
+	/* How opaque a floating surface's glass is (global.css `.omp-floating`): the Momo themes' `floating`, written
+	   inline per theme by themeExtrasFor (opaque in a theme that sets none). */
+	--sc-floating-mix: 86%;
+	/* A toast: Orca's notice shadow, deeper than a menu's, so a notice reads above whatever it covers. */
+	--sc-shadow-notice: 0 16px 40px -8px rgb(0 0 0 / 0.28), 0 3px 8px rgb(0 0 0 / 0.12);
+	/* Derived Orca-parity surface & hairline tokens: follow every theme automatically via color-mix. */
+	--sc-code-bg: color-mix(in srgb, var(--sc-text) 2.5%, var(--sc-bg));
+	--sc-code-border: color-mix(in srgb, var(--sc-text) 8%, transparent);
+	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
+	--sc-inline-code-border: color-mix(in srgb, var(--sc-text) 9%, transparent);
+	--sc-composer-bg: var(--sc-field);
+	--sc-composer-border: color-mix(in srgb, var(--sc-text) 12%, transparent);
+	--sc-composer-border-focus: color-mix(in srgb, var(--sc-text) 20%, transparent);
+	--sc-dialog-border: color-mix(in srgb, var(--sc-text) 14%, transparent);
+	--sc-sidebar-section-divider: color-mix(in srgb, var(--sc-text) 12%, var(--sc-divider));
+	--sc-scrollbar-thumb: color-mix(in srgb, var(--sc-text-muted) 28%, transparent);
+	--sc-scrollbar-thumb-hover: color-mix(in srgb, var(--sc-text-muted) 48%, transparent);
+
+	/* ── --omp-* compatibility aliases ──────────────────────────────────
+	   Unmigrated surfaces keep reading --omp-*; each resolves to its --sc-*
+	   token. Named themes (lib/themes.ts) still write --omp-* inline, which
+	   wins over these, and mirror their palette onto --sc-* (SC_TOKEN_SOURCES). */
+	--omp-accent: var(--sc-accent);
+	--omp-accent-bright: var(--sc-accent-hover);
+	--omp-accent-dim: var(--sc-accent-soft);
+	--omp-accent-glow: var(--sc-focus-glow);
+	--omp-border: var(--sc-border-subtle);
+	--omp-border-accent: var(--sc-accent-border);
+	--omp-border-muted: var(--sc-divider);
+	--omp-border-strong: var(--sc-border);
+	--omp-success: var(--sc-success);
+	--omp-success-dim: var(--sc-success-soft);
+	--omp-error: var(--sc-danger);
+	--omp-error-dim: var(--sc-danger-soft);
+	--omp-warning: var(--sc-warning);
+	--omp-warning-dim: var(--sc-warning-soft);
+	--omp-info: var(--sc-info);
+	--omp-info-dim: var(--sc-info-soft);
+	--omp-attention: var(--sc-attention);
+	--omp-attention-dim: var(--sc-attention-soft);
+	--omp-unread: var(--sc-unread);
+	--omp-working: var(--sc-working);
+	--omp-text: var(--sc-text);
+	--omp-text-secondary: var(--sc-text-secondary);
+	--omp-bg-primary: var(--sc-bg);
+	--omp-bg-secondary: var(--sc-surface-2);
+	--omp-bg-tertiary: var(--sc-surface-3);
+	--omp-bg-elevated: var(--sc-elevated);
+	--omp-selected-bg: var(--sc-selected);
+	--omp-muted: var(--sc-text-muted);
+	--omp-dim: var(--sc-text-subtle);
+	--omp-link: var(--sc-accent);
+	--omp-input-bg: var(--sc-field);
+	--omp-input-border: var(--sc-border);
+	--omp-input-focus-border: var(--sc-accent);
+	--omp-input-glow: var(--sc-focus-glow);
+	--omp-btn-primary-bg: var(--sc-accent);
+	--omp-btn-primary-text: var(--sc-accent-fg);
+	--omp-btn-secondary-bg: var(--sc-surface-3);
+	--omp-btn-danger-bg: var(--sc-danger);
+	--omp-btn-danger-text: var(--sc-danger-fg);
+	--omp-badge-bg: var(--sc-surface-3);
+	--omp-badge-text: var(--sc-text-secondary);
+	--omp-badge-accent: var(--sc-accent);
+	--omp-overlay-bg: var(--sc-overlay);
+	--omp-modal-bg: var(--sc-elevated);
+	--omp-modal-border: var(--sc-border-subtle);
+	--omp-toast-bg: var(--sc-elevated);
+	--omp-toast-text: var(--sc-text);
+	--omp-toast-border: var(--sc-border-subtle);
+	--omp-progress-bg: var(--sc-surface-3);
+	--omp-progress-fill: var(--sc-accent);
+	--omp-sidebar-bg: var(--sc-surface-1);
+	--omp-sidebar-item-hover: var(--sc-hover);
+	--omp-sidebar-item-active: var(--sc-selected);
+	--omp-selection-bg: var(--sc-selection);
+	--omp-panel-bg: var(--sc-surface-1);
+	--omp-panel-border: var(--sc-divider);
+	--omp-panel-header: var(--sc-text-muted);
+	--omp-titlebar-bg: var(--sc-bg);
+	--omp-titlebar-text: var(--sc-text);
+	--omp-status-bg: var(--sc-surface-1);
+	--omp-shadow-sm: var(--sc-shadow-sm);
+	--omp-shadow-md: var(--sc-shadow-md);
+	--omp-shadow-lg: var(--sc-shadow-lg);
+
+	/* ── Domain tokens shared by both default palettes; theme-*.css holds the rest ── */
+	/* Transcript surfaces */
+	--omp-user-msg-border: var(--sc-border-subtle);
+	--omp-custom-msg-bg: var(--sc-surface-2);
+	--omp-custom-msg-label: var(--sc-accent);
+	--omp-code-bg: var(--sc-surface-1);
+	/* Tool cards */
+	--omp-tool-pending-bg: var(--sc-surface-2);
+	--omp-tool-output: var(--sc-text-secondary);
+	--omp-tool-rail-running: var(--omp-accent);
+	--omp-tool-rail-done: var(--sc-success);
+	--omp-tool-rail-error: var(--sc-danger);
+	/* Markdown */
+	--omp-md-heading: var(--sc-text);
+	--omp-md-link: var(--sc-accent);
+	--omp-md-link-url: var(--sc-text-muted);
+	--omp-md-code-block: var(--sc-text);
+	--omp-md-code-block-border: var(--sc-border-subtle);
+	--omp-md-quote: var(--sc-text-secondary);
+	--omp-md-hr: var(--sc-divider);
+	--omp-md-list-bullet: var(--sc-text-muted);
+	/* Diff */
+	--omp-diff-added: var(--sc-success);
+	--omp-diff-removed: var(--sc-danger);
+	--omp-diff-context: var(--sc-text-muted);
+	/* Syntax highlighting */
+	--omp-syntax-comment: var(--sc-text-subtle);
+	--omp-syntax-variable: var(--sc-text);
+	--omp-syntax-operator: var(--sc-text-secondary);
+	--omp-syntax-punctuation: var(--sc-text-muted);
+	/* Thinking levels */
+	--omp-thinking-off: var(--sc-text-subtle);
+	--omp-thinking-minimal: var(--sc-text-muted);
+	--omp-thinking-low: var(--sc-text-secondary);
+	--omp-thinking-medium: var(--sc-accent);
+	--omp-thinking-high: var(--sc-accent-hover);
+	--omp-thinking-xhigh: var(--sc-text);
+	/* Status line */
+	--omp-status-model: var(--sc-text-secondary);
+	--omp-status-path: var(--sc-text-muted);
+	--omp-status-git-clean: var(--sc-success);
+	--omp-status-git-dirty: var(--sc-warning);
+	--omp-status-context: var(--sc-text-secondary);
+	--omp-status-spend: var(--sc-text-secondary);
+	--omp-status-subagents: var(--omp-accent);
+	--omp-status-muted: var(--sc-text-muted);
+	--omp-status-dim: var(--sc-text-subtle);
+	--omp-status-text: var(--sc-text);
+	/* Misc */
+	--omp-scrollbar-track: transparent;
+	--omp-streaming-cursor: var(--omp-accent);
+}
+
+/* A dark page swallows a light shadow: the notice deepens and takes a top highlight, as Orca's does.
+   Code, inline code and composer surfaces also step slightly stronger on near-black dark canvases. */
+:root[data-theme="dark"] {
+	--sc-shadow-notice:
+		0 18px 48px -8px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.08);
+	--sc-code-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
+	--sc-inline-code-bg: color-mix(in srgb, var(--sc-text) 6%, var(--sc-bg));
+	--sc-inline-code-border: color-mix(in srgb, var(--sc-text) 8%, transparent);
+	--sc-composer-bg: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
+	--sc-composer-border: color-mix(in srgb, var(--sc-text) 10%, transparent);
+	--sc-composer-border-focus: color-mix(in srgb, var(--sc-text) 18%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+	:root {
+		--sc-hairline: 0.5px;
+	}
+}
+
+/* Every motion token reads zero where motion is off: whatever reads one (a transition, a one-shot, lib/motion.ts's Web
+   Animations, a presence hook's timer) is instant there, without a rule per surface. The loops keep their own clocks
+   (a spinner, the working cues) and global.css rests them. */
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--sc-duration-instant: 0s;
+		--sc-duration-fast: 0s;
+		--sc-duration-med: 0s;
+		--sc-duration-slow: 0s;
+		--sc-motion-stagger: 0s;
+	}
+}
+
+html[data-gpu="software"] {
+	--sc-duration-instant: 0s;
+	--sc-duration-fast: 0s;
+	--sc-duration-med: 0s;
+	--sc-duration-slow: 0s;
+	--sc-motion-stagger: 0s;
+}
+

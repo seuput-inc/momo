@@ -1,0 +1,196 @@
+import { spawn } from "node:child_process";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { binaryFile, stagedDir } from "../../../scripts/build-native";
+import { type SessionStatus, TOKEN_FILE } from "../../shared/control-protocol";
+import type { ToolOutcome } from "../agent-control/service";
+import type { TabActivity } from "../sidecar-pool";
+import type { ControlBackend, OutsideCaller } from "./backend";
+import { type ControlSocketHandle, startControlSocket } from "./index";
+
+// The `momo` CLI (Rust, native/momo/crates/cli) against main's own control socket: what a script sees (output,
+// exit code) and what main receives. The command table, flag parsing and the event stream are tested in the crate.
+
+class Backend implements ControlBackend {
+	readonly calls: { caller: OutsideCaller; tool: string; args: unknown }[] = [];
+	failing = false;
+
+	async run(caller: OutsideCaller, tool: string, args: unknown): Promise<ToolOutcome> {
+		this.calls.push({ caller, tool, args });
+		return { text: `ran ${tool} ${JSON.stringify(args)}`, isError: this.failing };
+	}
+	async resolve(): Promise<SessionStatus> {
+		throw new Error("no such session");
+	}
+	snapshots(): [] {
+		return [];
+	}
+	observe(_listener: (activity: TabActivity) => void): () => void {
+		return () => undefined;
+	}
+	onOutsideMail(): () => void {
+		return () => undefined;
+	}
+	release(): void {}
+}
+
+interface Run {
+	code: number | null;
+	stdout: string;
+	stderr: string;
+}
+
+const binary = join(stagedDir(), binaryFile("momo"));
+
+describe("momo CLI", () => {
+	let userData: string;
+	let handle: ControlSocketHandle | undefined;
+	let backend: Backend;
+
+	beforeEach(() => {
+		userData = mkdtempSync(join(tmpdir(), "momo-cli-"));
+		backend = new Backend();
+	});
+	afterEach(async () => {
+		await handle?.close();
+		handle = undefined;
+		rmSync(userData, { recursive: true, force: true });
+	});
+
+	async function start(): Promise<ControlSocketHandle> {
+		handle = (await startControlSocket({ userData, backend })) ?? undefined;
+		if (!handle) throw new Error("control socket did not start");
+		return handle;
+	}
+
+	/** `momo <args>` as a shell outside Momo runs it, finding the app through `dir`. */
+	function momo(dir: string, args: string[], options: { env?: NodeJS.ProcessEnv; stdin?: string } = {}) {
+		const env: NodeJS.ProcessEnv = { ...process.env, MOMO_CONTROL_DIR: dir, ...options.env };
+		// A test run from inside an Momo session must never reach that app.
+		for (const name of ["MOMO_SOCKET", "MOMO_CALLER", "MOMO_CONTROL_OFF"])
+			if (options.env?.[name] === undefined) delete env[name];
+		const { promise, resolve, reject } = Promise.withResolvers<Run>();
+		const child = spawn(binary, args, { env, cwd: userData, stdio: ["pipe", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8").on("data", (text: string) => {
+			stdout += text;
+		});
+		child.stderr.setEncoding("utf8").on("data", (text: string) => {
+			stderr += text;
+		});
+		child.on("error", reject);
+		child.on("close", code => resolve({ code, stdout, stderr }));
+		// A command that ends before it reads stdin (a usage error, a refusal) closes the pipe under this write.
+		child.stdin.on("error", () => undefined);
+		child.stdin.end(options.stdin ?? "");
+		return promise;
+	}
+
+	it("runs a tool as the named caller from its folder and prints the tool's text", async () => {
+		const { dir } = await start();
+		const run = await momo(dir, ["sessions", "--scope", "app", "--limit", "5"], {
+			env: { MOMO_CALLER: "ci" },
+		});
+		expect(run).toEqual({ code: 0, stdout: 'ran momo_sessions {"scope":"app","limit":5}\n', stderr: "" });
+		expect(backend.calls).toEqual([
+			{
+				caller: {
+					id: expect.stringMatching(/^outside:ci#\d+$/),
+					name: "ci",
+					title: 'outside process "ci" (self-declared)',
+					cwd: realpathSync(userData),
+				},
+				tool: "momo_sessions",
+				args: { scope: "app", limit: 5 },
+			},
+		]);
+	});
+
+	it("reads a message from stdin for `-`, keeping what a person typed", async () => {
+		const { dir } = await start();
+		const run = await momo(dir, ["open", "-", "--folder", "/x"], { stdin: '첫 줄 "quoted"\n둘째 줄 🙂\n' });
+		expect(run.code).toBe(0);
+		expect(backend.calls[0]?.args).toEqual({ message: '첫 줄 "quoted"\n둘째 줄 🙂', folder: "/x" });
+	});
+
+	it("prints the raw result with --json", async () => {
+		const { dir } = await start();
+		const run = await momo(dir, ["merge", "a", "--json"]);
+		expect(run.code).toBe(0);
+		expect(JSON.parse(run.stdout)).toEqual({ text: 'ran momo_merge {"session":"a"}', isError: false });
+	});
+
+	it("exits 1 when the tool reports a failure, its text on stderr", async () => {
+		const { dir } = await start();
+		backend.failing = true;
+		const run = await momo(dir, ["merge", "x"]);
+		expect(run).toEqual({ code: 1, stdout: "", stderr: 'momo: ran momo_merge {"session":"x"}\n' });
+	});
+
+	it("exits 1 on main's error response, with --json showing it", async () => {
+		const { dir } = await start();
+		const run = await momo(dir, ["state", "nope", "--json"]);
+		expect(run.code).toBe(1);
+		expect(JSON.parse(run.stdout)).toEqual({
+			ok: false,
+			error: { code: "session_not_found", message: "no such session" },
+		});
+		expect(run.stderr).toBe("momo: session_not_found: no such session\n");
+	});
+
+	it("exits 3 when main refuses its token", async () => {
+		const { dir } = await start();
+		writeFileSync(join(dir, TOKEN_FILE), "not-the-token\n", { mode: 0o600 });
+		const run = await momo(dir, ["sessions"]);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain("unauthorized");
+		expect(backend.calls).toEqual([]);
+	});
+
+	it("exits 3 when Momo is not running", async () => {
+		const run = await momo(userData, ["sessions"]);
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain("not running");
+	});
+
+	it("refuses to run in a session Momo hosts for another device", async () => {
+		const { dir } = await start();
+		const run = await momo(dir, ["sessions"], { env: { MOMO_CONTROL_OFF: "1" } });
+		expect(run.code).toBe(3);
+		expect(run.stderr).toContain("another device");
+		expect(backend.calls).toEqual([]);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"never uses a socket, a folder or a token that is not this user's alone",
+		async () => {
+			const { dir, socket } = await start();
+			const cases: [string, string, number, number][] = [
+				["socket open to others", socket, 0o666, 0o600],
+				["folder open to others", dirname(socket), 0o755, 0o700],
+				["token open to others", join(dir, TOKEN_FILE), 0o644, 0o600],
+			];
+			for (const [what, path, loose, tight] of cases) {
+				chmodSync(path, loose);
+				const run = await momo(dir, ["sessions"]);
+				chmodSync(path, tight);
+				expect(run.code, what).toBe(3);
+				expect(run.stderr, what).toContain("refused");
+			}
+			expect(backend.calls).toEqual([]);
+			expect((await momo(dir, ["sessions"])).code).toBe(0);
+		},
+	);
+
+	it("exits 2 on a usage error and 0 on help, without Momo", async () => {
+		const usage = await momo(userData, ["send", "only-session"]);
+		expect(usage.code).toBe(2);
+		expect(usage.stderr).toContain("Run `momo help` for the commands.");
+		const help = await momo(userData, ["help"]);
+		expect(help.code).toBe(0);
+		expect(help.stdout).toContain("Exit codes");
+	});
+});

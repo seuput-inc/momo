@@ -1,0 +1,540 @@
+; Momo's one-click, per-user setup (electron-builder.win.yml `nsis.include`).
+;
+; Builds before the switch to one click used electron-builder's assisted
+; installer. Its default, "Only for me", is a per-user install that needs
+; nothing here: the one-click template reads that install's folder from HKCU
+; and runs its uninstaller itself. Its other choice, "Anyone who uses this
+; computer", installed Momo for all users under Program Files (HKLM). A
+; per-user setup never touches that copy, so it would stay beside the new one
+; with a second Start-menu shortcut and uninstall entry. Only then does
+; customInit remove it first, through that copy's own uninstaller, elevated
+; once (the only UAC prompt this setup can raise). A visible setup asks before
+; that; a silent one (/S, the updater) goes ahead, as the assisted installer
+; elevated its own silent updates. Settings, sessions and omp
+; (%APPDATA%\momo, %USERPROFILE%\.omp) are never touched.
+;
+; check64BitAndSetRegView has already run, so HKLM reads the 64-bit view the
+; x64 assisted installer wrote.
+
+!macro customInit
+  ReadRegStr $R0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ReadRegStr $R1 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
+  ${If} $R1 != ""
+  ${AndIf} $R0 != ""
+  ${AndIf} ${FileExists} "$R0\${UNINSTALL_FILENAME}"
+    ${IfNot} ${Silent}
+    ${AndIfNot} ${isUpdated}
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Momo is installed for all users in $R0.$\r$\n$\r$\nThis setup installs Momo for you only, so it first removes that copy with its own uninstaller. Windows asks for permission once.$\r$\n$\r$\nYour settings, sessions and omp stay as they are." IDOK +2
+      Quit
+    ${EndIf}
+    ; A temp copy runs with _?= so it waits in place and can delete the original.
+    InitPluginsDir
+    CopyFiles /SILENT "$R0\${UNINSTALL_FILENAME}" "$PLUGINSDIR\all-users-uninstaller.exe"
+    ${StdUtils.ExecShellWaitEx} $R2 $R3 "$PLUGINSDIR\all-users-uninstaller.exe" "runas" "/S /allusers /KEEP_APP_DATA _?=$R0"
+    ${If} $R2 == "ok"
+      ${StdUtils.WaitForProcEx} $R4 $R3
+    ${EndIf}
+    ReadRegStr $R1 HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${If} $R1 != ""
+      ${IfNot} ${Silent}
+      ${AndIfNot} ${isUpdated}
+        MessageBox MB_OK|MB_ICONSTOP "The all-users Momo in $R0 was not removed (Windows permission was declined, or its uninstaller failed).$\r$\n$\r$\nNothing was installed and your data was not changed. Remove Momo in Settings > Apps, then run this setup again."
+      ${EndIf}
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The update keeps the old folder until the new one is complete (the move from the Electron app is this same setup run by
+; that app's own updater, over the same folder; every update after it too).
+;
+; electron-builder's one-click setup runs the old uninstaller first and only then unpacks the new files, so an unpack
+; that fails (a full disk, a file another program holds, a setup that is cut off) leaves nothing installed. Here
+; `customCheckAppRunning` (the step right before the old uninstaller; it keeps electron-builder's own check) first sets
+; the old folder aside as `<install>.move-backup` (a rename: instant and atomic; a copy when a handle keeps the folder
+; from being renamed), and `customInstall` (the step after the files, registry entries and shortcuts) checks that the
+; new folder holds what the app needs: the shell, Node and the main. Complete: the backup is deleted. Not: the
+; partial folder is deleted, the old one comes back with its uninstall entry's values, the setup fails (exit code 2) and,
+; for an automatic update, starts the old app again. A setup cut off before it could check leaves the backup beside a
+; partial folder; the next run of the setup puts the backup back first and starts from the old app.
+;
+; With the folder renamed, the old uninstaller (found through the registry) is not there to run: electron-builder
+; carries on (a warning, not an error) and the new files overwrite the entry, the shortcuts and the `InstallLocation`
+; that name the same paths. Nothing but the folder and those values changes, so there is nothing else to restore.
+;
+; OMP_MOVE_TEST is defined only by scripts/shell-move (the dry run of the update from v0.127.0), which includes this file
+; from its own: it logs the setup's environment, can make the unpack incomplete on purpose and starts the app through a
+; launcher that carries the test profile, since the setup starts the app through Explorer, which has none of the
+; setup's environment. It is not defined in a release build.
+; ---------------------------------------------------------------------------------------------------------------------
+
+; electron-builder includes these two only while it has no `customCheckAppRunning` to use (allowOnlyOneInstallerInstance.nsh
+; asks `!ifmacrondef customCheckAppRunning`); the macro below keeps electron-builder's own check, so it needs them too.
+!include "getProcessInfo.nsh"
+Var pid
+
+!ifndef BUILD_UNINSTALLER
+  Var /GLOBAL ompBackup
+  Var /GLOBAL ompBackupMode
+  Var /GLOBAL ompOldName
+  Var /GLOBAL ompOldVersion
+  Var /GLOBAL ompOldUninstall
+  Var /GLOBAL ompOldQuiet
+  Var /GLOBAL ompOldIcon
+  Var /GLOBAL ompOldSize
+  Var /GLOBAL ompStart
+  Var /GLOBAL ompUserData
+  Var /GLOBAL ompMarker
+  Var /GLOBAL ompArgs
+  Var /GLOBAL ompSeen
+  Var /GLOBAL ompWaited
+  Var /GLOBAL ompScan
+  Var /GLOBAL ompFailed
+  Var /GLOBAL ompCount
+  Var /GLOBAL ompRetry
+!endif
+
+!macro ompKeepOldFolder
+  !ifndef BUILD_UNINSTALLER
+    StrCpy $ompBackup "$INSTDIR.move-backup"
+    StrCpy $ompBackupMode ""
+    ; A move cut off earlier left its backup beside a partial folder: the old app comes back first.
+    ${if} ${FileExists} "$ompBackup\*.*"
+      DetailPrint "Putting back the old app an earlier setup set aside"
+      SetOutPath "$TEMP"
+      RMDir /r "$INSTDIR"
+      ClearErrors
+      Rename "$ompBackup" "$INSTDIR"
+    ${endIf}
+    ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${andIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+      ReadRegStr $ompOldName SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayName
+      ReadRegStr $ompOldVersion SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+      ReadRegStr $ompOldUninstall SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
+      ReadRegStr $ompOldQuiet SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" QuietUninstallString
+      ReadRegStr $ompOldIcon SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayIcon
+      ReadRegDWORD $ompOldSize SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize
+      SetOutPath "$TEMP"
+      ClearErrors
+      Rename "$INSTDIR" "$ompBackup"
+      ${ifNot} ${Errors}
+        StrCpy $ompBackupMode "renamed"
+      ${else}
+        ; Transient locks (Windows Defender, kernel handle drainage after process exit) often clear within a few seconds.
+        ; Retry the atomic rename before falling back to copying the install folder and running the old uninstaller.
+        ${For} $ompRetry 1 10
+          Sleep 500
+          ClearErrors
+          Rename "$INSTDIR" "$ompBackup"
+          ${ifNot} ${Errors}
+            StrCpy $ompBackupMode "renamed"
+            ${ExitFor}
+          ${endIf}
+        ${Next}
+      ${endIf}
+      ${if} $ompBackupMode == "renamed"
+        CreateDirectory "$INSTDIR"
+      ${else}
+        ; A handle keeps the folder from moving: copy it. The old uninstaller then runs and clears the folder as it did.
+        !insertmacro ompLog "keep-old-folder: rename failed after retries; falling back to copy"
+        ClearErrors
+        RMDir /r "$ompBackup"
+        CopyFiles /SILENT "$INSTDIR\*.*" "$ompBackup"
+        ${if} ${Errors}
+          RMDir /r "$ompBackup"
+          DetailPrint "No copy of the old app could be made: this update cannot be undone"
+        ${else}
+          StrCpy $ompBackupMode "copied"
+        ${endIf}
+      ${endIf}
+    ${endIf}
+  !endif
+!macroend
+
+; One line in %TEMP%\momo-setup.log: what the setup did when it did not go the usual way.
+!macro ompLog TEXT
+  !ifndef BUILD_UNINSTALLER
+    FileOpen $R8 "$TEMP\momo-setup.log" a
+    ${if} $R8 != ""
+      FileSeek $R8 0 END
+      FileWrite $R8 "${TEXT}$\r$\n"
+      FileClose $R8
+    ${endIf}
+  !endif
+!macroend
+
+; electron-builder's one-click setup shows SpiderBanner ("Installing…") whenever it is not silent, which is every update
+; (v0.131.0's updater passes no /S; installSection.nsh shows it with no define to turn it off), and never closes it: at
+; Quit, NSIS calls the plugin's unload callback (SpiderBanner.c DestroyMe, a SendMessage WM_CLOSE to the banner's window)
+; and then frees the DLL, while the banner's own thread (BannerThread, never joined) may still be returning through it.
+; That thread then runs in unmapped code: 0xc0000005 in `SpiderBanner.dll_unloaded` after everything was installed and
+; the new app had started (3 of 16 updates on windows-latest runners, 17 Nov 2026; no error window, no failed update).
+; Pinning the module (GetModuleHandleEx with GET_MODULE_HANDLE_EX_FLAG_PIN) keeps it mapped until the process ends, however
+; often it is freed; ExitProcess ends every other thread before anything is unmapped, so the banner's thread can never
+; run in freed code, however slow the computer. This runs first in customCheckAppRunning, the first hook after the Show.
+; A pinned DLL cannot be deleted while its setup runs, so NSIS leaves that setup's plugin folder ($PLUGINSDIR, a
+; `%TEMP%\ns*.tmp`) behind. Each setup writes its own folder's path to `<userData>\setup-banner-dir.txt`, and the next
+; one removes the folder recorded there, and only while it is under %TEMP% and holds nothing but SpiderBanner.dll: a
+; name pattern would also match other NSIS setups' folders.
+!macro ompPinBanner
+  !ifndef BUILD_UNINSTALLER
+    !ifdef ONE_CLICK
+      ${IfNot} ${Silent}
+        !insertmacro ompUserDataDir
+        !insertmacro ompReadText "$ompUserData\setup-banner-dir.txt"
+        StrLen $R4 "$TEMP\ns"
+        StrCpy $R3 $R7 $R4
+        ${if} $R7 != ""
+        ${andIf} $R7 != $PLUGINSDIR
+        ${andIf} $R3 == "$TEMP\ns"
+        ${andIf} ${FileExists} "$R7\SpiderBanner.dll"
+          StrCpy $R2 0
+          FindFirst $R0 $R1 "$R7\*.*"
+          ${DoWhile} $R1 != ""
+            ${if} $R1 != "."
+            ${andIf} $R1 != ".."
+            ${andIf} $R1 != "SpiderBanner.dll"
+              IntOp $R2 $R2 + 1
+            ${endIf}
+            FindNext $R0 $R1
+          ${Loop}
+          FindClose $R0
+          ${if} $R2 == 0
+            Delete "$R7\SpiderBanner.dll"
+            RMDir "$R7"
+          ${endIf}
+        ${endIf}
+        System::Call 'kernel32::GetModuleHandleEx(i 1, t "SpiderBanner.dll", *p .R5) i .R6'
+        ${if} $R6 == 0
+          !insertmacro ompLog "banner: SpiderBanner.dll was not pinned"
+        ${else}
+          CreateDirectory "$ompUserData"
+          FileOpen $R8 "$ompUserData\setup-banner-dir.txt" w
+          ${if} $R8 != ""
+            FileWrite $R8 "$PLUGINSDIR"
+            FileClose $R8
+          ${endIf}
+        ${endIf}
+      ${endIf}
+    !endif
+  !endif
+!macroend
+
+; REASON is `incomplete` (the unpack came out without what the app needs) or `start-failed` (the new app did not come up).
+!macro ompRestoreOldFolder REASON
+  !ifndef BUILD_UNINSTALLER
+    DetailPrint "The new app did not come up (${REASON}): putting the old app back"
+    !insertmacro ompLog "${REASON}: putting the old app back ($ompBackupMode)"
+    ; The setup's own working folder is the install folder (SetOutPath): NSIS cannot delete the folder it stands in, and
+    ; a rename onto a folder that is still there fails, so it steps out first.
+    SetOutPath "$TEMP"
+    ${if} $ompBackupMode == "renamed"
+      RMDir /r "$INSTDIR"
+      ClearErrors
+      Rename "$ompBackup" "$INSTDIR"
+      ${if} ${Errors}
+        ; The folder is still there (a file in it is held): copy the old app over what is left, then drop the backup.
+        ClearErrors
+        CopyFiles /SILENT "$ompBackup\*.*" "$INSTDIR"
+        ${if} ${Errors}
+          !insertmacro ompLog "the old app could not be put back from $ompBackup"
+        ${else}
+          RMDir /r "$ompBackup"
+        ${endIf}
+      ${endIf}
+    ${elseIf} $ompBackupMode == "copied"
+      RMDir /r "$INSTDIR"
+      CopyFiles /SILENT "$ompBackup\*.*" "$INSTDIR"
+      RMDir /r "$ompBackup"
+    ${endIf}
+    ${if} $ompBackupMode != ""
+      WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayName "$ompOldName"
+      WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion "$ompOldVersion"
+      WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString "$ompOldUninstall"
+      WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" QuietUninstallString "$ompOldQuiet"
+      WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayIcon "$ompOldIcon"
+      ${if} $ompOldSize != ""
+        WriteRegDWORD SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" EstimatedSize $ompOldSize
+      ${endIf}
+    ${endIf}
+    ; Only a setup a person started by hand says so, and only when the files were incomplete. An update's rollback
+    ; shows nothing: the old app starts again and the next launch's `swap result … rolled back` line in its update log
+    ; reports it (a dialog shown to a person whose update went wrong is a failed move). A new app that did not come up
+    ; never gets a dialog either: it has nothing to ask the person.
+    !if "${REASON}" == "incomplete"
+      ${IfNot} ${Silent}
+      ${AndIfNot} ${isUpdated}
+        MessageBox MB_OK|MB_ICONSTOP "Momo could not be updated: the new files were not complete. Your settings and sessions were not changed."
+      ${endIf}
+    !endif
+    ; The old app comes back running: after an automatic update as it came back from every update before, and after a
+    ; new app that did not start whoever began the setup.
+    ${if} $ompBackupMode != ""
+    !if "${REASON}" == "incomplete"
+    ${andIf} ${isUpdated}
+    !endif
+      !ifdef OMP_MOVE_TEST
+        ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" ""
+      !else
+        ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "open" ""
+      !endif
+    ${endIf}
+    SetErrorLevel 2
+    Quit
+  !endif
+!macroend
+
+; The app's userData folder: the test profile when the setup's environment names one, else Electron's default.
+!macro ompUserDataDir
+  !ifndef BUILD_UNINSTALLER
+    ReadEnvStr $ompUserData OMP_GUI_TEST_USER_DATA_DIR
+    ${if} $ompUserData == ""
+      StrCpy $ompUserData "$APPDATA\momo"
+    ${endIf}
+    StrCpy $ompFailed "$ompUserData\update-start-failed.json"
+  !endif
+!macroend
+
+; The text of FILE (its first line, 4096 characters) in $R7, empty when it is not there.
+!macro ompReadText FILE
+  StrCpy $R7 ""
+  ${if} ${FileExists} "${FILE}"
+    FileOpen $R8 "${FILE}" r
+    ${if} $R8 != ""
+      FileRead $R8 $R7 4096
+      FileClose $R8
+    ${endIf}
+  ${endIf}
+!macroend
+
+; Does the start marker (userData\app-started.json, one line {version, pid, at}, written by the main once the first window's page
+; loaded) carry NEEDLE? Sets $ompSeen to 1 when it does.
+!macro ompMarkerHas NEEDLE
+  StrLen $R3 "${NEEDLE}"
+  StrLen $R2 $R7
+  IntOp $R2 $R2 - $R3
+  ${For} $ompScan 0 $R2
+    StrCpy $R5 $R7 $R3 $ompScan
+    ${if} $R5 == "${NEEDLE}"
+      StrCpy $ompSeen "1"
+      ${ExitFor}
+    ${endIf}
+  ${Next}
+!macroend
+
+; The new app starts here, not after the setup: an update that left a shell which cannot start would leave nothing to
+; use. The backup of the old folder stays until the new shell wrote app-started.json for this version (waiting up to
+; 120 s); without it the new app's processes end, the old folder and its uninstall entry come back, the old app starts and
+; the setup exits 2 with `start-failed` in %TEMP%\momo-setup.log. A setup that does not start the app after it
+; installs (silent, no --force-run) cannot ask it to prove anything, so it has nothing to wait for. The template's own
+; start after this runs, when the proof came, reaches the running app: a second launch of the same profile only
+; forwards its arguments.
+!macro ompStartAndVerify
+  !ifndef BUILD_UNINSTALLER
+    StrCpy $ompStart "0"
+    !ifdef RUN_AFTER_FINISH
+      ${IfNot} ${Silent}
+        StrCpy $ompStart "1"
+      ${endIf}
+    !endif
+    ${if} ${isForceRun}
+      StrCpy $ompStart "1"
+    ${endIf}
+    ${if} $ompBackupMode != ""
+    ${andIf} $ompStart == "1"
+      !insertmacro ompUserDataDir
+      StrCpy $ompMarker "$ompUserData\app-started.json"
+      Delete "$ompMarker"
+      ${if} ${isUpdated}
+        StrCpy $ompArgs "--updated"
+      ${else}
+        StrCpy $ompArgs ""
+      ${endIf}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$ompArgs"
+      StrCpy $ompSeen "0"
+      ${For} $ompWaited 1 120
+        ${if} ${FileExists} "$ompMarker"
+          StrCpy $R7 ""
+          FileOpen $R8 "$ompMarker" r
+          ${if} $R8 != ""
+            FileRead $R8 $R7 4096
+            FileClose $R8
+          ${endIf}
+          !insertmacro ompMarkerHas '$\"version$\":$\"${VERSION}$\"'
+          ${if} $ompSeen != "1"
+            !insertmacro ompMarkerHas '$\"version$\": $\"${VERSION}$\"'
+          ${endIf}
+          ${if} $ompSeen == "1"
+            ${ExitFor}
+          ${endIf}
+        ${endIf}
+        Sleep 1000
+        ; Nothing of the new app runs any more (a shell that exits at once does not need the whole wait): ten seconds are
+        ; given for the start to show up, since it goes through Explorer. Check every 5 s so repeated PowerShell/WMI
+        ; spawns do not compete with the newly starting app or stretch the wait well past 120 s.
+        ${if} $ompWaited > 10
+          IntOp $R5 $ompWaited % 5
+          ${if} $R5 == 0
+            !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R4
+            ${if} $R4 != 0
+              ${ExitFor}
+            ${endIf}
+          ${endIf}
+        ${endIf}
+      ${Next}
+      ${if} $ompSeen == "1"
+        RMDir /r "$ompBackup"
+        Delete "$ompFailed"
+      ${else}
+        !insertmacro ompRecordFailure
+        !insertmacro ompLog "start-failed: no app-started.json for ${VERSION} in $ompUserData (waited $ompWaited s)"
+        !insertmacro KILL_PROCESS "${APP_EXECUTABLE_FILENAME}" 1
+        Sleep 3000
+        !insertmacro ompRestoreOldFolder "start-failed"
+      ${endIf}
+    ${elseIf} $ompBackupMode != ""
+      RMDir /r "$ompBackup"
+    ${endIf}
+  !endif
+!macroend
+
+; A version that already failed on this machine (its start, or an unpack that came out incomplete) is not tried again by
+; an automatic update: the record `update-start-failed.json` ({"version","count","at"}, one line; release 1's main writes
+; the same file) names the version this setup installs, so the setup leaves the old app where it is, starts it and exits 2
+; (`start-failed-before: skipped`). A person's own run of the setup installs anyway. A record of another version is stale
+; and goes.
+!macro ompSkipRepeatedFailure
+  !ifndef BUILD_UNINSTALLER
+    ${if} ${isUpdated}
+      ClearErrors
+      ${GetParameters} $R0
+      ${GetOptions} $R0 "--retry-failed" $R1
+      ${if} ${Errors}
+        !insertmacro ompUserDataDir
+        !insertmacro ompReadText "$ompFailed"
+        StrCpy $ompSeen "0"
+        !insertmacro ompMarkerHas '$\"version$\":$\"${VERSION}$\"'
+        ${if} $ompSeen == "1"
+          !insertmacro ompLog "start-failed-before: skipped (${VERSION} failed to start earlier); the previous app stays"
+          !ifdef OMP_MOVE_TEST
+            !insertmacro ompMoveTestAfterInstall
+            ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" ""
+          !else
+            ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "open" ""
+          !endif
+          SetErrorLevel 2
+          Quit
+        ${elseIf} ${FileExists} "$ompFailed"
+          Delete "$ompFailed"
+        ${endIf}
+      ${endIf}
+    ${endIf}
+  !endif
+!macroend
+
+; The failure of this version is written down before the old app comes back: count + 1 when the record names this version.
+!macro ompRecordFailure
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro ompReadText "$ompFailed"
+    StrCpy $ompCount 1
+    StrCpy $ompSeen "0"
+    !insertmacro ompMarkerHas '$\"version$\":$\"${VERSION}$\"'
+    ${if} $ompSeen == "1"
+      StrCpy $ompSeen "0"
+      !insertmacro ompMarkerHas '$\"count$\":'
+      ${if} $ompSeen == "1"
+        IntOp $R5 $ompScan + 8
+        StrCpy $R6 $R7 4 $R5
+        IntOp $ompCount $R6 + 1
+      ${endIf}
+    ${endIf}
+    ${StdUtils.Time} $R6
+    CreateDirectory "$ompUserData"
+    FileOpen $R8 "$ompFailed" w
+    ${if} $R8 != ""
+      FileWrite $R8 '{$\"version$\":$\"${VERSION}$\",$\"count$\":$ompCount,$\"at$\":$R6000}'
+      FileClose $R8
+    ${endIf}
+  !endif
+!macroend
+
+; What the app needs from the new folder: the shell (Momo.exe), Node, the main it runs, and the page and preload the shell
+; loads from <resources>\app\out (it fails to start without either: crates/tauri-shell main.rs reads preload/tauri.js and
+; renderer/index.html). The Tauri shell draws with the system's WebView2, so the package holds no CEF file (release.yml
+; asserts libcef.dll is absent); requiring one would roll back every update.
+; An incomplete unpack is written down like a start that failed (ompRecordFailure): the old app's updater reads the same
+; file and holds that version, and an automatic setup of it is skipped (ompSkipRepeatedFailure), so it is not retried at
+; every safe point.
+!macro ompCheckNewFolder
+  !ifndef BUILD_UNINSTALLER
+    !ifdef OMP_MOVE_TEST
+      !insertmacro ompMoveTestBeforeCheck
+      !insertmacro ompMoveTestAfterInstall
+    !endif
+    ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${andIf} ${FileExists} "$INSTDIR\resources\node\node.exe"
+    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\main\index.js"
+    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\preload\tauri.js"
+    ${andIf} ${FileExists} "$INSTDIR\resources\app\out\renderer\index.html"
+      !insertmacro ompStartAndVerify
+    ${else}
+      !insertmacro ompUserDataDir
+      !insertmacro ompRecordFailure
+      !insertmacro ompRestoreOldFolder "incomplete"
+    ${endIf}
+  !endif
+!macroend
+
+; A PSModulePath inherited from PowerShell 7 breaks Windows PowerShell 5.1 (which electron-builder's
+; IS_POWERSHELL_AVAILABLE / FIND_PROCESS / KILL_PROCESS invoke), forcing a fallback to `taskkill /IM Momo.exe` that
+; leaves node.exe, momo-core.exe and the preview browser locking $INSTDIR. Clearing it here protects upgrades even
+; when launched by an older Momo build or from a PowerShell 7 shell.
+!macro ompCleanPowerShellEnv
+  System::Call 'kernel32::SetEnvironmentVariable(t "PSModulePath", p 0)'
+!macroend
+
+; During an in-app update (--updated), Momo starts this setup before running its own quit chain (teardown -> close
+; -> settle -> core shutdown -> node stop, bounded by its 30 s quit watchdog). Electron-builder's _CHECK_APP_RUNNING
+; only waits 1.3 s before killing processes and ~5 s before popping a modal `appCannotBeClosed` dialog that can
+; stall behind SpiderBanner. Wait up to 35 s for processes under $INSTDIR to finish exiting cleanly, then force-stop
+; any stragglers before _CHECK_APP_RUNNING runs.
+!macro ompWaitForAppExit
+  !ifndef BUILD_UNINSTALLER
+    ${if} ${isUpdated}
+      ${if} $IsPowerShellAvailable == 0
+        System::Call 'kernel32::SetEnvironmentVariable(t "OMP_INSTALL_DIR", t "$INSTDIR")'
+        nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:OMP_INSTALL_DIR; if (-not $$d) { exit 0 }; if (-not $$d.EndsWith('\')) { $$d += '\' }; $$q = { @(Get-CimInstance Win32_Process -EA SilentlyContinue | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }) }; $$end = (Get-Date).AddSeconds(35); do { $$p = & $$q; if ($$p.Count -eq 0) { exit 0 }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $$end); $$p | % { Stop-Process -Id $$_.ProcessId -Force -EA SilentlyContinue }; $$end = (Get-Date).AddSeconds(5); do { if ((& $$q).Count -eq 0) { exit 2 }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$end); exit 1"`
+        Pop $R0
+        ${if} $R0 == 2
+          !insertmacro ompLog "wait-exit: processes remained after 35 s and were force-stopped"
+        ${elseIf} $R0 != 0
+          !insertmacro ompLog "wait-exit: processes under $INSTDIR still running after 40 s (rc=$R0)"
+        ${endIf}
+      ${else}
+        ${For} $ompRetry 1 35
+          !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+          ${if} $R0 != 0
+            ${ExitFor}
+          ${endIf}
+          Sleep 1000
+        ${Next}
+      ${endIf}
+    ${endIf}
+  !endif
+!macroend
+
+!macro customCheckAppRunning
+  !insertmacro ompPinBanner
+  !insertmacro ompCleanPowerShellEnv
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro ompWaitForAppExit
+  !insertmacro _CHECK_APP_RUNNING
+  !insertmacro ompSkipRepeatedFailure
+  !insertmacro ompKeepOldFolder
+!macroend
+
+!macro customInstall
+  !insertmacro ompCheckNewFolder
+!macroend

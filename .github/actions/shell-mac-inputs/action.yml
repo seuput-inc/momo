@@ -1,0 +1,82 @@
+# What a macOS job needs before it packages the shell bundle with scripts/package-mac.ts (the keychain and move checks of
+# shell-batch-checks.yml): the dependencies, the staged shell and Node and CEF's licences, `out/`, the memory binary (cached,
+# as release.yml's mac job), the pinned agent-desktop and Playwright's Chromium (the check scripts drive the released app's
+# page over CDP). Run it after actions/checkout and oven-sh/setup-bun.
+# The Windows setup of the move check (`move-win`) needs the same inputs with electron-builder's downloads cached and no
+# Playwright: `builder: "true"`, `playwright: "false"`.
+name: Inputs of the macOS shell bundle
+description: install, shell, build, memory, agent-desktop, Playwright.
+
+inputs:
+  builder:
+    description: "'true' for a job that runs electron-builder."
+    default: "false"
+  playwright:
+    description: "'false' for a job that never drives a page through Playwright."
+    default: "true"
+  runtime:
+    description: "The actual replacement host; cef is retained only for historical regression runs."
+    default: "cef"
+  test-automation:
+    description: "runtime tauri: 'false' stages the release host (no embedded WebDriver); the Windows move check reads the moved profile from disk and must run the host a release ships."
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+      - uses: ./.github/actions/install
+        with:
+          builder: ${{ inputs.builder }}
+      - if: inputs.runtime == 'cef'
+        uses: ./.github/actions/shell
+        with:
+          licenses: "true"
+      - if: inputs.runtime == 'tauri'
+        uses: ./.github/actions/tauri-shell
+        # The macOS move checks drive the updated page through the embedded WebDriver, which only a test build carries.
+        with:
+          test-automation: ${{ inputs.test-automation }}
+      # The pinned, signed Brave runtime Preview browses with (resources/preview-browser.json); the Tauri bundle carries it.
+      - if: inputs.runtime == 'tauri'
+        name: Stage the Preview browser
+        run: bun scripts/stage-preview-browser.ts
+        shell: bash
+      - name: Build the app bundles
+        run: |
+          # The 7 GiB macOS runner hit V8's old-space limit while rendering chunks (run 45942367692).
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export NODE_OPTIONS="--max-old-space-size=2560${NODE_OPTIONS:+ $NODE_OPTIONS}"
+          fi
+          bun run build
+        shell: bash
+      # What the bundle packages besides the shell, as release.yml's mac job: the memory binary (cached), agent-desktop.
+      - id: memory-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ai-memory-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/memory/**', 'scripts/build-memory.ts', 'resources/gui-bridge/memory-prompt.ts', 'resources/gui-bridge/redactor.ts') }}
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
+        with:
+          toolchain: "1.95"
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/memory
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        run: bun run build:memory
+        shell: bash
+      - if: steps.memory-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: resources/ai-memory-bin
+          key: ${{ steps.memory-cache.outputs.cache-primary-key }}
+      - if: steps.memory-cache.outputs.cache-hit == 'true'
+        run: bun run build:memory -- --check
+        shell: bash
+      - run: bun run build:agent-desktop
+        shell: bash
+      - if: inputs.playwright == 'true'
+        name: Playwright (the scripts drive the released app's page over CDP)
+        run: bunx playwright install chromium
+        shell: bash

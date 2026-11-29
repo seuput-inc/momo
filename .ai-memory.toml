@@ -1,0 +1,3 @@
+# Momo repository (github.com/seuput-inc/momo).
+workspace = "default"
+project = "momo"

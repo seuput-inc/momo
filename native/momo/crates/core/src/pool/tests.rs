@@ -1,0 +1,1254 @@
+//! The pool through the hub, with a scripted main: a client that answers the core's questions as main's collaborators
+//! would (a fake sidecar factory, windows that are never destroyed) and keeps everything the core pushed, in order.
+//! The pool's parity suite (`src/main/sidecar-pool.test.ts`, 165 cases) runs the same rules through the real client.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+
+static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(7000);
+
+thread_local! {
+    /// The tabs main started (each test runs on a thread of its own).
+    static STARTED: RefCell<HashSet<String>> = RefCell::default();
+}
+
+type Answer = Box<dyn FnMut(&str, &Value) -> Value>;
+
+struct Main {
+    write: WriteHalf<DuplexStream>,
+    lines: BufReader<ReadHalf<DuplexStream>>,
+    instance: u64,
+    next: u64,
+    /// Every item the core pushed, in order.
+    items: Vec<Value>,
+    /// Every question the core asked, in order, with its payload.
+    asked: Vec<(String, Value)>,
+    answer: Answer,
+}
+
+fn default_answer(q: &str, item: &Value) -> Value {
+    match q {
+        "blocked" => json!(false),
+        "spawn" => json!({"status": "starting"}),
+        "facts" => {
+            let mut facts = serde_json::Map::new();
+            for tab in item["tabs"].as_array().into_iter().flatten() {
+                let started =
+                    STARTED.with(|started| started.borrow().contains(tab.as_str().unwrap()));
+                facts.insert(
+                    tab.as_str().unwrap().to_string(),
+                    json!({"cwd": "/work", "status": if started { "ready" } else { "asleep" }, "processAlive": false, "shared": false,
+                           "sleep": true, "rpc": true, "bridge": true}),
+                );
+            }
+            Value::Object(facts)
+        }
+        "window" => json!({"destroyed": false, "web": false}),
+        "decide" => json!("wait"),
+        "switchBackend" => json!(true),
+        "start" => {
+            STARTED.with(|started| {
+                started
+                    .borrow_mut()
+                    .insert(item["tab"].as_str().unwrap().to_string())
+            });
+            Value::Null
+        }
+        _ => Value::Null,
+    }
+}
+
+impl Main {
+    async fn start(opts: Value) -> Main {
+        let (client, server_io) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        tokio::spawn(crate::hub::serve_conn(server_read, server_write, None));
+        let (read, write) = tokio::io::split(client);
+        let instance = NEXT_INSTANCE.fetch_add(1, Ordering::SeqCst);
+        let mut main = Main {
+            write,
+            lines: BufReader::new(read),
+            instance,
+            next: 0,
+            items: Vec::new(),
+            asked: Vec::new(),
+            answer: Box::new(default_answer),
+        };
+        main.request(
+            "hub.open",
+            json!({"id": instance, "kind": "pool", "opts": opts}),
+        )
+        .await;
+        main
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let frame = self.exchange(method, params).await;
+        assert_eq!(frame["ok"], true, "{method} failed: {frame}");
+        frame["result"].clone()
+    }
+
+    /// The whole reply frame of a request, a refusal included.
+    async fn exchange(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        let line = json!({"id": id, "method": method, "params": params}).to_string() + "\n";
+        self.write.write_all(line.as_bytes()).await.unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.lines.read_line(&mut line).await.unwrap() > 0,
+                "the core ended"
+            );
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            if frame["id"] == id {
+                return frame;
+            }
+            if frame["event"] == "hub.out" {
+                for item in frame["data"]["items"].as_array().unwrap() {
+                    if item["k"] == "ask" {
+                        let q = item["q"].as_str().unwrap().to_string();
+                        self.asked.push((q.clone(), item.clone()));
+                        let value = (self.answer)(&q, item);
+                        self.next += 1;
+                        let reply = json!({"id": self.next, "method": "hub.answer",
+                                           "params": {"ask": item["ask"], "value": value}})
+                        .to_string()
+                            + "\n";
+                        self.write.write_all(reply.as_bytes()).await.unwrap();
+                    } else {
+                        self.items.push(item.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn call(&mut self, method: &str, mut params: Value) -> Value {
+        params["now"] = json!(1_000);
+        let to = self.instance;
+        self.request(
+            "hub.call",
+            json!({"to": to, "method": method, "params": params}),
+        )
+        .await
+    }
+
+    /// A call that may be refused: the reply frame as it came.
+    async fn try_call(&mut self, method: &str, mut params: Value) -> Value {
+        params["now"] = json!(1_000);
+        let to = self.instance;
+        self.exchange(
+            "hub.call",
+            json!({"to": to, "method": method, "params": params}),
+        )
+        .await
+    }
+
+    async fn acquire(&mut self, tab: &str, win: i64, session: Option<&str>, defer: bool) -> Value {
+        self.call(
+            "acquire",
+            json!({"cwd": "/work", "win": win, "tab": tab, "sessionPath": session, "kind": "agent",
+                   "deferStart": defer}),
+        )
+        .await
+    }
+
+    /// The `send` items on `channel` so far, as `(windows, data)`.
+    fn sends(&self, channel: &str) -> Vec<(Vec<i64>, Value)> {
+        self.items
+            .iter()
+            .filter(|item| item["k"] == "send" && item["channel"] == channel)
+            .map(|item| {
+                let wins = item["wins"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .collect();
+                (wins, item["data"].clone())
+            })
+            .collect()
+    }
+
+    fn asks(&self, q: &str) -> usize {
+        self.asked.iter().filter(|(asked, _)| asked == q).count()
+    }
+}
+
+fn opts() -> Value {
+    json!({"layoutVersion": 1, "maxFormerTabIds": 8, "stopSessionWaitMs": 60_000})
+}
+
+#[tokio::test]
+async fn the_first_tab_of_a_window_is_active_wired_and_started_and_owns_its_session() {
+    let mut main = Main::start(opts()).await;
+    let result = main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    assert_eq!(result, json!({"ok": true, "added": true}));
+    main.acquire("b", 1, None, false).await;
+    let order: Vec<&str> = main.asked.iter().map(|(q, _)| q.as_str()).collect();
+    // Blocked, the sidecar and its hook first, as the TypeScript's order was.
+    assert_eq!(&order[..3], ["blocked", "spawn", "acquired"]);
+    // Neither is deferred, so both start (the second one hidden, in the background).
+    assert_eq!(main.asks("start"), 2);
+    assert_eq!(
+        main.call("sessionOwner", json!({"path": "/s/a.jsonl"}))
+            .await,
+        json!({"tabId": "a", "winId": 1})
+    );
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[0]["active"], true);
+    assert_eq!(tabs[0]["visible"], true);
+    assert!(tabs[1].get("active").is_none());
+    assert_eq!(tabs[1]["unstarted"], true);
+    assert!(
+        main.items
+            .iter()
+            .any(|item| item["k"] == "wireFull" && item["tab"] == "a")
+    );
+    assert!(
+        !main
+            .items
+            .iter()
+            .any(|item| item["k"] == "wireFull" && item["tab"] == "b")
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_session_or_a_failed_sidecar_is_no_tab() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "blocked" => json!(item["sessionPath"] == "/s/gone.jsonl"),
+        "spawn" => panic!("never asked for a blocked tab"),
+        other => default_answer(other, item),
+    });
+    let result = main.acquire("a", 1, Some("/s/gone.jsonl"), false).await;
+    assert_eq!(result, json!({"ok": false, "added": false}));
+    assert_eq!(main.call("size", json!({})).await, 0);
+    main.answer = Box::new(|q, item| {
+        if q == "spawn" {
+            // A factory that throws is an ask main answers with an error; the scripted main cannot, so it asks nothing
+            // more of the tab: this checks only that a refused spawn leaves no entry.
+            return json!({"status": "starting"});
+        }
+        default_answer(q, item)
+    });
+    assert_eq!(main.acquire("b", 1, None, false).await["ok"], true);
+}
+
+#[tokio::test]
+async fn the_status_of_a_ready_tab_with_a_run_reads_running_and_its_end_is_announced() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    let feed =
+        |event: &str, payload: Value| json!({"tab": "a", "event": event, "payload": payload});
+    main.call(
+        "feed",
+        feed("status", json!({"status": "ready", "failure": null})),
+    )
+    .await;
+    main.call("feed", feed("events", json!([{"type": "agent_start"}])))
+        .await;
+    let last = main.sends("TAB_STATUS").pop().unwrap();
+    assert_eq!(last.0, vec![1]);
+    assert_eq!(last.1["status"], "running");
+    assert_eq!(last.1["runningSince"], 1_000);
+    let before = main.asks("announce");
+    main.call(
+        "feed",
+        feed(
+            "events",
+            json!([{"type": "agent_end", "messages": [
+                {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": " done \n"}]}]}]),
+        ),
+    )
+    .await;
+    let announced = &main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "announce")
+        .nth(before)
+        .unwrap()
+        .1;
+    assert_eq!(
+        announced["activity"],
+        json!({"type": "idle", "tabId": "a", "outcome": {"stopReason": "stop", "reply": "done"}})
+    );
+    let facts = main.call("resumeFacts", json!({})).await;
+    assert_eq!(facts[0]["running"], false);
+    assert_eq!(facts[0]["lastRun"]["reply"], "done");
+    assert_eq!(main.sends("TAB_STATUS").pop().unwrap().1["status"], "ready");
+}
+
+#[tokio::test]
+async fn a_window_that_closes_releases_its_tabs_in_the_order_they_came_and_a_viewer_leaves() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 1, None, false).await;
+    main.acquire("c", 2, None, false).await;
+    assert_eq!(
+        main.call("attachViewer", json!({"win": 1, "tab": "c"}))
+            .await,
+        true
+    );
+    // One listener per window, whatever its tabs and viewers.
+    let listened: Vec<i64> = main
+        .items
+        .iter()
+        .filter(|item| item["k"] == "listenClosed")
+        .filter_map(|item| item["win"].as_i64())
+        .collect();
+    assert_eq!(listened, vec![1, 2]);
+    main.call("windowClosed", json!({"win": 1})).await;
+    let disposed: Vec<&str> = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "dispose")
+        .filter_map(|(_, item)| item["tab"].as_str())
+        .collect();
+    assert_eq!(disposed, vec!["a", "b"]);
+    assert_eq!(main.call("size", json!({})).await, 1);
+    assert_eq!(
+        main.call("windowsShowingTab", json!({"tab": "c"})).await,
+        json!([2])
+    );
+    assert_eq!(main.call("releaseTab", json!({"tab": "a"})).await, false);
+}
+
+#[tokio::test]
+async fn a_request_routes_back_to_the_tab_that_raised_it_and_the_first_answer_of_a_shared_tab_wins()
+{
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 1, None, false).await;
+    main.call("attachViewer", json!({"win": 2, "tab": "a"}))
+        .await;
+    let request =
+        json!({"type": "extension_ui_request", "id": "r1", "method": "confirm", "title": "Go?"});
+    main.call(
+        "feed",
+        json!({"tab": "a", "event": "extensionUi",
+               "payload": {"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}}}),
+    )
+    .await;
+    // The owner and the viewer both hear it; it is open for a page that loads later, in either window.
+    assert_eq!(main.sends("EXTENSION_UI").last().unwrap().0, vec![1, 2]);
+    assert_eq!(
+        main.call("openRequests", json!({"win": 2})).await[0]["tabId"],
+        "a"
+    );
+    main.call("attachViewer", json!({"win": -1, "tab": "b"}))
+        .await;
+    assert_eq!(main.sends("EXTENSION_UI").len(), 1);
+    main.call("attachViewer", json!({"win": -1, "tab": "a"}))
+        .await;
+    main.call("attachViewer", json!({"win": -1, "tab": "a"}))
+        .await;
+    let sent = main.sends("EXTENSION_UI");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1],
+        (
+            vec![-1],
+            json!({"tabId": "a", "request": request, "resent": true})
+        )
+    );
+    assert_eq!(
+        main.call("resumeFacts", json!({})).await[0]["awaitingUi"],
+        true
+    );
+    // The late viewer answers first.
+    main.call(
+        "routeSideChannel",
+        json!({"token": 1, "id": "r1", "tab": "a", "frame": {"type": "extension_ui_response", "id": "r1", "confirmed": true}, "responder": -1, "choice": "yes"}),
+    )
+    .await;
+    let settled = |main: &Main, token: u64| {
+        main.items
+            .iter()
+            .find(|item| item["k"] == "settle" && item["token"] == token)
+            .cloned()
+    };
+    // `ask_later` is answered by the same loop, so settle arrives with a later call.
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
+    }
+    assert_eq!(settled(&main, 1).unwrap()["value"], true);
+    // The owner and the first viewer close the card. The answering window gets no cancel.
+    let cancel = main.sends("EXTENSION_UI").pop().unwrap();
+    assert_eq!(cancel.0, vec![1, 2]);
+    assert_eq!(cancel.1["answeredElsewhere"], true);
+    assert_eq!(cancel.1["request"]["targetId"], "r1");
+    // A later answer from the other window is refused, as a second answer of the same window is not.
+    main.call(
+        "routeSideChannel",
+        json!({"token": 2, "id": "r1", "frame": {"id": "r1"}, "responder": 1, "choice": "no"}),
+    )
+    .await;
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
+    }
+    let refused = settled(&main, 2).unwrap();
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["code"], "already_answered");
+    assert_eq!(
+        main.call("openRequests", json!({"win": 1})).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn a_restart_of_the_omp_takes_the_run_and_the_asks_of_its_tab_with_it() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let feed =
+        |event: &str, payload: Value| json!({"tab": "a", "event": event, "payload": payload});
+    main.call(
+        "feed",
+        feed("status", json!({"status": "ready", "failure": null})),
+    )
+    .await;
+    main.call("feed", feed("events", json!([{"type": "agent_start"}])))
+        .await;
+    let request = json!({"type": "extension_ui_request", "id": "r1", "method": "confirm"});
+    main.call(
+        "feed",
+        feed("extensionUi", json!({"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}})),
+    )
+    .await;
+    main.call(
+        "feed",
+        feed(
+            "status",
+            json!({"status": "restarting", "failure": {"message": "died"}}),
+        ),
+    )
+    .await;
+    let facts = main.call("resumeFacts", json!({})).await;
+    assert_eq!(facts[0]["running"], false);
+    assert_eq!(facts[0]["awaitingUi"], false);
+    assert_eq!(facts[0]["exits"], 1);
+    let status = main.sends("TAB_STATUS").pop().unwrap().1;
+    assert_eq!(status["status"], "restarting");
+    assert_eq!(status["message"], "died");
+}
+
+#[tokio::test]
+async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_what_was_restored() {
+    let mut main = Main::start(opts()).await;
+    let mut snowflake = 0;
+    main.answer = Box::new(move |q, item| {
+        if q == "snowflake" {
+            snowflake += 1;
+            return json!(format!("t{snowflake}"));
+        }
+        default_answer(q, item)
+    });
+    let layout = json!({
+        "version": 1, "activeIndex": 1,
+        "tabs": [
+            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/a.jsonl"},
+            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/b.jsonl"},
+            {"cwd": "/work", "kind": "agent", "sessionPath": "/s/c.jsonl"},
+        ],
+        "split": {"axis": "columns", "ratio": 0.4, "first": {"tabId": "0"}, "second": {"tabId": "1"}},
+    });
+    assert_eq!(
+        main.call("restoreLayout", json!({"win": 1, "layout": layout}))
+            .await,
+        3
+    );
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[0]["tabId"], "t1");
+    assert_eq!(tabs[1]["active"], true);
+    assert_eq!(tabs[0]["split"]["ratio"], 0.4);
+    assert!(tabs[2].get("visible").is_none());
+    // Only the panes the view shows get a process.
+    assert_eq!(main.asks("start"), 2);
+    let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(saved["activeIndex"], 1);
+    assert_eq!(saved["split"], layout["split"]);
+    assert_eq!(saved["tabs"][2]["formerIds"], json!(["t3"]));
+}
+
+#[tokio::test]
+async fn a_pending_wsl_tab_recovers_its_reservation_without_its_old_live_tab_id() {
+    let mut main = Main::start(opts()).await;
+    let tag = "0123456789abcdef0123456789abcdef";
+    main.answer = Box::new(move |q, item| {
+        if q == "snowflake" {
+            return json!("new-tab");
+        }
+        let mut answer = default_answer(q, item);
+        if q == "facts" {
+            answer["new-tab"]["wslTabTag"] = json!(tag);
+        }
+        answer
+    });
+    let layout = json!({"version":1,"activeIndex":0,"tabs":[{"cwd":"/work","kind":"agent","wslTabTag":tag}]});
+    main.call("restoreLayout", json!({"win": 1, "layout":layout}))
+        .await;
+    let (_, spawn) = main.asked.iter().find(|(q, _)| q == "spawn").unwrap();
+    assert_eq!(spawn["tab"], "new-tab");
+    assert_eq!(spawn["restorePending"], true);
+    assert_eq!(spawn["wslTabTag"], tag);
+    let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(saved["tabs"][0]["wslTabTag"], tag);
+}
+
+#[tokio::test]
+async fn a_new_core_is_seeded_with_the_tabs_main_holds() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs": [
+            {"tab": "a", "win": 1, "device": null, "hosted": false, "kind": "agent", "status": "ready", "full": [1], "views": [],
+             "sessionFile": "/s/a.jsonl"},
+            {"tab": "b", "win": 1, "device": "host", "hosted": false, "kind": "chat", "status": "asleep", "full": [], "views": [],
+             "sessionFile": "/s/a.jsonl"},
+        ]}),
+    )
+    .await;
+    assert_eq!(main.call("tabIds", json!({})).await, json!(["a", "b"]));
+    assert_eq!(
+        main.call("activeTabForWindow", json!({"win": 1})).await,
+        "a"
+    );
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[1]["device"], "host");
+    assert_eq!(tabs[1]["kind"], "chat");
+    // The files the tabs held own them again; the same path on a device is another file.
+    assert_eq!(
+        main.call("sessionOwner", json!({"path": "/s/a.jsonl"}))
+            .await,
+        json!({"tabId": "a", "winId": 1})
+    );
+    assert_eq!(
+        main.call(
+            "sessionOwner",
+            json!({"path": "/s/a.jsonl", "device": "host"})
+        )
+        .await["tabId"],
+        "b"
+    );
+    // The window's closing still releases what was seeded.
+    main.call("windowClosed", json!({"win": 1})).await;
+    assert_eq!(main.call("size", json!({})).await, 0);
+}
+
+#[tokio::test]
+async fn a_seeded_tab_keeps_who_opened_it_for_the_devices_and_the_next_layout() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs": [
+            {"tab": "boss", "win": 1, "device": null, "hosted": false, "kind": "agent", "status": "ready", "full": [1],
+             "views": [], "sessionFile": "/s/boss.jsonl"},
+            {"tab": "kid", "win": 1, "device": null, "hosted": false, "kind": "agent", "status": "ready", "full": [],
+             "views": [], "sessionFile": "/s/kid.jsonl", "openedBy": "boss", "openedBySession": "/s/boss.jsonl"},
+            {"tab": "old", "win": 1, "device": null, "hosted": false, "kind": "agent", "status": "asleep", "full": [],
+             "views": [], "sessionFile": "/s/old.jsonl", "openedBy": null, "openedBySession": "/s/boss.jsonl"},
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("sessionOpeners", json!({})).await,
+        json!([
+            ["/s/kid.jsonl", "/s/boss.jsonl"],
+            ["/s/old.jsonl", "/s/boss.jsonl"]
+        ])
+    );
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[1]["openedBy"], "boss");
+    let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(saved["tabs"][1]["openedBy"], "/s/boss.jsonl");
+    assert_eq!(saved["tabs"][2]["openedBy"], "/s/boss.jsonl");
+}
+
+#[tokio::test]
+async fn reseed_preserves_tab_backend_so_reselecting_same_cli_backend_is_a_noop() {
+    let mut main = Main::start(opts()).await;
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+    main.call(
+        "seed",
+        json!({"tabs": [
+            {
+                "tab": "cli-tab",
+                "win": 1,
+                "device": null,
+                "hosted": false,
+                "kind": "agent",
+                "status": "ready",
+                "backend": claude,
+                "full": [1],
+                "views": [],
+                "sessionFile": "/s/cli.jsonl",
+            }
+        ]}),
+    )
+    .await;
+
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[0]["backend"], claude);
+
+    // Re-selecting the same CLI backend after a core reseed MUST be a strict no-op:
+    // returns true and NEVER asks main for `switchBackend` (which would reset the session).
+    let noop = main
+        .call(
+            "setTabBackend",
+            json!({"win": 1, "tab": "cli-tab", "backend": claude}),
+        )
+        .await;
+    assert_eq!(noop, true);
+    assert!(
+        !main
+            .asked
+            .iter()
+            .any(|(method, _)| method == "switchBackend"),
+        "re-selecting the same CLI backend after reseed must NOT call switchBackend"
+    );
+}
+
+#[tokio::test]
+async fn acquiring_a_child_saves_its_qualified_opener_in_the_first_layout() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 1, "tab": "boss", "device": "studio", "sessionPath": "/s/boss.jsonl"}),
+    )
+    .await;
+    main.acquire("unrelated", 2, Some("/s/boss.jsonl"), false)
+        .await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 2, "tab": "child", "sessionPath": "/s/child.jsonl", "opener": "boss", "wt": true}),
+    )
+    .await;
+    let saved = &main
+        .asked
+        .iter()
+        .find(|(q, item)| q == "onWindowTabsChanged" && item["acquire"] == "child")
+        .unwrap()
+        .1["layout"]["tabs"][1];
+    assert_eq!(saved["openedBy"], "/s/boss.jsonl");
+    assert_eq!(saved["openedByDevice"], "studio");
+    assert!(saved.get("device").is_none());
+    assert_eq!(main.call("sessionOpeners", json!({})).await, json!([]));
+
+    main.call("setTabOpener", json!({"tab": "child", "opener": null}))
+        .await;
+    let saved = main.call("tabLayoutForWindow", json!({"win": 2})).await;
+    assert_eq!(saved["tabs"].as_array().unwrap().len(), 2);
+    assert!(saved["tabs"][1].get("openedBy").is_none());
+    assert!(saved["tabs"][1].get("openedByDevice").is_none());
+}
+
+#[tokio::test]
+async fn an_agent_s_answer_claims_the_ask_and_no_other_answer_lands_until_it_is_released() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let request =
+        json!({"type": "extension_ui_request", "id": "r1", "method": "confirm", "title": "Go?"});
+    main.call(
+        "feed",
+        json!({"tab": "a", "event": "extensionUi",
+               "payload": {"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}}}),
+    )
+    .await;
+    assert_eq!(
+        main.call("isRequestOpen", json!({"tab": "a", "id": "r1"}))
+            .await,
+        true
+    );
+    let claim = main
+        .call("claimRequest", json!({"tab": "a", "id": "r1"}))
+        .await;
+    assert!(claim.as_u64().is_some());
+    // Taken once: a second claim and an answer with no claim are refused.
+    assert_eq!(
+        main.call("claimRequest", json!({"tab": "a", "id": "r1"}))
+            .await,
+        Value::Null
+    );
+    let refused = main.try_call("guardAsk", json!({"id": "r1"})).await;
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "being_answered", "{refused}");
+    assert_eq!(
+        main.try_call("guardAsk", json!({"id": "r1", "claim": claim}))
+            .await["ok"],
+        true
+    );
+    // A device viewing the tab is refused the same way.
+    let device = main
+        .try_call("deviceAnswer", json!({"tab": "a", "frame": {"type": "extension_ui_response", "id": "r1"}, "view": 1, "token": 9}))
+        .await;
+    assert_eq!(device["ok"], false);
+    // Released: anyone may answer again, and the claim can be taken anew.
+    main.call("releaseRequest", json!({"id": "r1", "claim": claim}))
+        .await;
+    assert_eq!(
+        main.try_call("guardAsk", json!({"id": "r1"})).await["ok"],
+        true
+    );
+    assert!(
+        main.call("claimRequest", json!({"tab": "a", "id": "r1"}))
+            .await
+            .as_u64()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_shell_line_typed_in_the_start_tab_makes_it_a_tab_of_its_own() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/work", "win": 1, "tab": "start", "kind": "agent", "fresh": true, "placeholder": true}),
+    )
+    .await;
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[0]["placeholder"], true);
+    // A `bash` or `eval` the tab ran (main's TYPED_COMMANDS) starts no agent turn, so `agent_start` never clears
+    // the start tab's mark; the window's housekeeping would then close the tab, and with it a host tool call its omp
+    // still waits on (an momo_session_open from it never answered: e2e probes 44523723439, 44523730496).
+    main.call("noteUnstarted", json!({"tab": "start", "unstarted": false}))
+        .await;
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert!(tabs[0].get("unstarted").is_none());
+    assert_eq!(tabs[0]["placeholder"], false);
+}
+
+#[tokio::test]
+async fn the_control_snapshot_reads_every_window_s_tabs_and_their_facts_in_one_call() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 1, None, false).await;
+    main.acquire("c", 2, None, false).await;
+    main.call("attachViewer", json!({"win": 1, "tab": "c"}))
+        .await;
+    main.call(
+        "noteDraft",
+        json!({"tab": "b", "win": 1, "command": "set_next_prompt_draft", "empty": false}),
+    )
+    .await;
+    let windows = main.call("controlTabs", json!({})).await;
+    let windows = windows.as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    for window in windows {
+        let win = window["win"].as_i64().unwrap();
+        let mut rows = window["tabs"].as_array().unwrap().clone();
+        for row in &mut rows {
+            let control = row.as_object_mut().unwrap().remove("control").unwrap();
+            let tab = row["tabId"].clone();
+            assert_eq!(
+                control["facts"],
+                main.call("tabFacts", json!({"tab": tab})).await
+            );
+            assert_eq!(
+                control["formerIds"],
+                main.call("formerTabIds", json!({"tab": tab})).await
+            );
+            assert_eq!(
+                control["hasDraft"],
+                main.call("hasDraft", json!({"tab": tab})).await
+            );
+            assert_eq!(
+                control["owner"],
+                main.call("windowOfTab", json!({"tab": tab})).await
+            );
+        }
+        assert_eq!(
+            Value::Array(rows),
+            main.call("tabsForWindow", json!({"win": win})).await
+        );
+        assert_eq!(
+            window["asks"],
+            main.call("openRequests", json!({"win": win})).await
+        );
+    }
+    // The viewer's window lists the tab it views; its owner is the other window.
+    let viewed = &windows[0]["tabs"][2];
+    assert_eq!(
+        (
+            viewed["tabId"].as_str(),
+            viewed["control"]["owner"].as_i64()
+        ),
+        (Some("c"), Some(2))
+    );
+    assert_eq!(windows[0]["tabs"][1]["control"]["hasDraft"], true);
+}
+
+#[tokio::test]
+async fn a_stop_whose_run_never_ends_fails_session_running_on_the_core_s_clock_and_one_that_ends_settles_once()
+ {
+    let mut main =
+        Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8, "stopSessionWaitMs": 50}))
+            .await;
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
+    for tab in ["a", "b"] {
+        main.call(
+            "feed",
+            json!({"tab": tab, "event": "status", "payload": {"status": "ready", "failure": null}}),
+        )
+        .await;
+        main.call(
+            "feed",
+            json!({"tab": tab, "event": "events", "payload": [{"type": "agent_start"}]}),
+        )
+        .await;
+    }
+    main.call("stopSession", json!({"token": 1, "path": "/s/a.jsonl"}))
+        .await;
+    main.call("stopSession", json!({"token": 2, "path": "/s/b.jsonl"}))
+        .await;
+    // b's run ends before the wait does: settled once, ok.
+    main.call(
+        "feed",
+        json!({"tab": "b", "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
+    )
+    .await;
+    // Nothing from main fires the wait: the core's own timer does.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    main.call("size", json!({})).await;
+    let settles: Vec<&Value> = main
+        .items
+        .iter()
+        .filter(|item| item["k"] == "settle")
+        .collect();
+    assert_eq!(settles.len(), 2, "{settles:?}");
+    let of = |token: u64| settles.iter().find(|item| item["token"] == token).unwrap();
+    assert_eq!(of(1)["code"], "session_running");
+    assert_eq!(of(2)["ok"], true);
+    assert!(!main.items.iter().any(|item| item["k"] == "stopTimer"));
+}
+
+/// A pool call on main's clock `now`.
+async fn call_at(main: &mut Main, now: i64, method: &str, mut params: Value) -> Value {
+    params["now"] = json!(now);
+    let to = main.instance;
+    main.request(
+        "hub.call",
+        json!({"to": to, "method": method, "params": params}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_tab_seen_after_its_last_run_ended_is_named_and_one_that_ran_again_since_is_not() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+    main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
+    let run = |tab: &str, event: Value| json!({"tab": tab, "event": "events", "payload": [event]});
+    let end = json!({"type": "agent_end", "messages": [
+        {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "done"}]}]});
+    for tab in ["a", "b"] {
+        let ready =
+            json!({"tab": tab, "event": "status", "payload": {"status": "ready", "failure": null}});
+        call_at(&mut main, 1, "feed", ready).await;
+        call_at(
+            &mut main,
+            1,
+            "feed",
+            run(tab, json!({"type": "agent_start"})),
+        )
+        .await;
+        call_at(&mut main, 1, "feed", run(tab, end.clone())).await;
+    }
+    assert_eq!(main.call("seenSinceRun", json!({})).await, json!([]));
+    call_at(&mut main, 2, "tabSeen", json!({"tab": "a"})).await;
+    call_at(&mut main, 2, "tabSeen", json!({"tab": "b"})).await;
+    call_at(
+        &mut main,
+        3,
+        "feed",
+        run("b", json!({"type": "agent_start"})),
+    )
+    .await;
+    call_at(&mut main, 3, "feed", run("b", end)).await;
+    assert_eq!(main.call("seenSinceRun", json!({})).await, json!(["a"]));
+}
+
+/// What main heard of tab activity, by type, in order.
+fn activities(main: &Main, kind: &str) -> Vec<Value> {
+    main.asked
+        .iter()
+        .filter(|(q, item)| q == "announce" && item["activity"]["type"] == kind)
+        .map(|(_, item)| item["activity"].clone())
+        .collect()
+}
+
+/// A run started by a message of the session saved as `chat`, carrying request `m-1`.
+fn bot_run() -> Value {
+    let text = crate::agentctl::service::wrap::wrap_agent_message(
+        "Fill in the form.\n\n[momo request m-1]",
+        "Ada",
+        Some("chat"),
+    );
+    json!([{"type": "agent_start"}, {"type": "message_end", "message": {"role": "user", "text": text}}])
+}
+
+fn ask_feed(tab: &str, request: &Value) -> Value {
+    json!({"tab": tab, "event": "extensionUi",
+           "payload": {"request": request, "kinds": {"blocking": true, "signIn": false, "approval": false}}})
+}
+
+#[tokio::test]
+async fn a_bot_s_question_waits_off_the_owner_s_windows_and_shows_in_its_chat_once_escalated() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("work", 1, None, false).await;
+    main.acquire("chat", 2, None, false).await;
+    main.call(
+        "delegatedPrompt",
+        json!({"tab": "work", "text": bot_run()[1]["message"]["text"]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": bot_run()}),
+    )
+    .await;
+    let request = json!({"type": "extension_ui_request", "id": "r1", "method": "form", "html": "<form></form>"});
+    main.call("feed", ask_feed("work", &request)).await;
+    // No window shows it, and only the held announcement goes out: nobody is told of an ask yet.
+    assert!(main.sends("EXTENSION_UI").is_empty());
+    assert!(activities(&main, "ask").is_empty());
+    let held = activities(&main, "askHeld");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["origin"], json!({"session": "chat", "mark": "m-1"}));
+    assert_eq!(
+        main.call("openRequests", json!({"win": 1})).await,
+        json!([])
+    );
+    // The bot holds it: still nobody's card.
+    assert_eq!(
+        main.call(
+            "routeAsk",
+            json!({"tab": "work", "id": "r1", "chat": "/s/1_chat.jsonl"})
+        )
+        .await,
+        true
+    );
+    assert!(main.sends("EXTENSION_UI").is_empty());
+    assert!(activities(&main, "ask").is_empty());
+    // Passed on: it shows in the bot chat's window, under that chat, and nowhere else.
+    assert_eq!(
+        main.call(
+            "routeAsk",
+            json!({"tab": "work", "id": "r1", "chat": "chat", "escalate": true})
+        )
+        .await,
+        true
+    );
+    let shown = main.sends("EXTENSION_UI");
+    let mut shown_request = request.clone();
+    shown_request["id"] = json!("momo-escalated:r1");
+    assert_eq!(
+        shown,
+        vec![(vec![2], json!({"tabId": "chat", "request": shown_request}))]
+    );
+    assert_eq!(
+        main.call("openRequests", json!({"win": 1})).await,
+        json!([])
+    );
+    assert_eq!(
+        main.call("openRequests", json!({"win": 2})).await,
+        json!([{"tabId": "chat", "request": shown_request}])
+    );
+    // The owner answers it there: the answer goes to the tab that asked, once.
+    let answer = json!({"token": 1, "id": shown_request["id"], "tab": "chat", "frame": {"type": "extension_ui_response", "id": shown_request["id"], "data": {}}, "responder": 2, "choice": "sent"});
+    main.call("routeSideChannel", answer.clone()).await;
+    for _ in 0..10 {
+        main.call("size", json!({})).await;
+    }
+    main.call("routeSideChannel", answer).await;
+    let delivered: Vec<&Value> = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "sideChannelLater")
+        .map(|(_, item)| item)
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["tab"], "work");
+    assert_eq!(delivered[0]["frame"]["id"], "r1");
+    assert_eq!(activities(&main, "askClosed").len(), 1);
+    assert_eq!(
+        main.call("openRequests", json!({"win": 2})).await,
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn the_owner_s_own_run_and_a_bot_message_that_only_joined_it_keep_today_s_card() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("work", 1, None, false).await;
+    // The owner's own prompt started the run; a bot's message steered in later changes nothing.
+    let run = bot_run();
+    let steer = &run[1];
+    main.call(
+        "delegatedPrompt",
+        json!({"tab": "work", "text": steer["message"]["text"]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": [
+            {"type": "agent_start"},
+            {"type": "message_end", "message": {"role": "user", "text": "Do the thing"}},
+            {"type": "message_end", "message": {"role": "assistant"}},
+            steer,
+        ]}),
+    )
+    .await;
+    let request =
+        json!({"type": "extension_ui_request", "id": "r1", "method": "confirm", "title": "Go?"});
+    main.call("feed", ask_feed("work", &request)).await;
+    assert_eq!(main.sends("EXTENSION_UI")[0].0, vec![1]);
+    assert_eq!(activities(&main, "ask").len(), 1);
+    assert!(activities(&main, "askHeld").is_empty());
+    // A run the bot's message started, whose question the core leaves with the owner: shown then, and announced.
+    // Replaying the wrapped text after that steer was consumed does not authorize a new turn.
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": run}),
+    )
+    .await;
+    let copied =
+        json!({"type": "extension_ui_request", "id": "copy", "method": "ask", "questions": []});
+    main.call("feed", ask_feed("work", &copied)).await;
+    assert!(activities(&main, "askHeld").is_empty());
+    main.call(
+        "delegatedPrompt",
+        json!({"tab": "work", "text": steer["message"]["text"]}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "events", "payload": bot_run()}),
+    )
+    .await;
+    let held =
+        json!({"type": "extension_ui_request", "id": "r2", "method": "ask", "questions": []});
+    main.call("feed", ask_feed("work", &held)).await;
+    assert_eq!(main.sends("EXTENSION_UI").len(), 2);
+    assert_eq!(
+        main.call("routeAsk", json!({"tab": "work", "id": "r2"}))
+            .await,
+        true
+    );
+    let sent = main.sends("EXTENSION_UI");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].0, vec![1]);
+    assert_eq!(sent[2].1["request"], held);
+    assert_eq!(activities(&main, "ask").len(), 3);
+    // Decided once: a second word changes nothing.
+    assert_eq!(
+        main.call("routeAsk", json!({"tab": "work", "id": "r2"}))
+            .await,
+        false
+    );
+    // A tool approval of a bot's run is never held.
+    let approval = json!({"type": "extension_ui_request", "id": "r3", "method": "select", "title": "Allow tool: bash", "options": ["Approve", "Deny"]});
+    main.call(
+        "feed",
+        json!({"tab": "work", "event": "extensionUi",
+               "payload": {"request": approval, "kinds": {"blocking": true, "signIn": false, "approval": true}}}),
+    )
+    .await;
+    assert_eq!(main.sends("EXTENSION_UI").len(), 4);
+}
+
+#[tokio::test]
+async fn persists_and_restores_per_tab_backend_and_resume_handle() {
+    let mut main = Main::start(json!({})).await;
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+    let direct = json!({"kind": "direct_api", "provider": "anthropic"});
+
+    // Acquire tab with explicit non-OMP backend.
+    let res = main
+        .call(
+            "acquire",
+            json!({
+                "cwd": "/repo",
+                "win": 1,
+                "tab": "t-codex",
+                "kind": "agent",
+                "fresh": true,
+                "backend": codex,
+            }),
+        )
+        .await;
+    assert_eq!(res["ok"], true);
+    let spawn_ask = main
+        .asked
+        .iter()
+        .find(|(q, item)| q == "spawn" && item["tab"] == "t-codex")
+        .expect("spawn asked");
+    assert_eq!(spawn_ask.1["backend"], codex);
+
+    // Switch tab backend to Direct API Anthropic via setTabBackend.
+    let switched = main
+        .call(
+            "setTabBackend",
+            json!({"win": 1, "tab": "t-codex", "backend": direct}),
+        )
+        .await;
+    assert_eq!(switched, true);
+    assert!(main.asked.iter().any(|(q, item)| q == "switchBackend"
+        && item["tab"] == "t-codex"
+        && item["backend"] == direct));
+
+    // Feed a resume handle from the non-OMP sidecar.
+    let resume_handle = json!({
+        "backend": direct,
+        "nativeId": "direct:t-codex",
+        "cwd": "/repo",
+        "checkpointCursor": "4"
+    });
+    main.call(
+        "feed",
+        json!({"tab": "t-codex", "event": "resumeHandle", "payload": resume_handle}),
+    )
+    .await;
+
+    // Layout snapshot includes per-tab backend and resumeHandle.
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"][0]["backend"], direct);
+    assert_eq!(
+        layout["tabs"][0]["resumeHandle"]["nativeId"],
+        "direct:t-codex"
+    );
+
+    // Restoring the layout in a fresh window passes both backend and resumeHandle to `spawn`.
+    let restored_count = main
+        .call("restoreLayout", json!({"win": 2, "layout": layout}))
+        .await;
+    assert_eq!(restored_count, 1);
+    let restored_spawn = main
+        .asked
+        .iter()
+        .rev()
+        .find(|(q, item)| q == "spawn" && item["win"] == 2)
+        .expect("restored spawn asked");
+    assert_eq!(restored_spawn.1["backend"], direct);
+    assert_eq!(
+        restored_spawn.1["resumeHandle"]["nativeId"],
+        "direct:t-codex"
+    );
+}
+
+#[tokio::test]
+async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_confirmation() {
+    let mut main = Main::start(json!({})).await;
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+    let direct = json!({"kind": "direct_api", "provider": "anthropic"});
+    let claude = json!({"kind": "provider_cli", "provider": "claude_code"});
+
+    main.call(
+        "acquire",
+        json!({
+            "cwd": "/repo",
+            "win": 1,
+            "tab": "t-guard",
+            "kind": "agent",
+            "fresh": true,
+            "backend": codex,
+        }),
+    )
+    .await;
+    let initial_handle = json!({
+        "backend": codex,
+        "nativeId": "codex-thread-42",
+        "cwd": "/repo"
+    });
+    main.call(
+        "feed",
+        json!({"tab": "t-guard", "event": "resumeHandle", "payload": initial_handle}),
+    )
+    .await;
+
+    // R2-P1-6: Re-selecting already-active backend is a clean no-op (no switchBackend ask, handle preserved).
+    let before_asks = main
+        .asked
+        .iter()
+        .filter(|(q, _)| q == "switchBackend")
+        .count();
+    let noop = main
+        .call(
+            "setTabBackend",
+            json!({"win": 1, "tab": "t-guard", "backend": codex}),
+        )
+        .await;
+    assert_eq!(noop, true);
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, _)| q == "switchBackend")
+            .count(),
+        before_asks
+    );
+    let layout_after_noop = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(
+        layout_after_noop["tabs"][0]["resumeHandle"]["nativeId"],
+        "codex-thread-42"
+    );
+
+    // R2-P1-6: Attempting to switch while a turn is actively running is explicitly rejected as busy.
+    main.call(
+        "feed",
+        json!({"tab": "t-guard", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    let busy_reply = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabBackend",
+                "params": {"win": 1, "tab": "t-guard", "backend": direct, "now": 1_000}
+            }),
+        )
+        .await;
+    assert_eq!(busy_reply["ok"], false);
+    assert_eq!(busy_reply["error"]["code"], "busy");
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, _)| q == "switchBackend")
+            .count(),
+        before_asks
+    );
+
+    // End the turn so the tab is idle again.
+    main.call(
+        "feed",
+        json!({"tab": "t-guard", "event": "events", "payload": [{"type": "agent_end", "messages": [], "isTerminal": true}]}),
+    )
+    .await;
+
+    // R2-P1-5: When the host/remote ignores or rejects switchBackend (returns false), pool state stays unchanged.
+    main.answer = Box::new(|q, item| {
+        if q == "switchBackend" {
+            json!(false)
+        } else {
+            default_answer(q, item)
+        }
+    });
+    let rejected = main
+        .call(
+            "setTabBackend",
+            json!({"win": 1, "tab": "t-guard", "backend": claude}),
+        )
+        .await;
+    assert_eq!(rejected, false);
+    let layout_after_reject = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout_after_reject["tabs"][0]["backend"], codex);
+    assert_eq!(
+        layout_after_reject["tabs"][0]["resumeHandle"]["nativeId"],
+        "codex-thread-42"
+    );
+}

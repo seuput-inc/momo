@@ -1,0 +1,3143 @@
+//! Backend-neutral [`AgentAdapter`] dispatch helper for [`super::lane::Lane`].
+//!
+//! Legacy tabs (`backend == BackendId::Omp`) keep the full OMP sidecar/gui-bridge path in `lane.rs`
+//! with zero behavior change. Tabs configured for a **Provider CLI** (`claude_code`, `codex`,
+//! `antigravity`) or **Direct LLM API** (`anthropic`, `openai`, `openrouter`, `openai_compatible`)
+//! run through this module via [`AdapterRegistry`], emitting normalized `sidecar.agentEvent`
+//! payloads and persisting [`ResumeHandle`] across `sidecar.sleep` / `sidecar.wake`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use serde_json::{Value, json};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+use crate::agent::{
+    AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
+    AgentSession, BackendId, DirectApiConfig, ResumeHandle, SessionSpec, TurnAttachment,
+    TurnFinishReason, TurnInput,
+};
+use crate::server::Fault;
+
+/// Live non-OMP session running inside a tab lane.
+pub(super) struct ActiveAgent {
+    pub adapter: Arc<dyn AgentAdapter>,
+    pub session: Arc<AsyncMutex<AgentSession>>,
+    pub pid: Option<u32>,
+    pub capabilities: AgentCapabilities,
+    pub streaming: Arc<AtomicBool>,
+}
+
+/// Result delivered back to the lane once `AgentAdapter::start` or `resume` finishes.
+pub(super) struct StartedAgent {
+    pub adapter: Arc<dyn AgentAdapter>,
+    pub session: AgentSession,
+    pub events: Option<AgentEventStream>,
+    pub history: Vec<Value>,
+}
+
+/// Result of calling `AgentAdapter::hibernate` when a non-OMP lane enters `asleep`.
+#[derive(Debug)]
+pub(super) struct HibernatedAgent {
+    pub handle: ResumeHandle,
+}
+
+/// Result of dispatching a stock RPC command against a non-OMP [`AgentBackend`].
+pub(super) enum DispatchOutcome {
+    /// Answered synchronously (e.g. `get_state`, `get_transcript_page`).
+    Immediate(Value),
+    /// Executed asynchronously; the spawned task will deliver [`super::lane::Msg::AgentCommandDone`].
+    Deferred,
+}
+
+#[derive(Debug, Clone)]
+struct PendingBridgeToolCall {
+    call_id: String,
+    name: String,
+    initial_args: Value,
+    raw_args: String,
+}
+
+impl PendingBridgeToolCall {
+    fn finalized_arguments(&self) -> Value {
+        if !self.raw_args.trim().is_empty() {
+            match serde_json::from_str::<Value>(&self.raw_args) {
+                Ok(parsed) => parsed,
+                Err(_) => json!({ "_raw": self.raw_args }),
+            }
+        } else {
+            self.initial_args.clone()
+        }
+    }
+}
+
+/// Stateful translator mapping normalized non-OMP [`AgentEvent`]s into the standard stock
+/// `AgentSessionEvent` transcript frames (`sidecar.frame`) consumed by `main` and the renderer,
+/// while maintaining stable per-entry `entryId`s and paginated transcript history for hydration.
+#[derive(Default)]
+pub(super) struct AgentTranscriptBridge {
+    turn_seq: u64,
+    turn_active: bool,
+    assistant_started: bool,
+    message_id: String,
+    assistant_entry_id: String,
+    timestamp_ms: u64,
+    model: Option<String>,
+    text: String,
+    thinking: String,
+    thinking_index: Option<u32>,
+    text_index: Option<u32>,
+    tool_calls: Vec<PendingBridgeToolCall>,
+    tool_names: HashMap<String, String>,
+    turn_messages: Vec<Value>,
+    history: Vec<Value>,
+    next_entry_seq: u64,
+    version: u64,
+}
+
+impl AgentTranscriptBridge {
+    pub(super) fn reset(&mut self) {
+        self.turn_active = false;
+        self.assistant_started = false;
+        self.message_id.clear();
+        self.assistant_entry_id.clear();
+        self.timestamp_ms = 0;
+        self.text.clear();
+        self.thinking.clear();
+        self.thinking_index = None;
+        self.text_index = None;
+        self.tool_calls.clear();
+        self.tool_names.clear();
+        self.turn_messages.clear();
+    }
+
+    fn alloc_entry_id(&mut self, session_scope: &str) -> String {
+        self.next_entry_seq += 1;
+        format!("{session_scope}:e-{}", self.next_entry_seq)
+    }
+
+    fn commit_entry(&mut self, entry: Value) {
+        self.history.push(entry);
+        self.version += 1;
+    }
+
+    /// Seeds transcript history from persisted adapter messages (e.g. Direct API journal resume)
+    /// when the in-memory transcript is empty, assigning deterministic per-entry `entryId`s.
+    pub(super) fn hydrate_history(&mut self, session_scope: &str, messages: Vec<Value>) {
+        if !self.history.is_empty() || messages.is_empty() {
+            return;
+        }
+        for mut msg in messages {
+            if msg.get("entryId").and_then(Value::as_str).is_none() {
+                let entry_id = self.alloc_entry_id(session_scope);
+                if let Some(obj) = msg.as_object_mut() {
+                    obj.insert("entryId".to_owned(), Value::String(entry_id));
+                }
+            }
+            self.history.push(msg);
+        }
+        self.version += 1;
+    }
+
+    /// Records a submitted user turn into the lane's transcript history with a stable `entryId`.
+    pub(super) fn record_user_message(
+        &mut self,
+        session_scope: &str,
+        text: &str,
+        attachments: &[TurnAttachment],
+        now_ms: u64,
+    ) -> String {
+        let entry_id = self.alloc_entry_id(session_scope);
+        let content = if attachments.is_empty() {
+            json!([{ "type": "text", "text": text }])
+        } else {
+            let mut blocks = Vec::new();
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+            for att in attachments {
+                if att.mime_type.starts_with("image/")
+                    && let Some(data) = &att.data_base64
+                {
+                    blocks.push(json!({
+                        "type": "image",
+                        "data": data,
+                        "mimeType": att.mime_type,
+                    }));
+                } else {
+                    blocks.push(json!({
+                        "type": "text",
+                        "text": format!("[Attachment: {} ({})]", att.name, att.mime_type),
+                    }));
+                }
+            }
+            Value::Array(blocks)
+        };
+        self.commit_entry(json!({
+            "role": "user",
+            "entryId": entry_id,
+            "content": content,
+            "timestamp": now_ms,
+        }));
+        entry_id
+    }
+
+    /// Serves stock-compatible `get_transcript_page` pagination over the committed transcript.
+    pub(super) fn transcript_page(&self, request: &Value) -> Result<Value, Fault> {
+        let version = format!("agent-v{}", self.version);
+        let total = self.history.len();
+        let cursor = request.get("cursor").and_then(Value::as_str);
+        let (back, offset) = match cursor {
+            None => (request.get("fromEnd") == Some(&Value::Bool(true)), None),
+            Some(raw) => {
+                let stale = || {
+                    Fault::new(
+                        "stale_cursor",
+                        "The non-OMP transcript has changed since this cursor was issued.",
+                    )
+                };
+                let mut parts = raw.split(':');
+                if parts.next() != Some(version.as_str()) {
+                    return Err(stale());
+                }
+                let back = match parts.next() {
+                    Some("b") => true,
+                    Some("f") => false,
+                    _ => return Err(stale()),
+                };
+                let offset = parts
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .ok_or_else(stale)?;
+                if parts.next().is_some() || offset > total {
+                    return Err(stale());
+                }
+                (back, Some(offset))
+            }
+        };
+
+        if cursor.is_none()
+            && back
+            && request.get("ifVersion").and_then(Value::as_str) == Some(version.as_str())
+        {
+            return Ok(json!({
+                "version": version,
+                "unchanged": true,
+                "totalMessages": total,
+                "messages": [],
+            }));
+        }
+
+        let offset = offset.unwrap_or(if back { total } else { 0 });
+        let limit = request
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(100)
+            .clamp(1, 256) as usize;
+        let (start, end) = if back {
+            (offset.saturating_sub(limit), offset)
+        } else {
+            (offset, total.min(offset + limit))
+        };
+
+        let messages = self.history[start..end].to_vec();
+        let mut page = json!({
+            "version": version,
+            "totalMessages": total,
+            "startIndex": start,
+            "messages": messages,
+        });
+        if back && start > 0 {
+            page["prevCursor"] = json!(format!("{version}:b:{start}"));
+        }
+        if !back && end < total {
+            page["nextCursor"] = json!(format!("{version}:f:{end}"));
+        }
+        Ok(page)
+    }
+
+    pub(super) fn all_messages(&self) -> Vec<Value> {
+        self.history.clone()
+    }
+
+    fn start_turn(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
+        self.reset();
+        self.turn_seq += 1;
+        self.turn_active = true;
+        self.timestamp_ms = now_ms;
+        self.message_id = format!("agent-{backend}-{}", self.turn_seq);
+        out.push(json!({ "type": "agent_start", "sessionId": session_id }));
+        out.push(json!({ "type": "turn_start" }));
+    }
+
+    /// Lightweight message metadata envelope sent on incremental `message_update` deltas (omits
+    /// `content` so `createLinkEventDecoder` advances blocks in O(|delta|) without re-serializing
+    /// the entire accumulated message on every token).
+    fn build_delta_envelope(&self) -> Value {
+        let mut msg = json!({
+            "role": "assistant",
+            "timestamp": self.timestamp_ms,
+        });
+        if let Some(model) = &self.model {
+            msg["model"] = json!(model);
+        }
+        msg
+    }
+
+    fn build_assistant_message(&self, stop_reason: Option<&str>) -> Value {
+        let mut content = Vec::new();
+        if !self.thinking.is_empty() {
+            content.push(json!({
+                "type": "thinking",
+                "thinking": self.thinking,
+            }));
+        }
+        if !self.text.is_empty() {
+            content.push(json!({
+                "type": "text",
+                "text": self.text,
+            }));
+        }
+        for call in &self.tool_calls {
+            content.push(json!({
+                "type": "toolCall",
+                "id": call.call_id,
+                "name": call.name,
+                "arguments": call.finalized_arguments(),
+            }));
+        }
+        let mut msg = json!({
+            "role": "assistant",
+            "content": content,
+            "timestamp": self.timestamp_ms,
+        });
+        if !self.assistant_entry_id.is_empty() {
+            msg["entryId"] = json!(self.assistant_entry_id);
+        }
+        if let Some(model) = &self.model {
+            msg["model"] = json!(model);
+        }
+        if let Some(reason) = stop_reason {
+            msg["stopReason"] = json!(reason);
+        }
+        msg
+    }
+
+    fn ensure_assistant_started(
+        &mut self,
+        backend: BackendId,
+        session_id: &str,
+        now_ms: u64,
+        out: &mut Vec<Value>,
+    ) {
+        if !self.turn_active {
+            self.start_turn(backend, session_id, now_ms, out);
+        }
+        if !self.assistant_started {
+            self.assistant_started = true;
+            if self.timestamp_ms == 0 {
+                self.timestamp_ms = now_ms;
+            }
+            if self.assistant_entry_id.is_empty() {
+                self.assistant_entry_id = self.alloc_entry_id(session_id);
+            }
+            out.push(json!({
+                "type": "message_start",
+                "messageId": self.message_id,
+                "message": self.build_assistant_message(None),
+            }));
+        }
+    }
+
+    fn resolve_thinking_index(&mut self, block_index: Option<u32>) -> u32 {
+        if let Some(idx) = block_index {
+            if self.text_index == Some(idx) {
+                if let Some(existing) = self.thinking_index {
+                    return existing;
+                }
+                let distinct = idx.saturating_add(1);
+                self.thinking_index = Some(distinct);
+                return distinct;
+            }
+            self.thinking_index = Some(idx);
+            idx
+        } else if let Some(idx) = self.thinking_index {
+            idx
+        } else {
+            let idx = if self.text_index == Some(0) { 1 } else { 0 };
+            self.thinking_index = Some(idx);
+            idx
+        }
+    }
+
+    fn resolve_text_index(&mut self, block_index: Option<u32>) -> u32 {
+        if let Some(idx) = block_index {
+            if self.thinking_index == Some(idx) {
+                if let Some(existing) = self.text_index {
+                    return existing;
+                }
+                let distinct = idx.saturating_add(1);
+                self.text_index = Some(distinct);
+                return distinct;
+            }
+            self.text_index = Some(idx);
+            idx
+        } else if let Some(idx) = self.text_index {
+            idx
+        } else {
+            let idx = if self.thinking_index == Some(0) { 1 } else { 0 };
+            self.text_index = Some(idx);
+            idx
+        }
+    }
+
+    pub(super) fn translate(
+        &mut self,
+        backend: BackendId,
+        event: &AgentEvent,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Vec<Value> {
+        let mut frames = Vec::new();
+        match event {
+            AgentEvent::TurnStarted { model, .. } => {
+                if let Some(m) = model {
+                    self.model = Some(m.clone());
+                }
+                self.start_turn(backend, session_id, now_ms, &mut frames);
+            }
+            AgentEvent::TextDelta { text, block_index } => {
+                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                self.text.push_str(text);
+                let content_index = self.resolve_text_index(*block_index);
+                frames.push(json!({
+                    "type": "message_update",
+                    "messageId": self.message_id,
+                    "message": self.build_delta_envelope(),
+                    "assistantMessageEvent": {
+                        "type": "text_delta",
+                        "contentIndex": content_index,
+                        "delta": text,
+                    }
+                }));
+            }
+            AgentEvent::ThinkingDelta { text, block_index } => {
+                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                self.thinking.push_str(text);
+                let content_index = self.resolve_thinking_index(*block_index);
+                frames.push(json!({
+                    "type": "message_update",
+                    "messageId": self.message_id,
+                    "message": self.build_delta_envelope(),
+                    "assistantMessageEvent": {
+                        "type": "thinking_delta",
+                        "contentIndex": content_index,
+                        "delta": text,
+                    }
+                }));
+            }
+            AgentEvent::ToolCallStarted {
+                call_id,
+                name,
+                arguments,
+            } => {
+                self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                let args = arguments
+                    .as_deref()
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                self.tool_names.insert(call_id.clone(), name.clone());
+                if let Some(existing) = self.tool_calls.iter_mut().find(|c| c.call_id == *call_id) {
+                    existing.name.clone_from(name);
+                    if !args.as_object().is_none_or(serde_json::Map::is_empty) {
+                        existing.initial_args = args.clone();
+                    }
+                } else {
+                    self.tool_calls.push(PendingBridgeToolCall {
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        initial_args: args.clone(),
+                        raw_args: String::new(),
+                    });
+                }
+                frames.push(json!({
+                    "type": "tool_execution_start",
+                    "toolCallId": call_id,
+                    "toolName": name,
+                    "args": args,
+                }));
+            }
+            AgentEvent::ToolCallDelta {
+                call_id,
+                arguments_delta,
+                output_delta,
+            } => {
+                if let Some(arg_delta) = arguments_delta {
+                    self.ensure_assistant_started(backend, session_id, now_ms, &mut frames);
+                    if let Some(existing) =
+                        self.tool_calls.iter_mut().find(|c| c.call_id == *call_id)
+                    {
+                        existing.raw_args.push_str(arg_delta);
+                    } else {
+                        let name = self
+                            .tool_names
+                            .get(call_id)
+                            .cloned()
+                            .unwrap_or_else(|| "tool".to_owned());
+                        self.tool_calls.push(PendingBridgeToolCall {
+                            call_id: call_id.clone(),
+                            name,
+                            initial_args: json!({}),
+                            raw_args: arg_delta.clone(),
+                        });
+                    }
+                }
+                if let Some(delta) = output_delta {
+                    let tool_name = self
+                        .tool_names
+                        .get(call_id)
+                        .cloned()
+                        .unwrap_or_else(|| "tool".to_owned());
+                    let current_args = self
+                        .tool_calls
+                        .iter()
+                        .find(|c| c.call_id == *call_id)
+                        .map_or_else(|| json!({}), PendingBridgeToolCall::finalized_arguments);
+                    frames.push(json!({
+                        "type": "tool_execution_update",
+                        "toolCallId": call_id,
+                        "toolName": tool_name,
+                        "args": current_args,
+                        "partialResult": {
+                            "content": [{ "type": "text", "text": delta }],
+                        },
+                    }));
+                }
+            }
+            AgentEvent::ToolCallFinished {
+                call_id,
+                name,
+                output,
+                is_error,
+            } => {
+                let tool_name = name
+                    .clone()
+                    .or_else(|| self.tool_names.get(call_id).cloned())
+                    .unwrap_or_else(|| "tool".to_owned());
+                let text = output.clone().unwrap_or_default();
+                let result = json!({
+                    "content": [{ "type": "text", "text": text }],
+                });
+                frames.push(json!({
+                    "type": "tool_execution_end",
+                    "toolCallId": call_id,
+                    "toolName": tool_name,
+                    "result": result,
+                    "isError": is_error,
+                }));
+                let entry_id = self.alloc_entry_id(session_id);
+                self.turn_messages.push(json!({
+                    "role": "toolResult",
+                    "entryId": entry_id,
+                    "toolCallId": call_id,
+                    "toolName": tool_name,
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": is_error,
+                    "timestamp": now_ms,
+                }));
+            }
+            AgentEvent::ApprovalRequested { summary, .. } => {
+                frames.push(json!({
+                    "type": "notice",
+                    "level": "warning",
+                    "message": summary,
+                    "source": "approval",
+                }));
+            }
+            AgentEvent::Error { code, message, .. } => {
+                frames.push(json!({
+                    "type": "notice",
+                    "level": "error",
+                    "message": message,
+                    "source": code,
+                }));
+            }
+            AgentEvent::TurnFinished { reason, .. } => {
+                let stop_reason = match reason {
+                    TurnFinishReason::Completed => "stop",
+                    TurnFinishReason::Interrupted => "aborted",
+                    TurnFinishReason::MaxTokens => "length",
+                    TurnFinishReason::ToolUse => "toolUse",
+                    TurnFinishReason::Error => "error",
+                    TurnFinishReason::Unknown => "stop",
+                };
+                if self.assistant_started {
+                    let final_msg = self.build_assistant_message(Some(stop_reason));
+                    frames.push(json!({
+                        "type": "message_end",
+                        "messageId": self.message_id,
+                        "message": final_msg,
+                    }));
+                    let mut committed = Vec::with_capacity(self.turn_messages.len() + 1);
+                    committed.push(final_msg.clone());
+                    committed.append(&mut self.turn_messages);
+                    for entry in &committed {
+                        self.commit_entry(entry.clone());
+                    }
+                    frames.push(json!({
+                        "type": "turn_end",
+                        "message": final_msg,
+                    }));
+                    frames.push(json!({
+                        "type": "agent_end",
+                        "messages": committed,
+                        "isTerminal": true,
+                    }));
+                } else {
+                    if self.turn_active {
+                        frames.push(json!({ "type": "turn_end" }));
+                    }
+                    let committed = std::mem::take(&mut self.turn_messages);
+                    for entry in &committed {
+                        self.commit_entry(entry.clone());
+                    }
+                    frames.push(json!({
+                        "type": "agent_end",
+                        "messages": committed,
+                        "isTerminal": true,
+                    }));
+                }
+                self.reset();
+            }
+            AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
+        }
+        frames
+    }
+}
+
+fn parse_turn_attachments(parsed: &Value) -> Result<Vec<TurnAttachment>, Fault> {
+    let mut attachments = Vec::new();
+    if let Some(images) = parsed.get("images")
+        && !images.is_null()
+    {
+        let Some(items) = images.as_array() else {
+            return Err(Fault::new(
+                "invalid_params",
+                "`images` must be an array of image content objects",
+            ));
+        };
+        for (idx, item) in items.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                return Err(Fault::new(
+                    "invalid_params",
+                    format!("image attachment at index {idx} must be an object"),
+                ));
+            };
+            let mime = obj
+                .get("mimeType")
+                .or_else(|| obj.get("mime_type"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("image/png")
+                .to_owned();
+            let data = obj
+                .get("data")
+                .or_else(|| obj.get("dataBase64"))
+                .or_else(|| obj.get("data_base64"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if data.is_none() {
+                return Err(Fault::new(
+                    "unsupported_capability",
+                    format!("Image attachment `{mime}` is missing inline base64 data"),
+                ));
+            }
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("image-{}", idx + 1), str::to_owned);
+            attachments.push(TurnAttachment {
+                name,
+                mime_type: mime,
+                path: None,
+                data_base64: data,
+            });
+        }
+    }
+    if let Some(raw_attachments) = parsed.get("attachments")
+        && !raw_attachments.is_null()
+    {
+        let Some(items) = raw_attachments.as_array() else {
+            return Err(Fault::new(
+                "invalid_params",
+                "`attachments` must be an array",
+            ));
+        };
+        for (idx, item) in items.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                return Err(Fault::new(
+                    "invalid_params",
+                    format!("attachment at index {idx} must be an object"),
+                ));
+            };
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("attachment-{}", idx + 1), str::to_owned);
+            let mime_type = obj
+                .get("mimeType")
+                .or_else(|| obj.get("mime_type"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let data_base64 = obj
+                .get("dataBase64")
+                .or_else(|| obj.get("data_base64"))
+                .or_else(|| obj.get("data"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if path.is_none() && data_base64.is_none() {
+                return Err(Fault::new(
+                    "unsupported_capability",
+                    format!("Attachment `{name}` ({mime_type}) has neither inline data nor path"),
+                ));
+            }
+            attachments.push(TurnAttachment {
+                name,
+                mime_type,
+                path,
+                data_base64,
+            });
+        }
+    }
+    Ok(attachments)
+}
+
+#[derive(Default)]
+struct TurnGenState {
+    turn_gen: u64,
+    active_turn_in_flight: bool,
+    active_turn_id: Option<String>,
+    superseded_turns: u64,
+    turn_id_generations: HashMap<String, u64>,
+}
+
+impl TurnGenState {
+    fn record_turn_id_gen(&mut self, turn_id: String, turn_gen: u64) {
+        if self.turn_id_generations.len() >= 64
+            && let Some(oldest_key) = self
+                .turn_id_generations
+                .iter()
+                .min_by_key(|(_, g)| **g)
+                .map(|(k, _)| k.clone())
+        {
+            self.turn_id_generations.remove(&oldest_key);
+        }
+        self.turn_id_generations.insert(turn_id, turn_gen);
+    }
+
+    fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
+        if self.active_turn_in_flight {
+            self.superseded_turns += 1;
+        }
+        self.turn_gen += 1;
+        let turn_gen = self.turn_gen;
+        let turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
+        self.active_turn_in_flight = true;
+        self.active_turn_id = Some(turn_id.clone());
+        self.record_turn_id_gen(turn_id.clone(), turn_gen);
+        (turn_gen, turn_id)
+    }
+
+    fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
+        if matches!(event, AgentEvent::SessionStateChanged { .. }) {
+            return true;
+        }
+        if let Some(gen_id) = msg_turn_gen {
+            if gen_id != self.turn_gen {
+                return false;
+            }
+            return match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    if !self.active_turn_in_flight {
+                        return false;
+                    }
+                    if let Some(id) = turn_id {
+                        self.record_turn_id_gen(id.clone(), gen_id);
+                    }
+                    true
+                }
+                AgentEvent::TurnFinished { .. } => {
+                    if !self.active_turn_in_flight {
+                        return false;
+                    }
+                    self.active_turn_in_flight = false;
+                    true
+                }
+                _ => true,
+            };
+        }
+        match event {
+            AgentEvent::TurnStarted { turn_id, .. } => {
+                // Never mis-stamp a late `TurnStarted` from a superseded/previous turn with the
+                // current generation.
+                if let Some(id) = turn_id
+                    && let Some(&recorded_gen) = self.turn_id_generations.get(id)
+                    && recorded_gen < self.turn_gen
+                {
+                    return false;
+                }
+                if self.superseded_turns > 0 && turn_id.as_deref() != self.active_turn_id.as_deref()
+                {
+                    return false;
+                }
+                if !self.active_turn_in_flight {
+                    if self.turn_gen > 0 {
+                        return false;
+                    }
+                    self.turn_gen += 1;
+                    self.active_turn_in_flight = true;
+                    self.active_turn_id = turn_id.clone();
+                }
+                if let Some(id) = turn_id {
+                    self.record_turn_id_gen(id.clone(), self.turn_gen);
+                }
+                true
+            }
+            AgentEvent::TurnFinished { turn_id, .. } => {
+                if let Some(id) = turn_id {
+                    if let Some(&recorded_gen) = self.turn_id_generations.get(id) {
+                        if recorded_gen < self.turn_gen {
+                            self.superseded_turns = self.superseded_turns.saturating_sub(1);
+                            return false;
+                        }
+                    } else if self.superseded_turns > 0
+                        && self
+                            .active_turn_id
+                            .as_deref()
+                            .is_some_and(|current| current != id.as_str())
+                    {
+                        self.superseded_turns -= 1;
+                        return false;
+                    }
+                } else if self.superseded_turns > 0 {
+                    self.superseded_turns -= 1;
+                    return false;
+                }
+                if !self.active_turn_in_flight && self.turn_gen > 0 {
+                    return false;
+                }
+                self.active_turn_in_flight = false;
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
+/// Per-lane multi-backend state held alongside the legacy OMP fields.
+pub(super) struct AgentBackend {
+    pub backend: BackendId,
+    pub model: Option<String>,
+    pub direct_api: Option<DirectApiConfig>,
+    pub resume_handle: Option<ResumeHandle>,
+    pub active: Option<ActiveAgent>,
+    pub registry: Option<Arc<AdapterRegistry>>,
+    pub transcript: AgentTranscriptBridge,
+    /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
+    /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
+    turn_state: Arc<StdMutex<TurnGenState>>,
+}
+
+impl AgentBackend {
+    pub(super) fn new(
+        backend: BackendId,
+        model: Option<String>,
+        direct_api: Option<DirectApiConfig>,
+        resume_handle: Option<ResumeHandle>,
+    ) -> Self {
+        Self {
+            backend,
+            model,
+            direct_api,
+            resume_handle,
+            active: None,
+            registry: None,
+            transcript: AgentTranscriptBridge::default(),
+            turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
+        }
+    }
+
+    pub(super) fn begin_turn(&mut self, requested_turn_id: Option<String>) -> (u64, String) {
+        self.turn_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .begin_turn(requested_turn_id)
+    }
+
+    fn current_turn_gen(&self) -> u64 {
+        self.turn_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .turn_gen
+    }
+
+    #[cfg(test)]
+    fn active_turn_in_flight(&self) -> bool {
+        self.turn_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_turn_in_flight
+    }
+
+    /// Gates incoming non-OMP [`AgentEvent`]s by per-turn generation so a delayed start, delta,
+    /// or completion from an earlier turn cannot mis-stamp, corrupt, or terminate a newly started
+    /// turn.
+    pub(super) fn accept_event(&mut self, msg_turn_gen: Option<u64>, event: &AgentEvent) -> bool {
+        self.turn_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .accept_event(msg_turn_gen, event)
+    }
+
+    pub(super) fn translate_event(
+        &mut self,
+        event: &AgentEvent,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Vec<Value> {
+        self.transcript
+            .translate(self.backend, event, session_id, now_ms)
+    }
+
+    pub(super) fn is_omp(&self) -> bool {
+        self.backend == BackendId::Omp
+    }
+
+    pub(super) fn effective_registry(&self) -> Arc<AdapterRegistry> {
+        self.registry
+            .clone()
+            .unwrap_or_else(|| Arc::clone(crate::agent::ipc::shared_service().registry()))
+    }
+
+    pub(super) fn build_spec(&self, tab: &str, cwd: &str) -> SessionSpec {
+        let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+        spec.model = self.model.clone();
+        spec.api_config = self.direct_api.clone();
+        spec.resume = self.resume_handle.clone();
+        spec
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.streaming.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.active.as_ref().and_then(|a| a.pid)
+    }
+
+    /// Launches or resumes the configured non-OMP adapter on a background tokio task.
+    pub(super) fn spawn_start(
+        &self,
+        tab: String,
+        cwd: String,
+        generation: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+    ) {
+        let registry = self.effective_registry();
+        let backend = self.backend;
+        let spec = self.build_spec(&tab, &cwd);
+        let resume_handle = self.resume_handle.clone();
+
+        tokio::spawn(async move {
+            let result = async {
+                let Some(adapter) = registry.get(backend) else {
+                    return Err(Fault::new(
+                        "no_matching_backend",
+                        format!("Agent backend `{backend}` is not registered"),
+                    ));
+                };
+                let mut session = match resume_handle {
+                    Some(handle) if handle.backend == backend => adapter.resume(handle, spec).await,
+                    _ => adapter.start(spec).await,
+                }
+                .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                let history = adapter.session_messages(&session).await;
+                let events = session.take_events();
+                Ok(StartedAgent {
+                    adapter,
+                    session,
+                    events,
+                    history,
+                })
+            }
+            .await;
+
+            let _ = inbox.send(super::lane::Msg::AgentStarted { generation, result });
+        });
+    }
+
+    /// Translates an incoming stock RPC command JSON frame into an [`AgentAdapter`] call.
+    ///
+    /// Returns [`DispatchOutcome::Immediate`] for synchronous queries like `get_state` and
+    /// `get_transcript_page`, or spawns asynchronous turn/steer/abort operations and delivers
+    /// their real success or failure (including spawn/auth errors) via
+    /// [`super::lane::Msg::AgentCommandDone`] and terminal [`AgentEvent::Error`] /
+    /// [`AgentEvent::TurnFinished`] events.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_command(
+        &mut self,
+        raw_json: &str,
+        tab: &str,
+        cwd: &str,
+        seq: u64,
+        generation: u64,
+        now_ms: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+        reply: &mut Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+    ) -> Result<DispatchOutcome, Fault> {
+        let parsed: Value = serde_json::from_str(raw_json)
+            .map_err(|error| Fault::new("invalid_params", error.to_string()))?;
+        let command = parsed
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let req_id = parsed
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("gui-{seq}"), str::to_owned);
+
+        match command {
+            "get_state" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": "get_state",
+                "success": true,
+                "data": {
+                    "sessionId": self.resume_handle.as_ref().map(|h| h.native_id.as_str()).unwrap_or(tab),
+                    "sessionFile": self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
+                    "cwd": cwd,
+                    "backend": self.backend,
+                    "pid": self.pid(),
+                    "capabilities": self.active.as_ref().map(|a| &a.capabilities),
+                    "isStreaming": self.is_streaming(),
+                    "model": self.model,
+                }
+            }))),
+            "get_transcript_page" => {
+                let page = self.transcript.transcript_page(&parsed)?;
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": "get_transcript_page",
+                    "success": true,
+                    "data": page,
+                })))
+            }
+            "get_transcript" | "get_messages" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": command,
+                "success": true,
+                "data": {
+                    "messages": self.transcript.all_messages(),
+                },
+            }))),
+            "prompt" => {
+                let (adapter, session, streaming) = {
+                    let active = self.active.as_ref().ok_or_else(|| {
+                        Fault::new("sidecar_disconnected", "Agent backend is not started")
+                    })?;
+                    (
+                        Arc::clone(&active.adapter),
+                        Arc::clone(&active.session),
+                        Arc::clone(&active.streaming),
+                    )
+                };
+                let text = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let attachments = parse_turn_attachments(&parsed)?;
+                if !attachments.is_empty()
+                    && self.backend.kind() == crate::agent::BackendKind::ProviderCli
+                {
+                    return Err(Fault::new(
+                        "unsupported_capability",
+                        format!(
+                            "Attachments are not supported by Provider CLI backend `{}`",
+                            self.backend
+                        ),
+                    ));
+                }
+                let requested_turn_id = parsed
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let (turn_gen, turn_id) = self.begin_turn(requested_turn_id);
+                let session_scope = self
+                    .resume_handle
+                    .as_ref()
+                    .map_or(tab, |h| h.native_id.as_str())
+                    .to_owned();
+                self.transcript
+                    .record_user_message(&session_scope, &text, &attachments, now_ms);
+                streaming.store(true, Ordering::Relaxed);
+
+                let mut input = TurnInput::text(text);
+                input.turn_id = Some(turn_id.clone());
+                input.turn_gen = Some(turn_gen);
+                input.attachments = attachments;
+                if let Some(model) = parsed.get("model").and_then(Value::as_str) {
+                    input.model_override = Some(model.to_owned());
+                }
+                let reply = reply.take();
+                tokio::spawn(async move {
+                    let guard = session.lock().await;
+                    let result = match adapter.send_turn(&guard, input).await {
+                        Ok(()) => Ok(json!({
+                            "id": req_id,
+                            "type": "response",
+                            "command": "prompt",
+                            "success": true,
+                        })),
+                        Err(error) => {
+                            let code = error.code().to_owned();
+                            let message = error.to_string();
+                            let retryable = error.is_retryable();
+                            let _ = inbox.send(super::lane::Msg::AgentEvent {
+                                generation,
+                                turn_gen: Some(turn_gen),
+                                event: Box::new(AgentEvent::Error {
+                                    code: code.clone(),
+                                    message: message.clone(),
+                                    retryable,
+                                }),
+                            });
+                            let _ = inbox.send(super::lane::Msg::AgentEvent {
+                                generation,
+                                turn_gen: Some(turn_gen),
+                                event: Box::new(AgentEvent::TurnFinished {
+                                    turn_id: Some(turn_id),
+                                    reason: TurnFinishReason::Error,
+                                    resume_handle: None,
+                                }),
+                            });
+                            Err(Fault::new(code, message))
+                        }
+                    };
+                    let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        generation,
+                        seq,
+                        reply,
+                        result,
+                    });
+                });
+                Ok(DispatchOutcome::Deferred)
+            }
+            "steer" => {
+                let (adapter, session, streaming, supports_mid_turn_steer) = {
+                    let active = self.active.as_ref().ok_or_else(|| {
+                        Fault::new("sidecar_disconnected", "Agent backend is not started")
+                    })?;
+                    (
+                        Arc::clone(&active.adapter),
+                        Arc::clone(&active.session),
+                        Arc::clone(&active.streaming),
+                        active.capabilities.mid_turn_steer,
+                    )
+                };
+                let text = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let attachments = parse_turn_attachments(&parsed)?;
+                if !attachments.is_empty()
+                    && self.backend.kind() == crate::agent::BackendKind::ProviderCli
+                {
+                    return Err(Fault::new(
+                        "unsupported_capability",
+                        format!(
+                            "Attachments are not supported by Provider CLI backend `{}`",
+                            self.backend
+                        ),
+                    ));
+                }
+                let requested_turn_id = parsed
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let session_scope = self
+                    .resume_handle
+                    .as_ref()
+                    .map_or(tab, |h| h.native_id.as_str())
+                    .to_owned();
+                self.transcript
+                    .record_user_message(&session_scope, &text, &attachments, now_ms);
+                let mut input = TurnInput::text(text);
+                input.attachments = attachments;
+                let turn_state = Arc::clone(&self.turn_state);
+                let expected_turn_gen = self.current_turn_gen();
+                let preallocated_fallback = if !supports_mid_turn_steer {
+                    let (new_gen, new_id) = self.begin_turn(requested_turn_id.clone());
+                    streaming.store(true, Ordering::Relaxed);
+                    input.turn_id = Some(new_id.clone());
+                    input.turn_gen = Some(new_gen);
+                    Some((new_gen, new_id))
+                } else {
+                    input.turn_gen = (expected_turn_gen > 0).then_some(expected_turn_gen);
+                    None
+                };
+                let reply = reply.take();
+                tokio::spawn(async move {
+                    enum SteerOutcome {
+                        Sent,
+                        Superseded,
+                        Failed(AgentError),
+                    }
+                    let guard = session.lock().await;
+                    let mut effective_turn_gen = input.turn_gen;
+                    let mut effective_turn_id = input.turn_id.clone();
+                    let outcome = if preallocated_fallback.is_some() {
+                        match adapter.send_turn(&guard, input).await {
+                            Ok(()) => SteerOutcome::Sent,
+                            Err(error) => SteerOutcome::Failed(error),
+                        }
+                    } else {
+                        match adapter.steer(&guard, input.clone()).await {
+                            Ok(()) => SteerOutcome::Sent,
+                            Err(AgentError::UnsupportedCapability { .. }) => {
+                                let fallback_turn = {
+                                    let mut state = turn_state
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if state.turn_gen == expected_turn_gen {
+                                        Some(state.begin_turn(requested_turn_id))
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((new_gen, new_id)) = fallback_turn {
+                                    streaming.store(true, Ordering::Relaxed);
+                                    input.turn_id = Some(new_id.clone());
+                                    input.turn_gen = Some(new_gen);
+                                    effective_turn_gen = Some(new_gen);
+                                    effective_turn_id = Some(new_id);
+                                    match adapter.send_turn(&guard, input).await {
+                                        Ok(()) => SteerOutcome::Sent,
+                                        Err(error) => SteerOutcome::Failed(error),
+                                    }
+                                } else {
+                                    // Another concurrent `steer` fallback or newer `prompt`
+                                    // already advanced `turn_gen` while this `steer` was in
+                                    // flight. Never allocate an inverted generation or silently
+                                    // report `Ok` for an unsent steer: return an explicit busy
+                                    // error without emitting events onto the newer turn.
+                                    SteerOutcome::Superseded
+                                }
+                            }
+                            Err(error) => SteerOutcome::Failed(error),
+                        }
+                    };
+                    let result = match outcome {
+                        SteerOutcome::Sent => Ok(json!({
+                            "id": req_id,
+                            "type": "response",
+                            "command": "steer",
+                            "success": true,
+                        })),
+                        SteerOutcome::Superseded => Err(Fault::new(
+                            "busy",
+                            "Steer fallback was superseded by another turn and was not sent",
+                        )),
+                        SteerOutcome::Failed(error) => {
+                            let code = error.code().to_owned();
+                            let message = error.to_string();
+                            let retryable = error.is_retryable();
+                            let superseded_untagged = effective_turn_gen.is_none()
+                                && turn_state
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .turn_gen
+                                    != expected_turn_gen;
+                            if !superseded_untagged {
+                                let _ = inbox.send(super::lane::Msg::AgentEvent {
+                                    generation,
+                                    turn_gen: effective_turn_gen,
+                                    event: Box::new(AgentEvent::Error {
+                                        code: code.clone(),
+                                        message: message.clone(),
+                                        retryable,
+                                    }),
+                                });
+                                let _ = inbox.send(super::lane::Msg::AgentEvent {
+                                    generation,
+                                    turn_gen: effective_turn_gen,
+                                    event: Box::new(AgentEvent::TurnFinished {
+                                        turn_id: effective_turn_id,
+                                        reason: TurnFinishReason::Error,
+                                        resume_handle: None,
+                                    }),
+                                });
+                            }
+                            Err(Fault::new(code, message))
+                        }
+                    };
+                    let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        generation,
+                        seq,
+                        reply,
+                        result,
+                    });
+                });
+                Ok(DispatchOutcome::Deferred)
+            }
+            "abort" | "abort_and_restore_queue" => {
+                let active = self.active.as_ref().ok_or_else(|| {
+                    Fault::new("sidecar_disconnected", "Agent backend is not started")
+                })?;
+                let adapter = Arc::clone(&active.adapter);
+                let session = Arc::clone(&active.session);
+                let cmd_name = command.to_owned();
+                let reply = reply.take();
+                tokio::spawn(async move {
+                    let guard = session.lock().await;
+                    let result = match adapter.interrupt(&guard).await {
+                        Ok(()) => Ok(json!({
+                            "id": req_id,
+                            "type": "response",
+                            "command": cmd_name,
+                            "success": true,
+                        })),
+                        Err(error) => Err(Fault::new(error.code(), error.to_string())),
+                    };
+                    let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        generation,
+                        seq,
+                        reply,
+                        result,
+                    });
+                });
+                Ok(DispatchOutcome::Deferred)
+            }
+            other => Err(Fault::new(
+                "unsupported_backend_command",
+                format!(
+                    "Command `{other}` is only available on the OMP backend (active backend: {})",
+                    self.backend
+                ),
+            )),
+        }
+    }
+
+    /// Hibernates the active non-OMP session, preserving its [`ResumeHandle`] asynchronously.
+    ///
+    /// Keeps `self.active` and `self.resume_handle` intact until the checkpoint succeeds so a
+    /// checkpoint failure never masquerades as `asleep` or drops the live session handle.
+    pub(super) fn hibernate(
+        &mut self,
+        generation: u64,
+        inbox: mpsc::UnboundedSender<super::lane::Msg>,
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
+    ) {
+        let Some(active) = self.active.as_ref() else {
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(()));
+            }
+            return;
+        };
+        let adapter = Arc::clone(&active.adapter);
+        let session = Arc::clone(&active.session);
+        tokio::spawn(async move {
+            let mut guard = session.lock().await;
+            let result = adapter
+                .hibernate(&mut guard)
+                .await
+                .map(|handle| HibernatedAgent { handle })
+                .map_err(|error| Fault::new(error.code(), error.to_string()));
+            let _ = inbox.send(super::lane::Msg::AgentHibernated {
+                generation,
+                result,
+                reply,
+            });
+        });
+    }
+
+    /// Stops any active non-OMP session immediately.
+    pub(super) fn stop(&mut self) {
+        {
+            let mut state = self
+                .turn_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.active_turn_in_flight = false;
+            state.superseded_turns = 0;
+        }
+        if let Some(active) = self.active.take() {
+            active.streaming.store(false, Ordering::Relaxed);
+            tokio::spawn(async move {
+                let mut guard = active.session.lock().await;
+                let _ = active.adapter.stop(&mut guard).await;
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+
+    use super::*;
+    use crate::agent::{
+        AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentSession, BackendId,
+        BoxFuture, DirectApiProvider, DiscoverySource, InstalledBackend, ResumeHandle,
+        SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
+    };
+
+    struct MockDirectAdapter {
+        provider: DirectApiProvider,
+        turns: Arc<StdMutex<Vec<String>>>,
+        resumed_ids: Arc<StdMutex<Vec<String>>>,
+        emit_tx: Arc<StdMutex<Option<mpsc::Sender<AgentEvent>>>>,
+    }
+
+    impl MockDirectAdapter {
+        fn new(provider: DirectApiProvider) -> Self {
+            Self {
+                provider,
+                turns: Arc::new(StdMutex::new(Vec::new())),
+                resumed_ids: Arc::new(StdMutex::new(Vec::new())),
+                emit_tx: Arc::new(StdMutex::new(None)),
+            }
+        }
+    }
+
+    impl AgentAdapter for MockDirectAdapter {
+        fn id(&self) -> BackendId {
+            BackendId::DirectApi(self.provider)
+        }
+
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::direct_api()
+        }
+
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async {
+                InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+            })
+        }
+
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let id = self.id();
+            let caps = self.capabilities();
+            let emit_tx = Arc::clone(&self.emit_tx);
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(16);
+                *emit_tx.lock().unwrap() = Some(tx);
+                Ok(AgentSession::new(spec.session_id, id, caps, rx)
+                    .with_resume_handle(ResumeHandle::new(id, "direct:mock-1")))
+            })
+        }
+
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            let id = self.id();
+            let turns = Arc::clone(&self.turns);
+            let emit_tx = Arc::clone(&self.emit_tx);
+            Box::pin(async move {
+                turns.lock().unwrap().push(input.prompt.clone());
+                let tx = emit_tx.lock().unwrap().clone();
+                if let Some(tx) = tx {
+                    let handle = ResumeHandle::new(id, "direct:mock-1");
+                    let _ = tx
+                        .send(AgentEvent::TurnStarted {
+                            turn_id: Some("t-1".into()),
+                            model: Some("claude-sonnet".into()),
+                            resume_handle: Some(Box::new(handle.clone())),
+                        })
+                        .await;
+                    let _ = tx
+                        .send(AgentEvent::TextDelta {
+                            text: format!("echo: {}", input.prompt),
+                            block_index: Some(0),
+                        })
+                        .await;
+                    let _ = tx
+                        .send(AgentEvent::TurnFinished {
+                            turn_id: Some("t-1".into()),
+                            reason: TurnFinishReason::Completed,
+                            resume_handle: Some(Box::new(handle)),
+                        })
+                        .await;
+                }
+                Ok(())
+            })
+        }
+
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn hibernate<'a>(
+            &'a self,
+            session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+            let id = self.id();
+            Box::pin(async move {
+                let handle = session
+                    .resume_handle()
+                    .cloned()
+                    .unwrap_or_else(|| ResumeHandle::new(id, "direct:mock-1"));
+                session.set_state(SessionLifecycleState::Hibernated);
+                Ok(handle)
+            })
+        }
+
+        fn resume(
+            &self,
+            handle: ResumeHandle,
+            spec: SessionSpec,
+        ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let id = self.id();
+            let caps = self.capabilities();
+            let resumed = Arc::clone(&self.resumed_ids);
+            let emit_tx = Arc::clone(&self.emit_tx);
+            Box::pin(async move {
+                resumed.lock().unwrap().push(handle.native_id.clone());
+                let (tx, rx) = mpsc::channel(16);
+                *emit_tx.lock().unwrap() = Some(tx);
+                Ok(AgentSession::new(spec.session_id, id, caps, rx).with_resume_handle(handle))
+            })
+        }
+
+        fn stop<'a>(
+            &'a self,
+            session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                session.set_state(SessionLifecycleState::Stopped);
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn non_omp_agent_backend_dispatches_turns_hibernates_and_resumes_without_omp() {
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let mut reg = AdapterRegistry::new();
+        reg.register(Arc::clone(&adapter) as Arc<dyn AgentAdapter>);
+
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("claude-sonnet-4".into()),
+            None,
+            None,
+        );
+        backend.registry = Some(Arc::new(reg));
+        assert!(!backend.is_omp());
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("tab-direct-1".into(), "/repo".into(), 1, inbox.clone());
+
+        let super::super::lane::Msg::AgentStarted { generation, result } =
+            rx.recv().await.expect("AgentStarted arrives")
+        else {
+            panic!("expected AgentStarted");
+        };
+        assert_eq!(generation, 1);
+        let started = result.expect("start succeeds");
+        let mut events = started.events.expect("event receiver");
+        backend.resume_handle = started.session.resume_handle().cloned();
+        backend.active = Some(ActiveAgent {
+            adapter: started.adapter,
+            session: Arc::new(AsyncMutex::new(started.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let mut no_reply = None;
+        let DispatchOutcome::Immediate(state_resp) = backend
+            .dispatch_command(
+                r#"{"type":"get_state","id":"req-1"}"#,
+                "tab-direct-1",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .expect("get_state succeeds")
+        else {
+            panic!("expected Immediate get_state response");
+        };
+        assert_eq!(state_resp["success"], true);
+        assert_eq!(state_resp["data"]["backend"]["kind"], "direct_api");
+        assert_eq!(state_resp["data"]["sessionFile"], "direct:mock-1");
+
+        let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+        let mut prompt_reply = Some(reply_tx);
+        let outcome = backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"req-2","message":"hello multi-agent"}"#,
+                "tab-direct-1",
+                "/repo",
+                2,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut prompt_reply,
+            )
+            .expect("prompt dispatches");
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+        let super::super::lane::Msg::AgentCommandDone {
+            result: prompt_res, ..
+        } = rx.recv().await.expect("AgentCommandDone arrives")
+        else {
+            panic!("expected AgentCommandDone");
+        };
+        assert_eq!(prompt_res.expect("prompt succeeds")["success"], true);
+
+        let ev1 = events.recv().await.expect("TurnStarted");
+        assert!(matches!(ev1, AgentEvent::TurnStarted { .. }));
+        let ev2 = events.recv().await.expect("TextDelta");
+        assert!(
+            matches!(ev2, AgentEvent::TextDelta { ref text, .. } if text == "echo: hello multi-agent")
+        );
+        let ev3 = events.recv().await.expect("TurnFinished");
+        assert!(matches!(ev3, AgentEvent::TurnFinished { .. }));
+
+        // Verify transcript translation produces standard live chat frames for main/renderer.
+        let mut all_frames = Vec::new();
+        for ev in [&ev1, &ev2, &ev3] {
+            all_frames.extend(backend.translate_event(ev, "direct:mock-1", 1_700_000_000_000));
+        }
+        let frame_types: Vec<&str> = all_frames
+            .iter()
+            .filter_map(|f| f["type"].as_str())
+            .collect();
+        assert_eq!(
+            frame_types,
+            vec![
+                "agent_start",
+                "turn_start",
+                "message_start",
+                "message_update",
+                "message_end",
+                "turn_end",
+                "agent_end",
+            ]
+        );
+        // R2-P2-4: incremental message_update omits accumulated content array.
+        assert!(all_frames[3]["message"].get("content").is_none());
+        assert_eq!(
+            all_frames[3]["assistantMessageEvent"]["delta"],
+            "echo: hello multi-agent"
+        );
+        // R2-P1-1: finalized messages carry stable entryIds.
+        let assistant_entry_id = all_frames[4]["message"]["entryId"]
+            .as_str()
+            .expect("message_end carries entryId");
+        assert!(assistant_entry_id.starts_with("direct:mock-1:e-"));
+        assert_eq!(
+            all_frames[4]["message"]["content"][0]["text"],
+            "echo: hello multi-agent"
+        );
+        assert_eq!(all_frames[6]["isTerminal"], true);
+        assert_eq!(all_frames[6]["messages"][0]["entryId"], assistant_entry_id);
+
+        // R2-P1-1: get_transcript_page returns both user + assistant messages with stable entryIds.
+        let mut page_reply = None;
+        let DispatchOutcome::Immediate(page_resp) = backend
+            .dispatch_command(
+                r#"{"type":"get_transcript_page","id":"req-page","fromEnd":true,"limit":10}"#,
+                "tab-direct-1",
+                "/repo",
+                3,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut page_reply,
+            )
+            .expect("get_transcript_page succeeds")
+        else {
+            panic!("expected Immediate get_transcript_page response");
+        };
+        assert_eq!(page_resp["success"], true);
+        assert_eq!(page_resp["data"]["totalMessages"], 2);
+        let page_msgs = page_resp["data"]["messages"].as_array().unwrap();
+        assert_eq!(page_msgs[0]["role"], "user");
+        assert_eq!(page_msgs[1]["role"], "assistant");
+        assert_eq!(page_msgs[1]["entryId"], assistant_entry_id);
+
+        // Hibernate and verify resume handle is preserved and passed to resume().
+        backend.hibernate(1, inbox.clone(), None);
+        let super::super::lane::Msg::AgentHibernated { result: hib, .. } =
+            rx.recv().await.expect("AgentHibernated arrives")
+        else {
+            panic!("expected AgentHibernated");
+        };
+        let hib = hib.expect("hibernate succeeds");
+        assert_eq!(hib.handle.native_id, "direct:mock-1");
+        backend.resume_handle = Some(hib.handle);
+
+        backend.spawn_start("tab-direct-1".into(), "/repo".into(), 2, inbox);
+        let super::super::lane::Msg::AgentStarted {
+            result: resumed, ..
+        } = rx.recv().await.expect("resumed AgentStarted")
+        else {
+            panic!("expected resumed AgentStarted");
+        };
+        assert!(resumed.is_ok());
+        assert_eq!(
+            adapter.resumed_ids.lock().unwrap().as_slice(),
+            &["direct:mock-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn propagates_prompt_spawn_and_auth_failures_as_fault_and_terminal_events() {
+        struct FailingAuthAdapter;
+
+        impl AgentAdapter for FailingAuthAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::missing(self.id(), "ANTHROPIC_API_KEY not set")
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let id = self.id();
+                Box::pin(async move {
+                    Err(AgentError::NotInstalled {
+                        backend: id,
+                        detail: "missing credentials: set ANTHROPIC_API_KEY".to_owned(),
+                    })
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(FailingAuthAdapter);
+        let session = adapter
+            .start(SessionSpec::new("tab-auth-fail", "/repo"))
+            .await
+            .unwrap();
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        backend.active = Some(ActiveAgent {
+            adapter,
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
+        let mut fail_reply = Some(reply_tx);
+        let outcome = backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"req-fail","message":"hello"}"#,
+                "tab-auth-fail",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox,
+                &mut fail_reply,
+            )
+            .expect("dispatches asynchronously");
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+
+        let mut saw_error_event = false;
+        let mut saw_turn_finished_error = false;
+        let mut command_fault = None;
+        for _ in 0..3 {
+            match rx.recv().await.expect("message arrives") {
+                super::super::lane::Msg::AgentEvent { event, .. } => match *event {
+                    AgentEvent::Error { code, message, .. } => {
+                        assert_eq!(code, "not_installed");
+                        assert!(message.contains("ANTHROPIC_API_KEY"));
+                        saw_error_event = true;
+                    }
+                    AgentEvent::TurnFinished {
+                        reason: TurnFinishReason::Error,
+                        ..
+                    } => {
+                        saw_turn_finished_error = true;
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                },
+                super::super::lane::Msg::AgentCommandDone { result, .. } => {
+                    command_fault = Some(result.expect_err("prompt must return Err(Fault)"));
+                }
+                _ => {}
+            }
+        }
+
+        assert!(saw_error_event);
+        assert!(saw_turn_finished_error);
+        let fault = command_fault.expect("AgentCommandDone fault received");
+        assert_eq!(fault.code, "not_installed");
+        assert!(fault.message.contains("ANTHROPIC_API_KEY"));
+    }
+
+    #[tokio::test]
+    async fn checkpoint_failure_propagates_error_and_preserves_active_session() {
+        struct FailingCheckpointAdapter;
+
+        impl AgentAdapter for FailingCheckpointAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx)
+                        .with_resume_handle(ResumeHandle::new(id, "direct:keep-me")))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn hibernate<'a>(
+                &'a self,
+                _session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+                Box::pin(async {
+                    Err(AgentError::Transport {
+                        message: "disk full while writing checkpoint".to_owned(),
+                    })
+                })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(FailingCheckpointAdapter);
+        let session = adapter
+            .start(SessionSpec::new("tab-ckpt-fail", "/repo"))
+            .await
+            .unwrap();
+        let initial_handle = session.resume_handle().cloned().unwrap();
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            Some(initial_handle.clone()),
+        );
+        backend.active = Some(ActiveAgent {
+            adapter,
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.hibernate(1, inbox, None);
+
+        let super::super::lane::Msg::AgentHibernated { result, .. } =
+            rx.recv().await.expect("AgentHibernated arrives")
+        else {
+            panic!("expected AgentHibernated");
+        };
+        let err = result.expect_err("checkpoint failure must propagate as Err(Fault)");
+        assert!(err.message.contains("disk full"));
+        assert!(
+            backend.active.is_some(),
+            "active session must stay intact after failed checkpoint"
+        );
+        assert_eq!(backend.resume_handle, Some(initial_handle));
+    }
+
+    #[tokio::test]
+    async fn steer_falls_back_only_on_unsupported_capability_and_not_storage_errors() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct SteerErrorAdapter {
+            error_kind: &'static str,
+            send_turn_calls: Arc<AtomicUsize>,
+        }
+
+        impl AgentAdapter for SteerErrorAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let calls = Arc::clone(&self.send_turn_calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            }
+            fn steer<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let kind = self.error_kind;
+                let id = self.id();
+                Box::pin(async move {
+                    match kind {
+                        "unsupported" => Err(AgentError::UnsupportedCapability {
+                            backend: id,
+                            capability: "mid_turn_steer".to_owned(),
+                        }),
+                        _ => Err(AgentError::Transport {
+                            message: "journal write failed".to_owned(),
+                        }),
+                    }
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        // 1. Storage/IO error during steer must NOT retry via send_turn.
+        let io_calls = Arc::new(AtomicUsize::new(0));
+        let io_adapter: Arc<dyn AgentAdapter> = Arc::new(SteerErrorAdapter {
+            error_kind: "io",
+            send_turn_calls: Arc::clone(&io_calls),
+        });
+        let session = io_adapter
+            .start(SessionSpec::new("tab-steer-io", "/repo"))
+            .await
+            .unwrap();
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        backend.active = Some(ActiveAgent {
+            adapter: io_adapter,
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let mut reply = Some(tx);
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"s1","message":"adjust"}"#,
+                "tab-steer-io",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox,
+                &mut reply,
+            )
+            .unwrap();
+        let mut done_err = None;
+        for _ in 0..3 {
+            if let super::super::lane::Msg::AgentCommandDone { result, .. } =
+                rx.recv().await.unwrap()
+            {
+                done_err = Some(result.expect_err("IO error must propagate"));
+            }
+        }
+        assert!(done_err.unwrap().message.contains("journal write failed"));
+        assert_eq!(
+            io_calls.load(Ordering::Relaxed),
+            0,
+            "steer IO failure must never trigger send_turn fallback"
+        );
+
+        // 2. UnsupportedCapability during steer DOES fall back to send_turn.
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let unsup_adapter: Arc<dyn AgentAdapter> = Arc::new(SteerErrorAdapter {
+            error_kind: "unsupported",
+            send_turn_calls: Arc::clone(&fallback_calls),
+        });
+        let session2 = unsup_adapter
+            .start(SessionSpec::new("tab-steer-unsup", "/repo"))
+            .await
+            .unwrap();
+        let mut backend2 = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        backend2.active = Some(ActiveAgent {
+            adapter: unsup_adapter,
+            session: Arc::new(AsyncMutex::new(session2)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let (inbox2, mut rx2) = mpsc::unbounded_channel();
+        let (tx2, _rx2) = tokio::sync::oneshot::channel();
+        let mut reply2 = Some(tx2);
+        backend2
+            .dispatch_command(
+                r#"{"type":"steer","id":"s2","message":"adjust"}"#,
+                "tab-steer-unsup",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox2,
+                &mut reply2,
+            )
+            .unwrap();
+        let super::super::lane::Msg::AgentCommandDone { result, .. } = rx2.recv().await.unwrap()
+        else {
+            panic!("expected AgentCommandDone");
+        };
+        assert!(result.is_ok());
+        assert_eq!(fallback_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn turn_generation_drops_delayed_completion_from_earlier_turn() {
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        let (g1, id1) = backend.begin_turn(Some("turn-1".into()));
+        assert_eq!(g1, 1);
+        assert!(backend.accept_event(
+            None,
+            &AgentEvent::TurnStarted {
+                turn_id: Some(id1.clone()),
+                model: None,
+                resume_handle: None,
+            },
+        ));
+
+        // Start turn 2 before turn 1 finishes.
+        let (g2, id2) = backend.begin_turn(Some("turn-2".into()));
+        assert_eq!(g2, 2);
+        assert!(backend.accept_event(
+            None,
+            &AgentEvent::TurnStarted {
+                turn_id: Some(id2.clone()),
+                model: None,
+                resume_handle: None,
+            },
+        ));
+
+        // Delayed TurnFinished from turn 1 MUST be rejected so turn 2 is not terminated.
+        assert!(!backend.accept_event(
+            None,
+            &AgentEvent::TurnFinished {
+                turn_id: Some(id1),
+                reason: TurnFinishReason::Interrupted,
+                resume_handle: None,
+            },
+        ));
+        assert!(!backend.accept_event(
+            Some(g1),
+            &AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Error,
+                resume_handle: None,
+            },
+        ));
+
+        // Turn 2's own TurnFinished MUST be accepted.
+        assert!(backend.accept_event(
+            None,
+            &AgentEvent::TurnFinished {
+                turn_id: Some(id2),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ));
+    }
+
+    #[test]
+    fn accumulates_tool_arguments_delta_fragments_and_keeps_delta_updates_incremental() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+
+        let f_start = bridge.translate(
+            backend,
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                resume_handle: None,
+            },
+            "direct:s1",
+            1000,
+        );
+        assert_eq!(f_start.len(), 2);
+
+        let f_d1 = bridge.translate(
+            backend,
+            &AgentEvent::TextDelta {
+                text: "Checking ".into(),
+                block_index: Some(0),
+            },
+            "direct:s1",
+            1001,
+        );
+        // message_start + incremental message_update (no content field)
+        assert_eq!(f_d1.len(), 2);
+        assert!(f_d1[1]["message"].get("content").is_none());
+
+        let f_d2 = bridge.translate(
+            backend,
+            &AgentEvent::TextDelta {
+                text: "files...".into(),
+                block_index: Some(0),
+            },
+            "direct:s1",
+            1002,
+        );
+        assert_eq!(f_d2.len(), 1);
+        assert!(f_d2[0]["message"].get("content").is_none());
+        assert_eq!(f_d2[0]["assistantMessageEvent"]["delta"], "files...");
+
+        let _ = bridge.translate(
+            backend,
+            &AgentEvent::ToolCallStarted {
+                call_id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: None,
+            },
+            "direct:s1",
+            1003,
+        );
+        let _ = bridge.translate(
+            backend,
+            &AgentEvent::ToolCallDelta {
+                call_id: "call_1".into(),
+                arguments_delta: Some("{\"path\":".into()),
+                output_delta: None,
+            },
+            "direct:s1",
+            1004,
+        );
+        let _ = bridge.translate(
+            backend,
+            &AgentEvent::ToolCallDelta {
+                call_id: "call_1".into(),
+                arguments_delta: Some("\"src/lib.rs\"}".into()),
+                output_delta: None,
+            },
+            "direct:s1",
+            1005,
+        );
+        let f_end = bridge.translate(
+            backend,
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::ToolUse,
+                resume_handle: None,
+            },
+            "direct:s1",
+            1006,
+        );
+
+        let msg_end = f_end
+            .iter()
+            .find(|f| f["type"] == "message_end")
+            .expect("message_end emitted");
+        let blocks = msg_end["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["text"], "Checking files...");
+        assert_eq!(blocks[1]["type"], "toolCall");
+        assert_eq!(blocks[1]["id"], "call_1");
+        assert_eq!(blocks[1]["arguments"], json!({ "path": "src/lib.rs" }));
+    }
+
+    #[test]
+    fn non_omp_prompt_rejects_attachments_on_provider_cli_instead_of_dropping() {
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        let adapter: Arc<dyn AgentAdapter> =
+            Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (_tx, rx) = mpsc::channel(4);
+        let session = AgentSession::new(
+            "tab-cli-att",
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::ClaudeCode),
+            rx,
+        );
+        backend.active = Some(ActiveAgent {
+            adapter,
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: AgentCapabilities::provider_cli(
+                crate::agent::ProviderCliKind::ClaudeCode,
+            ),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut no_reply = None;
+        let err = backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-att","message":"look","images":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}"#,
+                "tab-cli-att",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox,
+                &mut no_reply,
+            )
+            .err()
+            .expect("CLI backend must reject attachments instead of silently dropping");
+        assert_eq!(err.code, "unsupported_capability");
+    }
+
+    #[test]
+    fn transcript_pagination_supports_tail_cursors_and_if_version() {
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.record_user_message("direct:p1", "one", &[], 1);
+        bridge.record_user_message("direct:p1", "two", &[], 2);
+        bridge.record_user_message("direct:p1", "three", &[], 3);
+
+        let tail = bridge
+            .transcript_page(&json!({ "fromEnd": true, "limit": 2 }))
+            .unwrap();
+        assert_eq!(tail["totalMessages"], 3);
+        assert_eq!(tail["startIndex"], 1);
+        assert_eq!(tail["messages"].as_array().unwrap().len(), 2);
+        let version = tail["version"].as_str().unwrap().to_owned();
+        let prev_cursor = tail["prevCursor"].as_str().unwrap().to_owned();
+
+        let unchanged = bridge
+            .transcript_page(&json!({ "fromEnd": true, "limit": 2, "ifVersion": version }))
+            .unwrap();
+        assert_eq!(unchanged["unchanged"], true);
+        assert!(unchanged["messages"].as_array().unwrap().is_empty());
+
+        let prev = bridge
+            .transcript_page(&json!({ "cursor": prev_cursor, "limit": 2 }))
+            .unwrap();
+        assert_eq!(prev["startIndex"], 0);
+        assert_eq!(prev["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(prev["messages"][0]["entryId"], "direct:p1:e-1");
+    }
+
+    #[test]
+    fn late_start_or_done_from_turn_n_never_affects_turn_n_plus_1() {
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        // Dispatch turn 1 (gen 1) and supersede with turn 2 (gen 2) before turn 1's start arrives.
+        let (g1, _id1) = backend.begin_turn(None);
+        let (g2, _id2) = backend.begin_turn(None);
+        assert_eq!(g1, 1);
+        assert_eq!(g2, 2);
+
+        // Late tagged TurnStarted, TextDelta, and TurnFinished from turn 1 must ALL be dropped.
+        assert!(!backend.accept_event(
+            Some(g1),
+            &AgentEvent::TurnStarted {
+                turn_id: Some("provider-resp-1".into()),
+                model: None,
+                resume_handle: None,
+            },
+        ));
+        assert!(!backend.accept_event(
+            Some(g1),
+            &AgentEvent::TextDelta {
+                text: "stale delta".into(),
+                block_index: Some(0),
+            },
+        ));
+        assert!(!backend.accept_event(
+            Some(g1),
+            &AgentEvent::TurnFinished {
+                turn_id: Some("provider-resp-1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ));
+        assert!(
+            backend.active_turn_in_flight(),
+            "turn 2 must still be in flight after stale turn 1 events"
+        );
+
+        // Even an untagged late TurnStarted with an unrecognized provider ID must not be stamped as gen 2.
+        assert!(!backend.accept_event(
+            None,
+            &AgentEvent::TurnStarted {
+                turn_id: Some("provider-resp-1-untagged".into()),
+                model: None,
+                resume_handle: None,
+            },
+        ));
+
+        // Turn 2's own tagged TurnStarted, delta, and TurnFinished are accepted cleanly.
+        assert!(backend.accept_event(
+            Some(g2),
+            &AgentEvent::TurnStarted {
+                turn_id: Some("provider-resp-2".into()),
+                model: None,
+                resume_handle: None,
+            },
+        ));
+        assert!(backend.accept_event(
+            Some(g2),
+            &AgentEvent::TextDelta {
+                text: "fresh delta".into(),
+                block_index: Some(0),
+            },
+        ));
+        assert!(backend.accept_event(
+            Some(g2),
+            &AgentEvent::TurnFinished {
+                turn_id: Some("provider-resp-2".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+        ));
+        assert!(!backend.active_turn_in_flight());
+    }
+
+    #[tokio::test]
+    async fn cli_steer_fallback_allocates_fresh_incremented_turn_gen() {
+        struct TurnGenRecordingCliAdapter {
+            mid_turn_steer: bool,
+            recorded_turn_gens: Arc<StdMutex<Vec<Option<u64>>>>,
+        }
+
+        impl AgentAdapter for TurnGenRecordingCliAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                let mut caps =
+                    AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::ClaudeCode);
+                caps.mid_turn_steer = self.mid_turn_steer;
+                caps
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(spec.session_id, id, caps, rx))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let gens = Arc::clone(&self.recorded_turn_gens);
+                Box::pin(async move {
+                    gens.lock().unwrap().push(input.turn_gen);
+                    Ok(())
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        // Test BOTH capability-declared fallback (`mid_turn_steer: false`) AND runtime
+        // `UnsupportedCapability` fallback (`mid_turn_steer: true` with default `steer()`).
+        for mid_turn_steer in [false, true] {
+            let recorded = Arc::new(StdMutex::new(Vec::new()));
+            let adapter: Arc<dyn AgentAdapter> = Arc::new(TurnGenRecordingCliAdapter {
+                mid_turn_steer,
+                recorded_turn_gens: Arc::clone(&recorded),
+            });
+            let session = adapter
+                .start(SessionSpec::new("tab-steer-gen", "/repo"))
+                .await
+                .unwrap();
+            let mut backend = AgentBackend::new(
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+                None,
+                None,
+                None,
+            );
+            backend.active = Some(ActiveAgent {
+                adapter: Arc::clone(&adapter),
+                session: Arc::new(AsyncMutex::new(session)),
+                pid: None,
+                capabilities: adapter.capabilities(),
+                streaming: Arc::new(AtomicBool::new(false)),
+            });
+
+            let (inbox, mut rx) = mpsc::unbounded_channel();
+            // Turn 1 via prompt => turn_gen = 1.
+            let mut r1 = None;
+            backend
+                .dispatch_command(
+                    r#"{"type":"prompt","id":"p1","message":"first turn"}"#,
+                    "tab-steer-gen",
+                    "/repo",
+                    1,
+                    1,
+                    1_700_000_000_000,
+                    inbox.clone(),
+                    &mut r1,
+                )
+                .unwrap();
+            let super::super::lane::Msg::AgentCommandDone { result: res1, .. } =
+                rx.recv().await.unwrap()
+            else {
+                panic!("expected AgentCommandDone for prompt");
+            };
+            assert!(res1.is_ok());
+
+            // Steer fallback while turn 1 is still in flight => MUST allocate fresh turn_gen = 2.
+            let mut r2 = None;
+            backend
+                .dispatch_command(
+                    r#"{"type":"steer","id":"s1","message":"redirect"}"#,
+                    "tab-steer-gen",
+                    "/repo",
+                    2,
+                    1,
+                    1_700_000_000_001,
+                    inbox,
+                    &mut r2,
+                )
+                .unwrap();
+            let super::super::lane::Msg::AgentCommandDone { result: res2, .. } =
+                rx.recv().await.unwrap()
+            else {
+                panic!("expected AgentCommandDone for steer fallback");
+            };
+            assert!(res2.is_ok());
+
+            assert_eq!(
+                *recorded.lock().unwrap(),
+                vec![Some(1), Some(2)],
+                "steer fallback (mid_turn_steer={mid_turn_steer}) must allocate fresh turn_gen=2"
+            );
+            // Delayed events from turn 1 MUST now be rejected while turn 2's events are accepted.
+            assert!(!backend.accept_event(
+                Some(1),
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("turn-1".into()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+            ));
+            assert!(backend.accept_event(
+                Some(2),
+                &AgentEvent::TurnFinished {
+                    turn_id: Some("turn-2".into()),
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+            ));
+        }
+    }
+
+    #[test]
+    fn transcript_bridge_keeps_distinct_content_indices_when_thinking_and_text_share_block_zero() {
+        let mut bridge = AgentTranscriptBridge::default();
+        let f1 = bridge.translate(
+            BackendId::DirectApi(DirectApiProvider::OpenRouter),
+            &AgentEvent::ThinkingDelta {
+                text: "plan ".into(),
+                block_index: Some(0),
+            },
+            "or-sess",
+            100,
+        );
+        let f2 = bridge.translate(
+            BackendId::DirectApi(DirectApiProvider::OpenRouter),
+            &AgentEvent::TextDelta {
+                text: "reply".into(),
+                block_index: Some(0),
+            },
+            "or-sess",
+            101,
+        );
+        let thinking_idx = f1
+            .iter()
+            .find(|f| f["type"] == "message_update")
+            .unwrap()["assistantMessageEvent"]["contentIndex"]
+            .as_u64()
+            .unwrap();
+        let text_idx = f2
+            .iter()
+            .find(|f| f["type"] == "message_update")
+            .unwrap()["assistantMessageEvent"]["contentIndex"]
+            .as_u64()
+            .unwrap();
+        assert_ne!(
+            thinking_idx, text_idx,
+            "thinking and text updates must never collide on the same contentIndex"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_steer_fallback_never_inverts_turn_gen_or_drops_newer_prompt_responses() {
+        use tokio::sync::Notify;
+
+        type DispatchedTurns = Arc<StdMutex<Vec<(String, Option<u64>)>>>;
+        type TaggedEventTx = Arc<StdMutex<Option<mpsc::Sender<(Option<u64>, AgentEvent)>>>>;
+
+        struct RacingSteerAdapter {
+            steer_entered: Arc<Notify>,
+            release_steer: Arc<Notify>,
+            dispatched_turns: DispatchedTurns,
+            emit_tx: TaggedEventTx,
+        }
+
+        impl AgentAdapter for RacingSteerAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                let mut caps =
+                    AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex);
+                caps.mid_turn_steer = true;
+                caps
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                let emit_tx = Arc::clone(&self.emit_tx);
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    *emit_tx.lock().unwrap() = Some(tx);
+                    Ok(AgentSession::new_tagged(spec.session_id, id, caps, rx))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let dispatched = Arc::clone(&self.dispatched_turns);
+                let emit_tx = Arc::clone(&self.emit_tx);
+                Box::pin(async move {
+                    dispatched
+                        .lock()
+                        .unwrap()
+                        .push((input.prompt.clone(), input.turn_gen));
+                    let tx = emit_tx.lock().unwrap().clone();
+                    if let Some(tx) = tx {
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TurnStarted {
+                                    turn_id: input.turn_id.clone(),
+                                    model: None,
+                                    resume_handle: None,
+                                },
+                            ))
+                            .await;
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TextDelta {
+                                    text: format!("reply: {}", input.prompt),
+                                    block_index: Some(0),
+                                },
+                            ))
+                            .await;
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TurnFinished {
+                                    turn_id: input.turn_id,
+                                    reason: TurnFinishReason::Completed,
+                                    resume_handle: None,
+                                },
+                            ))
+                            .await;
+                    }
+                    Ok(())
+                })
+            }
+            fn steer<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let id = self.id();
+                let entered = Arc::clone(&self.steer_entered);
+                let release = Arc::clone(&self.release_steer);
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Err(AgentError::UnsupportedCapability {
+                        backend: id,
+                        capability: "mid_turn_steer".to_owned(),
+                    })
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let steer_entered = Arc::new(Notify::new());
+        let release_steer = Arc::new(Notify::new());
+        let dispatched_turns = Arc::new(StdMutex::new(Vec::new()));
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(RacingSteerAdapter {
+            steer_entered: Arc::clone(&steer_entered),
+            release_steer: Arc::clone(&release_steer),
+            dispatched_turns: Arc::clone(&dispatched_turns),
+            emit_tx: Arc::new(StdMutex::new(None)),
+        });
+        let mut session = adapter
+            .start(SessionSpec::new("tab-steer-race", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().expect("event receiver");
+
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        backend.active = Some(ActiveAgent {
+            adapter: Arc::clone(&adapter),
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: adapter.capabilities(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+
+        // 1. Prompt 1 starts with turn_gen = 1.
+        let mut r1 = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p1","message":"first"}"#,
+                "tab-steer-race",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut r1,
+            )
+            .unwrap();
+        let super::super::lane::Msg::AgentCommandDone { result: res1, .. } =
+            rx.recv().await.unwrap()
+        else {
+            panic!("expected AgentCommandDone for prompt 1");
+        };
+        assert!(res1.is_ok());
+
+        // Drain prompt 1 events.
+        for _ in 0..3 {
+            let (gen_opt, ev) = events.recv_tagged().await.unwrap();
+            assert_eq!(gen_opt, Some(1));
+            assert!(backend.accept_event(gen_opt, &ev));
+        }
+
+        // 2. Steer is dispatched while turn_gen = 1 and suspends inside adapter.steer().
+        let mut r_steer = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"s1","message":"stale redirect"}"#,
+                "tab-steer-race",
+                "/repo",
+                2,
+                1,
+                1_700_000_000_001,
+                inbox.clone(),
+                &mut r_steer,
+            )
+            .unwrap();
+        steer_entered.notified().await;
+
+        // 3. Before steer resolves its UnsupportedCapability fallback, a newer Prompt 2 starts (turn_gen = 2).
+        let mut r2 = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p2","message":"newer prompt"}"#,
+                "tab-steer-race",
+                "/repo",
+                3,
+                1,
+                1_700_000_000_002,
+                inbox,
+                &mut r2,
+            )
+            .unwrap();
+        assert_eq!(backend.current_turn_gen(), 2);
+
+        // 4. Release the suspended steer so it returns UnsupportedCapability concurrently with Prompt 2.
+        release_steer.notify_one();
+
+        let mut results_by_seq = std::collections::HashMap::new();
+        for _ in 0..2 {
+            let super::super::lane::Msg::AgentCommandDone { seq, result, .. } =
+                rx.recv().await.unwrap()
+            else {
+                panic!("expected AgentCommandDone");
+            };
+            results_by_seq.insert(seq, result);
+        }
+        assert!(
+            results_by_seq[&3].is_ok(),
+            "newer prompt (seq 3) must succeed: {:?}",
+            results_by_seq[&3]
+        );
+        let steer_err = results_by_seq[&2].as_ref().expect_err(
+            "superseded steer (seq 2) must return an explicit error instead of silent Ok",
+        );
+        assert_eq!(steer_err.code, "busy");
+
+        // Generation must remain 2 (steer fallback must NOT have inverted it to 3).
+        assert_eq!(backend.current_turn_gen(), 2);
+        assert_eq!(
+            *dispatched_turns.lock().unwrap(),
+            vec![
+                ("first".to_owned(), Some(1)),
+                ("newer prompt".to_owned(), Some(2)),
+            ],
+            "superseded steer must not dispatch a fallback turn after a newer prompt started"
+        );
+
+        // Every event from Prompt 2 (turn_gen = 2) MUST be accepted (never dropped!).
+        let mut accepted_texts = Vec::new();
+        for _ in 0..3 {
+            let (gen_opt, ev) = events.recv_tagged().await.unwrap();
+            assert_eq!(gen_opt, Some(2));
+            assert!(
+                backend.accept_event(gen_opt, &ev),
+                "newer prompt event {ev:?} must NEVER be dropped"
+            );
+            if let AgentEvent::TextDelta { text, .. } = ev {
+                accepted_texts.push(text);
+            }
+        }
+        assert_eq!(accepted_texts, vec!["reply: newer prompt".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_steer_fallbacks_in_same_generation_never_silently_succeed_without_sending()
+    {
+        use tokio::sync::Notify;
+
+        type DispatchedTurns = Arc<StdMutex<Vec<(String, Option<u64>)>>>;
+        type TaggedEventTx = Arc<StdMutex<Option<mpsc::Sender<(Option<u64>, AgentEvent)>>>>;
+
+        struct ConcurrentSteerFallbackAdapter {
+            first_steer_entered: Arc<Notify>,
+            release_first_steer: Arc<Notify>,
+            steer_calls: std::sync::atomic::AtomicUsize,
+            dispatched_turns: DispatchedTurns,
+            emit_tx: TaggedEventTx,
+        }
+
+        impl AgentAdapter for ConcurrentSteerFallbackAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                let mut caps =
+                    AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex);
+                caps.mid_turn_steer = true;
+                caps
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let id = self.id();
+                let caps = self.capabilities();
+                let emit_tx = Arc::clone(&self.emit_tx);
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(32);
+                    *emit_tx.lock().unwrap() = Some(tx);
+                    Ok(AgentSession::new_tagged(spec.session_id, id, caps, rx))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let dispatched = Arc::clone(&self.dispatched_turns);
+                let emit_tx = Arc::clone(&self.emit_tx);
+                Box::pin(async move {
+                    dispatched
+                        .lock()
+                        .unwrap()
+                        .push((input.prompt.clone(), input.turn_gen));
+                    let tx = emit_tx.lock().unwrap().clone();
+                    if let Some(tx) = tx {
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TurnStarted {
+                                    turn_id: input.turn_id.clone(),
+                                    model: None,
+                                    resume_handle: None,
+                                },
+                            ))
+                            .await;
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TextDelta {
+                                    text: format!("reply: {}", input.prompt),
+                                    block_index: Some(0),
+                                },
+                            ))
+                            .await;
+                        let _ = tx
+                            .send((
+                                input.turn_gen,
+                                AgentEvent::TurnFinished {
+                                    turn_id: input.turn_id,
+                                    reason: TurnFinishReason::Completed,
+                                    resume_handle: None,
+                                },
+                            ))
+                            .await;
+                    }
+                    Ok(())
+                })
+            }
+            fn steer<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                _input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let id = self.id();
+                let call_idx = self.steer_calls.fetch_add(1, Ordering::Relaxed);
+                let entered = Arc::clone(&self.first_steer_entered);
+                let release = Arc::clone(&self.release_first_steer);
+                Box::pin(async move {
+                    if call_idx == 0 {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Err(AgentError::UnsupportedCapability {
+                        backend: id,
+                        capability: "mid_turn_steer".to_owned(),
+                    })
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let first_steer_entered = Arc::new(Notify::new());
+        let release_first_steer = Arc::new(Notify::new());
+        let dispatched_turns = Arc::new(StdMutex::new(Vec::new()));
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(ConcurrentSteerFallbackAdapter {
+            first_steer_entered: Arc::clone(&first_steer_entered),
+            release_first_steer: Arc::clone(&release_first_steer),
+            steer_calls: std::sync::atomic::AtomicUsize::new(0),
+            dispatched_turns: Arc::clone(&dispatched_turns),
+            emit_tx: Arc::new(StdMutex::new(None)),
+        });
+        let mut session = adapter
+            .start(SessionSpec::new("tab-two-steers", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().expect("event receiver");
+
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        backend.active = Some(ActiveAgent {
+            adapter: Arc::clone(&adapter),
+            session: Arc::new(AsyncMutex::new(session)),
+            pid: None,
+            capabilities: adapter.capabilities(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+
+        // Prompt 1 establishes turn_gen = 1.
+        let mut r1 = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p1","message":"initial"}"#,
+                "tab-two-steers",
+                "/repo",
+                1,
+                1,
+                1_700_000_000_000,
+                inbox.clone(),
+                &mut r1,
+            )
+            .unwrap();
+        let super::super::lane::Msg::AgentCommandDone { result: res1, .. } =
+            rx.recv().await.unwrap()
+        else {
+            panic!("expected AgentCommandDone for prompt 1");
+        };
+        assert!(res1.is_ok());
+        for _ in 0..3 {
+            let (gen_opt, ev) = events.recv_tagged().await.unwrap();
+            assert!(backend.accept_event(gen_opt, &ev));
+        }
+
+        // Dispatch two concurrent `steer` calls while `turn_gen == 1`.
+        let mut rs1 = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"s1","message":"first steer"}"#,
+                "tab-two-steers",
+                "/repo",
+                2,
+                1,
+                1_700_000_000_001,
+                inbox.clone(),
+                &mut rs1,
+            )
+            .unwrap();
+        first_steer_entered.notified().await;
+
+        let mut rs2 = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"steer","id":"s2","message":"second steer"}"#,
+                "tab-two-steers",
+                "/repo",
+                3,
+                1,
+                1_700_000_000_002,
+                inbox,
+                &mut rs2,
+            )
+            .unwrap();
+
+        // Release the first steer: it falls back to turn_gen = 2; the second steer sees
+        // turn_gen advanced to 2 and MUST return an explicit error instead of silent Ok.
+        release_first_steer.notify_one();
+
+        let mut results_by_seq = std::collections::HashMap::new();
+        for _ in 0..2 {
+            let super::super::lane::Msg::AgentCommandDone { seq, result, .. } =
+                rx.recv().await.unwrap()
+            else {
+                panic!("expected AgentCommandDone for steer");
+            };
+            results_by_seq.insert(seq, result);
+        }
+
+        assert!(
+            results_by_seq[&2].is_ok(),
+            "first steer fallback (seq 2) must succeed: {:?}",
+            results_by_seq[&2]
+        );
+        let second_err = results_by_seq[&3].as_ref().expect_err(
+            "second concurrent steer (seq 3) must never silently return Ok without being sent",
+        );
+        assert_eq!(second_err.code, "busy");
+
+        assert_eq!(backend.current_turn_gen(), 2);
+        assert_eq!(
+            *dispatched_turns.lock().unwrap(),
+            vec![
+                ("initial".to_owned(), Some(1)),
+                ("first steer".to_owned(), Some(2)),
+            ]
+        );
+
+        let mut accepted_texts = Vec::new();
+        for _ in 0..3 {
+            let (gen_opt, ev) = events.recv_tagged().await.unwrap();
+            assert_eq!(gen_opt, Some(2));
+            assert!(backend.accept_event(gen_opt, &ev));
+            if let AgentEvent::TextDelta { text, .. } = ev {
+                accepted_texts.push(text);
+            }
+        }
+        assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
+    }
+}

@@ -1,0 +1,782 @@
+/**
+ * Which sessions and groups a sidebar lists, for every viewer of a computer's sessions: that computer's own sidebar (a
+ * window, or the phone page it serves) and a paired device's section for it. A viewer only gathers what it knows (the
+ * index's rows with what their computer says beside each, its own tabs there, what each folder is) and draws what
+ * `sidebarRows` returns; no viewer decides a row itself, so one world reads the same everywhere.
+ */
+
+import { agentMessageSender } from "./agent-control";
+import type { SessionInfo, SessionKind } from "./ipc-types";
+import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import type { SessionSort } from "./sidebar-prefs";
+import type { SidebarProject } from "./sidebar-projects";
+import { isWslSessionRef } from "./wsl-session-ref";
+
+/**
+ * How long a row does nothing before it sleeps: Orca stops an idle chat's agent after 30 minutes
+ * (`DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES`, shared/native-chat/settings/native-chat-idle-stop.ts:7) and Hide sleeping
+ * then sweeps it away (shared/workspace-view/workspace-row-filters.ts:118-125).
+ */
+export const SESSION_SLEEP_AFTER_MS = 30 * 60_000;
+
+/** What a row's run asks of the person now: it waits on them, it works, or neither (`null`). */
+export type RowActivity = "waiting" | "working" | null;
+
+/**
+ * A row: a session the index lists, or one a tab holds before the index lists its file (`liveTabId`). `departed`: it
+ * left a list the person points at, which keeps its place empty until the pointer leaves (`holdRows`).
+ */
+export type RowSession = SessionInfo & { liveTabId?: string; departed?: true };
+
+/** A tab of the viewer's on the computer whose sessions these are (or a stand-in for one it runs for a device). */
+export interface RowTab {
+	id: string;
+	sessionPath?: string;
+	sessionId?: string;
+	cwd: string;
+	kind: SessionKind;
+	/** What a row made from it reads before the index lists its session. */
+	title: string | null;
+	status: string;
+	/** Last run's strip painted before main answers: nothing runs behind it. */
+	ghost?: boolean;
+	/** A new session nobody wrote to yet: no session until its first run, though its folder keeps its group. */
+	unstarted?: boolean;
+	/** The empty start tab: no session and no group. */
+	placeholder?: boolean;
+	openedBy?: string;
+	openedBySession?: string;
+	openedByDevice?: string;
+	/** When the viewer first saw it: a row made from it sorts by this until the index lists it. */
+	seenAt: string;
+	device?: string;
+}
+
+/** What a folder is, as its computer says. */
+export interface FolderFacts {
+	/** The project a linked worktree was cut from, live or removed: its sessions are that project's rows. */
+	project?: string;
+	/** The main checkout the folder is in, as git says (the folder under another spelling, or a parent). */
+	root?: string;
+	kind?: WorktreeKind;
+	gone: boolean;
+}
+
+export interface RowOrder {
+	pinnedSessions: readonly string[];
+	pinnedGroups: readonly string[];
+	groupOrder: readonly string[];
+	/** The order the person set for a list (a group's key, or `CHATS_ORDER_KEY`). */
+	sessionOrder: (list: string) => readonly string[] | undefined;
+	/** The group a project is filed under (Orca's project groups); its projects then list together, under its name. */
+	projectGroup?: (cwd: string) => string | undefined;
+	/** The parent the person gave a session (session file → parent's file, `""` = none), over the automatic opener. */
+	sessionParents?: Readonly<Record<string, string>>;
+	/** How each list's rows sort below its pins; absent is `manual`. */
+	sort?: SessionSort;
+	/** Fold a project's sleeping rows (`RowGroup.sleeping`). */
+	hideSleeping?: boolean;
+}
+
+export interface SidebarFacts {
+	/**
+	 * The index's rows, with what their computer says beside each: `openedBySession` (the opener a record names, `null`
+	 * for none known, absent from an older host: then no agent brief is read) and `heldOnHost` (a tab the viewer cannot
+	 * see holds it).
+	 */
+	sessions: readonly SessionInfo[];
+	tabs: readonly RowTab[];
+	/**
+	 * Sessions (file or id) a tab the viewer cannot see holds and uses: a paired device's tab this computer runs,
+	 * whatever its state.
+	 */
+	usedThere: ReadonlySet<string>;
+	/** Sessions main recorded closing (`agentClosedChildren`): one no opener row holds folds into its project. */
+	closed: ReadonlySet<string>;
+	/** A bot worker has a normal project row unless its bot tree takes it. */
+	botWorkers?: ReadonlySet<string>;
+	/** A saved chat belongs to its visible bot even when its journal names an earlier working folder. */
+	botChatFolders?: ReadonlyMap<string, string>;
+	projects: readonly SidebarProject[];
+	removed: readonly string[];
+	folder: (cwd: string) => FolderFacts;
+	/** The computer's no-project workspace: a session there is a chat. */
+	workspace: string | null;
+	titleOf: (session: RowSession) => string;
+	hasContent: (session: SessionInfo) => boolean;
+	/** An Autopilot run's own session (`child: false`) or one of its children, keyed by run. */
+	runOf: (session: RowSession) => { key: string; child: boolean } | null;
+	archived: ReadonlySet<string>;
+	/** Session files and tab ids another section shows (a child nested under its opener elsewhere): no row here. */
+	nested: ReadonlySet<string>;
+	order: RowOrder;
+	query: string;
+	nameOf: (group: string) => string;
+	/** What each row's run asks of the person now (its computer's summary): the Agent activity sort and the sleep rule. */
+	activity?: (session: RowSession) => RowActivity;
+	/** The session in front of the viewer (its focused tab): never asleep. */
+	current?: (session: RowSession) => boolean;
+	/** The clock the sleep rule reads, in ms; without it nothing sleeps. */
+	now?: number;
+}
+
+export interface RowGroup {
+	/** The group's key and where "new session here" starts: the folder, or a linked worktree's project. */
+	cwd: string;
+	/** Every folder whose sessions the group holds. */
+	members: string[];
+	sessions: RowSession[];
+	/**
+	 * Sessions an agent opened that no opener row holds: listed only while they need a look, or while a tab holds one
+	 * (`SidebarRows.held`).
+	 */
+	folded: RowSession[];
+	/** In the computer's project list: shown with no session too. */
+	listed: boolean;
+	/** A new, still empty tab works in it. */
+	open: boolean;
+	missing: boolean;
+	/** The project group it is filed under: the groups' projects list together, at the place of the group's first. */
+	section?: string;
+	/**
+	 * Paths of `sessions` that sleep (`hideSleeping`): idle past `SESSION_SLEEP_AFTER_MS`, and neither waiting, working,
+	 * pinned, in use by a tab nor in front of the viewer. Drawn folded under the project's "N sleeping" line.
+	 */
+	sleeping: readonly string[];
+}
+
+export interface SidebarRows {
+	/** Every row before families, folds and the filter take theirs. */
+	sessions: RowSession[];
+	/** The index's rows among them. */
+	listed: RowSession[];
+	/** The rows that are no chat. */
+	code: RowSession[];
+	/** Every group, filter or not. */
+	allGroups: RowGroup[];
+	/** The groups the filter shows. */
+	groups: RowGroup[];
+	chats: RowSession[];
+	archived: RowSession[];
+	/** An opener's path → the sessions it opened that are listed, oldest first. */
+	children: ReadonlyMap<string, readonly RowSession[]>;
+	/** An opened session's path → the session that started its chain. */
+	rootOf: ReadonlyMap<string, string>;
+	/** An Autopilot child's path → its run's folder. */
+	runParent: ReadonlyMap<string, string>;
+	/** The listed code rows whose folder is gone (never the finished Momo worktrees, which no row lists). */
+	folderMissing: ReadonlySet<string>;
+	/**
+	 * The rows a tab holds (the viewer's, any state, or one the computer says it holds). Holding never moves a row: it
+	 * only keeps a loose child listed that would otherwise be hidden, in the place it already has.
+	 */
+	held: ReadonlySet<string>;
+}
+
+/** The key the sidebar orders a device's Chats section under. */
+export const CHATS_ORDER_KEY = "\u0000chats";
+
+/**
+ * A chat, or a session in that machine's no-project workspace (`~/.omp/work`), is one of its chats (the Chats
+ * section); everything else sits under its project.
+ */
+export function isChatSession(session: { kind?: SessionKind; cwd: string }, workspace: string | null): boolean {
+	return session.kind === "chat" || (workspace !== null && session.cwd === workspace);
+}
+
+/**
+ * Sidebar order of projects. Pinned items stay on top. Within each partition an item the user placed (by dragging or
+ * Move up/down) keeps its place; items they never placed (new since the last move, or before any) come first, newest
+ * first, so a freshly opened project is always in view. A list's sessions read the other way (`sidebarRows`).
+ */
+export function orderByManual<T>(
+	items: readonly T[],
+	key: (item: T) => string,
+	options: { pinned: readonly string[]; manual: readonly string[]; recency: (item: T) => number },
+): T[] {
+	const manualIndex = new Map(options.manual.map((id, index) => [id, index]));
+	const pinned = new Set(options.pinned);
+	return items.toSorted((a, b) => {
+		const aKey = key(a);
+		const bKey = key(b);
+		const aPinned = pinned.has(aKey) ? 0 : 1;
+		const bPinned = pinned.has(bKey) ? 0 : 1;
+		if (aPinned !== bPinned) return aPinned - bPinned;
+		const aPlaced = manualIndex.get(aKey);
+		const bPlaced = manualIndex.get(bKey);
+		if (aPlaced !== undefined && bPlaced !== undefined) return aPlaced - bPlaced;
+		if (aPlaced !== undefined) return 1;
+		if (bPlaced !== undefined) return -1;
+		return options.recency(b) - options.recency(a);
+	});
+}
+
+/** The tab fields the opener rule reads. */
+export interface FamilyTab {
+	id: string;
+	sessionPath?: string;
+	sessionId?: string;
+	openedBy?: string;
+	openedBySession?: string;
+	openedByDevice?: string;
+	device?: string;
+}
+
+/** The session fields the opener rule reads. */
+export interface FamilySession {
+	path: string;
+	id: string;
+	liveTabId?: string;
+}
+
+/**
+ * The tab a row's session is open in, for every list (this computer's rows, a paired computer's section, the opener
+ * rule): the tab a live row is, else the tab on the session's file (main reports it with every get_state), else the tab
+ * on its id (stock sends the id only with a rare session_info_update). The file outranks the id: a tab whose id is late
+ * never takes another tab's row.
+ */
+export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string }>(
+	tabs: readonly T[],
+	session: { path: string; id: string; liveTabId?: string },
+): T | undefined {
+	return (
+		(session.liveTabId ? tabs.find(tab => tab.id === session.liveTabId) : undefined) ??
+		tabs.find(tab => tab.sessionPath !== undefined && tab.sessionPath === session.path) ??
+		tabs.find(tab => tab.sessionId !== undefined && tab.sessionId === session.id)
+	);
+}
+
+/**
+ * Which session each opened session nests under: child session path → the path of the session that started the chain.
+ * A tab names its opener by tab id while both live, and by the opener's session file after a relaunch (every tab id is
+ * new then, and the opener needs no tab: its stored session is enough). A session without a tab here is found by what
+ * was recorded naming the opener's file (`recordedOpeners`: the closed-children record for one main closed after its
+ * work landed, the review list for one another window holds, what a host says of its row). Whatever its folder or
+ * worktree, an opened session goes under its opener; one opened by an opened session goes under the first
+ * of them, so the family is one level deep. A session whose opener is not in the list (deleted, or in another lane) is
+ * not nested, and a cycle nests nothing.
+ */
+export function openerOfSessions(
+	tabs: readonly FamilyTab[],
+	sessions: readonly FamilySession[],
+	recordedOpeners: ReadonlyMap<string, string> = new Map(),
+	/** The parent the person gave a session over every rule here (Orca's parent picker); `""` = none at all. */
+	chosenParents: ReadonlyMap<string, string> = new Map(),
+): Map<string, string> {
+	const sessionOf = new Map<string, FamilySession>();
+	for (const session of sessions) {
+		const tab = tabOfRow(tabs, session);
+		if (tab && !sessionOf.has(tab.id)) sessionOf.set(tab.id, session);
+	}
+	const known = new Set(sessions.map(session => session.path));
+	const direct = new Map<string, string>();
+	const explicit = new Set<string>();
+	for (const [child, parent] of chosenParents)
+		if (known.has(child) && parent !== child && known.has(parent)) direct.set(child, parent);
+	for (const tab of tabs) {
+		const child = sessionOf.get(tab.id);
+		if (!child || chosenParents.has(child.path)) continue;
+		if (tab.openedBy || tab.openedBySession) explicit.add(child.path);
+		if (tab.openedByDevice && tab.openedByDevice !== tab.device) {
+			explicit.add(child.path);
+			continue;
+		}
+		const opener =
+			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
+			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+		const parent = opener && opener.id !== tab.id ? sessionOf.get(opener.id)?.path : undefined;
+		const path = parent ?? (tab.openedBySession && known.has(tab.openedBySession) ? tab.openedBySession : undefined);
+		if (path && path !== child.path) direct.set(child.path, path);
+	}
+	for (const session of sessions) {
+		if (direct.has(session.path) || chosenParents.has(session.path) || explicit.has(session.path)) continue;
+		const opener = recordedOpeners.get(session.path);
+		if (opener && opener !== session.path && known.has(opener)) direct.set(session.path, opener);
+	}
+	const roots = new Map<string, string>();
+	for (const child of direct.keys()) {
+		const seen = new Set([child]);
+		let root = direct.get(child);
+		while (root && direct.has(root) && !seen.has(root)) {
+			seen.add(root);
+			root = direct.get(root);
+		}
+		if (root && !seen.has(root)) roots.set(child, root);
+	}
+	return roots;
+}
+
+/**
+ * Tabs on a paired device that a session of this computer opened (`momo_session_open {device}`): child tab id → the
+ * row it nests under, the one a local session that opener opened would nest under: the session that started the
+ * opener's chain (`rows.rootOf`). The opener is found by tab id while it is open here, else by the session file a
+ * relaunch kept when that file is one of this computer's. Such a child leaves its device's own list. A tab a session
+ * on a paired device opened stays the device's.
+ */
+export function remoteOpenedChildren(
+	tabs: readonly (FamilyTab & { device?: string })[],
+	rows: Pick<SidebarRows, "sessions" | "rootOf">,
+): Map<string, string> {
+	const local = new Set(rows.sessions.map(session => session.path));
+	const rootOf = (path: string): string | undefined => (local.has(path) ? (rows.rootOf.get(path) ?? path) : undefined);
+	const children = new Map<string, string>();
+	for (const tab of tabs) {
+		if (tab.device === undefined || tab.openedByDevice) continue;
+		const opener =
+			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
+			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+		const path = opener
+			? opener.device === undefined && opener.sessionPath && (rootOf(opener.sessionPath) ?? opener.sessionPath)
+			: tab.openedBySession && rootOf(tab.openedBySession);
+		if (path) children.set(tab.id, path);
+	}
+	return children;
+}
+
+/**
+ * The rows every view of one computer's sessions draws (its windows, its phone pages, a paired device's section of it):
+ * `sidebarRows`, and where each tab a session of that computer opened on a paired device nests
+ * (`remoteOpenedChildren`): a tab the view holds, or a stand-in for one another view of the computer holds.
+ */
+export function familyRows(
+	facts: SidebarFacts,
+	remoteTabs: readonly (FamilyTab & { device?: string })[],
+): { rows: SidebarRows; remote: Map<string, string> } {
+	const rows = sidebarRows(facts);
+	return { rows, remote: remoteOpenedChildren(remoteTabs, rows) };
+}
+
+/** Stock's own `created` (the session header's timestamp): fixed for a session's life, unlike `modified`. */
+function createdAt(session: SessionInfo): number {
+	const timestamp = Date.parse(session.created);
+	return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+/** Oldest first; equal times break by path so the order never flickers. */
+function byCreated(a: RowSession, b: RowSession): number {
+	return createdAt(a) - createdAt(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+/**
+ * The rows of one computer's sessions for one viewer.
+ *
+ * - A file stock wrote before the first message is no conversation yet, and lists nowhere; an open tab that owns it
+ *   keeps its live row. A new tab nobody wrote to (`unstarted`) and the empty start tab have no row.
+ * - Who holds a session: any tab of the viewer's (asleep and ghost ones too), and any the computer says it holds
+ *   (`heldOnHost`, `usedThere`). Who uses it: those, but never a tab of the viewer's restored asleep or a ghost.
+ * - A session's project is its own folder's. A session another session's agent opened is also a row of that opener's
+ *   family, whatever its folder: only one in its opener's project lists there alone. One no opener row holds and
+ *   nobody holds folds into its project's group, listed there only while it needs a look: one main recorded closing
+ *   (`closed`), one an agent's brief opened, or one in an agent's worktree.
+ * - A session whose Momo worktree is gone is finished: no row anywhere, neither a project's nor a family's, unless
+ *   a tab the person uses holds it; then it is a row of the project the worktree was cut from.
+ * - Any other gone folder is still a project (dimmed) with its sessions; a project the person removed takes its
+ *   sessions with it, unless any tab holds one.
+ */
+export function sidebarRows(facts: SidebarFacts): SidebarRows {
+	const heldKeys = new Set<string>();
+	const usedKeys = new Set<string>();
+	for (const tab of facts.tabs) {
+		const keys = [tab.sessionPath, tab.sessionId].filter((key): key is string => Boolean(key));
+		for (const key of keys) heldKeys.add(key);
+		if (tab.ghost === true || tab.status === "asleep") continue;
+		usedKeys.add(tab.id);
+		for (const key of keys) usedKeys.add(key);
+	}
+	const heldThere = (session: SessionInfo) =>
+		session.heldOnHost === true || facts.usedThere.has(session.path) || facts.usedThere.has(session.id);
+	const held = (session: RowSession) =>
+		session.liveTabId !== undefined || heldThere(session) || heldKeys.has(session.path) || heldKeys.has(session.id);
+	const inUse = (session: RowSession) =>
+		heldThere(session) ||
+		usedKeys.has(session.path) ||
+		usedKeys.has(session.id) ||
+		(session.liveTabId !== undefined && usedKeys.has(session.liveTabId));
+	const finished = (session: RowSession) =>
+		facts.folder(session.cwd).gone && isMomoWorktreeFolder(session.cwd) && !inUse(session);
+
+	// Where a session sits never depends on who holds it: selecting a row opens or wakes a tab on it, and a row that
+	// moved then (an archived one leaving the Archived section, a loose child joining its project's rows) moved under
+	// the pointer and took the selection with it (the owner's report, 9 Nov 2026).
+	const withContent = facts.sessions.filter(session => facts.hasContent(session) && !facts.nested.has(session.path));
+	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
+	const made = new Set(withContent.flatMap(session => [session.path, session.id]));
+	const live: RowSession[] = [];
+	for (const tab of facts.tabs) {
+		if (tab.placeholder === true || tab.unstarted === true || facts.nested.has(tab.id)) continue;
+		if ((tab.sessionId && made.has(tab.sessionId)) || (tab.sessionPath && made.has(tab.sessionPath))) continue;
+		const path = tab.sessionPath || `tab:${tab.id}`;
+		made.add(path);
+		live.push({
+			path,
+			id: tab.sessionId || `tab:${tab.id}`,
+			title: tab.title,
+			cwd: tab.cwd,
+			created: tab.seenAt,
+			modified: tab.seenAt,
+			messageCount: 0,
+			size: 0,
+			status: "unknown",
+			...(tab.kind === "chat" ? { kind: "chat" as const } : {}),
+			firstMessage: "",
+			...(tab.device === undefined ? {} : { device: tab.device }),
+			liveTabId: tab.id,
+		});
+	}
+	const sessions = live.length === 0 ? listed : [...listed, ...live];
+	const isChat = (session: RowSession) =>
+		!facts.botChatFolders?.has(session.path) && isChatSession(session, facts.workspace);
+	const code = sessions.filter(session => !isChat(session));
+
+	const runs = new Map<string, string>();
+	const runRows = new Set<string>();
+	const runChildren: Array<[path: string, run: string]> = [];
+	for (const session of code) {
+		const run = facts.runOf(session);
+		if (run?.child) runChildren.push([session.path, run.key]);
+		else if (run) {
+			runs.set(run.key, session.cwd);
+			runRows.add(session.path);
+		}
+	}
+	const runParent = new Map<string, string>();
+	for (const [path, run] of runChildren) {
+		const folder = runs.get(run);
+		if (folder) runParent.set(path, folder);
+	}
+
+	// What a record names, and whether an agent's brief may be read: never when the computer says nothing of a row (an
+	// older host), nor for one a paired device's agent opened (its opener is on that device).
+	const recorded = new Map<string, string>();
+	const briefed = new Set<string>();
+	for (const session of code) {
+		const opener = session.openedBySession ?? session.restoredFamily;
+		if (typeof opener === "string") recorded.set(session.path, opener);
+		if (session.openedBySession !== undefined && !session.promptOriginDevice && !isWslSessionRef(session.path))
+			briefed.add(session.path);
+	}
+	const rootOf = openerOfSessions(
+		facts.tabs,
+		code,
+		recorded,
+		new Map(Object.entries(facts.order.sessionParents ?? {})),
+	);
+	for (const path of runParent.keys()) rootOf.delete(path);
+	for (const path of facts.botChatFolders?.keys() ?? []) rootOf.delete(path);
+
+	// git spells a main checkout its own way (macOS /var → /private/var), the sessions keep the folder as typed: a
+	// project key that IS a session's folder under another spelling is that folder.
+	const spelled = new Map<string, string>();
+	for (const session of code) {
+		const { project, root } = facts.folder(session.cwd);
+		if (project === undefined && root !== undefined && (root === session.cwd || root.endsWith(session.cwd)))
+			spelled.set(root, session.cwd);
+	}
+	const keyOf = (path: string) => spelled.get(path) ?? path;
+	// The group a session is a row of: an Autopilot child goes where its run goes; a linked worktree's session is a row
+	// of its project.
+	const groupOf = (session: RowSession): string => {
+		const botFolder = facts.botChatFolders?.get(session.path);
+		if (botFolder !== undefined) return botFolder;
+		const project = facts.folder(runParent.get(session.path) ?? session.cwd).project;
+		return project === undefined ? session.cwd : keyOf(project);
+	};
+
+	const foldedRoot = new Map<string, string>();
+	for (const session of code) {
+		// Finished or nested under an opener: never a loose child. A finished worktree's session is no row anywhere unless
+		// a tab the person uses holds it, whatever a record says of the checkout its work went to.
+		if (
+			rootOf.has(session.path) ||
+			facts.botChatFolders?.has(session.path) ||
+			facts.botWorkers?.has(session.path) ||
+			runParent.has(session.path) ||
+			finished(session)
+		)
+			continue;
+		const failed = session.status === "error" || session.status === "aborted";
+		if (!failed && !session.childProblem && (session.restoredFamily !== undefined || session.liveTabId !== undefined))
+			continue;
+		const folder = facts.folder(session.cwd);
+		if (
+			session.childProblem ||
+			facts.closed.has(session.path) ||
+			session.personClosedChild ||
+			(briefed.has(session.path) && agentMessageSender(session.firstMessage) !== null) ||
+			folder.kind === "agent"
+		)
+			foldedRoot.set(session.path, keyOf(folder.project ?? folder.root ?? session.cwd));
+	}
+
+	const children = new Map<string, RowSession[]>();
+	for (const session of code) {
+		const root = rootOf.get(session.path);
+		if (root === undefined || finished(session)) continue;
+		const siblings = children.get(root);
+		if (siblings) siblings.push(session);
+		else children.set(root, [session]);
+	}
+	for (const siblings of children.values()) siblings.sort(byCreated);
+
+	// Every session list reads oldest first, so a new session lands at the bottom (the owner's decision, 24 Nov 2026).
+	// Pins stay on top; a row the person placed keeps its place, and one never placed follows the placed ones. Another
+	// sort the person picked (Orca's Sort by, shared/workspace-view/workspace-row-sort.ts:50-70) orders below the pins.
+	const pinnedSessions = new Set(facts.order.pinnedSessions);
+	const activityOf = (session: RowSession): RowActivity => facts.activity?.(session) ?? null;
+	const lastActive = (session: RowSession) => {
+		const modified = Date.parse(session.modified);
+		return Number.isFinite(modified) ? modified : createdAt(session);
+	};
+	const attention = (session: RowSession) => {
+		const activity = activityOf(session);
+		return activity === "waiting" ? 0 : activity === "working" ? 1 : 2;
+	};
+	const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+	const bySort = (a: RowSession, b: RowSession): number => {
+		switch (facts.order.sort) {
+			case "smart":
+				return attention(a) - attention(b) || lastActive(b) - lastActive(a);
+			case "recent":
+				return lastActive(b) - lastActive(a);
+			case "name":
+				return collator.compare(facts.titleOf(a), facts.titleOf(b));
+			default:
+				return 0;
+		}
+	};
+	const inListOrder = (rows: readonly RowSession[], list: string): RowSession[] => {
+		const manual = facts.order.sessionOrder(list) ?? [];
+		const at = new Map(manual.map((path, index) => [path, index]));
+		const place = (session: RowSession) => at.get(session.path) ?? manual.length;
+		const pin = (session: RowSession) => (pinnedSessions.has(session.path) ? 0 : 1);
+		return rows.toSorted((a, b) => pin(a) - pin(b) || bySort(a, b) || place(a) - place(b) || byCreated(a, b));
+	};
+	// A row sleeps when it has done nothing for `SESSION_SLEEP_AFTER_MS` (Orca's Hide sleeping sweeps a workspace with
+	// no live terminal or agent, workspace-row-filters.ts:118-125). Never one that waits on the person or works (nor a
+	// child of it does), a pinned one, one a tab uses, the one in front of the viewer, or an Autopilot run's row.
+	const sleepBefore =
+		facts.order.hideSleeping === true && facts.now !== undefined ? facts.now - SESSION_SLEEP_AFTER_MS : null;
+	const asleep = (session: RowSession) =>
+		sleepBefore !== null &&
+		lastActive(session) < sleepBefore &&
+		activityOf(session) === null &&
+		!pinnedSessions.has(session.path) &&
+		!inUse(session) &&
+		facts.current?.(session) !== true &&
+		!runRows.has(session.path) &&
+		!runParent.has(session.path) &&
+		!(children.get(session.path) ?? []).some(child => activityOf(child) !== null);
+
+	const removed = new Set(facts.removed);
+	const drafts = new Map<string, { members: string[]; sessions: RowSession[]; folded: RowSession[] }>();
+	const draftOf = (key: string, member: string) => {
+		let draft = drafts.get(key);
+		if (!draft) {
+			draft = { members: [], sessions: [], folded: [] };
+			drafts.set(key, draft);
+		}
+		if (!draft.members.includes(member)) draft.members.push(member);
+		return draft;
+	};
+	const byPath = new Map(code.map(session => [session.path, session]));
+	for (const session of code) {
+		if (foldedRoot.has(session.path) || finished(session)) continue;
+		const key = groupOf(session);
+		// Nested under its opener: a row of its own project too, unless that is its opener's.
+		const root = rootOf.get(session.path);
+		const opener = root === undefined ? undefined : byPath.get(root);
+		if (opener !== undefined && groupOf(opener) === key) continue;
+		// A removed project takes its sessions with it, unless a tab holds one that no opener's row lists.
+		if (removed.has(key) && (root !== undefined || !held(session))) continue;
+		draftOf(key, session.cwd).sessions.push(session);
+	}
+	for (const session of code) {
+		const key = foldedRoot.get(session.path);
+		if (key !== undefined && (!removed.has(key) || held(session))) draftOf(key, key).folded.push(session);
+	}
+	const open = new Set<string>();
+	for (const tab of facts.tabs) {
+		if (tab.unstarted !== true || tab.placeholder === true || facts.nested.has(tab.id)) continue;
+		if (isChatSession(tab, facts.workspace)) continue;
+		const project = facts.folder(tab.cwd).project;
+		const key = project === undefined ? tab.cwd : keyOf(project);
+		if (removed.has(key)) continue;
+		open.add(key);
+		draftOf(key, key);
+	}
+	const addedAt = new Map<string, number>();
+	const missing = new Set<string>();
+	for (const project of facts.projects) {
+		const key = keyOf(project.path);
+		addedAt.set(key, project.addedAt);
+		if (project.missing) missing.add(key);
+		draftOf(key, key);
+	}
+	const ordered = orderByManual(
+		[...drafts].map(([key, draft]): RowGroup => {
+			// The project's own order; an Autopilot run's children follow its row in that order.
+			const sorted = inListOrder(draft.sessions, key);
+			const rows = sorted.filter(session => !runParent.has(session.path));
+			const runChildRows = sorted.filter(session => runParent.has(session.path));
+			const placed = new Set<string>();
+			for (let index = rows.length - 1; index >= 0; index--) {
+				const run = rows[index] as RowSession;
+				const own = runChildRows.filter(child => runParent.get(child.path) === run.cwd);
+				if (own.length === 0 || rows.slice(0, index).some(earlier => earlier.cwd === run.cwd)) continue;
+				placed.add(run.cwd);
+				rows.splice(index + 1, 0, ...own);
+			}
+			// A child whose run has no row here still lists, at the end.
+			rows.push(...runChildRows.filter(child => !placed.has(runParent.get(child.path) ?? "")));
+			const section = facts.order.projectGroup?.(key);
+			return {
+				cwd: key,
+				members: draft.members,
+				sessions: rows,
+				sleeping: rows.filter(asleep).map(session => session.path),
+				folded: draft.folded.toSorted(byCreated),
+				listed: addedAt.has(key),
+				open: open.has(key),
+				missing: missing.has(key),
+				...(section ? { section } : {}),
+			};
+		}),
+		group => group.cwd,
+		{
+			pinned: facts.order.pinnedGroups,
+			manual: facts.order.groupOrder,
+			// An empty project sorts by when it entered the list.
+			recency: group =>
+				Math.max(addedAt.get(group.cwd) ?? 0, ...[...group.sessions, ...group.folded].map(createdAt)),
+		},
+	);
+	// A group's projects list together, in their own order, where the group's first project stands (Orca's grouped
+	// project list, sidebar/worktree-list/rows/ProjectGroupDialogs.tsx).
+	const bySection = new Map<string, RowGroup[]>();
+	const allGroups = ordered
+		.flatMap(group => {
+			if (!group.section) return [group];
+			const bucket = bySection.get(group.section);
+			if (bucket) {
+				bucket.push(group);
+				return [];
+			}
+			const opened = [group];
+			bySection.set(group.section, opened);
+			return [opened];
+		})
+		.flat();
+
+	const query = facts.query.trim().toLocaleLowerCase();
+	const matches = (session: RowSession) =>
+		!query ||
+		facts.titleOf(session).toLocaleLowerCase().includes(query) ||
+		(session.autoTitle ?? "").toLocaleLowerCase().includes(query) ||
+		session.cwd.toLocaleLowerCase().includes(query);
+	// A session matches when it does or when something it opened does: its family shows with it.
+	const familyMatches = (session: RowSession) => matches(session) || (children.get(session.path) ?? []).some(matches);
+	const groups = query
+		? allGroups.flatMap(group => {
+				if (facts.nameOf(group.cwd).toLocaleLowerCase().includes(query)) return [{ ...group, sleeping: [] }];
+				const shown = {
+					...group,
+					sessions: group.sessions.filter(familyMatches),
+					folded: group.folded.filter(matches),
+					sleeping: [],
+				};
+				return shown.sessions.length + shown.folded.length > 0 ? [shown] : [];
+			})
+		: allGroups;
+	const chats = inListOrder(
+		sessions.filter(session => isChat(session) && matches(session)),
+		CHATS_ORDER_KEY,
+	);
+	const archived = facts.sessions
+		.filter(session => facts.archived.has(session.id) && facts.hasContent(session) && matches(session))
+		.toSorted(byCreated);
+	const folderMissing = new Set(
+		code.flatMap(session => (facts.folder(session.cwd).gone && !finished(session) ? [session.path] : [])),
+	);
+	return {
+		sessions,
+		listed,
+		code,
+		allGroups,
+		groups,
+		chats,
+		archived,
+		children,
+		rootOf,
+		runParent,
+		folderMissing,
+		held: new Set(code.filter(held).map(session => session.path)),
+	};
+}
+
+/**
+ * `now`'s items in the places `shown` gave them, for a list the person points at: an item still there keeps its place
+ * and says what it says now (`merge`), one that arrived waits, and one that left keeps its place as `gone` makes it (an
+ * empty place of its height; null lets it go). Nothing another session does moves a row into the place under the pointer
+ * (the owner's report, 9 Nov 2026: a session another omp started took the top of its project, pushed every row below it
+ * down by one, and the click aimed at the row under the pointer selected the newcomer).
+ */
+export function holdPlaces<T>(
+	shown: readonly T[],
+	now: readonly T[],
+	keyOf: (item: T) => string,
+	gone: (item: T) => T | null,
+	merge: (shown: T, now: T) => T = (_, item) => item,
+): T[] {
+	const fresh = new Map(now.map(item => [keyOf(item), item]));
+	return shown.flatMap(item => {
+		const found = fresh.get(keyOf(item));
+		if (found !== undefined) return [merge(item, found)];
+		const left = gone(item);
+		return left === null ? [] : [left];
+	});
+}
+
+/** A row that left a held list: drawn as an empty place of its height, with nothing to click. */
+export const departedRow = <T extends { departed?: true }>(item: T): T => ({ ...item, departed: true });
+
+/**
+ * `holdPlaces` over the rows a sidebar draws itself: the projects and each project's rows, Chats, Archived. A project
+ * that left goes (its whole block has no one height to keep); loose children and families hold their own lists where
+ * they are drawn (`SidebarSubagents.tsx`).
+ */
+export function holdRows(shown: SidebarRows, now: SidebarRows): SidebarRows {
+	const path = (session: RowSession) => session.path;
+	const group = (seen: RowGroup, fresh: RowGroup): RowGroup => ({
+		...fresh,
+		sessions: holdPlaces(seen.sessions, fresh.sessions, path, departedRow),
+		// A row that fell asleep or woke under the pointer would fold away or unfold there: what sleeps holds too.
+		sleeping: seen.sleeping,
+	});
+	return {
+		...now,
+		allGroups: holdPlaces(
+			shown.allGroups,
+			now.allGroups,
+			item => item.cwd,
+			() => null,
+			group,
+		),
+		groups: holdPlaces(
+			shown.groups,
+			now.groups,
+			item => item.cwd,
+			() => null,
+			group,
+		),
+		chats: holdPlaces(shown.chats, now.chats, path, departedRow),
+		archived: holdPlaces(shown.archived, now.archived, path, departedRow),
+	};
+}
+
+/** How many rows `now` lists that `shown` does not draw: the ones waiting for the pointer to leave. */
+export function rowsWaiting(shown: SidebarRows, now: SidebarRows): number {
+	const drawn = (rows: SidebarRows) =>
+		[...rows.groups.flatMap(group => group.sessions), ...rows.chats, ...rows.archived].map(session => session.path);
+	const seen = new Set(drawn(shown));
+	return drawn(now).filter(key => !seen.has(key)).length;
+}

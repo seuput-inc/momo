@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run by Momo in a new worktree (and by hand after a plain `git worktree add`): install the dependencies and
+# make sure electron has its binary (`bun install` runs scripts/ensure-electron.ts as `postinstall`).
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+command -v bun >/dev/null 2>&1 || { echo "worktree-setup: bun is not on PATH" >&2; exit 1; }
+bun scripts/worktree-install.ts
+# Every push of this repository runs scripts/pre-push-gate.ts (biome, types, surface policy, fix-commit rule) through
+# the tracked hook; git keeps this setting in the config all worktrees of the repository share.
+git config core.hooksPath .githooks

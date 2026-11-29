@@ -1,0 +1,362 @@
+/**
+ * The composer's working cue on the fake omp: a soft light sweeping across the box's background while the main turn
+ * runs (Stop), a fainter one plus a still ring and tooltip on Send while the turn is idle but a subagent still runs,
+ * and a still warning tint while a question waits on the user. Also pins what the cue costs: its only motion is one
+ * transform of the sweep's band (no repaint per frame), the renderer and GPU stay quiet beside it, and a
+ * reduced-motion user gets a still indicator. Captures in light/dark × en/ko go to `OMP_GUI_COMPOSER_LIVE_CAPTURES`
+ * (default: the test output). The sweep beside the sidebar's shimmering titles: `e2e/row-glow-harness.e2e.ts`.
+ */
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import { exitApp, launchApp, variants } from "./harness";
+
+type Language = "en" | "ko";
+type Theme = "light" | "dark";
+
+const TEXT = {
+	en: { send: "Send", stop: "Stop", hint: "Background agents running: 2. Sending now starts right away." },
+	ko: {
+		send: "보내기",
+		stop: "중단",
+		hint: "2개 에이전트가 백그라운드에서 작업 중이에요. 지금 보내도 바로 시작해요.",
+	},
+} as const;
+
+async function launch(language: Language, theme: Theme, args: string[] = []) {
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-composer-live-")));
+	const project = path.join(root, "project");
+	const desktop = path.join(root, "desktop");
+	const agent = path.join(root, "agent");
+	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
+	await fs.writeFile(
+		path.join(desktop, "prefs.json"),
+		JSON.stringify({ language, themeName: theme, firstRunComplete: true }),
+	);
+	const app = await launchApp({
+		project,
+		desktop,
+		agent,
+		profile: root,
+		args,
+	});
+	const page = await app.firstWindow();
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1100, 800));
+	await page.waitForFunction(() => window.omp?.rpc != null);
+	await expect
+		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
+		.toBe("ready");
+	return { app, page, root };
+}
+
+async function fixture(page: Page, line: string): Promise<void> {
+	const response = await page.evaluate(command => window.omp.rpc.command({ type: "bash", command }), line);
+	expect(response.success).toBe(true);
+}
+
+async function send(page: Page, text: string): Promise<void> {
+	const input = page.locator("textarea").first();
+	await input.fill(text);
+	await input.press("Enter");
+	await expect(input).toHaveValue("");
+}
+
+/** Mean CPU % of the renderer and GPU processes over a window, from Electron's own process metrics. */
+async function cpu(app: ElectronApplication, ms: number): Promise<{ renderer: number; gpu: number }> {
+	await app.evaluate(({ app: electronApp }) => electronApp.getAppMetrics());
+	await new Promise(resolve => setTimeout(resolve, ms));
+	const metrics = await app.evaluate(({ app: electronApp }) =>
+		electronApp.getAppMetrics().map(metric => ({ type: metric.type, cpu: metric.cpu.percentCPUUsage })),
+	);
+	const sum = (type: string) =>
+		metrics.filter(metric => metric.type === type).reduce((n, metric) => n + metric.cpu, 0);
+	return { renderer: sum("Tab"), gpu: sum("GPU") };
+}
+/**
+ * Whether the app drew this window in its software-compositing form: the same `html[data-gpu]` signal the CSS reads.
+ * Main sets it once the GPU process has reported (`getGPUInfo("complete")`), so wait for that, then give the
+ * attribute a moment; a hardware window never gets it.
+ */
+async function softwareMarked(app: ElectronApplication, page: Page): Promise<boolean> {
+	await app.evaluate(({ app: electronApp }) => electronApp.getGPUInfo("complete").catch(() => undefined));
+	return page
+		.waitForFunction(() => document.documentElement.dataset.gpu === "software", undefined, { timeout: 3000 })
+		.then(() => true)
+		.catch(() => false);
+}
+
+/** The app's looping cues, one of each, in a fixed-width probe box. */
+const LOOPS = ["animate-spin", "omp-pulse-dot", "omp-work-pulse", "omp-indeterminate-progress"];
+
+/** For each probe cue: whether its animation loops forever, and whether it has played out. */
+async function probeLoops(page: Page): Promise<{ cls: string; infinite: boolean; finished: boolean }[]> {
+	return page.evaluate(classes => {
+		let box = document.querySelector<HTMLElement>("[data-loop-probe]");
+		if (!box) {
+			box = document.createElement("div");
+			box.dataset.loopProbe = "";
+			box.style.cssText = "position:fixed;left:0;top:0;width:200px";
+			for (const cls of classes) {
+				const cue = document.createElement("div");
+				cue.className = cls;
+				cue.style.height = "4px";
+				box.append(cue);
+			}
+			document.body.append(box);
+		}
+		return [...box.children].map(cue => {
+			const [animation] = cue.getAnimations();
+			return {
+				cls: cue.className,
+				infinite: animation?.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY,
+				finished: animation === undefined || animation.playState === "finished",
+			};
+		});
+	}, LOOPS);
+}
+
+for (const language of variants(["en", "ko"] as const))
+	for (const theme of variants(["light", "dark"] as const))
+		test(`the composer shows work in progress: turn, background agents, a waiting question (${language} ${theme})`, async () => {
+			test.setTimeout(180_000);
+			const text = TEXT[language];
+			const { app, page, root } = await launch(language, theme);
+			const captures = process.env.OMP_GUI_COMPOSER_LIVE_CAPTURES;
+			if (captures) await fs.mkdir(captures, { recursive: true });
+			/** `whole`: the window itself, shot at the device scale (a CSS-scale shot resizes the page and the open tooltip closes). */
+			const capture = async (stage: string, above = 12, whole = false) => {
+				const file = `composer-live-${stage}-${language}-${theme}.png`;
+				const target = captures ? path.join(captures, file) : test.info().outputPath(file);
+				if (whole) {
+					await page.screenshot({ path: target });
+					return;
+				}
+				const box = await page.locator(".omp-composer-box").first().boundingBox();
+				if (!box) throw new Error("expected the composer box");
+				await page.screenshot({
+					path: target,
+					clip: { x: box.x - 16, y: box.y - above, width: box.width + 32, height: box.height + above + 16 },
+					scale: "css",
+				});
+			};
+			try {
+				const errors: string[] = [];
+				page.on("pageerror", error => errors.push(error.message));
+				const live = page.locator(".omp-composer-box > .omp-live-sweep");
+				const ring = page.locator(".omp-composer-send-live[data-composer-live]");
+
+				// Idle: nothing moves.
+				await expect(live).toHaveCount(0);
+				await expect(ring).toHaveCount(0);
+
+				// State 1: a turn runs, Stop is the action, the light sweeps.
+				await send(page, "fixture stream");
+				await expect(page.getByRole("button", { name: text.stop })).toBeVisible();
+				await expect(live).toHaveAttribute("data-working", "turn");
+				await expect(page.locator(".omp-live-edge")).toHaveCount(0);
+				await expect(ring).toHaveCount(0);
+				await page.waitForTimeout(700);
+				await capture("turn");
+
+				// The only motion is the sweep's band, one transform: nothing repaints per frame, and nothing else in the
+				// box loops.
+				const software = await softwareMarked(app, page);
+				const animated = await live.evaluate(sweep =>
+					(sweep.parentElement?.getAnimations({ subtree: true }) ?? [])
+						.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
+						.map(animation => ({
+							name: animation instanceof CSSAnimation ? animation.animationName : "",
+							props: [
+								...new Set(
+									(animation.effect as KeyframeEffect).getKeyframes().flatMap(frame => Object.keys(frame)),
+								),
+							].filter(key => !["offset", "easing", "composite", "computedOffset"].includes(key)),
+							state: animation.playState,
+						})),
+				);
+				// Software compositing (the app's own `html[data-gpu]` signal) keeps the same loop, held to ten frames a
+				// second by the cue clock (its play state stays running).
+				expect(animated).toEqual([{ name: "omp-live-shine-sweep", props: ["transform"], state: "running" }]);
+
+				// Typing during the turn: the light stays behind the text (the field is above it), at the same strength.
+				const input = page.locator("textarea").first();
+				await input.fill("draft");
+				await expect(live).toHaveAttribute("data-working", "turn");
+				await expect(live).toHaveCSS("z-index", "-1");
+				await capture("turn-typing");
+				await input.fill("");
+
+				// The turn ends; no agents run: the cue leaves.
+				await fixture(page, "fixture:finish");
+				await expect(page.getByRole("button", { name: text.send })).toBeVisible();
+				await expect(live).toHaveCount(0);
+
+				// State 2: idle, but a subagent still runs. Send stays Send, fainter light, a ring with the hint.
+				await fixture(page, "fixture:subagents");
+				await expect(live).toHaveAttribute("data-working", "background");
+				await expect(ring).toHaveCount(1);
+				await expect(page.getByRole("button", { name: text.send })).toBeVisible();
+				// Re-hover until the tooltip shows: under load the Send button can re-render under a single hover.
+				await expect(async () => {
+					await page.mouse.move(5, 5);
+					await page.getByRole("button", { name: text.send }).hover();
+					await expect(page.getByRole("tooltip")).toContainText(text.hint, { timeout: 2000 });
+				}).toPass({ timeout: 15_000 });
+				await page.waitForTimeout(250);
+				await capture("background-hint", 90, true);
+				await page.mouse.move(5, 5);
+				await expect(page.getByRole("tooltip")).toHaveCount(0);
+				await capture("background");
+
+				// The cost, while the cue runs and with it off: 16 s of sampling, so it runs with the other
+				// performance measurements (OMP_GUI_PERFORMANCE=1), not in every run.
+				const measure = process.env.OMP_GUI_PERFORMANCE === "1";
+				let on = { renderer: 0, gpu: 0 };
+				let strong = on;
+				let bare = on;
+				if (measure) {
+					await page.waitForTimeout(1000);
+					on = await cpu(app, 4000);
+					await page.evaluate(() =>
+						document.querySelector(".omp-composer-box > .omp-live-sweep")?.setAttribute("data-working", "turn"),
+					);
+					strong = await cpu(app, 4000);
+					bare = strong;
+					if (software) {
+						// Hidden, not removed: React still owns the node and unmounts it later.
+						await page.evaluate(() => {
+							const cue = document.querySelector<HTMLElement>(".omp-composer-box > .omp-live-sweep");
+							if (cue) cue.style.display = "none";
+						});
+						bare = await cpu(app, 4000);
+					}
+				}
+				for (const id of ["sa-explore", "sa-nested"]) await fixture(page, `fixture:subagents:finish:${id}`);
+				await expect(live).toHaveCount(0);
+				if (software) await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
+				if (measure) {
+					await page.waitForTimeout(1000);
+					const off = await cpu(app, 4000);
+					console.log(
+						`composer-live cpu ${language}-${theme} ${JSON.stringify({ off, background: on, turn: strong })}`,
+					);
+					// Measured here: +0.4 % renderer, +1.4 % GPU of one core; a repainting animation costs several times that.
+					// Only meaningful with GPU compositing: a GPU-less runner (Windows CI) composites in software, where
+					// any animation costs the "GPU" process real CPU.
+					// `software` was read above, from the app's own signal.
+					// A hosted runner's virtual GPU costs more per frame than a real one: 4.8 to 5.6 % there.
+					const gpuBudget = process.env.GITHUB_ACTIONS ? 8 : 4;
+					if (!software) {
+						expect(strong.gpu - off.gpu).toBeLessThan(gpuBudget);
+						expect(strong.renderer - off.renderer).toBeLessThan(process.env.GITHUB_ACTIONS ? 4 : 2);
+					} else {
+						// Software compositing (a GPU-less runner): the cue is the still form, never an animation. The agents
+						// and the turn cost what they cost there (`off` has none running), so compare with the cue removed.
+						// A runner without a GPU is busy and noisy (a few % either way).
+						expect(strong.gpu - bare.gpu).toBeLessThan(5);
+						expect(strong.renderer - bare.renderer).toBeLessThan(5);
+					}
+				}
+
+				// A question waiting on the user wins over a running turn: the sweep stops, a still warning tint stays.
+				await send(page, "fixture ask");
+				await expect(page.getByRole("dialog").or(page.locator(".omp-prompt-card")).first()).toBeVisible();
+				await expect(live).toHaveAttribute("data-working", "waiting");
+				expect(await live.evaluate(sweep => sweep.getAnimations({ subtree: true }).length)).toBe(0);
+				await capture("asking", 260);
+				expect(errors).toEqual([]);
+			} finally {
+				await exitApp(app);
+				await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			}
+		});
+
+test("reduced motion gets a still indicator, and a hidden window pauses the light", async () => {
+	test.setTimeout(120_000);
+	const { app, page, root } = await launch("en", "light");
+	try {
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await send(page, "fixture stream");
+		const live = page.locator(".omp-composer-box > .omp-live-sweep");
+		await expect(live).toHaveAttribute("data-working", "turn");
+		// The light's own loop (a turn's spinner keeps turning whatever the light does).
+		const loops = () =>
+			live.evaluate(sweep => sweep.getAnimations({ subtree: true }).map(animation => animation.playState));
+		expect(await loops()).toEqual([]);
+		await expect(live).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+		await page.emulateMedia({ reducedMotion: "no-preference" });
+		// Hardware and software compositing alike get the moving sweep once the media allows motion.
+		await expect.poll(async () => (await loops()).length > 0).toBe(true);
+		// Every looping cue keeps looping (no still rule leaks from the reduced-motion block).
+		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
+		await page.evaluate(() => {
+			Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await expect(live).toHaveAttribute("data-paused", "");
+		await expect.poll(async () => (await loops()).every(state => state === "paused")).toBe(true);
+	} finally {
+		await exitApp(app);
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	}
+});
+
+test("software compositing keeps every cue looping, held to ten frames a second (and, measured, the cost stays flat)", async () => {
+	test.setTimeout(120_000);
+	// `--disable-gpu` is the same switch the crash fallback honours (main/gpu-fallback.ts): Chromium composites in software.
+	const { app, page, root } = await launch("en", "light", ["--disable-gpu"]);
+	try {
+		const status = await app.evaluate(({ app: electronApp }) =>
+			String(electronApp.getGPUFeatureStatus().gpu_compositing),
+		);
+		expect(status.startsWith("enabled")).toBe(false);
+		await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
+		await send(page, "fixture stream");
+		const live = page.locator(".omp-composer-box > .omp-live-sweep");
+		await expect(live).toHaveAttribute("data-working", "turn");
+		// Every looping cue loops there too (the owner, 4 Nov 2026: the Windows PC's software fallback drew still cues
+		// that read as the app having stopped), each held by lib/cue-clock.ts: running, playback rate 0, moved by the
+		// clock every CUE_STEP_MS.
+		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
+		const held = () =>
+			page.evaluate(() =>
+				document
+					.getAnimations()
+					.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
+					.map(animation => ({
+						state: animation.playState,
+						rate: animation.playbackRate,
+						time: Number(animation.currentTime),
+					})),
+			);
+		// A loop that just started joins the clock at its animationstart, a task later.
+		await expect
+			.poll(async () => {
+				const loops = (await held()).filter(loop => loop.state === "running");
+				return loops.length > 0 && loops.every(loop => loop.rate === 0);
+			})
+			.toBe(true);
+		const first = (await held()).filter(loop => loop.state === "running");
+		await page.waitForTimeout(350);
+		const later = (await held()).filter(loop => loop.state === "running");
+		// Moved on, in steps: at most a few frames in 350 ms.
+		const steps = later.map((loop, index) => loop.time - (first[index]?.time ?? loop.time));
+		expect(steps.every(step => step > 0 && step < 600)).toBe(true);
+		// The held cue costs little next to the running turn's own work: compare it with the cue absent
+		// (10 s of sampling; with the other performance measurements, OMP_GUI_PERFORMANCE=1).
+		if (process.env.OMP_GUI_PERFORMANCE === "1") {
+			await page.waitForTimeout(1000);
+			const withCue = await cpu(app, 4000);
+			await page.evaluate(() => document.querySelector(".omp-composer-box > .omp-live-sweep")?.remove());
+			await page.waitForTimeout(1000);
+			const without = await cpu(app, 4000);
+			console.log(`composer-live software cpu ${JSON.stringify({ withCue, without })}`);
+			expect(withCue.gpu - without.gpu).toBeLessThan(3);
+			expect(withCue.renderer - without.renderer).toBeLessThan(3);
+		}
+	} finally {
+		await exitApp(app);
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	}
+});
