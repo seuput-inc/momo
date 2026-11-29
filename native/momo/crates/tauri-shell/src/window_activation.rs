@@ -20,8 +20,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetClassNameW, GetForegroundWindow,
-    IsWindowVisible, PostMessageW, STYLESTRUCT, SetWindowLongPtrW, WM_ACTIVATE, WM_APP, WM_DESTROY,
-    WM_NCDESTROY, WM_NCHITTEST, WM_SIZE, WM_STYLECHANGING, WNDPROC, WS_VISIBLE,
+    IsWindowVisible, PostMessageW, STYLESTRUCT, SetWindowLongPtrW, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_DESTROY, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE, WM_STYLECHANGING, WNDPROC, WS_VISIBLE,
 };
 
 /// Posted by the subclass to its own window on every `WM_ACTIVATE`: the report runs once the activation that raised
@@ -130,6 +130,10 @@ unsafe extern "system" fn window_proc(
         // SAFETY: the default procedure for a message this thread is dispatching to a window it owns.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     };
+    if let Some(result) = crate::windows_chrome::handle_caption(hwnd, hwnd, message, wparam, lparam)
+    {
+        return result;
+    }
     match message {
         WM_NCHITTEST => {
             if let Some(result) = crate::windows_chrome::hit(hwnd, lparam) {
@@ -155,6 +159,9 @@ unsafe extern "system" fn window_proc(
             style.styleNew = (style.styleNew & !WS_VISIBLE) | (style.styleOld & WS_VISIBLE);
         }
         WM_ACTIVATE => {
+            if (wparam & 0xffff) as u32 == WA_INACTIVE {
+                crate::windows_chrome::cancel_press(hwnd);
+            }
             // SAFETY: the procedure this one replaced, with the message it was given.
             let result = unsafe { CallWindowProcW(hook.previous, hwnd, message, wparam, lparam) };
             // SAFETY: a message to a window of this thread, handled below once the queue reaches it.

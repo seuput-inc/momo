@@ -10,15 +10,59 @@ use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, CombineRgn, CreateRectRgn, DeleteObject, GetStockObject, RGN_DIFF, RGN_OR,
-    ScreenToClient, SetRectRgn, SetWindowRgn,
+    BLACK_BRUSH, ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, GetStockObject, RGN_DIFF,
+    RGN_OR, ScreenToClient, SetRectRgn, SetWindowRgn,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptionButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl CaptionButton {
+    fn from_hit(hit: WPARAM) -> Option<Self> {
+        match hit as u32 {
+            HTMINBUTTON => Some(Self::Minimize),
+            HTMAXBUTTON => Some(Self::Maximize),
+            HTCLOSE => Some(Self::Close),
+            _ => None,
+        }
+    }
+
+    fn hit_code(self) -> u32 {
+        match self {
+            Self::Minimize => HTMINBUTTON,
+            Self::Maximize => HTMAXBUTTON,
+            Self::Close => HTCLOSE,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Minimize => "minimize",
+            Self::Maximize => "maximize",
+            Self::Close => "close",
+        }
+    }
+
+    fn sys_command(self, maximized: bool) -> u32 {
+        match self {
+            Self::Minimize => SC_MINIMIZE,
+            Self::Maximize if maximized => SC_RESTORE,
+            Self::Maximize => SC_MAXIMIZE,
+            Self::Close => SC_CLOSE,
+        }
+    }
+}
 
 struct Row {
     identity: Identity,
@@ -27,6 +71,7 @@ struct Row {
     width: i32,
     edge: i32,
     hover: Option<&'static str>,
+    pressed: Option<(CaptionButton, HWND)>,
 }
 
 thread_local! {
@@ -162,7 +207,9 @@ pub(super) fn layout(
         return Err(err);
     }
     ROWS.with_borrow_mut(|rows| {
-        let hover = rows.get(&parent).and_then(|row| row.hover);
+        let (hover, pressed) = rows
+            .get(&parent)
+            .map_or((None, None), |row| (row.hover, row.pressed));
         rows.insert(
             parent,
             Row {
@@ -172,6 +219,7 @@ pub(super) fn layout(
                 width,
                 edge,
                 hover,
+                pressed,
             },
         );
     });
@@ -265,6 +313,7 @@ pub(super) fn resized(parent: HWND) {
         let show = if visible && ready {
             SWP_SHOWWINDOW
         } else {
+            hover(parent, 0);
             SWP_HIDEWINDOW
         };
         // SAFETY: Tauri reorders its own resize child in WM_SIZE. Put our shaped row above it.
@@ -286,21 +335,37 @@ pub(super) fn forget(parent: HWND) {
     let old = ROWS.with_borrow_mut(|rows| rows.remove(&parent));
     if let Some(row) = old {
         // SAFETY: rows are forgotten on navigation and at WM_DESTROY on their owner's thread.
+        // Only release capture if the destroyed chrome child or an active caption press owns it,
+        // never an unrelated capture held by the parent window.
         unsafe {
+            let captured = GetCapture();
+            if !captured.is_null()
+                && (captured == row.child
+                    || row.pressed.is_some_and(|(_, owner)| owner == captured))
+            {
+                ReleaseCapture();
+            }
             DestroyWindow(row.child);
         }
     }
 }
 
-pub(super) fn hit(parent: HWND, packed: LPARAM) -> Option<LRESULT> {
-    let mut point = POINT {
-        x: i32::from(packed as i16),
-        y: i32::from((packed >> 16) as i16),
-    };
-    // SAFETY: signed screen coordinates from WM_NCHITTEST, transformed at the window's actual DPI.
-    if unsafe { ScreenToClient(parent, &mut point) } == 0 {
-        return None;
+/// Cancels any in-flight caption-button press (such as when the top-level window becomes
+/// `WA_INACTIVE` mid-click) and releases capture only if owned by that press.
+pub(super) fn cancel_press(parent: HWND) {
+    let cancelled = ROWS.with_borrow_mut(|rows| rows.get_mut(&parent)?.pressed.take());
+    if let Some((_, owner)) = cancelled {
+        // SAFETY: release capture only when the cancelled press's owner still holds it.
+        unsafe {
+            if GetCapture() == owner {
+                ReleaseCapture();
+            }
+        }
+        hover(parent, 0);
     }
+}
+
+fn hit_point(parent: HWND, x: i32, y: i32) -> Option<LRESULT> {
     let (width, resize, fullscreen) = geometry(parent);
     let part = ROWS.with_borrow(|rows| {
         let row = rows.get(&parent)?;
@@ -309,9 +374,7 @@ pub(super) fn hit(parent: HWND, packed: LPARAM) -> Option<LRESULT> {
         } else {
             &[]
         };
-        Some(chrome_hit::at(
-            cells, point.x, point.y, width, resize, fullscreen,
-        ))
+        Some(chrome_hit::at(cells, x, y, width, resize, fullscreen))
     })?;
     Some(match part {
         Hit::Top => HTTOP,
@@ -326,13 +389,45 @@ pub(super) fn hit(parent: HWND, packed: LPARAM) -> Option<LRESULT> {
     } as isize)
 }
 
-fn hover(parent: HWND, button: WPARAM) {
-    let name = match button as u32 {
-        HTMINBUTTON => Some("minimize"),
-        HTMAXBUTTON => Some("maximize"),
-        HTCLOSE => Some("close"),
-        _ => None,
+pub(super) fn hit(parent: HWND, packed: LPARAM) -> Option<LRESULT> {
+    let mut point = POINT {
+        x: i32::from(packed as i16),
+        y: i32::from((packed >> 16) as i16),
     };
+    // SAFETY: signed screen coordinates from WM_NCHITTEST, transformed at the window's actual DPI.
+    if unsafe { ScreenToClient(parent, &mut point) } == 0 {
+        return None;
+    }
+    hit_point(parent, point.x, point.y)
+}
+
+fn button_at_client(target: HWND, parent: HWND, packed: LPARAM) -> Option<CaptionButton> {
+    let mut point = POINT {
+        x: i32::from(packed as i16),
+        y: i32::from((packed >> 16) as i16),
+    };
+    // SAFETY: target and parent are live windows on this UI thread.
+    if target != parent
+        && (unsafe { ClientToScreen(target, &mut point) } == 0
+            || unsafe { ScreenToClient(parent, &mut point) } == 0)
+    {
+        return None;
+    }
+    hit_point(parent, point.x, point.y).and_then(|code| CaptionButton::from_hit(code as WPARAM))
+}
+
+fn emit_hover(id: Identity, name: Option<&'static str>) {
+    #[cfg(not(test))]
+    crate::page_push::detached(id, "window-chrome:hover", &[json!(name)]);
+    #[cfg(test)]
+    {
+        let _ = id;
+        tests::record_hover(name);
+    }
+}
+
+fn hover(parent: HWND, button: WPARAM) {
+    let name = CaptionButton::from_hit(button).map(CaptionButton::name);
     let change = ROWS.with_borrow_mut(|rows| {
         let row = rows.get_mut(&parent)?;
         if row.hover == name {
@@ -342,15 +437,135 @@ fn hover(parent: HWND, button: WPARAM) {
         Some(row.identity)
     });
     if let Some(id) = change {
-        crate::page_push::detached(id, "window-chrome:hover", &[json!(name)]);
+        emit_hover(id, name);
+    }
+}
+
+fn pressed_for(parent: HWND, target: HWND) -> Option<CaptionButton> {
+    ROWS.with_borrow(|rows| {
+        rows.get(&parent)
+            .and_then(|row| row.pressed)
+            .filter(|(_, owner)| *owner == target)
+            .map(|(button, _)| button)
+    })
+}
+
+fn set_pressed(parent: HWND, pressed: Option<(CaptionButton, HWND)>) {
+    ROWS.with_borrow_mut(|rows| {
+        if let Some(row) = rows.get_mut(&parent) {
+            row.pressed = pressed;
+        }
+    });
+}
+
+fn take_pressed(parent: HWND, target: HWND) -> Option<CaptionButton> {
+    ROWS.with_borrow_mut(|rows| {
+        let row = rows.get_mut(&parent)?;
+        if row.pressed.is_none_or(|(_, owner)| owner != target) {
+            return None;
+        }
+        row.pressed.take().map(|(button, _)| button)
+    })
+}
+
+fn dispatch_caption_action(parent: HWND, button: CaptionButton) {
+    // SAFETY: parent is the top-level app HWND on this UI thread. Posting the exact SC_* value
+    // (low 4 bits zero) lets tao update its WindowFlags::MINIMIZED/MAXIMIZED state and routes
+    // SC_CLOSE through WM_CLOSE -> WindowEvent::CloseRequested -> last_close::requested.
+    unsafe {
+        let command = button.sys_command(IsZoomed(parent) != 0);
+        PostMessageW(parent, WM_SYSCOMMAND, command as WPARAM, 0);
+    }
+}
+
+/// Handles left-click tracking for Minimize, Maximize/Restore, and Close on frameless windows.
+///
+/// `DefWindowProcW` ignores `WM_NCLBUTTONDOWN(HTMINBUTTON | HTMAXBUTTON | HTCLOSE)` on a
+/// `decorations(false)` window whose `WM_NCCALCSIZE` returns 0 (its OS title bar rect is empty),
+/// swallowing `WM_LBUTTONUP` without ever posting `WM_SYSCOMMAND`. Tracking capture here keeps
+/// `WM_NCHITTEST` returning `HTMAXBUTTON` (for Windows 11 Snap Layouts) while making real clicks
+/// operate the window and cancel cleanly when dragged off the button before release.
+pub(super) fn handle_caption(
+    target: HWND,
+    parent: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            let button = CaptionButton::from_hit(wp)?;
+            set_pressed(parent, Some((button, target)));
+            hover(parent, wp);
+            // SAFETY: target is a live window on this UI thread.
+            unsafe {
+                SetCapture(target);
+            }
+            Some(0)
+        }
+        WM_MOUSEMOVE => {
+            let pressed = pressed_for(parent, target)?;
+            let current = button_at_client(target, parent, lp);
+            hover(
+                parent,
+                if current == Some(pressed) {
+                    pressed.hit_code() as WPARAM
+                } else {
+                    0
+                },
+            );
+            Some(0)
+        }
+        WM_LBUTTONUP => {
+            let pressed = take_pressed(parent, target)?;
+            // SAFETY: release capture only while target still owns it, on this UI thread.
+            unsafe {
+                if GetCapture() == target {
+                    ReleaseCapture();
+                }
+            }
+            hover(parent, 0);
+            if button_at_client(target, parent, lp) == Some(pressed) {
+                dispatch_caption_action(parent, pressed);
+            }
+            Some(0)
+        }
+        WM_NCLBUTTONUP => {
+            let button = CaptionButton::from_hit(wp)?;
+            let Some(pressed) = take_pressed(parent, target) else {
+                return Some(0);
+            };
+            // SAFETY: release capture only when this press's owner still holds it.
+            unsafe {
+                if GetCapture() == target {
+                    ReleaseCapture();
+                }
+            }
+            hover(parent, 0);
+            if pressed == button && hit(parent, lp) == Some(button.hit_code() as isize) {
+                dispatch_caption_action(parent, button);
+            }
+            Some(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            if take_pressed(parent, target).is_some() {
+                hover(parent, 0);
+            }
+            None
+        }
+        _ => None,
     }
 }
 
 unsafe extern "system" fn input(child: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // SAFETY: parent and child are on this UI thread. Forward the actual non-client messages to the
-    // decorated window procedure (including caption tracking, Snap, and the normal close request).
+    // SAFETY: parent and child are on this UI thread. Caption buttons are tracked locally because
+    // DefWindowProcW ignores them on frameless windows; all other non-client messages (drag, top
+    // resize, caption double-click, system menu) forward to the top-level window procedure.
     unsafe {
         let parent = GetParent(child);
+        if let Some(result) = handle_caption(child, parent, msg, wp, lp) {
+            return result;
+        }
         match msg {
             WM_NCHITTEST => return hit(parent, lp).unwrap_or(HTTRANSPARENT as isize),
             WM_NCMOUSEMOVE => {
@@ -380,6 +595,400 @@ unsafe extern "system" fn input(child: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static HOVER_LOG: RefCell<Vec<Option<&'static str>>> = const { RefCell::new(Vec::new()) };
+        static CLOSE_COUNT: RefCell<usize> = const { RefCell::new(0) };
+        static SYS_COMMANDS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static INTERCEPT_MOVE_SIZE: RefCell<bool> = const { RefCell::new(false) };
+    }
+
+    pub(super) fn record_hover(name: Option<&'static str>) {
+        HOVER_LOG.with_borrow_mut(|log| log.push(name));
+    }
+
+    fn take_hovers() -> Vec<Option<&'static str>> {
+        HOVER_LOG.with_borrow_mut(std::mem::take)
+    }
+
+    fn take_closes() -> usize {
+        CLOSE_COUNT.with_borrow_mut(|count| std::mem::replace(count, 0))
+    }
+
+    fn take_sys_commands() -> Vec<u32> {
+        SYS_COMMANDS.with_borrow_mut(std::mem::take)
+    }
+
+    fn pack_point(x: i32, y: i32) -> LPARAM {
+        ((((y as u16) as usize) << 16) | ((x as u16) as usize)) as LPARAM
+    }
+
+    fn screen_lparam(hwnd: HWND, cx: i32, cy: i32) -> LPARAM {
+        let mut pt = POINT { x: cx, y: cy };
+        // SAFETY: hwnd is our test window on this thread.
+        assert_ne!(unsafe { ClientToScreen(hwnd, &mut pt) }, 0);
+        pack_point(pt.x, pt.y)
+    }
+
+    fn pump_messages() {
+        // SAFETY: drains queued messages for the current test thread without blocking.
+        unsafe {
+            let mut msg = std::mem::zeroed::<MSG>();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    unsafe extern "system" fn frameless_parent_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        if let Some(result) = handle_caption(hwnd, hwnd, msg, wp, lp) {
+            return result;
+        }
+        match msg {
+            WM_NCCALCSIZE => return 0,
+            WM_NCHITTEST => {
+                if let Some(result) = hit(hwnd, lp) {
+                    return result;
+                }
+            }
+            WM_SIZE => {
+                let result = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+                resized(hwnd);
+                return result;
+            }
+            WM_SYSCOMMAND => {
+                let cmd = (wp as u32) & 0xfff0;
+                SYS_COMMANDS.with_borrow_mut(|cmds| cmds.push(cmd));
+                if INTERCEPT_MOVE_SIZE.with_borrow(|flag| *flag)
+                    && (cmd == SC_MOVE || cmd == SC_SIZE)
+                {
+                    return 0;
+                }
+            }
+            WM_ACTIVATE => {
+                if (wp & 0xffff) as u32 == WA_INACTIVE {
+                    cancel_press(hwnd);
+                }
+            }
+            WM_CLOSE => {
+                CLOSE_COUNT.with_borrow_mut(|count| *count += 1);
+                return 0;
+            }
+            WM_DESTROY => forget(hwnd),
+            _ => {}
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    fn install_row_for_current_width(parent: HWND) -> (HWND, i32, i32, i32, i32) {
+        let (actual, _, _) = geometry(parent);
+        let scale = f64::from(unsafe { GetDpiForWindow(parent) }) / 96.0;
+        let height = (36.0 * scale).round() as i32;
+        let bw = (46.0 * scale).round() as i32;
+        let close_l = actual - bw;
+        let max_l = actual - 2 * bw;
+        let min_l = actual - 3 * bw;
+        let payload = json!({
+            "width": actual,
+            "height": height,
+            "cells": [
+                ["drag", 0, 0, actual, height],
+                ["minimize", min_l, 0, max_l, height],
+                ["maximize", max_l, 0, close_l, height],
+                ["close", close_l, 0, actual, height]
+            ]
+        });
+        layout(
+            parent,
+            Identity {
+                wc: 1,
+                win: Some(1),
+                generation: 1,
+            },
+            &payload,
+            1.0,
+        )
+        .expect("install title bar input row");
+        let child = ROWS.with_borrow(|rows| rows.get(&parent).expect("row").child);
+        let cy = height / 2;
+        (
+            child,
+            (min_l + max_l) / 2,
+            (max_l + close_l) / 2,
+            (close_l + actual) / 2,
+            cy,
+        )
+    }
+
+    #[test]
+    fn frameless_caption_buttons_minimize_maximize_restore_close_and_preserve_drag() {
+        // SAFETY: creates and destroys a non-activating frameless test window on this thread.
+        unsafe {
+            let class = windows_sys::w!("MomoFramelessCaptionTest");
+            let instance = GetModuleHandleW(null());
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(frameless_parent_proc),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let style = WS_CAPTION
+                | WS_CLIPSIBLINGS
+                | WS_SYSMENU
+                | WS_SIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_MINIMIZEBOX;
+            let ex_style =
+                WS_EX_WINDOWEDGE | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
+            let parent = CreateWindowExW(
+                ex_style,
+                class,
+                windows_sys::w!("Momo Caption Test"),
+                style,
+                120,
+                120,
+                800,
+                500,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            assert!(!parent.is_null(), "CreateWindowExW failed: {}", error());
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            pump_messages();
+
+            let (child, min_x, _, _, cy) = install_row_for_current_width(parent);
+            take_hovers();
+            take_closes();
+            take_sys_commands();
+
+            // 1. Minimize click: WM_NCLBUTTONDOWN(HTMINBUTTON) -> WM_LBUTTONUP inside Minimize.
+            let min_screen = screen_lparam(parent, min_x, cy);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, min_screen),
+                HTMINBUTTON as isize
+            );
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTMINBUTTON as WPARAM, min_screen);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(min_x, cy));
+            pump_messages();
+            assert_ne!(IsIconic(parent), 0, "Minimize click must minimize HWND");
+            ShowWindow(parent, SW_RESTORE);
+            pump_messages();
+            assert_eq!(IsIconic(parent), 0);
+
+            // 2. Maximize click: WM_NCLBUTTONDOWN(HTMAXBUTTON) -> WM_LBUTTONUP inside Maximize.
+            let (child, _, max_x, _, cy) = install_row_for_current_width(parent);
+            let max_screen = screen_lparam(parent, max_x, cy);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, max_screen),
+                HTMAXBUTTON as isize
+            );
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTMAXBUTTON as WPARAM, max_screen);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(max_x, cy));
+            pump_messages();
+            assert_ne!(IsZoomed(parent), 0, "Maximize click must maximize HWND");
+
+            // 2b. While maximized, Fitts's-law top-right pixel (y=0) hits Close and closes cleanly.
+            let (child, _, max_x, _, cy) = install_row_for_current_width(parent);
+            let (max_width, _, _) = geometry(parent);
+            let top_right_x = max_width - 1;
+            let top_right_screen = screen_lparam(parent, top_right_x, 0);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, top_right_screen),
+                HTCLOSE as isize
+            );
+            take_closes();
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, top_right_screen);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(top_right_x, 0));
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                1,
+                "Maximized top-right corner click must close HWND"
+            );
+
+            // 3. Rapid restore click (arrives as WM_NCLBUTTONDBLCLK when within double-click time).
+            let max_screen = screen_lparam(parent, max_x, cy);
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTMAXBUTTON as WPARAM, max_screen);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(max_x, cy));
+            pump_messages();
+            assert_eq!(IsZoomed(parent), 0, "Restore click must unmaximize HWND");
+
+            // 4. Drag off Close (inside title bar or outside window) cancels; drag back still closes.
+            let (child, _, _, close_x, cy) = install_row_for_current_width(parent);
+            let close_screen = screen_lparam(parent, close_x, cy);
+            take_hovers();
+            take_closes();
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_MOUSEMOVE, 0, pack_point(40, cy));
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(40, cy));
+            pump_messages();
+            assert_eq!(take_closes(), 0, "Dragging off Close must cancel close");
+            assert_eq!(take_hovers(), vec![Some("close"), None]);
+
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_MOUSEMOVE, 0, pack_point(-20, -20));
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(-20, -20));
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                0,
+                "Releasing outside window must cancel close"
+            );
+
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_MOUSEMOVE, 0, pack_point(40, cy));
+            SendMessageW(child, WM_MOUSEMOVE, 0, pack_point(close_x, cy));
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(close_x, cy));
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                1,
+                "Releasing back on Close must send WM_CLOSE"
+            );
+            assert_eq!(
+                take_hovers(),
+                vec![
+                    Some("close"),
+                    None,
+                    Some("close"),
+                    None,
+                    Some("close"),
+                    None
+                ]
+            );
+
+            // 5. Capture cancellation and stray WM_NCLBUTTONUP never close; paired NC click & parent-direct click do.
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_CANCELMODE, 0, 0);
+            SendMessageW(child, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            pump_messages();
+            assert_eq!(take_closes(), 0, "Cancelled press must not close");
+
+            SendMessageW(child, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            pump_messages();
+            assert_eq!(take_closes(), 0, "Stray WM_NCLBUTTONUP must not close");
+
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(child, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                1,
+                "Paired WM_NCLBUTTONDOWN/UP on Close must send WM_CLOSE"
+            );
+
+            SendMessageW(parent, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            SendMessageW(parent, WM_LBUTTONUP, 0, pack_point(close_x, cy));
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                1,
+                "Direct parent NC caption click must send WM_CLOSE"
+            );
+
+            // 5b. Cross-HWND ownership: parent WM_NCLBUTTONUP cannot consume child's press or capture.
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            assert_eq!(GetCapture(), child);
+            SendMessageW(parent, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                0,
+                "Parent WM_NCLBUTTONUP must not consume child's caption press"
+            );
+            assert_eq!(
+                GetCapture(),
+                child,
+                "Parent WM_NCLBUTTONUP must not release child's capture"
+            );
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(close_x, cy));
+            pump_messages();
+            assert_eq!(take_closes(), 1);
+            assert!(GetCapture().is_null());
+
+            // 5c. WA_INACTIVE cancels an in-flight caption press, clears hover, and releases capture.
+            take_hovers();
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCLOSE as WPARAM, close_screen);
+            assert_eq!(GetCapture(), child);
+            SendMessageW(parent, WM_ACTIVATE, WA_INACTIVE as WPARAM, 0);
+            assert!(
+                GetCapture().is_null(),
+                "WA_INACTIVE must release caption button capture"
+            );
+            assert_eq!(take_hovers(), vec![Some("close"), None]);
+            SendMessageW(child, WM_LBUTTONUP, 0, pack_point(close_x, cy));
+            SendMessageW(child, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            pump_messages();
+            assert_eq!(
+                take_closes(),
+                0,
+                "Release after WA_INACTIVE must not trigger close"
+            );
+
+            // 5d. Stray WM_NCLBUTTONUP and navigation forget() must preserve unrelated parent capture.
+            SetCapture(parent);
+            assert_eq!(GetCapture(), parent);
+            SendMessageW(parent, WM_NCLBUTTONUP, HTCLOSE as WPARAM, close_screen);
+            assert_eq!(
+                GetCapture(),
+                parent,
+                "Stray WM_NCLBUTTONUP must not release unrelated capture"
+            );
+            forget(parent);
+            assert_eq!(
+                GetCapture(),
+                parent,
+                "forget() must not release unrelated capture held by parent"
+            );
+            ReleaseCapture();
+            assert!(GetCapture().is_null());
+            let (child, _, _, _, cy) = install_row_for_current_width(parent);
+
+            // 6. Empty title bar drag, top-edge resize, and double-click maximize still work.
+            let drag_screen = screen_lparam(parent, 120, cy);
+            assert_eq!(
+                SendMessageW(child, WM_NCHITTEST, 0, drag_screen),
+                HTCAPTION as isize
+            );
+            take_sys_commands();
+            INTERCEPT_MOVE_SIZE.with_borrow_mut(|flag| *flag = true);
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, drag_screen);
+            SendMessageW(child, WM_NCLBUTTONDOWN, HTTOP as WPARAM, drag_screen);
+            INTERCEPT_MOVE_SIZE.with_borrow_mut(|flag| *flag = false);
+            assert_eq!(take_sys_commands(), vec![SC_MOVE, SC_SIZE]);
+
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            pump_messages();
+            assert_ne!(
+                IsZoomed(parent),
+                0,
+                "Title bar double-click must maximize HWND"
+            );
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            pump_messages();
+            assert_eq!(
+                IsZoomed(parent),
+                0,
+                "Title bar double-click must restore HWND"
+            );
+
+            DestroyWindow(parent);
+            pump_messages();
+        }
+    }
+
     #[test]
     fn invalid_payloads_never_install_a_partial_input_mask() {
         let row = chrome_hit::RowBounds {

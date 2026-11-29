@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { en } from "../src/renderer/locales/en";
 import { exitApp, launchApp, readRecords } from "./harness";
 
 type Point = { x: number; y: number };
@@ -142,6 +143,49 @@ test("@smoke Windows title bar returns native hit codes for the rendered control
 		const restored = await observe("restored", normal);
 		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(true), id);
 		await observe("fullscreen", restored);
+		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.setFullScreen(false), id);
+		const back = await observe("normal");
+
+		// Mouse clicks on the shaped MomoTitleBarInput child HWND must actually operate the window.
+		const runHelper = (payload: object) =>
+			execFileSync("bun", [path.join(import.meta.dirname, "fixture/win-chrome-hit.ts"), JSON.stringify(payload)], {
+				encoding: "utf8",
+				timeout: 10_000,
+				windowsHide: true,
+			}).trim();
+		const placement = () => runHelper({ hwnd, pid });
+		const clickCaption = (dom: Geometry, name: "minimize" | "maximize" | "close") =>
+			JSON.parse(
+				runHelper({ hwnd, pid, scale: dom.scale, click: { ...dom.points[name], expectedHt: HT[name] } }),
+			) as { ht: number; captured: boolean };
+
+		expect(clickCaption(back, "maximize")).toEqual({ ht: HT.maximize, captured: true });
+		await expect.poll(placement).toBe("maximized");
+		const maximizedDom = await observe("maximized");
+		await expect(page.locator('[data-caption="maximize"]')).toHaveAttribute("aria-label", en["titlebar.restore"]);
+
+		expect(clickCaption(maximizedDom, "maximize")).toEqual({ ht: HT.maximize, captured: true });
+		await expect.poll(placement).toBe("normal");
+		const unmaximizedDom = await observe("restored", back);
+		await expect(page.locator('[data-caption="maximize"]')).toHaveAttribute("aria-label", en["titlebar.maximize"]);
+
+		expect(clickCaption(unmaximizedDom, "minimize")).toEqual({ ht: HT.minimize, captured: true });
+		await expect.poll(placement).toBe("minimized");
+		await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.restore(), id);
+		const afterMin = await observe("normal");
+
+		// With a second shown window, clicking Close destroys only the target window.
+		expect(await page.evaluate(() => window.omp.sessions.openInNewWindow({}))).toBe(true);
+		await expect.poll(() => app.windows().length).toBe(2);
+		const other = app.windows().find(win => win !== page);
+		if (!other) throw new Error("No second window");
+		await expect(other.locator("[data-desktop-titlebar]")).toBeVisible();
+		expect(clickCaption(afterMin, "close")).toEqual({ ht: HT.close, captured: true });
+		await expect.poll(() => page.isClosed()).toBe(true);
+		await expect
+			.poll(() => app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id) === null, id))
+			.toBe(true);
+		await expect(other.locator("[data-desktop-titlebar]")).toBeVisible();
 	} finally {
 		await exitApp(app);
 	}
