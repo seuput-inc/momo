@@ -514,17 +514,23 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         }
         "noteTouched" => later(async move { done(ctx.note_counter(&p.s("tab")?, true).await) }),
         "notePrompted" => later(async move { done(ctx.note_counter(&p.s("tab")?, false).await) }),
-        "pendingStart" => now(Value::Bool(ctx.with(|pool| {
+        "pendingStart" => now(ctx.with(|pool| {
             let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry_mut(tab)) else {
-                return false;
+                return Value::Null;
             };
             if p.0["active"].as_bool() == Some(true) {
-                entry.tracking.run.begin_pending_start()
+                entry
+                    .tracking
+                    .run
+                    .begin_pending_start()
+                    .map_or(Value::Null, Value::from)
             } else {
-                entry.tracking.run.cancel_pending_start();
-                true
+                let removed = p.0["token"]
+                    .as_u64()
+                    .is_some_and(|token| entry.tracking.run.cancel_pending_start(token));
+                Value::Bool(removed)
             }
-        }))),
+        })),
         "noteSignIn" => {
             let login = p.has("login").then(|| {
                 let login = p.v("login");

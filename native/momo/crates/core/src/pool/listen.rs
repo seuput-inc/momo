@@ -35,6 +35,14 @@ impl Ctx {
             "openAsks" => self.feed_open_asks(tab, payload).await,
             "signIn" => self.feed_sign_in(tab, payload),
             "signInRelay" => self.feed_sign_in_relay(tab, payload),
+            "promptNoAgent" => {
+                self.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        entry.tracking.run.clear_pending_starts();
+                    }
+                });
+                Ok(())
+            }
             "settle" => {
                 let settled = payload["settled"].as_bool().unwrap_or(true);
                 let frame = payload["frame"]

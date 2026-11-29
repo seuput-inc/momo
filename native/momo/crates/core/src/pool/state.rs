@@ -183,6 +183,10 @@ impl Entry {
         self.tracking.run.busy()
     }
 
+    pub(super) fn reject_close_busy(&self) -> bool {
+        self.tracking.run.reject_close_busy()
+    }
+
     pub(super) fn wired_in(&self, win_id: i64) -> bool {
         self.full
             .as_ref()
@@ -474,7 +478,7 @@ impl Pool {
             && entry.seq == expected.entry
             && entry.tracking.close_observation() == Some((expected.turn, expected.host.as_ref()))
             && matches!(entry.status.as_str(), "ready" | "asleep")
-            && !entry.busy()
+            && !entry.reject_close_busy()
             && !entry.resuming
             && !entry.awaiting_connection
             && entry.scheduled_retry.is_none()
@@ -502,7 +506,7 @@ impl Pool {
         if entry.full.is_some() || !entry.device_views.is_empty() {
             return false;
         }
-        if entry.busy() {
+        if entry.reject_close_busy() {
             return false;
         }
         if entry.opened_by.is_some() || entry.opened_by_session.is_some() {

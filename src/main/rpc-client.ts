@@ -17,6 +17,13 @@ export class RpcTimeoutError extends Error {
 	}
 }
 
+/** True when a prompt/follow_up/steer response failed or settled locally without starting an agent turn. */
+export function promptDidNotInvokeAgent(response: RpcResponse): boolean {
+	if (!response.success) return true;
+	const data: unknown = response.data;
+	return data !== null && typeof data === "object" && "agentInvoked" in data && data.agentInvoked === false;
+}
+
 export interface RpcClientOptions {
 	/** Sends a stock command to omp and resolves with its response; `Number.POSITIVE_INFINITY`: no deadline. */
 	send: (command: RpcCommand, timeoutMs: number) => Promise<RpcResponse>;

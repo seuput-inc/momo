@@ -1117,6 +1117,7 @@ export class SidecarPool {
 			});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
+			if (frame.agentInvoked === false) feed("promptNoAgent", null);
 			if (typeof frame.sessionSettled === "boolean")
 				feed("settle", { settled: frame.sessionSettled, frame: "prompt_result" });
 		});
@@ -2201,15 +2202,15 @@ export class SidecarPool {
 		this.#call("notePrompted", { tab: tabId });
 	}
 
-	/** Mark an in-flight prompt submission before `agent_start` fires; returns a canceller for rejected sends. */
+	/** Mark an in-flight prompt submission before `agent_start` fires; returns a canceller for that exact token. */
 	beginPendingStart(tabId: string): () => void {
-		const recorded = this.#call<boolean>("pendingStart", { tab: tabId, active: true });
-		if (!recorded) return () => {};
+		const token = this.#call<number | null>("pendingStart", { tab: tabId, active: true });
+		if (typeof token !== "number") return () => {};
 		let done = false;
 		return () => {
 			if (done) return;
 			done = true;
-			this.#call("pendingStart", { tab: tabId, active: false });
+			this.#call("pendingStart", { tab: tabId, active: false, token });
 		};
 	}
 

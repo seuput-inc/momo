@@ -215,7 +215,7 @@ import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
 import { RemoteImageReads } from "./remote/image-reads";
-import { RpcTimeoutError } from "./rpc-client";
+import { promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
 import { normalizeRuntimeErrorReport } from "./runtime-log-core";
 import { fileNameOf, readRemoteFile, type SaveCopyRemote, saveCopy } from "./save-copy";
@@ -1304,6 +1304,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			};
 		}
 		if (signIn && login) sidecarPool.noteSignIn(signIn, true, { providerId: login });
+		const cancelPendingStart =
+			issuerTabId && !sidecar.device && (cmd.type === "prompt" || cmd.type === "follow_up" || cmd.type === "steer")
+				? sidecarPool.beginPendingStart(issuerTabId)
+				: undefined;
+		let sentCommand = false;
 		try {
 			// A prompt from a paired web device names its device to the omp first: the bridge journals it for the
 			// message with that text, so every window can say who typed it.
@@ -1314,6 +1319,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				const asked = channel !== undefined ? deps.uploads?.goneIn(cmd.message, sidecar.cwd) : null;
 				const gone = asked ? await asked : null;
 				if (gone?.length) {
+					cancelPendingStart?.();
 					return modelNotStarted({
 						id: _id,
 						type: "response",
@@ -1356,31 +1362,20 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				host: sidecar.device,
 				channel,
 			});
-			const cancelPendingStart =
-				issuerTabId &&
-				!sidecar.device &&
-				(cmd.type === "prompt" || cmd.type === "follow_up" || cmd.type === "steer")
-					? sidecarPool.beginPendingStart(issuerTabId)
-					: undefined;
 			// A session or branch move is marked in flight until its answer was counted (`touched`), a timeout included: a
 			// connection wait or a scheduled retry of the old session ends and never runs between its send and its answer.
-			let response: RpcResponse;
-			try {
-				response = await trackMove(
-					cmd.type,
-					issuerTabId
-						? {
-								begin: () => sidecarPool.beginMove(issuerTabId),
-								moved: () => sidecarPool.noteTouched(issuerTabId),
-							}
-						: undefined,
-					() => client.command(outgoing, payload.timeoutMs),
-				);
-			} catch (err) {
-				if (!(err instanceof RpcTimeoutError)) cancelPendingStart?.();
-				throw err;
-			}
-			if (!response.success) cancelPendingStart?.();
+			sentCommand = true;
+			let response = await trackMove(
+				cmd.type,
+				issuerTabId
+					? {
+							begin: () => sidecarPool.beginMove(issuerTabId),
+							moved: () => sidecarPool.noteTouched(issuerTabId),
+						}
+					: undefined,
+				() => client.command(outgoing, payload.timeoutMs),
+			);
+			if (promptDidNotInvokeAgent(response)) cancelPendingStart?.();
 			if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
 				response = { ...response, data: localizeTranscript(response.data, win) };
 			}
@@ -1430,6 +1425,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			if (cmd.type === "login" && !response.success) signInError = response.error ?? "";
 			return response;
 		} catch (err) {
+			if (!sentCommand || !(err instanceof RpcTimeoutError)) cancelPendingStart?.();
 			signInError = err instanceof Error ? err.message : String(err);
 			return {
 				id: _id,

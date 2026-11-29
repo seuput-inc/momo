@@ -118,7 +118,7 @@ import { noteOmpExit } from "../omp-exits";
 import { ompRestartDecision } from "../omp-restart";
 import type { PrefsStore } from "../prefs-store";
 import type { DesktopPresence } from "../presence";
-import { RpcTimeoutError } from "../rpc-client";
+import { promptDidNotInvokeAgent, RpcTimeoutError } from "../rpc-client";
 import type { SessionIndex } from "../session-index";
 import { SessionListShare } from "../session-list-share";
 import {
@@ -3271,6 +3271,7 @@ export class LocalHostServices implements HostServices {
 				});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
+			if (frame.agentInvoked === false) tab.awaitingStarts = undefined;
 			const settled = frame.sessionSettled;
 			if (typeof settled === "boolean")
 				change(() => {
@@ -3700,7 +3701,7 @@ export class LocalHostServices implements HostServices {
 			);
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
-			if (!response.success) rejected?.();
+			if (promptDidNotInvokeAgent(response)) rejected?.();
 			if (!response.success) signInError = response.error ?? "";
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")

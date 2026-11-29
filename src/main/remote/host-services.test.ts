@@ -1423,8 +1423,16 @@ describe("LocalHostServices", () => {
 		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
 		expect(tab.disposed).toBe(false);
 
-		// Idle -> closes cleanly.
+		// A prompt that settles locally with agentInvoked: false must clear awaitingStarts immediately.
 		tab.emit("events", [{ type: "auto_compaction_end" }]);
+		vi.spyOn(tab.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origCommand(cmd),
+		);
+		await services.call(x.peer, "tab.command", { rtab: "t", command: { type: "prompt", message: "/help" } }, x);
+
+		// Idle -> closes cleanly (not stuck busy after agentInvoked: false).
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "t" }, x)).toBe(true);
 		expect(tab.disposed).toBe(true);
 
@@ -1469,6 +1477,15 @@ describe("LocalHostServices", () => {
 		expect(hostViewSidecar.disposed).toBe(false);
 		viewedPrompt.resolve({ type: "response", command: "prompt", success: false, error: "rejected" });
 		await viewedSubmit;
+		expect(pendingLocalStarts).toBe(0);
+
+		// A local-only command (agentInvoked: false) on a viewed host tab must clear both awaitingStarts and pendingLocalStarts.
+		vi.spyOn(hostViewSidecar.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ type: "response", command: "prompt", success: true, data: { agentInvoked: false } })
+				: origViewCommand(cmd),
+		);
+		await services.call(x.peer, "tab.command", { rtab: "v", command: { type: "prompt", message: "/model" } }, x);
 		expect(pendingLocalStarts).toBe(0);
 
 		// A successful prompt submission stays protected until agent_start + agent_end settle it.

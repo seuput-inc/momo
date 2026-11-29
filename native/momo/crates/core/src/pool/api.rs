@@ -92,7 +92,10 @@ impl Ctx {
     }
 
     pub(super) fn session_running(&self, path: &str, device: Option<&str>) -> bool {
-        self.with(|pool| pool.owner_entry(device, path).is_some_and(Entry::busy))
+        self.with(|pool| {
+            pool.owner_entry(device, path)
+                .is_some_and(Entry::reject_close_busy)
+        })
     }
 
     pub(super) fn is_shared(&self, tab: &str) -> bool {

@@ -6,9 +6,14 @@
 //! Times are milliseconds on the clock of the one who asks (`now`): main sends its `Date.now()` with each call, so the
 //! tests' fake clock is the clock of the rules here too.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde_json::{Map, Value, json};
 
 use super::HostCloseTurn;
+
+static NEXT_PENDING_START: AtomicU64 = AtomicU64::new(1);
 
 /// The open retry saga's latest attempt (`IpcRetrySaga`): the four fields the event carried, and when it began.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,28 +40,40 @@ pub(crate) struct RunState {
     pub compacting: Option<bool>,
     /// When the current turn started, kept while background work follows it; absent while no run is on.
     pub since: Option<i64>,
-    /// Prompts submitted to this tab that have not yet produced `agent_start` (or been rejected).
-    pub pending_starts: u32,
+    /// Per-request tokens for prompts submitted to this tab that have not yet produced `agent_start` (or settled).
+    pub pending_starts: HashSet<u64>,
 }
 
 impl RunState {
     pub(crate) fn busy(&self) -> bool {
-        self.running || self.compacting == Some(true) || self.pending_starts > 0
+        self.running || self.compacting == Some(true)
     }
 
-    /// Record an in-flight prompt submission waiting for `agent_start`. Returns false when a foreground
-    /// turn is already active (steers/queued messages need not emit a fresh `agent_start`).
-    pub(crate) fn begin_pending_start(&mut self) -> bool {
+    /// True when the tab must not be auto-closed or deleted (`release_entry(reject_if_busy)` / `session_running`):
+    /// includes in-flight prompt submissions before `agent_start` without suppressing the real `idle -> busy` transition.
+    pub(crate) fn reject_close_busy(&self) -> bool {
+        self.busy() || !self.pending_starts.is_empty()
+    }
+
+    /// Record an in-flight prompt submission waiting for `agent_start` with a unique per-request token.
+    /// Returns `None` when a foreground turn is already active (steers/queued messages need not emit a fresh `agent_start`).
+    pub(crate) fn begin_pending_start(&mut self) -> Option<u64> {
         if self.turn {
-            return false;
+            return None;
         }
-        self.pending_starts = self.pending_starts.saturating_add(1);
-        true
+        let token = NEXT_PENDING_START.fetch_add(1, Ordering::Relaxed);
+        self.pending_starts.insert(token);
+        Some(token)
     }
 
-    /// Release one previously recorded pending start after a rejected prompt send.
-    pub(crate) fn cancel_pending_start(&mut self) {
-        self.pending_starts = self.pending_starts.saturating_sub(1);
+    /// Release only the specific pending-start token for a settled/rejected request.
+    pub(crate) fn cancel_pending_start(&mut self, token: u64) -> bool {
+        self.pending_starts.remove(&token)
+    }
+
+    /// Clear all pending starts (e.g. when a deferred `prompt_result` reports `agentInvoked: false`).
+    pub(crate) fn clear_pending_starts(&mut self) {
+        self.pending_starts.clear();
     }
 
     /// The run is on only because stock reports background work: its turn ended.
@@ -126,7 +143,7 @@ impl RunState {
                 Some(elapsed) => now - elapsed,
                 None => kept.and_then(|kept| kept.since).unwrap_or(now),
             }),
-            pending_starts: 0,
+            pending_starts: HashSet::new(),
         }
     }
 
@@ -150,7 +167,7 @@ impl RunState {
                 self.running = true;
                 self.turn = true;
                 self.since = Some(now);
-                self.pending_starts = 0;
+                self.pending_starts.clear();
                 false
             }
             Some("agent_end") => {
@@ -628,5 +645,39 @@ mod tests {
         assert!(!run.apply(&skipped, 2));
         assert_eq!(run.compacting, Some(false));
         assert!(!run.busy());
+    }
+
+    #[test]
+    fn pending_start_tokens_stay_distinct_and_separate_from_real_busy() {
+        let mut run = RunState::default();
+        let token1 = run.begin_pending_start().expect("idle tab records token 1");
+        assert!(!run.busy(), "pending start must not flip real busy()");
+        assert!(run.reject_close_busy());
+
+        // agent_start clears pending starts and transitions real busy() false -> true.
+        assert!(!run.apply(&json!({"type": "agent_start"}), 10));
+        assert!(run.busy());
+        assert!(run.reject_close_busy());
+        assert!(
+            run.begin_pending_start().is_none(),
+            "active turn allocates no token"
+        );
+
+        // End the first turn and start a second prompt submission.
+        assert!(run.apply(&json!({"type": "agent_end", "messages": []}), 20));
+        assert!(!run.busy());
+        assert!(!run.reject_close_busy());
+
+        let token2 = run.begin_pending_start().expect("idle tab records token 2");
+        assert_ne!(token1, token2);
+
+        // Stale cancel of token1 must not remove token2.
+        assert!(!run.cancel_pending_start(token1));
+        assert!(run.reject_close_busy());
+        assert!(!run.busy());
+
+        // Cancelling token2 clears reject_close_busy cleanly.
+        assert!(run.cancel_pending_start(token2));
+        assert!(!run.reject_close_busy());
     }
 }

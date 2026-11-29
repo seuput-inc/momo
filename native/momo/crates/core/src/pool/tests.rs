@@ -1374,11 +1374,15 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
     )
     .await;
 
-    // Prompt submitted, awaiting agent_start: tab is busy for sessionRunning and rejectIfBusy release.
+    // Prompt submitted, awaiting agent_start: reject_close_busy blocks close/delete while real busy() stays false.
+    let token1 = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("token 1");
     assert_eq!(
-        main.call("pendingStart", json!({"tab": "t-submit", "active": true}))
-            .await,
-        true
+        main.call("tabFacts", json!({"tab": "t-submit"})).await["busy"],
+        false
     );
     assert_eq!(
         main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
@@ -1394,12 +1398,108 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         false
     );
 
-    // Rejected prompt releases its pending start so the idle tab can close.
+    // agent_start still fires the real idle -> busy notification transition (onRunningChange + announce busy).
+    let running_before = main.asks("onRunningChange");
+    let busy_before = main
+        .asked
+        .iter()
+        .filter(|(q, a)| {
+            q == "announce"
+                && a["activity"]["type"] == "busy"
+                && a["activity"]["tabId"] == "t-submit"
+        })
+        .count();
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
     assert_eq!(
-        main.call("pendingStart", json!({"tab": "t-submit", "active": false}))
+        main.call("tabFacts", json!({"tab": "t-submit"})).await["busy"],
+        true
+    );
+    assert!(
+        main.asks("onRunningChange") > running_before,
+        "agent_start must notify onRunningChange"
+    );
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, a)| {
+                q == "announce"
+                    && a["activity"]["type"] == "busy"
+                    && a["activity"]["tabId"] == "t-submit"
+            })
+            .count(),
+        busy_before + 1,
+        "agent_start must announce busy transition"
+    );
+
+    // Finish first turn, register token2, and ensure a stale cancel for token1 cannot clear token2.
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
+    )
+    .await;
+    let token2 = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("token 2");
+    assert_ne!(token1, token2);
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": token1})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
             .await,
         true
     );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+
+    // Cancelling token2 releases the pending start so the idle tab can close.
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": token2})
+        )
+        .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        false
+    );
+
+    // Deferred prompt_result with agentInvoked: false (promptNoAgent) also clears pending starts.
+    let _token3 = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("token 3");
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
+    )
+    .await;
     assert_eq!(
         main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
             .await,

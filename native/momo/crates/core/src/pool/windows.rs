@@ -497,7 +497,7 @@ impl Ctx {
         let removed = self.with(|pool| {
             let mut remove = || {
                 let at = pool.index(tab)?;
-                if reject_if_busy && pool.entries[at].busy() {
+                if reject_if_busy && pool.entries[at].reject_close_busy() {
                     return None;
                 }
                 if let Some(expected) = &expected

@@ -5154,4 +5154,49 @@ describe("the core's page sends (C4, docs/rust-node-removal.md)", () => {
 			off();
 		}
 	});
+
+	it("keeps pendingStart tokens per-request, preserves agent_start busy transitions, and clears on promptResult agentInvoked:false", () => {
+		const { pool, sidecars } = fakePool();
+		const win = fakeWindow(910).win;
+		pool.acquire("/repo", win, "tab-pending", "/s/pending.jsonl");
+		const sidecar = sidecars[0]!;
+		sidecar.emitStatus("ready");
+
+		const activities: TabActivity[] = [];
+		let runningChanges = 0;
+		pool.observeTabs(activity => activities.push(activity));
+		pool.onRunningChange = () => {
+			runningChanges++;
+		};
+
+		// Pending start blocks rejectIfBusy close and sessionRunning while real busy() stays false.
+		const cancelFirst = pool.beginPendingStart("tab-pending");
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+
+		// agent_start still fires the real idle -> busy notification transition.
+		const beforeChanges = runningChanges;
+		sidecar.emitEvents([{ type: "agent_start" }]);
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(true);
+		expect(runningChanges).toBeGreaterThan(beforeChanges);
+		expect(activities).toContainEqual({ type: "busy", tabId: "tab-pending" });
+
+		// Finish first turn, register a second pending start, and verify stale cancelFirst cannot clear it.
+		sidecar.emitEvents([{ type: "agent_end", messages: [] }]);
+		expect(pool.tabFacts("tab-pending")?.busy).toBe(false);
+		const cancelSecond = pool.beginPendingStart("tab-pending");
+		cancelFirst();
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(false);
+		cancelSecond();
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+
+		// Deferred prompt_result with agentInvoked: false clears pending starts so the tab can close cleanly.
+		pool.beginPendingStart("tab-pending");
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(true);
+		sidecar.emit("promptResult", { type: "prompt_result", agentInvoked: false });
+		expect(pool.sessionRunning("/s/pending.jsonl")).toBe(false);
+		expect(pool.releaseTab("tab-pending", undefined, undefined, true)).toBe(true);
+	});
 });
