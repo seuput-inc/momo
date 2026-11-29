@@ -21,6 +21,7 @@ import {
 	transcriptKey,
 	writeTranscriptSnapshot,
 } from "../lib/transcript-snapshot";
+import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
 import { type MessagesStore, mergeFetchedTranscript, useMessagesStore } from "../stores/messages";
 import {
@@ -129,6 +130,13 @@ export function applySessionState(
 	if (runtime) runtime.recovering = false;
 	if (useSessionStore.getState().sessionId !== state.sessionId) useSubagentGraphStore.getState().reset();
 	useModelStore.getState().setFromState(state);
+	if (runtime?.tabId && state.accountId && state.model?.id) {
+		useAccountsStore.getState().recordTabSelection(runtime.tabId, {
+			accountId: state.accountId,
+			modelId: state.model.id,
+			subProvider: state.model.subProvider ?? null,
+		});
+	}
 	useSessionStore.getState().setFromState(state);
 	writeUsage(state);
 	if (!state.sessionName && fallbackName) {

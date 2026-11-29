@@ -1856,6 +1856,8 @@ export interface ModelInfo {
 	provider: string;
 	id: string;
 	name?: string;
+	subProvider?: string | null;
+	reasoning?: boolean;
 	description?: string;
 	/** A live route may serve through a key; it is not proof of subscription access after reopening. */
 	pickerAvailability?: "account-verified" | "account-unverified" | "live-route";
@@ -1874,6 +1876,8 @@ export interface ModelInfo {
 
 export interface RpcSessionState {
 	model?: ModelInfo | null;
+	/** Registered account id bound to this tab (returned by non-OMP lanes in Rust Core `get_state`). */
+	accountId?: string | null;
 	/**
 	 * Momo's own: the person's model while stock runs the session on a stand-in (a retry fallback), read by the
 	 * bridge from the session's journal (`model_choice`). The composer shows it as the chosen model and every restart

@@ -95,7 +95,7 @@ export interface AccountsAddCliStartRequest {
 }
 
 export const AccountsAddCliStartResponseSchema = z.object({
-	loginId: z.string(),
+	loginId: z.optional(z.nullable(z.string())),
 	account: z.optional(z.nullable(RegisteredAccountSchema)),
 	authUrl: z.optional(z.nullable(z.string())),
 	status: z.enum(["pending", "completed", "error"]),

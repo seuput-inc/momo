@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNTS_CHANGED, ORCHESTRATION_CHANGED, TABS_SET_SELECTION } from "../shared/account-channels";
-import { parseAccountsListResponse } from "../shared/accounts";
+import { parseAccountsAddCliStartResponse, parseAccountsListResponse } from "../shared/accounts";
 import { DEFAULT_AGENT_BACKEND_PREF } from "../shared/agent-backend-channels";
 import { registerAccountsIpc } from "./accounts-ipc";
 import { AccountsStore } from "./accounts-store";
@@ -180,9 +180,15 @@ describe("AccountsStore", () => {
 		expect(fs.readFileSync(secretFile, "utf8")).not.toContain(rawKey);
 		expect(fs.existsSync(path.join(dir, "account-secrets.json"))).toBe(false);
 
-		// Wire schema round-trip accepts `{ kind: "direct_api", provider: "google" }`.
+		// Wire schema round-trip accepts `{ kind: "direct_api", provider: "google" }` and Rust Core's optional `loginId`.
 		const parsed = parseAccountsListResponse(JSON.parse(JSON.stringify(store.list())));
 		expect(parsed.accounts[0]?.backend).toEqual({ kind: "direct_api", provider: "google" });
+		expect(
+			parseAccountsAddCliStartResponse({
+				status: "completed",
+				account: parsed.accounts[0],
+			}).loginId,
+		).toBeUndefined();
 
 		// Runtime env resolution decrypts the key into GEMINI_API_KEY strictly in main.
 		const selection = store.defaultCoordinatorSelection();
@@ -236,8 +242,9 @@ describe("AccountsStore", () => {
 		expect(store.list().accounts).toEqual([]);
 
 		// Cancel cleans up the pending login.
-		expect(store.addCliCancel(pending.loginId)).toEqual({ ok: true });
-		expect(store.addCliCancel(pending.loginId)).toEqual({ ok: false });
+		expect(pending.loginId).toBeTruthy();
+		expect(store.addCliCancel(pending.loginId!)).toEqual({ ok: true });
+		expect(store.addCliCancel(pending.loginId!)).toEqual({ ok: false });
 
 		// Start another fresh login and complete it without credentials -> marked needs_auth; verify confirms needs_auth.
 		const pending2 = await store.addCliStart({
@@ -245,7 +252,8 @@ describe("AccountsStore", () => {
 			label: "Claude Unauthed",
 			mode: "fresh_login",
 		});
-		const completed = store.completeCliLogin(pending2.loginId);
+		expect(pending2.loginId).toBeTruthy();
+		const completed = store.completeCliLogin(pending2.loginId!);
 		expect(completed.ok).toBe(true);
 		expect(completed.account?.status).toEqual({ state: "needs_auth" });
 

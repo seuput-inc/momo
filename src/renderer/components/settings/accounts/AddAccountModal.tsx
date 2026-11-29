@@ -181,7 +181,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			});
 			if (res.status === "pending") {
 				setPendingLogin({
-					loginId: res.loginId,
+					loginId: res.loginId ?? "",
 					authUrl: res.authUrl ?? null,
 					label: resolvedLabel,
 					backend: selectedBackend,
