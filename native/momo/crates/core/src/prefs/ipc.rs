@@ -464,8 +464,15 @@ mod tests {
             .unwrap();
         assert_eq!(answered_dotdot, Some(json!({ "noRules": true })));
 
-        // A genuinely relative `--user-data-dir` (under `current_dir()`) resolves cleanly without failing `is_absolute`.
-        let rel_dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        // A genuinely relative `--user-data-dir` resolves cleanly without failing `is_absolute`.
+        let cwd_now = std::env::current_dir().unwrap();
+        let rel_parent = PathBuf::from("../../target");
+        let (rel_base, rel_prefix) = if cwd_now.join(&rel_parent).is_dir() {
+            (cwd_now.join(&rel_parent), rel_parent)
+        } else {
+            (cwd_now, PathBuf::from("."))
+        };
+        let rel_dir = tempfile::tempdir_in(&rel_base).unwrap();
         let rel_name = rel_dir.path().file_name().unwrap();
         let rel_file = rel_dir
             .path()
@@ -474,11 +481,12 @@ mod tests {
             .into_owned();
         super::super::launch_profile::update(&rel_file, &cwd, &json!({ "noLsp": true })).unwrap();
         let mut rel_ctx = ctx(Some(1), None);
-        rel_ctx.user_data = Some(PathBuf::from(".").join(rel_name));
+        rel_ctx.user_data = Some(rel_prefix.join(rel_name));
         let answered_rel = ipc_get_launch_profile(rel_ctx, vec![json!({ "cwd": cwd })])
             .await
             .unwrap();
         assert_eq!(answered_rel, Some(json!({ "noLsp": true })));
+        super::super::flush(std::time::Duration::from_secs(5));
 
         // Invalid relative workspace preserves `[invalid_launch_profile] ` coded error format.
         let err = ipc_get_launch_profile(local_ctx.clone(), vec![json!({ "cwd": "relative" })])
