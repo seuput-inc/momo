@@ -1118,7 +1118,7 @@ export class SidecarPool {
 			});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
-			if (frame.agentInvoked === false) feed("promptNoAgent", null);
+			if (frame.agentInvoked === false) feed("promptNoAgent", frame.id ? { id: frame.id } : null);
 			if (typeof frame.sessionSettled === "boolean")
 				feed("settle", { settled: frame.sessionSettled, frame: "prompt_result" });
 		});
@@ -2206,14 +2206,18 @@ export class SidecarPool {
 	/** Mark an in-flight prompt submission before `agent_start` fires; returns a two-phase per-token guard. */
 	beginPendingStart(tabId: string): PendingStartGuard {
 		const token = this.#call<number | null>("pendingStart", { tab: tabId, active: true });
-		if (typeof token !== "number") return { dispatch: () => {}, cancel: () => {} };
+		if (typeof token !== "number") return { dispatch: () => {}, bind: () => {}, cancel: () => {} };
 		let dispatched = false;
 		let done = false;
 		return {
-			dispatch: () => {
+			dispatch: requestId => {
 				if (done || dispatched) return;
 				dispatched = true;
-				this.#call("pendingStart", { tab: tabId, dispatch: true, token });
+				this.#call("pendingStart", { tab: tabId, dispatch: true, token, ...(requestId ? { requestId } : {}) });
+			},
+			bind: requestId => {
+				if (done || !requestId) return;
+				this.#call("pendingStart", { tab: tabId, bind: true, token, requestId });
 			},
 			cancel: error => {
 				if (done) return;

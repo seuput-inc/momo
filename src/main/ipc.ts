@@ -1382,6 +1382,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					() => client.command(outgoing, payload.timeoutMs),
 				);
 				if (promptDidNotInvokeAgent(response)) keepPendingStart = false;
+				else if (typeof response.id === "string" && response.id) pendingStart?.bind(response.id);
 				if (cmd.type === "get_transcript_page" && response.success && !sidecar.device) {
 					response = { ...response, data: localizeTranscript(response.data, win) };
 				}

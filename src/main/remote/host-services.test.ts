@@ -1451,6 +1451,7 @@ describe("LocalHostServices", () => {
 			let done = false;
 			return {
 				dispatch: () => {},
+				bind: () => {},
 				cancel: () => {
 					if (done) return;
 					done = true;
@@ -1586,6 +1587,28 @@ describe("LocalHostServices", () => {
 		await submitB;
 		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h2" }, x)).toBe(true);
 		expect(tab2.disposed).toBe(true);
+
+		// Two dispatched prompts on a hosted tab: a single delayed prompt_result(agentInvoked=false)
+		// clears ONLY its matching request (or at most one), never the second dispatched prompt.
+		await services.call(x.peer, "tab.open", { rtab: "h3", cwd: workDir }, x);
+		const tab3 = sidecars[2];
+		if (!tab3) throw new Error("expected third sidecar");
+		tab3.setStatus("ready");
+		const origCommand3 = tab3.rpcClient.command.bind(tab3.rpcClient);
+		let promptSeq = 0;
+		vi.spyOn(tab3.rpcClient, "command").mockImplementation(cmd =>
+			cmd.type === "prompt"
+				? Promise.resolve({ id: `gui-${++promptSeq}`, type: "response", command: "prompt", success: true })
+				: origCommand3(cmd),
+		);
+		await services.call(x.peer, "tab.command", { rtab: "h3", command: { type: "prompt", message: "first" } }, x);
+		await services.call(x.peer, "tab.command", { rtab: "h3", command: { type: "prompt", message: "second" } }, x);
+		tab3.emit("promptResult", { type: "prompt_result", id: "gui-1", agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(false);
+		expect(tab3.disposed).toBe(false);
+		tab3.emit("promptResult", { type: "prompt_result", id: "gui-2", agentInvoked: false });
+		expect(await services.call(x.peer, "tab.closeIfIdle", { rtab: "h3" }, x)).toBe(true);
+		expect(tab3.disposed).toBe(true);
 	});
 
 	it("opening an already-viewed host window session via a symlink alias resolves cleanly without infinite recursion", async () => {

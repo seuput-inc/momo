@@ -283,6 +283,7 @@ export class HostedTabView extends EventEmitter implements SidecarLike {
 			keepPending = true;
 			const response = await client.command(sent, timeoutMs);
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
+			else if (typeof response.id === "string" && response.id) pending?.bind(response.id);
 			if (command.type !== "get_transcript_page" || !response.success) return response;
 			return { ...response, data: this.#port.labelTranscript(response.data) };
 		} catch (error) {

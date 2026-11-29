@@ -1524,21 +1524,79 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         false
     );
 
-    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY dispatched tokens,
-    // preserving a sibling token still in async preparation.
-    let dispatched_no_agent = main
+    // Deferred prompt_result with agentInvoked: false (promptNoAgent) clears ONLY the matching
+    // dispatched token (or at most ONE when no request id is given) — never a second dispatched
+    // prompt or a sibling still in async preparation.
+    let dispatched_first = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
         .await
         .as_u64()
-        .expect("dispatched no-agent token");
+        .expect("dispatched first token");
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_no_agent})
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_first})
         )
         .await,
         true
     );
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "bind": true, "token": dispatched_first, "requestId": "gui-10"})
+        )
+        .await,
+        true
+    );
+    let dispatched_second = main
+        .call("pendingStart", json!({"tab": "t-submit", "active": true}))
+        .await
+        .as_u64()
+        .expect("dispatched second token");
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "dispatch": true, "token": dispatched_second})
+        )
+        .await,
+        true
+    );
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "bind": true, "token": dispatched_second, "requestId": "gui-11"})
+        )
+        .await,
+        true
+    );
+    // Deliver 1 promptNoAgent for gui-10 -> ONLY dispatched_first is cleared; dispatched_second stays protected!
+    main.call(
+        "feed",
+        json!({"tab": "t-submit", "event": "promptNoAgent", "payload": {"id": "gui-10"}}),
+    )
+    .await;
+    assert_eq!(
+        main.call(
+            "pendingStart",
+            json!({"tab": "t-submit", "active": false, "token": dispatched_first})
+        )
+        .await,
+        false
+    );
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": "/s/submit.jsonl"}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call(
+            "releaseTab",
+            json!({"tab": "t-submit", "rejectIfBusy": true})
+        )
+        .await,
+        false
+    );
+    // Deliver id-less promptNoAgent -> removes ONLY dispatched_second (1 token), leaving a preparing sibling intact.
     let sibling_still_preparing = main
         .call("pendingStart", json!({"tab": "t-submit", "active": true}))
         .await
@@ -1549,11 +1607,10 @@ async fn pending_prompt_start_blocks_reject_if_busy_release_and_session_close_be
         json!({"tab": "t-submit", "event": "promptNoAgent", "payload": null}),
     )
     .await;
-    // dispatched_no_agent is gone, but sibling_still_preparing keeps the tab protected.
     assert_eq!(
         main.call(
             "pendingStart",
-            json!({"tab": "t-submit", "active": false, "token": dispatched_no_agent})
+            json!({"tab": "t-submit", "active": false, "token": dispatched_second})
         )
         .await,
         false

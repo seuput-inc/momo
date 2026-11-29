@@ -36,9 +36,10 @@ impl Ctx {
             "signIn" => self.feed_sign_in(tab, payload),
             "signInRelay" => self.feed_sign_in_relay(tab, payload),
             "promptNoAgent" => {
+                let request_id = payload["id"].as_str();
                 self.with(|pool| {
                     if let Some(entry) = pool.entry_mut(tab) {
-                        entry.tracking.run.clear_dispatched_pending_starts();
+                        entry.tracking.run.clear_prompt_no_agent(request_id);
                     }
                 });
                 Ok(())

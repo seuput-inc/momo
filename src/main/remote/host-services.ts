@@ -460,8 +460,8 @@ interface HostTab extends RunTracking {
 	sidecar: SidecarLike;
 	turnSerial: number;
 	finishedTurn: boolean;
-	/** Prompts submitted while idle that have not reached `agent_start` yet; `false` = preparing, `true` = dispatched. */
-	awaitingStarts?: Map<symbol, boolean>;
+	/** Prompts submitted while idle that have not reached `agent_start` yet; tracks preparing vs dispatched and optional RPC id. */
+	awaitingStarts?: Map<symbol, { dispatched: boolean; requestId?: string }>;
 	/**
 	 * Names the omp process the tab's statuses come from, new with each one the sidecar starts: a device that
 	 * re-attaches after a lost link compares it with the last it saw to tell the same omp from a new one.
@@ -3272,7 +3272,7 @@ export class LocalHostServices implements HostServices {
 				});
 		});
 		sidecar.on("promptResult", (frame: PromptResultFrame) => {
-			if (frame.agentInvoked === false) clearDispatchedStarts(tab);
+			if (frame.agentInvoked === false) clearOneDispatchedStart(tab, frame.id);
 			const settled = frame.sessionSettled;
 			if (typeof settled === "boolean")
 				change(() => {
@@ -3706,6 +3706,10 @@ export class LocalHostServices implements HostServices {
 			if (first && response.success && checkedSession === tab.sessionFile)
 				await this.#itemReceipt(peer, checkedConn, first.tab, { op: "confirm", fingerprint: first.fingerprint });
 			if (promptDidNotInvokeAgent(response)) keepPending = false;
+			else if (typeof response.id === "string" && response.id) {
+				hostStart?.bind(response.id);
+				localStart?.bind(response.id);
+			}
 			if (!response.success) signInError = response.error ?? "";
 			if (command.type === "browser_relay_stop") this.#relays.forget(this.#key(tab.peerId, tab.rtab));
 			if (response.success && command.type === "browser_relay_start")
@@ -4101,13 +4105,38 @@ function resumeId(deviceId: string, rtab: string): string {
 	return `peer:${deviceId}:${rtab}`;
 }
 
-/** Clear only dispatched pending starts, preserving sibling prompts still in async preparation. */
+/** Clear all dispatched pending starts on `agent_start` or restart, preserving sibling prompts still in async preparation. */
 function clearDispatchedStarts(tab: HostTab): void {
 	const starts = tab.awaitingStarts;
 	if (!starts) return;
-	for (const [ticket, dispatched] of starts) {
-		if (dispatched) starts.delete(ticket);
+	for (const [ticket, entry] of starts) {
+		if (entry.dispatched) starts.delete(ticket);
 	}
+	if (starts.size === 0) tab.awaitingStarts = undefined;
+}
+
+/** Clear at most ONE dispatched pending start on delayed `prompt_result(agentInvoked=false)` (matching `requestId` when bound). */
+function clearOneDispatchedStart(tab: HostTab, requestId?: string): void {
+	const starts = tab.awaitingStarts;
+	if (!starts) return;
+	let target: symbol | undefined;
+	if (requestId) {
+		for (const [ticket, entry] of starts) {
+			if (entry.dispatched && entry.requestId === requestId) {
+				target = ticket;
+				break;
+			}
+			if (target === undefined && entry.dispatched && entry.requestId === undefined) target = ticket;
+		}
+	} else {
+		for (const [ticket, entry] of starts) {
+			if (entry.dispatched) {
+				target = ticket;
+				break;
+			}
+		}
+	}
+	if (target !== undefined) starts.delete(target);
 	if (starts.size === 0) tab.awaitingStarts = undefined;
 }
 
@@ -4116,11 +4145,11 @@ function expectHostStart(tab: HostTab): PendingStartGuard {
 	tab.awaitingStarts ??= new Map();
 	const starts = tab.awaitingStarts;
 	const ticket = Symbol();
-	starts.set(ticket, false);
+	starts.set(ticket, { dispatched: false });
 	let dispatched = false;
 	let done = false;
 	return {
-		dispatch() {
+		dispatch(requestId) {
 			if (done || dispatched) return;
 			dispatched = true;
 			// Steers join the foreground turn; queued messages need not produce a separate agent_start either.
@@ -4130,7 +4159,16 @@ function expectHostStart(tab: HostTab): PendingStartGuard {
 				done = true;
 				return;
 			}
-			starts.set(ticket, true);
+			const existing = starts.get(ticket);
+			if (existing) {
+				existing.dispatched = true;
+				if (requestId) existing.requestId = requestId;
+			}
+		},
+		bind(requestId) {
+			if (done || !requestId) return;
+			const existing = starts.get(ticket);
+			if (existing) existing.requestId = requestId;
 		},
 		cancel(error) {
 			if (done) return;

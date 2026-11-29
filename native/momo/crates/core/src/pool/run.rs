@@ -6,7 +6,7 @@
 //! Times are milliseconds on the clock of the one who asks (`now`): main sends its `Date.now()` with each call, so the
 //! tests' fake clock is the clock of the rules here too.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value, json};
@@ -25,6 +25,15 @@ pub(crate) struct Saga {
 
 const SAGA_FIELDS: [&str; 4] = ["attempt", "maxAttempts", "delayMs", "errorMessage"];
 
+/// One in-flight prompt submission tracked by its unique token until `agent_start` or prompt settlement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PendingStart {
+    /// `false` while still in async prep (never cleared by sibling omp events), `true` once sent to omp.
+    pub dispatched: bool,
+    /// Wire RPC request id (e.g. `gui-N`) once known, so delayed `prompt_result(agentInvoked=false)` clears only its own token.
+    pub request_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RunState {
     /// agent_start seen, its run not yet over.
@@ -40,9 +49,9 @@ pub(crate) struct RunState {
     pub compacting: Option<bool>,
     /// When the current turn started, kept while background work follows it; absent while no run is on.
     pub since: Option<i64>,
-    /// Per-request tokens for prompts submitted to this tab that have not yet produced `agent_start` (or settled).
-    /// Value is `dispatched`: `false` while still in async prep (never cleared by sibling omp events), `true` once sent to omp.
-    pub pending_starts: HashMap<u64, bool>,
+    /// Per-request tokens for prompts submitted to this tab that have not yet produced `agent_start` (or settled),
+    /// ordered by monotonic token id so a fallback single-token removal targets the oldest dispatched request.
+    pub pending_starts: BTreeMap<u64, PendingStart>,
 }
 
 impl RunState {
@@ -59,19 +68,36 @@ impl RunState {
     /// Record a prompt submission in async prep (`dispatched = false`) with a unique per-request token.
     pub(crate) fn begin_pending_start(&mut self) -> u64 {
         let token = NEXT_PENDING_START.fetch_add(1, Ordering::Relaxed);
-        self.pending_starts.insert(token, false);
+        self.pending_starts.insert(token, PendingStart::default());
         token
     }
 
     /// Transition a preparing token to dispatched right before sending to omp.
     /// Removes the token immediately when a foreground turn is already active (steers/queued messages need not emit a fresh `agent_start`).
-    pub(crate) fn dispatch_pending_start(&mut self, token: u64) -> bool {
+    pub(crate) fn dispatch_pending_start(
+        &mut self,
+        token: u64,
+        request_id: Option<String>,
+    ) -> bool {
         if self.turn {
             self.pending_starts.remove(&token);
             return false;
         }
-        if let Some(dispatched) = self.pending_starts.get_mut(&token) {
-            *dispatched = true;
+        if let Some(entry) = self.pending_starts.get_mut(&token) {
+            entry.dispatched = true;
+            if request_id.is_some() {
+                entry.request_id = request_id;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Bind an existing pending-start token to its wire RPC request id once the response carries it.
+    pub(crate) fn bind_pending_start(&mut self, token: u64, request_id: String) -> bool {
+        if let Some(entry) = self.pending_starts.get_mut(&token) {
+            entry.request_id = Some(request_id);
             true
         } else {
             false
@@ -83,9 +109,31 @@ impl RunState {
         self.pending_starts.remove(&token).is_some()
     }
 
-    /// Clear only dispatched pending starts (`dispatched == true`), preserving sibling tokens still in async prep.
+    /// Clear all dispatched pending starts on `agent_start`, preserving sibling tokens still in async prep.
     pub(crate) fn clear_dispatched_pending_starts(&mut self) {
-        self.pending_starts.retain(|_, dispatched| !*dispatched);
+        self.pending_starts.retain(|_, entry| !entry.dispatched);
+    }
+
+    /// Clear AT MOST ONE dispatched pending start for a delayed `prompt_result(agentInvoked=false)`:
+    /// matches `request_id` when bound, otherwise removes at most one unbound/oldest dispatched token — never all.
+    pub(crate) fn clear_prompt_no_agent(&mut self, request_id: Option<&str>) -> bool {
+        let target = if let Some(id) = request_id {
+            self.pending_starts
+                .iter()
+                .find(|(_, entry)| entry.dispatched && entry.request_id.as_deref() == Some(id))
+                .or_else(|| {
+                    self.pending_starts
+                        .iter()
+                        .find(|(_, entry)| entry.dispatched && entry.request_id.is_none())
+                })
+                .map(|(&token, _)| token)
+        } else {
+            self.pending_starts
+                .iter()
+                .find(|(_, entry)| entry.dispatched)
+                .map(|(&token, _)| token)
+        };
+        target.is_some_and(|token| self.pending_starts.remove(&token).is_some())
     }
 
     /// Reset run state on omp restart/link recovery while preserving any pending starts still in async prep.
@@ -93,8 +141,8 @@ impl RunState {
         let preparing = self
             .pending_starts
             .iter()
-            .filter(|&(_, &dispatched)| !dispatched)
-            .map(|(&token, &dispatched)| (token, dispatched))
+            .filter(|(_, entry)| !entry.dispatched)
+            .map(|(&token, entry)| (token, entry.clone()))
             .collect();
         *self = RunState {
             pending_starts: preparing,
@@ -173,8 +221,8 @@ impl RunState {
                 .map(|kept| {
                     kept.pending_starts
                         .iter()
-                        .filter(|&(_, &dispatched)| !dispatched)
-                        .map(|(&token, &dispatched)| (token, dispatched))
+                        .filter(|(_, entry)| !entry.dispatched)
+                        .map(|(&token, entry)| (token, entry.clone()))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -685,20 +733,33 @@ mod tests {
     fn pending_start_tokens_stay_distinct_and_separate_from_real_busy() {
         let mut run = RunState::default();
         let token1 = run.begin_pending_start();
+        let token2_dispatched = run.begin_pending_start();
         let sibling_prep = run.begin_pending_start();
         assert!(!run.busy(), "pending start must not flip real busy()");
         assert!(run.reject_close_busy());
 
-        // Dispatch token1 while sibling_prep remains in async preparation.
-        assert!(run.dispatch_pending_start(token1));
+        // Dispatch two prompts with distinct request IDs while sibling_prep remains in async preparation.
+        assert!(run.dispatch_pending_start(token1, Some("gui-1".into())));
+        assert!(run.dispatch_pending_start(token2_dispatched, Some("gui-2".into())));
 
-        // promptNoAgent (clear_dispatched_pending_starts) clears ONLY dispatched token1, preserving sibling_prep.
-        run.clear_dispatched_pending_starts();
+        // A delayed prompt_result(agentInvoked=false) for gui-2 removes ONLY token2_dispatched,
+        // preserving BOTH dispatched token1 (gui-1) AND preparing sibling_prep.
+        assert!(run.clear_prompt_no_agent(Some("gui-2")));
+        assert!(!run.cancel_pending_start(token2_dispatched));
         assert!(run.reject_close_busy());
+
+        // A stale/unmatched request id does not remove token1 (bound to gui-1).
+        assert!(!run.clear_prompt_no_agent(Some("gui-stale")));
+        assert!(run.reject_close_busy());
+
+        // An id-less prompt_result(agentInvoked=false) removes at most ONE dispatched token (token1),
+        // still preserving preparing sibling_prep.
+        assert!(run.clear_prompt_no_agent(None));
         assert!(!run.cancel_pending_start(token1));
+        assert!(run.reject_close_busy());
 
         // Dispatch sibling_prep and start a third preparing token before agent_start fires.
-        assert!(run.dispatch_pending_start(sibling_prep));
+        assert!(run.dispatch_pending_start(sibling_prep, None));
         let prep_during_start = run.begin_pending_start();
 
         // agent_start clears ONLY dispatched sibling_prep, transitions real busy() false -> true,
@@ -707,7 +768,7 @@ mod tests {
         assert!(run.busy());
         assert!(run.reject_close_busy());
         assert!(
-            !run.dispatch_pending_start(prep_during_start),
+            !run.dispatch_pending_start(prep_during_start, None),
             "dispatching while a foreground turn is already active drops the token"
         );
 

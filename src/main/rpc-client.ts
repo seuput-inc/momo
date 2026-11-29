@@ -20,7 +20,9 @@ export class RpcTimeoutError extends Error {
 /** Per-request two-phase guard for an in-flight prompt submission (preparing -> dispatched -> settled/cancelled). */
 export interface PendingStartGuard {
 	/** Mark the prompt as dispatched to omp (drops immediately if a foreground turn is already active). */
-	dispatch(): void;
+	dispatch(requestId?: string): void;
+	/** Bind this token to its wire RPC request id once known so delayed `prompt_result(agentInvoked=false)` clears only itself. */
+	bind(requestId: string): void;
 	/** Release only this request's pending start token (no-op on RPC timeout after dispatch). */
 	cancel(error?: unknown): void;
 }

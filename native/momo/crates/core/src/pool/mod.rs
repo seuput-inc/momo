@@ -518,10 +518,22 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let Some(entry) = p.0["tab"].as_str().and_then(|tab| pool.entry_mut(tab)) else {
                 return Value::Null;
             };
-            if p.0["dispatch"].as_bool() == Some(true) {
-                let dispatched = p.0["token"]
+            if p.0["bind"].as_bool() == Some(true) {
+                let bound = p.0["token"]
                     .as_u64()
-                    .is_some_and(|token| entry.tracking.run.dispatch_pending_start(token));
+                    .zip(p.0["requestId"].as_str().filter(|id| !id.is_empty()))
+                    .is_some_and(|(token, id)| {
+                        entry.tracking.run.bind_pending_start(token, id.to_string())
+                    });
+                Value::Bool(bound)
+            } else if p.0["dispatch"].as_bool() == Some(true) {
+                let request_id = p.0["requestId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
+                let dispatched = p.0["token"].as_u64().is_some_and(|token| {
+                    entry.tracking.run.dispatch_pending_start(token, request_id)
+                });
                 Value::Bool(dispatched)
             } else if p.0["active"].as_bool() == Some(true) {
                 Value::from(entry.tracking.run.begin_pending_start())
