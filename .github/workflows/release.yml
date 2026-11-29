@@ -85,16 +85,25 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       release: ${{ steps.meta.outputs.release }}
+      has_prior_release: ${{ steps.meta.outputs.has_prior_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: meta
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           V=$(jq -r .version package.json)
           TAG="v$V"
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' >/dev/null 2>&1; then
+            echo "has_prior_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No prior GitHub release found for $GITHUB_REPOSITORY; bootstrap release skips prior-release updater gates."
+            echo "has_prior_release=false" >> "$GITHUB_OUTPUT"
+          fi
 
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
             if [ "$DRY_RUN" != "true" ]; then
@@ -922,8 +931,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   release-update-mac:
-    needs: mac
-    if: github.ref == 'refs/heads/main'
+    needs: [prepare, mac]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -947,6 +956,7 @@ jobs:
 
   win-update-real:
     needs: [prepare, win]
+    if: needs.prepare.outputs.has_prior_release == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -969,10 +979,27 @@ jobs:
           mode: ${{ matrix.mode }}
           expected-version: ${{ needs.prepare.outputs.version }}
 
-  # Keep GitHub's implicit success(): a failed or skipped package or update gate must block publication.
+  # Every core build/test/package job must succeed; the prior-release update gates must succeed whenever a prior
+  # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
     needs: [prepare, build, static, check, mac, win-platform, native, tauri, mac-native, win, release-update-mac, win-update-real]
-    if: needs.prepare.outputs.release == 'true'
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.release == 'true' &&
+      needs.build.result == 'success' &&
+      needs.static.result == 'success' &&
+      needs.check.result == 'success' &&
+      needs.mac.result == 'success' &&
+      needs.win-platform.result == 'success' &&
+      needs.native.result == 'success' &&
+      needs.tauri.result == 'success' &&
+      needs.mac-native.result == 'success' &&
+      needs.win.result == 'success' &&
+      (
+        (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||
+        (needs.prepare.outputs.has_prior_release != 'true' && needs.release-update-mac.result == 'skipped' && needs.win-update-real.result == 'skipped')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

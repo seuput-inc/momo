@@ -982,8 +982,10 @@ describe("mac bundle configs", () => {
 			const signer = fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/mac-sign.cjs"), "utf8");
 			expect(signer).toContain("MOMO_MAC_SIGNING_REQUIRED");
 			const pin = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/mac-signing.json"), "utf8")) as {
+				commonName: string;
 				certificateSha1: string;
 			};
+			expect(pin.commonName).toBe("Momo Code Signing");
 			expect(pin.certificateSha1).toMatch(/^[0-9a-f]{40}$/);
 		});
 	});
@@ -1637,6 +1639,24 @@ describe("workflows", () => {
 			runs.some(run => /gen:licenses|gen-crate-notices|generate-third-party-notices\.ts(?! --check)/.test(run)),
 		).toBe(false);
 		expect(ci.jobs.static?.if?.match(/inputs\.\w+/g)).toEqual(["inputs.windows_candidate"]);
+	});
+
+	it("targets dev in skills-bump.yml and gates prior-release updater jobs cleanly for v0.1.0 bootstrap", () => {
+		const skillsBump = workflows.find(entry => entry.name === "skills-bump.yml")?.text ?? "";
+		expect(skillsBump).toContain("git push origin HEAD:dev");
+		expect(skillsBump).toContain("--ref dev");
+		expect(skillsBump).not.toContain("git push origin HEAD:main");
+
+		const release = parse(workflows.find(entry => entry.name === "release.yml")?.text ?? "") as {
+			jobs: Record<string, { if?: string; needs?: string | string[]; outputs?: Record<string, string> }>;
+		};
+		expect(release.jobs.prepare?.outputs).toHaveProperty("has_prior_release");
+		expect(release.jobs["release-update-mac"]?.if).toContain("needs.prepare.outputs.has_prior_release == 'true'");
+		expect(release.jobs["win-update-real"]?.if).toContain("needs.prepare.outputs.has_prior_release == 'true'");
+		expect(release.jobs.publish?.if).toContain("needs.release-update-mac.result == 'skipped'");
+		expect(release.jobs.publish?.if).toContain("needs.win-update-real.result == 'skipped'");
+		expect(release.jobs.publish?.if).toContain("needs.release-update-mac.result == 'success'");
+		expect(release.jobs.publish?.if).toContain("needs.win-update-real.result == 'success'");
 	});
 });
 
