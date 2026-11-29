@@ -219,4 +219,145 @@ describe("sendReviewedAnswers", () => {
 		expect(useItemsUi.getState().inboxReceipts[0].outcome).toBe("sent");
 		expect(command).not.toHaveBeenCalled();
 	});
+
+	it("preserves failed and unconfirmed drafts across V2 snapshots without events until reconnect retry confirms their requestId", async () => {
+		const items = [1, 2, 3].map(openItem);
+		const drafts = items.map(review);
+		let online = false;
+		const accepted = new Set<string>();
+		const itemsV2 = vi.fn(async (_device: string | null, req: ItemsV2Request) => {
+			if (req.action !== "itemReceipt") throw new Error("Unexpected query");
+			if (!online) {
+				if (req.id === "i1" && accepted.has(req.requestId)) throw new Error("Host disconnected");
+				return { protocol: 2, outcome: "unknown" as const };
+			}
+			return { protocol: 2, outcome: accepted.has(req.requestId) ? ("answered" as const) : ("unknown" as const) };
+		});
+		vi.stubGlobal("window", { omp: { bots: { itemsV2 } } });
+		const command = vi.fn(async (req: BotsRequest) => {
+			if (req.action !== "item") throw new Error("unexpected action");
+			if (req.requestId) accepted.add(req.requestId);
+			if (req.id === "i1") throw new Error("Reply lost after write");
+			return {};
+		});
+		useBotsStore.setState({ state: { bots: [], items }, command });
+		useItemsUi.setState({ inboxDrafts: drafts.slice(0, 2) });
+		await sendReviewedAnswers();
+		expect(useItemsUi.getState().inboxReceipts.map(r => r.outcome)).toEqual(["failed", "unconfirmed"]);
+		expect(useItemsUi.getState().inboxDrafts).toEqual([drafts[0], drafts[1]]);
+
+		// Add an unsubmitted local draft for i3, then deliver a V2 summary snapshot (no `events`)
+		// where i1 moved to working, i2 left the open list, and i3 was answered elsewhere.
+		useItemsUi.setState(state => ({ inboxDrafts: [...state.inboxDrafts, drafts[2]] }));
+		useBotsStore.setState({
+			state: {
+				bots: [],
+				items: [
+					{
+						id: "i1",
+						bot: "b",
+						number: 1,
+						title: "Item 1",
+						session: "/a.jsonl",
+						status: "working",
+						links: [],
+						createdAt: now,
+						updatedAt: now,
+						version: 2,
+						touched: Date.parse(now),
+						askedAt: null,
+						sessionLinks: [],
+						lastEvent: 10,
+						othersLast: 0,
+					},
+					{
+						id: "i3",
+						bot: "b",
+						number: 3,
+						title: "Item 3",
+						session: "/a.jsonl",
+						status: "working",
+						links: [],
+						createdAt: now,
+						updatedAt: now,
+						version: 2,
+						touched: Date.parse(now),
+						askedAt: null,
+						sessionLinks: [],
+						lastEvent: 12,
+						othersLast: 0,
+					},
+				],
+			},
+		});
+		// Unsubmitted draft3 is pruned; retryable failed/unconfirmed drafts keep their exact requestIds.
+		expect(useItemsUi.getState().inboxDrafts).toEqual([drafts[0], drafts[1]]);
+
+		// Host reconnects: retrying settles both via itemReceipt without resending commands.
+		online = true;
+		command.mockClear();
+		await sendReviewedAnswers();
+		expect(command).not.toHaveBeenCalled();
+		expect(useItemsUi.getState().inboxReceipts.map(r => r.outcome)).toEqual(["sent", "sent"]);
+		expect(useItemsUi.getState().inboxDrafts).toEqual([]);
+	});
+
+	it("prunes a failed/unconfirmed draft from a snapshot with events only when that exact requestId is confirmed answered", () => {
+		const [item1, item2] = [1, 2].map(openItem);
+		const [draft1, draft2] = [item1, item2].map(review);
+		useBotsStore.setState({ state: { bots: [], items: [item1, item2] } });
+		useItemsUi.setState({
+			inboxDrafts: [draft1, draft2],
+			inboxReceipts: [
+				{ draft: draft1, outcome: "failed", detail: "Host disconnected" },
+				{ draft: draft2, outcome: "unconfirmed" },
+			],
+		});
+
+		useBotsStore.setState({
+			state: {
+				bots: [],
+				items: [
+					{
+						...item1,
+						status: "working",
+						question: undefined,
+						events: [
+							{
+								id: 10,
+								at: now,
+								actor: "owner",
+								kind: "answered",
+								request: "other-request",
+								question: 1,
+								text: "Other",
+							},
+						],
+					},
+					{
+						...item2,
+						status: "working",
+						question: undefined,
+						events: [
+							{
+								id: 11,
+								at: now,
+								actor: "owner",
+								kind: "answered",
+								request: draft2.requestId,
+								question: 2,
+								text: "OK",
+							},
+						],
+					},
+				],
+			},
+		});
+
+		expect(useItemsUi.getState().inboxDrafts).toEqual([draft1]);
+		expect(useItemsUi.getState().inboxReceipts).toEqual([
+			{ draft: draft1, outcome: "failed", detail: "Host disconnected" },
+			{ draft: draft2, outcome: "sent" },
+		]);
+	});
 });
