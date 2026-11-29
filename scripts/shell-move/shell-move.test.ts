@@ -273,20 +273,25 @@ describe("win-update-real.ps1", () => {
 		expect(finallyBody).toContain("$cleanupErrors = @()");
 		expect(finallyBody).toContain("Stop-Process -Id $proc.Id -Force -ErrorAction Stop");
 		expect(finallyBody).toContain("@($load) + @($setup, $setupProc, $again, $feed)");
-		expect(finallyBody).toContain("Stop-Installed");
+		// Verify Stop-Installed actually terminated installed processes and records survivors in $cleanupErrors.
+		expect(finallyBody).toMatch(
+			/try \{\s*Stop-Installed[\s\S]*Stop-Process -Id \$proc\.Id -Force -ErrorAction Stop[\s\S]*installed app processes still running after Stop-Installed/,
+		);
 		expect(finallyBody).toContain("[System.IO.File]::WriteAllBytes($hostsPath, $hostsOriginalBytes)");
 		expect(finallyBody).toContain("Clear-DnsClientCache -ErrorAction Stop");
 		expect(finallyBody).toContain("$hostsModified = $false");
-		expect(finallyBody).toContain("if (-not $certThumbprint -and $certPath -and (Test-Path -LiteralPath $certPath))");
-		expect(finallyBody).toContain("$certThumbprint = Get-CertThumbprint $certPath");
-		expect(finallyBody).toContain("certutil -delstore Root $certThumbprint");
-		expect(finallyBody).toContain("if ($LASTEXITCODE -ne 0)");
-		expect(finallyBody).toContain("elseif (Test-Path -LiteralPath $certStorePath)");
+		// Wrap Test-Path, late cert-file thumbprint derivation, certutil -delstore, and absence check inside try/catch.
+		expect(finallyBody).toMatch(
+			/try \{\s*if \(-not \$certThumbprint -and \$certPath -and \(Test-Path -LiteralPath \$certPath\)\) \{\s*\$certThumbprint = Get-CertThumbprint \$certPath\s*\}[\s\S]*& certutil -delstore Root \$certThumbprint[\s\S]*if \(\$LASTEXITCODE -ne 0\)[\s\S]*elseif \(Test-Path -LiteralPath \$certStorePath\)[\s\S]*\} catch \{\s*\$cleanupErrors \+=/,
+		);
 		expect(finallyBody).toContain("$certImported = $false");
-		// Never swallow cleanup failures into a false-green exit when the body completed normally.
+		// Never swallow cleanup failures into a false-green exit when the body completed normally; RESULT: ok stays after finally.
 		expect(finallyBody).toMatch(
 			/if \(\$cleanupErrors\.Count -gt 0\) \{[\s\S]*Say "FAILED cleanup: \$err"[\s\S]*if \(\$bodySucceeded\) \{\s*throw "Cleanup failed/,
 		);
+		expect(tryBody).not.toContain("RESULT: ok");
+		expect(finallyBody).not.toContain("RESULT: ok");
+		expect(script.trimEnd().endsWith("Say 'RESULT: ok'")).toBe(true);
 	});
 });
 

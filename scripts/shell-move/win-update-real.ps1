@@ -425,6 +425,27 @@ try {
 	}
 	try {
 		Stop-Installed
+		$surviving = @()
+		$stopDeadline = (Get-Date).AddSeconds(3)
+		do {
+			$surviving = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$installDir\*" })
+			if ($surviving.Count -eq 0) { break }
+			foreach ($proc in $surviving) {
+				try {
+					Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+				} catch {
+					if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
+						$cleanupErrors += "could not stop installed process $($proc.ProcessName) ($($proc.Id)): $($_.Exception.Message)"
+					}
+				}
+			}
+			Start-Sleep -Milliseconds 250
+		} while ((Get-Date) -lt $stopDeadline)
+		$surviving = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$installDir\*" })
+		if ($surviving.Count -gt 0) {
+			$names = ($surviving | ForEach-Object { "$($_.ProcessName) ($($_.Id))" }) -join ', '
+			$cleanupErrors += "installed app processes still running after Stop-Installed: $names"
+		}
 	} catch {
 		$cleanupErrors += "could not stop installed app processes: $($_.Exception.Message)"
 	}
@@ -445,15 +466,11 @@ try {
 		}
 		$hostsModified = $false
 	}
-	if (-not $certThumbprint -and $certPath -and (Test-Path -LiteralPath $certPath)) {
-		try {
+	try {
+		if (-not $certThumbprint -and $certPath -and (Test-Path -LiteralPath $certPath)) {
 			$certThumbprint = Get-CertThumbprint $certPath
-		} catch {
-			$cleanupErrors += "could not parse stand-in certificate ${certPath}: $($_.Exception.Message)"
 		}
-	}
-	if ($certThumbprint) {
-		try {
+		if ($certThumbprint) {
 			$certStorePath = "Cert:\LocalMachine\Root\$certThumbprint"
 			if (Test-Path -LiteralPath $certStorePath) {
 				& certutil -delstore Root $certThumbprint | Out-Null
@@ -463,13 +480,16 @@ try {
 					$cleanupErrors += "stand-in certificate $certThumbprint is still present in LocalMachine\Root after removal"
 				}
 			}
-		} catch {
-			$cleanupErrors += "could not remove stand-in certificate ${certThumbprint}: $($_.Exception.Message)"
+			$certImported = $false
 		}
+	} catch {
+		$cleanupErrors += "could not clean up stand-in certificate: $($_.Exception.Message)"
 		$certImported = $false
 	}
 	if ($cleanupErrors.Count -gt 0) {
-		foreach ($err in $cleanupErrors) { Say "FAILED cleanup: $err" }
+		foreach ($err in $cleanupErrors) {
+			try { Say "FAILED cleanup: $err" } catch {}
+		}
 		if ($bodySucceeded) {
 			throw "Cleanup failed ($($cleanupErrors.Count)): $($cleanupErrors -join '; ')"
 		}
