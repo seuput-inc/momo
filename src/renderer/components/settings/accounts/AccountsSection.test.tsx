@@ -454,4 +454,73 @@ describe("AccountsSection", () => {
 		expect(useOrchestrationStore.getState().revision).toBe(2);
 		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_a");
 	});
+
+	it("exits pending CLI login cleanly when cancel reports a gone session (not_found after core restart)", async () => {
+		const pendingAcct: RegisteredAccount = {
+			id: "acct_cli_gone_1",
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: "codex" },
+			label: "Codex Gone",
+			enabled: true,
+			identity: null,
+			storage: { kind: "managed_cli_home", isolated: true },
+			customBaseUrl: null,
+			cachedModels: [{ id: "gpt-5.4", name: "GPT-5.4", provider: "openai" }],
+			status: { state: "needs_auth" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: null,
+		};
+		const addCliCancel = vi.fn(async () => ({ ok: false, error: "login session not found" }));
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: vi.fn(async () => ({ accounts: [], revision: 1 })),
+				probeHost: vi.fn(async () => ({
+					clis: [
+						{
+							backend: { kind: "provider_cli" as const, provider: "codex" as const },
+							installed: true,
+							version: "1.0.0",
+							hasExistingHostLogin: false,
+						},
+					],
+					ompInstalled: false,
+					ompVersion: null,
+				})),
+				addCliStart: vi.fn(async () => ({
+					loginId: "login_stale_restart",
+					account: pendingAcct,
+					authUrl: "https://example.invalid/oauth/codex",
+					status: "pending" as const,
+					error: null,
+				})),
+				addCliCancel,
+			},
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+
+		await mount(<AccountsSection />);
+		await act(async () => {});
+
+		await act(async () => {
+			(container?.querySelector("[data-add-account-empty-cta]") as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {
+			(document.body.querySelector('[data-wizard-category="provider_cli"]') as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {
+			(document.body.querySelector("[data-wizard-submit-cli-fresh]") as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {});
+		expect(document.body.querySelector('[data-add-account-step="pending"]')).not.toBeNull();
+
+		// Clicking cancel when backend reports `login session not found` exits pending cleanly!
+		await act(async () => {
+			(document.body.querySelector("[data-wizard-cancel-pending]") as HTMLButtonElement | null)?.click();
+		});
+		await act(async () => {});
+		expect(addCliCancel).toHaveBeenCalledWith({ loginId: "login_stale_restart" });
+		expect(document.body.querySelector('[data-add-account-step="pending"]')).toBeNull();
+		expect(document.body.querySelector('[data-add-account-step="configure"]')).not.toBeNull();
+	});
 });

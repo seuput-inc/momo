@@ -874,6 +874,7 @@ export class SidecarPool {
 					status,
 					...(sidecar.backend ? { backend: sidecar.backend } : {}),
 					...(!device && sidecar.accountId ? { accountId: sidecar.accountId } : {}),
+					...(!device && sidecar.model ? { modelId: sidecar.model } : {}),
 					...(!device && sidecar.subProvider ? { subProvider: sidecar.subProvider } : {}),
 				};
 			}
@@ -886,7 +887,29 @@ export class SidecarPool {
 					!handle.device &&
 					typeof handle.sidecar.switchBackend === "function"
 				) {
-					const targetBackend = item.backend as IpcAgentBackendId;
+					const targetBackend = item.backend as IpcAgentBackendId | null | undefined;
+					if (item.rollback === true) {
+						if (
+							typeof item.accountId === "string" &&
+							item.accountId &&
+							targetBackend &&
+							typeof handle.sidecar.applyAccountSelection === "function"
+						) {
+							handle.sidecar.applyAccountSelection({
+								accountId: item.accountId,
+								backend: targetBackend,
+								...(typeof item.modelId === "string" && item.modelId ? { model: item.modelId } : {}),
+								subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
+							});
+						} else if (typeof item.invalidateAccountId === "string" && item.invalidateAccountId) {
+							handle.sidecar.invalidateAccount?.(item.invalidateAccountId);
+							if (targetBackend) handle.sidecar.switchBackend(targetBackend);
+						} else if (targetBackend) {
+							handle.sidecar.switchBackend(targetBackend);
+						}
+						return true;
+					}
+					if (!targetBackend) return false;
 					if (
 						typeof item.accountId === "string" &&
 						item.accountId &&

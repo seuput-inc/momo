@@ -492,6 +492,12 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "OPENAI_BASE_URL",
     "OPENAI_ORG_ID",
     "OPENAI_PROJECT",
+    "OPENAI_API_TYPE",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_AD_TOKEN",
+    "AZURE_OPENAI_API_VERSION",
+    "AZURE_OPENAI_DEPLOYMENT",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -504,12 +510,49 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "PI_CODING_AGENT_DIR",
 ];
 
+/// Returns `true` when `key` matches any ambient auth/profile env var (ASCII case-insensitive so
+/// Windows mixed-case variables such as `openai_api_key` or `Azure_OpenAI_Api_Key` cannot slip through).
+pub(crate) fn is_ambient_auth_env_key(key: &str) -> bool {
+    AMBIENT_AUTH_ENV_VARS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(key))
+}
+
+/// Removes all ambient auth/profile env vars from `env` case-insensitively.
+pub(crate) fn scrub_ambient_auth_map(env: &mut BTreeMap<String, String>) {
+    env.retain(|k, _| !is_ambient_auth_env_key(k));
+}
+
+/// Removes ambient auth/profile env vars (plus `extra_remove`) from a child `Command`
+/// case-insensitively by removing both canonical names and any exact-cased inherited keys from
+/// `std::env::vars_os()`.
+pub(crate) fn scrub_ambient_auth_command(cmd: &mut Command, extra_remove: &[&str]) {
+    for key in AMBIENT_AUTH_ENV_VARS {
+        cmd.env_remove(key);
+    }
+    for key in extra_remove {
+        cmd.env_remove(key);
+    }
+    for (os_key, _) in std::env::vars_os() {
+        let key_str = os_key.to_string_lossy();
+        if is_ambient_auth_env_key(&key_str)
+            || extra_remove
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&key_str))
+        {
+            cmd.env_remove(&os_key);
+        }
+    }
+}
+
 fn has_isolation_home_key(env: &BTreeMap<String, String>) -> bool {
-    env.contains_key("CLAUDE_CONFIG_DIR")
-        || env.contains_key("CODEX_HOME")
-        || env.contains_key("ANTIGRAVITY_HOME")
-        || env.contains_key("OMP_AGENT_DIR")
-        || env.contains_key("PI_CODING_AGENT_DIR")
+    env.keys().any(|k| {
+        k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")
+            || k.eq_ignore_ascii_case("CODEX_HOME")
+            || k.eq_ignore_ascii_case("ANTIGRAVITY_HOME")
+            || k.eq_ignore_ascii_case("OMP_AGENT_DIR")
+            || k.eq_ignore_ascii_case("PI_CODING_AGENT_DIR")
+    })
 }
 
 /// Validates and merges `SessionSpec.account_id` + `SessionSpec.isolated_env` fail-closed.
@@ -589,12 +632,10 @@ pub(crate) fn resolve_effective_cli_env_with_policy(
                 }
             }
         }
-        // Scrub ambient auth vars from caller-supplied `spec.env` when launching a registered
-        // isolated account so callers cannot inject ambient credentials alongside it.
+        // Scrub ambient auth vars case-insensitively from caller-supplied `spec.env` when launching
+        // a registered isolated account so callers cannot inject ambient credentials alongside it.
         if !resolved.isolated_env.is_empty() {
-            for key in AMBIENT_AUTH_ENV_VARS {
-                env.remove(*key);
-            }
+            scrub_ambient_auth_map(&mut env);
         }
         // Build `isolated_env` STRICTLY from the verified RegisteredAccount in Rust!
         authoritative_isolated = resolved.isolated_env;
@@ -709,14 +750,22 @@ pub(crate) fn build_tokio_command(
         cmd.current_dir(dir);
     }
     // Whenever launching with an isolated CLI/OMP home, scrub all ambient host auth env vars
-    // BEFORE applying `env` so host logins/API keys can never leak into isolated sessions.
+    // case-insensitively BEFORE applying `env` so host logins/API keys can never leak into isolated sessions.
     if has_isolation_home_key(env) {
-        for key in AMBIENT_AUTH_ENV_VARS {
+        scrub_ambient_auth_command(&mut cmd, env_remove);
+    } else if !env_remove.is_empty() {
+        for key in env_remove {
             cmd.env_remove(key);
         }
-    }
-    for key in env_remove {
-        cmd.env_remove(key);
+        for (os_key, _) in std::env::vars_os() {
+            let key_str = os_key.to_string_lossy();
+            if env_remove
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(&key_str))
+            {
+                cmd.env_remove(&os_key);
+            }
+        }
     }
     if !env.is_empty() {
         cmd.envs(env);

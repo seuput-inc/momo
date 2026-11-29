@@ -31,6 +31,9 @@ export const MOMO_ROLES: readonly MomoRole[] = [
 
 export const MOMO_ROLE_IDS: readonly string[] = MOMO_ROLES.map(role => role.id);
 
+/** Stock model roles that `momo-roles.json` may also hold as optional runtime overrides (e.g. Orchestration `fastHelper` -> `smol`). */
+export const OPTIONAL_STOCK_ROLE_OVERRIDES = ["smol"] as const;
+
 /**
  * Bundled stock agents that ship without a `model:` line and so run on the parent session's model, held to a
  * tier through stock's `task.agentModelOverrides` (agent name → model list, first available wins). The security
@@ -56,7 +59,7 @@ export function heldRoleValue(role: MomoRole, pick: string | undefined): string 
 export function parseRolePicks(raw: unknown): Record<string, string> {
 	const picks: Record<string, string> = {};
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return picks;
-	for (const id of MOMO_ROLE_IDS) {
+	for (const id of [...MOMO_ROLE_IDS, ...OPTIONAL_STOCK_ROLE_OVERRIDES]) {
 		const value = (raw as Record<string, unknown>)[id];
 		// A selector is one model (`provider/id[:level]`): no list, no role alias, nothing to inject.
 		if (typeof value === "string" && /^[^\s,@]+$/.test(value)) picks[id] = value;

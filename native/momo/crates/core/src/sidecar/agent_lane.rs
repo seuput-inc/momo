@@ -609,6 +609,7 @@ impl AgentTranscriptBridge {
                     "level": notice_level(code),
                     "message": message,
                     "source": code,
+                    "code": code,
                 }));
             }
             AgentEvent::TurnFinished { reason, .. } => {

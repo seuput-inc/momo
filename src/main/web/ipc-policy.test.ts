@@ -135,20 +135,25 @@ describe("IPC channel policy", () => {
 		expect(subscribedChannels()).toEqual(policyChannels("push"));
 	});
 
-	it("refuses pairing administration, project host selection, dedicated local bot launches, and local CLI login status, and grants pairing-admin nowhere else", () => {
+	it("refuses pairing administration, project host selection, and dedicated local bot launches, and grants pairing-admin nowhere else", () => {
 		const boundary = Object.entries(IPC_POLICY).filter(([, policy]) => policy.mode === "boundary");
 		const expected = [
 			...mobileWeb.MOBILE_WEB_ADMIN_CHANNELS,
 			IPC_COMMANDS.WSL_PROJECT_GET,
 			IPC_COMMANDS.WSL_PROJECT_SET,
 		].sort();
-		expect(boundary.map(([channel]) => channel).sort()).toEqual(
-			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, accountChannels.ACCOUNTS_CLI_LOGIN_STATUS].sort(),
-		);
+		expect(boundary.map(([channel]) => channel).sort()).toEqual([...expected, IPC_COMMANDS.OPEN_BOT_CHAT].sort());
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",
 		);
 		expect(pairing.map(([channel]) => channel).sort()).toEqual(expected);
+		// CLI login status matches `add-cli-start` permission (`accounts-admin`, never `workspace`) so
+		// paired admins who start CLI login can poll their own `loginId` while workspace clients stay refused.
+		expect(IPC_POLICY[accountChannels.ACCOUNTS_CLI_LOGIN_STATUS]).toEqual({
+			dir: "invoke",
+			permission: "accounts-admin",
+			mode: "pass",
+		});
 	});
 
 	it("says what the web side does for every channel it does not pass through", () => {

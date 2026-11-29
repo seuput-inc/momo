@@ -153,6 +153,7 @@ import {
 	tablessWorktreeBridge,
 } from "./local/git/worktree";
 import { renameStoredSession } from "./local/session-files";
+import { setOmpModelsCatalogObserver } from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
 import { MacPermissions } from "./mac-permissions";
@@ -1130,6 +1131,13 @@ const appStartup = app.whenReady().then(async () => {
 	};
 	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
+	});
+	// Item 3: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` so OMP accounts
+	// pick up real installed models as soon as an OMP session loads or refreshes its catalog.
+	setOmpModelsCatalogObserver(models => {
+		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {
+			void accountsBridge.syncOmpModels(core(), models);
+		}
 	});
 	await accountsBridge.connect(core(), {
 		userDataDir: app.getPath("userData"),

@@ -1781,24 +1781,35 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
         status_local.auth_url.as_deref(),
         Some("https://claude.ai/oauth/late-url")
     );
-    let web_ctx = crate::ipc::IpcContext {
-        caller: crate::ipc::Caller {
-            key: "c1".into(),
-            window: None,
-            native_window: None,
-            conn_id: Some("conn-web-1".into()),
-            device_id: Some("phone-1".into()),
-            schedule_reservation_id: None,
-        },
-        user_data: Some(profile.path().to_path_buf()),
-    };
-    let web_err = super::ipc::ipc_accounts_cli_login_status(
-        web_ctx,
-        vec![json!({ "loginId": "login_hung" })],
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(web_err.code, "forbidden");
+    // A different caller (paired device) MUST get `forbidden` when polling a local-started login.
+    let wrong_caller_err = reg
+        .cli_login_status_for_caller("login_hung", "device:phone-1")
+        .unwrap_err();
+    assert!(wrong_caller_err.contains("forbidden"));
+
+    // Item 12: A paired `accounts-admin` caller who started a CLI login CAN poll its OWN `loginId`
+    // for late >1.2s OAuth URLs, while another paired caller STILL gets `forbidden`!
+    let (_exit_tx2, auth_slot2) = reg.register_pending_login_for_test_with_owner(
+        "login_paired_admin",
+        &acct_id,
+        "device:phone-admin",
+        acct_dir.clone(),
+        None,
+        None,
+    );
+    *auth_slot2.lock().unwrap() = Some("https://claude.ai/oauth/admin-late-url".to_owned());
+    let admin_status = reg
+        .cli_login_status_for_caller("login_paired_admin", "device:phone-admin")
+        .unwrap();
+    assert_eq!(admin_status.status, "pending");
+    assert_eq!(
+        admin_status.auth_url.as_deref(),
+        Some("https://claude.ai/oauth/admin-late-url")
+    );
+    let other_device_err = reg
+        .cli_login_status_for_caller("login_paired_admin", "device:phone-other")
+        .unwrap_err();
+    assert!(other_device_err.contains("forbidden"));
 
     let cancel_hung = reg
         .add_cli_cancel_with_timeout("login_hung", std::time::Duration::from_millis(50))
@@ -2084,5 +2095,149 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
     assert!(
         req_cleared.body.get("provider").is_none(),
         "explicitly clearing subProvider must omit provider.order instead of falling back to spec"
+    );
+}
+
+#[tokio::test]
+async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and_fast_cli_error() {
+    use super::types::{AccountModelDescriptor, OmpAddMode};
+
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+
+    // P1-3: OMP curated models carry raw IDs (no `@default`, no `anthropic/` prefix) and
+    // `sync_omp_models` normalizes provider-prefixed IDs and strips `@default`.
+    let omp_added = reg.add_omp(AddOmpRequest {
+        label: "OMP R4".to_owned(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(omp_added.ok);
+    let omp_acct = omp_added.account.unwrap();
+    assert!(
+        omp_acct
+            .cached_models
+            .iter()
+            .all(|m| m.id != "@default" && !m.id.contains('/')),
+        "curated OMP models must use raw model IDs without @default: {:?}",
+        omp_acct.cached_models
+    );
+    assert!(
+        reg.sync_omp_models(vec![
+            AccountModelDescriptor {
+                id: "@default".to_owned(),
+                name: "Default".to_owned(),
+                provider: "omp".to_owned(),
+                sub_provider: None,
+                reasoning: false,
+                context_window: None,
+            },
+            AccountModelDescriptor {
+                id: "anthropic/claude-sonnet-4-6".to_owned(),
+                name: "Claude Sonnet 4.6".to_owned(),
+                provider: "omp".to_owned(),
+                sub_provider: Some("anthropic".to_owned()),
+                reasoning: true,
+                context_window: Some(200_000),
+            },
+        ])
+        .unwrap()
+    );
+    let updated_omp = reg.get_account(&omp_acct.id).unwrap();
+    assert_eq!(updated_omp.cached_models.len(), 1);
+    assert_eq!(updated_omp.cached_models[0].id, "claude-sonnet-4-6");
+    assert_eq!(updated_omp.cached_models[0].provider, "anthropic");
+    assert_eq!(
+        updated_omp.cached_models[0].sub_provider.as_deref(),
+        Some("anthropic")
+    );
+
+    // P1-8: Case-insensitive ambient auth scrubbing includes Azure OpenAI & mixed-case keys.
+    let mut env = BTreeMap::new();
+    env.insert("Azure_OpenAI_Api_Key".to_owned(), "az-secret".to_owned());
+    env.insert(
+        "azure_openai_endpoint".to_owned(),
+        "https://az.invalid".to_owned(),
+    );
+    env.insert("AZURE_OPENAI_AD_TOKEN".to_owned(), "ad-token".to_owned());
+    env.insert("openai_api_key".to_owned(), "sk-mixed".to_owned());
+    env.insert("SAFE_USER_VAR".to_owned(), "keep".to_owned());
+    crate::agent::backends::detect::scrub_ambient_auth_map(&mut env);
+    assert_eq!(env.len(), 1);
+    assert_eq!(env.get("SAFE_USER_VAR").map(String::as_str), Some("keep"));
+
+    // P1-7: Pending cleanup tombstone sweeps deferred vault secret & isolated directory cleanly.
+    let orphan_dir = profile
+        .path()
+        .join("accounts")
+        .join("codex")
+        .join("acc_tombstone_1");
+    fs::create_dir_all(&orphan_dir).unwrap();
+    fs::write(orphan_dir.join("auth.json"), r#"{"api_key":"secret"}"#).unwrap();
+    reg.vault()
+        .store("acc_tombstone_1", "sk-tombstone")
+        .unwrap();
+    assert!(reg.vault().has_secret("acc_tombstone_1"));
+    fs::write(
+        reg.pending_cleanup_file(),
+        serde_json::to_vec_pretty(&json!([{
+            "secretRef": "acc_tombstone_1",
+            "relativeDir": "codex/acc_tombstone_1"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    let swept = reg.sweep_pending_cleanups();
+    assert_eq!(swept, 1);
+    assert!(!orphan_dir.exists());
+    assert!(!reg.vault().has_secret("acc_tombstone_1"));
+    assert!(!reg.pending_cleanup_file().exists());
+
+    // P2-15: CLI login child exiting with error during the initial 1.2s wait returns
+    // `status == "error"` with a non-empty error message immediately (never `"pending"`).
+    let bin_dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let fail_script = {
+        let p = bin_dir.path().join("codex.cmd");
+        fs::write(&p, "@echo off\r\nexit /b 7\r\n").unwrap();
+        p
+    };
+    #[cfg(not(windows))]
+    let fail_script = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = bin_dir.path().join("codex");
+        fs::write(&p, "#!/bin/sh\nexit 7\n").unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&p, perms).unwrap();
+        p
+    };
+    let fast_fail_env = DiscoveryEnv {
+        path_dirs: vec![bin_dir.path().to_path_buf()],
+        extra_dirs: Vec::new(),
+        managed_dirs: Vec::new(),
+        is_windows: cfg!(windows),
+        pathext: if cfg!(windows) {
+            vec![".CMD".to_owned(), ".EXE".to_owned()]
+        } else {
+            Vec::new()
+        },
+    };
+    let reg_fast = Arc::new(AccountRegistry::new(profile.path()).with_discovery_env(fast_fail_env));
+    let _ = fail_script;
+    let start_res = reg_fast
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Codex),
+            label: "Codex Fast Fail".to_owned(),
+            mode: CliAddMode::FreshLogin,
+        })
+        .await;
+    assert_eq!(start_res.status, "error");
+    assert!(
+        start_res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("exit code 7")),
+        "expected immediate error with exit code 7, got: {:?}",
+        start_res
     );
 }

@@ -127,6 +127,55 @@ export async function cancelBrowserLogin(authorizationUrl: string): Promise<void
 	await core().call("remotebytes.signInCancel", { url: flow.url.href, state: flow.state });
 }
 
+export type OmpModelsCatalogObserver = (
+	models: Array<{
+		id: string;
+		name: string;
+		provider: string;
+		subProvider?: string | null;
+		reasoning?: boolean;
+		contextWindow?: number | null;
+	}>,
+) => void;
+
+let ompModelsCatalogObserver: OmpModelsCatalogObserver | undefined;
+
+/** Registers an observer notified whenever a live OMP tab fetches `models_catalog`. */
+export function setOmpModelsCatalogObserver(observer: OmpModelsCatalogObserver | undefined): void {
+	ompModelsCatalogObserver = observer;
+}
+
+function notifyOmpModelsCatalog(result: unknown): void {
+	if (!ompModelsCatalogObserver || !result || typeof result !== "object") return;
+	const rawModels = (result as { models?: unknown }).models;
+	if (!Array.isArray(rawModels) || rawModels.length === 0) return;
+	const parsed: Array<{
+		id: string;
+		name: string;
+		provider: string;
+		subProvider?: string | null;
+		reasoning?: boolean;
+		contextWindow?: number | null;
+	}> = [];
+	for (const entry of rawModels) {
+		if (!entry || typeof entry !== "object") continue;
+		const item = entry as Record<string, unknown>;
+		const id = typeof item.id === "string" ? item.id.trim() : "";
+		const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+		if (!id || !provider || id === "@default") continue;
+		parsed.push({
+			id,
+			name: typeof item.name === "string" && item.name.trim() ? item.name.trim() : id,
+			provider,
+			subProvider:
+				typeof item.subProvider === "string" && item.subProvider.trim() ? item.subProvider.trim() : provider,
+			reasoning: item.reasoning === true,
+			contextWindow: typeof item.contextWindow === "number" ? item.contextWindow : null,
+		});
+	}
+	if (parsed.length > 0) ompModelsCatalogObserver(parsed);
+}
+
 function catalog(method: "models_catalog" | "providers"): LocalHandler {
 	return async (command, ctx) => {
 		const retryKey = command.retryKey;
@@ -139,10 +188,15 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 			forceRefresh: retryKey === undefined && command.forceRefresh === true,
 			...(retryKey === undefined ? {} : { retryKey }),
 		});
-		if (!result?.claudeKeyAdditions) return result;
+		if (!result?.claudeKeyAdditions) {
+			if (method === "models_catalog") notifyOmpModelsCatalog(result);
+			return result;
+		}
 		const { stamp } = result.claudeKeyAdditions;
 		const saved = await extendClaudeKeyModels(result.claudeKeyAdditions).catch(() => null);
-		return ctx.bridge.request(method, { previousKeyStamp: stamp, savedKeyStamp: saved });
+		const refreshed = await ctx.bridge.request(method, { previousKeyStamp: stamp, savedKeyStamp: saved });
+		if (method === "models_catalog") notifyOmpModelsCatalog(refreshed);
+		return refreshed;
 	};
 }
 

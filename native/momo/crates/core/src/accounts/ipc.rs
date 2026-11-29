@@ -228,11 +228,22 @@ pub(crate) fn ipc_accounts_probe_host(ctx: IpcContext, args: Vec<Value>) -> Hand
     })
 }
 
+fn caller_login_owner(caller: &crate::ipc::Caller) -> String {
+    if let Some(device_id) = caller.device_id.as_deref().filter(|s| !s.is_empty()) {
+        return format!("device:{device_id}");
+    }
+    if let Some(conn_id) = caller.conn_id.as_deref().filter(|s| !s.is_empty()) {
+        return format!("conn:{conn_id}");
+    }
+    "local".to_owned()
+}
+
 pub(crate) fn ipc_accounts_add_cli_start(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let req: AddCliStartRequest = parse_required_arg(&args, "accounts:add-cli-start")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.add_cli_start(req).await;
+        let owner = caller_login_owner(&ctx.caller);
+        let response = reg.add_cli_start_for_caller(req, &owner).await;
         if response.account.is_some() {
             notify_accounts_changed(&reg, None, None);
         }
@@ -301,19 +312,17 @@ pub(crate) fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled 
     })
 }
 
-/// Local-desktop-only status & late OAuth `authUrl` lookup for an in-flight CLI login.
-/// Refuses paired web / remote callers so OAuth URLs never leave the local desktop host.
+/// Initiator-scoped status & late OAuth `authUrl` lookup for an in-flight CLI login.
+/// Allows both local desktop windows and the paired `accounts-admin` caller that started `loginId`
+/// to poll late (>1.2 s) OAuth URLs, while refusing any other caller with `forbidden`.
 pub(crate) fn ipc_accounts_cli_login_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        if ctx.caller.conn_id.is_some() || ctx.caller.device_id.is_some() {
-            return Err(Fault::new(
-                "forbidden",
-                "accounts:cli-login-status is only available on the local desktop",
-            ));
-        }
         let req: CliLoginStatusRequest = parse_required_arg(&args, "accounts:cli-login-status")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.cli_login_status(&req.login_id);
+        let owner = caller_login_owner(&ctx.caller);
+        let response = reg
+            .cli_login_status_for_caller(&req.login_id, &owner)
+            .map_err(|msg| Fault::new("forbidden", msg))?;
         to_ipc_value(&response)
     })
 }

@@ -81,14 +81,14 @@ export function ModelPicker() {
 	const effectiveTabId = tabId || activeTabId;
 	// Remote/paired tabs run on the paired host: never show local-only accounts as if they control
 	// the remote host — route cleanly to the remote tab's host model list/switch RPC.
-	const isRemoteTab = useTabsStore(state => Boolean(state.tabs.find(tab => tab.id === effectiveTabId)?.device));
-	if (hasAccountsApi() && !isRemoteTab) {
+	const remoteDevice = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId)?.device);
+	if (hasAccountsApi() && !remoteDevice) {
 		return <CoordinatorModelPicker />;
 	}
-	return <LegacyOmpModelPicker />;
+	return <LegacyOmpModelPicker remoteDevice={remoteDevice} />;
 }
 
-function LegacyOmpModelPicker() {
+function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const t = useT();
@@ -260,10 +260,15 @@ function LegacyOmpModelPicker() {
 			),
 		[catalogProviders, t],
 	);
-	const connected = useMemo(
-		() => new Set(catalogProviders.filter(p => p.authenticated && !p.disabled).map(p => p.id)),
-		[catalogProviders],
-	);
+	const connected = useMemo(() => {
+		const fromCatalog = new Set(catalogProviders.filter(p => p.authenticated && !p.disabled).map(p => p.id));
+		if (remoteDevice && fromCatalog.size === 0) {
+			for (const model of availableModels) {
+				if (model.provider) fromCatalog.add(model.provider);
+			}
+		}
+		return fromCatalog;
+	}, [availableModels, catalogProviders, remoteDevice]);
 	const providerTabs = useMemo(
 		() =>
 			[...new Set(Array.from(connected, modelProviderGroup))].map(id => {
@@ -467,9 +472,18 @@ function LegacyOmpModelPicker() {
 				}
 				if (!skipped) toast({ variant: "info", message: t("modelPicker.compactedSwitching") });
 			}
+			const targetMeta = target as (ModelInfo & { subProvider?: string | null; accountId?: string }) | undefined;
 			const response = auto
 				? await tabRpc.command({ type: "set_claude_api_auto_model", modelId })
-				: await tabRpc.setModel(provider, modelId);
+				: targetMeta?.subProvider !== undefined || targetMeta?.accountId
+					? await tabRpc.command({
+							type: "set_model",
+							provider,
+							modelId,
+							...(targetMeta.subProvider !== undefined ? { subProvider: targetMeta.subProvider } : {}),
+							...(targetMeta.accountId ? { accountId: targetMeta.accountId } : {}),
+						})
+					: await tabRpc.setModel(provider, modelId);
 			if (!response.success) {
 				toastError({ title: t("modelPicker.failed"), error: response });
 				return;
@@ -540,6 +554,12 @@ function LegacyOmpModelPicker() {
 							if (via === "click") inputRef.current?.focus();
 						}}
 					/>
+				)}
+				{remoteDevice && (
+					<div className="flex items-center justify-between gap-2 border-b border-(--sc-divider) bg-(--sc-surface-2) px-2.5 py-1 text-sc-2xs text-(--sc-text-muted)">
+						<span className="truncate font-medium text-(--sc-text-secondary)">{remoteDevice}</span>
+						<span className="shrink-0">{t("modelPicker.searchLabel")}</span>
+					</div>
 				)}
 				<div className="flex items-center gap-1 border-b border-(--sc-divider) p-1.5">
 					<div className="min-w-0 flex-1">
@@ -641,9 +661,11 @@ function LegacyOmpModelPicker() {
 					) : !activeGroup || availableModels.length === 0 ? (
 						<EmptyState
 							actions={
-								<Button onClick={manageProviders} size="sm" variant="primary">
-									{t("modelPicker.connectProvider")}
-								</Button>
+								remoteDevice ? undefined : (
+									<Button onClick={manageProviders} size="sm" variant="primary">
+										{t("modelPicker.connectProvider")}
+									</Button>
+								)
 							}
 							size="sm"
 							title={t("modelPicker.empty")}

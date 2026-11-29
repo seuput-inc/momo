@@ -2538,9 +2538,9 @@ impl Lane {
                                 .or_else(|| iso_env.get("OMP_AGENT_DIR"))
                                 .cloned();
                             if let Some(dir) = isolated_dir {
-                                for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
-                                    start.env.remove(*key);
-                                }
+                                crate::agent::backends::detect::scrub_ambient_auth_map(
+                                    &mut start.env,
+                                );
                                 start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
                                 start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
                             }

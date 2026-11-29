@@ -517,23 +517,155 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			expect.objectContaining({ accountId: "acc_or", subProvider: null, reopen: false }),
 		);
 		expect(recordedSelections).toHaveLength(1);
+
+		// R4 P1-1: If `recordTabSelection` returns `false`, abort without mutating Main sidecar and return `{ ok: false }`!
+		const rejectingPool: TabSelectionPool = {
+			...readyPool,
+			recordTabSelection: () => false,
+		};
+		const applySpy = vi.fn();
+		const restoreCommands: Array<Record<string, unknown>> = [];
+		const guardedSidecar = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: openRouterBackend,
+			accountId: "acc_or",
+			model: "openai/gpt-5.4",
+			subProvider: null,
+			rpcClient: {
+				command: vi.fn(async (cmd: Record<string, unknown>) => {
+					restoreCommands.push(cmd);
+					return { success: true };
+				}),
+			},
+			applyAccountSelection: applySpy,
+		};
+		const poolRejected = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-or",
+				accountId: "acc_or",
+				modelId: "anthropic/claude-sonnet-4.6",
+				subProvider: "anthropic",
+				backend: openRouterBackend,
+			},
+			{
+				sidecarPool: {
+					...rejectingPool,
+					sidecarForTab: () => guardedSidecar as never,
+				},
+			},
+		);
+		expect(poolRejected.ok).toBe(false);
+		expect(applySpy).not.toHaveBeenCalled();
+		expect(restoreCommands).toHaveLength(2);
+		expect(restoreCommands[1]).toMatchObject({ type: "set_model", modelId: "openai/gpt-5.4" });
+
+		// R4 P1-3: OMP model IDs strip leading `<provider>/` prefix before stock `set_model`!
+		const ompCommands: Array<Record<string, unknown>> = [];
+		const ompSidecar = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: { kind: "omp" as const },
+			accountId: "acc_omp",
+			model: "anthropic/claude-opus-4-6",
+			subProvider: "anthropic",
+			rpcClient: {
+				command: vi.fn(async (cmd: Record<string, unknown>) => {
+					ompCommands.push(cmd);
+					return { success: true };
+				}),
+			},
+			applyAccountSelection: vi.fn(),
+		};
+		const ompRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-omp",
+				accountId: "acc_omp",
+				modelId: "anthropic/claude-sonnet-4-6",
+				subProvider: "anthropic",
+				backend: { kind: "omp" },
+			},
+			{
+				sidecarPool: {
+					...readyPool,
+					sidecarForTab: () => ompSidecar as never,
+				},
+			},
+		);
+		expect(ompRes).toEqual({ ok: true, error: null });
+		expect(ompCommands[0]).toEqual({
+			type: "set_model",
+			provider: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			subProvider: "anthropic",
+		});
 	});
 
-	it("enforces monotonic revision guard, syncs review role to momo-roles.json, and selects next fallback", async () => {
+	it("enforces monotonic revision guard, preserves pre-existing momo-roles.json, syncs review+fastHelper, invalidates out-of-order removals, and selects next fallback", async () => {
 		const dir = makeTempDir();
 		const rolesFile = path.join(dir, "momo-roles.json");
+		// R4 P1-6: Pre-existing user `momo-roles.json` review pick MUST NOT be deleted on initial sync when orchestration.review is unset!
+		fs.writeFileSync(rolesFile, JSON.stringify({ review: "anthropic/claude-opus-4-6" }), "utf8");
 		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
 		const a2 = sampleAccount("acc_2", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5.4" });
 		const fake = makeFakeCore({ accounts: [a1, a2], accountsRev: 5 });
+		const invalidated: Array<{ id: string; reason: string }> = [];
 		const bridge = new AccountsCoreBridge(dir, { momoRolesFile: rolesFile });
+		bridge.setOnAccountInvalidated((id, reason) => invalidated.push({ id, reason }));
 		await bridge.connect(fake.client);
 
-		// Stale out-of-order accounts.changed (revision 3 < 5) MUST be ignored!
-		fake.emit("accounts.changed", { accounts: [], revision: 3 });
+		// Pre-existing user review role survives initial sync untouched!
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({ review: "anthropic/claude-opus-4-6" });
+
+		// R4 P1-10: Out-of-order accounts.changed (revision 3 < 5) ignores stale list BUT STILL invalidates removedAccountId!
+		fake.emit("accounts.changed", { accounts: [], revision: 3, removedAccountId: "acc_removed_early" });
+		expect(bridge.list().accounts).toHaveLength(2);
+		expect(bridge.list().revision).toBe(5);
+		expect(invalidated).toEqual([{ id: "acc_removed_early", reason: "removed" }]);
+
+		// R4 P1-10: Late subscribe response (revision 4 < 5) MUST NOT overwrite newer revision 5!
+		await bridge.syncFromCore(
+			{
+				call: async () => ({
+					result: {
+						accounts: { accounts: [a1], revision: 4 },
+						orchestration: { config: emptyOrchestrationConfig(), revision: 0 },
+					} as never,
+				}),
+				on: () => () => {},
+			},
+			false,
+		);
 		expect(bridge.list().accounts).toHaveLength(2);
 		expect(bridge.list().revision).toBe(5);
 
-		// Orchestration update with review role + fallback chain syncs momo-roles.json and drives failover!
+		// Orchestration update with review + fastHelper syncs BOTH `review` and `smol` into momo-roles.json!
+		fake.emit("orchestration.changed", {
+			config: {
+				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+				worker: null,
+				review: { accountId: "acc_2", modelId: "gpt-5.4", subProvider: null },
+				fastHelper: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+				fallback: {
+					enabled: true,
+					triggers: ["rate_limit"],
+					defaultChain: [
+						{ accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+						{ accountId: "acc_2", modelId: "gpt-5.4", subProvider: null },
+					],
+					roleChains: {},
+				},
+			},
+			revision: 4,
+		});
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({
+			review: "open_ai/gpt-5.4",
+			smol: "anthropic/claude-sonnet-4-6",
+		});
+
+		// Explicitly clearing `fastHelper` via orchestration.changed removes `smol` while keeping `review`.
 		fake.emit("orchestration.changed", {
 			config: {
 				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
@@ -550,13 +682,13 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 					roleChains: {},
 				},
 			},
-			revision: 4,
+			revision: 5,
 		});
-		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({ review: "gpt-5.4" });
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({ review: "open_ai/gpt-5.4" });
 
-		// Stale orchestration.changed (revision 2 < 4) MUST be ignored!
+		// Stale orchestration.changed (revision 2 < 5) MUST be ignored!
 		fake.emit("orchestration.changed", { config: emptyOrchestrationConfig(), revision: 2 });
-		expect(bridge.getOrchestration().revision).toBe(4);
+		expect(bridge.getOrchestration().revision).toBe(5);
 
 		// Fallback classification + next untried selection skips active acc_1 and picks acc_2.
 		const trigger = classifyFallbackTrigger("429", "Rate limit exceeded");

@@ -109,6 +109,8 @@ export class AccountsCoreBridge {
 	#synced = false;
 	#migrationChecked = false;
 	#momoRolesFile?: string;
+	#hadExplicitReview = false;
+	#hadExplicitFastHelper = false;
 	#broadcast?: (channel: string, data: unknown) => void;
 	#onAccountInvalidated?: (accountId: string, reason: "disabled" | "removed") => void;
 	#offs: Array<() => void> = [];
@@ -138,12 +140,41 @@ export class AccountsCoreBridge {
 		this.#onAccountInvalidated = fn;
 	}
 
-	/** Syncs `OrchestrationConfig.review` into `<userData>/momo-roles.json` so OMP's `@review` role tracks it live. */
-	#syncReviewRoleFile(): void {
+	/**
+	 * Syncs explicit `OrchestrationConfig.review` (-> `review`) and `OrchestrationConfig.fastHelper`
+	 * (-> `smol`) picks into `<userData>/momo-roles.json` so OMP sessions track them live.
+	 *
+	 * Preserves any pre-existing user `momo-roles.json` entries when an orchestration role is unset
+	 * on initial sync; only deletes a key when that role transitions from explicitly configured to
+	 * explicitly cleared by user action!
+	 */
+	#syncRoleFile(allowExplicitClear = false): void {
+		const hasReview = Boolean(this.#orchestration.review);
+		const hasFastHelper = Boolean(this.#orchestration.fastHelper);
+		const clearReview = allowExplicitClear && this.#hadExplicitReview && !hasReview;
+		const clearFastHelper = allowExplicitClear && this.#hadExplicitFastHelper && !hasFastHelper;
+		this.#hadExplicitReview = hasReview;
+		this.#hadExplicitFastHelper = hasFastHelper;
+
 		if (!this.#momoRolesFile) return;
-		const review = this.#orchestration.review ? this.resolveAccountSelection(this.#orchestration.review) : undefined;
-		const selector = review?.modelSpec?.trim();
-		const validSelector = selector && /^[^\s,@]+$/.test(selector) ? selector : undefined;
+
+		const selectorFor = (
+			ref: { accountId: string; modelId: string; subProvider?: string | null } | null | undefined,
+		) => {
+			if (!ref) return undefined;
+			const resolved = this.resolveAccountSelection(ref);
+			if (!resolved) return undefined;
+			const rawSpec =
+				resolved.modelSpec.includes("/") || !resolved.provider
+					? resolved.modelSpec.trim()
+					: `${resolved.provider}/${resolved.modelSpec.trim()}`;
+			return rawSpec && /^[^\s,@]+$/.test(rawSpec) ? rawSpec : undefined;
+		};
+
+		const reviewSelector = selectorFor(this.#orchestration.review);
+		const fastHelperSelector = selectorFor(this.#orchestration.fastHelper);
+		if (!reviewSelector && !fastHelperSelector && !clearReview && !clearFastHelper) return;
+
 		try {
 			let current: Record<string, unknown> = {};
 			if (fs.existsSync(this.#momoRolesFile)) {
@@ -152,13 +183,26 @@ export class AccountsCoreBridge {
 					current = { ...(parsed as Record<string, unknown>) };
 				}
 			}
-			if (validSelector) {
-				if (current.review === validSelector) return;
-				current.review = validSelector;
-			} else {
-				if (!("review" in current)) return;
+			let dirty = false;
+			if (reviewSelector) {
+				if (current.review !== reviewSelector) {
+					current.review = reviewSelector;
+					dirty = true;
+				}
+			} else if (clearReview && "review" in current) {
 				delete current.review;
+				dirty = true;
 			}
+			if (fastHelperSelector) {
+				if (current.smol !== fastHelperSelector) {
+					current.smol = fastHelperSelector;
+					dirty = true;
+				}
+			} else if (clearFastHelper && "smol" in current) {
+				delete current.smol;
+				dirty = true;
+			}
+			if (!dirty) return;
 			fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
 			fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
 		} catch {
@@ -177,18 +221,25 @@ export class AccountsCoreBridge {
 				const data = raw as unknown as AccountsChangedEvent;
 				if (!Array.isArray(data?.accounts)) return;
 				const nextRev = typeof data.revision === "number" ? data.revision : this.#accountsRevision;
-				// Monotonic revision guard: ignore stale out-of-order snapshots.
-				if (this.#synced && nextRev < this.#accountsRevision) return;
-				this.#accounts = data.accounts;
-				this.#accountsRevision = nextRev;
-				this.#accountsError = null;
-				if (typeof data.disabledAccountId === "string" && data.disabledAccountId) {
-					this.#onAccountInvalidated?.(data.disabledAccountId, "disabled");
-				}
+				const isStale = this.#synced && nextRev < this.#accountsRevision;
+				// Item 10: Always invalidate active tabs for removed/disabled accounts EVEN IF an
+				// event arrives out-of-order so live sidecars never keep running on stale credentials!
 				if (typeof data.removedAccountId === "string" && data.removedAccountId) {
 					this.#onAccountInvalidated?.(data.removedAccountId, "removed");
 				}
-				this.#syncReviewRoleFile();
+				if (typeof data.disabledAccountId === "string" && data.disabledAccountId) {
+					const latest = this.#accounts.find(a => a.id === data.disabledAccountId);
+					if (!isStale || !latest?.enabled) {
+						this.#onAccountInvalidated?.(data.disabledAccountId, "disabled");
+					}
+				}
+				// Monotonic revision guard: ignore stale out-of-order snapshots for mirror state.
+				if (isStale) return;
+				this.#accounts = data.accounts;
+				this.#accountsRevision = nextRev;
+				this.#accountsError = null;
+				this.#synced = true;
+				this.#syncRoleFile(false);
 				this.#broadcast?.(ACCOUNTS_CHANGED, this.list());
 			}),
 			coreClient.on("orchestration.changed", raw => {
@@ -200,36 +251,40 @@ export class AccountsCoreBridge {
 				this.#orchestration = data.config;
 				this.#orchestrationRevision = nextRev;
 				this.#orchestrationError = null;
-				this.#syncReviewRoleFile();
+				this.#synced = true;
+				this.#syncRoleFile(true);
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
 			}),
 			coreClient.on("ready", () => {
+				// Core process respawned: allow revision reset if a fresh core starts from a lower revision.
 				void this.syncFromCore(coreClient, true);
 			}),
 		);
 
-		await this.syncFromCore(coreClient, true);
+		// Initial connect enforces monotonic revision guard (`allowRevisionReset = false`) so a late
+		// initial `accounts.subscribe` response can NEVER overwrite a newer live `accounts.changed`!
+		await this.syncFromCore(coreClient, false);
 		if (migration && !this.#migrationChecked) {
 			this.#migrationChecked = true;
 			await this.#maybeMigrateLegacyV010(coreClient, migration);
 		}
 	}
 
-	async syncFromCore(coreClient: CoreAccountsClient, force = false): Promise<void> {
+	async syncFromCore(coreClient: CoreAccountsClient, allowRevisionReset = false): Promise<void> {
 		try {
 			const { result } = await coreClient.call<SubscribeSnapshot>("accounts.subscribe", {
 				userData: this.#userDataDir,
 			});
 			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
 				const nextRev = result.accounts.revision ?? 0;
-				if (force || !this.#synced || nextRev >= this.#accountsRevision) {
+				if (allowRevisionReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
 					this.#accountsRevision = nextRev;
 				}
 			}
 			if (result?.orchestration?.config) {
 				const nextRev = result.orchestration.revision ?? 0;
-				if (force || !this.#synced || nextRev >= this.#orchestrationRevision) {
+				if (allowRevisionReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
 					this.#orchestrationRevision = nextRev;
 				}
@@ -237,7 +292,7 @@ export class AccountsCoreBridge {
 			this.#accountsError = result?.accountsError ?? null;
 			this.#orchestrationError = result?.orchestrationError ?? null;
 			this.#synced = true;
-			this.#syncReviewRoleFile();
+			this.#syncRoleFile(false);
 		} catch {
 			// Best-effort sync; keep existing snapshot until core becomes ready.
 		}
@@ -508,7 +563,9 @@ export class AccountsCoreBridge {
 			if (
 				opts.currentAccountId &&
 				candidate.accountId === opts.currentAccountId &&
-				(!opts.currentModelId || candidate.modelId === opts.currentModelId)
+				(!opts.currentModelId ||
+					candidate.modelId === opts.currentModelId ||
+					candidate.modelSpec === opts.currentModelId)
 			) {
 				continue;
 			}

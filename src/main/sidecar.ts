@@ -482,6 +482,8 @@ export interface SidecarOptions {
 	startInputMs?: number;
 	/** Logs an input a start went on without, past `START_INPUT_MS` (source `omp-start-input`). */
 	reportStartInput?: (input: string, details: Record<string, string | number | boolean>) => void;
+	/** Optional orchestration role this tab executes under (drives role-specific failover chains). */
+	orchestrationRole?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
 	/** How long after a lost core a tab without a new omp is told (`RECOVERY_NOTICE_MS`; tests shorten it). */
 	recoveryNoticeMs?: number;
 	/**
@@ -934,8 +936,16 @@ export class SidecarManager extends EventEmitter {
 		return this.#accountId;
 	}
 
+	get model(): string | undefined {
+		return this.#options.model;
+	}
+
 	get subProvider(): string | null | undefined {
 		return this.#subProvider;
+	}
+
+	get orchestrationRole(): "defaultCoordinator" | "worker" | "review" | "fastHelper" {
+		return this.#options.orchestrationRole ?? "defaultCoordinator";
 	}
 
 	get needsAccount(): boolean {
@@ -1923,13 +1933,53 @@ export class SidecarManager extends EventEmitter {
 			const bin = runtime.bin;
 			console.log(`[sidecar] spawning omp ${runtime.version} (${args.length} args, cwd: ${cwd})`);
 			const owned = sessionEnv(launch);
+			const inheritedEnv = withoutControlEnv(withoutSessionEnv({ ...process.env, ...this.#shellEnvVars }));
+			// Item 8: When launching an isolated OMP account, scrub ambient host auth env vars
+			// case-insensitively (including Azure OpenAI vars) so Windows mixed-case keys cannot leak!
+			if (
+				this.#accountEnv &&
+				Object.keys(this.#accountEnv).some(
+					k => k.toUpperCase() === "OMP_AGENT_DIR" || k.toUpperCase() === "PI_CODING_AGENT_DIR",
+				)
+			) {
+				const AMBIENT_AUTH_UPPER = new Set([
+					"ANTHROPIC_API_KEY",
+					"ANTHROPIC_AUTH_TOKEN",
+					"ANTHROPIC_BASE_URL",
+					"OPENAI_API_KEY",
+					"OPENAI_BASE_URL",
+					"OPENAI_ORG_ID",
+					"OPENAI_PROJECT",
+					"OPENAI_API_TYPE",
+					"AZURE_OPENAI_API_KEY",
+					"AZURE_OPENAI_ENDPOINT",
+					"AZURE_OPENAI_AD_TOKEN",
+					"AZURE_OPENAI_API_VERSION",
+					"AZURE_OPENAI_DEPLOYMENT",
+					"GEMINI_API_KEY",
+					"GOOGLE_API_KEY",
+					"GOOGLE_APPLICATION_CREDENTIALS",
+					"OPENROUTER_API_KEY",
+					"CLAUDE_CODE_OAUTH_TOKEN",
+					"CLAUDE_CONFIG_DIR",
+					"CODEX_HOME",
+					"ANTIGRAVITY_HOME",
+					"OMP_AGENT_DIR",
+					"PI_CODING_AGENT_DIR",
+				]);
+				for (const key of Object.keys(inheritedEnv)) {
+					if (AMBIENT_AUTH_UPPER.has(key.toUpperCase())) {
+						delete inheritedEnv[key];
+					}
+				}
+			}
 			const env = childEnv({
 				// Bun's own defaults for omp first, so the user's environment still wins (`ompBunDefaults`).
 				...ompBunDefaults(),
 				// Login-shell env over the app's own, then the GUI proxy pref (and inherited proxy env) over
 				// rc-file proxy exports. What another Momo session left in either is never this tab's
 				// (`SESSION_OWNED_ENV`), nor another Momo's control socket (`withoutControlEnv`).
-				...withoutControlEnv(withoutSessionEnv({ ...process.env, ...this.#shellEnvVars })),
+				...inheritedEnv,
 				...this.#proxyEnvVars,
 				PATH: sessionPath(
 					ompPathEnv(

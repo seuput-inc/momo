@@ -431,6 +431,14 @@ impl Ctx {
                 prev_model,
                 prev_sub_provider,
             } => {
+                // Re-verify pool entry ownership & idle state immediately before asking Main to switch.
+                let still_valid_before = self.with(|pool| {
+                    pool.entry(tab)
+                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                });
+                if !still_valid_before {
+                    return Ok(false);
+                }
                 let backend_value = serde_json::to_value(target_backend)
                     .map_err(|err| super::state::fault("invalid_params", err.to_string()))?;
                 let answer = self
@@ -452,16 +460,44 @@ impl Ctx {
                 if !confirmed {
                     return Ok(false);
                 }
+                let rollback_main =
+                    |prev_acct: &Option<String>,
+                     prev_bk: Option<crate::agent::BackendId>,
+                     prev_mdl: &Option<String>,
+                     prev_sub: &Option<String>| {
+                        let prev_backend_val = prev_bk.and_then(|b| serde_json::to_value(b).ok());
+                        json!({
+                            "tab": tab,
+                            "rollback": true,
+                            "invalidateAccountId": account_id,
+                            "backend": prev_backend_val,
+                            "accountId": prev_acct,
+                            "modelId": prev_mdl,
+                            "subProvider": prev_sub,
+                        })
+                    };
                 // Re-verify pool entry ownership & idle state BEFORE mutating the live lane!
+                // If ownership/busy changed while awaiting Main, roll back Main's sidecar too.
                 let still_valid = self.with(|pool| {
                     pool.entry(tab)
                         .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
                 });
                 if !still_valid {
+                    let _ = self
+                        .ask(
+                            "switchBackend",
+                            rollback_main(
+                                &prev_account_id,
+                                prev_backend,
+                                &prev_model,
+                                &prev_sub_provider,
+                            ),
+                        )
+                        .await;
                     return Ok(false);
                 }
                 let lane_mutated = if crate::sidecar::has_live_lane(tab) {
-                    crate::sidecar::set_tab_selection(
+                    if let Err(err) = crate::sidecar::set_tab_selection(
                         tab,
                         account_id.to_owned(),
                         target_backend,
@@ -470,7 +506,21 @@ impl Ctx {
                         resolved.isolated_env,
                         resolved.custom_base_url,
                     )
-                    .await?;
+                    .await
+                    {
+                        let _ = self
+                            .ask(
+                                "switchBackend",
+                                rollback_main(
+                                    &prev_account_id,
+                                    prev_backend,
+                                    &prev_model,
+                                    &prev_sub_provider,
+                                ),
+                            )
+                            .await;
+                        return Err(err);
+                    }
                     true
                 } else {
                     false
@@ -500,7 +550,18 @@ impl Ctx {
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
-                    // Roll back the live lane if ownership/busy state changed concurrently while awaiting.
+                    // Roll back BOTH the live lane and Main's sidecar if ownership/busy changed concurrently!
+                    let _ = self
+                        .ask(
+                            "switchBackend",
+                            rollback_main(
+                                &prev_account_id,
+                                prev_backend,
+                                &prev_model,
+                                &prev_sub_provider,
+                            ),
+                        )
+                        .await;
                     if lane_mutated
                         && let (Some(old_acct), Some(old_backend), Some(old_model)) =
                             (prev_account_id, prev_backend, prev_model)

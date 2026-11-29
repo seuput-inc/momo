@@ -725,7 +725,9 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[ACCOUNTS_PROBE_HOST]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[ACCOUNTS_ADD_CLI_START]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_ADD_CLI_CANCEL]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
-	[ACCOUNTS_CLI_LOGIN_STATUS]: { dir: "invoke", permission: "accounts-admin", mode: "boundary" },
+	// Same `accounts-admin` permission as `accounts:add-cli-start`, plus caller-owner scoping inside Rust Core
+	// so paired admins can poll late (>1.2s) OAuth URLs for their own `loginId` while workspace-only pages are refused.
+	[ACCOUNTS_CLI_LOGIN_STATUS]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_ADD_API]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_ADD_OMP]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[ACCOUNTS_UPDATE]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },

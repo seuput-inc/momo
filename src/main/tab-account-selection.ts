@@ -93,16 +93,31 @@ export async function applyTabAccountSelection(
 			parsedBackend.kind === "direct_api" &&
 			parsedBackend.provider === "open_router" &&
 			(rawSub.toLowerCase() === "open_router" || rawSub.toLowerCase() === "openrouter");
-		const subProvider = rawSub && !isOpenRouterSelf ? rawSub : null;
+		let subProvider = rawSub && !isOpenRouterSelf ? rawSub : null;
+		let normalizedModelId = request.modelId.trim();
+		// Item 3: Strip leading `<provider>/` prefix for OMP catalog model IDs so stock `set_model`
+		// always receives raw model ID + separate provider/subProvider.
+		if (parsedBackend.kind === "omp" && normalizedModelId.includes("/")) {
+			const slashIdx = normalizedModelId.indexOf("/");
+			const prefix = normalizedModelId.slice(0, slashIdx).trim();
+			const rest = normalizedModelId.slice(slashIdx + 1).trim();
+			if (prefix && rest && (!subProvider || subProvider.toLowerCase() === prefix.toLowerCase())) {
+				normalizedModelId = rest;
+				subProvider = subProvider ?? prefix;
+			}
+		}
 		const provider = subProvider ?? (parsedBackend.kind === "omp" ? "omp" : parsedBackend.provider);
 		const modelSpec =
-			parsedBackend.kind === "omp" && subProvider && !request.modelId.includes("/")
-				? `${subProvider}/${request.modelId}`
-				: request.modelId;
+			parsedBackend.kind === "omp" &&
+			subProvider &&
+			normalizedModelId !== "@default" &&
+			!normalizedModelId.includes("/")
+				? `${subProvider}/${normalizedModelId}`
+				: normalizedModelId;
 		resolved = {
 			accountId: request.accountId,
 			backend: parsedBackend,
-			modelId: request.modelId,
+			modelId: normalizedModelId,
 			subProvider,
 			provider,
 			modelSpec,
@@ -114,6 +129,21 @@ export async function applyTabAccountSelection(
 			modelId: request.modelId,
 			subProvider: request.subProvider ?? null,
 		});
+		if (resolved && resolved.backend.kind === "omp" && resolved.modelId.includes("/")) {
+			const slashIdx = resolved.modelId.indexOf("/");
+			const prefix = resolved.modelId.slice(0, slashIdx).trim();
+			const rest = resolved.modelId.slice(slashIdx + 1).trim();
+			if (prefix && rest && (!resolved.subProvider || resolved.subProvider.toLowerCase() === prefix.toLowerCase())) {
+				const subProvider = resolved.subProvider ?? prefix;
+				resolved = {
+					...resolved,
+					modelId: rest,
+					subProvider,
+					provider: subProvider,
+					modelSpec: `${subProvider}/${rest}`,
+				};
+			}
+		}
 	}
 
 	if (!resolved) {
@@ -121,15 +151,30 @@ export async function applyTabAccountSelection(
 	}
 
 	const wasNeedsAccount = sidecar.needsAccount === true;
+	const prevBackend = sidecar.backend;
+	const prevModel = sidecar.model;
+	const prevSubProvider = sidecar.subProvider ?? null;
 	const backendChanged = !ipcBackendsEqual(sidecar.backend, resolved.backend);
 	const accountChanged =
 		wasNeedsAccount || (sidecar.accountId !== undefined && sidecar.accountId !== resolved.accountId);
 
 	if (backendChanged) {
-		// Never mutate sidecar account/model/env before the pool accepts the backend switch.
+		// Never mutate sidecar account/model/env before the pool accepts both the backend switch AND selection record.
 		const switched = sidecarPool.setTabBackend(caller.win, request.tabId, resolved.backend);
 		if (!switched) {
 			return { ok: false, error: "Failed to switch tab backend" };
+		}
+		if (sidecarPool.recordTabSelection) {
+			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
+				accountId: resolved.accountId,
+				backend: resolved.backend,
+				modelId: resolved.modelId,
+				subProvider: resolved.subProvider,
+			});
+			if (!recorded) {
+				if (prevBackend) sidecarPool.setTabBackend(caller.win, request.tabId, prevBackend);
+				return { ok: false, error: "Tab selection rejected by pool" };
+			}
 		}
 		sidecar.applyAccountSelection?.({
 			accountId: resolved.accountId,
@@ -138,18 +183,19 @@ export async function applyTabAccountSelection(
 			subProvider: resolved.subProvider,
 			env: resolved.env,
 		});
-		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
-			accountId: resolved.accountId,
-			backend: resolved.backend,
-			modelId: resolved.modelId,
-			subProvider: resolved.subProvider,
-		});
 		return { ok: true, error: null };
 	}
 
 	// Same backend, same account, live ready tab: send `set_model` BEFORE mutating Main sidecar
-	// options so a rejected/timed-out model switch never leaves Main sidecar state diverged!
-	if (!accountChanged && !wasNeedsAccount && sidecar.status === "ready" && sidecar.rpcClient) {
+	// options, AND verify pool recording succeeds before mutating Main or returning `{ ok: true }`!
+	// Note: OMP `@default` is a launch alias, not a raw stock `set_model` ID, so fall through to lane reopen for `@default`.
+	const canLiveSetModel =
+		!accountChanged &&
+		!wasNeedsAccount &&
+		sidecar.status === "ready" &&
+		Boolean(sidecar.rpcClient) &&
+		!(resolved.backend.kind === "omp" && resolved.modelId === "@default");
+	if (canLiveSetModel && sidecar.rpcClient) {
 		try {
 			const response = await sidecar.rpcClient.command({
 				type: "set_model",
@@ -163,6 +209,36 @@ export async function applyTabAccountSelection(
 		} catch (err) {
 			return { ok: false, error: err instanceof Error ? err.message : String(err) };
 		}
+		if (sidecarPool.recordTabSelection) {
+			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
+				accountId: resolved.accountId,
+				backend: resolved.backend,
+				modelId: resolved.modelId,
+				subProvider: resolved.subProvider,
+			});
+			if (!recorded) {
+				// Best-effort restore live model on the sidecar so live session & Main stay aligned!
+				if (prevModel) {
+					let restoreModel = prevModel;
+					let restoreProvider =
+						prevSubProvider ?? (resolved.backend.kind === "omp" ? "omp" : resolved.backend.provider);
+					if (resolved.backend.kind === "omp" && prevModel.includes("/")) {
+						const idx = prevModel.indexOf("/");
+						restoreProvider = prevModel.slice(0, idx);
+						restoreModel = prevModel.slice(idx + 1);
+					}
+					await sidecar.rpcClient
+						.command({
+							type: "set_model",
+							provider: restoreProvider,
+							modelId: restoreModel,
+							subProvider: prevSubProvider,
+						})
+						.catch(() => undefined);
+				}
+				return { ok: false, error: "Tab selection rejected by pool" };
+			}
+		}
 		sidecar.applyAccountSelection?.({
 			accountId: resolved.accountId,
 			backend: resolved.backend,
@@ -171,13 +247,19 @@ export async function applyTabAccountSelection(
 			env: resolved.env,
 			reopen: false,
 		});
-		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
+		return { ok: true, error: null };
+	}
+
+	if (sidecarPool.recordTabSelection) {
+		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
 			accountId: resolved.accountId,
 			backend: resolved.backend,
 			modelId: resolved.modelId,
 			subProvider: resolved.subProvider,
 		});
-		return { ok: true, error: null };
+		if (!recorded) {
+			return { ok: false, error: "Tab selection rejected by pool" };
+		}
 	}
 
 	const laneReopened =
@@ -190,12 +272,6 @@ export async function applyTabAccountSelection(
 		}) ?? false;
 
 	if (laneReopened || accountChanged) {
-		sidecarPool.recordTabSelection?.(caller.win, request.tabId, {
-			accountId: resolved.accountId,
-			backend: resolved.backend,
-			modelId: resolved.modelId,
-			subProvider: resolved.subProvider,
-		});
 		return { ok: true, error: null };
 	}
 

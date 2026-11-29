@@ -129,9 +129,13 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 				if (st.authUrl && st.authUrl !== pendingLogin.authUrl) {
 					setPendingLogin(prev => (prev ? { ...prev, authUrl: st.authUrl ?? prev.authUrl } : prev));
 				}
-				if (st.status === "error") {
+				if (st.status === "error" || st.status === "not_found") {
 					setPendingLogin(null);
-					setError(st.error || t("accounts.wizard.addFailed"));
+					setError(
+						st.status === "not_found"
+							? t("accounts.wizard.addFailed")
+							: st.error || t("accounts.wizard.addFailed"),
+					);
 					setStep("configure");
 					return;
 				}
@@ -165,7 +169,19 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			try {
 				const res = await addCliCancel(loginId);
 				if (!res.ok) {
-					// Item 16: Keep `pendingLogin` (`loginId`) intact so the user can retry cancellation!
+					// If the backend login session is already gone (e.g. after core restart), clear the
+					// stale `loginId` cleanly so the modal can always exit/close instead of trapping the user.
+					if (/not\s*found/i.test(res.error ?? "")) {
+						setPendingLogin(null);
+						if (closeAfter) {
+							onClose();
+						} else {
+							setError(res.error || t("accounts.wizard.addFailed"));
+							setStep("configure");
+						}
+						return;
+					}
+					// Otherwise keep `pendingLogin` (`loginId`) intact so the user can retry cancellation!
 					setError(res.error || t("accounts.wizard.addFailed"));
 					return;
 				}

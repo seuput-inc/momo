@@ -1596,6 +1596,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		autopilot.attachSidecar(tabId, sidecar);
 		desktopSlot.attachSidecar(tabId, sidecar);
 		const triedFallbacks = new Set<string>();
+		let ompCatalogSyncedForSidecar = false;
+		const maybeSyncOmpCatalog = () => {
+			if (
+				ompCatalogSyncedForSidecar ||
+				sidecar.device ||
+				sidecar.backend?.kind !== "omp" ||
+				sidecar.status !== "ready" ||
+				!sidecar.rpcClient ||
+				!deps.accountsBridge.hasEnabledBackend({ kind: "omp" })
+			) {
+				return;
+			}
+			ompCatalogSyncedForSidecar = true;
+			void sidecar.rpcClient.command({ type: "get_available_models" }).catch(() => {
+				ompCatalogSyncedForSidecar = false;
+			});
+		};
+		if (sidecar.status === "ready") maybeSyncOmpCatalog();
+		sidecar.on("status", () => maybeSyncOmpCatalog());
 		// A run a paired device started here (or one of its children) spends that device's quota with every reply.
 		sidecar.on("events", (events: AgentSessionEvent[]) => {
 			const root = autopilot.runRootOf(tabId);
@@ -1607,16 +1626,27 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				}
 				const raw = ev as unknown as {
 					type?: string;
+					level?: string;
+					source?: string;
 					code?: string;
 					message?: string;
 					error?: string;
 					status?: string;
 				};
-				if (raw.type === "error" || (raw.type === "prompt_result" && raw.status === "error")) {
-					const trigger = classifyFallbackTrigger(raw.code, raw.message ?? raw.error);
+				const isProviderError =
+					raw.type === "error" ||
+					(raw.type === "prompt_result" && raw.status === "error") ||
+					(raw.type === "notice" && raw.level === "error");
+				if (isProviderError) {
+					const trigger = classifyFallbackTrigger(raw.code ?? raw.source, raw.message ?? raw.error);
 					if (!trigger || !sidecar.applyAccountSelection) continue;
+					if (sidecar.accountId) {
+						triedFallbacks.add(`${sidecar.accountId}:${sidecar.model ?? ""}:${sidecar.subProvider ?? ""}`);
+					}
 					const next = deps.accountsBridge.selectNextFallback({
 						currentAccountId: sidecar.accountId,
+						currentModelId: sidecar.model,
+						role: sidecar.orchestrationRole,
 						trigger,
 						triedKeys: triedFallbacks,
 					});
@@ -1629,11 +1659,23 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						subProvider: next.subProvider,
 						env: next.env,
 					});
+					for (const win of sidecarPool.tabWindows()) {
+						if (sidecarPool.sidecarForTab(win, tabId) === sidecar) {
+							sidecarPool.recordTabSelection(win, tabId, {
+								accountId: next.accountId,
+								backend: next.backend,
+								modelId: next.modelId,
+								subProvider: next.subProvider,
+							});
+							break;
+						}
+					}
 					writeRuntimeLog({
 						source: "sidecar-restart",
 						message: "switched tab to fallback candidate after provider error",
 						details: {
 							tabId,
+							role: sidecar.orchestrationRole ?? "defaultCoordinator",
 							trigger,
 							nextAccountId: next.accountId,
 							nextModelId: next.modelId,

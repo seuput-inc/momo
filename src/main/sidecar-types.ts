@@ -50,8 +50,12 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	readonly backend?: IpcAgentBackendId;
 	/** Registered account id currently bound to this tab, when selected via accounts. */
 	readonly accountId?: string;
+	/** Model id/spec currently bound to this tab, when selected via accounts/orchestration. */
+	readonly model?: string;
 	/** Optional sub-provider bound to this tab (e.g. OMP/OpenRouter upstream provider). */
 	readonly subProvider?: string | null;
+	/** Orchestration role this tab executes under (`defaultCoordinator`, `worker`, `review`, `fastHelper`). */
+	readonly orchestrationRole?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
 	/** True while the tab is deferred waiting for the user to register a first account (0 accounts). */
 	readonly needsAccount?: boolean;
 	readonly wslTabTag?: string;

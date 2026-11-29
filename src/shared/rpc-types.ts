@@ -109,7 +109,14 @@ export type RpcCommand =
 			/** The `tail` the caller holds at `fromByte`: a journal that no longer has it is read from its start (`reset`). */
 			knownTail?: string;
 	  }
-	| { id?: string; type: "set_model"; provider: string; modelId: string; subProvider?: string | null }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			subProvider?: string | null;
+			accountId?: string;
+	  }
 	| { id?: string; type: "set_claude_api_auto_model"; modelId: string }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
 	| { id?: string; type: "get_available_models"; forceRefresh?: boolean }

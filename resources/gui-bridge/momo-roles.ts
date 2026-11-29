@@ -30,7 +30,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { AGENT_TIERS, heldRoleValue, MOMO_ROLES, MOMO_ROLES_ENV, parseRolePicks } from "./momo-role-contracts";
+import {
+	AGENT_TIERS,
+	heldRoleValue,
+	MOMO_ROLES,
+	MOMO_ROLES_ENV,
+	OPTIONAL_STOCK_ROLE_OVERRIDES,
+	parseRolePicks,
+} from "./momo-role-contracts";
 
 export const methods = {};
 
@@ -142,6 +149,25 @@ function settleRoles(lookup: Lookup, settings: RoleSettings, mine: Map<string, s
 		}
 		const want = heldRoleValue(role, picks[role.id]);
 		if (current !== want) settings.overrideModelRoles({ [role.id]: want });
+		mine.set(key, want);
+	}
+	// Optional stock role overrides synced from Orchestration (e.g. `fastHelper` -> `smol`).
+	// Never overwrites user's config.yml/project config or a runtime value Momo did not set.
+	for (const id of OPTIONAL_STOCK_ROLE_OVERRIDES) {
+		const key = `role:${id}`;
+		const current = runtime[id];
+		const ours = mine.get(key);
+		if (current !== undefined && current !== ours) {
+			mine.delete(key);
+			continue;
+		}
+		const want = picks[id];
+		if (!want || roleConfigured(settings, id)) {
+			if (ours !== undefined) dropRuntimeEntry(lookup, settings, "modelRoles", ["modelRoles"], id);
+			mine.delete(key);
+			continue;
+		}
+		if (current !== want) settings.overrideModelRoles({ [id]: want });
 		mine.set(key, want);
 	}
 }
