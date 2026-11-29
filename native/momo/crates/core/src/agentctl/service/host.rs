@@ -48,15 +48,62 @@ pub struct DeletedPath {
     pub at: f64,
 }
 
+/// Wire representation of [`Tombstones`], converted into [`Tombstones`] so local canonical path
+/// keys are precomputed once on insert/deserialization for O(1) lookups.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RawTombstones {
+    by_path: Vec<DeletedPath>,
+    by_id: HashMap<String, f64>,
+    local_by_id: Option<HashMap<String, f64>>,
+}
+
 /// The tombstones (`deleted-sessions.ts`): by file and computer, by saved id across all devices,
 /// and by saved id strictly on this computer (`local_by_id`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(from = "RawTombstones", rename_all = "camelCase")]
 pub struct Tombstones {
     pub by_path: Vec<DeletedPath>,
     pub by_id: HashMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_by_id: Option<HashMap<String, f64>>,
+    #[serde(skip)]
+    local_canonical_by_path: HashMap<String, f64>,
+}
+
+impl Tombstones {
+    pub fn new(
+        by_path: Vec<DeletedPath>,
+        by_id: HashMap<String, f64>,
+        local_by_id: Option<HashMap<String, f64>>,
+    ) -> Self {
+        let mut local_canonical_by_path = HashMap::new();
+        for entry in &by_path {
+            if entry.device.is_none() {
+                let key = canonical_local_path_key(&entry.path);
+                local_canonical_by_path
+                    .entry(key)
+                    .and_modify(|at| {
+                        if entry.at > *at {
+                            *at = entry.at;
+                        }
+                    })
+                    .or_insert(entry.at);
+            }
+        }
+        Self {
+            by_path,
+            by_id,
+            local_by_id,
+            local_canonical_by_path,
+        }
+    }
+}
+
+impl From<RawTombstones> for Tombstones {
+    fn from(raw: RawTombstones) -> Self {
+        Self::new(raw.by_path, raw.by_id, raw.local_by_id)
+    }
 }
 
 /// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods).
@@ -219,8 +266,9 @@ impl HostState {
 
     /// `deletedAt({path, device})`.
     /// A tombstone of this computer names its file as node's `path.resolve` spelled it (`deleted-sessions.ts`
-    /// `keyOf`), and local comparisons normalize symlink aliases (e.g. macOS `/var` vs `/private/var`) and
-    /// Windows drive/path case; a paired device's path is compared as it came.
+    /// `keyOf`), and local comparisons normalize symlink aliases (e.g. macOS `/var` vs `/private/var`),
+    /// dot-segments, and Windows drive/path case via the precomputed canonical key map (O(1) lookup);
+    /// a paired device's path is compared as it came.
     pub fn deleted_at_path(&self, path: &str, device: Option<&str>) -> Option<f64> {
         match device {
             Some(_) => self
@@ -229,18 +277,11 @@ impl HostState {
                 .iter()
                 .find(|entry| entry.device.as_deref() == device && entry.path == path)
                 .map(|entry| entry.at),
-            None => {
-                let target = canonical_local_path_key(path);
-                self.deleted
-                    .by_path
-                    .iter()
-                    .find(|entry| {
-                        entry.device.is_none()
-                            && (entry.path == path
-                                || canonical_local_path_key(&entry.path) == target)
-                    })
-                    .map(|entry| entry.at)
-            }
+            None => self
+                .deleted
+                .local_canonical_by_path
+                .get(&canonical_local_path_key(path))
+                .copied(),
         }
     }
 
@@ -1216,52 +1257,106 @@ fn is_windows_drive_path(path: &str) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
-/// Canonical comparison key for a local path: resolves existing ancestor symlinks (e.g. macOS
-/// `/var` -> `/private/var`), collapses `.`/`..`, strips Windows `\\?\` prefixes, and case-folds
-/// Windows paths (including drive-letter case and separator normalization).
-pub(crate) fn canonical_local_path_key(path: &str) -> String {
-    if is_windows_drive_path(path) {
-        let mut normalized = path.replace('/', "\\");
-        while normalized.contains("\\\\") {
-            normalized = normalized.replace("\\\\", "\\");
-        }
-        return normalized.to_ascii_lowercase();
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path.to_owned()
     }
-    let resolved = node_resolve(path);
-    let mut cur = std::path::PathBuf::from(&resolved);
+}
+
+/// Normalize a Windows drive or UNC path lexically: strips `\\?\`, normalizes `/` to `\`, collapses
+/// `.` and `..` dot-segments (without popping past the drive or share root), and ASCII-lowercases.
+fn normalize_windows_path(path: &str) -> String {
+    let stripped = strip_windows_verbatim_prefix(path).replace('/', "\\");
+    let (prefix, rest) = if let Some(unc) = stripped.strip_prefix(r"\\") {
+        let mut parts = unc.split('\\').filter(|part| !part.is_empty());
+        match (parts.next(), parts.next()) {
+            (Some(server), Some(share)) => {
+                let tail: Vec<&str> = parts.collect();
+                (format!(r"\\{server}\{share}"), tail)
+            }
+            _ => (r"\\".to_owned(), Vec::new()),
+        }
+    } else if is_windows_drive_path(&stripped) {
+        let drive = &stripped[..2];
+        let tail: Vec<&str> = stripped[2..]
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .collect();
+        (drive.to_owned(), tail)
+    } else {
+        let tail: Vec<&str> = stripped
+            .split('\\')
+            .filter(|part| !part.is_empty())
+            .collect();
+        (String::new(), tail)
+    };
+    let mut stack: Vec<&str> = Vec::with_capacity(rest.len());
+    for seg in rest {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+    let out = if prefix.is_empty() {
+        stack.join(r"\")
+    } else if stack.is_empty() {
+        format!(r"{prefix}\")
+    } else {
+        format!(r"{prefix}\{}", stack.join(r"\"))
+    };
+    out.to_ascii_lowercase()
+}
+
+fn canonicalize_existing_ancestor(resolved: &str) -> String {
+    let mut cur = std::path::PathBuf::from(resolved);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let canonical = loop {
+    loop {
         match std::fs::canonicalize(&cur) {
             Ok(mut real) => {
                 for seg in tail.into_iter().rev() {
                     real.push(seg);
                 }
-                break real.to_string_lossy().into_owned();
+                return real.to_string_lossy().into_owned();
             }
             Err(_) => {
                 let Some(name) = cur.file_name().map(std::ffi::OsStr::to_os_string) else {
-                    break resolved;
+                    return resolved.to_owned();
                 };
                 let Some(parent) = cur.parent() else {
-                    break resolved;
+                    return resolved.to_owned();
                 };
                 if parent == cur {
-                    break resolved;
+                    return resolved.to_owned();
                 }
                 tail.push(name);
                 cur = parent.to_path_buf();
             }
         }
-    };
-    let stripped = if let Some(rest) = canonical.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = canonical.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        canonical
-    };
-    if cfg!(windows) || is_windows_drive_path(&stripped) {
-        stripped.replace('/', "\\").to_ascii_lowercase()
+    }
+}
+
+/// Canonical comparison key for a local path: resolves existing ancestor symlinks/junctions
+/// (e.g. macOS `/var` -> `/private/var`, Windows junctions/symlinks), collapses `.`/`..` dot-segments,
+/// strips Windows `\\?\` prefixes, and case-folds Windows paths (drive-letter case and separators).
+pub(crate) fn canonical_local_path_key(path: &str) -> String {
+    let stripped_input = strip_windows_verbatim_prefix(path);
+    if !cfg!(windows)
+        && (is_windows_drive_path(&stripped_input) || stripped_input.starts_with(r"\\"))
+    {
+        return normalize_windows_path(&stripped_input);
+    }
+    let resolved = node_resolve(&stripped_input);
+    let canonical = canonicalize_existing_ancestor(&resolved);
+    let stripped = strip_windows_verbatim_prefix(&canonical);
+    if cfg!(windows) || is_windows_drive_path(&stripped) || stripped.starts_with(r"\\") {
+        normalize_windows_path(&stripped)
     } else {
         stripped
     }

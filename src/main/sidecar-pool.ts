@@ -1772,20 +1772,36 @@ export class SidecarPool {
 
 	/**
 	 * Resolves once any recently closed tab's omp for `sessionPath` has exited (at once when none is exiting),
-	 * bounded by `timeoutMs` so a wedged child process can never hang a reopen indefinitely.
+	 * bounded by `timeoutMs` so a wedged child process can never hang a reopen indefinitely. Propagates any
+	 * exit-wait rejection that lands before `timeoutMs` and never leaves an unhandled rejection behind.
 	 */
 	whenSessionExited(sessionPath: string, device?: string, timeoutMs = 5_000): Promise<void> {
 		const key = device ? `${device}\0${sessionPath}` : sessionPath;
 		const pending = this.#exiting.get(key);
 		if (!pending) return Promise.resolve();
 		if (timeoutMs <= 0) return pending;
-		return new Promise<void>(resolve => {
-			const timer = setTimeout(resolve, timeoutMs);
-			timer.unref?.();
-			void pending.finally(() => {
-				clearTimeout(timer);
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
 				resolve();
-			});
+			}, timeoutMs);
+			timer.unref?.();
+			pending.then(
+				() => {
+					clearTimeout(timer);
+					if (settled) return;
+					settled = true;
+					resolve();
+				},
+				error => {
+					clearTimeout(timer);
+					if (settled) return;
+					settled = true;
+					reject(error);
+				},
+			);
 		});
 	}
 
@@ -1796,9 +1812,20 @@ export class SidecarPool {
 	/**
 	 * An automatic close releases only the same idle entry and turn. `unlessDirty`: an agent's release of a paired
 	 * page's tab, refused while a live connection of that page names it dirty, checked in the core step that removes it.
+	 * `rejectIfBusy`: refuse release atomically in core while a turn or compaction is active.
 	 */
-	releaseTab(tabId: string, expectedTurn?: AutoCloseTurn, unlessDirty?: FileEditTarget): boolean {
-		return this.#call<boolean>("releaseTab", { tab: tabId, expectedTurn, unlessDirty });
+	releaseTab(
+		tabId: string,
+		expectedTurn?: AutoCloseTurn,
+		unlessDirty?: FileEditTarget,
+		rejectIfBusy?: boolean,
+	): boolean {
+		return this.#call<boolean>("releaseTab", {
+			tab: tabId,
+			expectedTurn,
+			unlessDirty,
+			...(rejectIfBusy ? { rejectIfBusy: true } : {}),
+		});
 	}
 
 	/** What `target`'s live connections report of `tabId`'s Files edits (the core's web router keeps them). */

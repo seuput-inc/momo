@@ -2264,7 +2264,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const payload = call.args?.[0] as IpcCloseTabPayload;
 			const win = caller.win;
 			if (!win || typeof payload?.tabId !== "string") return false;
-			return closeWindowTab(tabRelease, win, payload.tabId, caller.sender.id, undefined, payload.expectedTurn);
+			return closeWindowTab(
+				tabRelease,
+				win,
+				payload.tabId,
+				caller.sender.id,
+				undefined,
+				payload.expectedTurn,
+				undefined,
+				payload.rejectIfBusy === true,
+			);
 		},
 		// A window's answer to an agent's close it was asked to make (`AgentControlViewEvent.closeId`).
 		agentCloseAnswer: (call: CoreIpcPortCall) => {

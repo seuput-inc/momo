@@ -1178,7 +1178,7 @@ describe("tabs store close", () => {
 
 		expect(await useTabsStore.getState().closeDeletedSession("/s/beta.jsonl", "t1")).toBe(true);
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t2"]);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t1");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t1", undefined, { rejectIfBusy: true });
 		// No session takes its place, and ⇧⌘T cannot bring the deleted one back.
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().closedTabs.map(tab => tab.sessionPath)).toEqual(["/s/kept.jsonl"]);
@@ -1200,7 +1200,27 @@ describe("tabs store close", () => {
 		const state = useTabsStore.getState();
 		expect(state.tabs).toEqual([expect.objectContaining({ id: "start", placeholder: true })]);
 		expect(state.activeTabId).toBe("start");
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
+	});
+
+	it("refuses deletion when main rejects tabs.close(rejectIfBusy) because a turn started in flight", async () => {
+		seedTabs("t0");
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => (tab.id === "t1" ? { ...tab, sessionPath: "/s/beta.jsonl" } : tab)),
+		}));
+		omp.tabs.close.mockResolvedValueOnce(false);
+		omp.tabs.list.mockResolvedValue([
+			tabInfo("t0", "/alpha"),
+			{ ...tabInfo("t1", "/beta"), sessionPath: "/s/beta.jsonl", status: "running" },
+			tabInfo("t2", "/gamma"),
+		]);
+
+		expect(await useTabsStore.getState().closeDeletedSession("/s/beta.jsonl", "t1", { rejectIfBusy: true })).toBe(
+			false,
+		);
+		expect(omp.tabs.close).toHaveBeenCalledWith("t1", undefined, { rejectIfBusy: true });
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.status).toBe("running");
+		expect(isTabClosed("t1")).toBe(false);
 	});
 
 	it("keeps a deleted session's tab whose unsaved Files edits ask first, so nothing may be deleted", async () => {

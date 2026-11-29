@@ -19,13 +19,14 @@ function rig(
 		viewer?: boolean;
 		hosted?: boolean;
 		duringExitPolicy?: () => void;
+		busy?: boolean;
 		canRelease?: (turn?: AutoCloseTurn) => boolean;
 		closeHostTurn?: (turn: HostCloseTurn | null) => Promise<boolean>;
 	} = {},
 ) {
 	const steps: string[] = [];
 	/** What the page's live connections report of the tab, as the core's router keeps it. */
-	const page = { dirty: false };
+	const page = { dirty: false, busy: options.busy === true };
 	const sidecar = { closeHostTurn: options.closeHostTurn };
 	const deps: TabReleaseDeps = {
 		sidecarPool: {
@@ -39,8 +40,9 @@ function rig(
 			canReleaseTab: (_tabId, turn) => options.canRelease?.(turn) ?? true,
 			fileEdits: () => (page.dirty ? "dirty" : "clean"),
 			// The core checks the guard in the step that removes the tab.
-			releaseTab: (tabId, turn, unlessDirty) => {
+			releaseTab: (tabId, turn, unlessDirty, rejectIfBusy) => {
 				if (unlessDirty && page.dirty) return false;
+				if (rejectIfBusy && page.busy) return false;
 				steps.push(`release:${tabId}`);
 				return options.canRelease?.(turn) ?? true;
 			},
@@ -159,5 +161,15 @@ describe("closeWindowTab", () => {
 		page.dirty = true;
 		expect(await closeWindowTab(deps, win(-1), "t1", -1, PAGE)).toBe(false);
 		expect(steps).toEqual(["exit-policy:t1"]);
+	});
+
+	it("rejects close and keeps terminals when rejectIfBusy is set and the tab became busy during exit-policy read", async () => {
+		const busy = rig({ duringExitPolicy: () => (busy.page.busy = true) });
+		expect(await closeWindowTab(busy.deps, win(-1), "t1", -1, undefined, undefined, undefined, true)).toBe(false);
+		expect(busy.steps).toEqual(["exit-policy:t1"]);
+
+		const idle = rig();
+		expect(await closeWindowTab(idle.deps, win(-1), "t1", -1, undefined, undefined, undefined, true)).toBe(true);
+		expect(idle.steps).toEqual(["exit-policy:t1", "release:t1", "terminals:-1:t1"]);
 	});
 });

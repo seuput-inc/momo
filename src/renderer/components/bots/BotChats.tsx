@@ -182,8 +182,16 @@ export function BotChats({ bot }: { bot: Bot }) {
 						.tabs.find(entry => entry.sessionPath === target.path && entry.device === bot.device)?.id;
 					void useTabsStore
 						.getState()
-						.closeDeletedSession(target.path, tabId)
-						.then(closed => (closed ? deleteSession(target.path) : undefined))
+						.closeDeletedSession(target.path, tabId, { rejectIfBusy: true })
+						.then(closed => {
+							if (!closed) {
+								if (isChatBusy(target.path, bot.device)) {
+									toast({ variant: "warning", message: t("bots.chats.running") });
+								}
+								return;
+							}
+							return deleteSession(target.path);
+						})
 						.catch((error: unknown) => toastError({ title: t("bots.chats.deleteFailed"), error }));
 				}}
 				open={deleting !== null}

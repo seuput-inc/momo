@@ -2149,6 +2149,8 @@ export interface IpcGetSessionOwnerPayload {
 export interface IpcCloseTabPayload {
 	tabId: string;
 	expectedTurn?: AutoCloseTurn;
+	/** Refuse close atomically in core while a turn or compaction is active (used before deleting a session). */
+	rejectIfBusy?: boolean;
 }
 
 export interface IpcFileEditReportPayload {
@@ -2842,7 +2844,7 @@ export interface OmpApi {
 		spawn(payload: IpcSpawnTabPayload): Promise<IpcSpawnTabResult | null>;
 		openBotChat(botId: string, sessionPath: string | null): Promise<IpcSpawnTabResult | null>;
 		/** Release a tab's sidecar. False when the tab is unknown or foreign. */
-		close(tabId: string, expectedTurn?: AutoCloseTurn): Promise<boolean>;
+		close(tabId: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }): Promise<boolean>;
 		/** Move full event forwarding to this tab. False when unknown or foreign. */
 		setActive(tabId: string): Promise<boolean>;
 		/** Switch this tab's execution backend and persist it in the window's tab layout. */

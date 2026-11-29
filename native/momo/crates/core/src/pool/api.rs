@@ -1444,8 +1444,12 @@ impl Ctx {
         tab: &str,
         expected: Option<AutoCloseTurn>,
         unless_dirty: Option<&FileEditGuard>,
+        reject_if_busy: bool,
     ) -> R<bool> {
-        let Some(win) = self.release_entry(tab, expected, unless_dirty).await? else {
+        let Some(win) = self
+            .release_entry(tab, expected, unless_dirty, reject_if_busy)
+            .await?
+        else {
             return Ok(false);
         };
         self.notify_window_tabs_changed(win).await?;

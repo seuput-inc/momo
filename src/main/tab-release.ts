@@ -35,6 +35,7 @@ export async function closeWindowTab(
 	unlessDirty?: FileEditTarget,
 	expectedTurn?: AutoCloseTurn,
 	stillUnsaved?: () => boolean,
+	rejectIfBusy?: boolean,
 ): Promise<boolean> {
 	const sidecar = deps.sidecarPool.sidecarForTab(win, tabId);
 	if (!sidecar) return false;
@@ -52,15 +53,15 @@ export async function closeWindowTab(
 			if (!(await sidecar.closeHostTurn(expectedTurn.host ?? null))) return false;
 			if (deps.sidecarPool.sidecarForTab(win, tabId) !== sidecar) return false;
 		}
-		if (!deps.sidecarPool.releaseTab(tabId, expectedTurn, unlessDirty)) return false;
+		if (!deps.sidecarPool.releaseTab(tabId, expectedTurn, unlessDirty, rejectIfBusy)) return false;
 		deps.closeTabTerminals(senderId, tabId);
 		return true;
 	}
-	if (!unlessDirty) {
+	if (!unlessDirty && !rejectIfBusy) {
 		deps.closeTabTerminals(senderId, tabId);
 		return deps.sidecarPool.releaseTab(tabId);
 	}
-	if (!deps.sidecarPool.releaseTab(tabId, undefined, unlessDirty)) return false;
+	if (!deps.sidecarPool.releaseTab(tabId, undefined, unlessDirty, rejectIfBusy)) return false;
 	deps.closeTabTerminals(senderId, tabId);
 	return true;
 }

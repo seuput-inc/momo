@@ -1252,3 +1252,56 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
         "codex-thread-42"
     );
 }
+
+#[tokio::test]
+async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-busy", "kind": "agent", "fresh": true}),
+    )
+    .await;
+
+    // Active turn: releaseTab with rejectIfBusy=true refuses and keeps the tab alive.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        false
+    );
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"].as_array().map(Vec::len), Some(1));
+
+    // Active compaction (even after agent_end): releaseTab with rejectIfBusy=true still refuses.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [
+            {"type": "agent_end", "messages": [], "isTerminal": true},
+            {"type": "auto_compaction_start"}
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        false
+    );
+
+    // Once compaction ends and the tab is idle, releaseTab with rejectIfBusy=true succeeds.
+    main.call(
+        "feed",
+        json!({"tab": "t-busy", "event": "events", "payload": [{"type": "auto_compaction_end"}]}),
+    )
+    .await;
+    assert_eq!(
+        main.call("releaseTab", json!({"tab": "t-busy", "rejectIfBusy": true}))
+            .await,
+        true
+    );
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(layout.is_null());
+}

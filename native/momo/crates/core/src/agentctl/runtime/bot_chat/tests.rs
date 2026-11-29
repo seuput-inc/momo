@@ -399,20 +399,26 @@ async fn remote_device_by_id_tombstone_never_wipes_local_bot_chat_and_canonical_
         ADA
     );
 
-    // Canonical path comparison matches Windows drive-case aliases and macOS/POSIX symlink aliases.
+    // Canonical path comparison matches Windows drive-case, dot-segments, verbatim prefixes, and
+    // macOS/POSIX symlink aliases via the cached canonical tombstone index.
     let state = HostState {
-        deleted: crate::agentctl::service::host::Tombstones {
-            by_path: vec![crate::agentctl::service::host::DeletedPath {
-                path: r"C:\Users\Alice\.omp\sessions\chat.jsonl".into(),
+        deleted: crate::agentctl::service::host::Tombstones::new(
+            vec![crate::agentctl::service::host::DeletedPath {
+                path: r"\\?\C:\Users\Alice\.omp\sessions\sub\..\.\chat.jsonl".into(),
                 device: None,
                 at: 50.0,
             }],
-            ..Default::default()
-        },
+            Default::default(),
+            None,
+        ),
         ..Default::default()
     };
     assert_eq!(
-        state.deleted_at_path("c:/users/alice/.omp/sessions/chat.jsonl", None),
+        state.deleted_at_path("c:/users/alice/.omp/./sessions/chat.jsonl", None),
+        Some(50.0)
+    );
+    assert_eq!(
+        state.deleted_at_path(r"C:\Users\Alice\..\Alice\.omp\sessions\chat.jsonl", None),
         Some(50.0)
     );
     #[cfg(unix)]

@@ -407,15 +407,61 @@ describe("local Bots tab acquisition", () => {
 		expect(launches).toEqual([undefined]);
 	});
 
-	it("bounds whenSessionExited so a wedged child process never hangs reopen indefinitely", async () => {
+	it("bounds whenSessionExited, propagates early rejections, and never leaks unhandled rejections after timeout", async () => {
 		const { pool } = setup();
 		const win = fakeWindow(1).win;
 		pool.acquire("/bot", win, "wedged", "/home");
+		const wedgedSidecar = pool.sidecarOf("wedged") as unknown as FakeSidecar;
 		expect(pool.releaseTab("wedged")).toBe(true);
-		// The fake sidecar's `exited` promise never resolves; bounded timeout still settles promptly.
-		const started = Date.now();
-		await pool.whenSessionExited("/home", undefined, 30);
-		expect(Date.now() - started).toBeLessThan(1_000);
+		// Bounded timeout settles promptly; a late rejection after timeout must NOT trigger unhandledRejection.
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const started = Date.now();
+			await pool.whenSessionExited("/home", undefined, 30);
+			expect(Date.now() - started).toBeLessThan(1_000);
+			wedgedSidecar.exited.reject(new Error("late exit error"));
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(unhandled).toEqual([]);
+
+			// An early rejection before the timeout propagates truthfully instead of being swallowed.
+			pool.acquire("/bot", win, "failing", "/home");
+			const failingSidecar = pool.sidecarOf("failing") as unknown as FakeSidecar;
+			expect(pool.releaseTab("failing")).toBe(true);
+			const waiting = pool.whenSessionExited("/home", undefined, 1_000);
+			failingSidecar.exited.reject(new Error("exit boom"));
+			await expect(waiting).rejects.toThrow("exit boom");
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
+	it("rejects releaseTab atomically when rejectIfBusy is true while a turn or compaction is active", () => {
+		const { pool } = setup();
+		const win = fakeWindow(1).win;
+		pool.acquire("/bot", win, "busy-tab", "/home");
+		const sidecar = pool.sidecarOf("busy-tab") as unknown as FakeSidecar;
+
+		// Active turn -> rejected atomically, tab stays owned.
+		sidecar.emit("events", [{ type: "agent_start" }]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
+		expect(pool.sessionOwner("/home")?.tabId).toBe("busy-tab");
+
+		// Active compaction after turn end -> still rejected atomically.
+		sidecar.emit("events", [
+			{ type: "agent_end", messages: [], isTerminal: true },
+			{ type: "auto_compaction_start" },
+		]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(false);
+		expect(pool.sidecarOf("busy-tab")).toBe(sidecar);
+
+		// Once idle -> release succeeds.
+		sidecar.emit("events", [{ type: "auto_compaction_end" }]);
+		expect(pool.releaseTab("busy-tab", undefined, undefined, true)).toBe(true);
+		expect(pool.sidecarOf("busy-tab")).toBeNull();
 	});
 });
 

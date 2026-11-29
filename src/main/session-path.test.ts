@@ -2,7 +2,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isWithinSessionsRoot } from "../../resources/gui-bridge/stock-helper/session-path";
+import {
+	assertSafeSessionForDelete,
+	isWithinSessionsRoot,
+	resolveSessionPathWithinRoot,
+} from "../../resources/gui-bridge/stock-helper/session-path";
 
 const dirs: string[] = [];
 
@@ -44,10 +48,14 @@ describe("isWithinSessionsRoot security boundary", () => {
 			false,
 		);
 
-		// Symlinked file inside sessionsRoot pointing outside is rejected.
+		// Symlinked file inside sessionsRoot pointing OUTSIDE or even INSIDE sessionsRoot is rejected via lstat.
 		const fileEscape = path.join(projectDir, "escape.jsonl");
 		await fs.symlink(outsideFile, fileEscape);
 		expect(isWithinSessionsRoot(fileEscape, sessionsRoot)).toBe(false);
+		const innerLink = path.join(projectDir, "inner-link.jsonl");
+		await fs.symlink(validFile, innerLink);
+		expect(isWithinSessionsRoot(innerLink, sessionsRoot)).toBe(false);
+		expect(() => assertSafeSessionForDelete(innerLink, sessionsRoot)).toThrow("Invalid session path");
 
 		// Symlinked directory inside sessionsRoot pointing outside is rejected for both existing and missing leaves.
 		const dirEscape = path.join(sessionsRoot, "escape-dir");
@@ -60,10 +68,31 @@ describe("isWithinSessionsRoot security boundary", () => {
 		await fs.symlink(path.join(outsideDir, "never-created.jsonl"), dangling);
 		expect(isWithinSessionsRoot(dangling, sessionsRoot)).toBe(false);
 
-		// A symlink alias to sessionsRoot itself (like macOS /var -> /private/var) still allows valid descendants.
+		// A symlink alias to sessionsRoot itself (like macOS /var -> /private/var) still allows valid descendants
+		// and resolves to canonical realpaths strictly inside realRoot.
 		const rootAlias = path.join(base, "sessions-alias");
 		await fs.symlink(sessionsRoot, rootAlias, "dir");
-		expect(isWithinSessionsRoot(path.join(rootAlias, "-proj", "valid.jsonl"), sessionsRoot)).toBe(true);
+		const resolved = resolveSessionPathWithinRoot(path.join(rootAlias, "-proj", "valid.jsonl"), sessionsRoot);
+		expect(resolved).toEqual({
+			sessionsRoot: await fs.realpath(sessionsRoot),
+			sessionPath: await fs.realpath(validFile),
+		});
 		expect(isWithinSessionsRoot(path.join(rootAlias, "-proj", "missing.jsonl"), sessionsRoot)).toBe(true);
+
+		// A real .jsonl file with a symlinked companion artifact directory pointing outside is rejected for delete.
+		const withArtifactEscape = path.join(projectDir, "has-symlink-artifacts.jsonl");
+		const artifactLink = path.join(projectDir, "has-symlink-artifacts");
+		await fs.writeFile(withArtifactEscape, "{}\n");
+		await fs.symlink(outsideDir, artifactLink, "dir");
+		expect(() => assertSafeSessionForDelete(withArtifactEscape, sessionsRoot)).toThrow(
+			"Invalid session artifact path",
+		);
+
+		// A real .jsonl file with a symlinked .bak sibling is also rejected for delete.
+		const withBakEscape = path.join(projectDir, "has-symlink-bak.jsonl");
+		const bakLink = path.join(projectDir, "has-symlink-bak.jsonl.123.bak");
+		await fs.writeFile(withBakEscape, "{}\n");
+		await fs.symlink(outsideFile, bakLink);
+		expect(() => assertSafeSessionForDelete(withBakEscape, sessionsRoot)).toThrow("Invalid session artifact path");
 	});
 });

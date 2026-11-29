@@ -703,13 +703,18 @@ export interface TabsStore {
 	removePane: (tabId: string) => Promise<void>;
 	setSplitRatio: (ratio: number, path?: readonly ("first" | "second")[]) => void;
 	/** Close a tab (keeps ≥1). Closing the active tab activates its neighbor first. */
-	closeTab: (id: string, expectedTurn?: AutoCloseTurn) => Promise<void>;
+	closeTab: (id: string, expectedTurn?: AutoCloseTurn, options?: { rejectIfBusy?: boolean }) => Promise<void>;
 	/**
 	 * `sessionPath` is being deleted: `tabId`, the tab showing it, closes as `closeTab` closes it (the
 	 * window's last tab gives way to the empty start tab first), and the closed-tab history forgets the
-	 * session. False when the tab stayed (its unsaved Files edits ask first), so nothing may be deleted.
+	 * session. False when the tab stayed (its unsaved Files edits ask first, or it became busy/compacting
+	 * when `rejectIfBusy` is set), so nothing may be deleted.
 	 */
-	closeDeletedSession: (sessionPath: string, tabId: string | undefined) => Promise<boolean>;
+	closeDeletedSession: (
+		sessionPath: string,
+		tabId: string | undefined,
+		options?: { rejectIfBusy?: boolean },
+	) => Promise<boolean>;
 	/** Merge a TAB_STATUS push: upsert the entry, stamp unreadDone when a
 	 * background run settles (running → ready while not active). */
 	applyTabStatus: (payload: IpcTabStatusPayload) => void;
@@ -1306,13 +1311,14 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}, 250);
 	},
 
-	closeTab: async (id, expectedTurn) => {
+	closeTab: async (id, expectedTurn, options) => {
 		const state = get();
 		const refusal = closeRefusal(state, id);
 		// Unsaved Files edits belong to this tab: closing it would drop them, so the editor's discard confirm asks first
 		// and the side panel closes the tab once the user agrees.
 		if (refusal === "unsaved-edits") useUiStore.getState().holdTabClose(id);
 		if (refusal) return;
+		const rejectIfBusy = options?.rejectIfBusy === true;
 		const index = state.tabs.findIndex(tab => tab.id === id);
 		if (state.split && splitTabIds(state.split).includes(id)) {
 			await get().removePane(id);
@@ -1350,10 +1356,21 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			});
 			closedTabIds.add(id);
 		};
-		if (expectedTurn === undefined) forget();
+		if (expectedTurn === undefined && !rejectIfBusy) forget();
 		let failure: unknown = null;
 		try {
-			if (expectedTurn !== undefined) {
+			if (rejectIfBusy) {
+				if (!(await window.omp.tabs.close(id, expectedTurn, { rejectIfBusy: true }))) {
+					closedTabIds.delete(id);
+					const listed = await get().reconcileTabs();
+					if (listed && !get().tabs.some(tab => tab.id === id)) {
+						closedTabIds.add(id);
+						deleteSessionRuntime(id);
+					}
+					return;
+				}
+				forget();
+			} else if (expectedTurn !== undefined) {
 				if (!(await window.omp.tabs.close(id, expectedTurn))) return;
 				forget();
 			} else if (!(await window.omp.tabs.close(id))) {
@@ -1387,9 +1404,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (split && splitTabIds(split).includes(id)) await get().reconcileTabs();
 	},
 
-	closeDeletedSession: async (sessionPath, tabId) => {
+	closeDeletedSession: async (sessionPath, tabId, options) => {
 		const tab = tabId ? get().tabs.find(entry => entry.id === tabId) : undefined;
+		const rejectIfBusy = options?.rejectIfBusy ?? true;
 		if (tab) {
+			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
 			// Leaving already: the start tab opened next must not read it as company and give way at once.
 			closedTabIds.add(tab.id);
 			// The window keeps a tab: its last one gives way to the empty start tab, which is no session
@@ -1398,7 +1417,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				closedTabIds.delete(tab.id);
 				return false;
 			}
-			await get().closeTab(tab.id);
+			await get().closeTab(tab.id, undefined, rejectIfBusy ? { rejectIfBusy: true } : undefined);
 			if (get().tabs.some(entry => entry.id === tab.id)) {
 				closedTabIds.delete(tab.id);
 				return false;
@@ -1503,7 +1522,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	applyTabList: async (list, closed, shown) => {
 		for (const id of closed ?? []) {
 			const tab = get().tabs.find(entry => entry.id === id);
-			if (tab && !tab.shared) await get().closeDeletedSession(tab.sessionPath ?? "", id);
+			if (tab && !tab.shared) await get().closeDeletedSession(tab.sessionPath ?? "", id, { rejectIfBusy: false });
 			// Main closed it before this window listed it (a paired host refused a tab `openTab` is still adding): the
 			// open finds it gone instead of adding a tab main no longer has.
 			else if (!tab) closedTabIds.add(id);

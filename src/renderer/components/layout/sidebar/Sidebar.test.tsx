@@ -2345,7 +2345,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(
 			expect.objectContaining({ defaultWorkspace: true, placeholder: true }),
 		);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
 		expect(omp.sessions.delete).toHaveBeenCalledWith("/work/alpha/one.jsonl");
 		expect(omp.tabs.close.mock.invocationCallOrder[0]).toBeLessThan(
 			omp.sessions.delete.mock.invocationCallOrder[0] ?? 0,
@@ -2404,7 +2404,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(
 			expect.objectContaining({ defaultWorkspace: true, placeholder: true }),
 		);
-		expect(omp.tabs.close).toHaveBeenCalledWith("t0");
+		expect(omp.tabs.close).toHaveBeenCalledWith("t0", undefined, { rejectIfBusy: true });
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t-new"]);
 		// Sessions first, then the project: one Delete, the project is gone from the list as well.
 		expect(omp.sidebarProjects.command).toHaveBeenCalledWith({ action: "remove", path: "/work/alpha" }, undefined);

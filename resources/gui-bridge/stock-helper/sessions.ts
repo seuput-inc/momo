@@ -4,7 +4,7 @@ import { loadOmpModule } from "../omp-package";
 import { PROMPT_ORIGIN_ENTRY } from "../prompt-origin-contracts";
 import { NO_TEXT_PROMPT } from "../session-list-contracts";
 import { mapImagePayloads } from "./image-payloads";
-import { isWithinSessionsRoot } from "./session-path";
+import { assertSafeSessionForDelete, resolveSessionPathWithinRoot } from "./session-path";
 
 /** The fields of stock's `SessionInfo` this helper reads; the rest pass through untouched. */
 interface StockSessionInfo {
@@ -83,7 +83,12 @@ function stockSessions(): Promise<StockSessions> {
 }
 let firstPromptLoaded: Promise<StockFirstPrompt | null> | undefined;
 
-function paths(params: unknown): { sessionsRoot: string; sessionPath?: string } {
+function paths(params: unknown): {
+	sessionsRoot: string;
+	canonicalSessionsRoot?: string;
+	sessionPath?: string;
+	requestedSessionPath?: string;
+} {
 	if (
 		typeof params !== "object" ||
 		params === null ||
@@ -96,9 +101,14 @@ function paths(params: unknown): { sessionsRoot: string; sessionPath?: string } 
 	if (!("sessionPath" in params)) return { sessionsRoot };
 	if (typeof params.sessionPath !== "string" || !isAbsolute(params.sessionPath))
 		throw new Error("Invalid session path");
-	const sessionPath = resolve(params.sessionPath);
-	if (!isWithinSessionsRoot(sessionPath, sessionsRoot)) throw new Error("Invalid session path");
-	return { sessionsRoot, sessionPath };
+	const verified = resolveSessionPathWithinRoot(params.sessionPath, sessionsRoot);
+	if (!verified) throw new Error("Invalid session path");
+	return {
+		sessionsRoot,
+		canonicalSessionsRoot: verified.sessionsRoot,
+		sessionPath: verified.sessionPath,
+		requestedSessionPath: resolve(params.sessionPath),
+	};
 }
 
 /**
@@ -291,17 +301,18 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 		return withoutPlaceholder(rows);
 	},
 	"sessions.list_directory": async params => {
-		const { sessionPath } = paths(params);
-		if (!sessionPath) throw new Error("Invalid session path");
+		const { requestedSessionPath } = paths(params);
+		if (!requestedSessionPath) throw new Error("Invalid session path");
 		const { listing, storage } = await stockSessions();
 		return withoutPlaceholder(
-			await withFirstPrompts(await listing.listSessionsReadOnly(dirname(sessionPath), storage)),
+			await withFirstPrompts(await listing.listSessionsReadOnly(dirname(requestedSessionPath), storage)),
 		);
 	},
 	/** Stock `deleteSessionWithArtifacts`; like stock's own `dropSession`, a file already gone (a tab's session never written) counts as deleted. */
 	"sessions.delete": async params => {
-		const { sessionPath } = paths(params);
-		if (!sessionPath) throw new Error("Invalid session path");
+		const { canonicalSessionsRoot, sessionPath } = paths(params);
+		if (!sessionPath || !canonicalSessionsRoot) throw new Error("Invalid session path");
+		assertSafeSessionForDelete(sessionPath, canonicalSessionsRoot);
 		const { storage } = await stockSessions();
 		try {
 			await storage.deleteSessionWithArtifacts(sessionPath);
