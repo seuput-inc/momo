@@ -445,7 +445,12 @@ function watchCaptionRegions(): void {
 					sent = key;
 				}
 			})
-			.catch(error => note("window hit regions", error))
+			.catch(error => {
+				// Native clears its cached row on failure, so drop our cached key too so returning
+				// to a previously sent layout (A -> B(fail) -> A) is never skipped.
+				if (requestSeq === regionSeq) sent = "";
+				note("window hit regions", error);
+			})
 			.finally(() => {
 				sending = false;
 				if (immediateDirty) {

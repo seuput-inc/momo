@@ -340,4 +340,45 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 		expect(Array.from(invokeOut.nullProto.data as Uint8Array)).toEqual([111, 107]);
 		expect(invokeOut.nullProto.name).toBe("null-proto");
 	});
+
+	it("clears cached sent key on regions invoke failure so A -> B(fail) -> A sends all 3 calls", async () => {
+		vi.useFakeTimers();
+		try {
+			let failNext = false;
+			const h = await createPreloadHarness({
+				initialWidth: 1000,
+				onRegions: () => {
+					if (failNext) {
+						failNext = false;
+						throw new Error("SetWindowPos failed");
+					}
+					return null;
+				},
+			});
+
+			// 1. Send A (1000px) -> succeeds and caches key A.
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads.map(p => p.width)).toEqual([1000]);
+
+			// 2. Resize to B (1200px) -> fails, clearing cached sent key.
+			failNext = true;
+			h.setWidth(1200);
+			h.fireResize();
+			vi.advanceTimersByTime(60);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads.map(p => p.width)).toEqual([1000, 1200]);
+
+			// 3. Return to A (1000px) -> must NOT be skipped; sends 3rd call.
+			h.setWidth(1000);
+			h.fireResize();
+			vi.advanceTimersByTime(60);
+			h.runFrames();
+			await h.flushMicrotasks();
+			expect(h.regionPayloads.map(p => p.width)).toEqual([1000, 1200, 1000]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
