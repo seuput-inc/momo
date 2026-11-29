@@ -1499,16 +1499,41 @@ fn dispatch(call: host::Call) {
         return;
     }
     if call.method == "ipc.call" {
-        tauri::async_runtime::spawn_blocking(move || {
-            match ipc_router::call_from_main(&ipc_context(), &call.params) {
-                Ok(answer) => call.ok(answer),
-                Err(error) => {
-                    let code = error["code"].as_str().unwrap_or("failed").to_owned();
-                    let message = error["message"].as_str().unwrap_or_default().to_owned();
-                    call.err(&code, message)
-                }
+        let reply_err = |call: host::Call, error: Value| {
+            let code = error["code"].as_str().unwrap_or("failed").to_owned();
+            let message = error["message"].as_str().unwrap_or_default().to_owned();
+            call.err(&code, message);
+        };
+        // Register core-owned calls synchronously on the host socket receive thread so sequential
+        // paired-page `ipc.call` mutations on the same `connId` preserve strict wire arrival order;
+        // offload only waiting for the answer (or running a native handler) to `spawn_blocking`.
+        match ipc_router::start_from_main(&call.params) {
+            Ok(ipc_router::StartedMainCall::Core(pending)) => {
+                tauri::async_runtime::spawn_blocking(move || match pending.wait() {
+                    Ok(answer) => call.ok(ipc_router::wrap_answer(answer)),
+                    Err(error) => reply_err(call, error),
+                });
             }
-        });
+            Ok(ipc_router::StartedMainCall::Native {
+                handler,
+                caller,
+                channel,
+            }) => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    match ipc_router::run(
+                        handler,
+                        &ipc_context(),
+                        &caller,
+                        &channel,
+                        &call.params["args"],
+                    ) {
+                        Ok(value) => call.ok(json!({ "value": value })),
+                        Err(error) => reply_err(call, error),
+                    }
+                });
+            }
+            Err(error) => reply_err(call, error),
+        }
         return;
     }
     let app = runtime().app.clone();

@@ -1497,4 +1497,92 @@ mod tests {
         #[cfg(not(windows))]
         let _ = std::fs::remove_file(&addr);
     }
+
+    #[test]
+    fn paired_page_ipc_call_preserves_48_call_conn_id_fifo_order() {
+        const COUNT: usize = 48;
+        let addr = test_addr("paired-order");
+        let mut listener = conn::Listener::bind(&addr).unwrap();
+        let ipc = Arc::new(CoreIpc::new());
+        ipc.set_policy(json!({}), Path::new("/tmp/paired-order"));
+        ipc.starting(1);
+        ipc.started(1, addr.clone(), "tok-paired".into());
+
+        let server = thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut reader = StdBufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let _hello = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(out, "{}", json!({"event": "ready", "version": 1})).unwrap();
+            out.flush().unwrap();
+            let start = read_std_frame(&mut reader).unwrap().unwrap();
+            writeln!(
+                out,
+                "{}",
+                json!({"id": start["id"], "ok": true, "result": {}})
+            )
+            .unwrap();
+            out.flush().unwrap();
+
+            // Expect all 48 sequential paired-page `prefs:set` calls on `connId = "7"` strictly
+            // in arrival order `0..48` even though response waiters run concurrently on `spawn_blocking`.
+            let mut seen = Vec::with_capacity(COUNT);
+            let mut ids = Vec::with_capacity(COUNT);
+            for _ in 0..COUNT {
+                let req = read_std_frame(&mut reader).unwrap().unwrap();
+                assert_eq!(req["params"]["channel"], "prefs:set");
+                assert_eq!(req["params"]["caller"]["key"], "c7");
+                assert_eq!(req["params"]["caller"]["connId"], "7");
+                seen.push(req["params"]["args"][0]["value"].as_u64().unwrap() as usize);
+                ids.push(req["id"].clone());
+            }
+            assert_eq!(seen, (0..COUNT).collect::<Vec<_>>());
+            // Reply in reverse order to prove response waiting stays concurrent without reordering dispatch.
+            for id in ids.into_iter().rev() {
+                writeln!(out, "{}", json!({"id": id, "ok": true, "result": {}})).unwrap();
+            }
+            out.flush().unwrap();
+            let _ = read_std_frame(&mut reader);
+        });
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Mirror `main.rs` `dispatch`: synchronously register each `ipc.call` on the receive
+            // loop in arrival order, offloading only `pending.wait()` to `spawn_blocking`.
+            let mut waiters = Vec::with_capacity(COUNT);
+            for seq in 0..COUNT {
+                let params = json!({
+                    "channel": "prefs:set",
+                    "dir": "invoke",
+                    "args": [{"key": "theme", "value": seq}],
+                    "caller": {
+                        "key": "c7",
+                        "window": null,
+                        "connId": "7",
+                        "deviceId": "phone-1"
+                    }
+                });
+                let started = crate::ipc_router::start_from_main_with(&params, |c, d, ch, a| {
+                    ipc.start_call(c, d, ch, a)
+                })
+                .unwrap();
+                let crate::ipc_router::StartedMainCall::Core(pending) = started else {
+                    panic!("expected prefs:set to route to core");
+                };
+                waiters.push(tokio::task::spawn_blocking(move || pending.wait()));
+            }
+            for waiter in waiters.into_iter().rev() {
+                assert_eq!(waiter.await.unwrap().unwrap(), None);
+            }
+        });
+
+        ipc.ended(1);
+        server.join().unwrap();
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(&addr);
+    }
 }

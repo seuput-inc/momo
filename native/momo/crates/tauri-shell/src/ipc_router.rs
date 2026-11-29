@@ -352,21 +352,21 @@ pub(crate) fn start_core_call(
     channel: &str,
     args: &Value,
 ) -> PendingCoreCall {
-    PendingCoreCall {
-        caller: caller.describe(),
-        channel: channel.to_owned(),
-        pending: core_ipc::start_call(caller, dir, channel, args),
-    }
+    start_core_call_with(caller, dir, channel, args, core_ipc::start_call)
 }
 
-/// Calls a core-owned channel directly through `core_ipc`, logging any refusal with caller details.
-pub(crate) fn call_core(
+fn start_core_call_with(
     caller: &Caller,
     dir: Dir,
     channel: &str,
     args: &Value,
-) -> Result<Option<Value>, Value> {
-    start_core_call(caller, dir, channel, args).wait()
+    enqueue: impl FnOnce(&Caller, Dir, &str, &Value) -> Result<core_ipc::PendingCall, Value>,
+) -> PendingCoreCall {
+    PendingCoreCall {
+        caller: caller.describe(),
+        channel: channel.to_owned(),
+        pending: enqueue(caller, dir, channel, args),
+    }
 }
 
 /// Shapes an invoke answer for `omp_ipc` / `ipc.call`: `Some(v)` carries `{"value": v}`, `None` omits `"value"` so JS
@@ -418,9 +418,28 @@ fn hand_over_to(
     Ok(policy)
 }
 
-/// `ipc.call {channel, dir, args, caller: {key, window, connId, deviceId?}}` from main: a shell-native or core-owned
-/// channel's call by a caller main admitted.
-pub(crate) fn call_from_main(ctx: &Context, params: &Value) -> Result<Value, Value> {
+/// A main-delegated `ipc.call` validated and, for `Route::Core`, already enqueued synchronously on
+/// the host receive thread in arrival order so only response waiting runs on `spawn_blocking`.
+pub(crate) enum StartedMainCall {
+    Native {
+        handler: Handler,
+        caller: Caller,
+        channel: String,
+    },
+    Core(PendingCoreCall),
+}
+
+/// `ipc.call {channel, dir, args, caller: {key, window, connId, deviceId?}}` from main: validates
+/// synchronously on the host receive thread and, for core-owned channels, enqueues onto `core_ipc`
+/// in arrival order before offloading response waiting to `spawn_blocking`.
+pub(crate) fn start_from_main(params: &Value) -> Result<StartedMainCall, Value> {
+    start_from_main_with(params, core_ipc::start_call)
+}
+
+pub(crate) fn start_from_main_with(
+    params: &Value,
+    enqueue_core: impl FnOnce(&Caller, Dir, &str, &Value) -> Result<core_ipc::PendingCall, Value>,
+) -> Result<StartedMainCall, Value> {
     let invalid = |message: &str| json!({"code":"invalid","message":message});
     let channel = params["channel"]
         .as_str()
@@ -440,14 +459,18 @@ pub(crate) fn call_from_main(ctx: &Context, params: &Value) -> Result<Value, Val
         native_window: caller["nativeWindow"].as_bool(),
     };
     match route(dir, channel) {
-        Route::Native(handler) => {
-            let value = run(handler, ctx, &caller, channel, &params["args"])?;
-            Ok(json!({ "value": value }))
-        }
-        Route::Core => {
-            let value = call_core(&caller, dir, channel, &params["args"])?;
-            Ok(wrap_answer(value))
-        }
+        Route::Native(handler) => Ok(StartedMainCall::Native {
+            handler,
+            caller,
+            channel: channel.to_owned(),
+        }),
+        Route::Core => Ok(StartedMainCall::Core(start_core_call_with(
+            &caller,
+            dir,
+            channel,
+            &params["args"],
+            enqueue_core,
+        ))),
         Route::Main | Route::Refused(_) => Err(invalid(&format!(
             "'{channel}' ({}) is not the shell's",
             dir.name()
