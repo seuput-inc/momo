@@ -247,27 +247,46 @@ describe("win-update-real.ps1", () => {
 
 	it("restores hosts, removes the stand-in Root certificate, and stops spawned processes in a top-level finally block", () => {
 		const script = read("scripts/shell-move/win-update-real.ps1");
-		// Compute thumbprint from the PEM and snapshot original hosts bytes before mutating system state.
+		// Quote path arguments passed to Start-Process so spaces in script/setup/cert-dir paths are never split.
 		expect(script).toMatch(
-			/X509Certificate2\(\$certPath\)[\s\S]*\$certThumbprint = \$certObj\.Thumbprint[\s\S]*\$certImported = \$true[\s\S]*& certutil -addstore -f Root \$certPath/,
+			/function Quote-WinArg[\s\S]*\$feedArgs = @\(\s*\(Quote-WinArg \$FeedScript\),\s*'--setup', \(Quote-WinArg \$NewSetup\),[\s\S]*'--cert-dir', \(Quote-WinArg \$certDir\),\s*'--port', '443'\s*\)\s*\$feed = Start-Process -FilePath bun -ArgumentList \$feedArgs/,
+		);
+		// Guard feed readiness, cert file existence, and non-empty thumbprint strictly before importing into Root.
+		expect(script).toMatch(
+			/function Get-CertThumbprint[\s\S]*X509Certificate2\(\$Path\)[\s\S]*\$certObj\.Thumbprint[\s\S]*\$certObj\.Dispose\(\)/,
+		);
+		expect(script).toMatch(
+			/if \(-not \$feedReady\) \{ throw [\s\S]*if \(-not \(Test-Path -LiteralPath \$certPath\)\) \{ throw [\s\S]*\$certThumbprint = Get-CertThumbprint \$certPath[\s\S]*if \(\[string\]::IsNullOrWhiteSpace\(\$certThumbprint\)\) \{ throw [\s\S]*\$certImported = \$true[\s\S]*& certutil -addstore -f Root \$certPath/,
 		);
 		expect(script).toMatch(
 			/\$hostsOriginalBytes = \[System\.IO\.File\]::ReadAllBytes\(\$hostsPath\)[\s\S]*\$hostsModified = \$true[\s\S]*Add-Content -LiteralPath \$hostsPath/,
 		);
-		// Wrap the lifecycle in top-level try/finally and assert every cleanup step lives inside that finally block.
-		const finallyMatch = script.match(
-			/\ntry \{\n[\s\S]*\n\} finally \{\n([\s\S]*?)\n\}\nif \(\$script:failures\.Count\)/,
+		// Wrap the lifecycle in top-level try/finally, track $bodySucceeded, and assert cleanup lives in finally.
+		const tryFinallyMatch = script.match(
+			/\ntry \{\n([\s\S]*?)\n\} finally \{\n([\s\S]*?)\n\}\nif \(\$script:failures\.Count\)/,
 		);
-		expect(finallyMatch).not.toBeNull();
-		const finallyBody = finallyMatch?.[1] ?? "";
-		expect(finallyBody).toContain("Stop-Process -Id $proc.Id -Force");
+		expect(tryFinallyMatch).not.toBeNull();
+		const tryBody = tryFinallyMatch?.[1] ?? "";
+		const finallyBody = tryFinallyMatch?.[2] ?? "";
+		expect(tryBody.trimEnd().endsWith("$bodySucceeded = $true")).toBe(true);
+		// Process, hosts, DNS cache, and cert removal (including late-created cert fallback and post-delete verification).
+		expect(finallyBody).toContain("$cleanupErrors = @()");
+		expect(finallyBody).toContain("Stop-Process -Id $proc.Id -Force -ErrorAction Stop");
 		expect(finallyBody).toContain("@($load) + @($setup, $setupProc, $again, $feed)");
 		expect(finallyBody).toContain("Stop-Installed");
 		expect(finallyBody).toContain("[System.IO.File]::WriteAllBytes($hostsPath, $hostsOriginalBytes)");
-		expect(finallyBody).toContain("Clear-DnsClientCache");
+		expect(finallyBody).toContain("Clear-DnsClientCache -ErrorAction Stop");
 		expect(finallyBody).toContain("$hostsModified = $false");
+		expect(finallyBody).toContain("if (-not $certThumbprint -and $certPath -and (Test-Path -LiteralPath $certPath))");
+		expect(finallyBody).toContain("$certThumbprint = Get-CertThumbprint $certPath");
 		expect(finallyBody).toContain("certutil -delstore Root $certThumbprint");
+		expect(finallyBody).toContain("if ($LASTEXITCODE -ne 0)");
+		expect(finallyBody).toContain("elseif (Test-Path -LiteralPath $certStorePath)");
 		expect(finallyBody).toContain("$certImported = $false");
+		// Never swallow cleanup failures into a false-green exit when the body completed normally.
+		expect(finallyBody).toMatch(
+			/if \(\$cleanupErrors\.Count -gt 0\) \{[\s\S]*Say "FAILED cleanup: \$err"[\s\S]*if \(\$bodySucceeded\) \{\s*throw "Cleanup failed/,
+		);
 	});
 });
 

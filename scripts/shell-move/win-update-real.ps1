@@ -157,6 +157,16 @@ function Start-Old([string[]] $Arguments) {
 	}
 }
 
+function Get-CertThumbprint([string] $Path) {
+	$certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Path)
+	try { $certObj.Thumbprint } finally { $certObj.Dispose() }
+}
+
+function Quote-WinArg([string] $Value) {
+	$escaped = ($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
+	'"' + $escaped + '"'
+}
+
 $t0 = Get-Date
 $setup = $null
 $setupProc = $null
@@ -167,8 +177,10 @@ $load = @()
 $hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $hostsOriginalBytes = $null
 $hostsModified = $false
+$certPath = ''
 $certThumbprint = ''
 $certImported = $false
+$bodySucceeded = $false
 
 try {
 	# ---- v0.131.0, as published ---------------------------------------------------------------------------------------------
@@ -226,13 +238,22 @@ try {
 			$env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
 			$certDir = Join-Path $env:TEMP 'win-update-real-cert'
 			$certPath = Join-Path $certDir 'feed-cert.pem'
-			$feed = Start-Process -FilePath bun -ArgumentList @($FeedScript, '--setup', $NewSetup, '--version', $NewVersion, '--cert-dir', $certDir, '--port', '443') -PassThru -RedirectStandardOutput (Join-Path $Out 'feed.log') -RedirectStandardError (Join-Path $Out 'feed.err')
-			for ($i = 0; $i -lt 30 -and -not (Test-Log (Join-Path $Out 'feed.log') '"listening"'); $i++) { Start-Sleep -Seconds 1 }
-			Check (Test-Log (Join-Path $Out 'feed.log') '"listening"') 'the stand-in feed listens on 127.0.0.1:443'
-			if (Test-Path -LiteralPath $certPath) {
-				$certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certPath)
-				try { $certThumbprint = $certObj.Thumbprint } finally { $certObj.Dispose() }
-			}
+			$feedLog = Join-Path $Out 'feed.log'
+			$feedArgs = @(
+				(Quote-WinArg $FeedScript),
+				'--setup', (Quote-WinArg $NewSetup),
+				'--version', $NewVersion,
+				'--cert-dir', (Quote-WinArg $certDir),
+				'--port', '443'
+			)
+			$feed = Start-Process -FilePath bun -ArgumentList $feedArgs -PassThru -RedirectStandardOutput $feedLog -RedirectStandardError (Join-Path $Out 'feed.err')
+			for ($i = 0; $i -lt 30 -and -not (Test-Log $feedLog '"listening"'); $i++) { Start-Sleep -Seconds 1 }
+			$feedReady = Test-Log $feedLog '"listening"'
+			Check $feedReady 'the stand-in feed listens on 127.0.0.1:443'
+			if (-not $feedReady) { throw 'the stand-in feed did not start listening on 127.0.0.1:443 within 30 s' }
+			if (-not (Test-Path -LiteralPath $certPath)) { throw "the stand-in feed certificate was not created at $certPath" }
+			$certThumbprint = Get-CertThumbprint $certPath
+			if ([string]::IsNullOrWhiteSpace($certThumbprint)) { throw "the stand-in feed certificate at $certPath yielded an empty thumbprint" }
 			$certImported = $true
 			& certutil -addstore -f Root $certPath | Out-Null
 			Check ($LASTEXITCODE -eq 0) "the stand-in's certificate is trusted in LocalMachine\Root"
@@ -384,37 +405,74 @@ try {
 
 	$nsTempLeft = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $nsTempBefore })
 	Evidence "setup temp folders left in %TEMP%: $(if ($nsTempLeft.Count) { ($nsTempLeft | ForEach-Object { "$($_.Name) [$((Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')]" }) -join '; ' } else { 'none' })"
+	$bodySucceeded = $true
 } finally {
+	$cleanupErrors = @()
 	foreach ($proc in @($load) + @($setup, $setupProc, $again, $feed)) {
 		if ($proc) {
 			try {
-				if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-			} catch {}
+				if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction Stop }
+			} catch {
+				try {
+					if (-not $proc.HasExited) {
+						$cleanupErrors += "could not stop process $($proc.Id): $($_.Exception.Message)"
+					}
+				} catch {
+					$cleanupErrors += "could not verify process $($proc.Id) exit: $($_.Exception.Message)"
+				}
+			}
 		}
 	}
-	try { Stop-Installed } catch {}
+	try {
+		Stop-Installed
+	} catch {
+		$cleanupErrors += "could not stop installed app processes: $($_.Exception.Message)"
+	}
 	if ($hostsModified) {
 		try {
 			if ($null -ne $hostsOriginalBytes) {
 				[System.IO.File]::WriteAllBytes($hostsPath, $hostsOriginalBytes)
 			} else {
-				Remove-Item -LiteralPath $hostsPath -Force -ErrorAction SilentlyContinue
+				Remove-Item -LiteralPath $hostsPath -Force -ErrorAction Stop
 			}
-			Clear-DnsClientCache -ErrorAction SilentlyContinue
 		} catch {
-			Say "note: could not restore hosts file: $($_.Exception.Message)"
+			$cleanupErrors += "could not restore hosts file: $($_.Exception.Message)"
+		}
+		try {
+			Clear-DnsClientCache -ErrorAction Stop
+		} catch {
+			$cleanupErrors += "could not clear DNS client cache: $($_.Exception.Message)"
 		}
 		$hostsModified = $false
 	}
-	if ($certImported -and $certThumbprint) {
+	if (-not $certThumbprint -and $certPath -and (Test-Path -LiteralPath $certPath)) {
 		try {
-			if (Test-Path -LiteralPath "Cert:\LocalMachine\Root\$certThumbprint" -ErrorAction SilentlyContinue) {
+			$certThumbprint = Get-CertThumbprint $certPath
+		} catch {
+			$cleanupErrors += "could not parse stand-in certificate ${certPath}: $($_.Exception.Message)"
+		}
+	}
+	if ($certThumbprint) {
+		try {
+			$certStorePath = "Cert:\LocalMachine\Root\$certThumbprint"
+			if (Test-Path -LiteralPath $certStorePath) {
 				& certutil -delstore Root $certThumbprint | Out-Null
+				if ($LASTEXITCODE -ne 0) {
+					$cleanupErrors += "certutil -delstore Root $certThumbprint exited $LASTEXITCODE"
+				} elseif (Test-Path -LiteralPath $certStorePath) {
+					$cleanupErrors += "stand-in certificate $certThumbprint is still present in LocalMachine\Root after removal"
+				}
 			}
 		} catch {
-			Say "note: could not remove stand-in certificate ${certThumbprint}: $($_.Exception.Message)"
+			$cleanupErrors += "could not remove stand-in certificate ${certThumbprint}: $($_.Exception.Message)"
 		}
 		$certImported = $false
+	}
+	if ($cleanupErrors.Count -gt 0) {
+		foreach ($err in $cleanupErrors) { Say "FAILED cleanup: $err" }
+		if ($bodySucceeded) {
+			throw "Cleanup failed ($($cleanupErrors.Count)): $($cleanupErrors -join '; ')"
+		}
 	}
 }
 if ($script:failures.Count) { Say "RESULT: FAILED ($($script:failures.Count)): $($script:failures -join '; ')"; exit 1 }
