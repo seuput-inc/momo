@@ -1424,27 +1424,68 @@ impl AntigravitySessionRuntime {
     }
 }
 
-/// Ephemeral `0600` credential file materialized inside an isolated `ANTIGRAVITY_HOME` for the
-/// lifetime of a single `agy` turn, automatically removed on drop so no plaintext stays at rest.
-struct EphemeralAntigravityAuth {
-    path: PathBuf,
+static ACTIVE_ANTIGRAVITY_TURN_DIRS: std::sync::LazyLock<
+    StdMutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(|| StdMutex::new(std::collections::HashSet::new()));
+
+/// Ephemeral per-turn `0600` credential directory (`<ANTIGRAVITY_HOME>/.turns/<account>-<rand>/auth.json`)
+/// materialized for the lifetime of a single `agy` turn. Each concurrent turn receives its own
+/// unique directory so concurrent turns on the same account NEVER overwrite or delete each other's
+/// `auth.json`. Automatically removed on drop, with orphan sweep for directories left by crashed runs.
+pub(crate) struct EphemeralAntigravityAuth {
+    pub(crate) turn_dir: PathBuf,
+    pub(crate) auth_path: PathBuf,
 }
 
 impl Drop for EphemeralAntigravityAuth {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.auth_path);
+        let _ = std::fs::remove_dir_all(&self.turn_dir);
+        ACTIVE_ANTIGRAVITY_TURN_DIRS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.turn_dir);
     }
 }
 
-fn materialize_antigravity_auth(
+/// Removes orphaned `<home>/.turns/*` directories from prior crashed processes without touching
+/// any directory currently owned by a live concurrent turn.
+pub(crate) fn sweep_orphan_antigravity_turn_dirs(home_path: &std::path::Path) {
+    let turns_root = home_path.join(".turns");
+    let Ok(root_meta) = std::fs::symlink_metadata(&turns_root) else {
+        return;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        return;
+    }
+    let active: std::collections::HashSet<PathBuf> = ACTIVE_ANTIGRAVITY_TURN_DIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let Ok(entries) = std::fs::read_dir(&turns_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if active.contains(&path) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && !meta.file_type().is_symlink()
+        {
+            if meta.file_type().is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+pub(crate) fn materialize_antigravity_auth(
     account_id: &str,
     effective_env: &mut BTreeMap<String, String>,
 ) -> Result<Option<EphemeralAntigravityAuth>, AgentError> {
-    if crate::accounts::get_registered_account(account_id).is_none()
-        && !crate::accounts::is_profile_configured()
-    {
-        return Ok(None);
-    }
     let secret = crate::accounts::resolve_antigravity_secret(account_id).map_err(|message| {
         AgentError::InvalidSpec {
             message: format!(
@@ -1459,16 +1500,77 @@ fn materialize_antigravity_auth(
         .get("ANTIGRAVITY_HOME")
         .ok_or_else(|| AgentError::InvalidSpec {
             message: format!("account `{account_id}` is missing isolated ANTIGRAVITY_HOME"),
-        })?;
-    let home_path = PathBuf::from(home);
-    let auth_path = home_path.join("auth.json");
-    if let Ok(meta) = std::fs::symlink_metadata(&auth_path)
+        })?
+        .clone();
+    let home_path = PathBuf::from(&home);
+    if let Ok(meta) = std::fs::symlink_metadata(&home_path)
         && meta.file_type().is_symlink()
     {
         return Err(AgentError::InvalidSpec {
-            message: "refusing to overwrite symlinked Antigravity auth.json".to_owned(),
+            message: "refusing to use symlinked ANTIGRAVITY_HOME".to_owned(),
         });
     }
+    sweep_orphan_antigravity_turn_dirs(&home_path);
+
+    let turns_root = home_path.join(".turns");
+    if let Ok(meta) = std::fs::symlink_metadata(&turns_root)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+    {
+        return Err(AgentError::InvalidSpec {
+            message: "refusing to use symlinked or invalid Antigravity .turns directory".to_owned(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(&turns_root)
+            .map_err(|err| AgentError::InvalidSpec {
+                message: format!("failed to create Antigravity .turns directory: {err}"),
+            })?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&turns_root).map_err(|err| AgentError::InvalidSpec {
+            message: format!("failed to create Antigravity .turns directory: {err}"),
+        })?;
+    }
+
+    let mut nonce = [0u8; 16];
+    crate::sys::random(&mut nonce).map_err(|err| AgentError::InvalidSpec {
+        message: format!("failed to generate Antigravity turn token: {err}"),
+    })?;
+    let turn_dir = turns_root.join(format!("{account_id}-{}", crate::hex(&nonce)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+            .create(&turn_dir)
+            .map_err(|err| AgentError::InvalidSpec {
+                message: format!("failed to create ephemeral Antigravity turn directory: {err}"),
+            })?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(&turn_dir).map_err(|err| AgentError::InvalidSpec {
+            message: format!("failed to create ephemeral Antigravity turn directory: {err}"),
+        })?;
+    }
+
+    ACTIVE_ANTIGRAVITY_TURN_DIRS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(turn_dir.clone());
+
+    let auth_path = turn_dir.join("auth.json");
+    let guard = EphemeralAntigravityAuth {
+        turn_dir: turn_dir.clone(),
+        auth_path: auth_path.clone(),
+    };
     crate::disk::tree::write_atomic_if(
         &auth_path,
         secret_text.as_bytes(),
@@ -1482,11 +1584,17 @@ fn materialize_antigravity_auth(
             fault.message
         ),
     })?;
+    // Point this turn's isolated env at its unique per-turn auth dir & file so concurrent turns
+    // never overwrite or delete each other's credentials.
+    effective_env.insert(
+        "ANTIGRAVITY_HOME".to_owned(),
+        turn_dir.to_string_lossy().into_owned(),
+    );
     effective_env.insert(
         "GOOGLE_APPLICATION_CREDENTIALS".to_owned(),
         auth_path.to_string_lossy().into_owned(),
     );
-    Ok(Some(EphemeralAntigravityAuth { path: auth_path }))
+    Ok(Some(guard))
 }
 
 /// Concrete [`AgentAdapter`] driving Google Antigravity CLI (`agy`) over structured JSON streams.

@@ -312,8 +312,14 @@ impl Ctx {
 
         enum Plan {
             Noop,
-            FastModel { entry_seq: u64 },
-            SwitchAccount { entry_seq: u64 },
+            FastModel {
+                entry_seq: u64,
+                prev_model: Option<String>,
+                prev_sub_provider: Option<String>,
+            },
+            SwitchAccount {
+                entry_seq: u64,
+            },
         }
 
         let plan = self.with(|pool| {
@@ -339,6 +345,8 @@ impl Ctx {
                 }
                 return Ok(Plan::FastModel {
                     entry_seq: entry.seq,
+                    prev_model: entry.model_id.clone(),
+                    prev_sub_provider: entry.sub_provider.clone(),
                 });
             }
             Ok(Plan::SwitchAccount {
@@ -348,19 +356,34 @@ impl Ctx {
 
         match plan {
             Plan::Noop => Ok(true),
-            Plan::FastModel { entry_seq } => {
-                if crate::sidecar::has_live_lane(tab) {
+            Plan::FastModel {
+                entry_seq,
+                prev_model,
+                prev_sub_provider,
+            } => {
+                // Re-verify pool ownership & idle state right before mutating the live lane.
+                let still_valid = self.with(|pool| {
+                    pool.entry(tab)
+                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                });
+                if !still_valid {
+                    return Ok(false);
+                }
+                let lane_mutated = if crate::sidecar::has_live_lane(tab) {
                     crate::sidecar::set_tab_selection(
                         tab,
                         account_id.to_owned(),
                         target_backend,
                         model_id.to_owned(),
                         sub_provider.map(str::to_owned),
-                        resolved.isolated_env,
-                        resolved.custom_base_url,
+                        resolved.isolated_env.clone(),
+                        resolved.custom_base_url.clone(),
                     )
                     .await?;
-                }
+                    true
+                } else {
+                    false
+                };
                 let owner_win = self.with(|pool| {
                     let entry = pool.entry_mut(tab)?;
                     if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
@@ -371,6 +394,22 @@ impl Ctx {
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
+                    // Roll back the live lane if the pool entry changed concurrently while awaiting.
+                    if lane_mutated
+                        && let Some(old_model) = prev_model
+                        && crate::sidecar::has_live_lane(tab)
+                    {
+                        let _ = crate::sidecar::set_tab_selection(
+                            tab,
+                            account_id.to_owned(),
+                            target_backend,
+                            old_model,
+                            prev_sub_provider,
+                            resolved.isolated_env,
+                            resolved.custom_base_url,
+                        )
+                        .await;
+                    }
                     return Ok(false);
                 };
                 self.forward_status(tab).await?;
@@ -397,6 +436,14 @@ impl Ctx {
                     .or_else(|| answer.get("switched").and_then(Value::as_bool))
                     .unwrap_or(false);
                 if !confirmed {
+                    return Ok(false);
+                }
+                // Re-verify pool entry ownership & idle state BEFORE mutating the live lane!
+                let still_valid = self.with(|pool| {
+                    pool.entry(tab)
+                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                });
+                if !still_valid {
                     return Ok(false);
                 }
                 if crate::sidecar::has_live_lane(tab) {

@@ -169,6 +169,10 @@ pub struct RegisteredAccount {
     pub updated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verified_at_ms: Option<u64>,
+    /// Live OAuth URL captured for an in-flight CLI login (including late arrivals > 1.2 s).
+    /// Populated transiently from active pending logins; never persisted to `accounts.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_auth_url: Option<String>,
 }
 
 impl fmt::Debug for RegisteredAccount {
@@ -244,12 +248,16 @@ impl StoredAccount {
             enabled: self.enabled,
             identity: self.identity.clone(),
             storage: self.storage_spec.to_summary(),
-            custom_base_url: self.custom_base_url.clone(),
+            custom_base_url: self
+                .custom_base_url
+                .as_deref()
+                .and_then(super::store::sanitize_stored_custom_base_url),
             cached_models: self.cached_models.clone(),
             status: self.status.clone(),
             created_at_ms: self.created_at_ms,
             updated_at_ms: self.updated_at_ms,
             last_verified_at_ms: self.last_verified_at_ms,
+            pending_auth_url: None,
         }
     }
 }
@@ -394,6 +402,8 @@ pub struct AddCliCancelRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AddCliCancelResponse {
     pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Request payload for `accounts:add-api`.

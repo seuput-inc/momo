@@ -239,6 +239,20 @@ fn fake_omp(mode: &str) {
                 reply(json!({}));
                 say(&json!({ "type": "prompt_result", "status": "completed" }).to_string());
             }
+            "set_model" => {
+                if command["modelId"] == "reject-me" {
+                    say(&json!({
+                        "type": "response",
+                        "id": id,
+                        "command": "set_model",
+                        "success": false,
+                        "error": "model not available",
+                    })
+                    .to_string());
+                } else {
+                    reply(json!({}));
+                }
+            }
             _ => reply(json!({})),
         }
     }
@@ -2305,6 +2319,83 @@ async fn isolated_omp_account_injects_agent_dirs_and_same_account_set_model_does
     .await
     .unwrap();
     assert_eq!(rig.spawn_id(), first_spawn);
+
+    // Item 9: Stock OMP `set_model` rejection MUST propagate as an error (never `Ok(())`)!
+    let rejected = super::set_tab_selection(
+        &rig.tab,
+        omp_acct.id.clone(),
+        crate::agent::BackendId::Omp,
+        "reject-me".into(),
+        Some("anthropic".into()),
+        resolved.isolated_env.clone(),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(rejected.code, "set_model_failed");
+    assert!(rejected.message.contains("model not available"));
+
+    // Item 6: IPC caller invoking `tabs:set-selection` while tabs port is disconnected MUST fail
+    // closed with `tabs_disconnected` instead of bypassing window ownership / pool validation!
+    let ipc_ctx = crate::ipc::IpcContext {
+        caller: crate::ipc::Caller {
+            key: "w1".into(),
+            window: Some(1),
+            native_window: None,
+            conn_id: None,
+            device_id: None,
+            schedule_reservation_id: None,
+        },
+        user_data: Some(profile.path().to_path_buf()),
+    };
+    let disconnected_res = crate::accounts::ipc::apply_tab_selection(
+        &reg,
+        Some(ipc_ctx),
+        crate::accounts::SetTabSelectionRequest {
+            tab_id: rig.tab.clone(),
+            account_id: omp_acct.id.clone(),
+            model_id: "claude-sonnet-4-6".into(),
+            sub_provider: Some("anthropic".into()),
+        },
+    )
+    .await;
+    assert!(!disconnected_res.ok);
+    assert_eq!(disconnected_res.error.as_deref(), Some("tabs_disconnected"));
+
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn unbound_omp_lane_refuses_host_launch_even_when_omp_account_exists() {
+    // Item 1: Even when an enabled OMP account is registered in the profile, an unspecified tab
+    // (`accountId: None`) MUST NOT launch host OMP without explicit account binding + isolated home.
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let added = reg.add_omp(crate::accounts::AddOmpRequest {
+        label: "Existing OMP".into(),
+        mode: crate::accounts::OmpAddMode::Isolated,
+    });
+    assert!(added.ok);
+
+    let mut rig = Rig::new("unbound-omp-lane", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path().to_string_lossy());
+    // Intentionally omit `accountId`!
+    let _open = rig.post("sidecar.open", params);
+
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    let event = rig.status("error").await;
+    let payload = &event.data["payload"];
+    assert_eq!(payload["code"], "needs_account");
+    assert_eq!(payload["needsAccount"], true);
+    assert!(
+        !rig.seen
+            .iter()
+            .any(|e| e.name == "sidecar.spawned" || e.name == "sidecar.resolve"),
+        "unbound lane must never spawn host OMP even when an OMP account exists; saw {:?}",
+        rig.names()
+    );
 
     finish(rig).await;
 }

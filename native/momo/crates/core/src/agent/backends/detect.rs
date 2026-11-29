@@ -514,13 +514,33 @@ fn has_isolation_home_key(env: &BTreeMap<String, String>) -> bool {
 
 /// Validates and merges `SessionSpec.account_id` + `SessionSpec.isolated_env` fail-closed.
 ///
-/// - Never skips registered-account verification just because `spec.isolated_env` is present.
-/// - Never allows unisolated CLI launches without an explicit registered account once a profile is configured.
-/// - Never drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
+/// - NEVER skips registered-account verification for `spec.account_id` (even before profile init or
+///   when `spec.isolated_env` is already populated!).
+/// - NEVER allows unisolated Provider CLI / OMP launches without an explicit registered `account_id`
+///   in production builds (both before and after profile init).
+/// - NEVER drops an invalid `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `ANTIGRAVITY_HOME`, or other
 ///   isolated env variable to silently fall back to the host user's ambient CLI home.
 pub fn resolve_effective_cli_env(
     backend: BackendId,
     spec: &crate::agent::types::SessionSpec,
+) -> Result<BTreeMap<String, String>, AgentError> {
+    let enforce_unbound = {
+        #[cfg(not(test))]
+        {
+            true
+        }
+        #[cfg(test)]
+        {
+            crate::accounts::is_profile_configured()
+        }
+    };
+    resolve_effective_cli_env_with_policy(backend, spec, enforce_unbound)
+}
+
+pub(crate) fn resolve_effective_cli_env_with_policy(
+    backend: BackendId,
+    spec: &crate::agent::types::SessionSpec,
+    enforce_unbound_account: bool,
 ) -> Result<BTreeMap<String, String>, AgentError> {
     let mut env = spec.env.clone();
     let mut isolated = spec.isolated_env.clone();
@@ -531,45 +551,41 @@ pub fn resolve_effective_cli_env(
                 message: format!("invalid account_id `{account_id}`: {message}"),
             }
         })?;
-        // ALWAYS verify against AccountRegistry when the account exists in the store OR when the
-        // production profile is configured OR when isolated_env is empty — NEVER let caller-supplied
-        // `isolated_env` bypass disabled/wrong-backend/symlink checks!
-        let must_verify = isolated.is_empty()
-            || crate::accounts::is_profile_configured()
-            || crate::accounts::get_registered_account(account_id).is_some();
-        if must_verify {
-            let resolved =
-                crate::accounts::resolve_session_isolation(account_id).map_err(|message| {
-                    AgentError::InvalidSpec {
-                        message: format!("account `{account_id}` verification failed: {message}"),
-                    }
-                })?;
-            if resolved.backend != backend {
+        // ALWAYS verify against AccountRegistry unconditionally (before and after profile init,
+        // even when caller supplied `isolated_env`) — NEVER allow unregistered, disabled,
+        // wrong-backend, or symlink-escaped accounts through!
+        let resolved =
+            crate::accounts::resolve_session_isolation(account_id).map_err(|message| {
+                AgentError::InvalidSpec {
+                    message: format!("account `{account_id}` verification failed: {message}"),
+                }
+            })?;
+        if resolved.backend != backend {
+            return Err(AgentError::InvalidSpec {
+                message: format!(
+                    "account `{account_id}` belongs to backend `{}` (expected `{backend}`)",
+                    resolved.backend
+                ),
+            });
+        }
+        // Reject any caller attempt to override the authoritative isolation path!
+        for (key, expected_val) in &resolved.isolated_env {
+            if let Some(supplied) = isolated.get(key)
+                && supplied != expected_val
+            {
                 return Err(AgentError::InvalidSpec {
                     message: format!(
-                        "account `{account_id}` belongs to backend `{}` (expected `{backend}`)",
-                        resolved.backend
+                        "isolated env `{key}` does not match registered account `{account_id}`"
                     ),
                 });
             }
-            // Reject any caller attempt to override the authoritative isolation path!
-            for (key, expected_val) in &resolved.isolated_env {
-                if let Some(supplied) = isolated.get(key)
-                    && supplied != expected_val
-                {
-                    return Err(AgentError::InvalidSpec {
-                        message: format!(
-                            "isolated env `{key}` does not match registered account `{account_id}`"
-                        ),
-                    });
-                }
-            }
-            for (key, val) in resolved.isolated_env {
-                isolated.insert(key, val);
-            }
         }
-    } else if crate::accounts::is_profile_configured()
-        && backend.kind() == crate::agent::types::BackendKind::ProviderCli
+        for (key, val) in resolved.isolated_env {
+            isolated.insert(key, val);
+        }
+    } else if enforce_unbound_account
+        && (backend.kind() == crate::agent::types::BackendKind::ProviderCli
+            || backend == BackendId::Omp)
     {
         return Err(AgentError::InvalidSpec {
             message: format!(

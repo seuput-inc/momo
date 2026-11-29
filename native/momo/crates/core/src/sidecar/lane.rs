@@ -539,6 +539,13 @@ enum Waiter {
     Negotiate(u64),
     /// The lane's own `get_state`, whose answer lets the tab read `ready` (no deadline).
     Answered(u64),
+    /// The lane's own `set_model` for an atomic `tabs:set-selection` on a live stock OMP child.
+    SetModel {
+        reply: oneshot::Sender<Result<(), Fault>>,
+        prev_model: Option<String>,
+        prev_sub_provider: Option<String>,
+        _cancel_timer: oneshot::Sender<()>,
+    },
     /// A fire-and-forget command of the lane's.
     Ignore,
 }
@@ -1278,7 +1285,8 @@ impl Lane {
                     && let Some(running) = &mut self.running
                     && let Some(at) = running.pending.iter().position(|pending| pending.id == id)
                 {
-                    Self::expire_queue(running.pending.remove(at));
+                    let expired = running.pending.remove(at);
+                    self.expire_pending(expired);
                 }
             }
             Msg::QueueWaits { generation } => {
@@ -1328,15 +1336,15 @@ impl Lane {
                 custom_base_url,
                 reply,
             } => {
-                let outcome = self.on_set_selection(
+                self.on_set_selection(
                     account_id,
                     backend,
                     model_id,
                     sub_provider,
                     isolated_env,
                     custom_base_url,
+                    reply,
                 );
-                let _ = reply.send(outcome);
             }
             Msg::IsBusy(reply) => {
                 let _ = reply.send(self.is_busy());
@@ -1372,6 +1380,7 @@ impl Lane {
         self.agent.is_streaming() || self.omp_turn_active || self.held.is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_set_selection(
         &mut self,
         account_id: String,
@@ -1380,29 +1389,39 @@ impl Lane {
         sub_provider: Option<String>,
         isolated_env: BTreeMap<String, String>,
         custom_base_url: Option<String>,
-    ) -> Result<(), Fault> {
+        reply: oneshot::Sender<Result<(), Fault>>,
+    ) {
         if self.is_busy() {
-            return Err(Fault::new(
+            let _ = reply.send(Err(Fault::new(
                 "busy",
                 "Cannot switch account or model while a turn is actively running.",
-            ));
+            )));
+            return;
         }
         let was_omp = self.agent.is_omp();
+        let prev_model = self.agent.model.clone();
+        let prev_sub_provider = self.agent.sub_provider.clone();
         let target_model = model_id.clone();
         let target_sub_provider = sub_provider.clone();
-        let switched = self.agent.apply_selection(
+        let switched = match self.agent.apply_selection(
             account_id,
             backend,
             model_id,
             sub_provider,
             isolated_env,
             custom_base_url,
-        )?;
+        ) {
+            Ok(switched) => switched,
+            Err(fault) => {
+                let _ = reply.send(Err(fault));
+                return;
+            }
+        };
         if switched && was_omp && self.running.is_some() {
             self.stop_child(None);
         } else if !switched && self.agent.is_omp() && self.running.is_some() {
-            // Same OMP account: forward `set_model` directly to the live stock OMP session
-            // so the running OMP process actually switches models without restarting.
+            // Same OMP account: forward `set_model` directly to the live stock OMP session and
+            // await its correlated response or timeout — propagating rejections/timeouts faithfully.
             let (provider, effective_model_id) = match target_sub_provider
                 .as_deref()
                 .map(str::trim)
@@ -1429,20 +1448,69 @@ impl Lane {
                     }
                 }
             };
-            self.internal(
-                json!({
-                    "type": "set_model",
-                    "provider": provider,
-                    "modelId": effective_model_id,
-                }),
-                Waiter::Ignore,
-                Some(COMMAND_TIMEOUT),
-            );
+            let cmd = json!({
+                "type": "set_model",
+                "provider": provider,
+                "modelId": effective_model_id,
+            });
+            let Value::Object(map) = cmd else {
+                self.agent.model = prev_model;
+                self.agent.sub_provider = prev_sub_provider;
+                let _ = reply.send(Err(Fault::new(
+                    "set_model_failed",
+                    "Failed to build set_model command",
+                )));
+                return;
+            };
+            let info = CommandInfo {
+                ty: "set_model".to_owned(),
+                name: None,
+                session_path: None,
+            };
+            let raw: std::collections::BTreeMap<String, Box<RawValue>> = map
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    Some((key, RawValue::from_string(value.to_string()).ok()?))
+                })
+                .collect();
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            let waiter = Waiter::SetModel {
+                reply,
+                prev_model,
+                prev_sub_provider,
+                _cancel_timer: cancel_tx,
+            };
+            let generation = self.generation;
+            match self.send_command(raw, info, waiter, Some(COMMAND_TIMEOUT)) {
+                Ok(id) => {
+                    let inbox = self.inbox.clone();
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = cancel_rx => {}
+                            () = tokio::time::sleep(COMMAND_TIMEOUT) => {
+                                let _ = inbox.send(Msg::StockTimeout { generation, id });
+                            }
+                        }
+                    });
+                }
+                Err(Waiter::SetModel {
+                    reply,
+                    prev_model,
+                    prev_sub_provider,
+                    ..
+                }) => {
+                    self.agent.model = prev_model;
+                    self.agent.sub_provider = prev_sub_provider;
+                    let _ = reply.send(Err(disconnected()));
+                }
+                Err(_) => {}
+            }
+            return;
         }
         if switched {
             self.set_status("asleep", Detail::default());
         }
-        Ok(())
+        let _ = reply.send(Ok(()));
     }
 
     fn command(&mut self, command: Command) {
@@ -1718,24 +1786,28 @@ impl Lane {
         false
     }
 
+    fn enforce_explicit_account_binding(&self) -> bool {
+        #[cfg(not(test))]
+        {
+            true
+        }
+        #[cfg(test)]
+        {
+            self.accounts_override.is_some()
+        }
+    }
+
     fn start(&mut self) {
         if self.disposed || self.quit {
             return;
         }
-        // Zero-auto-login guard: when a profile is configured and this lane has no bound accountId
-        // and no enabled account exists for its target backend (e.g. 0 accounts on fresh install),
-        // refuse to auto-spawn stock OMP against host ~/.omp or an unbound backend.
+        // Zero-auto-login & explicit-account-binding guard (fail closed BEFORE and AFTER profile init):
+        // An unspecified tab (`account_id: None`) MUST NOT auto-spawn stock OMP against host ~/.omp
+        // or launch a backend without an explicit registered account binding, even when OMP accounts
+        // exist in the store.
         if self.agent.account_id.is_none() {
             let has_custom_registry = !self.agent.is_omp() && self.agent.registry.is_some();
-            let target_backend = self.agent.backend;
-            let blocked = if let Some(reg) = &self.accounts_override {
-                !has_custom_registry && !reg.has_enabled_account_for(target_backend)
-            } else if crate::accounts::is_profile_configured() {
-                !has_custom_registry && !crate::accounts::has_enabled_account_for(target_backend)
-            } else {
-                false
-            };
-            if blocked {
+            if !has_custom_registry && self.enforce_explicit_account_binding() {
                 self.set_status("error", Detail::needs_account());
                 return;
             }
@@ -2357,50 +2429,51 @@ impl Lane {
                 }
                 // Apply isolated OMP account environment (PI_CODING_AGENT_DIR / OMP_AGENT_DIR)
                 // and scrub ambient host auth env vars so isolated OMP accounts never leak host auth.
-                if self.agent.is_omp()
-                    && let Some(account_id) = self.agent.account_id.as_deref()
-                {
-                    let resolved = if let Some(reg) = &self.accounts_override {
-                        Some(reg.resolve_session(account_id))
-                    } else if crate::accounts::is_profile_configured()
-                        || crate::accounts::get_registered_account(account_id).is_some()
-                    {
-                        Some(crate::accounts::resolve_session_isolation(account_id))
-                    } else {
-                        None
-                    };
-                    let iso_env = match resolved {
-                        Some(Ok(res)) => {
-                            if res.backend != BackendId::Omp {
+                // Fail closed both before and after profile init: never launch unbound host OMP or
+                // accept an unregistered/disabled account_id.
+                if self.agent.is_omp() {
+                    if let Some(account_id) = self.agent.account_id.as_deref() {
+                        let resolved = if let Some(reg) = &self.accounts_override {
+                            reg.resolve_session(account_id)
+                        } else {
+                            crate::accounts::resolve_session_isolation(account_id)
+                        };
+                        let iso_env = match resolved {
+                            Ok(res) => {
+                                if res.backend != BackendId::Omp {
+                                    self.release_slot = None;
+                                    self.set_status(
+                                        "error",
+                                        Detail::message(format!(
+                                            "Account `{account_id}` belongs to backend `{}` (expected `omp`).",
+                                            res.backend
+                                        )),
+                                    );
+                                    return;
+                                }
+                                res.isolated_env
+                            }
+                            Err(err) => {
                                 self.release_slot = None;
-                                self.set_status(
-                                    "error",
-                                    Detail::message(format!(
-                                        "Account `{account_id}` belongs to backend `{}` (expected `omp`).",
-                                        res.backend
-                                    )),
-                                );
+                                self.set_status("error", Detail::message(err));
                                 return;
                             }
-                            res.isolated_env
+                        };
+                        let isolated_dir = iso_env
+                            .get("PI_CODING_AGENT_DIR")
+                            .or_else(|| iso_env.get("OMP_AGENT_DIR"))
+                            .cloned();
+                        if let Some(dir) = isolated_dir {
+                            for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
+                                start.env.remove(*key);
+                            }
+                            start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
+                            start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
                         }
-                        Some(Err(err)) => {
-                            self.release_slot = None;
-                            self.set_status("error", Detail::message(err));
-                            return;
-                        }
-                        None => self.agent.isolated_env.clone(),
-                    };
-                    let isolated_dir = iso_env
-                        .get("PI_CODING_AGENT_DIR")
-                        .or_else(|| iso_env.get("OMP_AGENT_DIR"))
-                        .cloned();
-                    if let Some(dir) = isolated_dir {
-                        for key in crate::agent::backends::detect::AMBIENT_AUTH_ENV_VARS {
-                            start.env.remove(*key);
-                        }
-                        start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
-                        start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
+                    } else if self.enforce_explicit_account_binding() {
+                        self.release_slot = None;
+                        self.set_status("error", Detail::needs_account());
+                        return;
                     }
                 }
                 self.host_tools = host_tools;
@@ -2922,16 +2995,36 @@ impl Lane {
         }
     }
 
-    fn expire_queue(pending: Pending) {
-        if let Waiter::Queue { reply, .. } = pending.waiter {
-            let _ = reply.send(Err(Fault::new(
-                "queue_error",
-                format!(
-                    "RPC timeout ({}ms): {}",
-                    QUEUE_STOCK_TIMEOUT.as_millis(),
-                    pending.command.ty
-                ),
-            )));
+    fn expire_pending(&mut self, pending: Pending) {
+        match pending.waiter {
+            Waiter::Queue { reply, .. } => {
+                let _ = reply.send(Err(Fault::new(
+                    "queue_error",
+                    format!(
+                        "RPC timeout ({}ms): {}",
+                        QUEUE_STOCK_TIMEOUT.as_millis(),
+                        pending.command.ty
+                    ),
+                )));
+            }
+            Waiter::SetModel {
+                reply,
+                prev_model,
+                prev_sub_provider,
+                ..
+            } => {
+                self.agent.model = prev_model;
+                self.agent.sub_provider = prev_sub_provider;
+                let _ = reply.send(Err(Fault::new(
+                    "timeout",
+                    format!(
+                        "RPC timeout ({}ms): {}",
+                        COMMAND_TIMEOUT.as_millis(),
+                        pending.command.ty
+                    ),
+                )));
+            }
+            _ => {}
         }
     }
 
@@ -3128,7 +3221,8 @@ impl Lane {
         let abandoned =
             matches!(&running.pending[at].waiter, Waiter::Caller(_, reply) if reply.is_closed());
         if expired || abandoned {
-            Self::expire_queue(running.pending.remove(at));
+            let removed = running.pending.remove(at);
+            self.expire_pending(removed);
             return guest_state::unclaimed_reference(&text);
         }
         let pending = running.pending.remove(at);
@@ -3141,6 +3235,16 @@ impl Lane {
                         let _ = reply.send(Err(fault.clone()));
                     }
                     Waiter::Queue { reply, .. } => {
+                        let _ = reply.send(Err(fault.clone()));
+                    }
+                    Waiter::SetModel {
+                        reply,
+                        prev_model,
+                        prev_sub_provider,
+                        ..
+                    } => {
+                        self.agent.model = prev_model;
+                        self.agent.sub_provider = prev_sub_provider;
                         let _ = reply.send(Err(fault.clone()));
                     }
                     _ => {}
@@ -3188,6 +3292,32 @@ impl Lane {
                     self.check_bot_bridge(r.spawn_id, BotCheck::Start(generation));
                 } else {
                     self.after_answered(generation);
+                }
+            }
+            Waiter::SetModel {
+                reply,
+                prev_model,
+                prev_sub_provider,
+                ..
+            } => {
+                let parsed: Option<Value> = serde_json::from_str(&text).ok();
+                let ok = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("success"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if ok {
+                    let _ = reply.send(Ok(()));
+                } else {
+                    self.agent.model = prev_model;
+                    self.agent.sub_provider = prev_sub_provider;
+                    let msg = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Stock OMP rejected set_model")
+                        .to_owned();
+                    let _ = reply.send(Err(Fault::new("set_model_failed", msg)));
                 }
             }
             Waiter::Ignore => {}
@@ -3821,8 +3951,21 @@ impl Lane {
                 now_ms(),
             );
             for pending in running.pending.drain(..) {
-                if let Waiter::Caller(_, reply) = pending.waiter {
-                    let _ = reply.send(Err(disconnected()));
+                match pending.waiter {
+                    Waiter::Caller(_, reply) => {
+                        let _ = reply.send(Err(disconnected()));
+                    }
+                    Waiter::SetModel {
+                        reply,
+                        prev_model,
+                        prev_sub_provider,
+                        ..
+                    } => {
+                        self.agent.model = prev_model;
+                        self.agent.sub_provider = prev_sub_provider;
+                        let _ = reply.send(Err(disconnected()));
+                    }
+                    _ => {}
                 }
             }
             running.bridge.close();

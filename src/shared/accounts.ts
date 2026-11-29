@@ -64,6 +64,7 @@ export const RegisteredAccountSchema = z.object({
 	createdAtMs: z.number(),
 	updatedAtMs: z.number(),
 	lastVerifiedAtMs: z.optional(z.nullable(z.number())),
+	pendingAuthUrl: z.optional(z.nullable(z.string())),
 });
 export type RegisteredAccount = z.infer<typeof RegisteredAccountSchema>;
 
@@ -109,6 +110,7 @@ export interface AccountsAddCliCancelRequest {
 
 export interface AccountsAddCliCancelResponse {
 	ok: boolean;
+	error?: string | null;
 }
 
 export interface AccountsAddApiRequest {

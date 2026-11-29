@@ -1519,13 +1519,16 @@ impl AgentBackend {
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned)
                     .or_else(|| self.model.clone());
-                input.sub_provider = parsed
-                    .get("subProvider")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| self.sub_provider.clone());
+                let effective_sub_provider = if let Some(val) = parsed.get("subProvider") {
+                    val.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                } else {
+                    self.sub_provider.clone()
+                };
+                input.sub_provider = effective_sub_provider.clone();
+                input.sub_provider_override = Some(effective_sub_provider);
                 let reply = reply.take();
                 tokio::spawn(async move {
                     let guard = session.lock().await;
@@ -1619,13 +1622,16 @@ impl AgentBackend {
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned)
                     .or_else(|| self.model.clone());
-                input.sub_provider = parsed
-                    .get("subProvider")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| self.sub_provider.clone());
+                let effective_sub_provider = if let Some(val) = parsed.get("subProvider") {
+                    val.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                } else {
+                    self.sub_provider.clone()
+                };
+                input.sub_provider = effective_sub_provider.clone();
+                input.sub_provider_override = Some(effective_sub_provider);
                 let turn_state = Arc::clone(&self.turn_state);
                 let expected_turn_gen = self.current_turn_gen();
                 let preallocated_fallback = if !supports_mid_turn_steer {

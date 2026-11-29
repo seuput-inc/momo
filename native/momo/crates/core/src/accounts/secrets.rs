@@ -27,12 +27,14 @@ const KEY_LEN: usize = 32;
 /// Encrypted secret vault rooted under `<userData>/accounts/.vault`.
 #[derive(Debug, Clone)]
 pub struct SecretVault {
+    user_data: PathBuf,
     vault_dir: PathBuf,
 }
 
 impl SecretVault {
     pub fn in_user_data(user_data: &Path) -> Self {
         Self {
+            user_data: user_data.to_path_buf(),
             vault_dir: user_data.join("accounts").join(VAULT_DIR_NAME),
         }
     }
@@ -64,7 +66,23 @@ impl SecretVault {
         self.vault_dir.join(KEY_FILE_NAME)
     }
 
+    /// Verifies that `<userData>/accounts` and `<userData>/accounts/.vault` contain no symlinks
+    /// and remain strictly contained under `<userData>/accounts` BEFORE any read or write.
+    fn verify_vault_ancestors(&self) -> Result<(), String> {
+        super::store::verify_no_symlink_escape(&self.user_data, &self.vault_dir)?;
+        if let Ok(meta) = fs::symlink_metadata(&self.vault_dir) {
+            if meta.file_type().is_symlink() {
+                return Err("refusing to use symlinked vault directory".to_owned());
+            }
+            if !meta.is_dir() {
+                return Err("vault path exists and is not a directory".to_owned());
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_vault_dir(&self) -> Result<(), String> {
+        self.verify_vault_ancestors()?;
         if let Ok(meta) = fs::symlink_metadata(&self.vault_dir) {
             if meta.file_type().is_symlink() {
                 return Err("refusing to use symlinked vault directory".to_owned());
@@ -88,10 +106,11 @@ impl SecretVault {
             fs::create_dir_all(&self.vault_dir)
                 .map_err(|err| format!("failed to create vault directory: {err}"))?;
         }
-        Ok(())
+        self.verify_vault_ancestors()
     }
 
     fn load_or_create_key(&self) -> Result<[u8; KEY_LEN], String> {
+        self.verify_vault_ancestors()?;
         let path = self.key_path();
         if let Ok(meta) = fs::symlink_metadata(&path)
             && meta.file_type().is_symlink()
@@ -116,6 +135,18 @@ impl SecretVault {
             .map_err(|err| format!("failed to generate vault master key: {err}"))?;
         let encoded = encode_master_key(&raw_key)?;
 
+        // Write the fully encoded master key to a unique `0600` sibling temp file and sync_all
+        // BEFORE atomically publishing to `master.key` via `hard_link`. That guarantees:
+        // 1. Concurrent readers NEVER observe an empty or partially-written `master.key`.
+        // 2. Mid-write failures NEVER leave a corrupt `master.key` behind.
+        // 3. Concurrent first-run creators NEVER overwrite an existing `master.key` (`AlreadyExists`).
+        let mut nonce = [0u8; 8];
+        crate::sys::random(&mut nonce)
+            .map_err(|err| format!("failed to generate temp master key name: {err}"))?;
+        let tmp_path = self
+            .vault_dir
+            .join(format!(".{KEY_FILE_NAME}.{}.tmp", crate::hex(&nonce)));
+
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -123,26 +154,45 @@ impl SecretVault {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        match opts.open(&path) {
-            Ok(mut file) => {
-                file.write_all(&encoded)
-                    .map_err(|err| format!("failed to write vault master key: {err}"))?;
-                file.sync_all()
-                    .map_err(|err| format!("failed to sync vault master key: {err}"))?;
-                Ok(raw_key)
-            }
-            // Concurrent first-run race: another caller exclusively created `master.key` first.
+        let write_result = (|| -> Result<(), String> {
+            let mut file = opts
+                .open(&tmp_path)
+                .map_err(|err| format!("failed to create temp vault master key: {err}"))?;
+            file.write_all(&encoded)
+                .map_err(|err| format!("failed to write temp vault master key: {err}"))?;
+            file.sync_all()
+                .map_err(|err| format!("failed to sync temp vault master key: {err}"))?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        let publish = fs::hard_link(&tmp_path, &path);
+        let _ = fs::remove_file(&tmp_path);
+
+        match publish {
+            Ok(()) => Ok(raw_key),
+            // Concurrent first-run race: another caller atomically published `master.key` first.
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.verify_vault_ancestors()?;
+                if let Ok(meta) = fs::symlink_metadata(&path)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err("refusing to follow symlinked vault master key".to_owned());
+                }
                 let bytes = fs::read(&path).map_err(|read_err| {
                     format!("failed to read concurrently created vault master key: {read_err}")
                 })?;
                 decode_master_key(&bytes)
             }
-            Err(err) => Err(format!("failed to create vault master key: {err}")),
+            Err(err) => Err(format!("failed to publish vault master key: {err}")),
         }
     }
 
     fn load_existing_key(&self) -> Result<Option<[u8; KEY_LEN]>, String> {
+        self.verify_vault_ancestors()?;
         let path = self.key_path();
         if let Ok(meta) = fs::symlink_metadata(&path)
             && meta.file_type().is_symlink()
@@ -158,7 +208,13 @@ impl SecretVault {
 
     /// Encrypts and atomically persists `secret` under `secret_ref` with `0600` file permissions.
     pub fn store(&self, secret_ref: &str, secret: &str) -> Result<(), String> {
+        self.verify_vault_ancestors()?;
         let path = self.secret_path(secret_ref)?;
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to overwrite symlinked vault secret".to_owned());
+        }
         let key = self.load_or_create_key()?;
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|_| "vault cipher initialization failed".to_owned())?;
@@ -180,7 +236,13 @@ impl SecretVault {
 
     /// Reads and decrypts the secret for `secret_ref`, returning `Ok(None)` when absent.
     pub fn load(&self, secret_ref: &str) -> Result<Option<String>, String> {
+        self.verify_vault_ancestors()?;
         let path = self.secret_path(secret_ref)?;
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to follow symlinked vault secret".to_owned());
+        }
         let blob = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -219,7 +281,13 @@ impl SecretVault {
 
     /// Removes the encrypted secret file for `secret_ref` (no-op if already absent).
     pub fn remove(&self, secret_ref: &str) -> Result<(), String> {
+        self.verify_vault_ancestors()?;
         let path = self.secret_path(secret_ref)?;
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err("refusing to delete symlinked vault secret".to_owned());
+        }
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -490,15 +490,7 @@ pub fn build_http_request_with_sub_provider(
         .filter(|m| !m.is_empty())
         .or_else(|| spec.model.as_deref().filter(|m| !m.is_empty()))
         .unwrap_or_else(|| default_model(provider));
-    let effective_sub_provider = sub_provider
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            spec.sub_provider
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
+    let effective_sub_provider = sub_provider.map(str::trim).filter(|s| !s.is_empty());
     let max_tokens = spec
         .api_config
         .as_ref()
@@ -1851,11 +1843,14 @@ impl AgentAdapter for DirectApiAdapter {
                 input.attachments.clone(),
             ))?;
 
-            let effective_sub_provider = input
-                .sub_provider
-                .as_deref()
-                .or(runtime.spec.sub_provider.as_deref())
-                .map(str::to_owned);
+            let effective_sub_provider = match &input.sub_provider_override {
+                Some(explicit) => explicit.clone(),
+                None => input
+                    .sub_provider
+                    .as_deref()
+                    .or(runtime.spec.sub_provider.as_deref())
+                    .map(str::to_owned),
+            };
             let initial_req = build_http_request_with_sub_provider(
                 provider,
                 &runtime.spec,

@@ -119,6 +119,9 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			setStep("configure");
 			return;
 		}
+		if (matched?.pendingAuthUrl && matched.pendingAuthUrl !== pendingLogin.authUrl) {
+			setPendingLogin(prev => (prev ? { ...prev, authUrl: matched.pendingAuthUrl ?? prev.authUrl } : prev));
+		}
 		const timer = setInterval(() => {
 			void loadAccounts(true);
 		}, 1500);

@@ -437,23 +437,51 @@ impl AccountRegistry {
             .or_else(detect_host_home_dir)
     }
 
+    fn active_pending_auth_urls(&self) -> HashMap<String, String> {
+        let pending = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut out = HashMap::new();
+        for entry in pending.values() {
+            if let Some(url) = entry
+                .auth_url
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+            {
+                out.insert(entry.account_id.clone(), url);
+            }
+        }
+        out
+    }
+
     /// Lists all registered accounts. NEVER auto-populates on a fresh install and fails closed
     /// on corrupt `accounts.json` (never silently treating it as empty).
     pub fn list(&self) -> Result<AccountsListResponse, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_accounts_loaded(&mut guard)?;
-        Ok(AccountsListResponse {
-            accounts: guard
+        let (mut accounts, revision) = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.ensure_accounts_loaded(&mut guard)?;
+            let accounts: Vec<RegisteredAccount> = guard
                 .accounts_doc
                 .accounts
                 .iter()
                 .map(StoredAccount::to_wire)
-                .collect(),
-            revision: guard.accounts_doc.revision,
-        })
+                .collect();
+            (accounts, guard.accounts_doc.revision)
+        };
+        let pending_urls = self.active_pending_auth_urls();
+        if !pending_urls.is_empty() {
+            for acct in &mut accounts {
+                if let Some(url) = pending_urls.get(&acct.id) {
+                    acct.pending_auth_url = Some(url.clone());
+                }
+            }
+        }
+        Ok(AccountsListResponse { accounts, revision })
     }
 
     /// Passive wizard-only host environment probe. NEVER writes to `accounts.json` or registers accounts.
@@ -504,17 +532,23 @@ impl AccountRegistry {
 
     /// Looks up a single registered account by ID (wire representation).
     pub fn get_account(&self, id: &str) -> Option<RegisteredAccount> {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.ensure_accounts_loaded(&mut guard).ok()?;
-        guard
-            .accounts_doc
-            .accounts
-            .iter()
-            .find(|acct| acct.id == id)
-            .map(StoredAccount::to_wire)
+        let mut acct = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.ensure_accounts_loaded(&mut guard).ok()?;
+            guard
+                .accounts_doc
+                .accounts
+                .iter()
+                .find(|acct| acct.id == id)
+                .map(StoredAccount::to_wire)?
+        };
+        if let Some(url) = self.active_pending_auth_urls().remove(&acct.id) {
+            acct.pending_auth_url = Some(url);
+        }
+        Some(acct)
     }
 
     /// Resolves decrypted API key for a registered enabled Direct API account (never reads ambient env).
@@ -665,6 +699,40 @@ impl AccountRegistry {
             isolated_env,
             custom_base_url: stored.custom_base_url,
         })
+    }
+
+    /// Test-only helper to register a synthetic pending login for deterministic reap-timeout and
+    /// late-arriving `pendingAuthUrl` verification.
+    #[cfg(test)]
+    pub(crate) fn insert_pending_login_for_test(
+        &self,
+        login_id: &str,
+        account_id: &str,
+        account_dir: PathBuf,
+        staging_dir: Option<PathBuf>,
+        initial_auth_url: Option<String>,
+    ) -> (
+        tokio::sync::watch::Sender<bool>,
+        Arc<StdMutex<Option<String>>>,
+    ) {
+        let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
+        let (exit_tx, exit_rx) = tokio::sync::watch::channel(false);
+        let auth_url = Arc::new(StdMutex::new(initial_auth_url));
+        self.pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                login_id.to_owned(),
+                PendingCliLogin {
+                    account_id: account_id.to_owned(),
+                    account_dir,
+                    staging_dir,
+                    cancel_tx: Some(cancel_tx),
+                    exit_rx,
+                    auth_url: Arc::clone(&auth_url),
+                },
+            );
+        (exit_tx, auth_url)
     }
 
     /// Returns any captured (including late-arriving >1.2s) auth URL for an active CLI login.
@@ -1063,6 +1131,9 @@ impl AccountRegistry {
                                         if let Some(tx) = url_sender.take() {
                                             let _ = tx.send(Some(url));
                                         }
+                                        // Push live update so late-arriving (>1.2 s) OAuth URLs
+                                        // reach `AddAccountModal` via `accounts:changed` immediately.
+                                        super::ipc::notify_accounts_changed(&registry, None, None);
                                         url_stream_open = false;
                                     }
                                     None => {
@@ -1181,7 +1252,20 @@ impl AccountRegistry {
 
     /// Cancels an in-flight CLI login, waiting for the child process to exit & be reaped BEFORE
     /// cleaning up `.reauth-login` or unverified account files (avoiding late credential-write races).
+    ///
+    /// Fails closed if child termination is not confirmed within the reap timeout (leaving disk
+    /// untouched so a still-running login process cannot race with directory deletion) or if cleanup
+    /// fails.
     pub async fn add_cli_cancel(&self, login_id: &str) -> AddCliCancelResponse {
+        self.add_cli_cancel_with_timeout(login_id, Duration::from_secs(5))
+            .await
+    }
+
+    pub(crate) async fn add_cli_cancel_with_timeout(
+        &self,
+        login_id: &str,
+        reap_timeout: Duration,
+    ) -> AddCliCancelResponse {
         let pending = {
             let mut map = self
                 .pending_logins
@@ -1190,38 +1274,87 @@ impl AccountRegistry {
             map.remove(login_id)
         };
         let Some(mut entry) = pending else {
-            return AddCliCancelResponse { ok: false };
+            return AddCliCancelResponse {
+                ok: false,
+                error: Some("login session not found".to_owned()),
+            };
         };
         if let Some(tx) = entry.cancel_tx.take() {
             let _ = tx.send(());
         }
         // Wait for the child process tree to terminate and be reaped BEFORE touching disk!
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            entry.exit_rx.wait_for(|exited| *exited),
-        )
-        .await;
+        let exit_confirmed = matches!(
+            tokio::time::timeout(reap_timeout, entry.exit_rx.wait_for(|exited| *exited)).await,
+            Ok(Ok(_))
+        );
+        if !exit_confirmed {
+            // Re-register entry so callers can observe or retry cancel; NEVER delete a directory
+            // while the login child process may still be alive and writing to it!
+            self.pending_logins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(login_id.to_owned(), entry);
+            return AddCliCancelResponse {
+                ok: false,
+                error: Some(
+                    "timed out waiting for CLI login process to exit; directory left untouched"
+                        .to_owned(),
+                ),
+            };
+        }
 
         // Remove `.reauth-login` staging dir without disturbing committed account files.
-        if let Some(stage) = &entry.staging_dir
-            && verify_no_symlink_escape(&self.user_data, stage).is_ok()
-            && stage.exists()
-        {
-            let _ = fs::remove_dir_all(stage);
+        if let Some(stage) = &entry.staging_dir {
+            if let Err(err) = verify_no_symlink_escape(&self.user_data, stage) {
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: Some(err),
+                };
+            }
+            if stage.exists()
+                && let Err(err) = fs::remove_dir_all(stage)
+            {
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: Some(format!("failed to remove login staging directory: {err}")),
+                };
+            }
         }
         // If this account was freshly created and never completed auth, clean up its unverified record.
         let should_cleanup = self
             .get_account(&entry.account_id)
             .is_some_and(|a| a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready);
         if should_cleanup {
-            let _ = self.remove(&entry.account_id);
-            if verify_no_symlink_escape(&self.user_data, &entry.account_dir).is_ok()
-                && entry.account_dir.exists()
+            let rm = self.remove(&entry.account_id);
+            if !rm.ok {
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: rm
+                        .error
+                        .or_else(|| Some("failed to remove unverified account".to_owned())),
+                };
+            }
+            if let Err(err) = verify_no_symlink_escape(&self.user_data, &entry.account_dir) {
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: Some(err),
+                };
+            }
+            if entry.account_dir.exists()
+                && let Err(err) = fs::remove_dir_all(&entry.account_dir)
             {
-                let _ = fs::remove_dir_all(&entry.account_dir);
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: Some(format!(
+                        "failed to remove unverified account directory: {err}"
+                    )),
+                };
             }
         }
-        AddCliCancelResponse { ok: true }
+        AddCliCancelResponse {
+            ok: true,
+            error: None,
+        }
     }
 
     /// Registers a Direct API account, storing its `apiKey` ONLY in the encrypted `0600` vault.
@@ -1691,33 +1824,8 @@ impl AccountRegistry {
             None
         };
 
-        // 2. Delete encrypted secret from vault and surface any error (never silently leak secrets).
-        if let Some(sref) = removed.storage_spec.secret_ref()
-            && let Err(err) = self.vault.remove(sref)
-        {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(redact_secrets(&err)),
-            };
-        }
-
-        // 3. Delete isolated profile dir (strictly verified under `<userData>/accounts/`) and surface any error.
-        if let Some(dir) = &verified_dir
-            && dir.exists()
-            && let Err(err) = fs::remove_dir_all(dir)
-        {
-            return RemoveAccountResponse {
-                ok: false,
-                cleared_roles: Vec::new(),
-                error: Some(format!(
-                    "failed to delete isolated account directory: {err}"
-                )),
-            };
-        }
-
-        // 4. Persist cleared orchestration refs FIRST so a mid-remove failure can never leave
-        // unrecoverable dangling role references pointing at a deleted account!
+        // 2. Persist cleared orchestration refs FIRST so a metadata save failure can NEVER leave
+        // an existing account whose vault secret or isolated profile directory was already wiped!
         let prev_orch = guard.orchestration_doc.clone();
         let mut next_orch = prev_orch.clone();
         let cleared_roles = clear_dangling_account_refs(&mut next_orch.config, id);
@@ -1733,7 +1841,8 @@ impl AccountRegistry {
             }
         }
 
-        // 5. Persist updated `accounts.json`; if this fails, restore prior `orchestration.json` best-effort.
+        // 3. Persist updated `accounts.json` BEFORE destroying credentials or profile directory;
+        // if this fails, restore prior `orchestration.json` best-effort and leave credentials intact.
         let mut next_accounts = guard.accounts_doc.clone();
         next_accounts.accounts.remove(pos);
         next_accounts.revision = next_accounts.revision.saturating_add(1);
@@ -1750,6 +1859,32 @@ impl AccountRegistry {
         guard.accounts_doc = next_accounts;
         if orch_changed {
             guard.orchestration_doc = next_orch;
+        }
+
+        // 4. Now that metadata removal is durably committed, delete encrypted secret from vault
+        // and isolated profile dir (strictly verified under `<userData>/accounts/`). Surface any
+        // cleanup error so callers never assume secrets were wiped if removal failed.
+        if let Some(sref) = removed.storage_spec.secret_ref()
+            && let Err(err) = self.vault.remove(sref)
+        {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles,
+                error: Some(redact_secrets(&err)),
+            };
+        }
+
+        if let Some(dir) = &verified_dir
+            && dir.exists()
+            && let Err(err) = fs::remove_dir_all(dir)
+        {
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles,
+                error: Some(format!(
+                    "failed to delete isolated account directory: {err}"
+                )),
+            };
         }
 
         RemoveAccountResponse {
@@ -1873,10 +2008,39 @@ impl AccountRegistry {
     }
 }
 
+/// Strips userinfo, query parameters, and URL fragments from any legacy persisted `customBaseUrl`
+/// so previously stored URLs carrying embedded credentials or tokens can never leak via
+/// `accounts:list` or `accounts:changed`.
+pub fn sanitize_stored_custom_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let cleaned = parsed.to_string();
+    Some(cleaned.trim_end_matches('/').to_owned())
+}
+
 fn read_accounts_doc(path: &Path) -> Result<AccountsDocument, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|err| format!("corrupt accounts.json (refusing to overwrite): {err}")),
+        Ok(bytes) => {
+            let mut doc: AccountsDocument = serde_json::from_slice(&bytes)
+                .map_err(|err| format!("corrupt accounts.json (refusing to overwrite): {err}"))?;
+            for acct in &mut doc.accounts {
+                acct.custom_base_url = acct
+                    .custom_base_url
+                    .as_deref()
+                    .and_then(sanitize_stored_custom_base_url);
+            }
+            Ok(doc)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AccountsDocument::default()),
         Err(err) => Err(format!(
             "failed to read accounts.json (refusing to overwrite): {err}"
@@ -1957,6 +2121,21 @@ fn detect_host_home_dir() -> Option<PathBuf> {
 }
 
 fn copy_file_0600(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let src_meta = fs::symlink_metadata(src)?;
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to copy symlink or non-regular file",
+        ));
+    }
+    if let Ok(dst_meta) = fs::symlink_metadata(dst)
+        && dst_meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to overwrite symlinked destination file",
+        ));
+    }
     let bytes = fs::read(src)?;
     write_atomic_if(dst, &bytes, Some(0o600), 0o700, &|| true)
         .map_err(|fault| std::io::Error::other(fault.message))?;
@@ -1990,13 +2169,19 @@ fn import_host_cli_credentials(
             }
             for name in [".credentials.json", "credentials.json"] {
                 let src = host_claude.join(name);
-                if src.is_file() && copy_file_0600(&src, &isolated_dir.join(name)).is_ok() {
+                let dst = isolated_dir.join(name);
+                if src.is_file()
+                    && copy_file_0600(&src, &dst).is_ok()
+                    && claude_credentials_file_has_auth_proof(&dst)
+                {
                     imported_auth = true;
                 }
             }
             let legacy = home.join(".claude.json");
+            let legacy_dst = isolated_dir.join(".claude.json");
             if legacy.is_file()
-                && copy_file_0600(&legacy, &isolated_dir.join(".claude.json")).is_ok()
+                && copy_file_0600(&legacy, &legacy_dst).is_ok()
+                && claude_json_has_auth_proof(&legacy_dst)
             {
                 imported_auth = true;
             }
@@ -2044,12 +2229,52 @@ fn import_host_cli_credentials(
     }
 }
 
+fn non_empty_str_field(val: &serde_json::Value, key: &str) -> bool {
+    val.get(key)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Checks whether a Claude Code `.credentials.json` / `credentials.json` file contains an actual
+/// non-empty OAuth token or API/session credential (not an empty or config-only JSON object).
+fn claude_credentials_file_has_auth_proof(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    if let Some(oauth) = val.get("claudeAiOauth")
+        && (non_empty_str_field(oauth, "accessToken") || non_empty_str_field(oauth, "refreshToken"))
+    {
+        return true;
+    }
+    if let Some(acct) = val.get("oauthAccount")
+        && (non_empty_str_field(acct, "accountUuid")
+            || non_empty_str_field(acct, "emailAddress")
+            || non_empty_str_field(acct, "organizationUuid"))
+    {
+        return true;
+    }
+    non_empty_str_field(&val, "accessToken")
+        || non_empty_str_field(&val, "refreshToken")
+        || non_empty_str_field(&val, "sessionKey")
+        || non_empty_str_field(&val, "apiKey")
+        || non_empty_str_field(&val, "primaryApiKey")
+}
+
+/// Checks whether `.claude.json` carries actual auth/session proof (OAuth account, OAuth tokens,
+/// session key, or API key) rather than first-launch config-only fields like `numStartups` or theme.
+fn claude_json_has_auth_proof(path: &Path) -> bool {
+    claude_credentials_file_has_auth_proof(path)
+}
+
 fn has_cli_auth_artifacts(cli: ProviderCliKind, dir: &Path) -> bool {
     match cli {
         ProviderCliKind::ClaudeCode => {
-            dir.join(".credentials.json").is_file()
-                || dir.join("credentials.json").is_file()
-                || dir.join(".claude.json").is_file()
+            claude_credentials_file_has_auth_proof(&dir.join(".credentials.json"))
+                || claude_credentials_file_has_auth_proof(&dir.join("credentials.json"))
+                || claude_json_has_auth_proof(&dir.join(".claude.json"))
         }
         ProviderCliKind::Codex => dir.join("auth.json").is_file(),
         ProviderCliKind::Antigravity => {
@@ -2060,16 +2285,54 @@ fn has_cli_auth_artifacts(cli: ProviderCliKind, dir: &Path) -> bool {
 }
 
 /// Promotes completed `.reauth-login` artifacts into the committed isolated account dir
-/// and removes the staging dir.
-fn promote_reauth_staging(staging_dir: &Path, account_dir: &Path) -> std::io::Result<()> {
-    let entries = fs::read_dir(staging_dir)?;
-    for entry in entries.flatten() {
+/// and removes the staging dir. Uses `symlink_metadata` (lstat) on every entry so a symlink
+/// dropped inside `.reauth-login` can NEVER exfiltrate host files or overwrite symlinked targets.
+pub(super) fn promote_reauth_staging(
+    staging_dir: &Path,
+    account_dir: &Path,
+) -> std::io::Result<()> {
+    let stage_meta = fs::symlink_metadata(staging_dir)?;
+    if stage_meta.file_type().is_symlink() || !stage_meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to promote symlinked reauth staging directory",
+        ));
+    }
+    let acct_meta = fs::symlink_metadata(account_dir)?;
+    if acct_meta.file_type().is_symlink() || !acct_meta.file_type().is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to promote into symlinked account directory",
+        ));
+    }
+    let mut files_to_copy = Vec::new();
+    for entry in fs::read_dir(staging_dir)? {
+        let entry = entry?;
         let path = entry.path();
-        if path.is_file()
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to promote symlink from reauth staging",
+            ));
+        }
+        if meta.file_type().is_file()
             && let Some(name) = path.file_name()
         {
-            copy_file_0600(&path, &account_dir.join(name))?;
+            let dst = account_dir.join(name);
+            if let Ok(dst_meta) = fs::symlink_metadata(&dst)
+                && dst_meta.file_type().is_symlink()
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "refusing to overwrite symlinked file in account directory",
+                ));
+            }
+            files_to_copy.push((path, dst));
         }
+    }
+    for (src, dst) in files_to_copy {
+        copy_file_0600(&src, &dst)?;
     }
     let _ = fs::remove_dir_all(staging_dir);
     Ok(())

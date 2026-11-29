@@ -474,6 +474,10 @@ pub struct TurnInput {
     pub model_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
+    /// Explicit per-turn `sub_provider` override distinguishing an intentional clear (`Some(None)`)
+    /// from an unspecified field (`None`, which inherits `SessionSpec.sub_provider`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_provider_override: Option<Option<String>>,
 }
 
 impl TurnInput {
@@ -485,6 +489,7 @@ impl TurnInput {
             attachments: Vec::new(),
             model_override: None,
             sub_provider: None,
+            sub_provider_override: None,
         }
     }
 }

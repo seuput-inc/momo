@@ -156,6 +156,7 @@ mod backend_readiness_tests {
             created_at_ms: 1,
             updated_at_ms: 1,
             last_verified_at_ms: Some(1),
+            pending_auth_url: None,
         }
     }
 

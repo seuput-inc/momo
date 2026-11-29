@@ -355,12 +355,21 @@ pub async fn apply_tab_selection(
     }
 
     let has_lane = crate::sidecar::has_live_lane(&req.tab_id);
-    let can_forward = ctx.is_some() && crate::ipc::tabs::is_connected();
+    let port_connected = crate::ipc::tabs::is_connected();
 
-    if !has_lane && !can_forward {
+    if !has_lane && !(ctx.is_some() && port_connected) {
         return SetTabSelectionResponse {
             ok: false,
             error: Some("tab_not_found".to_owned()),
+        };
+    }
+
+    // IPC callers (renderer/web windows) MUST be validated through the connected tabs port
+    // (window ownership + pool busy check) BEFORE mutating any live sidecar lane.
+    if ctx.is_some() && !port_connected {
+        return SetTabSelectionResponse {
+            ok: false,
+            error: Some("tabs_disconnected".to_owned()),
         };
     }
 
@@ -384,12 +393,10 @@ pub async fn apply_tab_selection(
 
     let mut applied = false;
 
-    // Order matters: when the tabs port (pool) is connected, verify window ownership & pool busy
-    // state via `forward_set_selection` BEFORE mutating the live sidecar lane, and propagate ANY
-    // `false` or downstream error faithfully (never returning `ok: true` on rejection!).
-    if let Some(ipc_ctx) = ctx
-        && crate::ipc::tabs::is_connected()
-    {
+    // Order matters: when an IPC caller invokes `tabs:set-selection`, ALWAYS verify window
+    // ownership & pool busy state via `forward_set_selection` BEFORE mutating the live sidecar
+    // lane, and propagate ANY `false` or downstream error faithfully.
+    if let Some(ipc_ctx) = ctx {
         let payload = json!({
             "tabId": req.tab_id,
             "accountId": resolved.account_id,

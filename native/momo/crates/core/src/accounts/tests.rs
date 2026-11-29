@@ -163,7 +163,7 @@ async fn multi_account_1_to_n_isolation_and_explicit_host_import() {
     fs::create_dir_all(host_home.path().join(".claude")).unwrap();
     fs::write(
         host_home.path().join(".claude").join(".credentials.json"),
-        r#"{"session":"host-claude"}"#,
+        r#"{"claudeAiOauth":{"accessToken":"host-claude-token"}}"#,
     )
     .unwrap();
     fs::create_dir_all(host_home.path().join(".codex")).unwrap();
@@ -1566,5 +1566,363 @@ async fn accounts_subscribe_emits_live_events_for_mutations_and_resolve_session(
             .filter(|(ev, _)| ev == "orchestration.changed")
             .count()
             >= 2
+    );
+}
+
+#[tokio::test]
+async fn codex_r2_detect_fails_closed_before_profile_init_and_unregistered_account_with_isolated_env()
+ {
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            super::set_shared_registry_for_test(None);
+        }
+    }
+
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let _cleanup = Cleanup;
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+    super::set_shared_registry_for_test(Some(reg));
+
+    // Item 2: Unregistered account_id MUST fail closed even when caller supplies a valid isolated_env
+    // and even before profile init!
+    let mut spec = SessionSpec::new("r2-unreg", profile.path());
+    spec.account_id = Some("acc_not_registered".to_owned());
+    spec.isolated_env.insert(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        profile.path().join("fake").to_string_lossy().into_owned(),
+    );
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            &spec,
+        )
+        .is_err()
+    );
+
+    // Item 2: Unbound Provider CLI / OMP launch without account_id MUST fail closed under production policy!
+    let unbound = SessionSpec::new("r2-unbound", profile.path());
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env_with_policy(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            &unbound,
+            true,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::agent::backends::detect::resolve_effective_cli_env_with_policy(
+            BackendId::Omp,
+            &unbound,
+            true,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn codex_r2_vault_atomic_publish_and_remove_preserves_secret_on_metadata_save_failure() {
+    // Item 4: Atomic master key creation leaves no `.master.key.*.tmp` files and concurrent
+    // store/load share the exact same key.
+    let profile = tempfile::tempdir().unwrap();
+    let vault = SecretVault::in_user_data(profile.path());
+    vault.store("sec_a", "alpha-secret").unwrap();
+    vault.store("sec_b", "beta-secret").unwrap();
+    assert_eq!(
+        vault.load("sec_a").unwrap().as_deref(),
+        Some("alpha-secret")
+    );
+    assert_eq!(vault.load("sec_b").unwrap().as_deref(), Some("beta-secret"));
+    let leftover_tmps: Vec<_> = fs::read_dir(vault.vault_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "leftover temp master key files found"
+    );
+
+    // Item 5: If persisting `accounts.json` fails during `remove()`, the account's vault secret
+    // MUST remain intact (metadata persisted BEFORE destroying credentials/profile dir).
+    let reg = AccountRegistry::new(profile.path());
+    let added = reg.add_api(AddApiRequest {
+        backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
+        label: "Keep Secret On Failure".into(),
+        api_key: "sk-preserve-on-persist-fail-12345".into(),
+        custom_base_url: None,
+    });
+    assert!(added.ok);
+    let acct = added.account.unwrap();
+
+    // Load into cache, then sabotage `accounts.json` by replacing it with a directory so atomic
+    // rename onto `accounts.json` fails deterministically on both Windows and Unix.
+    assert_eq!(reg.list().unwrap().accounts.len(), 1);
+    let accounts_file = profile.path().join("accounts.json");
+    fs::remove_file(&accounts_file).unwrap();
+    fs::create_dir(&accounts_file).unwrap();
+
+    let rm = reg.remove(&acct.id);
+    assert!(
+        !rm.ok,
+        "remove must fail when accounts.json cannot be persisted"
+    );
+    // Secret MUST still decrypt cleanly because vault deletion happens AFTER metadata save!
+    let secret = reg
+        .resolve_api_key_for(
+            &acct.id,
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            None,
+        )
+        .unwrap();
+    assert_eq!(secret.as_deref(), Some("sk-preserve-on-persist-fail-12345"));
+
+    // Clean up directory sabotage so tempdir drops cleanly.
+    fs::remove_dir_all(&accounts_file).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_r2_vault_symlink_parent_and_reauth_staging_symlink_are_rejected() {
+    // Item 3a: Symlinked `<userData>/accounts/.vault` is rejected BEFORE reading/writing master.key.
+    let profile = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let accounts_root = profile.path().join("accounts");
+    fs::create_dir_all(&accounts_root).unwrap();
+    std::os::unix::fs::symlink(outside.path(), accounts_root.join(".vault")).unwrap();
+
+    let vault = SecretVault::in_user_data(profile.path());
+    assert!(vault.store("sec_escape", "secret").is_err());
+    assert!(vault.load("sec_escape").is_err());
+
+    // Item 3b: Symlink inside `.reauth-login` staging is rejected by `promote_reauth_staging`.
+    let stage = tempfile::tempdir().unwrap();
+    let acct_dir = tempfile::tempdir().unwrap();
+    let host_secret = outside.path().join("host-secret.txt");
+    fs::write(&host_secret, "TOP_SECRET").unwrap();
+    std::os::unix::fs::symlink(&host_secret, stage.path().join("credentials.json")).unwrap();
+
+    let err = super::store::promote_reauth_staging(stage.path(), acct_dir.path()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(!acct_dir.path().join("credentials.json").exists());
+}
+
+#[tokio::test]
+async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_late_auth_url() {
+    let profile = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+    let reg = Arc::new(
+        AccountRegistry::new(profile.path()).with_host_home(host_home.path().to_path_buf()),
+    );
+
+    // Item 11 (P2-1): Config-only `.claude.json` MUST NOT mark Claude CLI account `Ready`!
+    fs::write(
+        host_home.path().join(".claude.json"),
+        r#"{"numStartups": 4, "theme": "dark"}"#,
+    )
+    .unwrap();
+    let claude_cfg_only = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Config Only".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert_eq!(
+        claude_cfg_only.account.as_ref().unwrap().status,
+        AccountStatus::NeedsAuth
+    );
+
+    // Real Claude OAuth credentials DO mark the imported account `Ready`!
+    fs::create_dir_all(host_home.path().join(".claude")).unwrap();
+    fs::write(
+        host_home.path().join(".claude").join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-valid-token"}}"#,
+    )
+    .unwrap();
+    let claude_authed = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            label: "Claude Authed".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await;
+    assert_eq!(
+        claude_authed.account.as_ref().unwrap().status,
+        AccountStatus::Ready
+    );
+
+    // Item 7 & Item 11 (P2-2): Synthetic hung pending login — late `authUrl` is exposed on
+    // `reg.list()` AND `add_cli_cancel` fails closed without deleting disk when exit isn't confirmed!
+    let acct_id = claude_cfg_only.account.as_ref().unwrap().id.clone();
+    let acct_dir = profile
+        .path()
+        .join("accounts")
+        .join("claude_code")
+        .join(&acct_id);
+    fs::create_dir_all(&acct_dir).unwrap();
+    fs::write(acct_dir.join("marker.txt"), "keep-me").unwrap();
+    let (_exit_tx, auth_slot) =
+        reg.insert_pending_login_for_test("login_hung", &acct_id, acct_dir.clone(), None, None);
+    *auth_slot.lock().unwrap() = Some("https://claude.ai/oauth/late-url".to_owned());
+    let listed = reg.list().unwrap();
+    let found = listed.accounts.iter().find(|a| a.id == acct_id).unwrap();
+    assert_eq!(
+        found.pending_auth_url.as_deref(),
+        Some("https://claude.ai/oauth/late-url")
+    );
+
+    let cancel_hung = reg
+        .add_cli_cancel_with_timeout("login_hung", std::time::Duration::from_millis(50))
+        .await;
+    assert!(
+        !cancel_hung.ok,
+        "cancel must fail closed when reap times out"
+    );
+    assert!(cancel_hung.error.is_some());
+    assert!(
+        acct_dir.join("marker.txt").exists(),
+        "account dir must NOT be deleted when child exit was not confirmed"
+    );
+
+    // Item 8: Legacy `accounts.json` containing userinfo/query/fragment in `customBaseUrl` is
+    // sanitized on load/read so embedded tokens never leak in `accounts:list`.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_json = json!({
+        "version": 1,
+        "revision": 1,
+        "accounts": [{
+            "id": "acc_legacy_url",
+            "kind": "direct_api",
+            "backend": { "kind": "direct_api", "provider": "open_ai_compatible" },
+            "label": "Legacy Proxy",
+            "enabled": true,
+            "identity": {},
+            "storageSpec": { "kind": "encrypted_secret", "secret_ref": "sec_legacy" },
+            "customBaseUrl": "https://alice:topsecret@proxy.example.com:8443/v1?api_key=leak123#frag",
+            "cachedModels": [],
+            "status": { "state": "ready" },
+            "createdAtMs": 1,
+            "updatedAtMs": 1
+        }]
+    });
+    fs::write(
+        legacy_dir.path().join("accounts.json"),
+        serde_json::to_vec_pretty(&legacy_json).unwrap(),
+    )
+    .unwrap();
+    let legacy_reg = AccountRegistry::new(legacy_dir.path());
+    let legacy_list = legacy_reg.list().unwrap();
+    assert_eq!(
+        legacy_list.accounts[0].custom_base_url.as_deref(),
+        Some("https://proxy.example.com:8443/v1")
+    );
+}
+
+#[tokio::test]
+async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clears_sub_provider() {
+    use std::collections::BTreeMap;
+
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            super::set_shared_registry_for_test(None);
+        }
+    }
+
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let _cleanup = Cleanup;
+    let profile = tempfile::tempdir().unwrap();
+    let host_home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(host_home.path().join(".antigravity")).unwrap();
+    fs::write(
+        host_home.path().join(".antigravity").join("auth.json"),
+        r#"{"token":"agy-concurrent-secret"}"#,
+    )
+    .unwrap();
+
+    let reg = Arc::new(
+        AccountRegistry::new(profile.path()).with_host_home(host_home.path().to_path_buf()),
+    );
+    let agy = reg
+        .add_cli_start(AddCliStartRequest {
+            backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            label: "Agy Concurrent".into(),
+            mode: CliAddMode::ImportHost,
+        })
+        .await
+        .account
+        .unwrap();
+    super::set_shared_registry_for_test(Some(Arc::clone(&reg)));
+    let resolved = reg.resolve_session(&agy.id).unwrap();
+    let base_home = PathBuf::from(&resolved.isolated_env["ANTIGRAVITY_HOME"]);
+
+    // Item 10: Two concurrent turns on the SAME Antigravity account get distinct ephemeral dirs;
+    // dropping Turn A NEVER deletes Turn B's auth file, and orphan sweep cleans only orphans.
+    let mut env_a: BTreeMap<String, String> = resolved.isolated_env.clone();
+    let mut env_b: BTreeMap<String, String> = resolved.isolated_env.clone();
+    let turn_a =
+        crate::agent::backends::antigravity::materialize_antigravity_auth(&agy.id, &mut env_a)
+            .unwrap()
+            .unwrap();
+    let turn_b =
+        crate::agent::backends::antigravity::materialize_antigravity_auth(&agy.id, &mut env_b)
+            .unwrap()
+            .unwrap();
+
+    assert_ne!(turn_a.turn_dir, turn_b.turn_dir);
+    assert_ne!(turn_a.auth_path, turn_b.auth_path);
+    assert!(turn_a.auth_path.is_file());
+    assert!(turn_b.auth_path.is_file());
+
+    // Simulate an orphan directory from a crashed run.
+    let orphan_dir = base_home.join(".turns").join("acc_orphan-deadbeef");
+    fs::create_dir_all(&orphan_dir).unwrap();
+    fs::write(orphan_dir.join("auth.json"), "stale").unwrap();
+    crate::agent::backends::antigravity::sweep_orphan_antigravity_turn_dirs(&base_home);
+    assert!(!orphan_dir.exists(), "orphan turn dir should be swept");
+    assert!(turn_a.auth_path.is_file(), "live turn A must stay intact");
+    assert!(turn_b.auth_path.is_file(), "live turn B must stay intact");
+
+    // Dropping Turn A removes ONLY Turn A's dir/file; Turn B remains intact!
+    let turn_a_dir = turn_a.turn_dir.clone();
+    drop(turn_a);
+    assert!(!turn_a_dir.exists());
+    assert!(turn_b.auth_path.is_file());
+
+    let turn_b_dir = turn_b.turn_dir.clone();
+    drop(turn_b);
+    assert!(!turn_b_dir.exists());
+
+    // Item 9: OpenRouter explicit `subProvider` clear (`Some(None)`) MUST NOT fall back to
+    // `SessionSpec.sub_provider`!
+    let mut spec = SessionSpec::new("or-clear-sub", profile.path());
+    spec.sub_provider = Some("anthropic".to_owned());
+    let req_with = crate::agent::backends::direct_api::build_http_request_with_sub_provider(
+        DirectApiProvider::OpenRouter,
+        &spec,
+        &[],
+        &[],
+        Some("sk-or-test-key-123456"),
+        Some("anthropic/claude-sonnet-4.6"),
+        Some("anthropic"),
+    )
+    .unwrap();
+    assert_eq!(req_with.body["provider"]["order"], json!(["anthropic"]));
+
+    let req_cleared = crate::agent::backends::direct_api::build_http_request_with_sub_provider(
+        DirectApiProvider::OpenRouter,
+        &spec,
+        &[],
+        &[],
+        Some("sk-or-test-key-123456"),
+        Some("anthropic/claude-sonnet-4.6"),
+        None,
+    )
+    .unwrap();
+    assert!(
+        req_cleared.body.get("provider").is_none(),
+        "explicitly clearing subProvider must omit provider.order instead of falling back to spec"
     );
 }
