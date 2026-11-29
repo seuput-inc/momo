@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { stopCore } from "./core/process";
-import { PrefsStore } from "./prefs-store";
+import { PrefsStore, parsePrefsGetPayload } from "./prefs-store";
 
 const dir = mkdtempSync(join(tmpdir(), "prefs-store-"));
 let file = "";
@@ -111,5 +111,17 @@ describe("the preference files the core owns", () => {
 		expect(() => prefs.updateSidebar({ op: "set-everything" }, "web")).toThrow(
 			"[invalid_preference_key] Invalid sidebar change",
 		);
+	});
+
+	it("rejects missing, null, array, or non-string prefs:get payloads instead of returning the whole store", () => {
+		expect(parsePrefsGetPayload({})).toEqual({});
+		expect(parsePrefsGetPayload({ key: undefined })).toEqual({});
+		expect(parsePrefsGetPayload({ key: "fontSize" })).toEqual({ key: "fontSize" });
+		for (const bad of [undefined, null, "fontSize", 42, [], ["fontSize"]]) {
+			expect(() => parsePrefsGetPayload(bad)).toThrow("[invalid_preference_key]");
+		}
+		for (const badKey of [null, 123, true, {}]) {
+			expect(() => parsePrefsGetPayload({ key: badKey })).toThrow("[invalid_preference_key]");
+		}
 	});
 });

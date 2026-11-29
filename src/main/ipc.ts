@@ -80,7 +80,6 @@ import type {
 	IpcNotifyTestResult,
 	IpcOpenPathResult,
 	IpcPrefsChangedPayload,
-	IpcPrefsGetPayload,
 	IpcPrefsSetPayload,
 	IpcPushTestResult,
 	IpcRemoteListDirsPayload,
@@ -199,7 +198,7 @@ import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice 
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
 import { openLocalPath } from "./open-path";
-import { prefsFile } from "./prefs-store";
+import { parsePrefsGetPayload, prefsFile } from "./prefs-store";
 import { coreBrowsingHistory, registerPreviewHost } from "./preview/host";
 import { createTabCheck } from "./preview/preview-check";
 import { runVisualizeTool, VISUALIZE_TOOL, VisualStore } from "./preview/visuals";
@@ -2677,9 +2676,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const caller = callerFromPort(call);
 			const args = call.args ?? [];
 			const value = await ipc.runOrOverride(IPC_COMMANDS.PREFS_GET, caller, args, () => {
-				const payload = args[0] as IpcPrefsGetPayload | undefined;
-				if (payload?.key) {
-					return prefsStore.get(payload.key);
+				const { key } = parsePrefsGetPayload(args[0]);
+				if (key) {
+					return prefsStore.get(key);
 				}
 				return prefsStore.store;
 			});

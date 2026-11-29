@@ -120,7 +120,7 @@ describe("IpcRegistry", () => {
 		]);
 	});
 
-	it("runs fallback in production and dispatches to a runtime ipcMain override when installed", async () => {
+	it("ignores ipcMain overrides unless OMP_GUI_TEST_NODE_INSPECT=1 and dispatches to them only under inspect", async () => {
 		const overrides = new Map<string, Listener>();
 		const ipc = new IpcRegistry({
 			handle: (channel, listener) => {
@@ -136,22 +136,37 @@ describe("IpcRegistry", () => {
 			},
 		});
 		const fallback = vi.fn(() => "real-answer");
-		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
-			"real-answer",
-		);
-		expect(fallback).toHaveBeenCalledTimes(1);
+		const previous = process.env.OMP_GUI_TEST_NODE_INSPECT;
+		try {
+			delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			overrides.set("prefs:get", (_event, payload) => ({ intercepted: payload }));
+			// Without OMP_GUI_TEST_NODE_INSPECT=1, even a registered handler is never used.
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(1);
 
-		overrides.set("prefs:get", (_event, payload) => ({ intercepted: payload }));
-		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toEqual({
-			intercepted: { key: "fontSize" },
-		});
-		expect(fallback).toHaveBeenCalledTimes(1);
+			process.env.OMP_GUI_TEST_NODE_INSPECT = "0";
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(2);
 
-		overrides.delete("prefs:get");
-		await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
-			"real-answer",
-		);
-		expect(fallback).toHaveBeenCalledTimes(2);
+			process.env.OMP_GUI_TEST_NODE_INSPECT = "1";
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toEqual({
+				intercepted: { key: "fontSize" },
+			});
+			expect(fallback).toHaveBeenCalledTimes(2);
+
+			overrides.delete("prefs:get");
+			await expect(ipc.runOrOverride("prefs:get", webCaller, [{ key: "fontSize" }], fallback)).resolves.toBe(
+				"real-answer",
+			);
+			expect(fallback).toHaveBeenCalledTimes(3);
+		} finally {
+			if (previous === undefined) delete process.env.OMP_GUI_TEST_NODE_INSPECT;
+			else process.env.OMP_GUI_TEST_NODE_INSPECT = previous;
+		}
 	});
 });
 

@@ -583,10 +583,6 @@ const OWNED: &[Owned] = &[
         handler: crate::prefs::ipc::ipc_mac_permissions_status,
     },
     Owned {
-        channel: "prefs:set",
-        handler: crate::prefs::ipc::ipc_set,
-    },
-    Owned {
         channel: "prefs:update-launch-profile",
         handler: crate::prefs::ipc::ipc_update_launch_profile,
     },
@@ -1045,6 +1041,10 @@ const OWNED_BIN: &[OwnedBin] = &[
     OwnedBin {
         channel: "fs:upload-to-host",
         handler: crate::fs::ipc::ipc_upload_to_host,
+    },
+    OwnedBin {
+        channel: "prefs:set",
+        handler: crate::prefs::ipc::ipc_set,
     },
 ];
 

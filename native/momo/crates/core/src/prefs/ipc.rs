@@ -4,17 +4,95 @@
 //! Local `prefs:get-launch-profile` reads `prefs.json` directly in Rust via `prefs::launch_profile::get`
 //! (zero Node round-trip); remote-device launch profiles and preference writes/side-effects forward over
 //! `prefs.ipcPort` (preserving runtime e2e `ipcMain` override hooks via `IpcRegistry.runOrOverride`).
+//!
+//! Preference mutations (`prefs:set`, `prefs:update-launch-profile`, `prefs:update-sidebar`) enqueue
+//! synchronously onto a per-caller FIFO write lane before returning their async future, guaranteeing that
+//! back-to-back writes from the same window/connection execute and reach Node strictly in arrival order even
+//! across independently spawned `Dir::Invoke` tasks.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::ipc::port::IpcPort;
-use crate::ipc::{Handled, IpcContext};
+use crate::ipc::{BinOutcome, Handled, HandledBin, IpcContext};
 use crate::server::{Fault, Registry};
 
 static PORT: IpcPort = IpcPort::new("prefs_unavailable", "Preferences service is not connected");
 
 pub(crate) fn register(registry: &mut Registry) {
     registry.add("prefs.ipcPort", |call| PORT.open_call(call));
+}
+
+struct WriteJob {
+    run: HandledBin,
+    reply: oneshot::Sender<BinOutcome>,
+}
+
+static WRITE_LANES: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<WriteJob>>>> =
+    LazyLock::new(Mutex::default);
+
+fn write_lanes() -> MutexGuard<'static, HashMap<String, mpsc::UnboundedSender<WriteJob>>> {
+    WRITE_LANES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Enqueues a preference write synchronously on `caller_key`'s FIFO lane so arrival order is preserved before
+/// `ipc/mod.rs` spawns the invoke reply task.
+fn enqueue_write_bin(caller_key: String, run: HandledBin) -> HandledBin {
+    let (reply, answer) = oneshot::channel();
+    let job = WriteJob { run, reply };
+    let mut lanes = write_lanes();
+    let job = match lanes.get(&caller_key) {
+        Some(lane) => match lane.send(job) {
+            Ok(()) => None,
+            Err(mpsc::error::SendError(job)) => Some(job),
+        },
+        None => Some(job),
+    };
+    if let Some(job) = job {
+        let (lane, queue) = mpsc::unbounded_channel();
+        let _ = lane.send(job);
+        lanes.insert(caller_key.clone(), lane);
+        tokio::spawn(drain_write_lane(caller_key, queue));
+    }
+    drop(lanes);
+    Box::pin(async move {
+        answer.await.unwrap_or_else(|_| {
+            Err(Fault::new(
+                "internal",
+                "The preference write lane ended before it answered",
+            ))
+        })
+    })
+}
+
+fn enqueue_write(caller_key: String, run: Handled) -> Handled {
+    let fut = enqueue_write_bin(
+        caller_key,
+        Box::pin(async move { run.await.map(|value| (value, None)) }),
+    );
+    Box::pin(async move { fut.await.map(|(value, _)| value) })
+}
+
+async fn drain_write_lane(key: String, mut queue: mpsc::UnboundedReceiver<WriteJob>) {
+    loop {
+        let job = {
+            let mut lanes = write_lanes();
+            match queue.try_recv() {
+                Ok(job) => job,
+                Err(_) => {
+                    lanes.remove(&key);
+                    return;
+                }
+            }
+        };
+        let _ = job.reply.send(job.run.await);
+    }
 }
 
 fn coded_fault(fault: Fault) -> Fault {
@@ -28,16 +106,40 @@ fn coded_fault(fault: Fault) -> Fault {
     }
 }
 
+/// Resolves `user_data` (including relative `--user-data-dir` paths) into an absolute, canonicalized `prefs.json`
+/// path matching `prefs::file_key` so local reads never fail on relative paths and share the one `FILES` lock.
+fn resolve_prefs_file(user_data: &Path) -> Result<String, Fault> {
+    let abs = if user_data.is_absolute() {
+        user_data.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| Fault::new("io", format!("cannot resolve userData: {error}")))?
+            .join(user_data)
+    };
+    let dir = std::fs::canonicalize(&abs).unwrap_or_else(|_| super::clean_path(&abs));
+    #[cfg(windows)]
+    let dir = {
+        let s = dir.to_string_lossy();
+        match s.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+            _ => dir,
+        }
+    };
+    Ok(dir.join("prefs.json").to_string_lossy().into_owned())
+}
+
 pub(crate) fn ipc_get(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_optional_value("get", ctx, args)
 }
 
-pub(crate) fn ipc_set(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("set", ctx, args)
+pub(crate) fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> HandledBin {
+    let key = ctx.caller.key.clone();
+    enqueue_write_bin(key, PORT.ask_void_bin("set", ctx, args, bin))
 }
 
 pub(crate) fn ipc_update_sidebar(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_void("updateSidebar", ctx, args)
+    let key = ctx.caller.key.clone();
+    enqueue_write(key, PORT.ask_void("updateSidebar", ctx, args))
 }
 
 pub(crate) fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -55,16 +157,18 @@ pub(crate) fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handl
             .cloned()
             .unwrap_or(Value::Null);
         return Box::pin(async move {
-            let file = user_data.join("prefs.json").to_string_lossy().into_owned();
-            let map = tokio::task::spawn_blocking(move || super::launch_profile::get(&file, &cwd))
-                .await
-                .map_err(|error| {
-                    Fault::new(
-                        "internal",
-                        format!("prefs launchProfile task failed: {error}"),
-                    )
-                })?
-                .map_err(coded_fault)?;
+            let map = tokio::task::spawn_blocking(move || {
+                let file = resolve_prefs_file(&user_data)?;
+                super::launch_profile::get(&file, &cwd)
+            })
+            .await
+            .map_err(|error| {
+                Fault::new(
+                    "internal",
+                    format!("prefs launchProfile task failed: {error}"),
+                )
+            })?
+            .map_err(coded_fault)?;
             Ok(Some(Value::Object(map)))
         });
     }
@@ -72,7 +176,11 @@ pub(crate) fn ipc_get_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handl
 }
 
 pub(crate) fn ipc_update_launch_profile(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    PORT.ask_optional_value("updateLaunchProfile", ctx, args)
+    let key = ctx.caller.key.clone();
+    enqueue_write(
+        key,
+        PORT.ask_optional_value("updateLaunchProfile", ctx, args),
+    )
 }
 
 pub(crate) fn ipc_default_browser_status(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -165,12 +273,13 @@ mod tests {
         let set_val = tokio::spawn(ipc_set(
             ctx(Some(2), None),
             vec![json!({"key": "fontSize", "value": 18})],
+            None,
         ));
         let frame = frames.recv().await.unwrap();
         let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
         assert_eq!(parsed["data"]["method"], "set");
         apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
-        assert_eq!(set_val.await.unwrap().unwrap(), None);
+        assert_eq!(set_val.await.unwrap().unwrap(), (None, None));
 
         let sidebar = tokio::spawn(ipc_update_sidebar(
             ctx(Some(-4), Some("conn-p")),
@@ -231,7 +340,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_get_launch_profile_reads_prefs_directly_without_port() {
+    async fn prefs_writes_from_same_caller_serialize_in_arrival_order_and_forward_binary_tails() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        PORT.replace(None);
+
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 93_008, Value::Null).unwrap();
+        PORT.replace(Some(Arc::clone(&port)));
+
+        // Enqueue three back-to-back writes from the same window (`w9`) without awaiting any of them, plus one from a
+        // separate window (`w10`). Even if we poll the later futures first, `w9`'s writes must hit the port strictly
+        // in arrival order (1 -> 2 -> 3), while `w10` is independent.
+        let first = ipc_set(
+            ctx(Some(9), None),
+            vec![json!({"key": "theme", "value": "first"})],
+            None,
+        );
+        let second = ipc_set(
+            ctx(Some(9), None),
+            vec![json!({"key": "blob", "value": {"$binRef": [0, 3]}})],
+            Some(vec![7, 8, 9]),
+        );
+        let third = ipc_update_launch_profile(
+            ctx(Some(9), None),
+            vec![json!({"cwd": "/repo", "patch": {"noRules": true}})],
+        );
+        let other_win = ipc_set(
+            ctx(Some(10), None),
+            vec![json!({"key": "other", "value": true})],
+            None,
+        );
+
+        // Spawn in reverse order to prove execution order depends on enqueue arrival, not task poll order.
+        let h3 = tokio::spawn(third);
+        let h2 = tokio::spawn(second);
+        let h1 = tokio::spawn(first);
+        let ho = tokio::spawn(other_win);
+
+        // Collect the two concurrently admitted frames: one from `w9` (must be `first`) and one from `w10`.
+        let mut admitted = Vec::new();
+        admitted.push(frames.recv().await.unwrap());
+        admitted.push(frames.recv().await.unwrap());
+        tokio::task::yield_now().await;
+        // Neither `second` nor `third` may be dispatched before `first` settles.
+        assert!(frames.try_recv().is_err());
+
+        let mut ask_first = None;
+        let mut ask_other = None;
+        for frame in admitted {
+            let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            let window = parsed["data"]["args"]["caller"]["window"].as_i64();
+            let ask = parsed["data"]["ask"].as_u64().unwrap();
+            if window == Some(9) {
+                assert_eq!(parsed["data"]["method"], "set");
+                assert_eq!(parsed["data"]["args"]["args"][0]["value"], "first");
+                ask_first = Some(ask);
+            } else {
+                assert_eq!(window, Some(10));
+                assert_eq!(parsed["data"]["args"]["args"][0]["key"], "other");
+                ask_other = Some(ask);
+            }
+        }
+        apply_answer(&port, ask_other.unwrap(), Ok("null"));
+        assert_eq!(ho.await.unwrap().unwrap(), (None, None));
+
+        // Settling `first` releases `second` (with its binary tail intact), still holding `third`.
+        apply_answer(&port, ask_first.unwrap(), Ok("null"));
+        assert_eq!(h1.await.unwrap().unwrap(), (None, None));
+
+        let frame2 = frames.recv().await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(frames.try_recv().is_err());
+        let (head2, bin2) = frame2.parts();
+        let parsed2: Value = serde_json::from_slice(head2).unwrap();
+        assert_eq!(parsed2["data"]["method"], "set");
+        assert_eq!(parsed2["data"]["args"]["args"][0]["key"], "blob");
+        assert_eq!(bin2, Some(&[7u8, 8, 9][..]));
+        apply_answer(&port, parsed2["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(h2.await.unwrap().unwrap(), (None, None));
+
+        // Settling `second` releases `third`.
+        let frame3 = frames.recv().await.unwrap();
+        let parsed3: Value = serde_json::from_slice(frame3.parts().0).unwrap();
+        assert_eq!(parsed3["data"]["method"], "updateLaunchProfile");
+        apply_answer(
+            &port,
+            parsed3["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"defined":true,"value":{"noRules":true}}"#),
+        );
+        assert_eq!(h3.await.unwrap().unwrap(), Some(json!({"noRules": true})));
+
+        PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn local_get_launch_profile_reads_prefs_directly_and_resolves_relative_user_data() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
         PORT.replace(None);
 
@@ -250,6 +453,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answered, Some(json!({ "noRules": true })));
+
+        // Non-canonical spelling (`dir/sub/..`) resolves to the exact same `FILES` lock and sees in-memory state.
+        let sub = dir.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut dotdot_ctx = ctx(Some(1), None);
+        dotdot_ctx.user_data = Some(sub.join(".."));
+        let answered_dotdot = ipc_get_launch_profile(dotdot_ctx, vec![json!({ "cwd": cwd })])
+            .await
+            .unwrap();
+        assert_eq!(answered_dotdot, Some(json!({ "noRules": true })));
+
+        // A genuinely relative `--user-data-dir` (under `current_dir()`) resolves cleanly without failing `is_absolute`.
+        let rel_dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let rel_name = rel_dir.path().file_name().unwrap();
+        let rel_file = rel_dir
+            .path()
+            .join("prefs.json")
+            .to_string_lossy()
+            .into_owned();
+        super::super::launch_profile::update(&rel_file, &cwd, &json!({ "noLsp": true })).unwrap();
+        let mut rel_ctx = ctx(Some(1), None);
+        rel_ctx.user_data = Some(PathBuf::from(".").join(rel_name));
+        let answered_rel = ipc_get_launch_profile(rel_ctx, vec![json!({ "cwd": cwd })])
+            .await
+            .unwrap();
+        assert_eq!(answered_rel, Some(json!({ "noLsp": true })));
 
         // Invalid relative workspace preserves `[invalid_launch_profile] ` coded error format.
         let err = ipc_get_launch_profile(local_ctx.clone(), vec![json!({ "cwd": "relative" })])

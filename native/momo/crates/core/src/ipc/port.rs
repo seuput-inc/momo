@@ -109,6 +109,21 @@ impl IpcPort {
         })
     }
 
+    /// Forwards `(ctx, args, bin)` to `method` on the connected `CorePort`, preserving raw binary request tails and
+    /// returning `None` (void/undefined).
+    pub(crate) fn ask_void_bin(
+        &'static self,
+        method: &'static str,
+        ctx: IpcContext,
+        args: Vec<Value>,
+        bin: Option<Vec<u8>>,
+    ) -> HandledBin {
+        Box::pin(async move {
+            let _ = self.ask_bin(method, ctx, args, bin).await?;
+            Ok((None, None))
+        })
+    }
+
     async fn ask(
         &self,
         method: &'static str,
@@ -286,6 +301,32 @@ mod tests {
             );
             assert_eq!(call.await.unwrap().unwrap(), expected);
         }
+
+        TEST_PORT.replace(None);
+    }
+
+    #[tokio::test]
+    async fn ask_void_bin_forwards_request_binary_tail_and_returns_none() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        TEST_PORT.replace(None);
+
+        let (events, _tx, mut frames) = Events::capture();
+        let port = Port::open(&events, 92_103, Value::Null).unwrap();
+        TEST_PORT.replace(Some(Arc::clone(&port)));
+
+        let call = tokio::spawn(TEST_PORT.ask_void_bin(
+            "set",
+            ctx(),
+            vec![json!({"key": "k", "value": {"$binRef": [0, 3]}})],
+            Some(vec![4, 5, 6]),
+        ));
+        let frame = frames.recv().await.unwrap();
+        let (head, bin) = frame.parts();
+        let parsed: Value = serde_json::from_slice(head).unwrap();
+        assert_eq!(parsed["data"]["method"], "set");
+        assert_eq!(bin, Some(&[4u8, 5, 6][..]));
+        apply_answer(&port, parsed["data"]["ask"].as_u64().unwrap(), Ok("null"));
+        assert_eq!(call.await.unwrap().unwrap(), (None, None));
 
         TEST_PORT.replace(None);
     }

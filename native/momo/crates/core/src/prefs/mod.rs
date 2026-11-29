@@ -261,6 +261,43 @@ fn document(store: &Map<String, Value>) -> String {
 
 static FILES: LazyLock<Mutex<HashMap<PathBuf, Arc<Prefs>>>> = LazyLock::new(Mutex::default);
 
+/// Lexically resolves `.` and `..` components without touching the filesystem.
+pub(super) fn clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Canonical `FILES` key so equivalent spellings (`.`/`..`, symlinks, Windows `\\?\` or case differences) share one
+/// `Prefs` instance and lock.
+fn file_key(file: &Path) -> PathBuf {
+    let normalized = match (file.parent(), file.file_name()) {
+        (Some(parent), Some(name)) => {
+            let dir = std::fs::canonicalize(parent).unwrap_or_else(|_| clean_path(parent));
+            dir.join(name)
+        }
+        _ => std::fs::canonicalize(file).unwrap_or_else(|_| clean_path(file)),
+    };
+    #[cfg(windows)]
+    {
+        let s = normalized.to_string_lossy();
+        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        PathBuf::from(stripped.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        normalized
+    }
+}
+
 fn prefs(file: &str) -> Result<Arc<Prefs>, Fault> {
     let file = PathBuf::from(file);
     if !file.is_absolute() {
@@ -269,8 +306,9 @@ fn prefs(file: &str) -> Result<Arc<Prefs>, Fault> {
             "a preference file is named by its absolute path",
         ));
     }
+    let key = file_key(&file);
     let mut files = lock(&FILES);
-    Ok(Arc::clone(files.entry(file.clone()).or_insert_with(|| {
+    Ok(Arc::clone(files.entry(key).or_insert_with(|| {
         Arc::new(Prefs {
             file,
             state: Mutex::new(State {

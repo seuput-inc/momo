@@ -246,3 +246,18 @@ export interface RecoveredPrefs {
 export function takeRecoveredPrefs(): RecoveredPrefs[] {
 	return hub().callOnce<RecoveredPrefs[]>(instance, "recovered", {});
 }
+
+/**
+ * Validates the payload of `prefs:get` (`{ key?: string }`): rejects missing, null, non-object, array, or non-string
+ * `key` payloads instead of silently returning the entire preferences store.
+ */
+export function parsePrefsGetPayload(payload: unknown): { key?: string } {
+	if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+		throw codedError("invalid_preference_key", "Invalid preference request");
+	}
+	const key = (payload as { key?: unknown }).key;
+	if (key !== undefined && typeof key !== "string") {
+		throw codedError("invalid_preference_key", "Invalid preference key");
+	}
+	return key !== undefined ? { key } : {};
+}
