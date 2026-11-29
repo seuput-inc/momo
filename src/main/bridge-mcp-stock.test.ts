@@ -609,7 +609,8 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 			// omp 19.3.0+ stopped reading ~/.codex while keeping project-level .codex/config.toml.
 			expect(out.homeListed).toEqual(["proj-codex"]);
 			expect(out.adoptError).toEqual({
-				message: 'Server "alpha" is not declared only in another tool\'s config.',
+				message:
+					"Importing MCP servers from other tools' user configs is not supported on this omp version; add the server directly to omp's MCP config instead.",
 			});
 			expect((out.projectBefore as View).row).toMatchObject({
 				name: "proj-codex",

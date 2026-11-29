@@ -64,11 +64,12 @@ describe("why an MCP server is off", () => {
 });
 
 describe("foreign user-source helpers across omp versions", () => {
-	it("delegates to stock's helpers on omp 19.2.x when exported", () => {
+	it("delegates to stock's helpers on omp 19.2.x when both are exported", () => {
 		const checks = foreignUserChecks({
 			isForeignUserProvider: (id: string) => id === "codex",
 			isUserSourceEnabled: (id: string) => id !== "codex",
 		});
+		expect(checks.supported).toBe(true);
 		expect(checks.isForeignUserProvider("codex")).toBe(true);
 		expect(checks.isForeignUserProvider("native")).toBe(false);
 		expect(checks.isUserSourceEnabled("codex")).toBe(false);
@@ -85,6 +86,7 @@ describe("foreign user-source helpers across omp versions", () => {
 			loadCapability: () => {},
 			isProviderEnabled: () => true,
 		});
+		expect(checks.supported).toBe(false);
 		expect(checks.isForeignUserProvider("codex")).toBe(false);
 		expect(checks.isUserSourceEnabled("codex")).toBe(true);
 		expect(offReasonOf({ ...off, userSourceEnabled: checks.isUserSourceEnabled("codex") })).toBeUndefined();
@@ -99,6 +101,24 @@ describe("foreign user-source helpers across omp versions", () => {
 				projectConfigEnabled: false,
 			}),
 		).toEqual({ kind: "projectConfigOff" });
+	});
+
+	it("treats the two helpers as one atomic pair so a partial export never exposes a broken otherTool adopt button", () => {
+		const onlyEnabled = foreignUserChecks({
+			isUserSourceEnabled: () => false,
+		});
+		expect(onlyEnabled.supported).toBe(false);
+		expect(onlyEnabled.isForeignUserProvider("codex")).toBe(false);
+		expect(onlyEnabled.isUserSourceEnabled("codex")).toBe(true);
+		expect(offReasonOf({ ...off, userSourceEnabled: onlyEnabled.isUserSourceEnabled("codex") })).toBeUndefined();
+
+		const onlyForeign = foreignUserChecks({
+			isForeignUserProvider: () => true,
+		});
+		expect(onlyForeign.supported).toBe(false);
+		expect(onlyForeign.isForeignUserProvider("codex")).toBe(false);
+		expect(onlyForeign.isUserSourceEnabled("codex")).toBe(true);
+		expect(offReasonOf({ ...off, userSourceEnabled: onlyForeign.isUserSourceEnabled("codex") })).toBeUndefined();
 	});
 });
 

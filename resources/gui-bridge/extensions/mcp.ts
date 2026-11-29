@@ -372,7 +372,12 @@ async function adoptServer(session: AgentSession, name: string) {
 		import("../omp/pi-utils"),
 	]);
 	const { loadCapability } = capability;
-	const { isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
+	const { supported, isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
+	if (!supported) {
+		throw new Error(
+			"Importing MCP servers from other tools' user configs is not supported on this omp version; add the server directly to omp's MCP config instead.",
+		);
+	}
 	const cwd = session.sessionManager.getCwd();
 	const inventory = await loadCapability<MCPServer>("mcps", {
 		cwd,

@@ -33,6 +33,8 @@ export interface McpOffFacts {
 }
 
 export interface ForeignUserChecks {
+	/** Whether this omp version exposes both foreign user-config helpers (`isForeignUserProvider` + `isUserSourceEnabled`). */
+	supported: boolean;
 	isForeignUserProvider: (providerId: string) => boolean;
 	isUserSourceEnabled: (providerId: string) => boolean;
 }
@@ -40,20 +42,24 @@ export interface ForeignUserChecks {
 /**
  * Stock omp 19.2.x exported `isForeignUserProvider` and `isUserSourceEnabled` on `capability` to gate
  * foreign `~/` configs (`~/.codex`, `~/.claude`, …). Stock omp 19.3.0 stopped discovering foreign user-level
- * configs and removed both helpers. Feature-detect them so 19.2.x keeps foreign `~/` labeling/adoption and
- * 19.3.0+ treats all discovered user-level sources as enabled (matching stock's `resolveState`).
+ * configs and removed both helpers. Feature-detect them as one atomic pair: both must be functions to enable
+ * foreign `~/` labeling (`otherTool`) and adoption; otherwise treat all discovered user-level sources as
+ * enabled (matching stock 19.3.0's `resolveState`) and report foreign-tool adoption unsupported.
  */
 export function foreignUserChecks(capability: unknown): ForeignUserChecks {
 	const mod = typeof capability === "object" && capability !== null ? (capability as Record<string, unknown>) : {};
-	const isForeignUserProvider =
-		typeof mod.isForeignUserProvider === "function"
-			? (mod.isForeignUserProvider as (providerId: string) => boolean)
-			: () => false;
-	const isUserSourceEnabled =
-		typeof mod.isUserSourceEnabled === "function"
-			? (mod.isUserSourceEnabled as (providerId: string) => boolean)
-			: () => true;
-	return { isForeignUserProvider, isUserSourceEnabled };
+	if (typeof mod.isForeignUserProvider === "function" && typeof mod.isUserSourceEnabled === "function") {
+		return {
+			supported: true,
+			isForeignUserProvider: mod.isForeignUserProvider as (providerId: string) => boolean,
+			isUserSourceEnabled: mod.isUserSourceEnabled as (providerId: string) => boolean,
+		};
+	}
+	return {
+		supported: false,
+		isForeignUserProvider: () => false,
+		isUserSourceEnabled: () => true,
+	};
 }
 
 export function offReasonOf(facts: McpOffFacts): McpOffReason | undefined {
