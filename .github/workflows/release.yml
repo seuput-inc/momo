@@ -1009,7 +1009,6 @@ jobs:
       !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.release == 'true' &&
-      inputs.dry_run != true &&
       needs.build.result == 'success' &&
       needs.tauri.result == 'success' &&
       needs.mac.result == 'success' &&
@@ -1095,7 +1094,14 @@ jobs:
   # prune never turns a published release's run red at `publish`.
   prune:
     needs: [prepare, publish]
-    if: needs.prepare.outputs.release == 'true'
+    # Explicit always() avoids GitHub Actions' implicit success() returning false when any transitive ancestor
+    # (e.g. skipped duplicate CI jobs or skipped v0.1.0 updater gates) was skipped (actions/runner#2205).
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.release == 'true' &&
+      needs.publish.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

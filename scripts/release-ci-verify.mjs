@@ -31,13 +31,9 @@ export const REQUIRED_CI_JOBS = Object.freeze([
 
 export const ALLOWED_RUN_EVENTS = Object.freeze(["push", "workflow_dispatch"]);
 
-export const DISALLOWED_JOB_CONCLUSIONS = Object.freeze([
-	"failure",
-	"cancelled",
-	"timed_out",
-	"action_required",
-	"stale",
-]);
+export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+
+export const ALLOWED_OPTIONAL_JOB_CONCLUSIONS = Object.freeze(["success", "skipped", "neutral"]);
 
 const MAX_JOBS_PER_PAGE = 100;
 const DEFAULT_MAX_CANDIDATES = 5;
@@ -58,17 +54,21 @@ export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidate
 	const runs = /** @type {{ workflow_runs?: unknown }} */ (runsPayload).workflow_runs;
 	if (!Array.isArray(runs)) return [];
 
+	const expectedRepo = repository.toLowerCase();
 	const qualifying = [];
 	for (const run of runs) {
 		if (!run || typeof run !== "object") continue;
 		const id = run.id;
 		if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) continue;
+		if (run.path !== CI_WORKFLOW_PATH) continue;
 		if (run.head_sha !== sha) continue;
 		if (run.status !== "completed") continue;
 		if (run.conclusion !== "success") continue;
 		if (!ALLOWED_RUN_EVENTS.includes(run.event)) continue;
-		if (run.head_repository != null && run.head_repository.full_name !== repository) continue;
-		if (run.repository != null && run.repository.full_name !== repository) continue;
+		const repoFullName = run.repository?.full_name;
+		const headRepoFullName = run.head_repository?.full_name;
+		if (typeof repoFullName !== "string" || repoFullName.toLowerCase() !== expectedRepo) continue;
+		if (typeof headRepoFullName !== "string" || headRepoFullName.toLowerCase() !== expectedRepo) continue;
 		qualifying.push(run);
 	}
 
@@ -86,8 +86,8 @@ export function selectCandidateRuns(runsPayload, { sha, repository, maxCandidate
 
 /**
  * Verify that a single `ci.yml` run's jobs response is complete (no pagination truncation),
- * has zero incomplete or failed/cancelled/timed_out/action_required/stale jobs, and
- * contains all 12 required jobs with `status === "completed"` and `conclusion === "success"`.
+ * every job completed with an explicitly allowed conclusion (`success`, `skipped`, or `neutral`),
+ * and all 12 required jobs completed with `conclusion === "success"`.
  *
  * @param {unknown} jobsPayload
  * @returns {{ ok: true } | { ok: false; reason: string }}
@@ -103,10 +103,10 @@ export function verifyRunJobs(jobsPayload) {
 	if (!Array.isArray(payload.jobs)) {
 		return { ok: false, reason: "invalid jobs array" };
 	}
-	if (payload.total_count > MAX_JOBS_PER_PAGE || payload.total_count > payload.jobs.length) {
+	if (payload.total_count > MAX_JOBS_PER_PAGE || payload.jobs.length !== payload.total_count) {
 		return {
 			ok: false,
-			reason: `jobs response truncated (total_count=${payload.total_count}, received=${payload.jobs.length})`,
+			reason: `jobs response truncated or mismatched (total_count=${payload.total_count}, received=${payload.jobs.length})`,
 		};
 	}
 
@@ -122,7 +122,7 @@ export function verifyRunJobs(jobsPayload) {
 				reason: `job "${String(job.name ?? "unknown")}" is not completed (${String(job.status)})`,
 			};
 		}
-		if (DISALLOWED_JOB_CONCLUSIONS.includes(job.conclusion)) {
+		if (typeof job.conclusion !== "string" || !ALLOWED_OPTIONAL_JOB_CONCLUSIONS.includes(job.conclusion)) {
 			return {
 				ok: false,
 				reason: `job "${String(job.name ?? "unknown")}" had disallowed conclusion "${String(job.conclusion)}"`,

@@ -3,7 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
-	DISALLOWED_JOB_CONCLUSIONS,
+	ALLOWED_OPTIONAL_JOB_CONCLUSIONS,
+	CI_WORKFLOW_PATH,
 	REQUIRED_CI_JOBS,
 	selectCandidateRuns,
 	verifyCiForSha,
@@ -13,6 +14,18 @@ import {
 const ROOT = path.resolve(__dirname, "..");
 const SHA = "faaebad690f06cba6693e16ab569148f10077134";
 const REPO = "seuput-inc/momo";
+
+function expandJobDisplayName(
+	template: string | undefined,
+	fallbackId: string,
+	matrix: Record<string, string | number> = {},
+) {
+	const raw = template ?? fallbackId;
+	return raw.replace(/\$\{\{\s*matrix\.([A-Za-z0-9_]+)\s*\}\}/g, (_, key: string) => {
+		if (!(key in matrix)) throw new Error(`Missing matrix key ${key} for template "${raw}"`);
+		return String(matrix[key]);
+	});
+}
 
 function makeGreenJobs(overrides: Array<{ name: string; status?: string; conclusion?: string }> = []) {
 	const overrideMap = new Map(overrides.map(entry => [entry.name, entry]));
@@ -24,13 +37,13 @@ function makeGreenJobs(overrides: Array<{ name: string; status?: string; conclus
 			conclusion: ov?.conclusion ?? "success",
 		};
 	});
-	// Realistic skipped optional jobs from a standard `batch=true mac=true` ci.yml run.
+	// Realistic skipped/neutral optional jobs from a standard `batch=true mac=true` ci.yml run.
 	jobs.push(
 		{ name: "gate / gate", status: "completed", conclusion: "success" },
 		{ name: "build", status: "completed", conclusion: "success" },
 		{ name: "win-native-bin", status: "completed", conclusion: "success" },
 		{ name: "e2e", status: "completed", conclusion: "skipped" },
-		{ name: "installer-check", status: "completed", conclusion: "skipped" },
+		{ name: "installer-check", status: "completed", conclusion: "neutral" },
 	);
 	return { total_count: jobs.length, jobs };
 }
@@ -38,6 +51,7 @@ function makeGreenJobs(overrides: Array<{ name: string; status?: string; conclus
 function makeRun(overrides: Record<string, unknown> = {}) {
 	return {
 		id: 46270724433,
+		path: CI_WORKFLOW_PATH,
 		head_sha: SHA,
 		status: "completed",
 		conclusion: "success",
@@ -50,7 +64,7 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("matches all 12 required job names against ci.yml and mac-checks.yml", () => {
+	it("expands actual job name templates in ci.yml and mac-checks.yml to all 12 required job names", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -65,42 +79,59 @@ describe("release-ci-verify", () => {
 			jobs: Record<string, { name?: string }>;
 		};
 
-		const derived = new Set<string>();
-		// static
+		const derived: string[] = [];
+
+		// 1. static
 		expect(ci.jobs.static).toBeDefined();
-		derived.add(ci.jobs.static?.name ?? "static");
-		// check matrix
+		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
+
+		// 2-5. check matrix (uses actual `name:` template from ci.yml)
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
+		expect(ci.jobs.check?.name).toBeDefined();
 		for (const item of checkMatrix as Array<{ name: string }>) {
-			derived.add(`check (${item.name})`);
+			derived.push(expandJobDisplayName(ci.jobs.check?.name, "check", { name: item.name }));
 		}
-		// win-platform shards
+
+		// 6-8. win-platform shards (uses actual `name:` template from ci.yml)
 		const shards = ci.jobs["win-platform"]?.strategy?.matrix?.shard ?? [];
+		expect(shards.length).toBeGreaterThan(0);
+		expect(ci.jobs["win-platform"]?.name).toBeDefined();
 		for (const shard of shards) {
-			derived.add(`win-platform (${shard}/${shards.length})`);
+			derived.push(expandJobDisplayName(ci.jobs["win-platform"]?.name, "win-platform", { shard }));
 		}
-		// native (linux, windows)
-		const nativeLegs = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
-		expect(nativeLegs).toContain('"name":"linux"');
-		expect(nativeLegs).toContain('"name":"windows"');
-		derived.add("native (linux)");
-		derived.add("native (windows)");
-		// mac / ... from mac-checks.yml called via ci.yml's `mac` job
+
+		// 9-10. native linux + windows (extracts actual matrix objects & expands `name:` template from ci.yml)
+		const nativeLegsExpr = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
+		expect(ci.jobs.native?.name).toBeDefined();
+		const nativeNames = [...nativeLegsExpr.matchAll(/"name":"([^"]+)"/g)].map(match => match[1] ?? "");
+		expect(nativeNames.sort()).toEqual(["linux", "windows"]);
+		for (const name of nativeNames) {
+			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
+		}
+
+		// 11-12. mac caller job prefix + mac-checks.yml job display names
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
-		derived.add(`mac / ${macChecks.jobs.native?.name ?? "native"}`);
-		derived.add(`mac / ${macChecks.jobs["mac-native"]?.name ?? "mac-native"}`);
+		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
+		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native")}`);
+		derived.push(`${macCallerName} / ${expandJobDisplayName(macChecks.jobs["mac-native"]?.name, "mac-native")}`);
 
 		expect(REQUIRED_CI_JOBS).toHaveLength(12);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
 	describe("selectCandidateRuns", () => {
-		it("accepts push and workflow_dispatch runs matching SHA, repo, completed, and success", () => {
+		it("accepts push and workflow_dispatch runs matching path, SHA, repo (case-insensitive), completed, and success", () => {
 			const runs = selectCandidateRuns(
 				{
 					workflow_runs: [
-						makeRun({ id: 100, event: "push", created_at: "2026-11-29T14:00:00Z" }),
+						makeRun({
+							id: 100,
+							event: "push",
+							created_at: "2026-11-29T14:00:00Z",
+							repository: { full_name: "SeuPut-Inc/Momo" },
+							head_repository: { full_name: "SEUPUT-INC/MOMO" },
+						}),
 						makeRun({ id: 200, event: "workflow_dispatch", created_at: "2026-11-29T14:05:00Z" }),
 					],
 				},
@@ -109,7 +140,7 @@ describe("release-ci-verify", () => {
 			expect(runs.map(r => r.id)).toEqual([200, 100]);
 		});
 
-		it("rejects pull_request, fork repos, wrong SHA, incomplete, and non-success runs", () => {
+		it("rejects wrong/missing path, missing/mismatched repo provenance, fork/PR events, wrong SHA, and non-success runs", () => {
 			const runs = selectCandidateRuns(
 				{
 					workflow_runs: [
@@ -119,11 +150,17 @@ describe("release-ci-verify", () => {
 						makeRun({ id: 4, head_sha: "0000000000000000000000000000000000000000" }),
 						makeRun({ id: 5, head_repository: { full_name: "attacker/momo" } }),
 						makeRun({ id: 6, repository: { full_name: "attacker/momo" } }),
-						makeRun({ id: 7, status: "in_progress" }),
-						makeRun({ id: 8, conclusion: "failure" }),
-						makeRun({ id: 9, conclusion: "cancelled" }),
-						makeRun({ id: 10, conclusion: "skipped" }),
-						makeRun({ id: 11, conclusion: "neutral" }),
+						makeRun({ id: 7, head_repository: null }),
+						makeRun({ id: 8, repository: null }),
+						makeRun({ id: 9, head_repository: undefined }),
+						makeRun({ id: 10, repository: undefined }),
+						makeRun({ id: 11, path: ".github/workflows/other.yml" }),
+						makeRun({ id: 12, path: undefined }),
+						makeRun({ id: 13, status: "in_progress" }),
+						makeRun({ id: 14, conclusion: "failure" }),
+						makeRun({ id: 15, conclusion: "cancelled" }),
+						makeRun({ id: 16, conclusion: "skipped" }),
+						makeRun({ id: 17, conclusion: "neutral" }),
 					],
 				},
 				{ sha: SHA, repository: REPO },
@@ -141,7 +178,8 @@ describe("release-ci-verify", () => {
 	});
 
 	describe("verifyRunJobs", () => {
-		it("accepts a complete run where all 12 required jobs succeeded and optional jobs were skipped", () => {
+		it("accepts a complete run where all 12 required jobs succeeded and optional jobs are in the safe allowlist", () => {
+			expect(ALLOWED_OPTIONAL_JOB_CONCLUSIONS).toEqual(["success", "skipped", "neutral"]);
 			expect(verifyRunJobs(makeGreenJobs())).toEqual({ ok: true });
 		});
 
@@ -161,27 +199,46 @@ describe("release-ci-verify", () => {
 			}
 		});
 
-		it("fails closed when any job in the run has a disallowed conclusion or incomplete status", () => {
-			for (const conclusion of DISALLOWED_JOB_CONCLUSIONS) {
+		it("fails closed when any optional job has a conclusion outside the allowlist or incomplete status", () => {
+			for (const badConclusion of [
+				"failure",
+				"cancelled",
+				"timed_out",
+				"action_required",
+				"stale",
+				"startup_failure",
+				"unknown_future_state",
+				"",
+				null,
+				undefined,
+			]) {
 				const payload = makeGreenJobs();
-				payload.jobs.push({ name: "mac / mac-smoke", status: "completed", conclusion });
+				payload.jobs.push({
+					name: "mac / mac-smoke",
+					status: "completed",
+					conclusion: badConclusion as unknown as string,
+				});
 				payload.total_count = payload.jobs.length;
-				expect(verifyRunJobs(payload).ok, conclusion).toBe(false);
+				expect(verifyRunJobs(payload).ok, String(badConclusion)).toBe(false);
 			}
 			const incomplete = makeGreenJobs();
-			incomplete.jobs.push({ name: "mac / memory", status: "in_progress", conclusion: "" });
+			incomplete.jobs.push({ name: "mac / memory", status: "in_progress", conclusion: "success" });
 			incomplete.total_count = incomplete.jobs.length;
 			expect(verifyRunJobs(incomplete).ok).toBe(false);
 		});
 
-		it("fails closed when pagination could truncate jobs (total_count > 100 or > received)", () => {
+		it("fails closed when total_count exceeds 100 or does not exactly match jobs.length", () => {
 			const over100 = makeGreenJobs();
 			over100.total_count = 101;
 			expect(verifyRunJobs(over100).ok).toBe(false);
 
-			const truncated = makeGreenJobs();
-			truncated.total_count = truncated.jobs.length + 1;
-			expect(verifyRunJobs(truncated).ok).toBe(false);
+			const underReported = makeGreenJobs();
+			underReported.total_count = underReported.jobs.length + 1;
+			expect(verifyRunJobs(underReported).ok).toBe(false);
+
+			const overReported = makeGreenJobs();
+			overReported.total_count = overReported.jobs.length - 1;
+			expect(verifyRunJobs(overReported).ok).toBe(false);
 		});
 	});
 

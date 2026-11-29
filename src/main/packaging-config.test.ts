@@ -1761,13 +1761,25 @@ describe("workflows", () => {
 		}
 		expect(release.jobs.prune?.needs).toEqual(["prepare", "publish"]);
 
-		// Evaluate the actual `publish.if` expression from release.yml across its truth table.
+		// Evaluate the actual `publish.if` and `prune.if` expressions from release.yml across their truth tables.
 		const publishIf = release.jobs.publish?.if ?? "";
 		expect(publishIf).toContain("always()");
 		expect(publishIf).toContain("!cancelled()");
-		expect(publishIf).toContain("inputs.dry_run != true");
+		// dry_run=true must still run publish's asset/checksum/metadata verification and prune's dry-run preview;
+		// only the actual tag/GitHub Release write step is guarded by `inputs.dry_run != true`.
+		expect(publishIf).not.toContain("dry_run");
+		const createReleaseStep = release.jobs.publish?.steps?.find(
+			step => (step as { name?: string }).name === "Create tag and release",
+		) as { if?: string; run?: string } | undefined;
+		expect(createReleaseStep?.if).toBe("inputs.dry_run != true");
+		expect(createReleaseStep?.run).toContain("gh release create");
 
-		type PublishCtx = {
+		const pruneIf = release.jobs.prune?.if ?? "";
+		expect(pruneIf).toContain("always()");
+		expect(pruneIf).toContain("!cancelled()");
+		expect(pruneIf).toContain("needs.publish.result == 'success'");
+
+		type GateCtx = {
 			cancelled: boolean;
 			dryRun: boolean | null;
 			prepareResult: string;
@@ -1778,8 +1790,8 @@ describe("workflows", () => {
 			results: Record<string, string>;
 		};
 
-		function evalPublishIf(ctx: PublishCtx): boolean {
-			const tokens = publishIf.match(/&&|\|\||==|!=|!|\(|\)|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?/g) ?? [];
+		function evalWorkflowIf(expr: string, ctx: GateCtx): boolean {
+			const tokens = expr.match(/&&|\|\||==|!=|!|\(|\)|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?/g) ?? [];
 			let pos = 0;
 			const lookup = (tok: string): string | boolean | null => {
 				if (tok === "always()") return true;
@@ -1795,7 +1807,7 @@ describe("workflows", () => {
 				if (tok === "needs.prepare.outputs.version") return ctx.version;
 				const match = /^needs\.([A-Za-z0-9_-]+)\.result$/.exec(tok);
 				if (match?.[1]) return ctx.results[match[1]] ?? "";
-				throw new Error(`Unexpected token in publish.if: ${tok}`);
+				throw new Error(`Unexpected token in workflow if: ${tok}`);
 			};
 			const parseOr = (): boolean => {
 				let left = parseAnd();
@@ -1842,8 +1854,10 @@ describe("workflows", () => {
 			expect(pos).toBe(tokens.length);
 			return result;
 		}
+		const evalPublishIf = (ctx: GateCtx) => evalWorkflowIf(publishIf, ctx);
+		const evalPruneIf = (ctx: GateCtx) => evalWorkflowIf(pruneIf, ctx);
 
-		const base = (overrides: Partial<PublishCtx> = {}): PublishCtx => ({
+		const base = (overrides: Partial<GateCtx> = {}): GateCtx => ({
 			cancelled: false,
 			dryRun: null,
 			prepareResult: "success",
@@ -1863,6 +1877,7 @@ describe("workflows", () => {
 				"mac-native": "success",
 				"release-update-mac": "success",
 				"win-update-real": "success",
+				publish: "success",
 			},
 			...overrides,
 		});
@@ -1879,8 +1894,9 @@ describe("workflows", () => {
 			"win-update-real": "skipped",
 		};
 
-		// Valid publish paths:
+		// Valid publish paths (including dry_run=true asset/metadata verification):
 		expect(evalPublishIf(base())).toBe(true);
+		expect(evalPublishIf(base({ dryRun: true }))).toBe(true);
 		expect(evalPublishIf(base({ ciVerified: "true", results: { ...base().results, ...dedupedSkipped } }))).toBe(true);
 		expect(
 			evalPublishIf(
@@ -1903,9 +1919,8 @@ describe("workflows", () => {
 			),
 		).toBe(true);
 
-		// Fail-closed rejections:
+		// Fail-closed publish rejections:
 		expect(evalPublishIf(base({ cancelled: true }))).toBe(false);
-		expect(evalPublishIf(base({ dryRun: true }))).toBe(false);
 		expect(evalPublishIf(base({ release: "false" }))).toBe(false);
 		expect(evalPublishIf(base({ prepareResult: "failure" }))).toBe(false);
 
@@ -1970,6 +1985,29 @@ describe("workflows", () => {
 				}),
 			),
 		).toBe(false);
+
+		// prune.if truth table (runs after publish succeeds, even when transitive ancestors were skipped, and in dry_run):
+		expect(evalPruneIf(base())).toBe(true);
+		expect(evalPruneIf(base({ dryRun: true }))).toBe(true);
+		expect(
+			evalPruneIf(
+				base({
+					ciVerified: "true",
+					hasPriorRelease: "false",
+					version: "0.1.0",
+					results: { ...base().results, ...dedupedSkipped, ...updatersSkipped, publish: "success" },
+				}),
+			),
+		).toBe(true);
+		expect(evalPruneIf(base({ cancelled: true }))).toBe(false);
+		expect(evalPruneIf(base({ release: "false" }))).toBe(false);
+		expect(evalPruneIf(base({ prepareResult: "failure" }))).toBe(false);
+		for (const badPublish of ["failure", "cancelled", "skipped"]) {
+			expect(
+				evalPruneIf(base({ results: { ...base().results, publish: badPublish } })),
+				`prune publish=${badPublish}`,
+			).toBe(false);
+		}
 	});
 });
 
