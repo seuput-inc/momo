@@ -7,6 +7,7 @@
  * once per pane (`App.tsx`), inside the opener's runtime.
  */
 import { useEffect, useMemo, useState } from "react";
+import { useSessionInlineQuestions } from "../../hooks/use-question-inbox";
 import { useT } from "../../lib/i18n";
 import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import type { ExtensionUiStore } from "../../stores/extension-ui";
@@ -52,6 +53,7 @@ function useFirstAsking(tabIds: readonly string[]): string | null {
 export function ChildAsks({ openerTabId }: { openerTabId: string }) {
 	const t = useT();
 	const ownCard = useExtensionUiStore(state => state.pendingRequests.some(isDialogRequest));
+	const ownInlineQuestions = useSessionInlineQuestions(openerTabId);
 	const children = useTabsStore(state => {
 		const shown = visibleTabIds(state);
 		return state.tabs
@@ -66,7 +68,7 @@ export function ChildAsks({ openerTabId }: { openerTabId: string }) {
 		return tab?.title || tab?.task || t("sidebar.untitled");
 	});
 	const foreign = useMemo(() => ({ dockTabId: openerTabId, from: title }), [openerTabId, title]);
-	if (!asking || ownCard) return null;
+	if (!asking || ownCard || ownInlineQuestions.length > 0) return null;
 	return (
 		<ForeignPrompt.Provider value={foreign}>
 			<TabRuntimeProvider tabId={asking}>

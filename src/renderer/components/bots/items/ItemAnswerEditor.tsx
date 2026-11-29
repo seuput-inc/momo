@@ -1,21 +1,25 @@
 import { useId } from "react";
 import { ITEM_TEXT_MAX, type ItemQuestion } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
+import { isImeKeyEvent } from "../../../lib/ime";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { ChoiceList, TextArea } from "../../common";
 import { type DecisionAnswer, decisionsOf } from "./item-model";
 
-/** The item page and inbox edit the same answers. Only the item page sends a single quick pick immediately. */
+/** The item page, inline chat card and inbox edit the same answers. */
 export function ItemAnswerEditor({
 	question,
 	answers,
 	onChange,
+	onSubmit,
 	disabled = false,
 	commentBox = false,
 }: {
 	question: ItemQuestion;
 	answers: readonly DecisionAnswer[];
 	onChange: (answers: DecisionAnswer[], quickPick: boolean) => void;
+	/** Optional submit handler triggered by Enter (single decision) or Cmd/Ctrl+Enter in a text box. */
+	onSubmit?: () => void;
 	disabled?: boolean;
 	/** A single written answer on the item page already has its comment box. */
 	commentBox?: boolean;
@@ -88,6 +92,16 @@ export function ItemAnswerEditor({
 								label={t("inbox.writeAnswer")}
 								maxLength={ITEM_TEXT_MAX}
 								onChange={event => change(index, event.target.value || null)}
+								onKeyDown={event => {
+									if (!onSubmit || disabled || isImeKeyEvent(event)) return;
+									const submitChord = event.metaKey || event.ctrlKey;
+									const plainEnter = decisions.length === 1 && !event.shiftKey && !event.altKey;
+									if (event.key === "Enter" && (submitChord || plainEnter)) {
+										event.preventDefault();
+										event.stopPropagation();
+										if (!event.repeat) onSubmit();
+									}
+								}}
 								rows={1}
 								value={typeof answer === "string" ? answer : ""}
 							/>

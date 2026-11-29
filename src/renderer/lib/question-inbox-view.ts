@@ -1,6 +1,9 @@
 import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
+import { openBotChat } from "../components/bots/bot-launch";
 import { openBotPage } from "../components/bots/bot-page";
+import { botChatHome } from "../components/bots/bot-view";
 import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
+import { selectInlineQuestion } from "../stores/inline-questions";
 import { focusedSessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
@@ -35,16 +38,7 @@ export function groupQuestions(rows: readonly QuestionRow[]) {
 	return Array.from(projects, ([key, { project, askers }]) => ({ key, project, askers: [...askers.values()] }));
 }
 
-export async function openInboxRow(row: QuestionRow): Promise<void> {
-	if (row.source === "item" || row.source === "access") {
-		if (row.source === "access") openBotPage(row.bot.id, "activity");
-		else {
-			// Keep the item page and its draft/answer code out of the first-screen badge.
-			const { showBotItem } = await import("../components/bots/items/item-place");
-			showBotItem({ id: row.item.bot, device: row.device }, row.item.id);
-		}
-		return;
-	}
+async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "approval" }>): Promise<void> {
 	const { session, device } = row;
 	const tabs = useTabsStore.getState();
 	if (row.localTabId && row.requestId) {
@@ -70,4 +64,61 @@ export async function openInboxRow(row: QuestionRow): Promise<void> {
 	if (tab) await tabs.switchTab(tab.id);
 	if (row.requestId && tabId)
 		sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.setState({ selectedRequestId: row.requestId });
+}
+
+/**
+ * Jumps straight into the chat that owns this question, with its inline question card selected & visible.
+ * Falls back to the bot's page only when an item/access question has no associated chat session yet.
+ */
+export async function openQuestionInChat(row: QuestionRow): Promise<void> {
+	if (row.source === "ask" || row.source === "approval") {
+		await openSessionAsk(row);
+		return;
+	}
+	const tabs = useTabsStore.getState();
+	const sessionPath =
+		row.source === "item"
+			? row.item.session || (row.bot ? botChatHome(row.bot) : null)
+			: row.bot
+				? botChatHome(row.bot)
+				: null;
+	const existing = sessionPath
+		? tabs.tabs.find(entry => entry.device === row.device && entry.sessionPath === sessionPath)
+		: undefined;
+	if (existing) {
+		selectInlineQuestion(existing.id, row.key);
+		useUiStore.getState().closeDestination();
+		await tabs.switchTab(existing.id);
+		return;
+	}
+	if (row.bot && sessionPath) {
+		const tabId = await openBotChat(row.bot, sessionPath);
+		if (tabId) selectInlineQuestion(tabId, row.key);
+		return;
+	}
+	if (sessionPath) {
+		useUiStore.getState().closeDestination();
+		const tabId = await tabs.openTab({
+			sessionPath,
+			cwd: row.bot?.folder ?? "",
+			kind: "agent",
+			device: row.device,
+		});
+		if (tabId) selectInlineQuestion(tabId, row.key);
+		return;
+	}
+	await openInboxRow(row);
+}
+
+export async function openInboxRow(row: QuestionRow): Promise<void> {
+	if (row.source === "item" || row.source === "access") {
+		if (row.source === "access") openBotPage(row.bot.id, "activity", row.bot.device);
+		else {
+			// Keep the item page and its draft/answer code out of the first-screen badge.
+			const { showBotItem } = await import("../components/bots/items/item-place");
+			showBotItem({ id: row.item.bot, device: row.device }, row.item.id);
+		}
+		return;
+	}
+	await openSessionAsk(row);
 }

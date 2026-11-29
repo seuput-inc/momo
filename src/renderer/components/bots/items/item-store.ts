@@ -143,6 +143,14 @@ export function sendComment(item: ItemTarget, text: string, question?: number): 
 		...(question === undefined ? {} : { question }),
 	};
 	setPending(itemUiKey(item), list => [...list, entry]);
+	if (question !== undefined) {
+		useItemsUi.setState(state => {
+			const remaining = state.inboxDrafts.filter(
+				draft => !(draft.itemId === item.id && draft.device === item.device && draft.question.id === question),
+			);
+			return remaining.length === state.inboxDrafts.length ? state : { inboxDrafts: remaining };
+		});
+	}
 	void post(item, entry);
 }
 
