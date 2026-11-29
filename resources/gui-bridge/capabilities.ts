@@ -278,12 +278,9 @@ const MCP_LIST: FeatureRequirement = {
 		"modelRegistry.authStorage",
 	],
 	modules: {
-		[`${AGENT}/capability`]: [
-			"loadCapability()",
-			"isForeignUserProvider()",
-			"isProviderEnabled()",
-			"isUserSourceEnabled()",
-		],
+		// `isForeignUserProvider` and `isUserSourceEnabled` were removed in omp 19.3.0 along with foreign `~/`
+		// discovery; extensions/mcp.ts feature-detects both so 19.2.x keeps foreign `~/` adoption and 19.3.0+ works.
+		[`${AGENT}/capability`]: ["loadCapability()", "isProviderEnabled()"],
 		[`${AGENT}/mcp/config`]: ["loadAllMCPConfigs()"],
 		[`${AGENT}/mcp/config-writer`]: ["readMCPConfigFile()"],
 		[`${AGENT}/mcp/manager`]: [
@@ -1295,11 +1292,15 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[UTILS]: ["getMCPConfigPath()"],
 		},
 	}),
-	/** mcp_action adopt: one server of another tool's config written into omp's own with stock's writer, then connected. */
+	/**
+	 * mcp_action adopt: one server of another tool's config written into omp's own with stock's writer, then connected.
+	 * On omp 19.2.x foreign `~/` discovery uses `isForeignUserProvider`/`isUserSourceEnabled` (feature-detected in
+	 * extensions/mcp.ts); omp 19.3.0 removed both along with foreign user-level discovery.
+	 */
 	mcpAdopt: union(MCP_SYNC, {
 		session: ["settings.getAgentDir()"],
 		modules: {
-			[`${AGENT}/capability`]: ["loadCapability()", "isForeignUserProvider()", "isUserSourceEnabled()"],
+			[`${AGENT}/capability`]: ["loadCapability()"],
 			[`${AGENT}/mcp/config-writer`]: ["addMCPServer()"],
 			[`${AGENT}/mcp/manager`]: ["MCPManager.prototype.waitForStartup()"],
 			[`${AGENT}/extensibility/inventory/mcp-runtime`]: ["inferMcpTransport()"],

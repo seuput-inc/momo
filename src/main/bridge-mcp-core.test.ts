@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	adoptedEntry,
 	authStateOf,
+	foreignUserChecks,
 	type McpOffFacts,
 	offReasonOf,
 } from "../../resources/gui-bridge/extensions/mcp-core";
@@ -59,6 +60,45 @@ describe("why an MCP server is off", () => {
 		expect(offReasonOf({ ...plugin, source: { ...plugin.source, origin: "claude" } })).toMatchObject({
 			kind: "otherTool",
 		});
+	});
+});
+
+describe("foreign user-source helpers across omp versions", () => {
+	it("delegates to stock's helpers on omp 19.2.x when exported", () => {
+		const checks = foreignUserChecks({
+			isForeignUserProvider: (id: string) => id === "codex",
+			isUserSourceEnabled: (id: string) => id !== "codex",
+		});
+		expect(checks.isForeignUserProvider("codex")).toBe(true);
+		expect(checks.isForeignUserProvider("native")).toBe(false);
+		expect(checks.isUserSourceEnabled("codex")).toBe(false);
+		expect(checks.isUserSourceEnabled("native")).toBe(true);
+		expect(offReasonOf({ ...off, userSourceEnabled: checks.isUserSourceEnabled("codex") })).toEqual({
+			kind: "otherTool",
+			tool: "OpenAI Codex",
+			provider: "codex",
+		});
+	});
+
+	it("falls back cleanly on omp 19.3.0+ where foreign user-level discovery was removed", () => {
+		const checks = foreignUserChecks({
+			loadCapability: () => {},
+			isProviderEnabled: () => true,
+		});
+		expect(checks.isForeignUserProvider("codex")).toBe(false);
+		expect(checks.isUserSourceEnabled("codex")).toBe(true);
+		expect(offReasonOf({ ...off, userSourceEnabled: checks.isUserSourceEnabled("codex") })).toBeUndefined();
+		expect(
+			offReasonOf({ ...off, userSourceEnabled: checks.isUserSourceEnabled("codex"), sourceDisabled: true }),
+		).toEqual({ kind: "offInTool", tool: "OpenAI Codex", provider: "codex" });
+		expect(
+			offReasonOf({
+				...off,
+				source: { ...codex, level: "project" },
+				userSourceEnabled: checks.isUserSourceEnabled("codex"),
+				projectConfigEnabled: false,
+			}),
+		).toEqual({ kind: "projectConfigOff" });
 	});
 });
 

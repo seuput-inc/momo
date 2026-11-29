@@ -412,6 +412,20 @@ describe("one capability per action", () => {
 		]);
 	});
 
+	it("keeps all five MCP capabilities satisfied on omp 19.3.0 without removed foreign user-source helpers", () => {
+		// omp 19.3.0 removed `isForeignUserProvider` and `isUserSourceEnabled` from `@oh-my-pi/pi-coding-agent/capability`
+		// along with foreign `~/` discovery; only `loadCapability` and `isProviderEnabled` remain on that module.
+		const capability193 = { loadCapability() {}, isProviderEnabled() {} };
+		const modules = new Map<string, unknown>([[`${AGENT}/capability`, capability193]]);
+		for (const feature of ["mcp", "mcpToggle", "mcpAdopt", "mcpAdd", "mcpReload"] as const) {
+			const missing = missingFor(
+				{ modules: { [`${AGENT}/capability`]: REQUIREMENTS[feature].modules?.[`${AGENT}/capability`] ?? [] } },
+				sources({ modules }),
+			);
+			expect(missing, feature).toEqual([]);
+		}
+	});
+
 	it("keeps what only the stock helper loads out of the bridge's own actions", () => {
 		expect(turnedOffBy(`${AGENT}/extensibility/plugins/manager#PluginManager.prototype.upgrade`)).toEqual([
 			"extensionUpdates",

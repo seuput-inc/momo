@@ -280,7 +280,7 @@ export default function (pi) {
 
 function adoptProbe(report: string): string {
 	return `${PROBE_HELPERS}
-import { isUserSourceEnabled } from "@oh-my-pi/pi-coding-agent/capability";
+import { probe } from "./health";
 import { loadAllExtensions } from "@oh-my-pi/pi-coding-agent/modes/components/extensions/state-manager";
 export default function (pi) {
 	pi.on("session_start", async (_event, ctx) => {
@@ -289,13 +289,35 @@ export default function (pi) {
 			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
 			const env = { pi, session: () => session, context: () => ctx, emit: () => {} };
 			const cwd = session.sessionManager.getCwd();
-			out.before = { alpha: await view(env, session, "alpha"), beta: await view(env, session, "beta") };
-			out.stockReasons = (await loadAllExtensions(cwd)).filter(item => item.kind === "mcp").map(item => [item.name, item.state, item.disabledReason]);
-			out.adopted = await mcp.mcp_action({ name: "alpha", action: "adopt" }, env);
-			await until(async () => (await view(env, session, "alpha")).row?.status === "connected", 15_000);
-			out.after = { alpha: await view(env, session, "alpha"), beta: await view(env, session, "beta") };
-			out.codexOptedIn = isUserSourceEnabled("codex");
-			out.skills = session.skills.map(skill => skill.name);
+			const capability = await import("@oh-my-pi/pi-coding-agent/capability");
+			out.hasForeignUserHelpers = typeof capability.isUserSourceEnabled === "function";
+			out.mcpUnavailable = await probe(env, ["mcp", "mcpToggle", "mcpAdopt", "mcpAdd", "mcpReload"]);
+			if (out.hasForeignUserHelpers) {
+				out.before = { alpha: await view(env, session, "alpha"), beta: await view(env, session, "beta") };
+				out.stockReasons = (await loadAllExtensions(cwd)).filter(item => item.kind === "mcp").map(item => [item.name, item.state, item.disabledReason]);
+				out.adopted = await mcp.mcp_action({ name: "alpha", action: "adopt" }, env);
+				await until(async () => (await view(env, session, "alpha")).row?.status === "connected", 15_000);
+				out.after = { alpha: await view(env, session, "alpha"), beta: await view(env, session, "beta") };
+				out.codexOptedIn = capability.isUserSourceEnabled("codex");
+				out.skills = session.skills.map(skill => skill.name);
+			} else {
+				// omp 19.3.0+ dropped foreign ~/ discovery (~/.codex) along with isForeignUserProvider/isUserSourceEnabled,
+				// while keeping project-level .codex/config.toml discovery.
+				out.homeListed = (await mcp.get_mcp_servers({}, env)).servers.map(server => server.name);
+				try {
+					await mcp.mcp_action({ name: "alpha", action: "adopt" }, env);
+				} catch (error) {
+					out.adoptError = { code: error?.code, message: error?.message ?? String(error) };
+				}
+				await until(async () => (await view(env, session, "proj-codex")).row?.status === "connected", 15_000);
+				out.projectBefore = await view(env, session, "proj-codex");
+				out.disabled = await mcp.mcp_action({ name: "proj-codex", action: "disable" }, env);
+				out.projectDisabled = await view(env, session, "proj-codex");
+				out.enabled = await mcp.mcp_action({ name: "proj-codex", action: "enable" }, env);
+				await until(async () => (await view(env, session, "proj-codex")).row?.status === "connected", 15_000);
+				out.reloaded = await mcp.mcp_reload({}, env);
+				out.projectAfter = await view(env, session, "proj-codex");
+			}
 		} catch (error) {
 			out.error = error.stack ?? String(error);
 		}
@@ -531,52 +553,85 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 		const toml = (name: string) =>
 			`[mcp_servers.${name}]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(server)}, ${JSON.stringify(name)}]\n`;
 		fs.writeFileSync(path.join(codex, "config.toml"), `${toml("alpha")}\n${toml("beta")}`);
+		const projectCodex = path.join(profile.project, ".codex");
+		fs.mkdirSync(projectCodex, { recursive: true });
+		fs.writeFileSync(path.join(projectCodex, "config.toml"), toml("proj-codex"));
 		const report = path.join(profile.root, "adopt.json");
 		const out = await runLive(profile, adoptProbe(report), report);
 
+		expect(out.mcpUnavailable).toEqual([]);
 		type View = { row: Record<string, unknown>; tools: string[] };
-		const before = out.before as { alpha: View; beta: View };
-		for (const view of [before.alpha, before.beta]) {
-			expect(view.row).toMatchObject({ enabled: false, offReason: { kind: "otherTool", provider: "codex" } });
+		if (out.hasForeignUserHelpers) {
+			const before = out.before as { alpha: View; beta: View };
+			for (const view of [before.alpha, before.beta]) {
+				expect(view.row).toMatchObject({ enabled: false, offReason: { kind: "otherTool", provider: "codex" } });
+			}
+			const tool = (before.alpha.row.offReason as { tool: string }).tool;
+			// Stock's dashboard says the same of both: a foreign `~/` config not opted in.
+			expect(out.stockReasons).toEqual(
+				expect.arrayContaining([
+					["alpha", "disabled", "user-opt-in"],
+					["beta", "disabled", "user-opt-in"],
+				]),
+			);
+			expect(out.adopted).toMatchObject({ name: "alpha", action: "adopt", from: tool });
+
+			const after = out.after as { alpha: View; beta: View };
+			expect(after.alpha.row).toMatchObject({
+				enabled: true,
+				status: "connected",
+				toolCount: 1,
+				scope: "user",
+				alsoIn: tool,
+			});
+			expect(after.alpha.row.offReason).toBeUndefined();
+			expect(after.alpha.tools.length).toBeGreaterThan(0);
+			expect(after.beta.row).toMatchObject({
+				enabled: false,
+				status: "disconnected",
+				offReason: { kind: "otherTool" },
+			});
+			expect(after.beta.tools).toEqual([]);
+
+			const written = JSON.parse(fs.readFileSync(path.join(profile.agentDir, "mcp.json"), "utf8")) as {
+				mcpServers: Record<string, Record<string, unknown>>;
+			};
+			expect(Object.keys(written.mcpServers)).toEqual(["alpha"]);
+			expect(written.mcpServers.alpha).toMatchObject({
+				type: "stdio",
+				command: process.execPath,
+				args: [server, "alpha"],
+			});
+			expect(written.mcpServers.alpha.enabled).toBeUndefined();
+			expect(out.codexOptedIn).toBe(false);
+			expect(out.skills).not.toContain("codex-only-skill");
+		} else {
+			// omp 19.3.0+ stopped reading ~/.codex while keeping project-level .codex/config.toml.
+			expect(out.homeListed).toEqual(["proj-codex"]);
+			expect(out.adoptError).toEqual({
+				message: 'Server "alpha" is not declared only in another tool\'s config.',
+			});
+			expect((out.projectBefore as View).row).toMatchObject({
+				name: "proj-codex",
+				enabled: true,
+				status: "connected",
+				toolCount: 1,
+			});
+			expect(out.disabled).toMatchObject({ name: "proj-codex", action: "disable", status: "disconnected" });
+			expect((out.projectDisabled as View).row).toMatchObject({
+				enabled: false,
+				offReason: { kind: "disabled" },
+			});
+			expect(out.enabled).toMatchObject({ name: "proj-codex", action: "enable" });
+			expect((out.reloaded as { servers: Array<{ name: string }> }).servers.map(s => s.name)).toContain(
+				"proj-codex",
+			);
+			expect((out.projectAfter as View).row).toMatchObject({
+				name: "proj-codex",
+				enabled: true,
+				status: "connected",
+				toolCount: 1,
+			});
 		}
-		const tool = (before.alpha.row.offReason as { tool: string }).tool;
-		// Stock's dashboard says the same of both: a foreign `~/` config not opted in.
-		expect(out.stockReasons).toEqual(
-			expect.arrayContaining([
-				["alpha", "disabled", "user-opt-in"],
-				["beta", "disabled", "user-opt-in"],
-			]),
-		);
-		expect(out.adopted).toMatchObject({ name: "alpha", action: "adopt", from: tool });
-
-		const after = out.after as { alpha: View; beta: View };
-		expect(after.alpha.row).toMatchObject({
-			enabled: true,
-			status: "connected",
-			toolCount: 1,
-			scope: "user",
-			alsoIn: tool,
-		});
-		expect(after.alpha.row.offReason).toBeUndefined();
-		expect(after.alpha.tools.length).toBeGreaterThan(0);
-		expect(after.beta.row).toMatchObject({
-			enabled: false,
-			status: "disconnected",
-			offReason: { kind: "otherTool" },
-		});
-		expect(after.beta.tools).toEqual([]);
-
-		const written = JSON.parse(fs.readFileSync(path.join(profile.agentDir, "mcp.json"), "utf8")) as {
-			mcpServers: Record<string, Record<string, unknown>>;
-		};
-		expect(Object.keys(written.mcpServers)).toEqual(["alpha"]);
-		expect(written.mcpServers.alpha).toMatchObject({
-			type: "stdio",
-			command: process.execPath,
-			args: [server, "alpha"],
-		});
-		expect(written.mcpServers.alpha.enabled).toBeUndefined();
-		expect(out.codexOptedIn).toBe(false);
-		expect(out.skills).not.toContain("codex-only-skill");
 	}, 150_000);
 });

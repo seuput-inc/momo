@@ -32,6 +32,30 @@ export interface McpOffFacts {
 	projectConfigEnabled: boolean;
 }
 
+export interface ForeignUserChecks {
+	isForeignUserProvider: (providerId: string) => boolean;
+	isUserSourceEnabled: (providerId: string) => boolean;
+}
+
+/**
+ * Stock omp 19.2.x exported `isForeignUserProvider` and `isUserSourceEnabled` on `capability` to gate
+ * foreign `~/` configs (`~/.codex`, `~/.claude`, …). Stock omp 19.3.0 stopped discovering foreign user-level
+ * configs and removed both helpers. Feature-detect them so 19.2.x keeps foreign `~/` labeling/adoption and
+ * 19.3.0+ treats all discovered user-level sources as enabled (matching stock's `resolveState`).
+ */
+export function foreignUserChecks(capability: unknown): ForeignUserChecks {
+	const mod = typeof capability === "object" && capability !== null ? (capability as Record<string, unknown>) : {};
+	const isForeignUserProvider =
+		typeof mod.isForeignUserProvider === "function"
+			? (mod.isForeignUserProvider as (providerId: string) => boolean)
+			: () => false;
+	const isUserSourceEnabled =
+		typeof mod.isUserSourceEnabled === "function"
+			? (mod.isUserSourceEnabled as (providerId: string) => boolean)
+			: () => true;
+	return { isForeignUserProvider, isUserSourceEnabled };
+}
+
 export function offReasonOf(facts: McpOffFacts): McpOffReason | undefined {
 	if (facts.active) return undefined;
 	if (facts.denied) return { kind: "disabled" };

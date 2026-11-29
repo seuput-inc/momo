@@ -19,7 +19,7 @@ import { guard } from "../health";
 import type { BridgeEnv, BridgeMethod, BridgeMethods } from "../types";
 import { installMcpConfigRenameRetry } from "./mcp-config-rename";
 import type { McpSyncResult } from "./mcp-contracts";
-import { adoptedEntry, authStateOf, offReasonOf } from "./mcp-core";
+import { adoptedEntry, authStateOf, foreignUserChecks, offReasonOf } from "./mcp-core";
 import { OAUTH_PASTE_PROMPT } from "./oauth-contracts";
 import { errorMessage, optScope, optString, paramsOf, requireString } from "./shared";
 
@@ -144,7 +144,7 @@ async function connectFailures(manager: MCPManager | undefined): Promise<Map<str
 /** Union of user config, project config, disabled markers and runtime-discovered servers (`/mcp list`). */
 async function listMcpServers(session: AgentSession) {
 	const [
-		{ isForeignUserProvider, isProviderEnabled, isUserSourceEnabled, loadCapability },
+		capability,
 		{ loadAllMCPConfigs },
 		{ readMCPConfigFile },
 		{ hasMcpAuthorizationHeader, lookupMcpOAuthCredential },
@@ -164,6 +164,8 @@ async function listMcpServers(session: AgentSession) {
 		import("../omp/pi-utils"),
 		mcpManager(),
 	]);
+	const { isProviderEnabled, loadCapability } = capability;
+	const { isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
 	/** Stock's own reading of an auth failure (`/mcp add` and the TUI reconnect start OAuth on it). */
 	const challenged = (failure: string | undefined, url: string | undefined): boolean =>
 		failure !== undefined && analyzeAuthError(new Error(failure), url).requiresAuth;
@@ -363,17 +365,14 @@ async function startupDiscovery(session: AgentSession) {
  * definition, as stock discovered it, is written into omp's own user mcp.json with stock's writer, and connected.
  */
 async function adoptServer(session: AgentSession, name: string) {
-	const [
-		{ isForeignUserProvider, isUserSourceEnabled, loadCapability },
-		{ addMCPServer },
-		{ inferMcpTransport },
-		{ getMCPConfigPath },
-	] = await Promise.all([
+	const [capability, { addMCPServer }, { inferMcpTransport }, { getMCPConfigPath }] = await Promise.all([
 		import("../omp/pi-coding-agent/capability"),
 		import("../omp/pi-coding-agent/mcp/config-writer"),
 		import("../omp/pi-coding-agent/extensibility/inventory/mcp-runtime"),
 		import("../omp/pi-utils"),
 	]);
+	const { loadCapability } = capability;
+	const { isForeignUserProvider, isUserSourceEnabled } = foreignUserChecks(capability);
 	const cwd = session.sessionManager.getCwd();
 	const inventory = await loadCapability<MCPServer>("mcps", {
 		cwd,
