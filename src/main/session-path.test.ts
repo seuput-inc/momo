@@ -94,5 +94,32 @@ describe("isWithinSessionsRoot security boundary", () => {
 		await fs.writeFile(withBakEscape, "{}\n");
 		await fs.symlink(outsideFile, bakLink);
 		expect(() => assertSafeSessionForDelete(withBakEscape, sessionsRoot)).toThrow("Invalid session artifact path");
+
+		// A `.jsonl` file with an empty stem would compute the parent project dir itself — strictly rejected.
+		const emptyStem = path.join(projectDir, ".jsonl");
+		await fs.writeFile(emptyStem, "{}\n");
+		expect(() => assertSafeSessionForDelete(emptyStem, sessionsRoot)).toThrow("Invalid session artifact path");
+
+		// A `.jsonl` file directly under sessionsRoot (no parent project dir) is strictly rejected for delete.
+		const rootLevel = path.join(sessionsRoot, "top.jsonl");
+		await fs.writeFile(rootLevel, "{}\n");
+		expect(() => assertSafeSessionForDelete(rootLevel, sessionsRoot)).toThrow("Invalid session path");
+
+		// A companion path that is a regular file (not a directory!) is strictly rejected so rm -rf never deletes it.
+		const withRegularFileCompanion = path.join(projectDir, "has-file-companion.jsonl");
+		const regularCompanion = path.join(projectDir, "has-file-companion");
+		await fs.writeFile(withRegularFileCompanion, "{}\n");
+		await fs.writeFile(regularCompanion, "do-not-delete");
+		expect(() => assertSafeSessionForDelete(withRegularFileCompanion, sessionsRoot)).toThrow(
+			"Invalid session artifact path",
+		);
+		expect(await fs.readFile(regularCompanion, "utf8")).toBe("do-not-delete");
+
+		// A legitimate real companion artifact directory strictly inside the project dir passes.
+		const validWithDir = path.join(projectDir, "legit.jsonl");
+		const validArtifactDir = path.join(projectDir, "legit");
+		await fs.writeFile(validWithDir, "{}\n");
+		await fs.mkdir(validArtifactDir);
+		expect(() => assertSafeSessionForDelete(validWithDir, sessionsRoot)).not.toThrow();
 	});
 });

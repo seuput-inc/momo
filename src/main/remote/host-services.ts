@@ -606,7 +606,10 @@ const ObservedBotMail = ObservedBotHome.extend({ journaled: z.boolean(), queued:
 const Scope = z.enum(["local", "global"]);
 
 const RtabParams = z.object({ rtab: Rtab });
-const CloseParams = RtabParams.extend({ expectedTurn: HostCloseTurnSchema.nullable().optional() });
+const CloseParams = RtabParams.extend({
+	expectedTurn: HostCloseTurnSchema.nullable().optional(),
+	rejectIfBusy: z.boolean().optional(),
+});
 const ShownParams = z.object({ rtab: Rtab, shown: z.boolean() });
 /** The device's own `setShown` viewer of its tab here; this computer's windows and other devices' views count apart. */
 const DEVICE_VIEWER = "device";
@@ -1552,6 +1555,15 @@ export class LocalHostServices implements HostServices {
 						tab.resuming ||
 						this.#resume?.relaunchContinuation(tab.resumeId) === "after_restore"
 					)
+						return false;
+					this.#closeTab(key);
+					return true;
+				}
+				if (close.rejectIfBusy === true) {
+					const tab = this.#tabs.get(key);
+					if (this.#opening.has(key)) return false;
+					if (!tab) return true;
+					if (runBusy(tab.run) || tab.run.saga || tab.retry || tab.resuming || tab.awaitingConnection)
 						return false;
 					this.#closeTab(key);
 					return true;

@@ -61,6 +61,14 @@ export async function closeWindowTab(
 		deps.closeTabTerminals(senderId, tabId);
 		return deps.sidecarPool.releaseTab(tabId);
 	}
+	if (rejectIfBusy && sidecar.closeHostIfIdle) {
+		if (unlessDirty && deps.sidecarPool.fileEdits(unlessDirty, tabId) === "dirty") return false;
+		if (!(await sidecar.closeHostIfIdle())) return false;
+		if (deps.sidecarPool.sidecarForTab(win, tabId) !== sidecar) return false;
+		if (!deps.sidecarPool.releaseTab(tabId, undefined, unlessDirty, false)) return false;
+		deps.closeTabTerminals(senderId, tabId);
+		return true;
+	}
 	if (!deps.sidecarPool.releaseTab(tabId, undefined, unlessDirty, rejectIfBusy)) return false;
 	deps.closeTabTerminals(senderId, tabId);
 	return true;

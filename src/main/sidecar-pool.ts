@@ -42,6 +42,7 @@ import {
 	type PromptOrigin,
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import {
 	AGENT_CONTROL_REVIEW,
 	type AgentReviewEvent,
@@ -1777,7 +1778,16 @@ export class SidecarPool {
 	 */
 	whenSessionExited(sessionPath: string, device?: string, timeoutMs = 5_000): Promise<void> {
 		const key = device ? `${device}\0${sessionPath}` : sessionPath;
-		const pending = this.#exiting.get(key);
+		let pending = this.#exiting.get(key);
+		if (!pending && !device) {
+			const target = canonicalLocalPath(sessionPath);
+			for (const [exitingKey, promise] of this.#exiting) {
+				if (!exitingKey.includes("\0") && canonicalLocalPath(exitingKey) === target) {
+					pending = promise;
+					break;
+				}
+			}
+		}
 		if (!pending) return Promise.resolve();
 		if (timeoutMs <= 0) return pending;
 		return new Promise<void>((resolve, reject) => {

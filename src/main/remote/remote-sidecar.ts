@@ -424,6 +424,27 @@ export class RemoteSidecar extends EventEmitter implements SidecarLike {
 		}
 	}
 
+	async closeHostIfIdle(): Promise<boolean> {
+		if (this.#disposed || this.offline || this.#viewing || this.#closingHost !== undefined) return false;
+		if (this.#acceptedClose?.current) return true;
+		const attempt = Symbol();
+		const opened = this.#opened;
+		this.#closingHost = attempt;
+		try {
+			const reply = await this.#link.request("tab.close", { rtab: this.#rtab, rejectIfBusy: true });
+			if (reply !== true && reply !== null) return false;
+			if (this.#closingHost !== attempt || this.#disposed || this.offline || this.#opened !== opened) return false;
+			this.#acceptedClose = { omp: undefined, turn: undefined, current: true };
+			this.#opened = null;
+			this.#wanted = false;
+			return true;
+		} catch {
+			return false;
+		} finally {
+			if (this.#closingHost === attempt) this.#closingHost = undefined;
+		}
+	}
+
 	#invalidateHostClose(): void {
 		this.#closingHost = undefined;
 		if (this.#acceptedClose) this.#acceptedClose.current = false;

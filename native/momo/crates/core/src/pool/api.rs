@@ -8,9 +8,7 @@ use super::AutoCloseTurn;
 use super::split::{
     SplitNode, as_split_layout, read_remembered_splits, read_split_node, split_tab_ids,
 };
-use super::state::{
-    Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level, owner_key,
-};
+use super::state::{Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level};
 use super::windows::FileEditGuard;
 
 fn opt(value: Option<String>) -> Value {
@@ -385,9 +383,9 @@ impl Ctx {
 
     pub(super) fn session_owner(&self, path: &str, device: Option<&str>) -> Value {
         self.with(|pool| {
-            pool.session_owners.get(&owner_key(device, path)).map_or(
+            pool.find_owner(device, path).map_or(
                 Value::Null,
-                |owner| json!({"tabId": owner.tab_id, "winId": owner.win_id}),
+                |(_, owner)| json!({"tabId": owner.tab_id, "winId": owner.win_id}),
             )
         })
     }
@@ -415,8 +413,8 @@ impl Ctx {
             let device = tab
                 .and_then(|tab| pool.entry(tab))
                 .and_then(|entry| entry.device.clone());
-            match pool.session_owners.get(&owner_key(device.as_deref(), path)) {
-                Some(owner) if Some(owner.tab_id.as_str()) != tab => {
+            match pool.find_owner(device.as_deref(), path) {
+                Some((_, owner)) if Some(owner.tab_id.as_str()) != tab => {
                     json!({"tabId": owner.tab_id, "winId": owner.win_id})
                 }
                 _ => Value::Null,
@@ -1871,7 +1869,10 @@ impl Ctx {
             let path = tab["sessionPath"].as_str().filter(|path| !path.is_empty());
             let device = tab["device"].as_str().filter(|device| !device.is_empty());
             let owner: Option<Owner> = path.and_then(|path| {
-                self.with(|pool| pool.session_owners.get(&owner_key(device, path)).cloned())
+                self.with(|pool| {
+                    pool.find_owner(device, path)
+                        .map(|(_, owner)| owner.clone())
+                })
             });
             let mut tab_id: Option<String> = None;
             if let Some(owner) = owner {

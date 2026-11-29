@@ -417,9 +417,35 @@ impl Pool {
         self.entry(tab_id).is_some()
     }
 
+    /// Look up the stored owner key and `Owner` for `(device, session_path)` (F-OWN).
+    /// Tries the exact key first (O(1)); for local paths (`device` absent), falls back to
+    /// `canonical_local_path_key` so symlink aliases (e.g. macOS `/var` vs `/private/var`) and
+    /// Windows drive/path case cannot bypass live-session ownership checks.
+    pub(super) fn find_owner(
+        &self,
+        device: Option<&str>,
+        session_path: &str,
+    ) -> Option<(String, &Owner)> {
+        let exact = owner_key(device, session_path);
+        if let Some(owner) = self.session_owners.get(&exact) {
+            return Some((exact, owner));
+        }
+        if device.is_some_and(|d| !d.is_empty()) {
+            return None;
+        }
+        let target = crate::agentctl::service::host::canonical_local_path_key(session_path);
+        self.session_owners
+            .iter()
+            .find(|(key, _)| {
+                !key.contains('\0')
+                    && crate::agentctl::service::host::canonical_local_path_key(key) == target
+            })
+            .map(|(key, owner)| (key.clone(), owner))
+    }
+
     /// The entry that owns `session_path` on `device` (F-OWN).
     pub(super) fn owner_entry(&self, device: Option<&str>, session_path: &str) -> Option<&Entry> {
-        let owner = self.session_owners.get(&owner_key(device, session_path))?;
+        let (_, owner) = self.find_owner(device, session_path)?;
         self.entry(&owner.tab_id)
     }
 

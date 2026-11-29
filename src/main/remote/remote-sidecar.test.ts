@@ -1098,6 +1098,30 @@ describe("RemoteSidecar", () => {
 			);
 		});
 
+		it("closeHostIfIdle sends rejectIfBusy=true, keeps the tab callable on refusal, and suppresses duplicate close on dispose", async () => {
+			const { link, sidecar, disposed, deferredCloses } = setup();
+			sidecar.start();
+			await settle();
+			sidecar.handleEvent(hostStatus("ready", { omp: expectedTurn.omp }));
+
+			link.handlers["tab.close"] = () => false;
+			expect(await sidecar.closeHostIfIdle()).toBe(false);
+			expect(link.sent.at(-1)?.params).toEqual({ rtab: "tab-1", rejectIfBusy: true });
+			expect(await sidecar.rpcClient?.command({ type: "get_state" })).toMatchObject({ success: true });
+			expect(disposed).toEqual([]);
+
+			link.handlers["tab.close"] = () => true;
+			expect(await sidecar.closeHostIfIdle()).toBe(true);
+			expect(sidecar.rpcClient).toBeNull();
+			sidecar.dispose();
+			expect(disposed).toEqual([1]);
+			expect(link.sent.filter(r => r.method === "tab.close").map(r => r.params)).toEqual([
+				{ rtab: "tab-1", rejectIfBusy: true },
+				{ rtab: "tab-1", rejectIfBusy: true },
+			]);
+			expect(deferredCloses).toEqual([]);
+		});
+
 		it("does not retry a dropped or offline close when the link returns", async () => {
 			const { link, sidecar, deferredCloses } = setup();
 			sidecar.start();

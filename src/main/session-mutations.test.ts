@@ -1,5 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
+import * as path from "node:path";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
@@ -166,6 +169,42 @@ describe("deleteSession", () => {
 			stored.resolve();
 			await deletion.catch(() => undefined);
 			stop();
+		}
+	});
+
+	it("matches live running owners across symlink alias paths so a live session cannot be deleted via an alias", async () => {
+		const base = await fs.mkdtemp(path.join(os.tmpdir(), "momo-mut-alias-"));
+		const realDir = path.join(base, "real");
+		const aliasDir = path.join(base, "alias");
+		await fs.mkdir(realDir, { recursive: true });
+		await fs.symlink(realDir, aliasDir, "dir");
+		const realFile = path.join(realDir, "live.jsonl");
+		await fs.writeFile(realFile, "{}\n");
+		const canonicalFile = await fs.realpath(realFile);
+		const aliasFile = path.join(aliasDir, "live.jsonl");
+		try {
+			const runningPaths = new Set([canonicalFile]);
+			const { fake } = tabs(true);
+			fake.sessionRunning = candidate => runningPaths.has(candidate);
+			fake.closeSessionTab = vi.fn(async candidate => !runningPaths.has(candidate));
+			const deleteStored = vi.fn(async () => {});
+			const deviceTabs = { closeSessionTabs: vi.fn(async () => () => {}) };
+
+			const refused = await deleteSession(fake, aliasFile, undefined, deleteStored, deviceTabs).catch(
+				(error: unknown) => error,
+			);
+			expect(ipcErrorCode(refused)).toBe("session_running");
+			expect(deleteStored).not.toHaveBeenCalled();
+			expect(deviceTabs.closeSessionTabs).not.toHaveBeenCalled();
+
+			// Also protects when no deviceTabs is passed (via closeSessionTab).
+			const refusedDirect = await deleteSession(fake, aliasFile, undefined, deleteStored).catch(
+				(error: unknown) => error,
+			);
+			expect(ipcErrorCode(refusedDirect)).toBe("session_running");
+			expect(deleteStored).not.toHaveBeenCalled();
+		} finally {
+			await fs.rm(base, { recursive: true, force: true });
 		}
 	});
 

@@ -22,12 +22,13 @@ function rig(
 		busy?: boolean;
 		canRelease?: (turn?: AutoCloseTurn) => boolean;
 		closeHostTurn?: (turn: HostCloseTurn | null) => Promise<boolean>;
+		closeHostIfIdle?: () => Promise<boolean>;
 	} = {},
 ) {
 	const steps: string[] = [];
 	/** What the page's live connections report of the tab, as the core's router keeps it. */
 	const page = { dirty: false, busy: options.busy === true };
-	const sidecar = { closeHostTurn: options.closeHostTurn };
+	const sidecar = { closeHostTurn: options.closeHostTurn, closeHostIfIdle: options.closeHostIfIdle };
 	const deps: TabReleaseDeps = {
 		sidecarPool: {
 			sidecarForTab: () => (options.owns === false ? null : (sidecar as never)),
@@ -171,5 +172,32 @@ describe("closeWindowTab", () => {
 		const idle = rig();
 		expect(await closeWindowTab(idle.deps, win(-1), "t1", -1, undefined, undefined, undefined, true)).toBe(true);
 		expect(idle.steps).toEqual(["exit-policy:t1", "release:t1", "terminals:-1:t1"]);
+	});
+
+	it("asks the remote host via closeHostIfIdle when rejectIfBusy is set and keeps proxy and terminals on refusal", async () => {
+		const remoteBusy = rig({
+			hosted: true,
+			closeHostIfIdle: async () => {
+				remoteBusy.steps.push("host-idle-check");
+				return false;
+			},
+		});
+		expect(await closeWindowTab(remoteBusy.deps, win(-1), "t1", -1, undefined, undefined, undefined, true)).toBe(
+			false,
+		);
+		expect(remoteBusy.steps).toEqual(["host-idle-check"]);
+
+		const remoteIdle = rig({
+			hosted: true,
+			busy: true, // Even if local mirrored state looks stale-busy, remote host already confirmed idle & closed.
+			closeHostIfIdle: async () => {
+				remoteIdle.steps.push("host-idle-check");
+				return true;
+			},
+		});
+		expect(await closeWindowTab(remoteIdle.deps, win(-1), "t1", -1, undefined, undefined, undefined, true)).toBe(
+			true,
+		);
+		expect(remoteIdle.steps).toEqual(["host-idle-check", "release:t1", "terminals:-1:t1"]);
 	});
 });

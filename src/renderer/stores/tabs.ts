@@ -1319,32 +1319,32 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (refusal === "unsaved-edits") useUiStore.getState().holdTabClose(id);
 		if (refusal) return;
 		const rejectIfBusy = options?.rejectIfBusy === true;
-		const index = state.tabs.findIndex(tab => tab.id === id);
-		if (state.split && splitTabIds(state.split).includes(id)) {
-			await get().removePane(id);
-		} else if (id === state.activeTabId) {
-			// Activate the tab focused before it BEFORE releasing — main's routing needs a live target and the window
-			// keeps painting a real session (Orca's `pickNextActiveTab`, tab-selection-history.ts:49-66). With no
-			// such tab, the right neighbour (it shifts into the closed slot), else the left.
-			const open = new Set(state.tabs.map(tab => tab.id));
+		const leaveView = (): Promise<void> | undefined => {
+			const current = get();
+			if (current.split && splitTabIds(current.split).includes(id)) return get().removePane(id);
+			if (id !== current.activeTabId) return undefined;
+			const open = new Set(current.tabs.map(tab => tab.id));
+			const idx = current.tabs.findIndex(tab => tab.id === id);
 			const next =
 				useTabHistoryStore.getState().mru.find(tabId => tabId !== id && open.has(tabId)) ??
-				(state.tabs[index + 1] ?? state.tabs[index - 1])?.id;
-			if (next) await get().switchTab(next);
-		}
-		const closed = state.tabs[index];
+				(current.tabs[idx + 1] ?? current.tabs[idx - 1])?.id;
+			return next ? get().switchTab(next) : undefined;
+		};
+		const closed = state.tabs.find(tab => tab.id === id);
 		const forget = () => {
 			set(current => {
-				const closedTabs = closed?.sessionPath
+				const idx = current.tabs.findIndex(tab => tab.id === id);
+				const target = idx >= 0 ? current.tabs[idx] : closed;
+				const closedTabs = target?.sessionPath
 					? [
-							...current.closedTabs.filter(entry => entry.sessionPath !== closed.sessionPath),
+							...current.closedTabs.filter(entry => entry.sessionPath !== target.sessionPath),
 							{
-								sessionPath: closed.sessionPath,
-								cwd: closed.cwd,
-								kind: closed.kind,
-								...(closed.device === undefined ? {} : { device: closed.device }),
-								...(closed.title ? { title: closed.title } : {}),
-								index,
+								sessionPath: target.sessionPath,
+								cwd: target.cwd,
+								kind: target.kind,
+								...(target.device === undefined ? {} : { device: target.device }),
+								...(target.title ? { title: target.title } : {}),
+								index: idx,
 							},
 						].slice(-CLOSED_TAB_LIMIT)
 					: current.closedTabs;
@@ -1356,34 +1356,28 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			});
 			closedTabIds.add(id);
 		};
-		if (expectedTurn === undefined && !rejectIfBusy) forget();
+		if (!rejectIfBusy) {
+			const leaving = leaveView();
+			if (leaving) await leaving;
+			if (expectedTurn === undefined) forget();
+		}
 		let failure: unknown = null;
+		let refused = false;
 		try {
-			if (rejectIfBusy) {
-				if (!(await window.omp.tabs.close(id, expectedTurn, { rejectIfBusy: true }))) {
-					closedTabIds.delete(id);
-					const listed = await get().reconcileTabs();
-					if (listed && !get().tabs.some(tab => tab.id === id)) {
-						closedTabIds.add(id);
-						deleteSessionRuntime(id);
-					}
-					return;
-				}
-				forget();
-			} else if (expectedTurn !== undefined) {
-				if (!(await window.omp.tabs.close(id, expectedTurn))) return;
-				forget();
-			} else if (!(await window.omp.tabs.close(id))) {
-				failure = new Error(`Tab ${id} was not released`);
+			const released = rejectIfBusy
+				? await window.omp.tabs.close(id, expectedTurn, { rejectIfBusy: true })
+				: expectedTurn !== undefined
+					? await window.omp.tabs.close(id, expectedTurn)
+					: await window.omp.tabs.close(id);
+			if (!released) {
+				if (rejectIfBusy || expectedTurn !== undefined) refused = true;
+				else failure = new Error(`Tab ${id} was not released`);
 			}
 		} catch (error) {
 			failure = error;
 		}
-		if (failure !== null) {
-			// Main may still hold the tab and its sidecar: let the next list show it again instead of leaving a
-			// live session nobody can see. Its runtime stayed, so it comes back with its asks, draft and
-			// transcript. A tab main no longer lists was closed: it answered `false` for one already gone, or a
-			// paired page's dropped link lost the answer to a close main had carried out.
+		if (refused || failure !== null) {
+			if (expectedTurn !== undefined && !rejectIfBusy && failure === null) return;
 			closedTabIds.delete(id);
 			const listed = await get().reconcileTabs();
 			if (listed && !get().tabs.some(tab => tab.id === id)) {
@@ -1391,13 +1385,20 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				deleteSessionRuntime(id);
 				return;
 			}
-			if (closed?.sessionPath)
-				set(current => ({
-					closedTabs: current.closedTabs.filter(entry => entry.sessionPath !== closed.sessionPath),
-				}));
-			toastError({ title: translate("tabs.closeFailed"), error: failure });
+			if (failure !== null) {
+				if (!rejectIfBusy && closed?.sessionPath)
+					set(current => ({
+						closedTabs: current.closedTabs.filter(entry => entry.sessionPath !== closed.sessionPath),
+					}));
+				toastError({ title: translate("tabs.closeFailed"), error: failure });
+			}
 			return;
 		}
+		if (rejectIfBusy) {
+			const leaving = leaveView();
+			if (leaving) await leaving;
+		}
+		if (rejectIfBusy || expectedTurn !== undefined) forget();
 		deleteSessionRuntime(id);
 		// A failed removePane left main's split in view; its next list no longer names this tab.
 		const { split } = get();
@@ -1409,18 +1410,50 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const rejectIfBusy = options?.rejectIfBusy ?? true;
 		if (tab) {
 			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
-			// Leaving already: the start tab opened next must not read it as company and give way at once.
-			closedTabIds.add(tab.id);
-			// The window keeps a tab: its last one gives way to the empty start tab, which is no session
-			// until its first message.
-			if (get().tabs.length === 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
-				closedTabIds.delete(tab.id);
+			if (tab.ghost) return false;
+			const ui = useUiStore.getState();
+			if (ui.fileEditDirty && ui.fileEditTabId === tab.id) {
+				ui.holdTabClose(tab.id);
 				return false;
 			}
-			await get().closeTab(tab.id, undefined, rejectIfBusy ? { rejectIfBusy: true } : undefined);
-			if (get().tabs.some(entry => entry.id === tab.id)) {
-				closedTabIds.delete(tab.id);
-				return false;
+			if (rejectIfBusy && get().tabs.length === 1) {
+				// Last-tab delete with busy guard: confirm host release BEFORE inserting the empty start placeholder.
+				let released = false;
+				let failure: unknown = null;
+				try {
+					released = await window.omp.tabs.close(tab.id, undefined, { rejectIfBusy: true });
+				} catch (error) {
+					failure = error;
+				}
+				if (!released) {
+					const listed = await get().reconcileTabs();
+					if (listed && !get().tabs.some(entry => entry.id === tab.id)) {
+						closedTabIds.add(tab.id);
+						deleteSessionRuntime(tab.id);
+					} else {
+						if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
+						return false;
+					}
+				} else {
+					closedTabIds.add(tab.id);
+					await get().openTab({ work: true, placeholder: true });
+					set(current => ({
+						tabs: current.tabs.filter(entry => entry.id !== tab.id),
+						rememberedSplits: forgetSplitTab(current.rememberedSplits, tab.id),
+					}));
+					deleteSessionRuntime(tab.id);
+				}
+			} else {
+				closedTabIds.add(tab.id);
+				if (get().tabs.length === 1 && (await get().openTab({ work: true, placeholder: true })) === null) {
+					closedTabIds.delete(tab.id);
+					return false;
+				}
+				await get().closeTab(tab.id, undefined, rejectIfBusy ? { rejectIfBusy: true } : undefined);
+				if (get().tabs.some(entry => entry.id === tab.id)) {
+					closedTabIds.delete(tab.id);
+					return false;
+				}
 			}
 		}
 		set(current => ({ closedTabs: current.closedTabs.filter(entry => entry.sessionPath !== sessionPath) }));

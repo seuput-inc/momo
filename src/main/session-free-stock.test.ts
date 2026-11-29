@@ -93,6 +93,18 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		expect(await fs.readFile(outsideKeep, "utf8")).toBe("precious");
 		expect(await fs.readFile(poisoned, "utf8")).toContain("poisoned-1");
 
+		// sessions.delete also refuses empty-stem `.jsonl` (would target project dir) and regular-file companion paths.
+		const emptyStem = path.join(sessionsRoot, "-p", ".jsonl");
+		await fs.writeFile(emptyStem, `${JSON.stringify({ type: "session", id: "empty-stem", cwd: dir })}\n`);
+		await expect(del(emptyStem)).rejects.toThrow("Invalid session artifact path");
+		expect(await fs.readFile(emptyStem, "utf8")).toContain("empty-stem");
+		const withRegularCompanion = path.join(sessionsRoot, "-p", "has-regular.jsonl");
+		const regularCompanion = path.join(sessionsRoot, "-p", "has-regular");
+		await fs.writeFile(withRegularCompanion, `${JSON.stringify({ type: "session", id: "reg-1", cwd: dir })}\n`);
+		await fs.writeFile(regularCompanion, "keep-me");
+		await expect(del(withRegularCompanion)).rejects.toThrow("Invalid session artifact path");
+		expect(await fs.readFile(regularCompanion, "utf8")).toBe("keep-me");
+
 		// Another omp's hold, the way stock takes it when a session is opened (`FileSessionStorage.claimSession`).
 		const storage = path.join(stockRoot ?? "", "src", "session", "session-storage.ts");
 		const holder = bun(

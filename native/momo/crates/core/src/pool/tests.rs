@@ -1305,3 +1305,57 @@ async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_b
     let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
     assert!(layout.is_null());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn canonical_owner_lookup_blocks_closing_a_live_running_session_via_symlink_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    let alias_dir = dir.path().join("alias");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, &alias_dir).unwrap();
+    let real_file = real_dir.join("chat.jsonl");
+    std::fs::write(&real_file, "{}\n").unwrap();
+    let alias_path = alias_dir.join("chat.jsonl").to_string_lossy().into_owned();
+    let canonical_path = std::fs::canonicalize(&real_file)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_ne!(alias_path, canonical_path);
+
+    let mut main = Main::start(json!({})).await;
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-alias", "kind": "agent", "sessionPath": alias_path}),
+    )
+    .await;
+    main.call(
+        "feed",
+        json!({"tab": "t-alias", "event": "events", "payload": [{"type": "agent_start"}]}),
+    )
+    .await;
+
+    // Querying via canonical path matches the owner registered under the symlink alias.
+    assert_eq!(
+        main.call("sessionRunning", json!({"path": canonical_path}))
+            .await,
+        true
+    );
+    assert_eq!(
+        main.call("sessionOwner", json!({"path": canonical_path}))
+            .await["tabId"],
+        "t-alias"
+    );
+    main.call(
+        "closeSessionTab",
+        json!({"token": 1, "path": canonical_path}),
+    )
+    .await;
+    let settled = main
+        .items
+        .iter()
+        .find(|item| item["k"] == "settle" && item["token"] == 1)
+        .expect("closeSessionTab settled");
+    assert_eq!(settled["ok"], true);
+    assert_eq!(settled["value"], false);
+}

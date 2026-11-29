@@ -81,14 +81,21 @@ impl Ctx {
         path: &str,
         device: Option<&str>,
     ) -> R<()> {
-        let key = owner_key(device, path);
+        let fallback_key = owner_key(device, path);
         let found = self.with(|pool| {
-            pool.session_owners
-                .get(&key)
-                .and_then(|owner| pool.entry(&owner.tab_id))
-                .map(|entry| (entry.tab_id.clone(), entry.win_id, entry.busy()))
+            pool.find_owner(device, path)
+                .and_then(|(matched_key, owner)| {
+                    pool.entry(&owner.tab_id).map(|entry| {
+                        (
+                            matched_key,
+                            entry.tab_id.clone(),
+                            entry.win_id,
+                            entry.busy(),
+                        )
+                    })
+                })
         });
-        if let Some((tab, win, busy)) = found {
+        let key = if let Some((matched_key, tab, win, busy)) = found {
             if busy {
                 self.settle_ok(token, Value::from(false));
                 return Ok(());
@@ -97,7 +104,10 @@ impl Ctx {
             self.notify_window_tabs_changed(win).await?;
             self.send_tab_list(win, Some(std::slice::from_ref(&tab)), None)
                 .await?;
-        }
+            matched_key
+        } else {
+            fallback_key
+        };
         let ctx = self.clone();
         super::spawn(async move {
             let waited = ctx.out.ask_later("exiting", &json!({"key": key})).await;

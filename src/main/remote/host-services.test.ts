@@ -1384,6 +1384,27 @@ describe("LocalHostServices", () => {
 		expect(await services.call(x.peer, "tab.close", { rtab: "t", expectedTurn }, x)).toBe(true);
 	});
 
+	it("tab.close with rejectIfBusy rejects while running or compacting on the host and closes once idle", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("owner"));
+		await services.call(x.peer, "tab.open", { rtab: "t", cwd: workDir }, x);
+		const tab = sidecars[0];
+		if (!tab) throw new Error("expected a sidecar");
+		tab.setStatus("ready");
+
+		tab.emit("events", [{ type: "agent_start" }]);
+		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+
+		tab.emit("events", [{ type: "agent_end", messages: [] }, { type: "auto_compaction_start" }]);
+		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(false);
+		expect(tab.disposed).toBe(false);
+
+		tab.emit("events", [{ type: "auto_compaction_end" }]);
+		expect(await services.call(x.peer, "tab.close", { rtab: "t", rejectIfBusy: true }, x)).toBe(true);
+		expect(tab.disposed).toBe(true);
+	});
+
 	it("a rejected window prompt releases its own pending start, never a newer one", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("owner"));
