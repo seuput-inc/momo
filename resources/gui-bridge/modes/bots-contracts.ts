@@ -2,6 +2,7 @@
  * What main hands a bot's chat (modes/bots.ts) and what the chat keeps of it. Dependency-free: main imports it to
  * build the payload, the bridge to read it.
  */
+import SECTION from "./bot-section.json" with { type: "json" };
 
 /** The bridge method main calls (through the local command `agent_control_bot`) whenever the payload changed. */
 export const BOT_METHOD = "agent_control.bot";
@@ -51,8 +52,8 @@ export const BOT_NOTE_TYPE = "momo.bot-note";
 export const BOT_SECTION_ID = "momo-bot";
 /** Who the bot is, written by the bot itself in its folder on its first run. */
 export const SOUL_FILE = "SOUL.md";
-/** The most of `SOUL.md` the section carries. */
-export const SOUL_MAX = 8192;
+/** The most of `SOUL.md` the section carries (UTF-16 units; the core's renderer reads the same number). */
+export const SOUL_MAX: number = SECTION.soulMax;
 /** Every this many turns the owner typed, the note reminds the bot to put open questions on items (Orca's every 5th). */
 export const OWNER_REMINDER_EVERY = 5;
 

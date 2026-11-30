@@ -27,6 +27,7 @@ use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
 
 mod agent_lane;
 mod bot;
+mod bot_rules;
 pub mod bridge;
 mod chips;
 pub(crate) mod frames;

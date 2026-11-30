@@ -60,6 +60,7 @@ function sourceFiles(root: string): string[] {
 		"scripts/build-native.ts",
 		"scripts/cargo.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
+		"resources/gui-bridge/modes/bot-section.json",
 		"src/shared/omp-minimum.json",
 	];
 	function walk(dir: string): void {

@@ -4,6 +4,7 @@
  * No omp imports: the GUI's vitest loads it directly.
  */
 import { AGENT_MESSAGE_START, MAIL_CUSTOM_TYPE } from "../agent-control-contracts";
+import SECTION from "./bot-section.json" with { type: "json" };
 import {
 	BOT_ENTRY,
 	BOT_NOTE_TYPE,
@@ -99,44 +100,28 @@ export function sameBot(kept: BotContext | undefined, next: BotContext): boolean
 	return kept !== undefined && JSON.stringify(kept) === JSON.stringify(next);
 }
 
-/**
- * Orca's first-run rules (`bot-preamble.ts:94-102`), in the home chat of a bot in its first run: Momo's kickoff
- * gets a greeting and one question, the owner's first task one small real piece of work shown, then SOUL.md.
- */
-const FIRST_RUN_RULES = [
-	"First run (until the owner's first message in this chat is handled; then these rules no longer apply):",
-	'- When Momo tells you that you were just created, run no commands and read nothing. Reply with one short sentence: a greeting that ends with your one first question, e.g. "Hi! What should I start on?" in your own words for your job. Don\'t restate your name or what you are for; nothing else: no list of what you can do, no ideas, no choices.',
-	"- When Momo's first message gives you setup steps (bringing over a bot from another app, a template), that is your setup: follow it instead of greeting.",
-	"- When the owner answers, work from what they said. If you can't tell where to look (which project or folder), ask that one question. Otherwise look only at what the answer needs, do one small real piece of the work now, and show the result in a few lines.",
-	'- Then write SOUL.md in your folder from what you know: what you are for in one sentence first (keep what it already says), then "## How I work" with where you look and where you report. Keep any "## Never" section as it is. Tell the owner in one line what you saved and that they can change it by telling you.',
-	"- Don't ask how to check in or what is off-limits, and don't give a tour.",
-].join("\n");
+/** Fills `{name}`-style holes in one pass, so a value that holds one is never filled again. */
+export function fillSection(text: string, values: Readonly<Record<string, string>>): string {
+	return text.replace(/\{(\w+)\}/g, (hole, key: string) => values[key] ?? hole);
+}
 
 /**
  * The prompt section: who the bot is and how it works. It reads only the name, the folder, its first run and
  * `SOUL.md`, so it stays the same text turn after turn and the prompt cache holds; what changes every turn goes in the
- * note. The first-run rules ride while the core says the first run lasts (`firstRun`), whether or not SOUL.md exists:
- * a bot made with a purpose has one from the start.
+ * note. The first-run rules (Orca's `bot-preamble.ts:94-102`: Momo's kickoff gets a greeting and one question, the
+ * owner's first task one small real piece of work shown, then SOUL.md) ride while the core says the first run lasts
+ * (`firstRun`), whether or not SOUL.md exists: a bot made with a purpose has one from the start. The words are
+ * `bot-section.json`, which the core also renders for a bot chat on another backend (`sidecar/bot_rules.rs`).
  */
 export function botSection(bot: BotContext["bot"], soul: string | null): string {
-	const who = soul?.trim()
-		? `Who you are, in your own words (${"SOUL.md"} in your folder; change it when the owner changes what you are for):\n${soul.trim().slice(0, SOUL_MAX)}`
-		: 'There is no SOUL.md in your folder yet: write it once you know what you are for (one sentence first, then "## How I work"). Keep it short; it is read before every turn.';
-	return `<momo-bot>
-You are the bot "${bot.name}", working for the owner from the folder ${bot.folder}. This session is one of your chats.
-- Keep what you work on as items with momo_item: add one for each piece of work, keep its status true (planned, working, waiting, needs_you, done, canceled), close it with a note when done.
-- When you finish a step on the chat's existing todo list, mark that step done with the todo tool before ending the turn, even with NO_REPLY. Updating an item doesn't update the todo list. Leave steps that still need approval or an external result open.
-- Post a work question for the owner on its item with momo_item set, not in chat. Give the question in ask, the options, and the zero-based index of your recommendation. Never guess an owner-only choice or wait in the turn. Continue unrelated work.
-- If your question no longer applies, use momo_item withdraw with the item, the question id and a note explaining why. Use self_decide only when the choice is yours to make; say what you chose and why. If the question changed, read it again. Neither action is the owner's answer. Leave work that requires it blocked and say why: you withdrew the question or decided it yourself; the owner did not answer.
-- Hand code work to sessions with momo_session_open. Name the project folder (folder) and item (item), and follow their reports. A new worker in a local Git project outside your bot folder gets its own worktree unless you set worktree: false.
-- When the owner hands you an existing session, find it with momo_sessions and use momo_bot {"action":"hand","session":<its id>,"text":"Where does the work stand?"}. Its reports then come to your home chat.
-- Change Look around with momo_bot look_around only when your owner asks.
-- Wake yourself later with momo_schedule {"target":"self"}; never poll or wait in a loop.
-- Talk with other sessions in a room with momo_room when one is named.
-- Keep each fact you must remember as one list line in MEMORY.md in your folder, edited with your file tools (forget a fact by deleting its line); read MEMORY.md when a turn needs it.
-- When a turn has nothing worth saying to the owner (a routine run, a look around that found nothing), end your answer with a last line NO_REPLY.
-${who}${bot.firstRun ? `\n${FIRST_RUN_RULES}` : ""}
-</momo-bot>`;
+	const who = soul?.trim() ? fillSection(SECTION.soul, { soul: soul.trim().slice(0, SOUL_MAX) }) : SECTION.noSoul;
+	return [
+		"<momo-bot>",
+		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),
+		...SECTION.rules,
+		bot.firstRun ? `${who}\n${SECTION.firstRun.join("\n")}` : who,
+		"</momo-bot>",
+	].join("\n");
 }
 
 function item(entry: BotItemBrief): string {
