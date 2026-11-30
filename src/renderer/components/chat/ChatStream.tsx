@@ -934,7 +934,17 @@ function SessionTranscript() {
 	// the view at the end leave it at the end.
 	const revealedNewRef = useRef(false);
 	useLayoutEffect(() => {
-		if (revealedNewRef.current || !restoreView?.pinned || !newRowKey) return;
+		if (revealedNewRef.current || rows.length === 0) return;
+		// The return is decided with the rows it found: nothing new then means nothing that arrives later is missed.
+		if (!newRowKey) {
+			revealedNewRef.current = true;
+			setSeenKey(undefined);
+			return;
+		}
+		if (!restoreView?.pinned) {
+			revealedNewRef.current = true;
+			return;
+		}
 		const element = parentRef.current;
 		const start = virtualizer.getOffsetForIndex(rowKeys.indexOf(newRowKey), "start")?.[0];
 		if (!element || start === undefined) return;
@@ -943,7 +953,7 @@ function SessionTranscript() {
 		beginGesture(null);
 		setPinned(false);
 		virtualizer.scrollToOffset(start);
-	}, [restoreView, newRowKey, rowKeys, virtualizer, beginGesture]);
+	}, [restoreView, newRowKey, rows.length, rowKeys, virtualizer, beginGesture]);
 	// A gesture can end without ever producing a scroll delta: a downward flick
 	// while already at the bottom, or a scrollbar press that never moves. Since
 	// handleScroll is the only other place the latch clears, an unlatched scroll

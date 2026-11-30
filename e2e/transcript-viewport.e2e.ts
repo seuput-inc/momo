@@ -584,3 +584,38 @@ test("Shift+Space pages up and leaves the tail; streaming never pulls the reader
 		await context.close();
 	}
 });
+
+test("a reader who came back to nothing new sees a row that arrives afterwards as it arrives, never as missed", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.getByText("Add dark mode to the settings page", { exact: true }).first().click();
+		await page.waitForTimeout(1200);
+		await page.getByText("Fix the flaky sidebar test", { exact: true }).first().click();
+		await page.waitForTimeout(1500);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await page.evaluate(() => {
+			const at = Date.now();
+			const added = [
+				{ role: "user", content: [{ type: "text", text: "Arrived while you were here" }], timestamp: at },
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "A reply the reader watched arrive. ".repeat(40) }],
+					stopReason: "stop",
+					timestamp: at + 1,
+				},
+			];
+			window.__harness?.longAppended.push(...added);
+			window.__harness?.emit("rpc:events", {
+				tabId: "tab-1",
+				payload: added.map(message => ({ type: "message_end", message })),
+			});
+		});
+		await page.getByText("Arrived while you were here", { exact: true }).waitFor({ state: "attached" });
+		await page.waitForTimeout(600);
+		await expect(page.locator("[data-transcript-new]")).toHaveCount(0);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
