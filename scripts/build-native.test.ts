@@ -16,6 +16,7 @@ it("reuses the native release build for integration-test and shell changes, not 
 			"scripts/build-native.ts",
 			"scripts/cargo.ts",
 			"resources/gui-bridge/wsl/probe-tools.sh",
+			"resources/gui-bridge/modes/bot-section.json",
 			"src/shared/omp-minimum.json",
 			".cargo/config.toml",
 			"native/momo/Cargo.toml",
