@@ -330,6 +330,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/viewport/scroll/native-chat-autoscroll.ts`,
 		],
 	],
+	[
+		"src/renderer/components/chat/viewport/find-query.ts and find-reveal.ts (folded rows open on a match; nested boxes scroll to it)",
+		[`${ORCA_NC}/viewport/find/native-chat-find-query.ts`, `${ORCA_NC}/viewport/find/native-chat-find-visibility.ts`],
+	],
 ];
 
 const MIT_TEXT = [

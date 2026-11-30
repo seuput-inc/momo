@@ -6819,6 +6819,7 @@ of the one before it):
 - src/renderer/components/chat/viewport/row-measurements.ts (kept estimates and a restored layout), from src/renderer/src/components/native-chat/viewport/virtualization/use-native-chat-retired-measurements.ts, src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-reading-position.ts
 - src/renderer/components/chat/viewport/reader-scroll-input.ts (which reader input leaves the tail), from src/renderer/src/components/native-chat/viewport/scroll/native-chat-reader-scroll-input.ts, src/renderer/src/components/native-chat/viewport/scroll/native-chat-autoscroll.ts
 - src/renderer/components/chat/ChatStream.tsx (a returning reader brought to the New line, its announcement, Jump to latest held back near the end), from src/renderer/src/components/native-chat/viewport/new-rows/NativeChatNewRowsMarker.tsx, src/renderer/src/components/native-chat/viewport/new-rows/native-chat-new-rows-marker.ts, src/renderer/src/components/native-chat/viewport/scroll/native-chat-autoscroll.ts
+- src/renderer/components/chat/viewport/find-query.ts and find-reveal.ts (folded rows open on a match; nested boxes scroll to it), from src/renderer/src/components/native-chat/viewport/find/native-chat-find-query.ts, src/renderer/src/components/native-chat/viewport/find/native-chat-find-visibility.ts
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

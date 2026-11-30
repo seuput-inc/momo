@@ -58,6 +58,7 @@ import { TodoReminderNote } from "./TodoReminderNote";
 import { TurnErrorNotice } from "./TurnErrorNotice";
 import { parseTodoReminder } from "./todo-reminder";
 import { UsageRow } from "./UsageRow";
+import { useFindMatches } from "./viewport/find-query";
 import { isSilentAbort } from "./work/work-turn";
 
 export interface MessageBubbleProps {
@@ -271,7 +272,9 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 	const [fits, setFits] = useState(false);
 	const clipRef = useRef<HTMLDivElement>(null);
 	const clipId = useId();
-	const folded = long && !fits && !open;
+	// The Find bar's match inside the fold opens it while the bar looks for it (Orca's find query).
+	const found = useFindMatches(text);
+	const folded = long && !fits && !open && !found;
 	useLayoutEffect(() => {
 		const clip = clipRef.current;
 		// Unmeasured (no layout yet) keeps the fold.

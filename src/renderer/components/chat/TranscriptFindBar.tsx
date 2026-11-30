@@ -8,6 +8,8 @@ import { useT } from "../../lib/i18n";
 import { FindBar } from "../common";
 import type { TranscriptFindProps } from "./TranscriptFind";
 import { type FindHit, findHits, findScrollDelta, rowRanges, startingHit } from "./transcript-find";
+import { setFindQuery } from "./viewport/find-query";
+import { revealInNestedBoxes } from "./viewport/find-reveal";
 
 /** The page's highlight registry; absent where the CSS Custom Highlight API is (an older WebKit): nothing is painted. */
 function highlightRegistry(): HighlightRegistry | null {
@@ -29,6 +31,7 @@ function clearMarks(): void {
 }
 
 export default function TranscriptFindBar({
+	tabId,
 	rows,
 	scrollerRef,
 	firstRowInView,
@@ -109,6 +112,7 @@ export default function TranscriptFindBar({
 		mark("omp-find-active", activeRange ? [activeRange] : []);
 		if (placeRef.current && activeRange) {
 			placeRef.current = false;
+			revealInNestedBoxes(activeRange, scroller);
 			const delta = findScrollDelta(
 				activeRange.getBoundingClientRect(),
 				scroller.getBoundingClientRect(),
@@ -117,6 +121,12 @@ export default function TranscriptFindBar({
 			if (Math.abs(delta) > 1) scrollBy(delta);
 		}
 	}, [active, hits, mountedKey, query, scrollBy, scrollerRef]);
+
+	// Rows that fold text away (a long prompt) open while the bar finds a match in them.
+	useEffect(() => {
+		setFindQuery(tabId, query);
+		return () => setFindQuery(tabId, "");
+	}, [tabId, query]);
 
 	const status = !query.trim() ? "" : hits.length === 0 ? t("chat.find.none") : `${active + 1}/${hits.length}`;
 	return (

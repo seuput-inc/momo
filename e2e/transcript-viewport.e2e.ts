@@ -430,3 +430,66 @@ test("a reader who was following comes back to the first new row, its New line a
 		await context.close();
 	}
 });
+
+/** Whether the range of the active find match is drawn inside every box around it, the transcript's view included. */
+const activeMatchShown = (page: Page) =>
+	page.evaluate(() => {
+		const highlight = (CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights?.get("omp-find-active");
+		const range = highlight ? [...highlight][0] : undefined;
+		if (!range) return "no active match";
+		const box = range.getBoundingClientRect();
+		for (let el = range.startContainer.parentElement; el; el = el.parentElement) {
+			const style = getComputedStyle(el);
+			const clips = style.overflowY !== "visible" || style.overflowX !== "visible";
+			if (!clips) continue;
+			const outer = el.getBoundingClientRect();
+			if (box.top < outer.top - 1 || box.bottom > outer.bottom + 1) return `hidden by ${el.className.slice(0, 40)}`;
+			if (el.classList.contains("omp-transcript-scroll")) break;
+		}
+		return "shown";
+	});
+
+test("find opens a folded prompt on its match and scrolls a code block to one, so every match it steps to is seen", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		const code = Array.from(
+			{ length: 120 },
+			(_, i) => `const line${i} = ${i};${i === 110 ? " // DEEPCODEMATCH" : ""}`,
+		).join("\n");
+		await page.evaluate(code => {
+			const store = window.__stores?.messages;
+			const state = store?.getState() as { messages: unknown[] } | undefined;
+			const at = Date.now();
+			const prompt = `${Array.from({ length: 30 }, (_, i) => `Line ${i} of a long prompt.`).join("\n")}\nFOLDEDMATCH at the end`;
+			store?.setState({
+				messages: [
+					...(state?.messages ?? []),
+					{ role: "user", content: [{ type: "text", text: prompt }], timestamp: at },
+					{
+						role: "assistant",
+						content: [{ type: "text", text: `Here it is:\n\n\`\`\`ts\n${code}\n\`\`\`` }],
+						stopReason: "stop",
+						timestamp: at + 1,
+					},
+				],
+			});
+		}, code);
+		await frames(page, 10);
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const field = page.locator("[data-transcript-find] input").first();
+		await field.waitFor();
+		await field.fill("FOLDEDMATCH");
+		await page.keyboard.press("Enter");
+		await page.waitForTimeout(800);
+		expect(await activeMatchShown(page)).toBe("shown");
+		await field.fill("DEEPCODEMATCH");
+		await page.keyboard.press("Enter");
+		await page.waitForTimeout(800);
+		expect(await activeMatchShown(page)).toBe("shown");
+	} finally {
+		await context.close();
+	}
+});
