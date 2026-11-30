@@ -532,7 +532,7 @@ export interface BotMemoryAuthor {
 	session?: string;
 	/** Where that turn's words came from when the owner did not type them; absent for the owner's own. */
 	source?: string;
-	/** A tidy-up's stamp (`memory/history/<stamp>.md`). */
+	/** A tidy-up's stamp: when it ran, `YYYY-MM-DD-HHMMSS` UTC. */
 	stamp?: string;
 }
 
@@ -542,6 +542,12 @@ export interface BotMemoryRow {
 	by: BotMemoryAuthor;
 	added: string[];
 	removed: string[];
+	/** For each removed line, the line it followed ("" when it was first): where an Undo puts it back. */
+	anchors?: string[];
+	/** A tidy-up's change list (`Merged:`, `Replaced:`, `Filed:`, `Archived:`). */
+	notes?: string[];
+	/** False when a line looked like a secret and is kept masked: no Undo. */
+	undoable?: false;
 }
 
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
@@ -582,6 +588,8 @@ export interface BotsApi {
 	createModels(device?: string): Promise<ModelRolesResult>;
 	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
+	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
+	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;
 	importSources(): Promise<{ sources: BotImportSource[] }>;
 	pickPackage(typeLabel: string): Promise<string | null>;
 	exportPackage(request: Omit<BotExportRequest, "action">): Promise<{ file: string }>;

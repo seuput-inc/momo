@@ -116,34 +116,26 @@ async fn a_tidied_line_an_older_chat_writes_back_is_kept_out_unless_the_owner_as
     assert!(!tidied.is_error, "{}", tidied.text);
     assert_eq!(memory(&folder), "- Deploys go out on Fridays\n- Tea at 3\n");
     assert!(archive(&folder).contains(&format!("{STAGING} · archived ")));
-    let listed = control
-        .bots_command(json!({ "action": "file", "id": bot, "file": "MEMORY.md" }))
-        .await
-        .unwrap();
-    let copies: Vec<&str> = listed["history"]
+    // What a tidy-up keeps is its history row, as Orca keeps it: no copy of MEMORY.md, no dated file.
+    assert!(!Path::new(&folder).join("memory/history").exists());
+    let rows = history(&control, &bot);
+    let tidied = rows.iter().find(|row| row["by"]["kind"] == "tidy").unwrap();
+    let notes: Vec<&str> = tidied["notes"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert_eq!(copies.len(), 2, "{copies:?}");
-    let changes = std::fs::read_to_string(
-        Path::new(&folder).join("memory/history").join(
-            copies
-                .iter()
-                .find(|name| name.ends_with(".changes.md"))
-                .unwrap(),
-        ),
-    )
-    .unwrap();
     assert!(
-        changes.contains(&format!("Archived: {STAGING}")),
-        "{changes}"
+        notes.contains(&format!("Archived: {STAGING}").as_str()),
+        "{notes:?}"
     );
     assert!(
-        changes.contains("Merged: - Deploys go out on Fridays (repeated)"),
-        "{changes}"
+        notes.contains(&"Merged: - Deploys go out on Fridays (repeated)"),
+        "{notes:?}"
     );
+    assert_eq!(tidied["removed"][0], STAGING);
+    assert_eq!(tidied["anchors"][0], "", "it was the first line");
     assert!(
         tidy(
             &control,
@@ -245,8 +237,8 @@ async fn a_tidy_up_cut_off_by_a_restart_finishes_once_on_the_next_start() {
     let start = format!("{STAGING}\n- Tea at 3\n- The repo is o/r\n");
     owner_writes(&control, &bot, &start).await;
 
-    // The app quits after the copy and the archive were written, before the change list and MEMORY.md.
-    control.mem().memory_tidy_cut = Some(2);
+    // The app quits after the topic file was written, before the archive and MEMORY.md.
+    control.mem().memory_tidy_cut = Some(1);
     let cut = tidy(
         &control,
         json!([{ "op": "archive", "line": STAGING }, { "op": "file", "line": "- The repo is o/r", "topic": "repos" }]),
@@ -281,17 +273,7 @@ async fn a_tidy_up_cut_off_by_a_restart_finishes_once_on_the_next_start() {
             .count()
     };
     assert_eq!(tidies(&control), 1);
-    let listed = control
-        .bots_command(json!({ "action": "file", "id": bot, "file": "MEMORY.md" }))
-        .await
-        .unwrap();
-    assert!(
-        listed["history"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|name| name.as_str().unwrap().ends_with(".changes.md"))
-    );
+    assert!(!Path::new(&folder).join("memory/history").exists());
 
     // Another start finds nothing left to do.
     control.finish_memory_tidies();

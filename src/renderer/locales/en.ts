@@ -8733,7 +8733,6 @@ export const en: Record<string, string> = {
 		"Undo puts MEMORY.md back as it was before this tidy-up, all at once. The copies in topic files and the archive stay.",
 	"bots.tidy.undone": "Undone: MEMORY.md is as it was before this tidy-up.",
 	"bots.tidy.undoFailed": "Couldn't undo the tidy-up",
-	"bots.tidy.copyGone": "Its copy of MEMORY.md is gone.",
 	"bots.chats.search": "Search chats",
 	"bots.chats.new": "New chat",
 	"bots.chats.home": "Home chat",

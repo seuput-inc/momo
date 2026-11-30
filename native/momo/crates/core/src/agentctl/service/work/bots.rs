@@ -54,13 +54,13 @@ const APPROVAL_MODES: [&str; 4] = ["yolo", "write", "always-ask-cached", "always
 /// Projects whose skills a bot's chats load, at most.
 const SKILL_PROJECTS_MAX: usize = 20;
 /// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
-/// core checks and writes (`bot_memory.rs`: the copy of MEMORY.md the owner's Undo puts back, the topic files and the
-/// archive first, the change list the bot page reviews), never the files edited by the model.
-pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing ({\"op\":\"merge\",\"lines\":[...],\"into\":\"...\"}), replace a fact that changed with the newer one ({\"op\":\"replace\",\"line\":\"...\",\"with\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Momo copies MEMORY.md first, writes every file and lists the changes for the owner; repeated lines merge by themselves. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
+/// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
+/// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
+pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing ({\"op\":\"merge\",\"lines\":[...],\"into\":\"...\"}), replace a fact that changed with the newer one ({\"op\":\"replace\",\"line\":\"...\",\"with\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Momo writes every file and lists the changes for the owner; repeated lines merge by themselves. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
-const FROM_DEVICE: [&str; 10] = [
+const FROM_DEVICE: [&str; 11] = [
     "get",
     "create",
     "createFolder",
@@ -71,6 +71,7 @@ const FROM_DEVICE: [&str; 10] = [
     "itemBatch",
     "itemsOpened",
     "file",
+    "memoryHistory",
 ];
 /// The longest first message a create may carry (a template's or an import's kickoff).
 const KICKOFF_MAX: usize = 8_000;

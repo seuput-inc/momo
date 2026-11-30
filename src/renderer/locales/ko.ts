@@ -8698,7 +8698,6 @@ export const ko: Record<string, string> = {
 		"되돌리면 MEMORY.md가 이번 정리 전 그대로 한 번에 돌아가요. 주제 파일과 보관 파일의 사본은 남아요.",
 	"bots.tidy.undone": "되돌렸어요. MEMORY.md가 이번 정리 전 그대로예요.",
 	"bots.tidy.undoFailed": "정리를 되돌리지 못했어요",
-	"bots.tidy.copyGone": "MEMORY.md 사본이 없어졌어요.",
 	"bots.chats.search": "채팅 검색",
 	"bots.chats.new": "새 채팅",
 	"bots.chats.home": "홈 채팅",

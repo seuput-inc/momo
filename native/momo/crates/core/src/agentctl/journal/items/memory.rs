@@ -11,6 +11,53 @@ use serde::{Deserialize, Serialize};
 use super::Items;
 use super::storage::sql;
 
+/// How long a change stays in the history, and how many a bot keeps (Orca's `BOT_MEMORY_HISTORY_DAYS`, `MAX_ROWS`).
+pub const MEMORY_HISTORY_MS: f64 = 90.0 * 24.0 * 60.0 * 60_000.0;
+pub const MEMORY_HISTORY_ROWS: i64 = 1_000;
+
+/// The change as a history row keeps it: secret-looking lines masked, and then not undoable.
+fn kept(change: &MemoryChange) -> MemoryChange {
+    let mask = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| crate::agent::redact_secrets(line))
+            .collect()
+    };
+    let mut row = change.clone();
+    row.added = mask(&change.added);
+    row.removed = mask(&change.removed);
+    row.anchors = mask(&change.anchors);
+    row.notes = mask(&change.notes);
+    row.by.source = change
+        .by
+        .source
+        .as_deref()
+        .map(crate::agent::redact_secrets);
+    row.undoable = change.undoable && row.added == change.added && row.removed == change.removed;
+    row
+}
+
+/// Adds `change` as a row of `bot`'s history and drops rows past its age and count.
+fn insert_row(
+    tx: &rusqlite::Transaction<'_>,
+    bot: &str,
+    change: &MemoryChange,
+    at: f64,
+) -> io::Result<()> {
+    tx.execute(
+        "INSERT INTO bot_memory_change(bot,at,change_json) VALUES (?1,?2,?3)",
+        params![bot, at, serde_json::to_string(&kept(change))?],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "DELETE FROM bot_memory_change WHERE bot=?1 AND (at<?2 OR id NOT IN
+            (SELECT id FROM bot_memory_change WHERE bot=?1 ORDER BY id DESC LIMIT ?3))",
+        params![bot, at - MEMORY_HISTORY_MS, MEMORY_HISTORY_ROWS],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
 /// Who changed a bot's memory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,7 +72,7 @@ pub struct MemoryAuthor {
     /// computer); None for the owner's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// A tidy-up's stamp (`memory/history/<stamp>.md`).
+    /// A tidy-up's stamp (when it ran, `YYYY-MM-DD-HHMMSS` UTC).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
 }
@@ -36,11 +83,34 @@ pub struct MemoryChange {
     pub by: MemoryAuthor,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// For each removed line, the line it followed ("" when it was first), so an Undo puts it back there (Orca's
+    /// `BotMemoryLine.after`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<String>,
+    /// A tidy-up's change list (`Merged:`, `Replaced:`, `Filed:`, `Archived:`), which the bot page reviews.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// False when a line looked like a secret: the row keeps it masked, so it cannot be undone (Orca's `undoable`).
+    #[serde(default = "undoable", skip_serializing_if = "Clone::clone")]
+    pub undoable: bool,
+}
+
+fn undoable() -> bool {
+    true
 }
 
 impl MemoryChange {
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty()
+    }
+
+    /// No lines, by `by`.
+    pub fn by(by: MemoryAuthor) -> MemoryChange {
+        MemoryChange {
+            by,
+            undoable: true,
+            ..MemoryChange::default()
+        }
     }
 }
 
@@ -79,11 +149,7 @@ impl Items {
         )
         .map_err(sql)?;
         if let Some(change) = change.filter(|change| !change.is_empty()) {
-            tx.execute(
-                "INSERT INTO bot_memory_change(bot,at,change_json) VALUES (?1,?2,?3)",
-                params![bot, at, serde_json::to_string(change)?],
-            )
-            .map_err(sql)?;
+            insert_row(&tx, bot, change, at)?;
         }
         tx.commit().map_err(sql)
     }
@@ -165,11 +231,7 @@ impl Items {
         )
         .map_err(sql)?;
         if !change.is_empty() {
-            tx.execute(
-                "INSERT INTO bot_memory_change(bot,at,change_json) VALUES (?1,?2,?3)",
-                params![bot, at, serde_json::to_string(change)?],
-            )
-            .map_err(sql)?;
+            insert_row(&tx, bot, change, at)?;
         }
         tx.commit().map_err(sql)
     }

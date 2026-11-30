@@ -10,10 +10,11 @@
 //!   it), a tidy-up when it finishes.
 //! - **Tidy-up**: the memory upkeep routine asks the bot for its changes as `momo_bot memory_tidy {changes}` (merge,
 //!   replace, file into a topic, archive); the core checks them against MEMORY.md as it is, merges repeated lines
-//!   itself, and writes everything: the copy in `memory/history/<stamp>.md`, the topic files and `memory/archive.md`
-//!   before MEMORY.md (a line it loses is always kept somewhere), the change list `<stamp>.changes.md` the bot page
-//!   reviews. The plan is kept in the items database before the first write and dropped with the last, so a restart in
-//!   between finishes it once (`finish_memory_tidies`).
+//!   itself, and writes the topic files and `memory/archive.md` (where filed and archived lines go) before MEMORY.md.
+//!   What it keeps of the run is what Orca keeps: its history row (lines removed with where they stood, lines added,
+//!   the change list the bot page reviews and undoes), 90 days and 1,000 rows a bot at most, a secret-looking line
+//!   masked; no copy of MEMORY.md. The plan is kept in the items database before the first write and dropped with the
+//!   last, so a restart in between finishes it once (`finish_memory_tidies`).
 //! - **Re-add guard**: a chat that rewrites MEMORY.md from what it read before a tidy-up can put back a line the
 //!   tidy-up moved. At its turn end a line a tidy-up removed in the last 14 days, by its words or near enough, is filed
 //!   in `memory/archive.md` (`· kept out <date>`) and taken out of MEMORY.md again, unless the owner's own words in
@@ -134,16 +135,30 @@ pub(crate) fn memory_change(before: &str, after: &str, by: MemoryAuthor) -> Memo
             _ => added.push(line.to_owned()),
         }
     }
+    let facts: BTreeSet<&str> = fact_lines(before).into_iter().collect();
     let mut removed = Vec::new();
-    for line in fact_lines(before) {
-        if let Some(count) = left.get_mut(line)
+    let mut anchors = Vec::new();
+    let mut above = "";
+    for raw in before.lines() {
+        let line = raw.trim_end();
+        if facts.contains(line)
+            && let Some(count) = left.get_mut(line)
             && *count > 0
         {
             *count -= 1;
             removed.push(line.to_owned());
+            anchors.push(above.to_owned());
+        }
+        if !line.trim().is_empty() {
+            above = line;
         }
     }
-    MemoryChange { by, added, removed }
+    MemoryChange {
+        added,
+        removed,
+        anchors,
+        ..MemoryChange::by(by)
+    }
 }
 
 /// Lowercase words (Orca's `lineWords`): a letter or digit, then letters, digits, `'`, `_` or `-`.
@@ -291,10 +306,11 @@ pub(crate) struct TidyPlan {
     /// MEMORY.md when planned, and after.
     pub before: String,
     pub after: String,
-    /// Written in this order, MEMORY.md after them all.
+    /// The topic files and the archive the moved lines go to, written in this order, MEMORY.md after them all.
     pub files: Vec<PlannedFile>,
+    /// What MEMORY.md loses and gains, with the change list in `notes` (`Merged:`, `Replaced:`, `Filed:`,
+    /// `Archived:`), as its history row keeps it.
     pub change: MemoryChange,
-    /// The change list, one line each (`Merged:`, `Replaced:`, `Filed:`, `Archived:`).
     pub changes: Vec<String>,
 }
 
@@ -468,12 +484,7 @@ pub(crate) fn plan_tidy(
     if memory.ends_with('\n') || after.is_empty() {
         after.push('\n');
     }
-    let history = format!("memory/history/{stamp}.md");
-    let mut files = vec![PlannedFile {
-        path: history,
-        before: read(&format!("memory/history/{stamp}.md")),
-        after: memory.to_owned(),
-    }];
+    let mut files = Vec::new();
     for (topic, lines) in &topics {
         let path = format!("memory/{topic}.md");
         let before = read(&path);
@@ -492,12 +503,7 @@ pub(crate) fn plan_tidy(
             path,
         });
     }
-    files.push(PlannedFile {
-        path: format!("memory/history/{stamp}.changes.md"),
-        before: None,
-        after: format!("{}\n", changes.join("\n")),
-    });
-    let change = memory_change(
+    let mut change = memory_change(
         memory,
         &after,
         MemoryAuthor {
@@ -506,6 +512,7 @@ pub(crate) fn plan_tidy(
             ..MemoryAuthor::default()
         },
     );
+    change.notes = changes.clone();
     Ok(Some(TidyPlan {
         stamp: stamp.to_owned(),
         before: memory.to_owned(),
@@ -570,22 +577,16 @@ fn write_planned(folder: &Path, file: &PlannedFile) -> Result<(), String> {
     write_at(folder, &file.path, &next)
 }
 
-/// The run's stamp, `YYYY-MM-DD-HHMMSS` in UTC, a letter after it while a copy of that name exists: names sort as the
-/// runs ran, after the `YYYY-MM-DD-HHMM` ones the model wrote before (the bot page reads the newest).
-fn tidy_stamp(folder: &Path, now: f64) -> String {
+/// The run's stamp: when it ran, `YYYY-MM-DD-HHMMSS` in UTC.
+fn tidy_stamp(now: f64) -> String {
     let iso = crate::aimemory::value::iso(now.max(0.0) as u64);
-    let base = format!(
+    format!(
         "{}-{}{}{}",
         &iso[..10],
         &iso[11..13],
         &iso[14..16],
         &iso[17..19]
-    );
-    let free = |name: &str| !folder.join(format!("memory/history/{name}.md")).exists();
-    std::iter::once(base.clone())
-        .chain(('b'..='z').map(|letter| format!("{base}{letter}")))
-        .find(|name| free(name))
-        .unwrap_or(base)
+    )
 }
 
 // ---- the service ------------------------------------------------------------------------------------------------
@@ -630,7 +631,7 @@ impl AgentControl {
         let folder = Self::memory_folder(bot);
         let memory = read_at(&folder, MEMORY_FILE).unwrap_or_default();
         let now = self.now();
-        let stamp = tidy_stamp(&folder, now);
+        let stamp = tidy_stamp(now);
         let today = crate::aimemory::value::iso(now.max(0.0) as u64)[..10].to_owned();
         let plan = plan_tidy(&memory, &changes, &stamp, &today, &|path| {
             read_at(&folder, path)
@@ -647,11 +648,9 @@ impl AgentControl {
             .map_err(|error| Fail::other(format!("The tidy-up could not be kept: {error}")))?;
         self.apply_tidy(bot, &plan)?;
         Ok(format!(
-            "Tidied MEMORY.md ({} change{}); the copy from before is memory/history/{}.md and the list {}.changes.md.",
+            "Tidied MEMORY.md ({} change{}); your owner reviews them on your page. End with NO_REPLY.",
             plan.changes.len(),
             if plan.changes.len() == 1 { "" } else { "s" },
-            plan.stamp,
-            plan.stamp
         ))
     }
 
@@ -690,7 +689,8 @@ impl AgentControl {
             .ok()
             .flatten()
             .unwrap_or_else(|| plan.before.clone());
-        let change = memory_change(&recorded, &after, plan.change.by.clone());
+        let mut change = memory_change(&recorded, &after, plan.change.by.clone());
+        change.notes = plan.change.notes.clone();
         self.items()
             .memory_tidy_finish(&bot.id, &after, &change, self.now())
             .map_err(|error| {
@@ -1047,17 +1047,15 @@ mod tests {
         let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(
             paths,
-            [
-                "memory/history/2026-12-01-0300.md",
-                "memory/repos.md",
-                "memory/archive.md",
-                "memory/history/2026-12-01-0300.changes.md"
-            ]
+            ["memory/repos.md", "memory/archive.md"],
+            "no copy of MEMORY.md"
         );
         assert_eq!(
-            plan.files[2].after,
+            plan.files[1].after,
             "# Archive\n\n- old fact · archived 2026-12-01\n"
         );
+        assert_eq!(plan.change.notes, plan.changes);
+        assert_eq!(plan.change.anchors[0], "- tea at 3", "{:?}", plan.change);
         assert_eq!(plan.changes.len(), 4);
         assert!(
             plan.changes[3].starts_with("Merged: - Tea at 3"),

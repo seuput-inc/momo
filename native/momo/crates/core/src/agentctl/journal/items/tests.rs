@@ -297,7 +297,8 @@ fn batch_receipts_and_chat_intents_survive_reload_and_removal_keeps_the_high_wat
     Connection::open(path.with_extension("sqlite3"))
         .unwrap()
         .execute_batch(
-            "DROP INDEX item_mail_wake; DROP INDEX item_mail_session; PRAGMA user_version=1;",
+            "DROP INDEX item_mail_wake; DROP INDEX item_mail_session; DROP TABLE bot_memory;
+             DROP TABLE bot_memory_change; DROP TABLE bot_memory_tidy; PRAGMA user_version=1;",
         )
         .unwrap();
     let mut s = Items::new(Some(path.clone())).unwrap();
@@ -307,6 +308,9 @@ fn batch_receipts_and_chat_intents_survive_reload_and_removal_keeps_the_high_wat
     );
     assert_eq!(s.receipt("skip").unwrap(), Some(None));
     assert_eq!(s.receipt("absent").unwrap(), None);
+    // The upgrade adds the bots' memory tables (v3).
+    s.memory_record("b", "- kept\n", None, 0.0).unwrap();
+    assert_eq!(s.memory_text("b").unwrap().as_deref(), Some("- kept\n"));
     assert_eq!(
         s.batch_result("key").unwrap().unwrap(),
         json!({
@@ -766,4 +770,40 @@ fn a_legacy_archive_wake_changes_order_and_revision_in_both_clock_directions() {
         .change("waking", |row| row.status = "working".into())
         .unwrap();
     assert!(!store.refresh_archive_clock(wake));
+}
+
+#[test]
+fn a_bots_memory_history_keeps_ninety_days_masks_secrets_and_goes_with_the_bot() {
+    use crate::agentctl::journal::items::{MemoryAuthor, MemoryChange};
+    let mut items = Items::new(None).unwrap();
+    let change = |line: &str| MemoryChange {
+        added: vec![line.to_owned()],
+        ..MemoryChange::by(MemoryAuthor {
+            kind: "chat".into(),
+            ..MemoryAuthor::default()
+        })
+    };
+    let day = 24.0 * 60.0 * 60_000.0;
+    items
+        .memory_record("b", "- old\n", Some(&change("- old")), 0.0)
+        .unwrap();
+    items
+        .memory_record(
+            "b",
+            "- key\n",
+            Some(&change("- api_key=sk-abcdefghijklmnopqrstuvwx")),
+            91.0 * day,
+        )
+        .unwrap();
+    let rows = items.memory_history("b", 0.0).unwrap();
+    assert_eq!(rows.len(), 1, "a row past 90 days is dropped");
+    assert!(
+        !rows[0].change.added[0].contains("sk-abcdefghijklmnopqrstuvwx"),
+        "{rows:?}"
+    );
+    assert!(!rows[0].change.undoable);
+    assert_eq!(items.memory_text("b").unwrap().as_deref(), Some("- key\n"));
+    items.remove_bot("b").unwrap();
+    assert!(items.memory_history("b", 0.0).unwrap().is_empty());
+    assert!(items.memory_text("b").unwrap().is_none());
 }
