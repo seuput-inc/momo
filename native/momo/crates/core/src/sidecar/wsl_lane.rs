@@ -167,7 +167,7 @@ impl Sink {
         done.await.map_err(|_| unavailable())
     }
 }
-struct Request {
+pub(super) struct Request {
     seq: u64,
     outer_id: Option<String>,
     value: Value,
@@ -195,6 +195,13 @@ impl PromptIds {
     }
 }
 
+#[cfg(test)]
+impl Request {
+    /// Whether the caller of this queued request gave up (the guest then drops it unsent).
+    pub fn reply_closed(&self) -> bool {
+        self.reply.is_closed()
+    }
+}
 pub(super) struct Active {
     requests: mpsc::Sender<Request>,
     stop: watch::Sender<bool>,
@@ -222,6 +229,23 @@ impl Active {
         }) {
             let _ = e.into_inner().reply.send(Err(denied()));
         }
+    }
+    /// A guest whose queue a test reads: what it would dequeue, and whether its caller still waits.
+    #[cfg(test)]
+    pub fn capturing() -> (Self, mpsc::Receiver<Request>) {
+        let (requests, queued) = mpsc::channel(4);
+        let (stop, _) = watch::channel(false);
+        let (_, done) = watch::channel(false);
+        let (_, confirmed) = watch::channel(false);
+        (
+            Active {
+                requests,
+                stop,
+                done,
+                confirmed,
+            },
+            queued,
+        )
     }
     /// A guest whose request queue is gone: it refuses every command.
     #[cfg(test)]
@@ -658,6 +682,10 @@ async fn serve(
                         if req.reply.is_closed() { continue; }
                         if v["command"] != req.value["type"] || v["success"] != true {
                             prompt_ids.take(id);
+                            // R12 P1-3: An explicit refusal of a prompt started no turn: clear its marker so a retry runs.
+                            if req.value["type"] == "prompt" && v["command"] == "prompt" && v["success"] == false {
+                                let _ = writer.refused_turn();
+                            }
                             let _ = req.reply.send(Err(denied()));
                             continue;
                         }

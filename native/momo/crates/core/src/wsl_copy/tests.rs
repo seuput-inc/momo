@@ -746,3 +746,26 @@ fn pending_tab_reopens_the_same_issued_service_after_host_loss() {
     );
     assert!(recovered.issue().is_err());
 }
+
+#[test]
+fn codex_r12_a_refused_prompt_clears_its_turn_so_a_retry_begins() {
+    // R12 P1-3: The guest refused the prompt `begin_turn` marked (no input ran): the retry must be able to begin.
+    let profile = tempdir().unwrap();
+    let store = Store::open(profile.path()).unwrap();
+    let s = store.register(registration()).unwrap();
+    let mut w = s.admit().unwrap();
+    w.bind_stock_id(STOCK).unwrap();
+    snapshot(&mut w, &(journal("a") + &entry("old", "assistant")));
+    w.begin_turn().unwrap();
+    assert!(
+        w.begin_turn().is_err(),
+        "a turn in progress blocks the next"
+    );
+    w.refused_turn().unwrap();
+    assert!(s.open_turn().unwrap().is_none());
+    w.begin_turn().unwrap();
+    // Completion evidence means input ran: a refusal then clears nothing.
+    w.completing("done").unwrap();
+    w.refused_turn().unwrap();
+    assert!(s.open_turn().unwrap().is_some());
+}

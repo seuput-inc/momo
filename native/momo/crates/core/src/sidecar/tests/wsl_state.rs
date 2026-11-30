@@ -413,6 +413,30 @@ async fn admitted_lane_prompts_its_guest_and_serves_only_the_verified_answer() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn codex_r12_a_refused_guest_prompt_leaves_no_turn_so_the_retry_reaches_the_guest() {
+    // R12 P1-3: The guest refuses the first prompt; the retry must reach it, not die on a stale turn marker.
+    let mut rig = admitted_candidate("ok-reject-first").await;
+    rig.status("ready").await;
+    rig.tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    let prompt = json!({"command":{"type":"prompt","message":"fixture question","images":[]}});
+    assert!(
+        rig.tab_call("sidecar.command", prompt.clone())
+            .await
+            .is_err()
+    );
+    assert!(rig.dir.join("guest-rejected").exists());
+    rig.tab_call("sidecar.command", prompt).await.unwrap();
+    assert!(
+        rig.dir.join("guest-prompted").exists(),
+        "the retry must reach the guest"
+    );
+    finish(rig).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn fresh_no_auth_falls_back_only_after_an_exact_guest_stop() {
     let mut rig = admitted_candidate("noauth").await;
     let fallback = rig

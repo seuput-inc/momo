@@ -495,6 +495,26 @@ impl Writer {
         Ok(())
     }
 
+    /// R12 P1-3: The guest refused the prompt this writer's `begin_turn` was for, so no input ran: the marker goes and
+    /// a retry may begin. A turn with completion evidence, or another session's or stock's, is never cleared here.
+    pub(crate) fn refused_turn(&mut self) -> io::Result<()> {
+        let stock = self
+            .stock
+            .as_ref()
+            .ok_or_else(|| invalid("unbound writer"))?;
+        let dir = &self.session.dir;
+        let mut s = state(dir)?;
+        let ours = s
+            .turn
+            .as_ref()
+            .is_some_and(|t| t.session_key == self.session.key && &t.stock_id == stock);
+        if ours && s.completion.is_none() {
+            s.turn = None;
+            files::commit(dir, &s)?;
+        }
+        Ok(())
+    }
+
     /// The reader and exit callback must belong to the host-selected distro/key/spawn subprocess. On protocol
     /// refusal before EOF the caller must terminate/reap it. A successful exit is asked only after a valid seal and EOF.
     /// One unresolved transfer is pinned: subsequent receives are reconciliation attempts, never overwrite its evidence.

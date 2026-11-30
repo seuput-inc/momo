@@ -1664,12 +1664,17 @@ impl Lane {
                     }
                     return;
                 }
-                if self.running.as_ref().is_some_and(|r| r.bot.is_some())
-                    && head_of(frame.get())
-                        .and_then(|(ty, _)| ty)
-                        .is_some_and(|ty| SESSION_CHANGING_COMMANDS.contains(&ty.as_str()))
-                {
+                let changes_session = head_of(frame.get())
+                    .and_then(|(ty, _)| ty)
+                    .is_some_and(|ty| SESSION_CHANGING_COMMANDS.contains(&ty.as_str()));
+                if changes_session && self.running.as_ref().is_some_and(|r| r.bot.is_some()) {
                     self.revoke_bot();
+                }
+                // R12 P1-1: A raw session change has no answer to restore on: the staged handoff stays with the
+                // session it was staged for.
+                if changes_session {
+                    self.agent.handoff_history.clear();
+                    self.handoff_inflight = None;
                 }
                 let mut line = frame.get().as_bytes().to_vec();
                 line.push(b'\n');
@@ -3165,7 +3170,16 @@ impl Lane {
                     guest.request(seq, &rewritten, guest_reply);
                     let (inbox, generation) = (self.inbox.clone(), self.generation);
                     tokio::spawn(async move {
-                        let result = outcome.await.unwrap_or_else(|_| Err(disconnected()));
+                        let (mut outcome, mut reply) = (outcome, reply);
+                        // R12 P1-4: A caller that gives up closes the guest's reply too, so a prompt still queued
+                        // there is dropped (`reply.is_closed()`) instead of running unasked.
+                        let result = tokio::select! {
+                            result = &mut outcome => result.unwrap_or_else(|_| Err(disconnected())),
+                            () = reply.closed() => {
+                                drop(outcome);
+                                Err(disconnected())
+                            }
+                        };
                         if result.is_err() {
                             let _ = inbox.send(Msg::RestoreHandoff {
                                 generation,
@@ -3224,6 +3238,15 @@ impl Lane {
                 map.insert("message".into(), raw_msg);
                 consumed_handoff = Some(std::mem::take(&mut self.agent.handoff_history));
             }
+        }
+        // R12 P1-1: The handoff was staged for the session the lane opened on. Opening or switching to another one
+        // (`switch_session`, `new_session`, `fork`, ...) takes it along: it comes back only if omp refuses the change,
+        // so a later snapshot or first prompt in conversation D never carries A's history.
+        if consumed_handoff.is_none()
+            && SESSION_CHANGING_COMMANDS.contains(&info.ty.as_str())
+            && !self.agent.handoff_history.is_empty()
+        {
+            consumed_handoff = Some(std::mem::take(&mut self.agent.handoff_history));
         }
         #[cfg(test)]
         if self.running.is_none() {
@@ -3591,6 +3614,21 @@ impl Lane {
         let Some(at) = running.pending.iter().position(|pending| pending.id == id) else {
             return guest_state::unclaimed_reference(&text);
         };
+        // R11 P1-3 / R12 P1-2: The command that took the pending handoff (a first prompt, a session change) gives it
+        // back when omp refuses it, also when the answer comes after its deadline or its caller gave up.
+        let spawn_id = running.spawn_id;
+        if self
+            .handoff_inflight
+            .as_ref()
+            .is_some_and(|(spawn, inflight, _)| {
+                *spawn == spawn_id && *inflight == running.pending[at].id
+            })
+            && let Some((_, _, history)) = self.handoff_inflight.take()
+            && !serde_json::from_str::<Value>(&text).is_ok_and(|v| v["success"] == true)
+            && self.agent.handoff_history.is_empty()
+        {
+            self.agent.handoff_history = history;
+        }
         let expired = running.pending[at]
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline);
@@ -3601,18 +3639,7 @@ impl Lane {
             self.expire_pending(removed);
             return guest_state::unclaimed_reference(&text);
         }
-        let spawn_id = running.spawn_id;
         let pending = running.pending.remove(at);
-        if self
-            .handoff_inflight
-            .as_ref()
-            .is_some_and(|(spawn, inflight, _)| *spawn == spawn_id && *inflight == pending.id)
-            && let Some((_, _, history)) = self.handoff_inflight.take()
-            && !serde_json::from_str::<Value>(&text).is_ok_and(|v| v["success"] == true)
-            && self.agent.handoff_history.is_empty()
-        {
-            self.agent.handoff_history = history;
-        }
         let initial = matches!(pending.waiter, Waiter::Answered(_));
         let state = match self.observe(&pending.command, &text, false) {
             Ok(state) => state,
@@ -4845,5 +4872,34 @@ mod codex_r10_lane_tests {
             lane.agent.handoff_history[0].content,
             "Account A: codename ORION"
         );
+    }
+
+    #[tokio::test]
+    async fn codex_r12_cancelled_wsl_first_prompt_never_runs_in_the_guest() {
+        // R12 P1-4: A caller that gives up before the guest dequeues its first prompt closes the queued reply, so
+        // the guest drops it; the handoff comes back for the next prompt.
+        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r12-wsl-cancel");
+        let (guest, mut queued) = wsl_lane::Active::capturing();
+        lane.wsl_active = Some(guest);
+        let (reply, answered) = oneshot::channel();
+        let command =
+            RawValue::from_string(r#"{"type":"prompt","message":"What is the codename?"}"#.into())
+                .unwrap();
+        lane.stock(9, &command, None, reply);
+        drop(answered);
+        let request = queued.recv().await.unwrap();
+        for _ in 0..50 {
+            if request.reply_closed() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            request.reply_closed(),
+            "the guest must see the cancelled caller"
+        );
+        let restore = rx.recv().await.unwrap();
+        lane.handle(restore);
+        assert_eq!(lane.agent.handoff_history.len(), 2);
     }
 }

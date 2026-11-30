@@ -31,7 +31,12 @@ if op == 'run':
         if ty == 'get_state':
             data = {'sessionId': 'stock-test', 'sessionFile': f'/home/fiction/.momo-sessions/{key}/journal.jsonl', 'cwd': 'DO-NOT-FORWARD'}
         elif ty == 'prompt':
+            if mode == 'ok-reject-first' and not Path('guest-rejected').exists():
+                Path('guest-rejected').touch()
+                emit({'type': 'response', 'command': ty, 'id': req['id'], 'success': False, 'error': 'busy'})
+                continue
             assert req['message'] == 'fixture question' and 'env' not in req
+            Path('guest-prompted').touch()
             msg = {'role': 'assistant', 'timestamp': 7, 'content': [{'type': 'text', 'text': 'fixture answer'}]}
             with journal.open('a') as out:
                 emit({'type': 'message', 'id': 'a1', 'parentId': None, 'message': msg}, out)
@@ -45,7 +50,7 @@ elif op == 'bridge':
     for line in sys.stdin:
         req = json.loads(line)
         if req['method'] == 'wsl_admission':
-            result = {'available': mode == 'ok', 'home': '/home/fiction'}
+            result = {'available': mode.startswith('ok'), 'home': '/home/fiction'}
         else:
             assert req['method'] == 'sessions.attach_entry_ids'
             result = {'messages': [{**req['params']['messages'][0], 'entryId': 'a1'}]}
