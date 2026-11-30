@@ -1,17 +1,11 @@
 /**
  * A message's time, adapted from Orca's `NativeChatMessageTimestamp.tsx` (MIT, see THIRD_PARTY_NOTICES.txt): today's
- * time, "Yesterday 3:53 PM", or the date with the time; its accessible name and tooltip are the full date and time.
+ * time, "Yesterday 17:50", or the date with the time (Momo's `formatClock`); its accessible name and tooltip are the
+ * full date and time, and it takes keyboard focus so the full date is reachable without a pointer.
  */
-import { getMessageTimeFormatter } from "../../../../shared/chat/message-time";
-import { uiLocale } from "../../../lib/format";
+import { formatClock, formatClockFull } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Tooltip } from "../../common";
-
-const toDate = (value: number | string | undefined | null): Date | null => {
-	if (value == null || value === "") return null;
-	const date = new Date(typeof value === "number" ? value : Date.parse(value));
-	return Number.isNaN(date.getTime()) ? null : date;
-};
 
 export function MessageTimestamp({
 	value,
@@ -22,20 +16,19 @@ export function MessageTimestamp({
 	repeats?: boolean;
 }) {
 	const t = useT();
-	const date = toDate(value);
-	if (!date) return null;
-	const formatter = getMessageTimeFormatter(uiLocale());
-	const full = formatter.formatFull(date);
+	const label = formatClock(value, time => t("chat.messageTime.yesterday", { time }));
+	if (!label) return null;
+	const full = formatClockFull(value);
 	return (
 		<Tooltip content={full}>
 			<time
 				aria-label={full}
 				className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring)"
 				data-clock-repeats={repeats || undefined}
-				dateTime={date.toISOString()}
+				dateTime={new Date(typeof value === "string" ? Date.parse(value) : (value as number)).toISOString()}
 				tabIndex={0}
 			>
-				{formatter.format(date, new Date(), time => t("chat.messageTime.yesterday", { time }))}
+				{label}
 			</time>
 		</Tooltip>
 	);

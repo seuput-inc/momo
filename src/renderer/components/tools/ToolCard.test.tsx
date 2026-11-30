@@ -8,7 +8,11 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
+import { preloadFileChangeRenderers } from "./index";
 import { ToolCard } from "./ToolCard";
+
+// The edit and write bodies are their own chunk (tools/index.tsx); the app loads them in its first idle moment.
+beforeAll(() => preloadFileChangeRenderers());
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;

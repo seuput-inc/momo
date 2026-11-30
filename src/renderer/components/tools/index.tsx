@@ -45,6 +45,7 @@ import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "..
 import { lazyChunk } from "../../lib/chunk-load";
 import { resultDetails, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
+import { whenIdle } from "../../lib/idle";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
 import { editArgumentPaths, editArgumentSummary } from "./edit-args";
@@ -57,7 +58,6 @@ import { ComputerRenderer } from "./renderers/ComputerRenderer";
 import { WaitRenderer } from "./renderers/CoordinationRenderer";
 import { DebugRenderer } from "./renderers/DebugRenderer";
 import { DeviceNoteRenderer } from "./renderers/DeviceNoteRenderer";
-import { EditRenderer } from "./renderers/EditRenderer";
 import { EvalRenderer } from "./renderers/EvalRenderer";
 import { FindRenderer } from "./renderers/FindRenderer";
 import { GenericRenderer } from "./renderers/GenericRenderer";
@@ -81,7 +81,6 @@ import {
 	VibeWaitRenderer,
 } from "./renderers/VibeRenderer";
 import { WebSearchRenderer } from "./renderers/WebSearchRenderer";
-import { WriteRenderer } from "./renderers/WriteRenderer";
 import { YieldRenderer } from "./renderers/YieldRenderer";
 import type { ToolRendererProps } from "./ToolCard";
 
@@ -277,6 +276,41 @@ const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	[AGENT_CONTROL_TOOLS.bot]: BotRenderer,
 	...NOTE_DEVICES,
 };
+
+// Their own chunk: a file change's body (and lib/diff with it) shows only once its row opens or the work card's live
+// surface draws it, so it stays off the paired phone's first screen (scripts/check-main-bundle.ts;
+// docs/design/orca-chat-port-plan.md D3). The first idle moment loads it, and once loaded it draws at once, so neither
+// an opened row nor the live surface ever shows its skeleton after start.
+let editModule: typeof import("./renderers/EditRenderer") | undefined;
+let writeModule: typeof import("./renderers/WriteRenderer") | undefined;
+const loadEdit = () => import("./renderers/EditRenderer").then(module => (editModule = module));
+const loadWrite = () => import("./renderers/WriteRenderer").then(module => (writeModule = module));
+const LazyEditRenderer = lazyChunk(() => loadEdit().then(module => ({ default: module.EditRenderer })));
+const LazyWriteRenderer = lazyChunk(() => loadWrite().then(module => ({ default: module.WriteRenderer })));
+
+/** Loads the file-change renderers; also run in the first idle moment after start. */
+export function preloadFileChangeRenderers(): Promise<unknown> {
+	return Promise.all([loadEdit(), loadWrite()]);
+}
+if (typeof window !== "undefined") whenIdle(() => void preloadFileChangeRenderers().catch(() => {}), 2000);
+
+function EditRenderer(props: ToolRendererProps) {
+	if (editModule) return <editModule.EditRenderer {...props} />;
+	return (
+		<Suspense fallback={<Skeleton className="h-16 w-full" />}>
+			<LazyEditRenderer {...props} />
+		</Suspense>
+	);
+}
+
+function WriteRenderer(props: ToolRendererProps) {
+	if (writeModule) return <writeModule.WriteRenderer {...props} />;
+	return (
+		<Suspense fallback={<Skeleton className="h-16 w-full" />}>
+			<LazyWriteRenderer {...props} />
+		</Suspense>
+	);
+}
 
 const LazyTaskRenderer = lazyChunk(() =>
 	import("./renderers/TaskRenderer").then(module => ({ default: module.TaskRenderer })),

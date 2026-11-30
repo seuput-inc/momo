@@ -26,6 +26,8 @@ const { LiveStepPeek } = await import("../LiveStepPeek");
 const { EditRenderer } = await import("../../tools/renderers/EditRenderer");
 const { WriteRenderer } = await import("../../tools/renderers/WriteRenderer");
 const { ReadRenderer } = await import("../../tools/renderers/ReadRenderer");
+// LiveStepPeek draws edits through the tool registry, whose file-change bodies are their own chunk (tools/index.tsx).
+await (await import("../../tools")).preloadFileChangeRenderers();
 
 interface Geometry {
 	top: number;

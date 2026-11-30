@@ -92,15 +92,38 @@ function clockFormat(locale: string, scope: "time" | "day" | "year"): Intl.DateT
 	return format;
 }
 
-/** Compact clock label — no seconds; same-day times shrink to HH:MM. */
-export function formatClock(value: number | string | undefined | null): string {
+/**
+ * Compact clock label — no seconds; same-day times shrink to HH:MM. With `yesterday`, a time from the day before is
+ * that sentence around its HH:MM ("Yesterday 17:50"), as Orca's message times read (native-chat-message-time.ts).
+ */
+export function formatClock(value: number | string | undefined | null, yesterday?: (time: string) => string): string {
 	const timestamp = toMs(value);
 	if (timestamp == null) return "";
 	const date = new Date(timestamp);
 	const now = new Date();
 	const locale = uiLocale();
 	if (date.toDateString() === now.toDateString()) return clockFormat(locale, "time").format(date);
+	if (
+		yesterday &&
+		new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toDateString() === date.toDateString()
+	)
+		return yesterday(clockFormat(locale, "time").format(date));
 	return clockFormat(locale, date.getFullYear() === now.getFullYear() ? "day" : "year").format(date);
+}
+
+const fullClocks = new Map<string, Intl.DateTimeFormat>();
+
+/** The whole date and time, for a clock's accessible name and tooltip ("Tuesday, November 30, 2026 at 17:50:12 GMT+9"). */
+export function formatClockFull(value: number | string | undefined | null): string {
+	const timestamp = toMs(value);
+	if (timestamp == null) return "";
+	const locale = uiLocale();
+	let format = fullClocks.get(locale);
+	if (!format) {
+		format = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "long" });
+		fullClocks.set(locale, format);
+	}
+	return format.format(new Date(timestamp));
 }
 
 /** Compact hour/minute label for dense visual timelines. */

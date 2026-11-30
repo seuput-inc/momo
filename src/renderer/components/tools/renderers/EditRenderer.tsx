@@ -7,56 +7,23 @@ import { PREVIEW_SCROLL_LG } from "../../../lib/preview";
 import { asNonEmptyString } from "../../../lib/wire-value";
 import { ErrorDetail } from "../../common";
 import { unifiedDiffStats } from "../diff-stats";
-import { editArgumentPaths, editInputSections, editRecordDiff } from "../edit-args";
+import {
+	asOp,
+	asPerFileResults,
+	type EditOp,
+	type EditPerFileResult,
+	editArgumentPaths,
+	editInputSections,
+	editRecordDiff,
+} from "../edit-args";
 import { PathLink } from "../media/PathLink";
 import { BodyPathLink, DiffStatChip, ToolPathTarget, type ToolRendererProps } from "../ToolCard";
 import { DiagnosticsSection, diagnosticsCount, resultDiagnostics } from "./Diagnostics";
 import { liveDiffProps } from "./live-diff";
 import { resultBodyText, resultDetails } from "./result";
 
-type EditOp = "create" | "delete" | "update";
-
 /** Ceiling for error bodies (hashline mismatches embed source context). */
 const EDIT_ERROR_LINES = 100;
-
-/** Per-file entry of `details.perFileResults` (multi-file edit results). */
-interface EditPerFileResult {
-	path: string;
-	diff: string;
-	firstChangedLine?: number;
-	op?: EditOp;
-	move?: string;
-	sourcePath?: string;
-	isError?: boolean;
-	errorText?: string;
-	displayErrorText?: string;
-}
-
-function asOp(value: unknown): EditOp | undefined {
-	return value === "create" || value === "delete" || value === "update" ? value : undefined;
-}
-
-export function asPerFileResults(value: unknown): EditPerFileResult[] {
-	if (!Array.isArray(value)) return [];
-	const out: EditPerFileResult[] = [];
-	for (const entry of value) {
-		if (entry == null || typeof entry !== "object") continue;
-		const record = entry as Record<string, unknown>;
-		if (typeof record.path !== "string") continue;
-		out.push({
-			path: record.path,
-			diff: typeof record.diff === "string" ? record.diff : "",
-			firstChangedLine: typeof record.firstChangedLine === "number" ? record.firstChangedLine : undefined,
-			op: asOp(record.op),
-			move: asNonEmptyString(record.move),
-			sourcePath: asNonEmptyString(record.sourcePath),
-			isError: record.isError === true,
-			errorText: asNonEmptyString(record.errorText),
-			displayErrorText: asNonEmptyString(record.displayErrorText),
-		});
-	}
-	return out;
-}
 
 interface EditHeaderProps {
 	op?: EditOp;

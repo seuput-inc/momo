@@ -178,3 +178,44 @@ export function editRecordDiff(record: Record<string, unknown>): string | undefi
 	if (pair.newText != null) for (const line of pair.newText.split("\n")) lines.push(`+${line}`);
 	return lines.join("\n");
 }
+
+export type EditOp = "create" | "delete" | "update";
+
+/** Per-file entry of `details.perFileResults` (multi-file edit results). */
+export interface EditPerFileResult {
+	path: string;
+	diff: string;
+	firstChangedLine?: number;
+	op?: EditOp;
+	move?: string;
+	sourcePath?: string;
+	isError?: boolean;
+	errorText?: string;
+	displayErrorText?: string;
+}
+
+export function asOp(value: unknown): EditOp | undefined {
+	return value === "create" || value === "delete" || value === "update" ? value : undefined;
+}
+
+export function asPerFileResults(value: unknown): EditPerFileResult[] {
+	if (!Array.isArray(value)) return [];
+	const out: EditPerFileResult[] = [];
+	for (const entry of value) {
+		if (entry == null || typeof entry !== "object") continue;
+		const record = entry as Record<string, unknown>;
+		if (typeof record.path !== "string") continue;
+		out.push({
+			path: record.path,
+			diff: typeof record.diff === "string" ? record.diff : "",
+			firstChangedLine: typeof record.firstChangedLine === "number" ? record.firstChangedLine : undefined,
+			op: asOp(record.op),
+			move: asNonEmptyString(record.move),
+			sourcePath: asNonEmptyString(record.sourcePath),
+			isError: record.isError === true,
+			errorText: asNonEmptyString(record.errorText),
+			displayErrorText: asNonEmptyString(record.displayErrorText),
+		});
+	}
+	return out;
+}

@@ -40,6 +40,8 @@ async function flushFrame() {
 const { createRoot } = await import("react-dom/client");
 const { ExecutionGroup } = await import("./ExecutionGroup");
 const { ToolCard } = await import("../tools/ToolCard");
+// The edit and write bodies are their own chunk (tools/index.tsx); the app loads them in its first idle moment.
+await (await import("../tools")).preloadFileChangeRenderers();
 
 let container: HTMLElement;
 let root: Root;

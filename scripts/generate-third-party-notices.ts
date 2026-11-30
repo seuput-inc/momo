@@ -195,8 +195,8 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		[`${ORCA_NC}/messages/rows/NativeChatMessageTimestamp.tsx`],
 	],
 	[
-		"src/shared/chat/message-time.ts and message-time.test.ts",
-		[`${ORCA_SC}/transcript/messages/native-chat-message-time.ts`, "native-chat-message-time.test.ts"],
+		"the yesterday form of formatClock and formatClockFull in src/renderer/lib/format.ts",
+		[`${ORCA_SC}/transcript/messages/native-chat-message-time.ts`],
 	],
 	[
 		"the user turn's layout in src/renderer/styles/components.css (.omp-user-turn, .omp-message-actions)",
