@@ -51,6 +51,7 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { actionKbd, chordFromEvent, compileKeymap, KEYMAP_ACTIONS } from "../../../lib/keymap";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { openExternal } from "../../../lib/open-external";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import {
@@ -113,8 +114,12 @@ function itemKey(event: KeyboardEvent): "back" | "previous" | "next" | null {
 /** Opens a session an item links: the tab holding it, else a tab of its own. */
 function openLinkedSession(path: string, device?: string): void {
 	const tabs = useTabsStore.getState();
+	const pathOptions = sessionPathOptionsForDevice(device);
 	const held = tabs.tabs.find(
-		tab => !tab.ghost && (sameSessionPath(tab.sessionPath, path) || tab.id === path) && tab.device === device,
+		tab =>
+			!tab.ghost &&
+			(sameSessionPath(tab.sessionPath, path, pathOptions) || tab.id === path) &&
+			tab.device === device,
 	);
 	useUiStore.getState().closeDestination();
 	if (held) void tabs.switchTab(held.id);

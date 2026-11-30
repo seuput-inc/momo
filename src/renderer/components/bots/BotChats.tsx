@@ -13,6 +13,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle, sessionHasContent } from "../../lib/session-title";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -22,14 +23,15 @@ import { openBotChat } from "./bot-launch";
 import { botChatHome } from "./bot-view";
 
 function isChatBusy(sessionPath: string, device: string | undefined): boolean {
-	const tab = findSessionTab(useTabsStore.getState().tabs, sessionPath, device);
+	const pathOptions = sessionPathOptionsForDevice(device);
+	const tab = findSessionTab(useTabsStore.getState().tabs, sessionPath, device, pathOptions);
 	if (tab) {
 		if (tab.status === "running" || tab.compacting === true) return true;
 		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();
 		if (runtime?.isStreaming || runtime?.isCompacting) return true;
 	}
 	const summary = summariesOf(useHostedSessionsStore.getState(), device).find(entry =>
-		sameSessionPath(entry.sessionPath, sessionPath),
+		sameSessionPath(entry.sessionPath, sessionPath, pathOptions),
 	);
 	return summary?.status === "running";
 }
@@ -82,9 +84,10 @@ export function BotChats({ bot }: { bot: Bot }) {
 				/>
 			) : (
 				chats.map(session => {
-					const home = sameSessionPath(session.path, homePath);
+					const pathOptions = sessionPathOptionsForDevice(bot.device);
+					const home = sameSessionPath(session.path, homePath, pathOptions);
 					const title = home ? t("bots.chats.home") : sessionDisplayTitle(session, "") || t("bots.chats.untitled");
-					const tab = findSessionTab(tabs, session.path, bot.device);
+					const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
 					if (renaming?.path === session.path)
 						return (
 							<Input
@@ -178,7 +181,12 @@ export function BotChats({ bot }: { bot: Bot }) {
 						toast({ variant: "warning", message: t("bots.chats.running") });
 						return;
 					}
-					const tabId = findSessionTab(useTabsStore.getState().tabs, target.path, bot.device)?.id;
+					const tabId = findSessionTab(
+						useTabsStore.getState().tabs,
+						target.path,
+						bot.device,
+						sessionPathOptionsForDevice(bot.device),
+					)?.id;
 					void useTabsStore
 						.getState()
 						.closeDeletedSession(target.path, tabId, { rejectIfBusy: true })

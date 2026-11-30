@@ -7,7 +7,7 @@ import { House } from "lucide-react";
 import { Fragment } from "react";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
+import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
@@ -21,13 +21,15 @@ import { remoteBotTree } from "./bot-view";
 
 export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: RowSelectionOf }) {
 	const t = useT();
-	const online = useHostView(bot.device)?.state === "online";
+	const host = useHostView(bot.device);
+	const online = host?.state === "online";
+	const pathOptions = sessionPathOptionsForPlatform(host?.platform);
 	const { sessions } = useSessionList("global", bot.device, { read: online });
 	const tabs = useTabsStore(s => s.tabs);
 	const { chats, children } = remoteBotTree(bot, sessions, useProjectList(bot.device, online));
 	const render = (session: SessionInfo) => {
-		const home = sameSessionPath(session.path, bot.home);
-		const tab = findSessionTab(tabs, session.path, bot.device);
+		const home = sameSessionPath(session.path, bot.home, pathOptions);
+		const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
 		const { selected: active, current } = selectionOf(tab?.id);
 		return (
 			<ListRow

@@ -8,7 +8,7 @@
  * picks: the lanes are Momo's facts (work-board.md). Pure.
  */
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { sameSessionPath } from "../../../shared/session-path-match";
+import { sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { isUnsavedSession, type SessionSummary } from "../../../shared/session-summary";
 import { type SessionRun, sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
@@ -23,6 +23,8 @@ export interface BoardComputer {
 	device?: string;
 	/** A paired computer's name (the card's host badge). */
 	name?: string;
+	/** Host `process.platform` (e.g. `"win32"`, `"darwin"`), so cross-OS UNC matching uses the host's rules. */
+	platform?: string;
 	sessions: readonly SessionInfo[];
 	summaries: readonly SessionSummary[];
 }
@@ -67,12 +69,13 @@ export function boardCards(
 	const cards: BoardCard[] = [];
 	for (const computer of computers) {
 		const summaries = new Map(computer.summaries.map(summary => [summary.sessionPath, summary]));
+		const pathOptions = sessionPathOptionsForPlatform(computer.platform);
 		const tabOf = (path: string, tabId?: string) =>
 			tabs.find(
 				tab =>
 					!tab.ghost &&
 					(tab.device ?? undefined) === computer.device &&
-					(sameSessionPath(tab.sessionPath, path) ||
+					(sameSessionPath(tab.sessionPath, path, pathOptions) ||
 						(tabId !== undefined && tab.id === tabId && !tab.sessionPath)),
 			);
 		const add = (sessionPath: string, info: SessionInfo | undefined, summary: SessionSummary | undefined) => {

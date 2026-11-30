@@ -8,6 +8,10 @@ export interface SessionPathMatchOptions {
 	windows?: boolean;
 }
 
+/** Derive session-path matching options from a host's reported `process.platform` (e.g. `"win32"` / `"darwin"`). */
+export const sessionPathOptionsForPlatform = (platform?: string): SessionPathMatchOptions | undefined =>
+	platform ? { windows: platform === "win32" } : undefined;
+
 function defaultWindowsHost(): boolean {
 	if (typeof document !== "undefined") {
 		const marked = document.documentElement?.dataset?.platform;

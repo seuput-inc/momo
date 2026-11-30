@@ -46,6 +46,7 @@ export function useBoardComputers(): BoardComputer[] {
 				.map(host => ({
 					device: host.deviceId,
 					name: host.name,
+					...(host.platform ? { platform: host.platform } : {}),
 					sessions: hostLists.get(host.deviceId) ?? NO_ROWS,
 					summaries: summariesOf({ summaries }, host.deviceId),
 				})),

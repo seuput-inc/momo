@@ -6,6 +6,7 @@
 import type { CheckoutPeer, CheckoutPeers } from "../../../../../resources/gui-bridge/modes/checkout-peers-contracts";
 import { findSessionTab, sameSessionPath } from "../../../../shared/session-path-match";
 import { routeToSessionOwner } from "../../../hooks/use-session-switch";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { focusSessionTab, useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { workFilePathKey } from "../../tools/edit-args";
@@ -49,12 +50,13 @@ export function peerOpen(
 	peer: CheckoutPeer,
 	here: { tabs: readonly { id: string; sessionPath?: string; device?: string }[]; device?: string },
 ): PeerOpen {
+	const pathOptions = sessionPathOptionsForDevice(here.device);
 	const held = here.tabs.find(
 		tab =>
 			tab.device === here.device &&
 			// A peer's id is a tab id on the computer that runs it: this window's only when that is this computer.
 			((peer.id !== null && !here.device && tab.id === peer.id) ||
-				(peer.sessionPath !== undefined && sameSessionPath(tab.sessionPath, peer.sessionPath))),
+				(peer.sessionPath !== undefined && sameSessionPath(tab.sessionPath, peer.sessionPath, pathOptions))),
 	);
 	if (held) return { kind: "switch", tabId: held.id };
 	if (!peer.sessionPath) return null;
@@ -66,7 +68,9 @@ export async function openPeer(target: PeerOpen): Promise<void> {
 	if (!target) return;
 	const tabs = useTabsStore.getState();
 	const tabId =
-		target.kind === "switch" ? target.tabId : findSessionTab(tabs.tabs, target.sessionPath, target.device)?.id;
+		target.kind === "switch"
+			? target.tabId
+			: findSessionTab(tabs.tabs, target.sessionPath, target.device, sessionPathOptionsForDevice(target.device))?.id;
 	if (tabId) {
 		await focusSessionTab(tabId);
 		return;

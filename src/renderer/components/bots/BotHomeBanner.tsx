@@ -8,6 +8,7 @@ import { sameSessionPath } from "../../../shared/session-path-match";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { useT } from "../../lib/i18n";
 import { botOfFolder, useBotsStore } from "../../stores/bots";
+import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { Button } from "../common";
 import { BotAvatar } from "./BotAvatar";
 import { openBotPage } from "./bot-page";
@@ -25,9 +26,10 @@ export function BotHomeBanner({
 }) {
 	const t = useT();
 	const available = useBotsAvailable();
-	const bot: Bot | undefined = useBotsStore(s => botOfFolder(s.state.bots, cwd, device));
+	const pathOptions = sessionPathOptionsForDevice(device);
+	const bot: Bot | undefined = useBotsStore(s => botOfFolder(s.state.bots, cwd, device, pathOptions));
 	if (!available || !bot) return null;
-	const home = sameSessionPath(sessionPath, botChatHome(bot));
+	const home = sameSessionPath(sessionPath, botChatHome(bot), pathOptions);
 	return (
 		<Button
 			aria-label={t("bots.banner.open", { name: bot.name })}

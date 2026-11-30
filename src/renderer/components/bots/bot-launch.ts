@@ -13,7 +13,7 @@ import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
-import { useRemoteStore } from "../../stores/remote";
+import { sessionPathOptionsForDevice, useRemoteStore } from "../../stores/remote";
 import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -275,7 +275,8 @@ export async function openBotChat(
 	}
 	const tabs = useTabsStore.getState();
 	const localBot = !bot.device && !webRuntime();
-	const held = session ? findSessionTab(tabs.tabs, session, bot.device) : undefined;
+	const pathOptions = sessionPathOptionsForDevice(bot.device);
+	const held = session ? findSessionTab(tabs.tabs, session, bot.device, pathOptions) : undefined;
 	let tabId: string | null = held && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
 	if (tabId) {
 		await focusSessionTab(tabId);

@@ -8,7 +8,13 @@
 import { agentMessageSender } from "./agent-control";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
-import { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessionPath } from "./session-path-match";
+import {
+	findSessionTab,
+	isWindowsDrivePath,
+	normalizeSessionPathKey,
+	type SessionPathMatchOptions,
+	sameSessionPath,
+} from "./session-path-match";
 import type { SessionSort } from "./sidebar-prefs";
 import type { SidebarProject } from "./sidebar-projects";
 import { isWslSessionRef } from "./wsl-session-ref";
@@ -230,7 +236,7 @@ export interface FamilySession {
 	liveTabId?: string;
 }
 
-export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessionPath };
+export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, type SessionPathMatchOptions, sameSessionPath };
 
 /**
  * The tab a row's session is open in, for every list (this computer's rows, a paired computer's section, the opener
@@ -241,10 +247,11 @@ export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessio
 export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string; ghost?: boolean }>(
 	tabs: readonly T[],
 	session: { path: string; id: string; liveTabId?: string },
+	options?: SessionPathMatchOptions,
 ): T | undefined {
 	return (
 		(session.liveTabId ? tabs.find(tab => !tab.ghost && tab.id === session.liveTabId) : undefined) ??
-		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path)) ??
+		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path, options)) ??
 		tabs.find(tab => !tab.ghost && tab.sessionId !== undefined && tab.sessionId === session.id)
 	);
 }
