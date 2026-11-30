@@ -22,13 +22,12 @@ export function initialPanelWidth(): number {
 }
 
 /**
- * The panel's width where no list docks beside it (a drawer layout), before the width rule's chunk is here: its last
- * width fitted beside the session's 320 px, as side-widths.ts `fitSides` draws it with no list. PanelContainer draws
- * the column at it in the frame of the tap that opens it; the docked column takes over at the same width.
+ * The panel's width where no list docks beside it (a drawer layout), before the width rule's chunk is here, as CSS
+ * that follows the window as it is resized: its last width in its range, fitted beside the session's 320 px, never
+ * under `min`; as side-widths.ts `fitSides` draws it with no list. PanelContainer draws the column at it in the frame
+ * of the tap that opens it; the rule takes over at the same width when it comes.
  */
-export function panelWidthBesideSession(windowWidth: number): number {
-	return Math.min(
-		PANEL_MAX_WIDTH,
-		Math.max(PANEL_MIN_WIDTH, Math.min(initialPanelWidth(), windowWidth - SESSION_MIN_WIDTH)),
-	);
+export function panelWidthBesideSession(min = PANEL_MIN_WIDTH): string {
+	const chosen = Math.min(PANEL_MAX_WIDTH, Math.max(min, initialPanelWidth()));
+	return `max(${min}px, min(${chosen}px, calc(100vw - ${SESSION_MIN_WIDTH}px)))`;
 }

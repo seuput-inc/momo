@@ -1,17 +1,22 @@
 /**
  * One pane and the switcher where a split's panes cannot each have 320 px of the sessions' measured room
- * (`useSinglePane`, session-room.ts `splitFits`, by the tracks drawn); the split itself is kept and comes back with the room.
+ * (`useSinglePane`, session-room.ts `splitFits`, by the tracks drawn), or before the divider's chunk is here; the split
+ * itself is kept and comes back with the room.
  */
 
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { splitForPlacement, splitTabIds } from "../../shared/split-layout";
 import { resetSessionRoomForTests, setSessionRoom } from "../components/layout/session-room";
 import { useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 import { useShownSplit, useSinglePane } from "./use-shown-split";
+
+/** Whether the session list's chunk, which carries the divider, is here (it is, but in the case that holds it back). */
+const divider = vi.hoisted(() => ({ here: true }));
+vi.mock("../components/layout/sidebar-chunk", () => ({ useSplitDivider: () => (divider.here ? () => null : null) }));
 
 const { document, window, Event } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -90,6 +95,21 @@ describe("useSinglePane", () => {
 		expect(seen?.single).toBe(true);
 		await act(async () => useTabsStore.setState({ split: splitForPlacement("a", "b", "right") }));
 		expect(seen?.single).toBe(false);
+	});
+
+	it("shows one pane until the divider's chunk is here, so the divider pressed is always the real one", async () => {
+		useTabsStore.setState({ split: splitForPlacement("a", "b", "right") });
+		divider.here = false;
+		try {
+			await mountAt(1400);
+			expect(seen).toEqual({ single: true, shown: null });
+			divider.here = true;
+			// The chunk lands: the next render reads it and draws the split.
+			await resizeTo(1401);
+			expect(seen).toEqual({ single: false, shown: ["a", "b"] });
+		} finally {
+			divider.here = true;
+		}
 	});
 
 	it("never shows one pane for a window with no split", async () => {

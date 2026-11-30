@@ -1,5 +1,6 @@
 import type { SplitNode } from "../../shared/split-layout";
 import { splitFits, useSessionRoom } from "../components/layout/session-room";
+import { useSplitDivider } from "../components/layout/sidebar-chunk";
 import { useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 import { isDrawerMode } from "./shell-queries";
@@ -8,13 +9,16 @@ import { useShellMode } from "./use-shell-mode";
 /**
  * Whether the window shows one pane of its split with the switcher: a drawer shell (a phone, a portrait tablet), or a
  * window whose sessions have too little room between the sides for every pane's 320 px (`splitFits` against the tracks drawn in the room
- * SplitWorkspace measures).
+ * SplitWorkspace measures), or a window whose divider (the session list's chunk) is not here yet.
  */
 export function useSinglePane(): boolean {
 	const split = useTabsStore(state => state.split);
 	const drawer = isDrawerMode(useShellMode());
 	const room = useSessionRoom();
-	return drawer || (split !== null && !splitFits(split, room));
+	// The divider rides in the session list's chunk: a split waits for it, one pane and the switcher until then, so a
+	// press on the divider is always a press on the real one.
+	const divider = useSplitDivider() !== null;
+	return drawer || (split !== null && (!divider || !splitFits(split, room)));
 }
 
 /**

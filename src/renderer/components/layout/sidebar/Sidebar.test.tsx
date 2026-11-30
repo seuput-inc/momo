@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import { SidebarProjects } from "../../../../main/sidebar-projects";
 import { type AgentReviewItem, wrapAgentMessage } from "../../../../shared/agent-control";
 import type { Bot } from "../../../../shared/bots";
@@ -63,8 +63,14 @@ import { useUiStore } from "../../../stores/ui";
 import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
+import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
 import { Sidebar } from "./Sidebar";
+
+// The list's chunk is here before a docked list's first frame, a split's divider with it (a split waits for it).
+beforeAll(async () => {
+	await loadSidebar();
+});
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 

@@ -289,12 +289,8 @@ export function SplitBranch({
 	return (
 		<div ref={root} className="grid min-h-0 min-w-0" style={splitGrid(node.axis, node.ratio)}>
 			<SplitBranch node={node.first} path={[...path, "first"]} renderPane={renderPane} width={side(node.ratio)} />
-			{Divider ? (
-				<Divider grid={root} node={node} path={path} width={width} />
-			) : (
-				// The divider's track until the list's chunk brings the divider (SplitDivider.tsx).
-				<div className="bg-(--sc-divider)" />
-			)}
+			{/* A split is shown only once the divider is here (`useSinglePane`); the bar only holds the track. */}
+			{Divider ? <Divider grid={root} node={node} path={path} width={width} /> : <div />}
 			<SplitBranch
 				node={node.second}
 				path={[...path, "second"]}

@@ -13,11 +13,12 @@ import {
 	Terminal,
 	X,
 } from "lucide-react";
-import { type ReactNode, Suspense, useEffect, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
 import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
+import { activeComposerInput } from "../../lib/composer-focus";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
@@ -26,6 +27,7 @@ import { useTabsStore } from "../../stores/tabs";
 import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
+import type { DockedPanelShown } from "./DockedPanel";
 import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
 import { panelWidthBesideSession } from "./panel-dock-width";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
@@ -47,30 +49,62 @@ export function preloadPanelViews(): Promise<void> {
 // A paired web page loads them in an idle moment after its first screen (AppShell).
 if (typeof document === "undefined" || document.documentElement.dataset.platform !== "web") void preloadPanelViews();
 
+/** The panel closed with the focus inside it (its own close, a shortcut): the focus goes back to what opens it. */
+function returnFocus(aside: HTMLElement | null): void {
+	if (!aside?.contains(document.activeElement)) return;
+	const toggle = document.querySelector<HTMLElement>('[data-tour="panel"]');
+	const target = toggle && toggle.getClientRects().length > 0 ? toggle : activeComposerInput();
+	target?.focus({ preventScroll: true });
+}
+
 /**
- * The docked column (layout/DockedPanel.tsx) rides in the session list's chunk, which every layout that docks the list
- * has before its first frame (sidebar-chunk.ts), so the column is drawn fitted from the first frame; a phone, which
- * never docks the panel, never loads it on its first screen. A drawer layout that opens the panel before that chunk
- * is here draws the column at its width (no list beside it) with its header in the frame of the tap, asks for the
- * chunk and hands the column over when it comes.
+ * The docked column, the one element from the frame of the tap that opens it to its close. Its width rule and divider
+ * (layout/DockedPanel.tsx) ride in the session list's chunk, which every layout that docks the list has before its
+ * first frame (sidebar-chunk.ts); a phone, which never docks the panel, never loads it on its first screen. A drawer
+ * layout that opens the panel before that chunk is here draws the column at its last width beside the session's
+ * 320 px, following the window (`panelWidthBesideSession`), and asks for the chunk; the rule then joins the same
+ * column, so its header and views (a focused button, an unsaved edit) are never drawn anew. Closing with the focus
+ * inside gives it to the toggle (else the composer), at the start of the exit and, where reduced motion skips the
+ * exit, as the column leaves.
  */
 function DockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
+	const t = useT();
 	const Dock = useDockedPanel();
+	const panelSide = useUiStore(s => s.panelSide);
+	const routeReady = useActiveTabRouteReady();
+	const [shown, setShown] = useState<DockedPanelShown | null>(null);
+	const asideRef = useRef<HTMLElement>(null);
 	useEffect(() => {
 		if (!Dock) loadSidebar().catch(() => {});
 	}, [Dock]);
-	return Dock ? (
-		<Dock closing={closing}>{children}</Dock>
-	) : (
-		// The frame of the tap: the column at its width with its header, its views as they come; no divider yet.
+	useLayoutEffect(() => {
+		const aside = asideRef.current;
+		return () => returnFocus(aside);
+	}, []);
+	useLayoutEffect(() => {
+		if (closing) returnFocus(asideRef.current);
+	}, [closing]);
+	return (
 		<aside
-			className="omp-inspector relative flex h-full shrink-0 flex-col border-l border-(--sc-border-subtle) bg-(--sc-surface-1)"
-			data-docked="docked"
-			data-dock-pending=""
+			ref={asideRef}
+			aria-busy={!routeReady}
+			aria-hidden={closing || undefined}
+			aria-label={t("panel.title")}
 			inert={closing}
-			style={{ width: panelWidthBesideSession(window.innerWidth) }}
+			className={cx(
+				"omp-inspector relative flex h-full shrink-0 flex-col border-(--sc-border-subtle) bg-(--sc-surface-1)",
+				panelSide === "left" ? "border-r" : "border-l",
+				!routeReady && "pointer-events-none",
+			)}
+			data-closing={closing || undefined}
+			data-dock-pending={Dock ? undefined : ""}
+			data-docked="docked"
+			data-expanded={shown?.expanded || undefined}
+			data-side={panelSide}
+			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession() }}
 		>
 			{children}
+			{Dock && <Dock show={setShown} />}
 		</aside>
 	);
 }

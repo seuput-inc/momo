@@ -475,7 +475,8 @@ describe("PanelContainer", () => {
 		});
 
 		it("draws its column and header in the tap's frame while the list's chunk is still coming (a drawer tablet)", async () => {
-			// The column's code rides in the list's chunk, which a drawer page loads late: hold it back.
+			// The column's rule rides in the list's chunk, which a drawer page loads late: hold it back.
+			rememberRead(undefined, "panel-width", 400, false);
 			dock.held = true;
 			try {
 				Object.defineProperty(window, "innerWidth", { configurable: true, value: 750 });
@@ -483,21 +484,26 @@ describe("PanelContainer", () => {
 				seedActiveTab("agent");
 				await mount(<PanelContainer />);
 				const pending = document.querySelector("aside[data-dock-pending]") as HTMLElement | null;
-				// At its last width (280), inside the 750 − 320 the session leaves, with its header and close.
-				expect(pending?.style.width).toBe("280px");
+				// Its last width (400) beside the session's 320 px, as CSS that follows the window as it is resized
+				// (e2e/panel-first-frame-captures.e2e.ts measures it narrowing with the window).
+				expect(pending?.getAttribute("style")).toContain("max(220px, min(400px, calc(100vw - 320px)))");
 				expect(pending?.querySelector(".omp-panel-topbar [data-panel-close]")).not.toBeNull();
-				// Narrower than its width beside 320 px of session: the column gives way, never below 220.
-				await act(async () => root.unmount());
-				root = createRoot(container as unknown as Element);
-				Object.defineProperty(window, "innerWidth", { configurable: true, value: 560 });
-				await mount(<PanelContainer />);
-				expect((document.querySelector("aside[data-dock-pending]") as HTMLElement | null)?.style.width).toBe(
-					"240px",
-				);
 			} finally {
 				dock.held = false;
 			}
-			// The column takes over at the same width once the chunk is here (the next render reads it).
+		});
+
+		it("keeps the same column, header and focus when the list's chunk lands under an open panel", async () => {
+			rememberRead(undefined, "panel-width", 400, false);
+			dock.held = true;
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 750 });
+			useUiStore.setState({ sidebarVisible: false, panelVisible: true });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			const column = document.querySelector("aside.omp-inspector");
+			const close = document.querySelector("[data-panel-close]");
+			dock.held = false;
+			// The chunk lands: the next render reads it, and the rule joins the column it finds.
 			await act(async () => {
 				root.render(
 					<I18nProvider>
@@ -506,7 +512,35 @@ describe("PanelContainer", () => {
 				);
 			});
 			expect(document.querySelector("aside[data-dock-pending]")).toBeNull();
-			expect(aside()?.style.width).toBe("240px");
+			// One element from the tap to now: a focused button or an unsaved edit in it stays where it was.
+			expect(document.querySelector("aside.omp-inspector")).toBe(column);
+			expect(document.querySelector("[data-panel-close]")).toBe(close);
+			expect(aside()?.style.width).toBe("400px");
+		});
+
+		it("gives the focus back when it closes with no exit before the list's chunk is here (reduced motion)", async () => {
+			dock.held = true;
+			try {
+				Object.defineProperty(window, "innerWidth", { configurable: true, value: 750 });
+				seedActiveTab("agent");
+				const toggle = document.createElement("button");
+				toggle.setAttribute("data-tour", "panel");
+				Object.defineProperty(toggle, "getClientRects", { value: () => [{}] });
+				const focusToggle = vi.fn();
+				Object.defineProperty(toggle, "focus", { value: focusToggle });
+				document.body.appendChild(toggle as never);
+				await mount(<PanelContainer />);
+				expect(document.querySelector("aside[data-dock-pending]")).not.toBeNull();
+				const close = document.querySelector("[data-panel-close]");
+				Object.defineProperty(document, "activeElement", { configurable: true, get: () => close });
+				await act(async () => root.unmount());
+				expect(focusToggle).toHaveBeenCalled();
+				Reflect.deleteProperty(document, "activeElement");
+				toggle.remove();
+				root = createRoot(container as unknown as Element);
+			} finally {
+				dock.held = false;
+			}
 		});
 
 		it("widening at an expanded viewer's width never narrows the panel (2000 px, a terminal expanded)", async () => {
