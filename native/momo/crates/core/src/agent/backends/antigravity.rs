@@ -1,4 +1,4 @@
-//! Concrete [`AgentAdapter`] for Antigravity CLI (`agy -p --output-format stream-json`).
+//! Concrete [`AgentAdapter`] for Antigravity CLI (`agy --output-format stream-json --input-format stream-json -p=`).
 //!
 //! Spawns the user's installed `agy` CLI directly over `tokio::process` pipes, feeds stdout
 //! NDJSON / ACP lines through [`AntigravityStreamParser`], persists the observed session ID across
@@ -28,17 +28,24 @@ use crate::agent::types::{
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// Maps Momo [`ApprovalMode`] onto Antigravity CLI (`agy`) approval flags.
+/// Maps Momo [`ApprovalMode`] onto the flags agy defines (it has no `--approval-mode`): `Ask` keeps agy's own
+/// default agent mode, `AutoApprove` is `--mode auto` (agy falls back with a warning where Auto is unavailable),
+/// `ReadOnly` is `--mode plan` (research and plan, no edits), `FullAccess` skips tool permission prompts.
 pub const fn antigravity_approval_args(mode: ApprovalMode) -> &'static [&'static str] {
     match mode {
-        ApprovalMode::Ask => &["--approval-mode", "ask"],
-        ApprovalMode::AutoApprove => &["--approval-mode", "auto"],
-        ApprovalMode::ReadOnly => &["--approval-mode", "read-only"],
-        ApprovalMode::FullAccess => &["--approval-mode", "yolo"],
+        ApprovalMode::Ask => &[],
+        ApprovalMode::AutoApprove => &["--mode", "auto"],
+        ApprovalMode::ReadOnly => &["--mode", "plan"],
+        ApprovalMode::FullAccess => &["--dangerously-skip-permissions"],
     }
 }
 
 /// Builds the exact `agy` CLI invocation spec for a structured JSON streaming turn.
+///
+/// agy's `-p`/`--print` takes the prompt as its value; a bare `-p` followed by another flag takes that flag as
+/// the prompt (an error since agy 1.1.18). Every turn therefore runs as `-p=` (empty value) with
+/// `--input-format stream-json` (agy 1.1.15+), and its prompt is written to stdin as one stream-json user message
+/// ([`antigravity_stdin_turn`]), which also keeps long prompts off the command line.
 pub fn build_antigravity_command(
     binary: PathBuf,
     spec: &SessionSpec,
@@ -47,15 +54,11 @@ pub fn build_antigravity_command(
     is_windows: bool,
 ) -> CliCommandSpec {
     let mut args = vec![
-        "-p".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
     ];
-
-    if turn.is_none() {
-        args.push("--input-format".to_owned());
-        args.push("stream-json".to_owned());
-    }
 
     let effective_resume = resume_id
         .filter(|id| !id.is_empty())
@@ -81,17 +84,22 @@ pub fn build_antigravity_command(
             .map(|flag| (*flag).to_owned()),
     );
 
-    if let Some(system_prompt) = spec
-        .system_prompt
-        .as_deref()
-        .filter(|prompt| !prompt.is_empty())
-    {
-        args.push("--system-prompt".to_owned());
-        args.push(system_prompt.to_owned());
-    }
+    // agy defines no `--system-prompt` (verified with 1.5.20): a session's `system_prompt` is not passed to agy.
+    // Nothing in Momo sets one for Antigravity today; agy reads instructions from rules files (`AGENTS.md`), which
+    // a session would provide through a Momo-owned `--add-dir`.
 
     args.extend(spec.extra_args.iter().cloned());
+    args.push("-p=".to_owned());
     CliCommandSpec::new(binary, args, is_windows)
+}
+
+/// One turn's prompt as the single stream-json user message agy reads from stdin (`--input-format stream-json`,
+/// agy 1.1.15+): text print mode takes its prompt only as the `-p` value and never reads stdin.
+pub fn antigravity_stdin_turn(prompt: &str) -> String {
+    let mut line =
+        serde_json::json!({ "event": "user", "message": { "content": prompt } }).to_string();
+    line.push('\n');
+    line
 }
 
 /// Stateful line-by-line parser normalizing Antigravity CLI (`agy`) stream-json and ACP JSON-RPC
@@ -150,8 +158,59 @@ impl AntigravityStreamParser {
 
         if let Some(kind) = non_empty_str(obj, "type") {
             self.handle_stream_event(kind, obj, &mut events);
+        } else if let Some(event) = non_empty_str(obj, "event") {
+            self.handle_agy_event(event, obj, &mut events);
         }
         Ok(events)
+    }
+
+    /// agy's own stream-json schema (1.1.8+, verified with 1.5.20): `{"event": "init" | "step_update" | "result",
+    /// "<event>": {...}}`. Mapped onto the handlers above; step types not seen in agy's output yet (tool steps) are
+    /// left alone rather than guessed.
+    fn handle_agy_event(
+        &mut self,
+        event: &str,
+        obj: &Map<String, Value>,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        let body = obj.get(event).and_then(Value::as_object);
+        if let Some(body) = body {
+            self.capture_session_id(body);
+        }
+        match event {
+            "init" => self.handle_stream_event("init", body.unwrap_or(obj), events),
+            "step_update" => {
+                let Some(step) = body else { return };
+                let Some(delta) = non_empty_str(step, "text_delta") else {
+                    return;
+                };
+                let kind = match non_empty_str(step, "step_type") {
+                    Some("agent_response") => "text_delta",
+                    Some(ty) if ty.contains("think") || ty.contains("thought") => "thinking_delta",
+                    _ => return,
+                };
+                let mut normalized = Map::new();
+                normalized.insert("delta".to_owned(), Value::from(delta));
+                self.handle_stream_event(kind, &normalized, events);
+            }
+            "result" => {
+                let Some(result) = body else { return };
+                let mut normalized = Map::new();
+                if let Some(usage) = result.get("usage") {
+                    normalized.insert("usage".to_owned(), usage.clone());
+                }
+                let failed = non_empty_str(result, "status").is_some_and(|s| s != "SUCCESS");
+                normalized.insert("is_error".to_owned(), Value::from(failed));
+                if let Some(error) = non_empty_str(result, "error") {
+                    normalized.insert("error".to_owned(), Value::from(error));
+                }
+                if let Some(reason) = non_empty_str(result, "finished_reason") {
+                    normalized.insert("reason".to_owned(), Value::from(reason));
+                }
+                self.handle_stream_event("result", &normalized, events);
+            }
+            _ => {}
+        }
     }
 
     fn capture_session_id(&mut self, obj: &Map<String, Value>) {
@@ -972,10 +1031,9 @@ impl AgentAdapter for AntigravityCliAdapter {
             let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
             if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.prompt.as_bytes()).await?;
-                if !input.prompt.ends_with('\n') {
-                    stdin.write_all(b"\n").await?;
-                }
+                stdin
+                    .write_all(antigravity_stdin_turn(&input.prompt).as_bytes())
+                    .await?;
                 stdin.shutdown().await?;
             }
 
@@ -1237,6 +1295,166 @@ mod tests {
     use super::*;
     use crate::agent::types::InstallStatus;
 
+    /// The argv agy (1.1.18 and later, verified with 1.5.20) accepts: a value-taking prompt flag never swallows
+    /// the next flag, and no flag agy does not define.
+    fn assert_agy_accepts(args: &[String]) {
+        for (i, arg) in args.iter().enumerate() {
+            if matches!(
+                arg.as_str(),
+                "-p" | "--print" | "--prompt" | "-print" | "-prompt"
+            ) {
+                let next = args.get(i + 1).map(String::as_str).unwrap_or("");
+                assert!(
+                    !next.starts_with('-'),
+                    "`{arg}` would take `{next}` as its prompt: {args:?}"
+                );
+            }
+        }
+        for undefined in ["--system-prompt", "--approval-mode"] {
+            assert!(
+                !args.iter().any(|a| a == undefined),
+                "agy defines no `{undefined}`: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_accepts_the_turn_and_persistent_command_lines() {
+        // R78: agy 1.5.20 rejects `-p --output-format …` ("-p took --output-format as its prompt"), and defines
+        // neither `--system-prompt` nor `--approval-mode`.
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::FullAccess,
+        ] {
+            let mut spec = SessionSpec::new("tab-agy", "/repo");
+            spec.approval_mode = mode;
+            spec.system_prompt = Some("Focus on Rust safety.".to_owned());
+            let turn = TurnInput::text("Audit agent/mod.rs");
+            for turn in [Some(&turn), None] {
+                let cmd = build_antigravity_command(
+                    PathBuf::from("/usr/local/bin/agy"),
+                    &spec,
+                    turn,
+                    Some("agy-sess-12"),
+                    false,
+                );
+                assert_agy_accepts(&cmd.args);
+                // The prompt goes to stdin as stream-json (text print mode reads no prompt from stdin).
+                assert!(
+                    cmd.args
+                        .windows(2)
+                        .any(|w| w[0] == "--input-format" && w[1] == "stream-json"),
+                    "{:?}",
+                    cmd.args
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parses_agy_1_5_event_stream() {
+        // Recorded from agy 1.5.20 (`--output-format stream-json --input-format stream-json -p=`), tools elided.
+        let lines = [
+            r#"{"event":"init","conversation_id":"ebcf-1","init":{"cwd":"C:\\w","permission_mode":"request-review","tools":[]}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"ebcf-1","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"ebcf-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"OK"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"ebcf-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n","usage":{"input_tokens":12128,"output_tokens":22}}}"#,
+            r#"{"event":"result","result":{"conversation_id":"ebcf-1","status":"SUCCESS","response":"OK\n","num_turns":1,"usage":{"input_tokens":12128,"output_tokens":22,"thinking_tokens":20,"cache_read_tokens":0,"total_tokens":12150}}}"#,
+        ];
+        let mut parser = AntigravityStreamParser::new();
+        let mut events = Vec::new();
+        for line in lines {
+            events.extend(parser.parse_line(line).unwrap());
+        }
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "OK\n");
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Usage { .. })));
+        let Some(AgentEvent::TurnFinished {
+            reason,
+            resume_handle,
+            ..
+        }) = events.last()
+        else {
+            panic!("the turn must finish: {events:?}");
+        };
+        assert_ne!(*reason, TurnFinishReason::Error);
+        assert_eq!(
+            resume_handle.as_ref().map(|h| h.native_id.as_str()),
+            Some("ebcf-1")
+        );
+
+        // A failed run (`status: ERROR`) reports its error and finishes as an error.
+        let mut parser = AntigravityStreamParser::new();
+        let failed = parser
+            .parse_line(r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"Error: empty prompt.","num_turns":0}}"#)
+            .unwrap();
+        assert!(failed.iter().any(
+            |e| matches!(e, AgentEvent::Error { message, .. } if message.contains("empty prompt"))
+        ));
+        assert!(matches!(
+            failed.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn agy_stdin_turn_is_one_stream_json_user_message() {
+        let line = antigravity_stdin_turn("Audit \"agent\"\nmod.rs");
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        let value: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"event": "user", "message": {"content": "Audit \"agent\"\nmod.rs"}})
+        );
+    }
+
+    /// One short real turn through the adapter with the installed `agy` (run explicitly: `--ignored`).
+    #[tokio::test]
+    #[ignore = "runs the installed agy: one short real model turn"]
+    async fn real_agy_turn_through_the_adapter() {
+        let cwd = std::env::temp_dir().join("momo-agy-real-turn");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let adapter = AntigravityCliAdapter::new();
+        let mut spec = SessionSpec::new("tab-agy-real", &cwd);
+        // A session that sets a system prompt must not fail.
+        spec.system_prompt = Some("Be brief.".to_owned());
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("Reply with the single word OK."))
+            .await
+            .unwrap();
+        let mut text = String::new();
+        let deadline = std::time::Duration::from_secs(180);
+        loop {
+            let event = tokio::time::timeout(deadline, events.recv())
+                .await
+                .expect("agy turn timed out")
+                .expect("event stream ended before the turn finished");
+            match event {
+                AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                AgentEvent::TurnFinished { .. } => break,
+                AgentEvent::Error { code, message, .. } => {
+                    panic!("agy turn failed: {code}: {message}")
+                }
+                _ => {}
+            }
+        }
+        assert!(text.to_uppercase().contains("OK"), "agy answered: {text:?}");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
     #[test]
     fn builds_antigravity_argv_with_resume_model_approval_and_windows_shim() {
         let mut spec = SessionSpec::new("tab-agy", "/repo");
@@ -1260,19 +1478,19 @@ mod tests {
         assert_eq!(
             cmd.args,
             [
-                "-p",
                 "--output-format",
+                "stream-json",
+                "--input-format",
                 "stream-json",
                 "--resume",
                 "agy-sess-12",
                 "--model",
                 "gemini-3-pro",
-                "--approval-mode",
+                "--mode",
                 "auto",
-                "--system-prompt",
-                "Focus on Rust safety.",
                 "--sandbox",
                 "workspace",
+                "-p=",
             ]
         );
 
@@ -1287,13 +1505,11 @@ mod tests {
         assert_eq!(
             persistent.args,
             [
-                "-p",
                 "--output-format",
                 "stream-json",
                 "--input-format",
                 "stream-json",
-                "--approval-mode",
-                "ask",
+                "-p=",
             ]
         );
     }
