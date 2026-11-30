@@ -393,8 +393,8 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
   `momo-core`: the 46.4 GB desktop checkout of Momo in 9.5 s cold and 7.5 s warm, this 9.1 GB worktree (its
   `node_modules` and Rust `target`) in about 4.5 s, the core's peak working set 13.4 MB (9.7 MB idle);
   `procs.workspaceFootprints` 13 ms. WSL: `/etc` of a running Ubuntu in 200 ms through `du`; the stopped distribution
-  read `unavailable` and stayed stopped. The phone's first screen: 2,259,470 bytes against the base's 2,259,392
-  (78 bytes: the two shared lazy chunks' names in the entry's preload map), budget unchanged at 2,260,334.
+  read `unavailable` and stayed stopped. The phone's first screen: 2,259,454 bytes against the base's 2,259,392
+  (62 bytes: the two shared lazy chunks' names in the entry's preload map), budget unchanged at 2,260,334.
 - Screenshots (headless dev harness, Windows chrome, light and dark): `docs/design/resources-wave1-before-*.png`
   (the status bar before), `resources-wave1-after-memory-*.png`, `resources-wave1-after-storage-*.png`.
 - Collectors: the Windows path (Toolhelp32, working set, environment tags) is pinned by the live test
