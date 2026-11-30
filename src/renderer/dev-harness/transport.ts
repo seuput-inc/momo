@@ -142,7 +142,7 @@ import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
 import { quietBots } from "./fixture-quiet-bot";
-import { resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
+import { cleanupFixture, resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
 import {
 	ACTIVE_TOOLS,
 	DIRECTORIES,
@@ -1243,8 +1243,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			// The status bar's Resources views; the board's per-session read keeps its default answer.
 			case IPC_COMMANDS.RESOURCES_READ:
 				if (payload === "workspaces") return resourceUsageFixture();
-				if (typeof payload === "object" && payload !== null) return spaceStateFixture();
+				if (typeof payload === "object" && payload !== null)
+					return "cleanup" in payload ? cleanupFixture() : spaceStateFixture();
 				return [];
+			case IPC_COMMANDS.RESOURCES_ACT:
+				return { kind: "failed", message: "The harness changes nothing." };
 			case IPC_COMMANDS.DISK_CARE_GET_STATE:
 			case IPC_COMMANDS.DISK_CARE_RUN:
 				return diskCareState();

@@ -1,5 +1,6 @@
 /** The status bar's Resources popover in the harness: memory per workspace and chat, disk per workspace. */
 import type {
+	CleanupScan,
 	ResourceProcess,
 	ResourceSession,
 	ResourceUsage,
@@ -204,5 +205,53 @@ export function spaceStateFixture(): SpaceState {
 				ms: 2100,
 			},
 		},
+	};
+}
+
+/** The cleanup scan over the storage fixture: one removable, others kept by named protections. */
+export function cleanupFixture(): CleanupScan {
+	const base = {
+		repo: "/work/momo",
+		repoName: "momo",
+		main: false,
+		dirtyFileCount: 0,
+		atRiskFiles: [],
+		atRiskCount: 0,
+		processesKnown: true,
+	};
+	return {
+		scannedAt: Date.now(),
+		ms: 1200,
+		candidates: [
+			{ ...base, path: "/work/momo", main: true, reasons: [], blockers: ["main-worktree"], removable: false },
+			{
+				...base,
+				path: "/Users/me/.omp/wt/momo-flaky-sidebar",
+				branch: "fix/flaky-sidebar",
+				reasons: ["merged"],
+				blockers: [],
+				removable: true,
+			},
+			{
+				...base,
+				path: "/Users/me/.omp/wt/momo-settings-dark-mode",
+				branch: "settings-dark-mode",
+				reasons: [],
+				blockers: ["live-agent", "open-tab", "dirty-files", "unpushed-commits"],
+				removable: false,
+				dirtyFileCount: 3,
+				unpushedCount: 2,
+			},
+			{
+				...base,
+				path: "/Users/me/.omp/wt/momo-env-only",
+				branch: "spike/env",
+				reasons: ["unchanged"],
+				blockers: ["ignored-files"],
+				removable: false,
+				atRiskFiles: [".env"],
+				atRiskCount: 1,
+			},
+		],
 	};
 }

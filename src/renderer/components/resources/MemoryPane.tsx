@@ -5,12 +5,20 @@
  * running. Read every 2 s while it shows (Orca's `POLL_MS`), each row with its last readings as a small line. Read
  * only: ending or sleeping anything stays with All sessions › Resources.
  */
-import { useCallback, useEffect, useState } from "react";
-import type { ResourceProcess, ResourceSession, ResourceUsage } from "../../../shared/ipc-types";
+import { Moon, Square } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import type {
+	ResourceProcess,
+	ResourceSession,
+	ResourcesAction,
+	ResourcesActionResult,
+	ResourceUsage,
+} from "../../../shared/ipc-types";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
-import { EmptyState, InlineNotice } from "../common";
+import { toast } from "../../stores/toast";
+import { ConfirmDialog, EmptyState, IconButton, InlineNotice } from "../common";
 import { ResourceRow, Sparkline } from "./ResourceRow";
 
 /** How often the popover reads again while it shows (Orca's `POLL_MS`). */
@@ -41,6 +49,42 @@ function processRows(t: Translate, processes: readonly ResourceProcess[], depth:
 	));
 }
 
+/** An action waiting for the person's confirm: what it stops and what it keeps, by name. */
+interface Pending {
+	title: string;
+	message: ReactNode;
+	kept: string;
+	confirm: string;
+	action: ResourcesAction;
+}
+
+/** Names of processes, the first few, then how many more. */
+function names(processes: readonly ResourceProcess[]): string {
+	const shown = processes.slice(0, 4).map(process => `${process.name} (${process.pid})`);
+	return processes.length > 4 ? `${shown.join(", ")} +${processes.length - 4}` : shown.join(", ");
+}
+
+function told(t: Translate, result: ResourcesActionResult): void {
+	if (result.kind === "slept")
+		toast({
+			variant: result.kept.length > 0 ? "warning" : "success",
+			message: [
+				t("resources.sleep.done", { slept: result.slept.length, kept: result.kept.length }),
+				...result.kept.map(tab => `${tab.label}: ${t(`resources.sleep.reason.${tab.reason}`)}`),
+			].join(" · "),
+		});
+	else if (result.kind === "ended")
+		toast({
+			variant: result.left.length > 0 ? "warning" : "success",
+			message:
+				result.left.length > 0
+					? t("resources.end.left", { count: result.ended.length, left: result.left.length })
+					: t("resources.end.done", { count: result.ended.length }),
+		});
+	else if (result.kind === "failed")
+		toast({ variant: "warning", message: t("resources.action.failed", { message: result.message }) });
+}
+
 export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 	const t = useT();
 	const [usage, setUsage] = useState<ResourceUsage | null>(initial ?? null);
@@ -59,6 +103,18 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 		read();
 		return pollWhileVisible(read, MEMORY_READ_EVERY_MS);
 	}, [read]);
+	const [pending, setPending] = useState<Pending | null>(null);
+	const [busy, setBusy] = useState(false);
+	const run = async (action: ResourcesAction) => {
+		setBusy(true);
+		const result = await window.omp.sessions
+			.act(action)
+			.catch((error: unknown) => ({ kind: "failed" as const, message: String(error) }));
+		setBusy(false);
+		setPending(null);
+		told(t, result);
+		read();
+	};
 	const toggle = (key: string) =>
 		setOpen(current => {
 			const next = new Set(current);
@@ -88,6 +144,25 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 					const key = `w:${workspace.path}`;
 					return (
 						<ResourceRow
+							actions={
+								workspace.known && workspace.sessions.length > 0 ? (
+									<IconButton
+										data-resource-sleep={workspace.path}
+										icon={<Moon />}
+										label={t("resources.sleep.action")}
+										onClick={() =>
+											setPending({
+												title: t("resources.sleep.title", { name: workspace.name || workspace.path }),
+												message: t("resources.sleep.message"),
+												kept: t("resources.sleep.kept"),
+												confirm: t("resources.sleep.confirm"),
+												action: { kind: "sleep", path: workspace.path },
+											})
+										}
+										size="sm"
+									/>
+								) : undefined
+							}
 							attrs={{ "data-resource-workspace": workspace.path }}
 							bytes={workspace.bytes}
 							detail={
@@ -108,6 +183,32 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 								const sessionKey = `s:${session.tag}`;
 								return (
 									<ResourceRow
+										actions={
+											session.childCount > 0 ? (
+												<IconButton
+													data-resource-end-session={session.tag}
+													icon={<Square />}
+													label={t("resources.end.session")}
+													onClick={() =>
+														setPending({
+															title: t("resources.end.sessionTitle", { name: sessionName(session) }),
+															message: t("resources.end.sessionMessage", {
+																list: names(session.topProcesses.filter(process => !process.omp)),
+															}),
+															kept: t("resources.end.sessionKept"),
+															confirm: t("resources.end.confirm"),
+															action: {
+																kind: "endSession",
+																tag: session.tag,
+																picked: true,
+																...(session.ompPid !== undefined ? { ompPid: session.ompPid } : {}),
+															},
+														})
+													}
+													size="sm"
+												/>
+											) : undefined
+										}
 										attrs={{ "data-resource-session": session.tag }}
 										bytes={session.totalBytes}
 										depth={1}
@@ -141,6 +242,25 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 				)}
 				{usage.closed.processCount > 0 && (
 					<ResourceRow
+						actions={
+							<IconButton
+								data-resource-end-closed
+								icon={<Square />}
+								label={t("resources.end.closed")}
+								onClick={() =>
+									setPending({
+										title: t("resources.end.closedTitle"),
+										message: t("resources.end.closedMessage", {
+											list: names(usage.closed.groups.flatMap(group => group.topProcesses)),
+										}),
+										kept: t("resources.end.closedKept"),
+										confirm: t("resources.end.confirm"),
+										action: { kind: "endAll" },
+									})
+								}
+								size="sm"
+							/>
+						}
 						attrs={{ "data-resource-closed": true }}
 						title={t("resources.memory.closedDetail")}
 						bytes={usage.closed.bytes}
@@ -159,6 +279,22 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 					</ResourceRow>
 				)}
 			</ul>
+			<ConfirmDialog
+				busy={busy}
+				confirmLabel={pending?.confirm}
+				message={
+					pending ? (
+						<span className="flex flex-col gap-1" data-resource-confirm>
+							<span>{pending.message}</span>
+							<span>{pending.kept}</span>
+						</span>
+					) : null
+				}
+				onCancel={busy ? null : () => setPending(null)}
+				onConfirm={pending ? () => void run(pending.action) : undefined}
+				open={pending !== null}
+				title={pending?.title ?? ""}
+			/>
 			{usage.workspaces.length === 0 && (
 				<p className="px-1 text-sc-xs text-(--sc-text-muted)">{t("board.resources.none")}</p>
 			)}

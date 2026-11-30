@@ -10,21 +10,36 @@
  * and keeps the short history. Disk: one measurement at a time; a call asking for one while one runs joins it, and
  * the answer is always the kept measurement with whether one runs now, so the page polls instead of waiting.
  */
-import { join } from "node:path";
-import type { SpaceTarget } from "../shared/disk-care";
-import type { ResourceUsage, SessionUse, SpaceSnapshot, SpaceState } from "../shared/ipc-types";
+import { promises as fs } from "node:fs";
+import { dirname, join } from "node:path";
+import type { SavedWorktree, SpaceTarget } from "../shared/disk-care";
+import type {
+	CleanupBlocker,
+	CleanupCandidate,
+	CleanupScan,
+	ResourcesAction,
+	ResourcesActionResult,
+	ResourcesCleanupView,
+	ResourceUsage,
+	SessionUse,
+	SpaceSnapshot,
+	SpaceState,
+} from "../shared/ipc-types";
 import { core } from "./core/process";
+import { KeepWorktree, type SaveTarget } from "./disk/saved-worktrees";
+import { coreGit } from "./local/git/exec";
 import type { SessionFootprintsMeta } from "./session-processes";
 
 /** A whole measurement may take this long (the walk's own deadline is an hour). */
 const SCAN_TIMEOUT_MS = 60 * 60_000;
 const READ_TIMEOUT_MS = 15_000;
 
-/** What `resources:read` reads from: each session (the board), and the status bar's two views. */
+/** What `resources:read` reads from: each session (the board), and the status bar's views. */
 export interface ResourcesReader {
 	use(): Promise<SessionUse[] | null>;
 	workspaces(): Promise<ResourceUsage | null>;
 	space(scan: boolean): Promise<SpaceState>;
+	cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
 }
 
 /**
@@ -34,13 +49,36 @@ export interface ResourcesReader {
 export async function readResources(
 	view: unknown,
 	resources: ResourcesReader | undefined,
-): Promise<SessionUse[] | ResourceUsage | SpaceState | null> {
+): Promise<SessionUse[] | ResourceUsage | SpaceState | CleanupScan | null> {
 	if (view === "workspaces") return (await resources?.workspaces()) ?? null;
+	if (typeof view === "object" && view !== null && (view as { cleanup?: unknown }).cleanup === true)
+		return (await resources?.cleanup(windowFacts(view))) ?? null;
 	if (typeof view === "object" && view !== null && (view as { space?: unknown }).space === true) {
 		const scan = (view as { scan?: unknown }).scan === true;
 		return (await resources?.space(scan)) ?? { snapshot: null, scanning: false };
 	}
 	return (await resources?.use()) ?? null;
+}
+
+/** A window's own facts from a request, each list strings only. */
+export function windowFacts(view: object): ResourcesCleanupView {
+	const record = view as Record<string, unknown>;
+	const strings = (value: unknown): string[] =>
+		Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+	return {
+		cleanup: true,
+		visible: strings(record.visible),
+		dirtyEditors: strings(record.dirtyEditors),
+		keepIgnored: record.keepIgnored !== false,
+	};
+}
+
+/** What main knows of this computer's sessions for the cleanup scan (`disk/cleanup.rs` `Context`). */
+export interface CleanupFacts {
+	live: Array<{ cwd: string; terminal: boolean }>;
+	open: string[];
+	recent: string[];
+	pinned: string[];
 }
 
 export interface ResourceUsageDeps {
@@ -57,6 +95,14 @@ export interface ResourceUsageDeps {
 	spaceTargets(): Promise<SpaceTarget[]>;
 	/** The process the app runs as: the shell's when main runs under it. */
 	appPid(): number;
+	/** Live sessions, open tabs, sessions used in the last hour, pins. */
+	cleanupFacts(): Promise<CleanupFacts>;
+	/** Save-then-remove of one workspace (`DiskCare.removeWorkspace`). */
+	removeWorkspace(target: SaveTarget, blocked: () => Promise<string[]>): Promise<SavedWorktree>;
+	/** Sleep workspace (`SidecarPool.sleepWorkspace`). */
+	sleepWorkspace(path: string): Promise<Extract<ResourcesActionResult, { kind: "slept" }>>;
+	/** Every tag a live session holds now. */
+	liveTags(): string[];
 	log(message: string, details: Record<string, unknown>): void;
 	/** Test seam. */
 	call?<T>(method: string, params: unknown, timeoutMs: number): Promise<T>;
@@ -131,6 +177,147 @@ export class ResourceUsageService {
 			scanning: this.#scan !== null,
 			...(this.#error ? { error: this.#error } : {}),
 		};
+	}
+
+	get dismissedFile(): string {
+		return join(this.#deps.userData, "disk-care", "dismissed.json");
+	}
+
+	async #dismissed(): Promise<string[]> {
+		try {
+			const kept = JSON.parse(await fs.readFile(this.dismissedFile, "utf8")) as unknown;
+			return Array.isArray(kept) ? kept.filter((item): item is string => typeof item === "string") : [];
+		} catch {
+			return [];
+		}
+	}
+
+	/** The cleanup scan of `targets` with this computer's facts and the window's. */
+	async #scanCleanup(targets: SpaceTarget[], view: ResourcesCleanupView): Promise<CleanupScan> {
+		const facts = await this.#deps.cleanupFacts();
+		const worktrees = targets.map(target => ({
+			path: target.path,
+			...(target.repo ? { repo: target.repo } : {}),
+			...(target.repoName ? { repoName: target.repoName } : {}),
+			...(target.branch ? { branch: target.branch } : {}),
+			main: target.main,
+		}));
+		const context = {
+			...facts,
+			terminalsKnown: true,
+			visible: view.visible ?? [],
+			dirtyEditors: view.dirtyEditors ?? [],
+			dismissed: await this.#dismissed(),
+			keepIgnored: view.keepIgnored !== false,
+		};
+		const params = { worktrees, context };
+		return this.#deps.call
+			? this.#deps.call<CleanupScan>("disk.cleanupScan", params, SCAN_TIMEOUT_MS)
+			: coreGit<CleanupScan>("disk.cleanupScan", params, 1, SCAN_TIMEOUT_MS);
+	}
+
+	/** Which workspaces could go and what keeps each (reads only); null when the scan failed. */
+	async cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null> {
+		try {
+			return await this.#scanCleanup(await this.#deps.spaceTargets(), view);
+		} catch (error) {
+			this.#deps.log("cleanup scan failed", { error: error instanceof Error ? error.message : String(error) });
+			return null;
+		}
+	}
+
+	/** One workspace read fresh; null when it is not one this computer knows. */
+	async #candidate(path: string, view: ResourcesCleanupView): Promise<CleanupCandidate | null> {
+		const target = (await this.#deps.spaceTargets()).find(entry => entry.path === path);
+		if (!target) return null;
+		return (await this.#scanCleanup([target], view)).candidates[0] ?? null;
+	}
+
+	/** One action the person confirmed in the page. Every refusal says why; nothing here acts without the person. */
+	async act(action: ResourcesAction): Promise<ResourcesActionResult> {
+		try {
+			switch (action.kind) {
+				case "remove":
+					return await this.#remove(action);
+				case "sleep":
+					return await this.#deps.sleepWorkspace(action.path);
+				case "endSession":
+				case "endAll": {
+					const live = this.#deps.liveTags();
+					const params =
+						action.kind === "endAll"
+							? { live }
+							: {
+									tag: action.tag,
+									live,
+									picked: action.picked,
+									...(action.ompPid !== undefined ? { ompPid: action.ompPid } : {}),
+								};
+					const method = action.kind === "endAll" ? "procs.endAll" : "procs.endSession";
+					const report = await this.#call<{
+						ended: Array<{ pid: number; name: string; bytes: number; forced: boolean }>;
+						left: Array<{ pid: number; name: string }>;
+					}>(method, params, 30_000);
+					this.#deps.log("ended", { kind: action.kind, ended: report.ended.length, left: report.left.length });
+					return { kind: "ended", ended: report.ended, left: report.left };
+				}
+				case "dismiss": {
+					const kept = new Set(await this.#dismissed());
+					if (action.dismissed) kept.add(action.path);
+					else kept.delete(action.path);
+					await fs.mkdir(dirname(this.dismissedFile), { recursive: true });
+					await fs.writeFile(this.dismissedFile, JSON.stringify([...kept]));
+					return { kind: "dismissed", path: action.path, dismissed: action.dismissed };
+				}
+			}
+		} catch (error) {
+			return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	async #remove(action: Extract<ResourcesAction, { kind: "remove" }>): Promise<ResourcesActionResult> {
+		const view: ResourcesCleanupView = {
+			cleanup: true,
+			visible: action.visible ?? [],
+			dirtyEditors: action.dirtyEditors ?? [],
+			keepIgnored: action.keepIgnored !== false,
+		};
+		const candidate = await this.#candidate(action.path, view);
+		if (!candidate) return { kind: "kept", path: action.path, blockers: [], reason: "not a workspace Momo knows" };
+		if (!candidate.removable || !candidate.repo)
+			return { kind: "kept", path: action.path, blockers: candidate.blockers };
+		const blocked = async (): Promise<CleanupBlocker[]> =>
+			(await this.#candidate(action.path, view))?.blockers ?? ["git-status-error"];
+		try {
+			const saved = await this.#deps.removeWorkspace(
+				{
+					path: candidate.path,
+					primary: candidate.repo,
+					branch: candidate.branch ?? null,
+					unlanded: !candidate.reasons.includes("merged"),
+				},
+				blocked,
+			);
+			this.#deps.log("workspace removed", {
+				path: saved.path,
+				savedBranch: saved.savedBranch,
+				branch: saved.branch,
+				archivedFiles: saved.archivedFiles,
+			});
+			return {
+				kind: "removed",
+				path: saved.path,
+				savedId: saved.id,
+				branch: saved.branch,
+				savedBranch: saved.savedBranch,
+			};
+		} catch (error) {
+			if (error instanceof KeepWorktree) {
+				const now = await blocked().catch(() => [] as CleanupBlocker[]);
+				return { kind: "kept", path: action.path, blockers: now, reason: error.message };
+			}
+			throw error;
+		}
 	}
 
 	/** Resolves once a measurement started by `space(true)` ended (tests). */

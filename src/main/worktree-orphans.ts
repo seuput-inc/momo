@@ -128,6 +128,19 @@ async function listing(cwd: string, deps: OrphanDeps, only?: string): Promise<Li
  * plain `git worktree add` anywhere), without reading them: for disk care's build-output step, which reads each one
  * itself and removes none. The main checkout is never one.
  */
+/**
+ * Every linked worktree of `cwd`'s repository with its branch, wherever its folder is and whoever made it, open or
+ * not (the storage panel and the cleanup scan read them all; nothing here removes anything).
+ */
+export async function linkedWorktrees(cwd: string): Promise<Array<{ path: string; branch: string | null }>> {
+	const found = await coreGit<{ candidates: Array<{ path: string; branch?: string | null }> }>(
+		"git.orphanCandidates",
+		{ primary: await primaryRoot(cwd), root: null, open: [] },
+		1,
+	);
+	return found.candidates.map(candidate => ({ path: candidate.path, branch: candidate.branch ?? null }));
+}
+
 export async function linkedWorktreePaths(cwd: string, deps: OrphanDeps): Promise<string[]> {
 	const found = await coreGit<Pick<Candidates, "candidates">>(
 		"git.orphanCandidates",

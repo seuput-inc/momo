@@ -1901,6 +1901,34 @@ describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3
 	});
 });
 
+describe("SidecarPool sleepWorkspace (the person's Sleep workspace)", () => {
+	it("sleeps the workspace's hidden, quiet tabs, keeps a shown one and one that cannot sleep, and leaves others", async () => {
+		const pty = { kind: "provider_cli", provider: "generic_pty" };
+		const pool = new SidecarPool(cwd => {
+			const sidecar = new FakeSidecar(cwd);
+			if (cwd === "/w/a/term") Object.assign(sidecar, { backend: pty });
+			return sidecar as unknown as SidecarLike;
+		});
+		const fw = fakeWindow(1);
+		pool.acquire("/w/a", fw.win, "tab-shown", "/sessions/shown.jsonl");
+		pool.acquire("/w/a/sub", fw.win, "tab-hidden", "/sessions/hidden.jsonl");
+		pool.acquire("/w/a/term", fw.win, "tab-pty", "/sessions/pty.jsonl");
+		pool.acquire("/w/ab", fw.win, "tab-other", "/sessions/other.jsonl");
+		for (const id of ["tab-shown", "tab-hidden", "tab-pty", "tab-other"])
+			(pool.sidecarOf(id) as unknown as FakeSidecar).emitStatus("ready");
+		pool.setActiveTab(fw.win, "tab-shown");
+		const result = await pool.sleepWorkspace("/w/a");
+		expect(result.slept.map(tab => tab.tabId)).toEqual(["tab-hidden"]);
+		expect(Object.fromEntries(result.kept.map(tab => [tab.tabId, tab.reason]))).toEqual({
+			"tab-shown": "in-use",
+			"tab-pty": "cannot-sleep",
+		});
+		expect(pool.sidecarOf("tab-hidden")?.status).toBe("asleep");
+		expect((pool.sidecarOf("tab-other") as unknown as FakeSidecar).slept).toBe(0);
+		expect((pool.sidecarOf("tab-shown") as unknown as FakeSidecar).slept).toBe(0);
+	});
+});
+
 describe("SidecarPool applyExtensionUpdate (extensions updated on this computer)", () => {
 	const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 	const reloadPlan = { reload: true, restart: false, reconnect: [] as string[] };

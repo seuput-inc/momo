@@ -11,6 +11,7 @@ import type { SpaceState, SpaceWorktree } from "../../../shared/ipc-types";
 import { basename, formatAgo, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { Button, EmptyState, InlineNotice } from "../common";
+import { CleanupSection } from "./CleanupSection";
 import { ResourceRow } from "./ResourceRow";
 import { buildTreemap } from "./space-treemap";
 
@@ -209,6 +210,7 @@ export function StoragePane({ initial }: { initial?: SpaceState }) {
 					})}
 				</ul>
 			)}
+			{analysis && <CleanupSection sizes={analysis.worktrees} />}
 			{history && (
 				<ul className="flex flex-col border-t border-(--sc-border-subtle) pt-1">
 					<ResourceRow

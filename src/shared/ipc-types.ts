@@ -454,6 +454,8 @@ export const IPC_COMMANDS = {
 	RESOURCES_READ: "resources:read",
 	RESOURCES_END_PROCESS: "resources:end-process",
 	RESOURCES_GIVE_BACK: "resources:give-back",
+	/** The person's Remove, Sleep workspace, End and Ignore, each behind its confirm (`ResourcesAction`). */
+	RESOURCES_ACT: "resources:act",
 	/** Fresh window pulls the session it was opened for (one-shot) */
 	SESSION_CONSUME_PENDING: "session:consume-pending",
 	/** Spawn a tab (own sidecar) bound to the calling window */
@@ -2531,6 +2533,89 @@ export interface SpaceSnapshot {
 	history?: HistoryUsage;
 }
 
+/** What keeps a workspace (`disk.cleanupScan`): Orca's sixteen protections by their names, then Momo's four. */
+export type CleanupBlocker =
+	| "main-worktree"
+	| "folder-repo"
+	| "pinned"
+	| "active-workspace"
+	| "running-terminal"
+	| "terminal-liveness-unknown"
+	| "dirty-editor-buffer"
+	| "recent-visible-context"
+	| "live-agent"
+	| "host-disconnected"
+	| "git-status-error"
+	| "dirty-files"
+	| "ignored-files"
+	| "unpushed-commits"
+	| "unknown-base"
+	| "dismissed"
+	| "open-tab"
+	| "process-inside"
+	| "operation-in-progress"
+	| "locked";
+
+/** One workspace as the cleanup scan reads it: why it could go and everything that keeps it. */
+export interface CleanupCandidate {
+	path: string;
+	repo?: string;
+	repoName?: string;
+	branch?: string;
+	main: boolean;
+	reasons: Array<"merged" | "unchanged">;
+	blockers: CleanupBlocker[];
+	removable: boolean;
+	dirtyFileCount: number;
+	unpushedCount?: number;
+	atRiskFiles: string[];
+	atRiskCount: number;
+	/** Whether this computer can tell which programs work in a folder (not on Windows). */
+	processesKnown: boolean;
+}
+
+export interface CleanupScan {
+	scannedAt: number;
+	candidates: CleanupCandidate[];
+	ms: number;
+}
+
+/** `RESOURCES_READ`'s view for the cleanup scan, with what this window knows. */
+export interface ResourcesCleanupView {
+	cleanup: true;
+	/** Folders of the tabs this window shows. */
+	visible?: string[];
+	/** Folders whose files this window's editor holds unsaved. */
+	dirtyEditors?: string[];
+	/** Keep a workspace holding ignored files no tool makes again (on unless the person turns it off). */
+	keepIgnored?: boolean;
+}
+
+/** The person's manual actions (`RESOURCES_ACT`), each behind its confirm. */
+export type ResourcesAction =
+	| { kind: "remove"; path: string; visible?: string[]; dirtyEditors?: string[]; keepIgnored?: boolean }
+	| { kind: "sleep"; path: string }
+	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
+	| { kind: "endAll" }
+	| { kind: "dismiss"; path: string; dismissed: boolean };
+
+/** What an action did. */
+export type ResourcesActionResult =
+	| { kind: "removed"; path: string; savedId: string; branch: string | null; savedBranch: string | null }
+	| { kind: "kept"; path: string; blockers: CleanupBlocker[]; reason?: string }
+	| {
+			kind: "slept";
+			slept: Array<{ tabId: string; label: string }>;
+			kept: Array<{ tabId: string; label: string; reason: string }>;
+	  }
+	| {
+			kind: "ended";
+			ended: Array<{ pid: number; name: string; bytes: number; forced: boolean }>;
+			left: Array<{ pid: number; name: string }>;
+	  }
+	| { kind: "dismissed"; path: string; dismissed: boolean }
+	| { kind: "failed"; message: string };
+
 /** `RESOURCES_READ`'s view for disk space: the kept measurement, and with `scan` a new one started. */
 export interface ResourcesSpaceView {
 	space: true;
@@ -3105,6 +3190,10 @@ export interface OmpApi {
 		use(view: "workspaces"): Promise<ResourceUsage | null>;
 		/** Disk space per workspace and the agents' history; `scan` starts a new measurement. */
 		use(view: ResourcesSpaceView): Promise<SpaceState>;
+		/** Which workspaces could go and what keeps each (reads only). */
+		use(view: ResourcesCleanupView): Promise<CleanupScan | null>;
+		/** One manual action the person confirmed. */
+		act(action: ResourcesAction): Promise<ResourcesActionResult>;
 		/** End one process a session started (never its omp); true when it ended. */
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		/** Give a quiet tab's omp back now; `busy` when something in it still runs. */

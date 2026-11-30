@@ -241,6 +241,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[C.RESOURCES_READ]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.RESOURCES_END_PROCESS]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.RESOURCES_GIVE_BACK]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	[C.RESOURCES_ACT]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.SESSION_CONSUME_PENDING]: {
 		dir: "invoke",
 		permission: "workspace",

@@ -54,6 +54,10 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 		spaceTargets: targets,
 		appPid: () => 7,
 		log,
+		cleanupFacts: async () => ({ live: [], open: [], recent: [], pinned: [] }),
+		removeWorkspace: vi.fn(),
+		sleepWorkspace: vi.fn(),
+		liveTags: () => [],
 		call: async <T>(method: string, params: unknown) => (await call(method, params)) as T,
 	});
 	return { usage, log, targets };
@@ -65,6 +69,7 @@ describe("readResources", () => {
 			use: vi.fn(async () => []),
 			workspaces: vi.fn(async () => null),
 			space: vi.fn(async (scan: boolean) => ({ snapshot: null, scanning: scan })),
+			cleanup: vi.fn(async () => null),
 		};
 		await readResources(undefined, reader);
 		await readResources("workspaces", reader);

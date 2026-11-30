@@ -253,6 +253,7 @@ import { locateTailscale } from "./tailscale/locate";
 import { MobileWebService } from "./tailscale/service";
 import { Tailnet } from "./tailscale/tailnet";
 import { configureTerminalHistory, saveTerminalsForQuit } from "./terminal/history";
+import { tabsWithTerminals } from "./terminal/ipc";
 import { exitWithLauncher } from "./test-launcher-exit";
 import { ToolsClient } from "./tools/client";
 import { TrackerAccounts } from "./tracker-accounts";
@@ -2805,6 +2806,31 @@ const appStartup = app.whenReady().then(async () => {
 		spaceTargets: () => care.spaceTargets(),
 		appPid: () => (process.env.MOMO_SHELL_SOCKET ? process.ppid : process.pid),
 		log: diskCareLog,
+		cleanupFacts: async () => {
+			const tabs = sidecarPool.memoryTabs();
+			const cwdOf = (tabId: string) => sidecarPool.sidecarOf(tabId)?.cwd;
+			const live = [
+				...sessionProcesses.liveMeta().map(session => ({ cwd: session.cwd ?? "", terminal: false })),
+				...tabsWithTerminals()
+					.map(cwdOf)
+					.filter((cwd): cwd is string => typeof cwd === "string")
+					.map(cwd => ({ cwd, terminal: true })),
+			].filter(session => session.cwd !== "");
+			const sessions = await sessionIndex.list("global").catch(() => []);
+			const hourAgo = Date.now() - 60 * 60_000;
+			const recent = sessions.filter(session => Date.parse(session.modified) >= hourAgo).map(session => session.cwd);
+			const { pinnedGroups, pinnedSessions } = readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY));
+			const pinnedFolders = sessions.filter(session => pinnedSessions.includes(session.path)).map(s => s.cwd);
+			return {
+				live,
+				open: [...sessionOpenFolders(), ...tabs.map(tab => cwdOf(tab.tabId)).filter((cwd): cwd is string => !!cwd)],
+				recent,
+				pinned: [...pinnedGroups, ...pinnedFolders],
+			};
+		},
+		removeWorkspace: (target, blocked) => care.removeWorkspace(target, blocked),
+		sleepWorkspace: path => sidecarPool.sleepWorkspace(path),
+		liveTags: () => sessionProcesses.liveMeta().map(session => session.tag),
 	});
 	void care.start();
 
@@ -2879,6 +2905,8 @@ const appStartup = app.whenReady().then(async () => {
 			},
 			workspaces: () => resourceUsage.workspaces(),
 			space: scan => resourceUsage.space(scan),
+			cleanup: view => resourceUsage.cleanup(view),
+			act: action => resourceUsage.act(action),
 		},
 		schedules: () => scheduleService,
 		mailAccounts: () => mailAccounts,

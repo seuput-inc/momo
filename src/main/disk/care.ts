@@ -36,6 +36,7 @@ import {
 	type DiskCareState,
 	type DiskCareTrigger,
 	type DiskUsage,
+	type SavedWorktree,
 	type SpaceTarget,
 } from "../../shared/disk-care";
 import type { RpcOrphanWorktree } from "../../shared/rpc-types";
@@ -45,6 +46,7 @@ import { primaryRoot } from "../local/git/changes";
 import { coreHeld, withRepoLock } from "../local/git/exec";
 import {
 	linkedWorktreePaths,
+	linkedWorktrees,
 	listAllOrphans,
 	type OrphanDeps,
 	type OrphanListing,
@@ -59,6 +61,7 @@ import {
 	dropArtifacts,
 	KeepWorktree,
 	type SavedWorktreeStore,
+	type SaveTarget,
 	saveAndRemoveWorktree,
 } from "./saved-worktrees";
 import type { ScratchCare } from "./scratch";
@@ -175,8 +178,17 @@ export class DiskCare {
 			if (!primary) continue;
 			const repoName = path.basename(primary);
 			add({ id: primary, path: primary, repo: primary, repoName, main: true });
-			const linked = (await linkedWorktreePaths(primary, this.#deps).catch(() => null)) ?? [];
-			for (const worktree of linked) add({ id: worktree, path: worktree, repo: primary, repoName, main: false });
+			// Every linked worktree, open ones too (they are measured, and the cleanup scan reads why they stay).
+			const linked = (await linkedWorktrees(primary).catch(() => null)) ?? [];
+			for (const worktree of linked)
+				add({
+					id: worktree.path,
+					path: worktree.path,
+					repo: primary,
+					repoName,
+					...(worktree.branch ? { branch: worktree.branch } : {}),
+					main: false,
+				});
 		}
 		for (const folder of this.#deps.projects?.() ?? []) {
 			const inside = targets.some(target => {
@@ -186,6 +198,32 @@ export class DiskCare {
 			if (!inside) add({ id: folder, path: folder, main: true });
 		}
 		return targets;
+	}
+
+	/**
+	 * The person's Remove of one workspace (Wave 2, after Orca's workspace cleanup removal): never a plain delete. It is
+	 * saved first, as Disk care saves an idle worktree (its branch kept, a `momo/saved/…` branch, the private archive of
+	 * what no tool makes again), then the folder goes; the Work tree view restores it. `blocked` names every protection
+	 * that holds it now (the cleanup scan of this one workspace): read under the repository lock and the removal claim
+	 * before anything is written, and again right before the folder goes, with HEAD, the half-done operation and
+	 * `git status` unchanged. Anything found keeps it (`KeepWorktree`); the save is then taken back.
+	 */
+	async removeWorkspace(target: SaveTarget, blocked: () => Promise<string[]>): Promise<SavedWorktree> {
+		return withRepoLock(target.primary, () =>
+			withRemovalClaim(target.path, this.#deps.openFolders, async () => {
+				const first = await blocked();
+				if (first.length > 0) throw new KeepWorktree(`kept by ${first.join(", ")}`);
+				const fresh = await readWorktreeFiles(target.path);
+				const head = await worktreeHead(target.path);
+				const stillSame = async (): Promise<boolean> => {
+					if ((await blocked()).length > 0) return false;
+					if ((await inProgressOperation(target.path)) !== null) return false;
+					if ((await worktreeHead(target.path)) !== head) return false;
+					return (await readWorktreeFiles(target.path)).fingerprint === fresh.fingerprint;
+				};
+				return saveAndRemoveWorktree(target, fresh, this.#deps.saved, stillSame);
+			}),
+		);
 	}
 
 	/** Reads the last run and measurement an earlier launch kept; then the first run, unless one ran lately. */

@@ -23,6 +23,10 @@ import { disposeTerminals, readTerminalOutput, terminalRequest, validPageOperati
 import { detectShells } from "./shells";
 
 const owners = new Set<string>();
+/** The tabs of this computer whose terminals run now (the cleanup scan's `running-terminal`). */
+export function tabsWithTerminals(): string[] {
+	return [...owners].map(owner => owner.slice(owner.indexOf(":") + 1));
+}
 export function closeTabTerminals(windowId: number, tabId: string): void {
 	const owner = `${windowId}:${tabId}`;
 	if (owners.delete(owner)) disposeTerminals(owner);

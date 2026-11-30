@@ -2542,6 +2542,23 @@ export class SidecarPool {
 	 * predicate (`isSettled`: idle, nothing queued, no background job or delivery that could wake it), then once more
 	 * after that answer. Resolves whether it went asleep.
 	 */
+	/**
+	 * The person's Sleep workspace: every tab of this computer whose folder is `path` or inside it goes asleep by the
+	 * same checks as `releaseIdle`, each waking on its session when shown or messaged; a shown, working or asked tab,
+	 * or one whose backend cannot sleep, stays and the answer says why.
+	 */
+	async sleepWorkspace(path: string): Promise<{
+		kind: "slept";
+		slept: Array<{ tabId: string; label: string }>;
+		kept: Array<{ tabId: string; label: string; reason: string }>;
+	}> {
+		const answer = await this.#later<{
+			slept: Array<{ tabId: string; label: string }>;
+			kept: Array<{ tabId: string; label: string; reason: string }>;
+		}>("sleepWorkspace", { path });
+		return { kind: "slept", ...answer };
+	}
+
 	releaseIdle(tabId: string): Promise<boolean> {
 		return this.#later("releaseIdle", { tab: tabId });
 	}

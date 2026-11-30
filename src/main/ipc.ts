@@ -50,6 +50,7 @@ import {
 } from "../shared/default-browser";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
+	CleanupScan,
 	CustomProviderInput,
 	IpcBenchmarkRunOptions,
 	IpcBenchmarkRunResult,
@@ -111,6 +112,9 @@ import type {
 	IpcUpdateLaunchProfilePayload,
 	IpcWorktreePromptAnswer,
 	NotificationClickPayload,
+	ResourcesAction,
+	ResourcesActionResult,
+	ResourcesCleanupView,
 	ResourceUsage,
 	SessionContentMatch,
 	SessionKind,
@@ -385,6 +389,10 @@ export interface IpcDeps {
 		workspaces(): Promise<ResourceUsage | null>;
 		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
 		space(scan: boolean): Promise<SpaceState>;
+		/** Which workspaces could go and what keeps each (reads only). */
+		cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
+		/** One manual action the person confirmed. */
+		act(action: ResourcesAction): Promise<ResourcesActionResult>;
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
@@ -2711,6 +2719,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
 	bindCorePort("procs.resourcesIpcPort", {
 		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
+		// The person's Remove, Sleep workspace, End and Ignore: each behind its confirm in the page.
+		act: async (call: CoreIpcPortCall) => {
+			const action = call.args?.[0];
+			if (!deps.resources || typeof action !== "object" || action === null)
+				return { kind: "failed", message: "Nothing to do." };
+			return deps.resources.act(action as ResourcesAction);
+		},
 		endProcess: async (call: CoreIpcPortCall) => {
 			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;
 			if (!Number.isInteger(ompPid) || !Number.isInteger(pid) || typeof startedMs !== "number") return false;

@@ -165,6 +165,7 @@ import type {
 	RemoteDirListing,
 	RemoteOpenedTab,
 	RemoteState,
+	ResourcesActionResult,
 	RunProgressState,
 	RuntimeErrorReport,
 	SessionContentMatch,
@@ -766,6 +767,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			// One channel for every resources read: no view = each session (All sessions › Resources), else the status
 			// bar's views (`"workspaces"`, `{ space, scan }`), so the popover adds no channel to the first screen.
 			use: ((view?: unknown) => transport.invoke(IPC_COMMANDS.RESOURCES_READ, view)) as OmpApi["sessions"]["use"],
+			act: action => transport.invoke(IPC_COMMANDS.RESOURCES_ACT, action) as Promise<ResourcesActionResult>,
 			endProcess: (ompPid: number, pid: number, startedMs: number) =>
 				transport.invoke(IPC_COMMANDS.RESOURCES_END_PROCESS, { ompPid, pid, startedMs }) as Promise<boolean>,
 			giveBack: (tabId: string) =>
