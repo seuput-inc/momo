@@ -286,17 +286,22 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				: undefined;
 		const isWorkerTab = Boolean(itemWorkerTab || parent);
 		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
+		// R6 P1-3: When an explicit specialist role (`review` / `fastHelper` / `worker`) is requested
+		// on a fresh role spawn, resolve its live configured `(accountId, backend, model, env)` so
+		// switching `review`/`fastHelper` from Account A to Account B runs under Account B's auth!
+		const explicitRoleSelection =
+			!deferUntilAccount && !origin && !botChat && restoredAccount?.role && !restoredSelection
+				? deps.resolveRoleSelection?.(restoredAccount.role)
+				: undefined;
 		const roleSelection =
-			deferUntilAccount || restoredSelection || origin || botChat || backend
+			deferUntilAccount || restoredSelection || explicitRoleSelection || origin || botChat || backend
 				? undefined
-				: restoredAccount?.role
-					? deps.resolveRoleSelection?.(restoredAccount.role)
-					: isWorkerTab
-						? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
-						: fresh || web
-							? deps.defaultCoordinatorSelection?.()
-							: undefined;
-		const activeSelection = restoredSelection ?? roleSelection;
+				: isWorkerTab
+					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+					: fresh || web
+						? deps.defaultCoordinatorSelection?.()
+						: undefined;
+		const activeSelection = restoredSelection ?? explicitRoleSelection ?? roleSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount
 			? undefined

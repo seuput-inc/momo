@@ -139,11 +139,34 @@ export type OmpModelsCatalogObserver = (
 	accountId?: string,
 ) => void;
 
+export type OmpModelsCatalogAccountResolver = (accountId?: string) => { id: string; label: string } | undefined;
+
 let ompModelsCatalogObserver: OmpModelsCatalogObserver | undefined;
+let ompModelsCatalogAccountResolver: OmpModelsCatalogAccountResolver | undefined;
 
 /** Registers an observer notified whenever a live OMP tab fetches `models_catalog`. */
 export function setOmpModelsCatalogObserver(observer: OmpModelsCatalogObserver | undefined): void {
 	ompModelsCatalogObserver = observer;
+}
+
+/** Registers a host account lookup used to stamp `accountId` + `accountLabel` onto served OMP catalog rows. */
+export function setOmpModelsCatalogAccountResolver(resolver: OmpModelsCatalogAccountResolver | undefined): void {
+	ompModelsCatalogAccountResolver = resolver;
+}
+
+function enrichCatalogModelsWithAccount(result: unknown, accountId?: string): void {
+	if (!result || typeof result !== "object") return;
+	const rawModels = (result as { models?: unknown }).models;
+	if (!Array.isArray(rawModels) || rawModels.length === 0) return;
+	const acct = ompModelsCatalogAccountResolver?.(accountId);
+	const effectiveId = acct?.id ?? accountId;
+	if (!effectiveId && !acct?.label) return;
+	for (const entry of rawModels) {
+		if (!entry || typeof entry !== "object") continue;
+		const item = entry as Record<string, unknown>;
+		if (effectiveId && !item.accountId) item.accountId = effectiveId;
+		if (acct?.label && !item.accountLabel) item.accountLabel = acct.label;
+	}
 }
 
 function notifyOmpModelsCatalog(result: unknown, accountId?: string): void {
@@ -190,13 +213,19 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 			...(retryKey === undefined ? {} : { retryKey }),
 		});
 		if (!result?.claudeKeyAdditions) {
-			if (method === "models_catalog") notifyOmpModelsCatalog(result, ctx.accountId);
+			if (method === "models_catalog") {
+				enrichCatalogModelsWithAccount(result, ctx.accountId);
+				notifyOmpModelsCatalog(result, ctx.accountId);
+			}
 			return result;
 		}
 		const { stamp } = result.claudeKeyAdditions;
 		const saved = await extendClaudeKeyModels(result.claudeKeyAdditions).catch(() => null);
 		const refreshed = await ctx.bridge.request(method, { previousKeyStamp: stamp, savedKeyStamp: saved });
-		if (method === "models_catalog") notifyOmpModelsCatalog(refreshed, ctx.accountId);
+		if (method === "models_catalog") {
+			enrichCatalogModelsWithAccount(refreshed, ctx.accountId);
+			notifyOmpModelsCatalog(refreshed, ctx.accountId);
+		}
 		return refreshed;
 	};
 }

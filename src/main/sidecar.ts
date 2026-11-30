@@ -1052,7 +1052,7 @@ export class SidecarManager extends EventEmitter {
 			...this.#options,
 			backend,
 			deferUntilAccount: false,
-			resumeHandle: undefined,
+			...(opts?.preserveSession ? {} : { resumeHandle: undefined }),
 			wslProject: hostOptions.wslProject,
 			wslFallbackText: hostOptions.wslFallbackText,
 		};
@@ -1933,6 +1933,7 @@ export class SidecarManager extends EventEmitter {
 				...(this.#processes ? { processTag: this.#processes.tag } : {}),
 				...(this.#processes?.scratch ? { scratchDir: this.#processes.scratch } : {}),
 				...(this.#processes ? { keepCli: nativeBinPath("momo") } : {}),
+				...(this.#accountId ? { accountId: this.#accountId } : {}),
 			};
 			const args = ompArgs(launch);
 			const bin = runtime.bin;
@@ -1995,6 +1996,24 @@ export class SidecarManager extends EventEmitter {
 					"NEBIUS_API_KEY",
 					"SAMBANOVA_API_KEY",
 					"DEEPINFRA_API_KEY",
+					"NVIDIA_API_KEY",
+					"CURSOR_ACCESS_TOKEN",
+					"CURSOR_API_KEY",
+					"OLLAMA_API_KEY",
+					"REPLICATE_API_TOKEN",
+					"VOYAGE_API_KEY",
+					"OPEN_AI_API_KEY",
+					"CLOUDFLARE_API_TOKEN",
+					"AI_GATEWAY_API_KEY",
+					"VERCEL_AI_GATEWAY_API_KEY",
+					"CHUTES_API_KEY",
+					"VENICE_API_KEY",
+					"KIMI_API_KEY",
+					"GLM_API_KEY",
+					"BAILIAN_API_KEY",
+					"VOLCENGINE_API_KEY",
+					"ARK_API_KEY",
+					"ALIYUN_API_KEY",
 					"COPILOT_GITHUB_TOKEN",
 					"CLAUDE_CODE_OAUTH_TOKEN",
 					"CLAUDE_CONFIG_DIR",
@@ -2003,9 +2022,26 @@ export class SidecarManager extends EventEmitter {
 					"OMP_AGENT_DIR",
 					"PI_CODING_AGENT_DIR",
 				]);
+				const AMBIENT_AUTH_PREFIXES = [
+					"VERTEX_",
+					"BEDROCK_",
+					"AZURE_OPENAI_",
+					"AZURE_AI_",
+					"ANTHROPIC_",
+					"OPENAI_",
+					"GEMINI_",
+					"GOOGLE_API_",
+					"GOOGLE_APPLICATION_",
+					"GOOGLE_CLOUD_",
+					"GOOGLE_GENAI_",
+					"OPENROUTER_",
+					"AWS_ACCESS_KEY_",
+					"AWS_SECRET_ACCESS_",
+					"AWS_BEARER_TOKEN_",
+				];
 				for (const key of Object.keys(inheritedEnv)) {
 					const upper = key.toUpperCase();
-					if (AMBIENT_AUTH_UPPER.has(upper) || upper.startsWith("VERTEX_")) {
+					if (AMBIENT_AUTH_UPPER.has(upper) || AMBIENT_AUTH_PREFIXES.some(prefix => upper.startsWith(prefix))) {
 						delete inheritedEnv[key];
 					}
 				}

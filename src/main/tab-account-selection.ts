@@ -183,6 +183,8 @@ export async function applyTabAccountSelection(
 			backend: prevBackend,
 			modelId: restoreModelId,
 			subProvider: prevSubProvider,
+			rollback: true,
+			preserveResumeHandle: true,
 		});
 	};
 

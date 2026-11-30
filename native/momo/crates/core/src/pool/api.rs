@@ -620,6 +620,13 @@ impl Ctx {
     /// Atomically records a verified `(account_id, backend, model_id, sub_provider)` binding on
     /// the pool entry so layout persistence & multi-window snapshots stay synced without re-entering
     /// `switchBackend`.
+    ///
+    /// - `rollback`: bypasses busy check so rolling back a failed live `set_model` never leaves
+    ///   `pool` diverged from the live runtime.
+    /// - `failover`: allows authorized Main failover even if a provider error arrived before
+    ///   `turn_end` settled.
+    /// - `preserve_resume_handle`: preserves `resume_handle` across same-backend account fallback.
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_tab_selection(
         &self,
         win: i64,
@@ -628,19 +635,25 @@ impl Ctx {
         backend: crate::agent::BackendId,
         model_id: &str,
         sub_provider: Option<&str>,
+        rollback: bool,
+        failover: bool,
+        preserve_resume_handle: bool,
     ) -> Result<bool, crate::server::Fault> {
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
-            if !entry.shown_in(win) || entry.busy() {
+            if !entry.shown_in(win) {
                 return None;
             }
-            let account_changed =
-                entry.account_id.as_deref() != Some(account_id) || entry.backend != Some(backend);
+            if !rollback && !failover && entry.busy() {
+                return None;
+            }
+            let same_backend = entry.backend == Some(backend);
+            let account_changed = entry.account_id.as_deref() != Some(account_id) || !same_backend;
             entry.account_id = Some(account_id.to_owned());
             entry.backend = Some(backend);
             entry.model_id = Some(model_id.to_owned());
             entry.sub_provider = sub_provider.map(str::to_owned);
-            if account_changed {
+            if account_changed && !(preserve_resume_handle && same_backend) {
                 entry.resume_handle = None;
             }
             if entry

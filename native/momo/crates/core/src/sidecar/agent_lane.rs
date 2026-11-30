@@ -1439,8 +1439,10 @@ impl AgentBackend {
                 } else {
                     self.sub_provider.clone()
                 };
-                // R5 P1-9: Honor optional `accountId` on remote `set_model` so a remote tab can
-                // cleanly switch between two host accounts sharing the same provider+model.
+                // R5/R6 P1-8 & P1-9: Honor optional `accountId` on remote `set_model` so a remote
+                // tab can cleanly switch between two host accounts sharing the same provider+model,
+                // AND re-initialize the adapter for the new account BEFORE answering `set_model`
+                // so the next `prompt` NEVER fails with `sidecar_disconnected`!
                 if let Some(req_acct) = parsed
                     .get("accountId")
                     .and_then(Value::as_str)
@@ -1459,7 +1461,7 @@ impl AgentBackend {
                             ),
                         ));
                     }
-                    self.apply_selection(
+                    let switched = self.apply_selection(
                         req_acct.to_owned(),
                         resolved.backend,
                         model_id,
@@ -1467,6 +1469,64 @@ impl AgentBackend {
                         resolved.isolated_env,
                         resolved.custom_base_url,
                     )?;
+                    if switched {
+                        let registry = self.effective_registry();
+                        let backend = self.backend;
+                        let spec = self.build_spec(tab, cwd);
+                        let response_payload = json!({
+                            "id": req_id,
+                            "type": "response",
+                            "command": "set_model",
+                            "success": true,
+                            "data": {
+                                "model": self.structured_model_info(),
+                                "accountId": self.account_id,
+                            }
+                        });
+                        let reply = reply.take();
+                        tokio::spawn(async move {
+                            let started = async {
+                                let Some(adapter) = registry.get(backend) else {
+                                    return Err(Fault::new(
+                                        "no_matching_backend",
+                                        format!("Agent backend `{backend}` is not registered"),
+                                    ));
+                                };
+                                let mut session = adapter
+                                    .start(spec)
+                                    .await
+                                    .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                                let history = adapter.session_messages(&session).await;
+                                let events = session.take_events();
+                                Ok(StartedAgent {
+                                    adapter,
+                                    session,
+                                    events,
+                                    history,
+                                })
+                            }
+                            .await;
+                            let cmd_result = match started {
+                                Ok(agent) => {
+                                    // FIFO inbox guarantees `Lane` attaches `self.active` BEFORE
+                                    // delivering the `set_model` success response!
+                                    let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                        generation,
+                                        result: Ok(agent),
+                                    });
+                                    Ok(response_payload)
+                                }
+                                Err(err) => Err(err),
+                            };
+                            let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                                generation,
+                                seq,
+                                reply,
+                                result: cmd_result,
+                            });
+                        });
+                        return Ok(DispatchOutcome::Deferred);
+                    }
                 } else {
                     self.model = Some(model_id);
                     // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
@@ -1506,16 +1566,31 @@ impl AgentBackend {
                 },
             }))),
             "prompt" => {
-                let (adapter, session, streaming) = {
-                    let active = self.active.as_ref().ok_or_else(|| {
-                        Fault::new("sidecar_disconnected", "Agent backend is not started")
-                    })?;
+                let active_triple = self.active.as_ref().map(|active| {
                     (
                         Arc::clone(&active.adapter),
                         Arc::clone(&active.session),
                         Arc::clone(&active.streaming),
                     )
+                });
+                let lazy_start = if active_triple.is_none() && self.account_id.is_some() {
+                    let registry = self.effective_registry();
+                    let Some(adapter) = registry.get(self.backend) else {
+                        return Err(Fault::new(
+                            "no_matching_backend",
+                            format!("Agent backend `{}` is not registered", self.backend),
+                        ));
+                    };
+                    Some((adapter, self.build_spec(tab, cwd)))
+                } else {
+                    None
                 };
+                if active_triple.is_none() && lazy_start.is_none() {
+                    return Err(Fault::new(
+                        "sidecar_disconnected",
+                        "Agent backend is not started",
+                    ));
+                }
                 let text = parsed
                     .get("message")
                     .and_then(Value::as_str)
@@ -1545,7 +1620,9 @@ impl AgentBackend {
                     .to_owned();
                 self.transcript
                     .record_user_message(&session_scope, &text, &attachments, now_ms);
-                streaming.store(true, Ordering::Relaxed);
+                if let Some((_, _, streaming)) = &active_triple {
+                    streaming.store(true, Ordering::Relaxed);
+                }
 
                 let mut input = TurnInput::text(text);
                 input.turn_id = Some(turn_id.clone());
@@ -1570,8 +1647,32 @@ impl AgentBackend {
                 input.sub_provider_override = Some(effective_sub_provider);
                 let reply = reply.take();
                 tokio::spawn(async move {
-                    let guard = session.lock().await;
-                    let result = match adapter.send_turn(&guard, input).await {
+                    let send_result = if let Some((adapter, session, _)) = active_triple {
+                        let guard = session.lock().await;
+                        adapter.send_turn(&guard, input).await
+                    } else if let Some((adapter, spec)) = lazy_start {
+                        match adapter.start(spec).await {
+                            Ok(mut session) => {
+                                let res = adapter.send_turn(&session, input).await;
+                                let history = adapter.session_messages(&session).await;
+                                let events = session.take_events();
+                                let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                    generation,
+                                    result: Ok(StartedAgent {
+                                        adapter,
+                                        session,
+                                        events,
+                                        history,
+                                    }),
+                                });
+                                res
+                            }
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        unreachable!()
+                    };
+                    let result = match send_result {
                         Ok(()) => Ok(json!({
                             "id": req_id,
                             "type": "response",
@@ -3911,6 +4012,247 @@ mod tests {
         );
         assert_eq!(backend.model.as_deref(), Some("gemini-2.5-pro"));
         assert!(backend.resume_handle.is_none());
+    }
+
+    #[tokio::test]
+    async fn codex_r6_remote_set_model_account_switch_survives_next_prompt() {
+        use crate::accounts::{AccountRegistry, AddApiRequest};
+
+        struct ResetRegistry;
+        impl Drop for ResetRegistry {
+            fn drop(&mut self) {
+                crate::accounts::set_shared_registry_for_test(None);
+            }
+        }
+
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let _reset = ResetRegistry;
+        let profile = tempfile::tempdir().unwrap();
+        let accounts = Arc::new(AccountRegistry::new(profile.path()));
+        let acct_a = accounts
+            .add_api(AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                label: "Anthropic A".into(),
+                api_key: "sk-ant-acct-a-12345".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        let acct_b = accounts
+            .add_api(AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                label: "Anthropic B".into(),
+                api_key: "sk-ant-acct-b-67890".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        crate::accounts::set_shared_registry_for_test(Some(Arc::clone(&accounts)));
+
+        struct SwitchTrackingAdapter {
+            seen_accounts: Arc<StdMutex<Vec<Option<String>>>>,
+            seen_models: Arc<StdMutex<Vec<Option<String>>>>,
+        }
+
+        impl AgentAdapter for SwitchTrackingAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::EnvironmentCredentials)
+                })
+            }
+            fn start<'a>(
+                &'a self,
+                spec: SessionSpec,
+            ) -> BoxFuture<'a, Result<AgentSession, AgentError>> {
+                let seen_accounts = Arc::clone(&self.seen_accounts);
+                let id = self.id();
+                let caps = self.capabilities();
+                Box::pin(async move {
+                    seen_accounts.lock().unwrap().push(spec.account_id.clone());
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(
+                        AgentSession::new(spec.session_id, id, caps, rx).with_resume_handle(
+                            ResumeHandle::new(
+                                id,
+                                format!("direct:{}", spec.account_id.as_deref().unwrap_or("none")),
+                            ),
+                        ),
+                    )
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let seen_models = Arc::clone(&self.seen_models);
+                Box::pin(async move {
+                    seen_models.lock().unwrap().push(input.model_override);
+                    Ok(())
+                })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let seen_accounts = Arc::new(StdMutex::new(Vec::new()));
+        let seen_models = Arc::new(StdMutex::new(Vec::new()));
+        let mut reg = AdapterRegistry::new();
+        reg.register(Arc::new(SwitchTrackingAdapter {
+            seen_accounts: Arc::clone(&seen_accounts),
+            seen_models: Arc::clone(&seen_models),
+        }) as Arc<dyn AgentAdapter>);
+
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("claude-sonnet-4-6".into()),
+            None,
+            None,
+        )
+        .with_account(Some(acct_a.id.clone()), None, BTreeMap::new());
+        backend.registry = Some(Arc::new(reg));
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("tab-r6".into(), "/repo".into(), 1, inbox.clone());
+        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
+            panic!("expected initial AgentStarted");
+        };
+        let started_a = result.unwrap();
+        backend.active = Some(ActiveAgent {
+            session_id: String::new(),
+            adapter: started_a.adapter,
+            session: Arc::new(AsyncMutex::new(started_a.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        // P1-8: Remote native `set_model` with different `accountId` restarts adapter for Account B
+        // and sends `Msg::AgentStarted` BEFORE `Msg::AgentCommandDone` so the next prompt works!
+        let cmd_json = serde_json::json!({
+            "type": "set_model",
+            "id": "m-switch",
+            "provider": "anthropic",
+            "modelId": "claude-opus-4-6",
+            "accountId": acct_b.id,
+        })
+        .to_string();
+        let mut no_reply = None;
+        let outcome = backend
+            .dispatch_command(
+                &cmd_json,
+                "tab-r6",
+                "/repo",
+                10,
+                1,
+                2000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        assert!(
+            matches!(outcome, DispatchOutcome::Deferred),
+            "account-changing set_model must defer until restarted adapter is attached"
+        );
+
+        let first = rx.recv().await.unwrap();
+        let super::super::lane::Msg::AgentStarted { result, .. } = first else {
+            panic!("expected Msg::AgentStarted before Msg::AgentCommandDone");
+        };
+        let started_b = result.unwrap();
+        backend.resume_handle = started_b.session.resume_handle().cloned();
+        backend.active = Some(ActiveAgent {
+            session_id: String::new(),
+            adapter: started_b.adapter,
+            session: Arc::new(AsyncMutex::new(started_b.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        let second = rx.recv().await.unwrap();
+        let super::super::lane::Msg::AgentCommandDone { result, .. } = second else {
+            panic!("expected Msg::AgentCommandDone after Msg::AgentStarted");
+        };
+        let done_val = result.unwrap();
+        assert_eq!(done_val["success"], true);
+        assert_eq!(done_val["data"]["accountId"], acct_b.id);
+        assert_eq!(done_val["data"]["model"]["id"], "claude-opus-4-6");
+
+        // Next prompt succeeds under Account B (never `sidecar_disconnected`)!
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-after-switch","message":"hello b"}"#,
+                "tab-r6",
+                "/repo",
+                11,
+                1,
+                2001,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let prompt_msg = rx.recv().await.unwrap();
+        assert!(matches!(
+            prompt_msg,
+            super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. }
+        ));
+
+        // Even if `active` were momentarily cleared, `"prompt"` lazily restarts for `acct_b` instead
+        // of returning `sidecar_disconnected`!
+        backend.active = None;
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-lazy","message":"hello lazy"}"#,
+                "tab-r6",
+                "/repo",
+                12,
+                1,
+                2002,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let lazy_started = rx.recv().await.unwrap();
+        assert!(matches!(
+            lazy_started,
+            super::super::lane::Msg::AgentStarted { result: Ok(_), .. }
+        ));
+        let lazy_done = rx.recv().await.unwrap();
+        assert!(matches!(
+            lazy_done,
+            super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. }
+        ));
+        assert_eq!(
+            *seen_accounts.lock().unwrap(),
+            vec![Some(acct_a.id), Some(acct_b.id.clone()), Some(acct_b.id)]
+        );
+        assert_eq!(
+            *seen_models.lock().unwrap(),
+            vec![
+                Some("claude-opus-4-6".to_owned()),
+                Some("claude-opus-4-6".to_owned()),
+            ]
+        );
     }
     /// An adapter whose approval requests wait for the person: it records every decision and
     /// every stop or hibernation in order.

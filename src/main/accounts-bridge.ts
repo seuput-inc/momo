@@ -47,6 +47,7 @@ export interface CoreAccountsClient {
 }
 
 interface SubscribeSnapshot {
+	coreInstanceId?: string;
 	accounts: AccountsListResponse;
 	orchestration: OrchestrationGetResponse;
 	accountsError?: string | null;
@@ -54,6 +55,7 @@ interface SubscribeSnapshot {
 }
 
 interface AccountsChangedEvent {
+	coreInstanceId?: string;
 	accounts: RegisteredAccount[];
 	revision: number;
 	disabledAccountId?: string;
@@ -61,6 +63,7 @@ interface AccountsChangedEvent {
 }
 
 interface OrchestrationChangedEvent {
+	coreInstanceId?: string;
 	config: OrchestrationConfig;
 	revision: number;
 }
@@ -108,12 +111,15 @@ export class AccountsCoreBridge {
 	#orchestrationError: string | null = null;
 	#synced = false;
 	#coreEpoch = 0;
+	#coreInstanceId?: string;
 	#lastLiveAccountsEpoch = -1;
 	#lastLiveOrchestrationEpoch = -1;
 	#migrationChecked = false;
 	#momoRolesFile?: string;
 	#hadExplicitReview = false;
 	#hadExplicitFastHelper = false;
+	#pendingClearReview = false;
+	#pendingClearFastHelper = false;
 	#broadcast?: (channel: string, data: unknown) => void;
 	#onAccountInvalidated?: (accountId: string, reason: "disabled" | "removed") => void;
 	#offs: Array<() => void> = [];
@@ -157,12 +163,19 @@ export class AccountsCoreBridge {
 	#syncRoleFile(allowExplicitClear = false): void {
 		const hasReview = Boolean(this.#orchestration.review);
 		const hasFastHelper = Boolean(this.#orchestration.fastHelper);
-		const clearReview = allowExplicitClear && this.#hadExplicitReview && !hasReview;
-		const clearFastHelper = allowExplicitClear && this.#hadExplicitFastHelper && !hasFastHelper;
+		if (hasReview) this.#pendingClearReview = false;
+		else if (allowExplicitClear && this.#hadExplicitReview) this.#pendingClearReview = true;
+		if (hasFastHelper) this.#pendingClearFastHelper = false;
+		else if (allowExplicitClear && this.#hadExplicitFastHelper) this.#pendingClearFastHelper = true;
+
+		const clearReview = this.#pendingClearReview && !hasReview;
+		const clearFastHelper = this.#pendingClearFastHelper && !hasFastHelper;
 
 		if (!this.#momoRolesFile) {
 			this.#hadExplicitReview = hasReview;
 			this.#hadExplicitFastHelper = hasFastHelper;
+			this.#pendingClearReview = false;
+			this.#pendingClearFastHelper = false;
 			return;
 		}
 
@@ -183,8 +196,9 @@ export class AccountsCoreBridge {
 		const reviewEntry = roleEntryFor(this.#orchestration.review);
 		const fastHelperEntry = roleEntryFor(this.#orchestration.fastHelper);
 		if (!reviewEntry && !fastHelperEntry && !clearReview && !clearFastHelper) {
-			this.#hadExplicitReview = hasReview;
-			this.#hadExplicitFastHelper = hasFastHelper;
+			// R6 P2-13: Never wipe pending clear retry flags on an unrelated `accounts.changed` event!
+			if (!this.#pendingClearReview) this.#hadExplicitReview = hasReview;
+			if (!this.#pendingClearFastHelper) this.#hadExplicitFastHelper = hasFastHelper;
 			return;
 		}
 
@@ -223,11 +237,13 @@ export class AccountsCoreBridge {
 				fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
 				fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
 			}
-			// R5 P2-12: Update cleared-role tracking ONLY AFTER writing `momo-roles.json` succeeds!
+			// R5/R6 P2-12 & P2-13: Clear retry flags ONLY AFTER writing `momo-roles.json` succeeds!
 			this.#hadExplicitReview = hasReview;
 			this.#hadExplicitFastHelper = hasFastHelper;
+			this.#pendingClearReview = false;
+			this.#pendingClearFastHelper = false;
 		} catch {
-			// Best-effort sync; keep previous `#hadExplicit*` flags so the next sync retries clearing/writing.
+			// Best-effort sync; keep `#pendingClear*` / `#hadExplicit*` flags so the next sync retries.
 		}
 	}
 
@@ -242,8 +258,13 @@ export class AccountsCoreBridge {
 			coreClient.on("accounts.changed", raw => {
 				const data = raw as unknown as AccountsChangedEvent;
 				if (!Array.isArray(data?.accounts)) return;
+				const nextInstance =
+					typeof data.coreInstanceId === "string" && data.coreInstanceId ? data.coreInstanceId : undefined;
+				const isNewCoreInstance = Boolean(
+					nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+				);
 				const nextRev = typeof data.revision === "number" ? data.revision : this.#accountsRevision;
-				const isStale = this.#synced && nextRev < this.#accountsRevision;
+				const isStale = this.#synced && !isNewCoreInstance && nextRev < this.#accountsRevision;
 				// Item 10: Always invalidate active tabs for removed/disabled accounts EVEN IF an
 				// event arrives out-of-order so live sidecars never keep running on stale credentials!
 				if (typeof data.removedAccountId === "string" && data.removedAccountId) {
@@ -257,6 +278,7 @@ export class AccountsCoreBridge {
 				}
 				// Monotonic revision guard: ignore stale out-of-order snapshots for mirror state.
 				if (isStale) return;
+				if (nextInstance) this.#coreInstanceId = nextInstance;
 				this.#accounts = data.accounts;
 				this.#accountsRevision = nextRev;
 				this.#lastLiveAccountsEpoch = this.#coreEpoch;
@@ -268,9 +290,15 @@ export class AccountsCoreBridge {
 			coreClient.on("orchestration.changed", raw => {
 				const data = raw as unknown as OrchestrationChangedEvent;
 				if (!data?.config || typeof data.config !== "object") return;
+				const nextInstance =
+					typeof data.coreInstanceId === "string" && data.coreInstanceId ? data.coreInstanceId : undefined;
+				const isNewCoreInstance = Boolean(
+					nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+				);
 				const nextRev = typeof data.revision === "number" ? data.revision : this.#orchestrationRevision;
 				// Monotonic revision guard: ignore stale out-of-order snapshots.
-				if (this.#synced && nextRev < this.#orchestrationRevision) return;
+				if (this.#synced && !isNewCoreInstance && nextRev < this.#orchestrationRevision) return;
+				if (nextInstance) this.#coreInstanceId = nextInstance;
 				this.#orchestration = data.config;
 				this.#orchestrationRevision = nextRev;
 				this.#lastLiveOrchestrationEpoch = this.#coreEpoch;
@@ -280,8 +308,9 @@ export class AccountsCoreBridge {
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
 			}),
 			coreClient.on("ready", () => {
-				// R5 P1-10: Keep monotonic revision guard active on `ready` re-subscribe too so a
-				// delayed `accounts.subscribe` snapshot at rev 3 NEVER overwrites a live deletion at rev 4!
+				// R5/R6 P1-10 & P2-12: Re-subscribe with a fresh epoch; if Rust Core respawned with
+				// a NEW `coreInstanceId`, `syncFromCore` resets stale high revisions cleanly (e.g.
+				// fresh `rev 0`), while same-instance delayed subscribe responses remain strictly monotonic!
 				const nextEpoch = ++this.#coreEpoch;
 				void this.syncFromCore(coreClient, false, nextEpoch);
 			}),
@@ -305,12 +334,18 @@ export class AccountsCoreBridge {
 			const { result } = await coreClient.call<SubscribeSnapshot>("accounts.subscribe", {
 				userData: this.#userDataDir,
 			});
-			// Never let a stale subscribe response from a superseded epoch or behind a live event
-			// downgrade the monotonic revision!
+			// Never let a stale subscribe response from a superseded epoch downgrade state!
 			if (epoch < this.#coreEpoch) return;
+			const nextInstance =
+				typeof result?.coreInstanceId === "string" && result.coreInstanceId ? result.coreInstanceId : undefined;
+			const isNewCoreInstance = Boolean(
+				nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+			);
+			if (nextInstance) this.#coreInstanceId = nextInstance;
+
 			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
 				const nextRev = result.accounts.revision ?? 0;
-				const canReset = allowRevisionReset && this.#lastLiveAccountsEpoch !== epoch;
+				const canReset = (allowRevisionReset || isNewCoreInstance) && this.#lastLiveAccountsEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
 					this.#accountsRevision = nextRev;
@@ -318,7 +353,7 @@ export class AccountsCoreBridge {
 			}
 			if (result?.orchestration?.config) {
 				const nextRev = result.orchestration.revision ?? 0;
-				const canReset = allowRevisionReset && this.#lastLiveOrchestrationEpoch !== epoch;
+				const canReset = (allowRevisionReset || isNewCoreInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
 					this.#orchestrationRevision = nextRev;

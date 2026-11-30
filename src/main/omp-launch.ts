@@ -58,6 +58,7 @@ export const SESSION_OWNED_ENV = [
 	"OMP_GUI_DELEGATION",
 	"OMP_GUI_ACCOUNT_ROTATION",
 	"OMP_GUI_ACCOUNT_ROTATION_STATE",
+	"OMP_GUI_ACCOUNT_ID",
 	CREDIT_SPEND_ENV,
 	MOMO_ROLES_ENV,
 	MCP_HUB_ENV,
@@ -127,6 +128,8 @@ export interface OmpLaunch {
 	readonly scratchDir?: string;
 	/** The `momo` CLI a background bash job runs under (`KEEP_CLI_ENV`); absent: such jobs end with omp (tests). */
 	readonly keepCli?: string;
+	/** The bound OMP account id (`OMP_GUI_ACCOUNT_ID`); absent: unbound test launch. */
+	readonly accountId?: string;
 }
 
 /**
@@ -166,6 +169,7 @@ export function sessionEnv(launch: OmpLaunch): Record<string, string> {
 	if (launch.processTag) env[SESSION_TAG_ENV] = launch.processTag;
 	if (launch.scratchDir) env[SCRATCH_ENV] = launch.scratchDir;
 	if (launch.keepCli) env[KEEP_CLI_ENV] = launch.keepCli;
+	if (launch.accountId) env.OMP_GUI_ACCOUNT_ID = launch.accountId;
 	// The gh guard's launchers (gh-guard.ts): `sessionPath` puts their folder first on the session's PATH.
 	if (launch.bridge) env[GH_GUARD_ENV] = join(launch.bridge.dir, GH_BIN_DIR);
 	return { ...env, ...builtin.env };

@@ -831,12 +831,23 @@ export class SidecarPool {
 						: typeof item.model === "string"
 							? item.model
 							: undefined;
+				const restoredRole =
+					item.role === "defaultCoordinator" ||
+					item.role === "worker" ||
+					item.role === "review" ||
+					item.role === "fastHelper"
+						? item.role
+						: undefined;
 				const restoredAccount =
-					typeof item.accountId === "string" || restoredModel !== undefined || typeof item.subProvider === "string"
+					typeof item.accountId === "string" ||
+					restoredModel !== undefined ||
+					typeof item.subProvider === "string" ||
+					restoredRole !== undefined
 						? {
 								...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
 								...(restoredModel !== undefined ? { model: restoredModel } : {}),
 								...(typeof item.subProvider === "string" ? { subProvider: item.subProvider } : {}),
+								...(restoredRole !== undefined ? { role: restoredRole } : {}),
 							}
 						: undefined;
 				const sidecar = this.#factory(
@@ -910,6 +921,13 @@ export class SidecarPool {
 						return true;
 					}
 					if (!targetBackend) return false;
+					// R6 P1-2: Never tear down an active turn in Main's sidecar on a non-rollback switchBackend.
+					if (
+						this.tabInventory().some(entry => entry.tabId === tab && entry.inFlight) ||
+						this.resumeFacts().some(fact => fact.tabId === tab && (fact.running || fact.awaitingUi))
+					) {
+						return false;
+					}
 					if (
 						typeof item.accountId === "string" &&
 						item.accountId &&
@@ -1639,6 +1657,9 @@ export class SidecarPool {
 			backend: IpcAgentBackendId;
 			modelId: string;
 			subProvider: string | null;
+			rollback?: boolean;
+			failover?: boolean;
+			preserveResumeHandle?: boolean;
 		},
 	): boolean {
 		return this.#call<boolean>("recordTabSelection", {
@@ -1648,6 +1669,9 @@ export class SidecarPool {
 			backend: selection.backend,
 			modelId: selection.modelId,
 			subProvider: selection.subProvider,
+			...(selection.rollback ? { rollback: true } : {}),
+			...(selection.failover ? { failover: true } : {}),
+			...(selection.preserveResumeHandle ? { preserveResumeHandle: true } : {}),
 		});
 	}
 

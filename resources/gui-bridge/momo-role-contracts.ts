@@ -34,6 +34,9 @@ export const MOMO_ROLE_IDS: readonly string[] = MOMO_ROLES.map(role => role.id);
 /** Stock model roles that `momo-roles.json` may also hold as optional runtime overrides (e.g. Orchestration `fastHelper` -> `smol`). */
 export const OPTIONAL_STOCK_ROLE_OVERRIDES = ["smol"] as const;
 
+/** Account-binding metadata keys persisted beside role model picks in `momo-roles.json`. */
+export const ROLE_ACCOUNT_ID_KEYS = ["reviewAccountId", "smolAccountId"] as const;
+
 /**
  * Bundled stock agents that ship without a `model:` line and so run on the parent session's model, held to a
  * tier through stock's `task.agentModelOverrides` (agent name → model list, first available wins). The security
@@ -65,4 +68,15 @@ export function parseRolePicks(raw: unknown): Record<string, string> {
 		if (typeof value === "string" && /^[^\s,@]+$/.test(value)) picks[id] = value;
 	}
 	return picks;
+}
+
+/** Reads optional account-id bindings (`reviewAccountId`, `smolAccountId`) preserved alongside picks in `momo-roles.json`. */
+export function parseRoleAccountIds(raw: unknown): Record<string, string> {
+	const accounts: Record<string, string> = {};
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return accounts;
+	for (const key of ROLE_ACCOUNT_ID_KEYS) {
+		const value = (raw as Record<string, unknown>)[key];
+		if (typeof value === "string" && value.trim().length > 0) accounts[key] = value.trim();
+	}
+	return accounts;
 }

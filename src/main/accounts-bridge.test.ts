@@ -776,4 +776,157 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(next?.accountId).toBe("acc_2");
 		expect(next?.modelId).toBe("gpt-5.4");
 	});
+
+	it("codex R6: rollback passes rollback+preserveResumeHandle, Core restart resets revisions via coreInstanceId, and failed role clear survives unrelated accounts.changed", async () => {
+		// P1-1: Rollback after a failed live `set_model` passes `rollback: true` and `preserveResumeHandle: true`.
+		const caller = { win: { id: 1 } as never, sender: {} as never, browserWindow: null };
+		const recordedCalls: Array<Record<string, unknown>> = [];
+		const failingSidecar = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: { kind: "direct_api" as const, provider: "open_router" as const },
+			accountId: "acc_or",
+			model: "openai/gpt-5.4",
+			subProvider: null,
+			rpcClient: {
+				command: vi.fn(async () => ({ success: false, error: "model rejected" })),
+			},
+			applyAccountSelection: vi.fn(),
+		};
+		const pool: TabSelectionPool = {
+			sidecarForTab: () => failingSidecar as never,
+			setTabBackend: () => true,
+			recordTabSelection: (_win, _tabId, sel) => {
+				recordedCalls.push(sel as unknown as Record<string, unknown>);
+				return true;
+			},
+			tabInventory: () => [{ tabId: "tab-rb", inFlight: false } as never],
+			resumeFacts: () => [],
+		};
+		const rbRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-rb",
+				accountId: "acc_or",
+				modelId: "anthropic/claude-opus-4.6",
+				subProvider: null,
+				backend: { kind: "direct_api", provider: "open_router" },
+			},
+			{ sidecarPool: pool },
+		);
+		expect(rbRes.ok).toBe(false);
+		expect(recordedCalls).toHaveLength(2);
+		expect(recordedCalls[1]).toMatchObject({
+			accountId: "acc_or",
+			modelId: "openai/gpt-5.4",
+			rollback: true,
+			preserveResumeHandle: true,
+		});
+
+		// P2-12 & P2-13: Core restart with a new `coreInstanceId` resets stale high revisions (rev 9 -> rev 0),
+		// AND a failed `momo-roles.json` clear survives unrelated `accounts.changed` and succeeds on retry!
+		const dir = makeTempDir();
+		const rolesFile = path.join(dir, "momo-roles.json");
+		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
+		const listeners = new Map<string, Array<(payload: unknown) => void>>();
+		let subscribeResponse: {
+			coreInstanceId: string;
+			accounts: { accounts: RegisteredAccount[]; revision: number };
+			orchestration: { config: ReturnType<typeof emptyOrchestrationConfig>; revision: number };
+		} = {
+			coreInstanceId: "core-instance-1",
+			accounts: { accounts: [a1], revision: 9 },
+			orchestration: {
+				config: {
+					defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+					worker: null,
+					review: null,
+					fastHelper: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+					fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+				},
+				revision: 4,
+			},
+		};
+		const client = {
+			call: vi.fn(async (method: string) => {
+				if (method === "accounts.subscribe") return { result: subscribeResponse };
+				return { result: {} };
+			}),
+			on: vi.fn((event: string, fn: (payload: unknown) => void) => {
+				const arr = listeners.get(event) ?? [];
+				arr.push(fn);
+				listeners.set(event, arr);
+				return () => {};
+			}),
+		};
+		const emit = (event: string, payload: unknown) => {
+			for (const fn of listeners.get(event) ?? []) fn(payload);
+		};
+
+		const bridge = new AccountsCoreBridge(dir, { momoRolesFile: rolesFile });
+		await bridge.connect(client as never);
+		expect(bridge.list().revision).toBe(9);
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({
+			smol: "anthropic/claude-sonnet-4-6",
+			smolAccountId: "acc_1",
+		});
+
+		// P2-13: Sabotage `momo-roles.json` (replace file with directory) so clearing `fastHelper` fails,
+		// then fire an unrelated `accounts.changed` event, then restore the file and trigger retry!
+		fs.unlinkSync(rolesFile);
+		fs.mkdirSync(rolesFile);
+		emit("orchestration.changed", {
+			coreInstanceId: "core-instance-1",
+			config: {
+				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+				worker: null,
+				review: null,
+				fastHelper: null,
+				fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+			},
+			revision: 5,
+		});
+		// Unrelated accounts.changed MUST NOT wipe the pending fastHelper clear!
+		emit("accounts.changed", {
+			coreInstanceId: "core-instance-1",
+			accounts: [a1],
+			revision: 10,
+		});
+		// Restore writable file still containing stale smol pick, then emit next accounts.changed -> pending clear retries & succeeds!
+		fs.rmdirSync(rolesFile);
+		fs.writeFileSync(
+			rolesFile,
+			JSON.stringify({ smol: "anthropic/claude-sonnet-4-6", smolAccountId: "acc_1" }),
+			"utf8",
+		);
+		emit("accounts.changed", {
+			coreInstanceId: "core-instance-1",
+			accounts: [a1],
+			revision: 11,
+		});
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({});
+
+		// P2-12: Same coreInstanceId stale snapshot MUST still be rejected, whereas a genuine Core
+		// restart (new `coreInstanceId: "core-instance-2"`, rev 0) MUST reset the stale rev 11 cache!
+		subscribeResponse = {
+			coreInstanceId: "core-instance-1",
+			accounts: { accounts: [], revision: 2 },
+			orchestration: { config: emptyOrchestrationConfig(), revision: 1 },
+		};
+		emit("ready", {});
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(bridge.list().revision).toBe(11);
+		expect(bridge.list().accounts).toHaveLength(1);
+
+		subscribeResponse = {
+			coreInstanceId: "core-instance-2",
+			accounts: { accounts: [], revision: 0 },
+			orchestration: { config: emptyOrchestrationConfig(), revision: 0 },
+		};
+		emit("ready", {});
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(bridge.list().revision).toBe(0);
+		expect(bridge.list().accounts).toHaveLength(0);
+		expect(bridge.getOrchestration().revision).toBe(0);
+	});
 });

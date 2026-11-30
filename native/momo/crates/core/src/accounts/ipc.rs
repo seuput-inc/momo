@@ -2,7 +2,7 @@
 //! orchestration, and tab selection channels.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +11,16 @@ use crate::ipc::{Handled, IpcContext};
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
 
 static MAIN_EVENTS: Mutex<Option<Events>> = Mutex::new(None);
+
+/// Unique per-process identifier for this `momo-core` instance so Main can distinguish a genuine
+/// Core restart (fresh `rev 0`) from an in-process stale `accounts.subscribe` replay.
+static CORE_INSTANCE_ID: LazyLock<String> = LazyLock::new(|| {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("core-{}-{ms}", std::process::id())
+});
 
 #[cfg(test)]
 pub(crate) fn clear_main_events_for_test() {
@@ -30,6 +40,7 @@ pub(crate) fn notify_accounts_changed(
         return;
     };
     let mut payload = json!({
+        "coreInstanceId": CORE_INSTANCE_ID.as_str(),
         "accounts": list.accounts,
         "revision": list.revision,
     });
@@ -54,6 +65,7 @@ pub(crate) fn notify_orchestration_changed(reg: &AccountRegistry) {
         return;
     };
     let payload = json!({
+        "coreInstanceId": CORE_INSTANCE_ID.as_str(),
         "config": orch.config,
         "revision": orch.revision,
     });
@@ -773,6 +785,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
             ),
         };
         Reply::json(&json!({
+            "coreInstanceId": CORE_INSTANCE_ID.as_str(),
             "accounts": accounts,
             "orchestration": orchestration,
             "accountsError": accounts_error,

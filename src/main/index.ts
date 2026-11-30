@@ -153,7 +153,7 @@ import {
 	tablessWorktreeBridge,
 } from "./local/git/worktree";
 import { renameStoredSession } from "./local/session-files";
-import { setOmpModelsCatalogObserver } from "./local/settings";
+import { setOmpModelsCatalogAccountResolver, setOmpModelsCatalogObserver } from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
 import { MacPermissions } from "./mac-permissions";
@@ -1132,8 +1132,15 @@ const appStartup = app.whenReady().then(async () => {
 	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
 	});
-	// Item 3: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped to the
-	// originating `accountId` so isolated OMP account A never overwrites isolated OMP account B's catalog.
+	// Item 3 & R6 P1-9: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped
+	// to the originating `accountId`, and stamp host account metadata (`accountId`, `accountLabel`)
+	// onto served OMP catalog rows so remote pickers distinguish multi-account host models cleanly.
+	setOmpModelsCatalogAccountResolver(accountId => {
+		const acct = accountId
+			? accountsBridge.getAccount(accountId)
+			: accountsBridge.list().accounts.find(a => a.enabled && a.backend.kind === "omp");
+		return acct ? { id: acct.id, label: acct.label } : undefined;
+	});
 	setOmpModelsCatalogObserver((models, accountId) => {
 		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {
 			void accountsBridge.syncOmpModels(core(), models, accountId);

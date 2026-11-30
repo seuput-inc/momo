@@ -221,6 +221,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
             let model_id = p.s("modelId")?;
             let sub_provider = p.os("subProvider").filter(|s| !s.is_empty());
+            let rollback = p.b("rollback");
+            let failover = p.b("failover");
+            let preserve_resume_handle = p.b("preserveResumeHandle");
             let ok = ctx
                 .record_tab_selection(
                     win,
@@ -229,6 +232,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     backend,
                     &model_id,
                     sub_provider.as_deref(),
+                    rollback,
+                    failover,
+                    preserve_resume_handle,
                 )
                 .await?;
             Ok(Value::from(ok))

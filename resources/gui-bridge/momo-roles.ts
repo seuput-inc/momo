@@ -36,6 +36,7 @@ import {
 	MOMO_ROLES,
 	MOMO_ROLES_ENV,
 	OPTIONAL_STOCK_ROLE_OVERRIDES,
+	parseRoleAccountIds,
 	parseRolePicks,
 } from "./momo-role-contracts";
 
@@ -87,7 +88,13 @@ export function readRolePicks(): Record<string, string> {
 export function writeRolePick(id: string, pick: string | undefined): void {
 	const file = process.env[MOMO_ROLES_ENV];
 	if (!file) throw new Error("Momo roles need OMP_GUI_MOMO_ROLES");
-	const picks = readRolePicks();
+	let raw: unknown;
+	try {
+		raw = JSON.parse(fs.readFileSync(file, "utf8"));
+	} catch {
+		raw = undefined;
+	}
+	const picks: Record<string, string> = { ...parseRoleAccountIds(raw), ...parseRolePicks(raw) };
 	if (pick) picks[id] = pick;
 	else delete picks[id];
 	fs.mkdirSync(path.dirname(file), { recursive: true });

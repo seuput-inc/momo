@@ -334,15 +334,17 @@ async function catalogSnapshot(session: AgentSession, refreshPending: boolean) {
 	const generation = nextGeneration();
 	const rows = session.getAvailableModels();
 	const accounts = await pickerAccounts(session, rows);
+	const boundAccountId = process.env.OMP_GUI_ACCOUNT_ID?.trim() || undefined;
 	return {
 		models: rows.flatMap<ModelInfo>(model => {
 			const offered = keyOffer(session, model);
 			if (offered === false) return [];
 			const row = wireModel(model, accounts);
-			if (!offered) return [row];
+			const withAccount = boundAccountId ? { ...row, accountId: boundAccountId } : row;
+			if (!offered) return [withAccount];
 			return [
 				{
-					...row,
+					...withAccount,
 					contextWindow: keyContextWindow(session, model),
 					pickerAvailability: "account-verified" as const,
 				},

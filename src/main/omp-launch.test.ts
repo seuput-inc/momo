@@ -47,6 +47,7 @@ const FULL: OmpLaunch = {
 	processTag: "0123456789abcdef0123456789abcdef",
 	scratchDir: "/home/seu/.cache/momo/scratch/0123456789abcdef0123456789abcdef",
 	keepCli: "/Applications/Momo.app/Contents/Resources/momo-bin/momo",
+	accountId: "acc_omp_1",
 };
 
 describe("omp launch", () => {

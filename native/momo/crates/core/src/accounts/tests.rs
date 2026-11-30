@@ -2380,3 +2380,156 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
     let _ = exit_tx.send(true);
     let _ = cancel_task.await.unwrap();
 }
+
+#[test]
+fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto() {
+    use super::types::{AccountModelDescriptor, OmpAddMode};
+
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+
+    // P1-7 & P2-15: UTF-8 multi-byte env var names crossing byte index 7 must NEVER panic,
+    // non-auth UTF-8 vars stay intact, and newly added provider auth vars/prefixes are scrubbed.
+    let mut env = BTreeMap::new();
+    for (k, v) in [
+        ("한글키_API", "keep-korean"),
+        ("🚀🔥✨_CUSTOM", "keep-emoji"),
+        ("NVIDIA_API_KEY", "nv"),
+        ("CURSOR_ACCESS_TOKEN", "cur"),
+        ("OLLAMA_API_KEY", "ol"),
+        ("REPLICATE_API_TOKEN", "rep"),
+        ("CLOUDFLARE_API_TOKEN", "cf"),
+        ("AI_GATEWAY_API_KEY", "gw"),
+        ("bedrock_token", "br"),
+        ("Azure_AI_Key", "az"),
+    ] {
+        env.insert(k.to_owned(), v.to_owned());
+    }
+    crate::agent::backends::detect::scrub_ambient_auth_map(&mut env);
+    assert_eq!(env.len(), 2);
+    assert_eq!(
+        env.get("한글키_API").map(String::as_str),
+        Some("keep-korean")
+    );
+    assert_eq!(
+        env.get("🚀🔥✨_CUSTOM").map(String::as_str),
+        Some("keep-emoji")
+    );
+
+    // P1-6: A stale tombstone in `accounts-pending-cleanup.json` matching an account STILL
+    // registered in `accounts.json` (via accountId, secretRef, or relativeDir) MUST NOT delete
+    // that live account's vault secret or isolated directory on startup sweep!
+    let api_acct = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
+            label: "Active API Survivor".to_owned(),
+            api_key: "sk-live-survivor-key-12345".to_owned(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let omp_acct = reg
+        .add_omp(AddOmpRequest {
+            label: "Active OMP Survivor".to_owned(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let raw_accounts: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(profile.path().join("accounts.json")).unwrap())
+            .unwrap();
+    let stored_list = raw_accounts["accounts"].as_array().unwrap();
+    let api_secret_ref =
+        stored_list.iter().find(|a| a["id"] == api_acct.id).unwrap()["storageSpec"]["secret_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let omp_rel_dir =
+        stored_list.iter().find(|a| a["id"] == omp_acct.id).unwrap()["storageSpec"]["relative_dir"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let omp_dir = profile.path().join("accounts").join(&omp_rel_dir);
+    fs::create_dir_all(&omp_dir).unwrap();
+    fs::write(omp_dir.join("sentinel.txt"), "keep-me").unwrap();
+
+    // Write stale tombstones referencing both active accounts (one with accountId, one legacy without).
+    let stale_tombstones = json!([
+        {
+            "accountId": api_acct.id,
+            "secretRef": api_secret_ref,
+            "relativeDir": null,
+            "recordedAtMs": 1
+        },
+        {
+            "secretRef": null,
+            "relativeDir": omp_rel_dir,
+            "recordedAtMs": 2
+        }
+    ]);
+    fs::write(
+        reg.pending_cleanup_file(),
+        serde_json::to_vec_pretty(&stale_tombstones).unwrap(),
+    )
+    .unwrap();
+
+    // Fresh registry instance triggers startup sweep during load.
+    let reg2 = AccountRegistry::new(profile.path());
+    assert_eq!(reg2.list().unwrap().accounts.len(), 2);
+    assert_eq!(
+        reg2.resolve_api_key_for(
+            &api_acct.id,
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            None,
+        )
+        .unwrap()
+        .as_deref(),
+        Some("sk-live-survivor-key-12345"),
+        "active account vault secret must NEVER be deleted by stale tombstone"
+    );
+    assert!(
+        omp_dir.join("sentinel.txt").exists(),
+        "active account isolated dir must NEVER be deleted by stale tombstone"
+    );
+    assert!(
+        !reg2.pending_cleanup_file().exists(),
+        "stale tombstones referencing live accounts should be dropped cleanly"
+    );
+
+    // P2-10: `sync_omp_models_for_account` MUST preserve `openrouter/auto` (never strip to `auto`),
+    // while still stripping matching `<provider>/` prefixes for normal providers.
+    assert!(
+        reg2.sync_omp_models_for_account(
+            Some(&omp_acct.id),
+            vec![
+                AccountModelDescriptor {
+                    id: "openrouter/auto".to_owned(),
+                    name: "OpenRouter Auto".to_owned(),
+                    provider: "openrouter".to_owned(),
+                    sub_provider: Some("openrouter".to_owned()),
+                    reasoning: false,
+                    context_window: Some(128_000),
+                },
+                AccountModelDescriptor {
+                    id: "anthropic/claude-sonnet-4-6".to_owned(),
+                    name: "Claude Sonnet".to_owned(),
+                    provider: "anthropic".to_owned(),
+                    sub_provider: Some("anthropic".to_owned()),
+                    reasoning: true,
+                    context_window: Some(200_000),
+                },
+            ],
+        )
+        .unwrap()
+    );
+    let synced = reg2.get_account(&omp_acct.id).unwrap();
+    let ids: Vec<&str> = synced.cached_models.iter().map(|m| m.id.as_str()).collect();
+    assert!(
+        ids.contains(&"openrouter/auto"),
+        "openrouter/auto must be preserved intact, got: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"claude-sonnet-4-6"),
+        "normal matching provider prefix should still be stripped, got: {ids:?}"
+    );
+}

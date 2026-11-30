@@ -99,6 +99,8 @@ const PENDING_CLEANUP_FILE_NAME: &str = "accounts-pending-cleanup.json";
 #[serde(rename_all = "camelCase")]
 struct PendingAccountCleanup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     secret_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relative_dir: Option<String>,
@@ -447,9 +449,14 @@ impl AccountRegistry {
                     .map(str::to_owned);
                 let mut prov = m.provider.trim().to_owned();
                 let mut clean_id = raw_id.to_owned();
+                // R6 P2-10: NEVER strip `openrouter/` from OpenRouter native IDs like
+                // `openrouter/auto`, `openrouter/free`, etc. Only strip `<prefix>/` when the
+                // prefix is a single-vendor upstream prefix matching `omp` or the vendor provider.
                 if let Some((prefix, rest)) = raw_id.split_once('/')
                     && !prefix.is_empty()
                     && !rest.is_empty()
+                    && !prefix.eq_ignore_ascii_case("openrouter")
+                    && !prefix.eq_ignore_ascii_case("open_router")
                     && (prov.eq_ignore_ascii_case("omp")
                         || prov.eq_ignore_ascii_case(prefix)
                         || sub
@@ -599,8 +606,16 @@ impl AccountRegistry {
     }
 
     /// Retries any deferred vault secret / isolated directory deletions recorded before/during
-    /// `remove()`. Runs under `cleanup_lock` so concurrent removals and sweeps merge cleanly.
+    /// `remove()`. Runs under `cleanup_lock` and NEVER deletes any vault secret or profile dir
+    /// belonging to an account that still exists in `accounts.json`!
     pub fn sweep_pending_cleanups(&self) -> usize {
+        let active_accounts: Vec<StoredAccount> = read_accounts_doc(&self.accounts_file())
+            .map(|(doc, _)| doc.accounts)
+            .unwrap_or_default();
+        self.sweep_pending_cleanups_with_active(&active_accounts)
+    }
+
+    fn sweep_pending_cleanups_with_active(&self, active_accounts: &[StoredAccount]) -> usize {
         let _lock = self
             .cleanup_lock
             .lock()
@@ -619,9 +634,40 @@ impl AccountRegistry {
             let _ = fs::remove_file(&path);
             return 0;
         }
+        // R6 P1-6: Build live registered sets from `accounts.json` so a pre-commit tombstone left
+        // behind by a crash before `accounts.json` changed can NEVER delete a still-registered
+        // account's credentials or isolated profile directory!
+        let active_ids: std::collections::HashSet<&str> =
+            active_accounts.iter().map(|a| a.id.as_str()).collect();
+        let active_secrets: std::collections::HashSet<&str> = active_accounts
+            .iter()
+            .filter_map(|a| a.storage_spec.secret_ref())
+            .collect();
+        let active_dirs: std::collections::HashSet<&str> = active_accounts
+            .iter()
+            .filter_map(|a| a.storage_spec.relative_dir())
+            .collect();
+
         let mut remaining = Vec::new();
         let mut cleaned = 0usize;
         for item in items {
+            let still_registered = item
+                .account_id
+                .as_deref()
+                .is_some_and(|id| active_ids.contains(id))
+                || item
+                    .secret_ref
+                    .as_deref()
+                    .is_some_and(|sref| active_secrets.contains(sref))
+                || item
+                    .relative_dir
+                    .as_deref()
+                    .is_some_and(|rel| active_dirs.contains(rel));
+            if still_registered {
+                // Account still exists in `accounts.json`: drop the stale tombstone WITHOUT
+                // deleting its vault secret or profile directory!
+                continue;
+            }
             let mut next_secret = item.secret_ref;
             let mut next_dir = item.relative_dir;
             if let Some(sref) = &next_secret
@@ -648,6 +694,7 @@ impl AccountRegistry {
                 cleaned += 1;
             } else {
                 remaining.push(PendingAccountCleanup {
+                    account_id: item.account_id,
                     secret_ref: next_secret,
                     relative_dir: next_dir,
                 });
@@ -697,7 +744,7 @@ impl AccountRegistry {
         guard.accounts_doc = doc;
         guard.accounts_loaded = true;
         guard.accounts_sanitization_dirty = sanitization_dirty;
-        let _ = self.sweep_pending_cleanups();
+        let _ = self.sweep_pending_cleanups_with_active(&guard.accounts_doc.accounts);
         Ok(())
     }
 
@@ -1575,6 +1622,31 @@ impl AccountRegistry {
                         {
                             let _ = fs::remove_dir_all(stage);
                         }
+                        // R6 P2-14: Even if `add_cli_cancel` previously timed out waiting for reap,
+                        // once the cancelled child finally exits, clean up the unauthenticated
+                        // account record + isolated dir and record a terminal status!
+                        let should_cleanup =
+                            registry.get_account(&bg_account_id).is_some_and(|a| {
+                                a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready
+                            });
+                        if should_cleanup {
+                            let _ = registry.remove(&bg_account_id);
+                            if verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok()
+                                && bg_dir.exists()
+                            {
+                                let _ = fs::remove_dir_all(&bg_dir);
+                            }
+                        }
+                        registry.record_terminal_login(
+                            bg_owner_key.clone(),
+                            CliLoginStatusResponse {
+                                login_id: bg_login_id.clone(),
+                                account_id: Some(bg_account_id.clone()),
+                                auth_url: captured_url,
+                                status: "error".to_owned(),
+                                error: Some("CLI sign-in was cancelled.".to_owned()),
+                            },
+                        );
                     } else if succeeded {
                         let mut auth_verified = true;
                         if let Some(stage) = &bg_staging
@@ -2331,6 +2403,7 @@ impl AccountRegistry {
         // NEVER orphan vault secrets or isolated profile directories! If persisting the tombstone
         // fails, abort cleanly before modifying `accounts.json`.
         let tombstone = PendingAccountCleanup {
+            account_id: Some(id.to_owned()),
             secret_ref: removed.storage_spec.secret_ref().map(str::to_owned),
             relative_dir: removed.storage_spec.relative_dir().map(str::to_owned),
         };
@@ -2406,6 +2479,7 @@ impl AccountRegistry {
             self.update_pending_cleanup(
                 &tombstone,
                 Some(PendingAccountCleanup {
+                    account_id: Some(id.to_owned()),
                     secret_ref: pending_secret,
                     relative_dir: pending_dir,
                 }),
