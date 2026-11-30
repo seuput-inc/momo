@@ -236,13 +236,48 @@ describe("ContextUsagePopover", () => {
 		});
 		await mount();
 
+		vi.useFakeTimers();
 		await act(async () => {
 			container.querySelector("button")?.dispatchEvent(new Event("mouseover", { bubbles: true }));
 		});
+		// Orca's ring waits 150 ms, so a pointer crossing it toward the mic does not flash the breakdown.
+		expect(document.querySelector("#omp-context-usage-popover")).toBeNull();
+		await act(async () => vi.advanceTimersByTime(150));
+		vi.useRealTimers();
 		expect(document.querySelector("#omp-context-usage-popover")).not.toBeNull();
 		// A hover alone is no dialog: App.tsx suppresses the app chords while one is in the tree.
 		expect(document.querySelector("#omp-context-usage-popover")?.getAttribute("role")).toBe("group");
 		expect(getContextReport).toHaveBeenCalledTimes(1);
+	});
+
+	it("opens nothing for a pointer that crosses the ring or an Escape before the delay, and a press keeps the composer's focus", async () => {
+		useSessionStore.setState({
+			contextUsage: { contextWindow: 100_000, percent: 10, tokens: 10_000 },
+			sessionId: "session-cross",
+			status: "ready",
+		});
+		await mount();
+		vi.useFakeTimers();
+		const trigger = container.querySelector("button") as unknown as HTMLButtonElement;
+		const popover = () => document.querySelector("#omp-context-usage-popover");
+		await act(async () => {
+			trigger.dispatchEvent(new Event("mouseover", { bubbles: true }));
+			trigger.dispatchEvent(new Event("mouseout", { bubbles: true }));
+		});
+		await act(async () => vi.advanceTimersByTime(400));
+		expect(popover()).toBeNull();
+		await act(async () => {
+			trigger.dispatchEvent(new Event("mouseover", { bubbles: true }));
+			document.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true }), { key: "Escape" }));
+		});
+		await act(async () => vi.advanceTimersByTime(400));
+		expect(popover()).toBeNull();
+		vi.useRealTimers();
+		const press = new Event("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			trigger.dispatchEvent(press);
+		});
+		expect(press.defaultPrevented).toBe(true);
 	});
 
 	it("never opens on keyboard focus, and closes once focus moves on to another control", async () => {

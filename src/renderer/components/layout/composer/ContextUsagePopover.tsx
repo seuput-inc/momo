@@ -34,6 +34,10 @@ interface AnchorPosition {
 const ContextUsageDetails = lazyChunk(() => import("./ContextUsageDetails"));
 
 const POPOVER_WIDTH = 336;
+/** Long enough that a pointer crossing the ring toward the mic does not flash the breakdown (Orca's ring). */
+const HOVER_OPEN_DELAY_MS = 150;
+/** Long enough for the pointer to cross the gap between the ring and the breakdown. */
+const HOVER_CLOSE_DELAY_MS = 100;
 const POPOVER_ESTIMATED_HEIGHT = 220;
 const VIEWPORT_EDGE = 12;
 
@@ -128,10 +132,41 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	const scheduleClose = useCallback(() => {
 		if (pinned) return;
 		cancelScheduledClose();
-		closeTimer.current = window.setTimeout(() => setOpen(false), 120);
+		closeTimer.current = window.setTimeout(() => setOpen(false), HOVER_CLOSE_DELAY_MS);
 	}, [cancelScheduledClose, pinned]);
 
-	useEffect(() => () => cancelScheduledClose(), [cancelScheduledClose]);
+	/** A hover's open waiting out its delay, and the Escape listener that can still drop it (Orca's context ring). */
+	const pendingOpen = useRef<(() => void) | null>(null);
+	const cancelPendingOpen = useCallback(() => {
+		pendingOpen.current?.();
+		pendingOpen.current = null;
+	}, []);
+	const revealAfterHover = useCallback(() => {
+		cancelPendingOpen();
+		cancelScheduledClose();
+		// The breakdown is not on screen yet, so its own Escape cannot cancel the open: a key listener does.
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") cancelPendingOpen();
+		};
+		const timer = window.setTimeout(() => {
+			pendingOpen.current = null;
+			document.removeEventListener("keydown", onKeyDown, true);
+			reveal();
+		}, HOVER_OPEN_DELAY_MS);
+		document.addEventListener("keydown", onKeyDown, true);
+		pendingOpen.current = () => {
+			window.clearTimeout(timer);
+			document.removeEventListener("keydown", onKeyDown, true);
+		};
+	}, [cancelPendingOpen, cancelScheduledClose, reveal]);
+
+	useEffect(
+		() => () => {
+			cancelScheduledClose();
+			cancelPendingOpen();
+		},
+		[cancelScheduledClose, cancelPendingOpen],
+	);
 
 	/** Focus moving on to a control outside the ring and the breakdown closes it, pinned or not (Tab out of it). */
 	const closeOnFocusOut = (event: FocusEvent<HTMLElement>) => {
@@ -245,13 +280,19 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 	return (
 		<div
 			className="relative shrink-0"
-			onMouseEnter={sheet ? undefined : reveal}
-			onMouseLeave={sheet ? undefined : scheduleClose}
+			onMouseEnter={sheet ? undefined : revealAfterHover}
+			onMouseLeave={
+				sheet
+					? undefined
+					: () => {
+							cancelPendingOpen();
+							scheduleClose();
+						}
+			}
 		>
 			<Tooltip content={label} describe={false} hidden={open}>
 				{/* controls-ok: the popover's trigger is the context ring itself; IconButton would redraw the ring at icon size */}
 				<button
-					{...(sheet ? keepFocus : {})}
 					aria-controls={mounted ? "omp-context-usage-popover" : undefined}
 					aria-expanded={open}
 					aria-haspopup="dialog"
@@ -264,7 +305,10 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 					)}
 					data-context-ring={tone}
 					onBlur={sheet ? undefined : closeOnFocusOut}
+					// A readout: a press keeps the focus where it was, in the composer (Orca's ring), on every shell.
+					onMouseDown={keepFocus.onMouseDown}
 					onClick={event => {
+						cancelPendingOpen();
 						if (sheet) {
 							if (open) dismiss();
 							else reveal();
@@ -332,8 +376,9 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 }
 
 const RING_TONE: Record<ContextTone, string> = {
-	unknown: "text-(--sc-text-muted)",
-	ok: "text-(--sc-accent)",
+	// Orca's ring takes the control's own text colour until a warning: muted at rest, lifting on hover.
+	unknown: "",
+	ok: "",
 	warning: "text-(--sc-warning)",
 	danger: "text-(--sc-danger)",
 };
@@ -345,7 +390,7 @@ const RING_TONE: Record<ContextTone, string> = {
  * motion or software compositing jumps.
  */
 function ContextRing({ percent, tone }: { percent: number | null; tone: ContextTone }) {
-	const radius = 6;
+	const radius = 7;
 	const circumference = 2 * Math.PI * radius;
 	const filled = percent === null ? 0 : (Math.min(100, Math.max(0, percent)) / 100) * circumference;
 	return (
@@ -354,16 +399,8 @@ function ContextRing({ percent, tone }: { percent: number | null; tone: ContextT
 			className={cx("omp-context-ring size-(--sc-icon-md) shrink-0 -rotate-90", RING_TONE[tone])}
 			viewBox="0 0 16 16"
 		>
-			{/* The track must read as a gauge, not a loading spinner: a solid ring under the fill. */}
-			<circle
-				cx="8"
-				cy="8"
-				fill="none"
-				r={radius}
-				stroke="var(--sc-border)"
-				strokeOpacity="0.65"
-				strokeWidth="1.75"
-			/>
+			{/* Orca's track: the arc's own colour at a quarter, so it reads as a gauge in every tone. */}
+			<circle cx="8" cy="8" fill="none" r={radius} stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
 			<circle
 				cx="8"
 				cy="8"
@@ -373,7 +410,7 @@ function ContextRing({ percent, tone }: { percent: number | null; tone: ContextT
 				stroke="currentColor"
 				strokeDasharray={`${filled} ${circumference}`}
 				strokeLinecap={filled > 0 ? "round" : "butt"}
-				strokeWidth="1.75"
+				strokeWidth="2"
 			/>
 		</svg>
 	);

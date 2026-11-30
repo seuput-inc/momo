@@ -6824,6 +6824,7 @@ of the one before it):
 - src/renderer/components/dialogs/prompt/ApprovalCard.tsx, PromptCard.tsx and common/ChoiceList.tsx (the approval card's default answer reached by the first Tab; its arguments three lines with Details), from src/renderer/src/components/native-chat/prompts/NativeChatApprovalCard.tsx, src/renderer/src/components/native-chat/prompts/NativeChatApprovalOption.tsx, src/renderer/src/components/native-chat/prompts/use-native-chat-approval-quiet-detail.ts
 - src/renderer/components/dialogs/prompt/QuestionCard.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions), from src/renderer/src/components/native-chat/prompts/use-native-chat-question-keys.ts
 - src/renderer/components/layout/composer/CompletionList.tsx (the / and @ menus: group headings, two-line rows, matches in bold text), from src/renderer/src/components/native-chat/NativeChatPickerGroupHeading.tsx, src/renderer/src/components/native-chat/NativeChatMentionOption.tsx, src/renderer/src/components/native-chat/composer/pickers/NativeChatPickerParts.tsx, src/renderer/src/components/native-chat/composer/pickers/NativeChatAutocompleteMenus.tsx
+- src/renderer/components/layout/composer/ContextUsagePopover.tsx (the context ring: its track, its colour below a warning, the delayed hover open and close, focus kept on a press), from src/renderer/src/components/native-chat/usage/NativeChatContextUsageRing.tsx
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

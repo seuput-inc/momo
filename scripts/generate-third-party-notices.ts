@@ -364,6 +364,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/composer/pickers/NativeChatAutocompleteMenus.tsx`,
 		],
 	],
+	[
+		"src/renderer/components/layout/composer/ContextUsagePopover.tsx (the context ring: its track, its colour below a warning, the delayed hover open and close, focus kept on a press)",
+		[`${ORCA_NC}/usage/NativeChatContextUsageRing.tsx`],
+	],
 ];
 
 const MIT_TEXT = [
