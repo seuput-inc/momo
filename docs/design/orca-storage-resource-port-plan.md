@@ -1,0 +1,340 @@
+# Orca storage and resource management port: plan (Phase 1)
+
+Status: plan only. No code, no build. Branch `momo/74-storage-resource-port`, from `origin/momo/58-integrated` at `182f6da`.
+
+Source: Orca (MIT, `https://github.com/stablyai/orca`, Copyright (c) 2026 Lovecast Inc.), audited at commit
+`d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f`, the pin the other port plans use. Orca's `main` was at `3531e040` on 1 Dec 2026,
+three commits past the pin (`eaccbc0b` OpenCode scanners double-indexing in the AI vault, `06da859f` a Codex reset
+confirmation's placement, `3531e040` Antigravity background commands). None of them changes storage or resource
+behaviour, so the pin stands. Every Orca path below is at the pin; every Momo path is at `182f6da`.
+
+Principle (owner): what Orca does better is absorbed, what Momo does as well or better stays, never two
+implementations of one thing. And from this task: **Momo must not end up less safe than Orca in any row that deletes or
+stops something.**
+
+Port classes: **R** runtime in the Rust core (`native/momo/crates/core`, or the shell crate where noted), **U** UI,
+**T** text and settings copy, **S** needs a service Orca operates. Sizes: S < 1 day, M a few days, L a week or more.
+
+---
+
+## 1. Inventory
+
+### 1a. Storage
+
+| # | Orca path | What it does for the user | Limits and constants | Protections | Momo equivalent | Rating | Class | Size |
+|---|---|---|---|---|---|---|---|---|
+| S1 | `src/main/workspaces/space-analysis/**`, `src/shared/workspace-disk-space/**` | Measures every workspace (worktree) on disk: total, reclaimable, the largest top-level entries, per-project summaries, a saved snapshot so the panel paints at once | `WORKSPACE_SPACE_MAX_SCANNED_ENTRIES = 100_000`, `WORKSPACE_SPACE_MAX_RETAINED_SCAN_BYTES = 64 * 1024 * 1024` (512 B per entry), `WORKSPACE_SPACE_MAX_TOP_LEVEL_ITEMS = 48`, `LOCAL_FS_CONCURRENCY = 48`, repos 2 / worktrees 3 (local 1) at once, worker `WORKER_TIMEOUT_MS = 5 * 60_000`, `IDLE_TEARDOWN_MS = 10_000`; remote hosts by `du -k -d 1` with `DU_TIMEOUT_MS = 120_000`, `DU_MAX_BUFFER_BYTES = 16 MiB`; snapshot `orca-workspace-space-analysis.json` v2 | Runs on a worker thread, cancellable; `missing` / `permission-denied` / `unavailable` / `error` per row instead of failing the scan; the main worktree's reclaimable is always 0; over-budget entries counted as skipped, not guessed | **Partial**: `crates/core/src/disk/sizes.rs` (walk, `sizes.json`, `WALK_THREADS = 4`, full walk every 7 days, 60 min deadline, blocks counted as `du -sk`, hard links once), `disk/usage.rs` (`disk.usage` breakdown, `WORKTREE_ROWS = 12`), `src/main/disk/tree-sizes.ts`. No per-entry breakdown, no per-project summary, no remote or WSL scan | Orca better | R | M |
+| S2 | `src/renderer/src/components/status-bar/workspace-storage/**` | A storage panel from the status bar: metrics, treemap, breakdown list, a sortable table of workspaces with git status badges, decision hover cards, last-visit, selection and delete | Filter query `WORKSPACE_SPACE_FILTER_QUERY_MAX_BYTES = 2 * 1024`; git refresh `GIT_STATUS_REFRESH_CONCURRENCY = 6` | Delete only through the cleanup protections (S6); main worktree and folder repos never selectable; the decision card says why a row is kept | **Missing**: `src/renderer/components/settings/DiskCareRow.tsx` shows one line ("X in use · Freed Y"), the Work tree view lists saved worktrees | Only in Orca | U, T | L |
+| S3 | `src/main/codex/history/disk-usage/**`, `src/shared/workspace-cleanup/codex-history-disk-usage.ts` | Shows how much the agent's own history (Codex `sessions`, `archived_sessions`, set-aside rollouts) takes | `MAX_ENTRIES = 4_000_000`, `WALK_BUDGET_MS = 60_000`, `WORKER_TIMEOUT_MS = WALK_BUDGET_MS + 30_000`, `IDLE_TEARDOWN_MS = 30_000` | Worker thread; read only | **Missing** for every runtime: provider CLI histories (`~/.claude/projects`, `~/.codex/sessions`, Gemini, Antigravity), omp session files, Direct API journals (`crates/core/src/agent/journal.rs`), WSL guests' copies | Only in Orca | R, U | M |
+| S4 | `src/main/ipc/workspace-cleanup/**` (scan, git evidence, merge evidence, activity, PR backfill, disconnected SSH, folder workspaces, orchestration workers) | Finds which workspaces could go and why: merged, unchanged, inactive, finished automation run, released worker; and what holds each one | Worktrees 3 / repos 2 at once; `WORKSPACE_CLEANUP_TARGET_BATCH_LIMIT = 500`; `TERMINAL_LIST_LIMIT = 10_000`; `PROVIDER_LIST_DEADLINE_MS = 5_000`; reflog tail `REFLOG_TAIL_BYTES = 8192`; `WORKSPACE_CLEANUP_IDLE_MS = 30 days`, `ARCHIVED_IDLE_MS = 7 days`; `CLASSIFIER_VERSION = 2` | 16 blockers: `main-worktree`, `folder-repo`, `pinned`, `active-workspace`, `running-terminal`, `terminal-liveness-unknown`, `dirty-editor-buffer`, `recent-visible-context`, `live-agent`, `ssh-disconnected`, `git-status-error`, `dirty-files`, `ignored-files`, `unpushed-commits` (proved with `--remotes`: a deleted remote branch is not "pushed"), `unknown-base`, `dismissed`; merged proved by ancestry or squash/rebase or a merged review containing HEAD | **Partial**: `crates/core/src/git/{branches,orphans}.rs` (landing by ancestry, then by content), `disk/facts.rs` (`disk.worktreeFiles`, `disk.inProgress`, `disk.lastActivity` with a 20 000-entry budget, `disk.processFolders`), `src/main/worktree-orphans.ts` | Orca better | R | L |
+| S5 | `src/shared/workspace-cleanup/workspace-cleanup-policy.ts`, `src/shared/rpc-contract/workspace-cleanup/*` | Lets the user choose automatic cleanup rules, globally and per project | Rules `merged`, `unchanged` (`afterDays: 1`), `inactive` (`afterDays: 30`, `action: 'archive' \| 'delete'`), `automationRuns`, `orchestrationWorkers`; **every rule `enabled: false` by default**; `keepWhen: 'any-local-files'` by default; days clamped to `1..3650`; per project `off` or `custom`; `WORKSPACE_ARCHIVE_SUPPORTED = false` | Missing or invalid fields fall back to off; project `off` turns every rule off but keeps thresholds; archive refused while unsupported | **Partial**: `src/main/disk/care.ts` fixed rules (`DISK_CARE_ARTIFACT_IDLE_DAYS = 3`, `DISK_CARE_REMOVE_IDLE_DAYS = 14`, landed worktrees), `automatic` on in packaged builds (`src/main/index.ts:2779`), no per-rule switch, no per-project override | Orca better (control); Momo has the archive Orca lacks (S7) | R, U, T | M |
+| S6 | `src/shared/workspace-cleanup/workspace-cleanup-evaluation.ts` | One decision every entry point shares: delete, archive or keep, and the one reason it is kept | `WORKSPACE_CLEANUP_RULE_GRACE_MS = 60 * 60 * 1000` | Not removable: main worktree, folder repo. Then project off, rules off, pinned, waiting, recently active (grace), then in order: active workspace, agent running, terminal running, terminal unknown, unsaved editor, uncommitted, unpushed, ignored files (when `keepWhen = any-local-files`), git unknown (unknown base, status error, SSH disconnected); **absent git evidence is never clean**; a folder workspace's worktrees go together or not at all | **Partial**: DiskCare keeps a worktree with a process inside, a half-done rebase/merge, a lock, an open tab on any device; on Windows (no `processFolders`) it keeps everything; secret check on staged files | Orca better | R | M |
+| S7 | `src/main/workspaces/cleanup/**` (runner, removal step, run history, run summary, terminal activity, unsaved editors, snapshot prune) | Runs the enabled rules unattended and reports each run | `STARTUP_DELAY_MS = 2 * 60 * 1000`, `HOURLY_MS = 60 * 60 * 1000`, `SETTINGS_DEBOUNCE_MS = 10 * 1000`; history `orca-workspace-cleanup-runs.json` v1 | Re-evaluates right before each removal; probes terminal liveness only for a would-remove verdict; **never forced** ("Git's own dirty-checkout refusal stays the last guard"); a repo `archive` script means keep (no unapproved scripts); deepest path first; stops on abort | **Partial**: DiskCare (`DISK_CARE_FIRST_DELAY_MS = 2 * 60_000`, daily, `LAUNCH_THROTTLE_MS = 20 h`, `disk/run_state.rs` `state.json`, one `disk-care` line per action), `ScratchCare` re-checks live tags before removal, removal saves work to `momo/saved/<folder>-<day>` and a private archive first (`disk/saved*.rs`) | Equal (Orca's re-check and history; Momo's save-before-remove) | R, U | M |
+| S8 | `workspace-storage/manager/**`, `shared/workspace-cleanup/{ui-state,browse-state,groups,filter-*}` | Manual cleanup: select, bulk remove, ignore a suggestion, undo ignore | Dismissal keyed by fingerprint and classifier version | Queue blockers `main-worktree`, `folder-repo`, `ssh-disconnected`; force-remove blockers `dirty-files`, `unpushed-commits`, `unknown-base` need explicit consent; a workspace with unreadable git status needs a one-shot consent per attempt (`WorkspaceCleanupUnverifiedRemovalConsent`); live agents ask for stop confirmation at deletion | **Partial**: Work tree view (`sweepLandedWorktrees`, restore saved), `components/dialogs/WorktreeCloseDialog.tsx`, Disk care's Clean up button | Orca better | U, T | M |
+| S9 | `src/cli/workspaces/workspace-cleanup*.ts`, `src/main/runtime/rpc/methods/workspaces/workspace-cleanup-*.ts` | Scripted / agent cleanup through the CLI | Same as S5–S7 | Same evaluator | **Missing** (Disk care can be asked by an agent; no cleanup tool) | Only in Orca | R | S |
+| S10 | `src/main/workspaces/cleanup/chat-history/**`, settings `deleteOrcaChatsWithWorkspace`, `deleteAgentTranscriptsWithWorkspace` (`src/shared/settings/host-owned-settings.ts`) | After a workspace is deleted, deletes its chats and the agents' transcripts too, if the user asked | **Both settings `false` by default**; sweep every `6 * 60 * 60 * 1000` ms (named `HOURLY_SWEEP_INTERVAL_MS`), `COPIES_SETTLE_MS = 30 * 1000`, `MIN_RETRY_GAP_MS = 10 * 60 * 1000`; last-cwd reads `MAX_SCAN_BYTES = 16 MiB`, Codex `MAX_UNPACKED_BYTES = 64 MiB`, `COMPANION_FILE_LIMIT = 2000`, `MAX_LINK_HOPS = 8`, folder `SETTLED_MS = 2000` | Off unless chosen; only a chat whose **last** cwd is in a folder that is gone; idle at least the 60 min grace; `shouldDelete` asked again right before each unlink and `stillGone` nearest the unlink; WSL UNC paths parsed, not guessed | **Missing**. Momo never deletes a session except when the person deletes it (`crates/core/src/sessions/deleted.rs` tombstones) | Only in Orca | R, U, T | M |
+| S11 | `src/main/codex/history/cleanup/**`, `codex/history/shared-store/codex-account-history-cleanup-manifest*.ts` | Deletes a Codex rollout for good, under every name it has, safely | `UNFINISHED_HEADER_GRACE_MS = 10 * 60 * 1000`, `SESSION_META_MAX_BYTES = 16 MiB`, `HEAD_BYTES = 64 KiB`, `RELISTS_PER_SWEEP = 25`, stamp slack 2000 / 100 ms | Writer lock proof (`thread-writer-locks/<id>.lock`; "Codex versions that keep no locks give no such proof, so their rollouts are kept"); a forked rollout's parent stays while a fork reads it; protected roots (the user's import folder) by `dev:ino` identity, a WSL root stands for its whole distro and is never read | **Missing** | Only in Orca | R | M |
+| S12 | `src/main/automations/terminal-retention/**` | Keeps a scheduled run's terminal around for review, then lets it go | `RUN_TERMINAL_GRACE_MS = 10 * 60_000`, `RUN_TERMINALS_KEPT_PER_AUTOMATION = 3` | A run blocked on hook review is kept | **Partial**: `crates/core/src/schedules/` (`schedules.prune`, run log); a run is an omp session, its tab closes by the agent-control rules | Equal | R | S |
+| S13 | `src/main/runtime/orchestration/db/maintenance/{settled-run-retention,settled-chat-output-copy-prune}.ts` | Old orchestration rows and copied chat output do not grow forever | `RETENTION_AGE = '-24 hours'`; `PAGE_ROWS = 32`, `REWRITES_PER_PAGE = 4` | Only settled runs | **Partial**: `crates/core/src/agentctl/journal/` (call journal, outboxes, pending cleanups, session fates) | Equal | R | S |
+| S14 | `src/main/ai-vault-search/session-search-retention-policy.ts`, `storage/session-search-retention-delete.ts`, `storage/session-search-tool-purge.ts` | Bounds the search index (by transcript age) and gives its pages back | `historyDays` default `null` (all), max `3_650`; `RETENTION_DELETE_ROWS_PER_STEP = 256`, `RECLAIM_PAGES_PER_STEP = 2000`, `RECLAIM_FREE_PAGE_SHARE = 0.25`, `COMPACTION_REST_PER_WORK = 3` | Deletes index rows only, never transcripts | **Not needed**: `crates/core/src/sessions/search.rs` reads session files in place; no index database to retain | Momo better | R | S |
+| S15 | `src/main/artifacts/artifact-share-record-retention.ts` | Shared-artifact records stay bounded | `MAX_ARTIFACT_SHARE_RECORDS = 10_000` | Records only, newest kept | **Partial**: `crates/core/src/archive.rs` (session ZIP receipts on disk), `web/{blobs,uploads}.rs` | Orca better | R | S |
+| S16 | `src/main/browser/routing/partitions/browser-route-partition-retention.ts`, `browser/client-hosts/commands/browser-command-retention.ts`, `browser/extensions/profile-storage/browser-extension-profile-document-sweeps.ts` | Browser profile partitions and extension storage are swept when no owner keeps them | Probe set per owner | A partition any owner (paired route, direct SSH) retains is kept | **Missing**; Momo's Preview has one profile and no extensions, so nothing to sweep today | Only in Orca | R | S |
+| S17 | `src/main/native-chat/agent-session-attachments/agent-session-attachment-sweep.ts`, `runtime/agent-session/installation/structured-agent-session-attachment-sweep.ts`, `src/main/bots/bot-item-attachment-retention.ts` | Half-uploaded and never-sent attachments do not pile up | `ABANDONED_PART_MAX_AGE_MS = 60 * 60 * 1000`, `UNCLAIMED_ATTACHMENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000` | An unreadable store reads as unknown and nothing is removed; pending bot uploads kept | **Partial**: `crates/core/src/web/uploads.rs`, `draft_pictures.rs`, `repo_images` | Orca better | R | S |
+| S18 | `src/main/native-chat/conversation-files/{native-chat-scratch-folder,native-chat-visuals-sweep}.ts`, `src/main/runtime/files/chat-scratch-file-root.ts` | Per-chat scratch folders and inline visuals are removed once their chat is gone | `chat-scratch/<32 hex>`; `MAX_REMOVALS_PER_RUN = 200`, `YIELD_EVERY = 32`, first sweep 2 min, then every 6 h | Scratch kept for every retained chat regardless of age; a roster that cannot be read stops the sweep; legacy `.expired` folders restored | **Exists**: `crates/core/src/disk/scratch.rs`, `src/main/session-scratch.ts`, `src/main/disk/scratch.ts` (idle 3 days, no tab on its tag, no process carrying it, refuses when the process list is unknown, keeps files a reply links) | Momo better | R | S |
+| S19 | `src/main/pty/history/{terminal-history-gc,terminal-history-session-folder-gc,history-gc-worktree-ids}.ts`, `daemon/history/restoration/terminal-history-restorable-retention.ts` | Saved terminal scrollback of deleted workspaces is removed | `GC_MIN_AGE_MS = 5 * 60 * 1000`, `HISTORY_GC_SCAN_CONCURRENCY = 16`, `HISTORY_GC_YIELD_EVERY = 32`, `MAX_RESTORABLE_TERMINAL_HISTORY_SESSIONS = 10_000` | History newer than the live-worktree snapshot is protected | **Partial**: `crates/core/src/termhistory.rs` removes a closed terminal's file; nothing collects files of a session that was deleted or a worktree that is gone | Orca better | R | S |
+| S20 | `src/main/persistence/profile-state/backup/profile-state-backup-rotation.ts` | A few backups of the app state, rotated | `BACKUP_COUNT = 5`, `BACKUP_INTERVAL_MS = 60 * 60 * 1000`, `BACKUP_RETRY_MS = 60 * 1000` | Rotation keeps the newest 5 | **Missing** (prefs written atomically, no backups) | Only in Orca | R | S |
+| S21 | `src/main/observability/bounded-log-file-writer.ts` | Logs cannot fill the disk or memory | `DEFAULT_MAX_QUEUED_CHARS = 1024 * 1024`, files `0o600` | Drops when the queue is full | **Exists**: `src/main/runtime-log-core.ts` (`MAX_LOG_BYTES = 4 MiB`, field caps, repeat window), `crates/core/src/logs/`; omp's own logs pruned by stock | Equal | R | S |
+| S22 | `ipc/runtime-transfers/runtime-upload-temp-sweep.ts`, `plugins/installation/plugin-git-temp-sweep.ts`, `usage/scan-worker/usage-scan-worker-cache-cleanup.ts`, `speech/speech-model-download-cleanup.ts`, `workspaces/creation/preparation/worktree-create-preparation-stale-cleanup.ts` | Temporary files of uploads, plugin clones, downloads and half-made worktrees are swept | Upload sweep 2 attempts, 250 ms settle; plugin temp `orca-plugin-(git\|ls-remote)-XXXXXX` older than `60 * 60 * 1000`, first sweep after `30_000` | Strict name patterns; age floor | **Partial**: `disk/cache_policy.rs` + `cache.rs` (Bun and npm caches, bounded, never while a process needs them), HTTP cache past `HTTP_CACHE_MAX_BYTES = 256 MiB`, generated check inputs; no sweep of Momo's own temp prefixes | Equal | R | S |
+| S23 | `src/main/managed-server/install/*-gc*.ts`, `managed-server/lifecycle/orcad-managed-version-gc.ts`, `orcad/artifact-slots/orcad-artifact-cache-retention.ts` | Old copies of Orca's server installed on remote hosts are collected | Tombstones, transaction pins, claim files | A version a transaction pins is kept | **Not applicable**: Momo installs nothing on a remote host; a paired computer runs its own Momo (`crates/core/src/remote/`) | Only in Orca | R | S |
+| S24 | `src/main/git/worktrees/removal/worktree-prune-guard.ts`, `workspaces/removal/local-orphaned-worktree-cleanup.ts`, `ipc/worktrees/removal/preserved-branch-cleanup.ts` | `git worktree prune` from Windows never drops a WSL worktree's metadata (and back); orphaned worktree folders and kept branches are tidied | One lock-prune-unlock per repo at a time; `PRUNE_GUARD_LOCK_REASON` marks only its own locks | Locks foreign (Windows vs WSL) entries during prune; never removes a user's own lock | **Partial**: `crates/core/src/git/orphans.rs`, `worktree-orphans.ts`; no prune guard although Momo runs WSL hosts | Orca better | R | S |
+| S25 | `src/main/uninstall/orca-uninstall-cleanup.ts` | Uninstall leaves nothing behind that the user did not make | Fixed list of app-owned paths | App-owned paths only | **Missing** | Only in Orca | R | S |
+| S26 | `src/main/orca-profiles/cloud-auth/profile-artifact-cloud-cleanup.ts`, `runtime/mobile-cloud-relay/origin-lifecycle/relay-control-rotation.ts` | Cleans artifacts kept in Orca's cloud | Orca service | Orca account | **Not applicable**: Momo has no cloud store; the phone reaches the computer over Tailscale | Only in Orca | S | S |
+
+### 1b. Resources (memory and processes)
+
+| # | Orca path | What it does for the user | Limits and constants | Protections | Momo equivalent | Rating | Class | Size |
+|---|---|---|---|---|---|---|---|---|
+| P1 | `src/main/memory/{collector,process-index,host-process-index,pty-process-trees,pty-registry,agent-process-registry}.ts` | One snapshot of what every terminal, chat and the app itself use | Coalesced in-flight sweep; `PS_EXEC_TIMEOUT_MS = 5_000`, `PS_MAX_BUFFER = 10 MiB`, `READLINK_TIMEOUT_MS = 1_000`, `MAX_EXECUTABLE_NAME_CHARS = 64` | A reused parent PID is ruled out by start order; unclaimed rows go to "Unattributed terminals" | **Exists**: `crates/core/src/memory/mod.rs` (`memory.reading`, `memory.watchProcesses`), `procs/mod.rs` (`procs.list`), `procs/accounting.rs` (`procs.sessionFootprints`), `src/main/session-processes.ts`. Attribution by an environment tag (`OMP_GUI_SESSION_TAG`) that survives re-parenting, which a PID tree does not | Momo better | R | S |
+| P2 | `src/main/memory/{darwin-process-footprint,windows-process-resource-collector,windows-process-sample-parsing,process-memory-metric,host-memory}.ts` | Accurate per-process memory on each OS | macOS helper `orca-process-footprint`, `DARWIN_FOOTPRINT_REFRESH_MS = 10_000`; Windows typeperf/CIM `CPU_MIN_SAMPLE_MS = 250`, `CPU_STALE_AFTER_MS = 10_000`, `CIM_RETRY_AFTER_MS = 30_000`, `TYPEPERF_MAX_INSTANCES = 4_096`; metric `working-set` on Windows, `rss` elsewhere | Failed readings degrade to none, never to pressure | **Exists**: `crates/core/src/sys.rs` (`proc_pid_rusage` `phys_footprint` in-process on macOS; Toolhelp32 + `K32GetProcessMemoryInfo` + `GetProcessTimes` + PDH on Windows, no WMI, no PowerShell) | Momo better | R | S |
+| P3 | `src/main/memory/{workspace-memory-series,memory-snapshot-buckets}.ts` | Memory per workspace and per chat, with a short history line | `HISTORY_CAPACITY = 60`, `HISTORY_STALE_MS = 10 * 60 * 1000` | In memory only | **Missing**: Momo groups by session only; no workspace bucket, no history | Orca better | R, U | M |
+| P4 | `src/main/memory/system-memory-pressure.ts` | Decides when memory is short | Available physical KiB: Windows moderate 1000 MiB / critical 400 MiB, macOS 1200 / 800 MiB, Linux as Windows | Unknown platform or failed read is never pressure | **Exists** (other thresholds): Windows warn/critical under 10 % / 5 % of RAM; macOS `kern.memorystatus_vm_pressure_level`; `RESERVE_FRACTION = 0.15` in `src/main/idle-release.ts` | Equal | R | S |
+| P5 | `src/main/memory/{electron-app-metrics,browser-renderer-pids,local-daemon-pid,verified-local-folder-workspaces}.ts` | The app's own processes (renderers, GPU, daemon) shown as the app's, not "other" | — | Verified PIDs only | **Partial**: the `memory short` record names "Momo" for processes under main; WebView2 / WKWebView and the Tauri shell are not split out | Orca better | R | S |
+| P6 | `src/main/memory/{main-memory-spike-capture,main-allocation-sampler}.ts` | Captures what the app was doing when its own memory jumped | `MAIN_MEMORY_SPIKE_RISE_MB = 300` within `2 * 60_000`, at most every `60 * 60_000`; sampling `512 KiB`, top 20 stacks | Opt-in env for sampling | **Exists**: `MainRiseClock`, the `memory short` record every `RECORD_EVERY_MS` (5 min) with the top 8 processes and 6 sessions (`procs/pressure_record`) | Equal | R | S |
+| P7 | `src/renderer/src/components/status-bar/resources/{ResourceUsageStatusSegment,popover/**,inventory/**,workspace-attribution/**}` | A status-bar item for CPU and memory; its popover groups usage by project and workspace, then chats, terminals and the app | `POLL_MS = 2_000` only while open; inventory `COOLDOWN_MS = 100`, `OUTDATED_RETRY_LIMIT = 3` | Rows from a paired host carry a host notice; stale rows marked | **Partial**: All sessions › Resources (`components/board/ResourcesView.tsx`, read every 5 s while shown); the status bar's memory item "waits for its slice" (`.omp/rules/settings-layout-look.md` › Status bar) | Orca better | U, T | M |
+| P8 | `resources/pty/**`, `popover/resource-usage-kill-dialog.tsx`, `session-actions/**` | Each terminal (PTY) with its process tree, details and a kill button behind a confirm | `MAX_CONCURRENT_TERMINATIONS = 4`, `COMPLETION_FLUSH_MS = 50` | Confirm dialog, not closable while killing; failure keeps the last-observed rows ("The terminal could not be ended") | **Partial**: Resources › **Stop** per process (`procs.end` with the session's tag; never the omp, stock's workers kept by `keepArg`) and **Give back now** | Orca better | R, U | M |
+| P9 | `src/main/runtime/terminal/stop/project-terminal-stop.ts`, "Kill all sessions…" | Ends every terminal session and its agents at once, including ones with no tab | `PROJECT_INVENTORY_REFRESH_BUDGET_MS = 3_000`, `PROJECT_CHAT_CLOSE_FLOOR_MS = 3_000` | Confirm with "Ends every terminal session and its agents, including ones with no open tab. Unsaved work is lost." | **Missing** | Only in Orca | R, U, T | M |
+| P10 | `src/main/runtime/terminal/stop/**` (worktree terminal sleep, stop targets, resume records, intentional stops, update admission) | Puts a workspace's terminals to sleep and brings their agents back on resume | `WORKTREE_TERMINAL_SLEEP_TIMEOUT_MS = 12_000`, post-stop liveness retry 100 ms | Stops proven by liveness re-check; intentional stops recorded so they are not read as crashes; resume record per pane | **Partial**: a tab's omp sleeps (`SidecarManager.sleep`, `asleep`) and wakes on its session file; side-panel terminals end with their tab, scrollback kept (`termhistory.rs`) | Orca better | R | M |
+| P11 | `src/main/runtime/workspaces/sleep/**`, `ipc/worktrees/sleep/register-worktree-sleep-handlers.ts`, `rpc/methods/workspaces/worktree-sleep-method.ts` | "Sleep workspace": one action stops a workspace's terminals and chats, on this or a paired host, and wakes them later | `CHAT_STOP_TIMEOUT_MS = 120_000`; remote verify 8 × 250 ms, `LEGACY_SLEEP_TIMEOUT_MS = 15_000`, RPC 5 s | Lost contact is "unconfirmed" and pauses the workspace's queue; a refusal is a plain failure; each host stops only its own chats | **Missing** as a manual action; sleeping rows exist (`SidebarSleeping.tsx`) | Only in Orca | R, U, T | M |
+| P12 | `src/main/agent-hooks/server/server-pane-sleep.ts`, `agent-hooks/identity/sleeping-agent-records.ts`, `runtime/session-lifecycle/projection/{pane-sleeping-record,sleep-record-pane-claim}.ts` | A sleeping agent keeps a record so it resumes the same conversation | Records by provider session id | On Windows a distro-less WSL record of the same conversation reads as native, never the reverse | **Exists**: `crates/core/src/memory/hibernate.rs` resumable registry (`sessionPath`, `cwd`, `hibernatedAtMs`), `AgentAdapter::hibernate`/`resume` for all backends (`docs/architecture/multi-agent-runtime.md`) | Equal | R | S |
+| P13 | `src/main/native-chat/agent-session-wire/termination/structured-agent-session-{idle-sweep,eviction,workspace-sleep*}.ts`, `src/shared/native-chat/settings/native-chat-idle-stop.ts` | A chat idle for N minutes has its agent process stopped; the conversation stays and resumes on the next send | Sweep every `5 * 60_000`; **`DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES = 30`**, choices 15, 30, 60, 120, 240, 480, 1440, Never; `SNAPSHOT_DRAIN_TIMEOUT_MS = 1_000` | Owed work checked first (turn, child, dispatch, held send, prompt); exit proven before routes are released; journal kept | **Partial**: `crates/core/src/memory/hibernate.rs` (`DEFAULT_PROACTIVE_QUIET_MS = 15 min`, `PRESSURE_QUIET_MS = 5 min`, `CRITICAL_QUIET_MS = 60 s`, `MAX_RESIDENT_TABS = 6`, `COOLDOWN_MS = 60 s`, evictions 1 / 3). `src/main/memory-watch.ts` calls `memory.hibernateEvaluate` every sample and configures only `pressureQuietMs`; the policy is `#[serde(default)]`, so the **15 min proactive window and the 6-tab cap are live by default**, while `.omp/rules/control-tools.md` › Memory and idle release still says a tab is released only while memory is short (`idle-release.ts` is the fallback when the core method is absent). No user setting | Orca better (a user setting); Momo's engine kept | R, U, T | S |
+| P14 | `src/main/codex/app-server/shared-servers/codex-shared-server-memory-ceiling.ts` | A shared Codex server that grows too large takes no new chats and ends once its chats leave | `CODEX_SHARED_SERVER_MEMORY_CEILING_BYTES = 1.5 GiB`, sampled at most every `60_000` ms on a join, no timer | Drains, never kills a server with chats | **Not needed now**: Momo starts one `codex app-server` per session (`agent/backends/codex_cli.rs`), which idle hibernation already ends; becomes needed if app-servers are pooled | Only in Orca | R | S |
+| P15 | `src/main/runtime/orchestration/{db/worker-terminal/worker-terminal-auto-release,terminal-authority/release/**}.ts` | A finished worker's terminal closes by itself after a grace period | `WORKER_AUTO_CLOSE_GRACE_MS = 2 * 60_000` | Armed once per dispatch; yields when the agent works again (countdown restarts); a terminal the user kept is never released | **Exists**: agent-control auto-close (`crates/core/src/agentctl/rules/`, `session-fates`, `pending-cleanups`), "an agent's child closes by itself" | Equal | R | S |
+| P16 | `src/packages/process-host/src/{process-tree-termination,posix-group-termination,windows-tree-kill,retryable-process-exit-proof}.ts` | Ending a process ends its whole tree | `PROCESS_EXIT_GRACE_MS = 2_000`, probe 25 ms; Windows `WINDOWS_TASKKILL_WAIT_MS = 5_000`, `DEADLINE_MS = 30_000`, `AFTER_ROOT_EXIT_MS = 2_000` | SIGTERM before SIGKILL; exit proved before reporting | **Exists**: `crates/core/src/supervise.rs` (Windows job objects, `CREATE_SUSPENDED` then join, no taskkill), `procs.end` (`ROUNDS = 5`, grace then forced, `PROTECTED = [0, 1, 4]`) | Momo better | R | S |
+| P17 | `process-host/src/process-tree-kill-gate.ts`, `pty/process-retirement/{own-chromium-tree-kill-guard,orca-chromium-process-pids}.ts` | A PID-walk kill can never reach the app's own renderer processes | `UNREADABLE_METRICS_COALESCE_MS = 60_000` | Refusal forbids the PID walk; the root is still killed by its handle | **Exists**: `procs.end` reports and skips `own`; tags never carried by the shell's processes | Equal | R | S |
+| P18 | `src/main/pty/process-retirement/**` | A closed terminal's background jobs do not survive it, but a shell's deliberate jobs do | `DESCENDANT_KILL_GRACE_MS = 2_000`, `DESCENDANT_KILL_VERIFY_MS = 3_500`, snapshot `1_000` ms / 32 MiB, Windows root identity `3_000` ms, `MAX_ANCESTOR_HOPS = 4`, `MAX_WATCHES_PER_PTY = 4` | Fresh process table, foreground group, shell job preservation, root identity check | **Partial**: terminals worker (stock) plus session tags; a terminal's descendants end with the session's tag sweep, not per terminal | Orca better | R | M |
+| P19 | `provider-process/{provider-group-orphan-guard,direct-provider-group-reap}.ts`, `browser/agent-browser/session-lifecycle/agent-browser-orphan-sweep.ts`, `runtime/terminal/adoption/**`, `agent-hooks/observations/restored-status-dead-terminal-sweep.ts`, `ssh/system-transport/forwarding/system-ssh-orphaned-forward.ts`, `macos-permissions/macos-tcc-log-stream-orphans.ts` | Leftover processes from a crash or a closed session are found and ended | Agent browser sweep `5_000` ms, 256 KiB; identity reread past the start second | Unreadable or reused identities authorize no kill; only the profile's own socket dir | **Exists**: omp pid ledger (`crates/core/src/omp/`, stops leftover omps at launch), session tags swept at launch and tab close (`session-processes.ts`, `END_GRACE_MS = 5_000`) | Momo better | R | S |
+| P20 | `codex/structured/items/codex-item-stream-retention.ts`, `native-chat/retention/subscriber-live-text-cap.ts`, `agent-session-wire/publication/**/agent-session-bounded-*.ts`, `journal-queue-retention.ts`, `provider-relay-ended-retention.ts`, `agent-session-claim-key-retention.ts`, `browser-screencast-ghost-subscriber-eviction.ts` | Long sessions do not grow memory without bound | `CHAT_LIVE_TEXT_SUBSCRIBER_BYTES = 8 * 2 ** 20`; ended relays `24 h`, cap-stopped `7 × 24 h` | Bounded queues drop the oldest, never the latest | **Partial**: open items B4–B6 of `docs/perf/orca-parity-optimization.md` (unbounded MPSC channels, `Held.frames`, renderer stores kept for hidden tabs) | Orca better | R, U | L |
+| P21 | `src/main/browser/guest-lifecycle/browser-page-{idle-discard,idle-episode,memory,memory-state,partition-presence}.ts`, `browser-memory-saver-settings-sync.ts`, `client-pages/lifecycle/browser-client-page-memory-saver.ts`, `src/shared/browser/guest-lifecycle/browser-memory-saver.ts` | Memory Saver: a browser page hidden for hours is freed and reloads when shown | `DEFAULT_BROWSER_MEMORY_SAVER_HOURS = 4`, `MIN = 1`, `MAX = 168` (awake hours); at most 4 frees pending | Protected pages are never freed: edits, a POST, audio, capture, devtools or debugger, picture-in-picture, PDF, notifications, background activity, observer, held; the clock counts only awake time | **Missing**: Momo's Preview (`src/main/preview/host.ts`) keeps every page alive until its tab closes | Only in Orca | R, U, T | M |
+| P22 | `src/main/browser/guest-lifecycle/browser-page-urgent-discard.ts` | Under critical memory pressure, frees the oldest page hidden for 10 minutes | `URGENT_HIDDEN_MS = 10 * 60_000`; one page per memory sample | Same protections as P21; only while Memory Saver is on and the machine awake; a refused page waits until it is hidden again | **Missing** | Only in Orca | R | S |
+| P23 | `src/main/memory/memory-snapshot-paired-reply.ts`, `popover/resource-usage-host-notice-row.tsx`, `runtime/workspaces/sleep/remote-workspace-terminal-sleep.ts` | Usage of paired hosts in the same popover, with a notice when a host cannot answer | — | A host that cannot answer shows a notice, never zero | **Exists**: a paired computer's Resources page shows its sessions (the channels pass) | Equal | U | S |
+| P24 | `src/main/power/{macos-system-sleep-assertion,linux-lid-sleep-assertion}.ts`, `ssh/connection/ssh-host-sleep-hold.ts`, `ipc/ssh/ssh-host-sleep-reconnect.ts`, `hang-watchdog/hang-sleep-association.ts` | The machine stays awake while agents work; reconnects after sleep | — | Released when work ends | **Exists**: `crates/core/src/keepawake.rs`, `keepawake/battery.rs`, `clock.rs`, remote devices reconnect (`remote/devices/`) | Momo better | R | S |
+| P25 | `src/main/memory/{host-malloc-tunables,host-malloc-tunables-claim}.ts` | Lower memory for Orca's Node host on Linux | `HOST_MALLOC_TUNABLES = 'glibc.malloc.mmap_threshold=16384'` | Opt-out env | **Not applicable**: Momo's core is Rust; omp is Bun | Only in Orca | R | S |
+| P26 | `src/main/memory/hydrate-local-pty-registry.ts` | Rebuilds terminal ownership at boot so attribution is right before the first sample | `LOCAL_PTY_REGISTRY_BOOT_HYDRATION_DEADLINE_MS = 5_000`, git enumeration 4 at once | Deadline-bound | **Not needed**: tags are in each process's environment from its start | Momo better | R | S |
+
+### 1c. Counts
+
+| Rating | Storage | Resources | Total |
+|---|---|---|---|
+| Orca better | 9 (S1, S4, S5, S6, S8, S15, S17, S19, S24) | 8 (P3, P5, P7, P8, P10, P13, P18, P20) | **17** |
+| Only in Orca | 10 (S2, S3, S9, S10, S11, S16, S20, S23, S25, S26) | 6 (P9, P11, P14, P21, P22, P25) | **16** |
+| Equal | 5 (S7, S12, S13, S21, S22) | 6 (P4, P6, P12, P15, P17, P23) | **11** |
+| Momo better | 2 (S14, S18) | 6 (P1, P2, P16, P19, P24, P26) | **8** |
+| Rows | 26 | 26 | **52** |
+
+Classes (a row can have several): **R 47**, **U 15**, **T 9**, **S 1** (S26, not ported).
+
+Not ported at all (no Momo need, recorded so nothing is silently skipped): S14, S16 (until Preview has profiles or
+extensions), S23, S26, P14 (until app-servers are pooled), P25, P26.
+
+### 1d. Momo-only, kept as is
+
+Orca has none of these; the port must not displace them: the low-disk notice (`disk/low_space.rs`, under 10 GiB, once a
+day), regenerable build output and dependency drop of idle worktrees (`disk/regenerable.rs`, 273 captured scenarios),
+saved worktrees with a private archive and restore (`disk/saved*.rs`), tool cache bounds (`disk/cache_policy.rs`), the
+HTTP cache bound, session process tags and the launch sweep, the `memory short` record, agent processes at lower
+priority (`sidecar/process.rs`, nice +10 / BELOW_NORMAL), the waste guards and the gh quota guard
+(`.omp/rules/waste-guards.md`), keep-awake.
+
+---
+
+## 2. Safety table: everything that deletes or stops
+
+Default column: what Orca ships, then what Momo ships today, then the plan. "Off" means nothing happens until the
+user turns it on. Rule: the plan's column is never weaker than Orca's in any cell.
+
+| # | What is deleted or stopped | Default (Orca / Momo now / plan) | Protections that block it (plan = union of both) | User sees before / after | Reversible |
+|---|---|---|---|---|---|
+| D1 | A workspace (linked worktree folder) by an automatic rule | Orca: **every rule off**. Momo now: **on** in packaged builds, landed worktrees and ones idle 14 days, after saving. Plan: Orca's rule model, **off by default** unless the owner decides otherwise (decision O1); the action is always Momo's save-then-remove | Main worktree; folder repo; pinned; project rule off; 60 min grace since last activity; active/visible workspace; running agent; running terminal; terminal liveness unknown; unsaved editor buffer; uncommitted files; unpushed commits (proved against remotes); ignored files such as `.env` when `keepWhen = any-local-files` (default); unknown git state or base; host disconnected (SSH, WSL distro stopped, paired device offline); half-done rebase or merge; git lock; a process working inside (and on Windows, where that cannot be read, keep); open tab on any device; repo `archive` script present; folder workspace sibling held; re-evaluated right before removal; never forced | Before: the rule's waiting countdown in the storage panel ("deletes in N days"). After: a run summary (removed, kept with cause, failed) in the panel and a `disk-care` log line | Yes: Momo saves uncommitted and untracked work to `momo/saved/<folder>-<day>` and a private archive first; restore from the Work tree view. Orca's delete is not reversible beyond the kept branch, so the plan is safer than Orca |
+| D2 | A workspace removed by hand (single or bulk) | Orca and plan: only on the user's click | All of D1's checks shown as the reason a row is kept; main, folder repo and disconnected host cannot be queued; dirty files, unpushed commits and unknown base need an explicit force consent; unreadable git status needs a one-shot consent for that attempt; a live agent asks to stop first | Before: a confirm naming what is at risk (files, commits, `.env`-style ignored files). After: the row leaves, "Saved to …" with Restore | Yes (save first, as D1), including the forced case |
+| D3 | A merged branch after its workspace goes | Orca: merged branches deleted, unmerged kept. Momo now: branch kept. Plan: keep Momo's (branch kept) unless the user asks | Only merged proved by ancestry or content; unmerged always kept | Branch named in the run summary | Kept, so nothing to reverse |
+| D4 | Build output and dependencies inside an idle worktree (Momo only) | Momo now: automatic, 3 days idle. Plan: unchanged, shown as its own rule in the policy UI (decision O1b) | Only entries the regenerable rule table proves a tool makes again; never tracked or untracked source; main checkout never; a process inside, an open tab, or Windows' unknown process folders keep it | Before: listed as "reclaimable" in the storage panel. After: freed bytes in the run summary | Regenerated by the project's own install/build |
+| D5 | Chats and agent transcripts of a deleted workspace | Orca: **off** (`deleteOrcaChatsWithWorkspace = false`, `deleteAgentTranscriptsWithWorkspace = false`). Momo now: never. Plan: **off**, two separate switches | Setting on; the chat's last cwd is inside a folder that is gone; idle at least 60 min; re-checked right before each unlink; a session another device shows is kept; goes through Momo's tombstones (`sessions/deleted.rs`) so nothing restores it as a half-deleted tab; WSL paths parsed, a distro not reachable reads as unknown and keeps | Before: the switch's copy says "deleted for good". After: count in the run summary | **No** (Orca deletes for good). Plan option: move to a Momo trash folder for 30 days first (decision O2) |
+| D6 | Codex rollout files | Orca: only through D5's switch. Plan: same, Codex only at first | Writer lock proof (no lock support ⇒ keep); forked parent kept; protected roots by identity; unfinished header grace 10 min; WSL root never read | As D5 | No (as D5) |
+| D7 | Scratch folders and inline visuals of closed sessions | Orca and Momo: automatic. Plan: keep Momo's | Session gone or idle 3 days with no tab and no process carrying its tag; process list unknown ⇒ refuse; files a reply links kept | Freed bytes in Disk care's line | No, but only files no open session can show |
+| D8 | Abandoned and unclaimed attachments | Orca: automatic (1 h abandoned parts, 7 days unclaimed). Plan: same | Unreadable store ⇒ nothing removed; pending bot uploads kept | Nothing (no user-made file) | No; never sent |
+| D9 | Terminal history files of deleted sessions or gone worktrees | Orca: automatic. Plan: same | Newer than 5 min or newer than the live snapshot kept | Nothing | No (scrollback only) |
+| D10 | Tool caches and the HTTP cache (Momo only) | Momo: automatic past bounds. Plan: unchanged | Never while a process that needs the cache runs; fixed lookup and clear commands only | Freed bytes | Re-downloaded |
+| D11 | Old orchestration rows, run terminals of automations, backups and logs | Orca: automatic (24 h, keep 3 per automation, 5 backups). Plan: same | Unsettled runs, runs blocked on review, the newest N kept | Nothing | No (records only) |
+| D12 | Temp files under app-owned prefixes | Orca: automatic. Plan: same | Exact name pattern and age floor (1 h) | Nothing | No (temp only) |
+| D13 | One process (Stop in Resources) | Manual | The session's tag must match; never the omp (closing the tab ends it); stock's workers kept; pid + start time checked; protected pids 0, 1, 4; own processes never | Before: row with name, MB, age. After: row gone or "left" with reason | No |
+| D14 | One chat's agent or one terminal (kill from the popover) | Orca: manual with confirm. Plan: same | Confirm dialog naming unsaved work; at most 4 terminations at once; tree ended by job object / process group, root by handle | Before: confirm. After: row gone; failure keeps last rows and says so | Chat: yes, the conversation resumes on next send. Terminal: no |
+| D15 | Every session at once ("Kill all sessions…") | Orca: manual, confirm. Plan: same, desktop and phone only with confirm (decision O5) | Confirm with Orca's text; agents' conversations kept; inventory refreshed first (3 s budget) | Confirm, then a count of what ended | Chats resume; terminals do not |
+| D16 | A workspace's terminals and chats ("Sleep workspace") | Orca: manual. Plan: manual | Each host stops only its own; lost contact ⇒ unconfirmed and the queue pauses; resume records written before stop | Row shows sleeping; wake by opening | Yes (resume) |
+| D17 | An idle agent process (idle stop / hibernation) | Orca: **on, 30 min**. Momo now: **on, 15 min** quiet and hidden, plus a 6-resident-tab cap (2 min quiet) and the pressure tiers (5 min, 1 min critical), although the written rule says pressure only. Plan: Momo's engine and checks, a setting with Orca's choices; default per decision O3 | Owed work (turn, compaction, ask, draft, retry, continuation, sign-in, pending restart); shown in any window, split pane or device; a child process alive (job, daemon, MCP server, eval worker); stock `isSettled`; checked twice | Row shows asleep; first message waits for ready | Yes (resume on the session file / resume handle) |
+| D18 | A finished worker's terminal (auto-release) | Orca and Momo: on, 2 min grace | Yields when the agent works again; a kept terminal never released | Worker card shows released | No (terminal), conversation kept |
+| D19 | A hidden Preview page (Memory Saver, urgent discard) | Orca: **on, 4 h** awake hidden; urgent under critical pressure after 10 min hidden. Plan: per decision O4 | Edits, POST, audio, capture, devtools/debugger, picture-in-picture, PDF, notifications, background activity, observer, held; awake time only; at most 4 pending | Page reloads when shown, with a "freed to save memory" note | Yes (reload; form state can be lost, hence the edits/POST protections) |
+| D20 | Leftover processes at launch (orphan sweeps) | Orca and Momo: automatic | Only processes proven ours (tag, pid ledger with start time); unreadable or reused identity ⇒ no kill | One log line | No |
+
+---
+
+## 3. Conflicts with what Momo already has
+
+| # | Area | Decision | Reason |
+|---|---|---|---|
+| C1 | Disk care's automatic worktree removal (`src/main/disk/care.ts`) vs Orca's off-by-default rules | **Merge**: Orca's policy model, evaluator and runner; Momo's save-then-remove as the action, its regenerable drop as one more rule | Orca is safer on consent, Momo on reversibility; the plan keeps both. The default is the owner's (O1) |
+| C2 | `memory/hibernate.rs` + `idle-release.ts` vs Orca's chat idle stop | **Keep Momo's engine**, add Orca's setting (choices incl. Never) feeding `proactiveQuietMs`; retire `idle-release.ts`'s duplicate pick once the core method is always present | Momo's tiers and checks are stronger; Orca gives the user the control; today two pickers exist (core and TypeScript fallback) |
+| C3 | Memory pressure thresholds (Momo 10 % / 5 % of RAM vs Orca's Chromium MiB levels) | **Keep Momo's** | One reading for idle release, the record and urgent discard; avoids two "memory short" answers |
+| C4 | Collectors (`sys.rs` vs typeperf/CIM and the macOS helper) | **Keep Momo's** | Native, no PowerShell, measured 90 ms for 608 processes |
+| C5 | Resources page (`ResourcesView.tsx`) vs Orca's status-bar popover | **Merge**: one row model and one row component; the status bar popover is the entry, the board tab shows the same component full height | Never two implementations |
+| C6 | "Give back now" vs Orca's per-chat sleep | **Keep Momo's** rule (`canGiveBack`), Orca's words for the button where they are clearer | Same action |
+| C7 | Scratch care vs Orca's chat-scratch sweep | **Keep Momo's** | Stronger checks (tags, process list) |
+| C8 | Waste guards and gh guard | **Keep**; no overlap. New cleanup evidence that asks GitHub (Orca's PR backfill) goes through `gh/gate.rs` and its `QUOTA_FLOOR` | Background scans must not spend the shared GitHub quota |
+| C9 | Tags vs Orca's PTY registry attribution | **Keep Momo's**, add Orca's workspace buckets on top | Tags survive re-parenting |
+| C10 | `disk/sizes.rs` walker vs Orca's local scan | **Keep Momo's walker**, add Orca's top-level item model and its budgets | Momo's counts blocks and hard links correctly and reuses readings |
+| C11 | Landing check (`git/branches.rs`) vs Orca's merge evidence | **Merge**: Momo's ancestry + content landing, plus Orca's merged-review evidence and the `--remotes` unpushed proof | Each catches cases the other misses |
+| C12 | Process termination (`supervise.rs`, `procs.end`) vs `process-host` | **Keep Momo's** | Job objects beat taskkill on Windows |
+| C13 | Session deletion (`sessions/deleted.rs`) vs Orca's chat-history sweep | **Merge**: the sweep deletes through Momo's tombstones | One deletion path, nothing comes back half-deleted |
+| C14 | Saved worktrees vs `WORKSPACE_ARCHIVE_SUPPORTED = false` | **Keep Momo's** as the `archive` action | Momo has what Orca's flag waits for |
+| C15 | `docs/perf/orca-parity-optimization.md` B1–B6 vs P13, P20 | **Merge**: that document stays the plan for B1–B6; this plan links to it and adds no second list | One plan per work item |
+| C16 | Low-disk notice vs nothing in Orca | **Keep Momo's**; its notice links to the new storage panel | Momo better |
+
+---
+
+## 4. Waves
+
+Each wave ships on its own in the real app; ordered by user value. All Rust work lands in `crates/core` as hub methods
+(the same `Registry` shape as `disk.*` / `procs.*`), TypeScript stays a typed client, in line with Phase F (Node main
+removal, `.omp/rules/native-rust.md`).
+
+### Wave 1: see disk and memory per workspace and chat (read only)
+
+- **Rust**
+  - `disk/space.rs` (new): per worktree size, top-level items (48), reclaimable (regenerable bytes, main worktree 0),
+    per-project summaries, Orca's budgets (100 000 entries, 64 MiB retained), statuses (`missing`, `permission-denied`,
+    `unavailable`, `error`), snapshot `<userData>/disk-care/space.json`. Reuses `sizes.rs` readings and `WALK_THREADS`.
+    Methods `disk.spaceScan {roots, cancelId}`, `disk.spaceCancel`, `disk.spaceSnapshot`; progress event
+    `disk.spaceProgress`.
+  - `disk/history_usage.rs` (new): size of each runtime's history: omp sessions, Direct API journals, Claude, Codex,
+    Gemini, Antigravity histories, `<userData>/sessions/direct/`; method `disk.historyUsage`.
+  - `procs/accounting.rs` extended: workspace buckets (session → worktree from the pool's cwd), app processes split
+    (core, shell, WebView2/WKWebView), a 60-sample ring per workspace and per session fed by the existing 5 s memory
+    watch sample (no new timer). Methods `procs.workspaceFootprints`, `memory.series`.
+  - WSL: the scan runs inside the distro through the WSL host's core when one is registered; a remote device answers
+    for its own disks over the existing channels.
+- **UI**: status bar items "Memory" and "Storage" (desktop only, own lazy chunk next to `StatusBarSegments.tsx`); the
+  memory popover (Orca's shape: summary, project › workspace › chat / terminal / app rows, 2 s poll while open) built
+  from the one row component that also replaces `ResourcesView`'s body (C5); the storage panel (compact panel, treemap,
+  breakdown list, table) read only. Phone and tablet: Settings › This computer gets the same two views, lazy.
+- **Tests**: Rust `disk::space::tests` (budgets, statuses, top-level cut, snapshot round trip, cancel), Windows
+  (reparse points, long paths, WSL UNC root refused locally and answered by the guest), macOS (APFS clones, a TCC-denied
+  folder reads `permission-denied` without a prompt loop), Linux; `procs::accounting` buckets with captured process
+  lists for Windows (launcher → conhost → omp shape) and macOS (`phys_footprint`); vitest for the popover and panel
+  view models; `e2e/resources-popover.e2e.ts` with fake omps; a phone bundle check run.
+- **Needs from others**: chat-card port (`momo/69-orca-chat-port`): the chat row's title and status chip, so a chat
+  row looks the same in the popover and the sidebar. Right sidebar (`momo/72-right-sidebar-narrow`): nothing; if the
+  owner wants the storage panel in the right sidebar instead of over the status bar (E1), it mounts there.
+
+### Wave 2: safe manual actions
+
+- **Rust**
+  - `disk/cleanup/{evaluate,evidence}.rs` (new): Orca's evaluator (S6) with the union of protections (D1), candidate
+    scan (S4) on top of `git/branches.rs`, `disk/facts.rs`, merged-review evidence through `gh/gate.rs`. Methods
+    `disk.cleanupScan`, `disk.cleanupDismiss`.
+  - Manual removal reuses `disk.saveWork` / `disk.finishSave` (save then remove), with force consent and the one-shot
+    unverified consent as request fields.
+  - `pool` / `sidecar`: `pool.sleepWorkspace` (every tab of a worktree through `AgentAdapter::hibernate`, terminals
+    ended with scrollback kept), `pool.wakeWorkspace`; `procs.endSession` (one chat's tree or one terminal's tree, at most
+    4 at once), `procs.endAll` (Kill all sessions).
+  - `git/prune_guard.rs` (S24) before any removal that runs `git worktree prune` on a repo with WSL and Windows entries.
+- **UI**: storage panel selection, Remove (confirm listing what is at risk), Ignore / Stop ignoring, Restore link; per-row
+  "why kept" card; popover kill with confirm; Sleep workspace in the sidebar row menu and the panel; Kill all sessions in
+  the popover's menu; phone gets the same actions behind the same confirms.
+- **Tests**: evaluator table tests ported from Orca's cases plus Momo's (open tab on another device, Windows unknown
+  process folders ⇒ keep), `e2e` removal of a dirty worktree refused without consent and saved with it, restore round
+  trip; Windows job-object end of a terminal tree; macOS process-group end; WSL worktree prune guard on `win-platform`;
+  sleep/wake of each backend family (CLI, Direct API, omp).
+- **Needs from others**: chat-card port: the "asleep" state and the resume affordance on the chat card.
+
+### Wave 3: opt-in automatic rules
+
+- **Rust**: `disk/cleanup/{policy,runner,history}.rs`: Orca's rules and per-project override, runner (2 min after
+  start, hourly, 10 s settings debounce, re-check before each removal, never forced, archive script ⇒ keep), run
+  history file; DiskCare's TypeScript orchestration moves here (C1), its steps become rules. `sessions/history_sweep.rs`
+  for D5/D6 behind both switches. Idle-stop setting wired into `memory.hibernateConfigure`. Preview Memory Saver in the
+  shell that hosts Preview (today `src/main/preview/host.ts`, later the Tauri shell): idle episodes on the awake clock,
+  protections, urgent discard on the existing memory sample.
+- **UI / text**: Settings › Projects & launch (rules, per project), Agent behavior (idle stop), Other settings (Preview
+  Memory Saver hours); the storage panel shows each rule's countdown and the last run.
+- **Tests**: runner with a fake clock (startup, hourly, debounce, abort), migration of today's DiskCare prefs and state,
+  history sweep with a gone folder on Windows, WSL and macOS paths, Codex writer-lock fixtures, Memory Saver protection
+  matrix, urgent discard under a test memory file (`OMP_GUI_TEST_MEMORY`).
+- **Needs from others**: none.
+
+### Wave 4: retention hygiene and bounded memory
+
+- Attachment sweeps (S17), terminal history GC (S19), state backups (S20), app temp sweeps (S22), artifact record cap
+  (S15), uninstall cleanup (S25), PTY descendant retirement (S18 → P18), and B4–B6 of the perf plan (P20). Each one is
+  a small Rust module with its own tests; no new UI beyond lines in the storage panel's "App data" row.
+
+---
+
+## 5. Risks
+
+- **Scan and sample cost.** Scans run in the core on blocking workers with the shared `WALK_THREADS = 4`, never in a
+  renderer; budgets per worktree as Orca's; readings reused from `sizes.json`, so a repeat scan walks only changed
+  folders; a full scan only when the panel opens with a snapshot older than a day, or with the daily Disk care run.
+  Memory adds no timer: buckets and series ride the existing 5 s sample; the popover polls 2 s only while open. Budget
+  to hold: a Disk care run already measured on this machine (record the scan's wall time and the core's CPU in the
+  wave's PR); the popover's read under 150 ms on Windows with 600 processes (today's `procs.list` is 90 ms median).
+- **Phone first paint.** `scripts/check-main-bundle.ts` caps the first screen at `WEB_FIRST_SCREEN_JS_BYTES =
+  2_260_334` B. The status bar never draws on a phone; every view here (popover, panel, treemap, settings rows) is a
+  `lazyChunk`, preloaded only on the desktop's idle; no treemap library (Orca draws its own; so will Momo). The service
+  worker's precache excludes lazy chunks already; bump its cache version if a cached static asset changes.
+- **macOS permissions.** Walking a worktree under Desktop, Documents or Downloads can raise a TCC prompt; scan only
+  known worktree roots, read `permission-denied` as a status, and reuse the shell's folder-prompt watcher
+  (`folder_prompts.rs`) so one denied folder never prompts in a loop. `lsof` for process folders stays bounded (30 s,
+  64 MiB).
+- **Windows permissions.** Elevated or other users' processes are unreadable (406 of 624 readable in the measurement):
+  never a target, shown as "other". Process folders cannot be read on Windows, so every rule that needs "no process
+  inside" keeps the worktree there (today's rule), unless a session tag proves the process belongs to a closed session.
+- **WSL.** Walking `\\wsl$` from Windows is slow and can wake a stopped distro: scans and removals of a WSL worktree go
+  through the WSL host's core; a stopped or unregistered distro is "host disconnected" (never removable, D1); the prune
+  guard (S24) protects both sides' worktree metadata.
+- **Remote devices.** Each device measures and acts on its own disk and processes; the viewer only asks. An offline
+  device's rows show the last snapshot with its age and cannot be removed or killed. Automatic rules run only on the
+  computer that owns the workspace, never from the phone or a viewer.
+- **Three runtimes.** Idle stop and sleep go through `AgentAdapter::hibernate` for CLI, Direct API and omp; wiring it
+  for all of them is the open item of `docs/architecture/multi-agent-runtime.md` and a prerequisite of Wave 2's sleep.
+- **Data loss through a wrong evaluator.** All deleting rules are off by default except those Momo already runs, every
+  removal is re-checked right before it runs, and Momo's save-then-remove stays the action.
+
+---
+
+## 6. Third-party notice plan (`scripts/generate-third-party-notices.ts`)
+
+One new section per wave, in the style of the chat components' section on `momo/69-orca-notice-credits` (Orca URL,
+Copyright (c) 2026 Lovecast Inc., commit `d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f`, "with changes", each Momo file ←
+Orca file, then `MIT_TEXT`), and `THIRD_PARTY_NOTICES.txt` regenerated in the same commit. Constants and copy count as
+adapted; a Momo file written only from the behaviour description still names its Orca source.
+
+- **Wave 1**: `crates/core/src/disk/space.rs` ← `src/shared/workspace-disk-space/*` and
+  `src/main/workspaces/space-analysis/*`; `disk/history_usage.rs` ← `src/main/codex/history/disk-usage/*`;
+  `procs/accounting.rs` workspace buckets and series ← `src/main/memory/{workspace-memory-series,memory-snapshot-buckets}.ts`;
+  the popover and panel components ← `status-bar/resources/**`, `status-bar/workspace-storage/{overview,table}/**`;
+  English strings ← Orca's `en.json` keys used.
+- **Wave 2**: `disk/cleanup/{evaluate,evidence}.rs` ← `src/shared/workspace-cleanup/workspace-cleanup{,-evaluation}.ts`,
+  `src/main/ipc/workspace-cleanup/*`; `git/prune_guard.rs` ← `src/main/git/worktrees/removal/worktree-prune-guard.ts`;
+  sleep workspace ← `src/main/runtime/workspaces/sleep/*`; kill dialog and Kill all ← `resource-usage-kill-dialog.tsx`,
+  `project-terminal-stop.ts`.
+- **Wave 3**: `disk/cleanup/{policy,runner,history}.rs` ← `workspace-cleanup-policy.ts`,
+  `src/main/workspaces/cleanup/*`; `sessions/history_sweep.rs` ← `src/main/workspaces/cleanup/chat-history/*`,
+  `src/main/codex/history/cleanup/*`; Memory Saver ← `src/main/browser/guest-lifecycle/browser-page-*`,
+  `src/shared/browser/guest-lifecycle/{browser-memory-saver,browser-guest-discard-protection}.ts`; idle stop choices ←
+  `native-chat-idle-stop.ts`.
+- **Wave 4**: each sweep's module ← its Orca file in S15, S17–S22, S25, P18, P20.
+
+Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two branches do not edit the same lines.
+
+---
+
+## 7. Open decisions
+
+### Owner (deleting user data, defaults, cost, accounts); most important first
+
+1. **O1. Disk care's automatic worktree removal.** Today it removes landed worktrees and ones idle 14 days by itself
+   (after saving them, restorable). Orca removes nothing automatically unless the user turns a rule on. Recommendation:
+   match Orca (removal rules off by default, one switch to turn on with today's numbers), and keep **O1b** the
+   regenerable build-output drop automatic, since nothing the user made is lost. Owner chooses: (a) recommendation,
+   (b) keep both automatic, (c) both off.
+2. **O2. Deleting chats and transcripts with a deleted workspace.** Orca: two switches, both off, deletion for good.
+   Recommendation: same switches, off; when on, move to a 30-day trash folder instead of deleting for good; include omp
+   sessions, Direct API journals and provider CLI transcripts (Codex first, the others only where a writer-lock proof
+   exists).
+3. **O3. Idle agents stop while memory is fine.** The written rule (control-tools › Memory and idle release, the
+   owner's earlier order) is "only while memory is short"; the shipped core engine already stops a quiet hidden tab after
+   15 minutes and keeps at most 6 resident, whatever memory reads; Orca stops an idle chat after 30 minutes by default.
+   The code and the rule disagree today, so one of them changes either way. Recommendation: one setting with Orca's
+   choices (15, 30, 60, 120, 240, 480, 1440 min, Never) feeding `proactiveQuietMs`, default **30 min** (Orca's), the
+   6-tab cap kept as the pressure-free backstop, and the rule text updated; or **Never** if the owner keeps the earlier
+   order, in which case the proactive window and the cap are switched off in code.
+4. **O4. Preview Memory Saver default.** Orca: on, 4 awake hours. Recommendation: on, 4 h (a freed page reloads; edits,
+   forms, audio and capture protect a page).
+5. **O5. Destructive manual actions from the phone** (remove workspace, kill, Kill all). Recommendation: allowed with
+   the same confirms; automatic runs never start from a phone.
+6. No new cost and no accounts are involved; nothing here needs an Orca-operated service (S26 is not ported).
+
+### Engineering (coordinator)
+
+1. **E1.** Where the storage panel lives on the desktop: over the status bar (Orca) or as a right-sidebar panel
+   (`momo/72-right-sidebar-narrow`). Recommendation: status bar popover/panel first; the same component can mount in the
+   right sidebar later.
+2. **E2.** Move DiskCare's TypeScript orchestration (`src/main/disk/care.ts`, `scratch.ts`) into the core in Wave 3
+   rather than wiring Orca's runner in TypeScript. Recommendation: yes (Phase F).
+3. **E3.** Wire `AgentAdapter::hibernate` for every backend before Wave 2's Sleep workspace (open item in
+   `docs/architecture/multi-agent-runtime.md`).
+4. **E4.** WSL scans through the guest core vs `du` in the distro. Recommendation: guest core (same walker, same
+   budgets), `du` only as a fallback for an older guest.
+5. **E5.** Series storage: in-memory ring only (Orca), nothing persisted. Recommendation: yes.
+6. **E6.** Method names (`disk.space*`, `disk.cleanup*`, `procs.workspaceFootprints`, `memory.series`,
+   `pool.sleepWorkspace`) and where `space.json` lives (`<userData>/disk-care/`).
+7. **E7.** Bring B4–B6 of the perf plan into Wave 4 or keep them on their own track. Recommendation: own track, linked.
