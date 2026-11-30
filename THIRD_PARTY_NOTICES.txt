@@ -6348,7 +6348,7 @@ also shipped as agent-desktop-bin/LICENSE). Upstream publishes no NOTICE file.
 
 pstack engineering skills (https://github.com/cursor/plugins/tree/main/pstack)
 Copyright (c) 2026 Lauren Tan, licensed under the MIT License. Skills, playbooks and agent text copied from
-pstack 0.15.48 (cursor/plugins commit 9e278fe4d4ecd8bfe98b1b79bf4be662efb338cc) into resources/omp-builtin/pstack/ by
+pstack 0.15.49 (cursor/plugins commit 4d5593ed7f5d978ab643800443aad3d8c131d289) into resources/omp-builtin/pstack/ by
 scripts/sync-pstack.ts. Changes: Cursor and Claude tool, agent and model names are replaced by omp and
 Momo ones, tdd and teach are renamed pstack-tdd and pstack-teach, and the Cursor-only parts (setup-pstack,
 poteto-help, make-bot-ui, Bugbot triage, the orchestrate playbook, the watch-pr and orch tools) are left out;
