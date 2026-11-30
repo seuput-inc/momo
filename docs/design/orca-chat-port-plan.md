@@ -238,7 +238,7 @@ each step replaces whole Momo surfaces and leaves no second implementation behin
 
 | Step | Ports (rows) | Creates / replaces in Momo | Supersedes (deleted in the same change) |
 | --- | --- | --- | --- |
-| 1a Shared transcript logic | 125–127, 130, 132, 133, 137, 138, 140, 141, 144, 145, 149–153, 155, 157, 158, 160 | `src/shared/chat/` (pure, no React): `tools/`, `diff/`, `turns/`, `folding/`, `questions/`, `visuals/`, `composer/` | `chat/chat-stream-utils.ts` (folding parts), `chat/work/work-turn.ts`, `chat/bots/quiet-turns.ts`, `tools/diff-stats.ts`, `tools/edit-args.ts`, the parse in `lib/diff.tsx`, `chat/inline-visual-directive.ts`, `chat/inline-visual-shell.ts`, `lib/transcript-format.ts` (merged) |
+| ~~1a Shared transcript logic~~ | — | **Dropped as a step of its own (coordinator, R1).** The shared rows now move with the step whose components need them | — |
 | 1b Transcript rows and cards | 2–4, 36–38, 41, 42, 57, 61–64, 67, 68, 98, 102, 103, 105, 107 | `chat/rows/` (TranscriptRow, AssistantRow, UserRow, UserBubble, UserFold, Timestamp), `chat/cards/` (CardFrame, DividerRow, EventRow, NoticeRow, CompactionRow, ForkedFromRow), `chat/reasoning/`, `tools/lines/` (ToolLine, ToolIcon, FileTarget, ToolOutput), `tools/runs/ToolRun*`, `tools/diffs/DiffCard`, `chat/work/SubagentRun*` | `chat/MessageBubble.tsx`, `chat/ThinkingBlock.tsx`, `chat/LiveStepPeek.tsx`, `chat/ExecutionGroup.tsx`, `chat/work/StepGroups.tsx`, `chat/work/SubagentRunCard.tsx`, `tools/ToolCard.tsx`, `tools/renderers/{EditRenderer,ReadGroupCard,GenericRenderer,ToolTextPreview}.tsx`, `chat/CustomMessageCard.tsx`, `chat/RestartNote.tsx`, `chat/TodoReminderNote.tsx`, `chat/ComputerUseNote.tsx`, `chat/ChatCardFrame.tsx`, `chat/ChatDividerRow.tsx`, `common/EmptyState.tsx` use in chat. Per-tool renderers in `tools/renderers/` stay as the expanded bodies of a ToolLine. |
 | 1c Markdown, code, visuals, media | 49–51, 54, 56, 48 | `chat/markdown/` (ChatMarkdown, PacedMarkdown, CodeBlock, HtmlPreview), `chat/visuals/` (InlineVisual, VisualFrame), `chat/links/LinkPeek*`, `chat/media/ImageGallery` | `chat/ChatMarkdown.tsx`, `chat/StreamingText.tsx`, `chat/CodeBlock.tsx`, `chat/FigureHeader.tsx` (code path), `chat/InlineVisualCard.tsx`, `chat/LinkPeek.tsx`, `chat/LinkPeekCard.tsx`, gallery use of `common/ZoomableImage.tsx`. `lib/markdown.tsx` stays the one pipeline (Orca's comment-markdown is not ported, §4.1). |
 | 1d Viewport | 114–118, 120, 121 | `chat/viewport/` (find, rail, scroll, virtualization, new-rows, history row, navigation) | `chat/TranscriptFind.tsx`, `chat/TranscriptFindBar.tsx`, `chat/transcript-find.ts`, `chat/ConversationNavigator.tsx`, `chat/ConversationNavigatorRail.tsx`, `chat/ChatJumpPill.tsx`, `chat/transcript-row-estimate.ts`, the virtualizer and tail anchoring inside `chat/ChatStream.tsx` (ChatStream becomes the MessageList of row 2) |
@@ -246,6 +246,37 @@ each step replaces whole Momo surfaces and leaves no second implementation behin
 | 1f Composer chrome | 5, 15, 25, 26, 31, 32, 87, 111 | `composer/` (Toolbar, PrimaryButton, ActionButtons, Notices, Placeholder, PickerMenus, PickerParts, focus/), `chat/SelectionQuote*` | `composer/ComposerToolbar.tsx`, `send-slot.ts`, `ComposerUnderField.tsx`, `CompletionList.tsx`, `use-completion-menu.ts`, `ComposerPickers.tsx`, `keep-focus.ts`, `chat/SelectionQuotePopover.tsx`, `panels/notes/TranscriptQuote.tsx`, the ring in `ContextUsagePopover.tsx` |
 | 1g Editor (decision D2) | 29 | `composer/editor/` (Tiptap PromptEditor, pills, document) | `composer/ComposerField.tsx`, `InputArea.tsx` field, `paste-marker-edit.ts`, `use-composer-keys.ts` (editor part), `draft-persistence.ts` format (migration) |
 | Test-only | 16, 100 | `src/renderer/dev-harness/` scenarios | — |
+
+**Why 1a is not a step of its own.** Measured at `d75eb51c`, only 39 of the 141 shared files of rows 125–160 stand
+alone. The other 102 import Orca's agent-session journal model, most of them through `sh/native-chat-types.ts`: their
+runtime-import closure outside native-chat is 288 files and 31k lines, and with type imports 670 files and 68k lines
+(xterm, tweetnacl and smol-toml among them). Ported verbatim, they would bring Orca's journal model into Momo, which D1
+rules out. Nothing in Momo would consume them before 1b either, and the Momo files they would replace are what today's
+components use, so swapping them early would change the screen with no component change behind it. Each step from 1b on
+therefore ports the shared helpers its components need, together with them. A standalone helper is ported as written,
+with its Orca test. A journal-bound helper is rewritten against Momo's `AgentMessage` through `chat/adapters/`. A Momo
+helper that already does the same job is kept and extended, not duplicated: Orca's message-time formatter became the
+"Yesterday" form of `formatClock`, for example.
+
+**Step 1b as done (branch `momo/69-orca-chat-port`).** Momo's step rows, cards and messages carry rules pinned by tests:
+intent-first rows, the sliver guard, the desktop-slot wait, diagnostics and diff-stat chips, ⌃O expand-all, folded
+thoughts, the work card's checks and findings, the hidden-reasoning pulse and the reasoning display preferences. So
+1b brings Orca's structure and look into the Momo component that owns the job, keeping these behaviours, and deletes a
+Momo file wherever Orca's component replaces it whole.
+
+| Sub-step | Rows | Done | Deleted / replaced |
+| --- | --- | --- | --- |
+| 1b-1 | 3, 4 | `chat/cards/CardFrame.tsx` (CardFrame, CardStatus, CardActions, CardAvatar), `chat/cards/DividerRow.tsx`; the card takes the user bubble's fill; D4's token table is in `styles/tokens.css` | `chat/ChatCardFrame.tsx`, `chat/ChatDividerRow.tsx` (+ test), the `.omp-divider-*` CSS |
+| 1b-2 | 67 | `chat/reasoning/ReasoningRow.tsx`, `src/shared/chat/reasoning-headline.ts`, `src/shared/chat/duration.ts` | `chat/ThinkingBlock.tsx` |
+| 1b-3 | 103, 105 (row, output well) | Orca tool-line look on `tools/ToolCard.tsx`, `ReadGroupCard.tsx` and the step-group row; `ToolTextPreview.tsx` as Orca's output well; `DiffView variant="chat"` as Orca's diff card rows | the hairline-ruled step bodies |
+| 1b-4 | 68 (user row meta), 57 (time) | the user turn's meta line under the bubble, shown on hover or focus; `chat/rows/MessageTimestamp.tsx`; `formatClock`'s "Yesterday" form and `formatClockFull`; edit and write bodies (with `lib/diff`) in their own chunk, loaded in the first idle moment | the transcript row hover wash (Orca has none) |
+
+Left in 1b, for the next round: 2, 36–38 (list, projection, slots, working status), 41 (fork name), 42 (empty state),
+61, 62 (provider details, disclosure store), 63, 64 (event and notice rows; the compaction and forked-from rules already
+draw with `DividerRow`), 98 (subagent run row), 102 (task list), 107 (tool runs: the work card's step list), and from 105
+and 68 the clickable file target in a row, the tool annotations, the assistant row and the user-message fold.
+The row's file target is held back on purpose: Orca makes it a `role="link"` inside the row's button. That nests one
+interactive control in another, which the axe audit (`e2e/axe-surfaces.e2e.ts`) refuses.
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
@@ -346,7 +377,7 @@ or "Momo" (e.g. `CopyOrcaSessionIdMenuItem`, `native-chat-orca-stop-*`, "Error t
   3"), Find match count, new-rows announcement, rail list as a dialog only in keyboard mode, focus return after pickers,
   the subagent sheet's Tab trap, 24 px icon tools with matching tooltip and accessible name. Momo checks them with
   `e2e/axe-surfaces.e2e.ts`, `e2e/a11y-audit.e2e.ts` and `styles/touch-targets.test.ts`.
-- Tests: Orca's 77 renderer tests and 23 shared tests move with their code as vitest files; pure `sh/` logic (row 1a) keeps
+- Tests: Orca's 77 renderer tests and 23 shared tests move with their code as vitest files; pure `sh/` logic ported as written keeps
   its cases verbatim. The 93 `*.fixture.tsx` files are Orca's fixture runner, which is not ported: each fixture becomes a
   dev-harness scenario (`src/renderer/dev-harness/fixture-chat-wave.ts`, `?chatwave=` flags) so the wave's after-shots
   and `e2e/responsive-audit.ts` cover its widths (Orca fixtures test 260/320/360/390/520/640/720 px and large text).
@@ -390,8 +421,8 @@ session client, English and Korean strings):
 
 | Wave | Entries added |
 | --- | --- |
-| 1a | each `src/shared/chat/**` file ← its `src/shared/native-chat/**` sources (rows 125–160 A) |
-| 1b | `chat/rows/*`, `chat/cards/*`, `chat/reasoning/*`, `tools/lines/*`, `tools/runs/*`, `tools/diffs/DiffCard*`, `chat/work/SubagentRun*` ← rows 2–4, 36–38, 41, 42, 57, 61–64, 67, 68, 98, 102, 103, 105, 107 |
+| 1a | none: the shared rows are credited with the step that ports them |
+| 1b | `ORCA_CHAT_PORT_FILES` in the generator: the card frame, divider, reasoning row and its headline and duration, the step row, output well and chat diff, the message timestamp and the clock's Yesterday form, the user turn layout; more as the rest of 1b lands |
 | 1c | `chat/markdown/*`, `chat/visuals/*`, `chat/links/*`, `chat/media/ImageGallery*` ← rows 48–51, 54, 56; the existing `inline-visual-*` and `LinkPeekCard` credits (D5) fold into these |
 | 1d | `chat/viewport/**` ← rows 114–118, 120, 121; the 02cecc98 entry for `transcript-find.ts` moves here with the new commit |
 | 1e | `dialogs/prompt/*` ← rows 74, 78, 79 |
