@@ -1160,12 +1160,15 @@
 /* The person's own prompt: Orca's bubble, a faint text-colored wash over the page with a hairline of the same kind
    (4 % and 7 % of the text in a light theme, 7 % and 6 % in a dark one, where a page that dark needs the stronger wash
    to show an edge at all). Washes of the text color, never a surface step, so every theme draws it the same way. */
-.omp-user-bubble {
+/* A transcript card (chat/cards/CardFrame.tsx) takes the same fill, so cards and prompts read as one family (Orca). */
+.omp-user-bubble,
+.omp-card-frame {
 	background: color-mix(in srgb, var(--sc-text) 4%, var(--sc-bg));
 	border: 1px solid color-mix(in srgb, var(--sc-text) 7%, transparent);
 }
 
-:root[data-theme="dark"] .omp-user-bubble {
+:root[data-theme="dark"] .omp-user-bubble,
+:root[data-theme="dark"] .omp-card-frame {
 	background: color-mix(in srgb, var(--sc-text) 7%, var(--sc-bg));
 	border-color: color-mix(in srgb, var(--sc-text) 6%, transparent);
 }
@@ -1343,71 +1346,6 @@
 /* On touch, flatten the tray so buttons inherit .omp-message-actions's touch gap and hit reach. */
 html[data-input="touch"] .omp-message-actions-tray {
 	display: contents;
-}
-
-/* Centered turn-divider pills (ChatDividerRow.tsx — NativeChatDividerRow parity). */
-.omp-divider-row {
-	display: flex;
-	align-items: center;
-	gap: var(--sc-space-3);
-	width: 100%;
-	min-width: 0;
-}
-
-.omp-divider-line {
-	flex: 1;
-	min-width: var(--sc-space-3);
-	height: var(--sc-hairline);
-	background: var(--sc-divider);
-}
-
-.omp-divider-row[data-divider-row="accent"] .omp-divider-line {
-	background: color-mix(in srgb, var(--sc-accent) 26%, var(--sc-divider));
-}
-
-.omp-divider-row[data-divider-row="unread"] .omp-divider-line {
-	background: color-mix(in srgb, var(--sc-unread) 45%, transparent);
-}
-
-.omp-divider-pill {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--sc-space-1-5);
-	max-width: min(100%, 34rem);
-	padding: 3px var(--sc-space-2);
-	border-radius: var(--sc-radius-full);
-	border: 1px solid var(--sc-code-border);
-	background: color-mix(in srgb, var(--sc-text) 3.5%, var(--sc-bg));
-	color: var(--sc-text-muted);
-	font-size: var(--sc-font-xs);
-	font-weight: var(--sc-weight-medium);
-	line-height: 1.35;
-}
-
-.omp-divider-row[data-divider-row="accent"] .omp-divider-pill {
-	border-color: color-mix(in srgb, var(--sc-accent) 24%, var(--sc-code-border));
-	color: var(--sc-text-secondary);
-}
-
-.omp-divider-icon {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	flex-shrink: 0;
-	color: var(--sc-text-subtle);
-}
-
-.omp-divider-label {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.omp-divider-meta {
-	flex-shrink: 0;
-	color: var(--sc-text-subtle);
-	font-size: var(--sc-font-2xs);
 }
 
 .omp-context-detail {

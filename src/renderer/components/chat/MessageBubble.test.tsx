@@ -1072,7 +1072,7 @@ describe("MessageBubble Wave C dividers and action toolbar", () => {
 			</I18nProvider>,
 		);
 		expect(compactionHtml).toContain('role="separator"');
-		expect(compactionHtml).toContain("omp-divider-pill");
+		expect(compactionHtml).toContain("data-divider-row");
 
 		const branchHtml = renderToStaticMarkup(
 			<I18nProvider>

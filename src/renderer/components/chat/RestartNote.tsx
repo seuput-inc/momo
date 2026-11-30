@@ -8,7 +8,7 @@ import {
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { asRecord } from "../../lib/wire-value";
-import { ChatDividerRow } from "./ChatDividerRow";
+import { DividerRow } from "./cards/DividerRow";
 
 /** The relaunch follow-ups the transcript shows as muted lines (restart-core.ts `restartFollowUp`). */
 export function isRestartNote(customType: string | undefined): boolean {
@@ -48,7 +48,7 @@ function NoteLine({
 			data-restart-turn={kind === "turn" ? "" : undefined}
 			title={intents.length > 0 ? intents.join("\n") : undefined}
 		>
-			<ChatDividerRow className="omp-transcript-content" icon={<RotateCcw className="size-3.5" />} label={label} />
+			<DividerRow className="omp-transcript-content" icon={<RotateCcw className="size-3.5" />} label={label} />
 		</div>
 	);
 }

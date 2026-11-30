@@ -11,6 +11,30 @@
  *
  * Tailwind: write tokens as `bg-(--sc-surface-2)`, `text-(--sc-text-muted)`,
  * `border-(--sc-border)`; type steps as `text-sc-md` (global.css @theme).
+ *
+ * Orca chat port (docs/design/orca-chat-port-plan.md, D4). Components adapted from Orca's native chat use its
+ * shadcn `new-york-v4` classes; a port writes them as these tokens and Momo's own parts, never the shadcn names:
+ *
+ *   Orca class / variable                       Momo
+ *   bg-background, --chat-canvas                bg-(--sc-bg)
+ *   bg-card, bg-popover                         bg-(--sc-elevated)
+ *   bg-muted, bg-secondary                      bg-(--sc-surface-2)
+ *   bg-accent (hover fill)                      bg-(--sc-hover)
+ *   text-foreground, text-card-foreground       text-(--sc-text)
+ *   text-muted-foreground                       text-(--sc-text-muted)
+ *   text-chat-foreground-faint                  text-(--sc-text-subtle)
+ *   border-border, border-input                 border-(--sc-border-subtle) / border-(--sc-border)
+ *   ring-ring                                   ring-(--sc-focus-ring)
+ *   text-primary, bg-primary                    text-(--sc-accent), bg-(--sc-accent)
+ *   text-status-success / -warning-text         text-(--sc-success) / text-(--sc-warning)
+ *   text-destructive                            text-(--sc-danger)
+ *   --chart-1..5                                forwarded by chat/inline-visual-shell.ts from --sc-* colors
+ *   user-bubble mix (--chat-user-mix)           .omp-user-bubble / .omp-card-frame (components.css)
+ *   shadow-xs, shadow-sm                        shadow-(--sc-shadow-sm)
+ *   rounded-md / -lg / -xl                      rounded-(--sc-radius-md / -lg / -xl)
+ *   text-xs / text-sm / text-base               text-sc-xs / text-sc-sm / text-sc-md (the 14 px chat scale)
+ *   ui/button, tooltip, popover, dialog,        common/Button, Tooltip, Popover, Modal, Collapse, Badge,
+ *   collapsible, badge, switch, progress        Switch, ProgressBar; LoadingSpinner → Skeleton (no spinners)
  */
 
 :root {

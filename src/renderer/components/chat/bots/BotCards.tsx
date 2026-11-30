@@ -38,8 +38,8 @@ import { openBotPage } from "../../bots/bot-page";
 import { ItemStatusIcon, statusName } from "../../bots/items/ItemStatusIcon";
 import { showBotItem } from "../../bots/items/item-place";
 import { Button, Chip, DisclosureButton, IconButton, LinkButton } from "../../common";
-import { ChatCardActions, ChatCardFrame, ChatCardStatus } from "../ChatCardFrame";
 import { MailNote } from "../CustomMessageCard";
+import { CardActions, CardFrame, CardStatus } from "../cards/CardFrame";
 import type { BotCardKind } from "./bot-card-kind";
 import { botTarget, useCardHidden } from "./bot-card-kind";
 import { ensureHiddenCards, hideCardKind } from "./hidden-cards";
@@ -277,11 +277,11 @@ function OfferCard({ args }: { args: Record<string, unknown> }) {
 	useEffect(() => ensureBots(), []);
 	return (
 		<div className="group/bot-card py-1.5" data-bot-card="botOffers" data-bot-offer={made ? "created" : "open"}>
-			<ChatCardFrame
+			<CardFrame
 				data-card-kind="bot-offer"
-				eyebrow={t("chat.botCards.offer.heading")}
+				heading={t("chat.botCards.offer.heading")}
 				footer={
-					<ChatCardActions>
+					<CardActions>
 						{made ? (
 							<Button
 								onClick={() => openBotPage(made.id, "activity", made.device)}
@@ -299,20 +299,20 @@ function OfferCard({ args }: { args: Record<string, unknown> }) {
 								{t("chat.botCards.offer.create")}
 							</Button>
 						)}
-					</ChatCardActions>
+					</CardActions>
 				}
-				headerAside={<HideButton kind="botOffers" />}
-				leading={
+				trailing={<HideButton kind="botOffers" />}
+				avatar={
 					<BotAvatar
 						bot={made ?? { id: text(args.botId) || (device && `${device}:${name}`), name: name || "?" }}
 						size={32}
 					/>
 				}
-				status={made ? <ChatCardStatus label={t("chat.botCards.offer.created")} tone="success" /> : undefined}
+				status={made ? <CardStatus tone="success">{t("chat.botCards.offer.created")}</CardStatus> : undefined}
 				title={name}
 			>
 				{purpose ? <p className="leading-relaxed text-(--sc-text-secondary)">{purpose}</p> : null}
-			</ChatCardFrame>
+			</CardFrame>
 		</div>
 	);
 }
@@ -434,12 +434,12 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 	const showSignIn = !removed && needsSignIn && state !== "signedIn";
 	return (
 		<div className="group/bot-card py-1" data-bot-card="toolsAdded">
-			<ChatCardFrame
+			<CardFrame
 				data-card-kind="tool-added"
-				eyebrow={removed ? t("chat.botCards.tool.removed") : t("chat.botCards.tool.added")}
+				heading={removed ? t("chat.botCards.tool.removed") : t("chat.botCards.tool.added")}
 				footer={
 					!removed ? (
-						<ChatCardActions>
+						<CardActions>
 							{showSignIn && (
 								<Button
 									disabled={state !== "added"}
@@ -460,20 +460,20 @@ function ToolAddedCard({ args, result }: { args: Record<string, unknown>; result
 							>
 								{t("chat.botCards.tool.remove")}
 							</Button>
-						</ChatCardActions>
+						</CardActions>
 					) : undefined
 				}
-				headerAside={<HideButton kind="toolsAdded" />}
-				leading={
+				trailing={<HideButton kind="toolsAdded" />}
+				avatar={
 					<span className="flex size-7 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated) text-(--sc-text-muted)">
 						<Wrench aria-hidden className="size-3.5" />
 					</span>
 				}
 				status={
 					removed ? (
-						<ChatCardStatus label={t("chat.botCards.tool.removed")} tone="muted" />
+						<CardStatus tone="muted">{t("chat.botCards.tool.removed")}</CardStatus>
 					) : showSignIn ? (
-						<ChatCardStatus label={t("chat.botCards.tool.signIn")} tone="warning" />
+						<CardStatus tone="warning">{t("chat.botCards.tool.signIn")}</CardStatus>
 					) : undefined
 				}
 				title={<span className={cx("font-mono text-sc-sm", removed && "line-through opacity-60")}>{name}</span>}

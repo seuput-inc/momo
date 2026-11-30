@@ -451,7 +451,7 @@ describe("ExtensionDialog ask", () => {
 		await act(async () => showAskDialog());
 
 		const dock = document.querySelector(".omp-ask-dock");
-		const card = dock?.querySelector("section");
+		const card = dock?.querySelector("[data-chat-card-frame]");
 		if (!card) throw new Error("ask card not rendered inside the composer dock");
 		expect(card.querySelector("form")).not.toBeNull();
 		expect(document.querySelector(".omp-dialog-overlay")).toBeNull();

@@ -63,7 +63,7 @@ describe("Ask history", () => {
 				},
 			},
 		});
-		const sections = document.querySelectorAll("section");
+		const sections = document.querySelectorAll("[data-chat-card-frame]");
 		expect(sections[0].textContent).toContain("Answered: Alpha");
 		expect(sections[0].textContent).not.toContain("Custom answer");
 		expect(sections[1].textContent).toContain("Custom answer");

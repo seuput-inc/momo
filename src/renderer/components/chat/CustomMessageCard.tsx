@@ -69,7 +69,7 @@ import {
 	diagnosticsCount,
 	type FileDiagnostics,
 } from "../tools/renderers/Diagnostics";
-import { ChatDividerRow } from "./ChatDividerRow";
+import { DividerRow } from "./cards/DividerRow";
 import { exitCodeOf, launchCompletionDaemons } from "./completion-events";
 import { useDeliveryCuts } from "./work/use-restart-cuts";
 import { agentResultSummary } from "./work/work-view";
@@ -733,11 +733,7 @@ function HandoffCard({ message }: { message: AgentMessage }) {
 	return (
 		<div className="omp-custom-turn omp-fade-up ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-3">
 			<div className="omp-transcript-content flex min-w-0 flex-col gap-2">
-				<ChatDividerRow
-					icon={<ArrowRightLeft className="size-3.5" />}
-					label={t("chat.custom.handoff")}
-					tone="accent"
-				/>
+				<DividerRow icon={<ArrowRightLeft className="size-3.5" />} label={t("chat.custom.handoff")} />
 				<Card className="omp-context-detail min-w-0 px-3 py-2" padding="none" radius="lg">
 					<MarkdownRenderer content={doc || t("chat.custom.handoffEmpty")} />
 				</Card>

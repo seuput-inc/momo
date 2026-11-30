@@ -2102,7 +2102,7 @@ export function HistoryExpander({
 	const t = useT();
 	return (
 		<div className="omp-history-expander-row ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-2">
-			<span aria-hidden className="omp-divider-line" />
+			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-divider)" />
 			<Button
 				className="omp-history-expander"
 				icon={<History />}
@@ -2115,7 +2115,7 @@ export function HistoryExpander({
 			>
 				{t("chat.compaction.showEarlier", { count })}
 			</Button>
-			<span aria-hidden className="omp-divider-line" />
+			<span aria-hidden className="h-(--sc-hairline) min-w-3 flex-1 bg-(--sc-divider)" />
 		</div>
 	);
 }

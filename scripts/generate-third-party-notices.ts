@@ -168,6 +168,13 @@ const RULE = "=".repeat(78);
 const THIN = "-".repeat(78);
 
 /** The MIT License's terms, shared by the palettes credited above their copyright lines. */
+/** The Orca commit the chat port (docs/design/orca-chat-port-plan.md) reads, and the files each step adapted. */
+const ORCA_CHAT_PORT_COMMIT = "d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f";
+const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
+	["src/renderer/components/chat/cards/CardFrame.tsx", ["native-chat/NativeChatCardFrame.tsx"]],
+	["src/renderer/components/chat/cards/DividerRow.tsx", ["native-chat/NativeChatDividerRow.tsx"]],
+];
+
 const MIT_TEXT = [
 	"Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes",
 	'and associated documentation files (the "Software"), to deal in the Software without',
@@ -502,6 +509,16 @@ function vendoredSections(): string {
 			"  the shell it came from is in, read where that shell runs, else the tab's folder)",
 			"",
 			orcaLicense,
+		].join("\n"),
+		[
+			`Chat port from Orca (https://github.com/stablyai/orca, commit ${ORCA_CHAT_PORT_COMMIT}),`,
+			"Copyright (c) 2026 Lovecast Inc., with changes (Momo's tokens and components, Momo's stores in place of Orca's",
+			"session client, English and Korean strings). Orca paths are under src/renderer/src/components/ or",
+			"src/shared/:",
+			"",
+			...ORCA_CHAT_PORT_FILES.map(([momo, orca]) => `- ${momo}, from ${orca.join(", ")}`),
+			"",
+			MIT_TEXT,
 		].join("\n"),
 		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",

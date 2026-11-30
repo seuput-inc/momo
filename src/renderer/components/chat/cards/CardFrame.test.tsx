@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ChatCardActions, ChatCardFrame, ChatCardStatus } from "./ChatCardFrame";
+import { CardActions, CardFrame, CardStatus } from "./CardFrame";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -29,46 +29,57 @@ afterEach(async () => {
 	container.remove();
 });
 
-describe("ChatCardFrame", () => {
-	it("renders framed header, eyebrow, status pill, body, and footer actions", async () => {
+describe("CardFrame", () => {
+	it("renders heading, state, title, body and the action bar", async () => {
 		await act(async () => {
 			root.render(
-				<ChatCardFrame
+				<CardFrame
 					data-card-kind="bot-offer"
-					eyebrow="New bot suggestion"
 					footer={
-						<ChatCardActions aside={<span>1–2 pick</span>}>
+						<CardActions start={<span>1–2 pick</span>}>
 							<span>Create bot</span>
-						</ChatCardActions>
+						</CardActions>
 					}
-					status={<ChatCardStatus label="Ready" meta="2s" tone="success" />}
+					heading="New bot suggestion"
+					status={<CardStatus tone="success">Ready</CardStatus>}
 					title="Design QA Bot"
 				>
 					<p>Checks theme contrast automatically.</p>
-				</ChatCardFrame>,
+				</CardFrame>,
 			);
 		});
 
 		const frame = container.querySelector("[data-chat-card-frame]");
 		expect(frame?.getAttribute("data-card-kind")).toBe("bot-offer");
-		expect(frame?.textContent).toContain("New bot suggestion");
-		expect(frame?.textContent).toContain("Design QA Bot");
-		expect(frame?.textContent).toContain("Checks theme contrast automatically.");
-		expect(frame?.textContent).toContain("Create bot");
-		expect(frame?.textContent).toContain("1–2 pick");
-
-		const status = container.querySelector('[data-chat-card-status="success"]');
-		expect(status?.textContent).toContain("Ready");
-		expect(status?.textContent).toContain("2s");
+		expect(frame?.getAttribute("role")).toBe("group");
+		expect(frame?.getAttribute("aria-label")).toBe("Design QA Bot");
+		for (const words of [
+			"New bot suggestion",
+			"Design QA Bot",
+			"Checks theme contrast automatically.",
+			"Create bot",
+			"1–2 pick",
+		])
+			expect(frame?.textContent).toContain(words);
+		expect(container.querySelector('[data-chat-card-status="success"]')?.textContent).toContain("Ready");
 	});
 
-	it("omits empty body and footer regions cleanly", async () => {
+	it("omits the action bar when there is no footer", async () => {
 		await act(async () => {
-			root.render(<ChatCardFrame title="Compact Card" />);
+			root.render(<CardFrame title="Compact Card" />);
 		});
-
 		const frame = container.querySelector("[data-chat-card-frame]");
 		expect(frame?.children).toHaveLength(1);
 		expect(container.querySelector("[data-chat-card-actions]")).toBeNull();
+	});
+
+	it("takes a region's role, name and keys from its caller", async () => {
+		await act(async () => {
+			root.render(<CardFrame aria-label="Question" role="region" tabIndex={-1} title={<span>Fix</span>} />);
+		});
+		const frame = container.querySelector("[data-chat-card-frame]");
+		expect(frame?.getAttribute("role")).toBe("region");
+		expect(frame?.getAttribute("aria-label")).toBe("Question");
+		expect(frame?.getAttribute("tabindex")).toBe("-1");
 	});
 });

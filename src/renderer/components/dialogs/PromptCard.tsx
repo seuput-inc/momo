@@ -26,7 +26,7 @@ import { isImeKeyEvent } from "../../lib/ime";
 import { motionPlay } from "../../lib/motion";
 import { useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { ChatCardFrame } from "../chat/ChatCardFrame";
+import { CardFrame } from "../chat/cards/CardFrame";
 import { Badge, Kbd } from "../common";
 import { ForeignPrompt, useAskDock } from "./ask-dock";
 
@@ -123,7 +123,7 @@ export function PromptCard({
 	const focusPane = () => {
 		if (paneTabId) void useTabsStore.getState().switchTab(paneTabId);
 	};
-	const cardRef = useRef<HTMLElement>(null);
+	const cardRef = useRef<HTMLDivElement>(null);
 	useCardFocus(cardRef, autoFocus);
 	// The agent's request is answered by unmounting the card: it leaves a copy that plays the exit where it stood.
 	useLayoutEffect(() => () => motionPlay()?.leaveGhost(cardRef.current), []);
@@ -152,7 +152,7 @@ export function PromptCard({
 	const showFooter = Boolean(footer) || showShortcutStrip;
 	return (
 		<PromptDock>
-			<ChatCardFrame
+			<CardFrame
 				aria-label={regionLabel ?? label}
 				className="omp-pop-in omp-prompt-card mb-2 outline-none [--omp-pop-origin:bottom_center]"
 				data-prompt-card
@@ -163,13 +163,13 @@ export function PromptCard({
 				ref={cardRef}
 				role="region"
 				tabIndex={-1}
-				leading={
+				avatar={
 					<span className="flex size-6 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border-subtle) bg-(--sc-elevated)">
 						<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
 					</span>
 				}
 				title={<span id={labelId}>{label}</span>}
-				headerAside={
+				trailing={
 					foreign || waiting > 0 || headerAside ? (
 						<>
 							{" "}
@@ -219,7 +219,7 @@ export function PromptCard({
 				}
 			>
 				{children}
-			</ChatCardFrame>
+			</CardFrame>
 		</PromptDock>
 	);
 }

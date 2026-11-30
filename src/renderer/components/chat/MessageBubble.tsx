@@ -45,11 +45,11 @@ import { ToolImage } from "../tools/media/ToolImage";
 import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
 import { ItemNote, isBotMail, QuietReply, useBotChat } from "./bots/bot-card-kind";
 import { quietMarker } from "./bots/quiet-turns";
-import { ChatDividerRow } from "./ChatDividerRow";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CiNote } from "./CiNote";
 import { ComputerUseNote } from "./ComputerUseNote";
 import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote, RecapCard } from "./CustomMessageCard";
+import { DividerRow } from "./cards/DividerRow";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
@@ -368,7 +368,7 @@ function ContextBubble({ message }: { message: AgentMessage }) {
 	return (
 		<div className="omp-context-turn px-6 py-3">
 			<div className="omp-transcript-content flex min-w-0 flex-col gap-2">
-				<ChatDividerRow icon={<Icon className="size-3.5" />} label={label} />
+				<DividerRow icon={<Icon className="size-3.5" />} label={label} />
 				{hasBody ? (
 					<div className="omp-context-detail">
 						{message.role === "branchSummary" ? (

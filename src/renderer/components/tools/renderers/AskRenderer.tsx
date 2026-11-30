@@ -2,7 +2,7 @@ import { Check, MessageCircleQuestion } from "lucide-react";
 import { resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { asArray, asRecord, asString } from "../../../lib/wire-value";
-import { ChatCardFrame } from "../../chat/ChatCardFrame";
+import { CardFrame } from "../../chat/cards/CardFrame";
 import { Badge } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 
@@ -87,10 +87,10 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 				);
 				const reply = [...selected, asString(answer?.customInput)].filter(Boolean).join(", ");
 				return (
-					<ChatCardFrame
+					<CardFrame
 						key={asString(question.id) ?? index}
 						data-card-kind="question"
-						leading={<MessageCircleQuestion aria-hidden size={15} />}
+						avatar={<MessageCircleQuestion aria-hidden size={15} />}
 						title={text || t("tools.ask.questionFallback")}
 					>
 						{reply && !isPartial ? (
@@ -111,7 +111,7 @@ export function AskRenderer({ args, result, isPartial, isError }: ToolRendererPr
 						{answer?.timedOut === true && (
 							<p className="text-sc-xs text-(--sc-warning)">{t("tools.ask.timedOut")}</p>
 						)}
-					</ChatCardFrame>
+					</CardFrame>
 				);
 			})}
 			{details?.chatRedirect === true && (
