@@ -13,7 +13,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui";
 import { loadHljs } from "./highlight";
 import { I18nProvider } from "./i18n";
-import { MarkdownRenderer, preloadMarkdownPipeline } from "./markdown";
+import { loadWordFade, MarkdownRenderer, preloadMarkdownPipeline } from "./markdown";
 
 // A diagram that never finishes drawing: the figure stays in its Preview/Code state. Left to mermaid, a
 // slow or fast runner decides whether the render has already failed (and the figure given way to plain
@@ -22,6 +22,8 @@ vi.mock("mermaid", () => ({ default: { initialize: () => undefined, render: () =
 
 beforeAll(async () => {
 	await preloadMarkdownPipeline();
+	// The streaming word fade is its own chunk; a page loads it with its first streaming reply.
+	await loadWordFade();
 	await loadHljs();
 });
 

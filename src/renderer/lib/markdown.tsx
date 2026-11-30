@@ -53,7 +53,7 @@ import {
 	rehypeAlerts,
 	rehypeHeadingIds,
 } from "./markdown-rehype";
-import { MarkdownWords, rehypeWordFade, type WordFadeHold } from "./markdown-word-fade";
+import type { WordFadeHold } from "./markdown-word-fade";
 import { openExternal } from "./open-external";
 import { PREVIEW_HEIGHT_LG, PREVIEW_SCROLL_CODE } from "./preview";
 import { remarkCjkAutolink, remarkCjkStrong } from "./remark-cjk";
@@ -999,7 +999,18 @@ const COMPONENTS: Components = {
 const rendered = new Map<string, ReactElement>();
 const RENDERED_LIMIT = 64;
 
-const FADING_COMPONENTS: Components = { ...COMPONENTS, span: MarkdownWords };
+/**
+ * The streaming word fade (markdown-word-fade.tsx) in its own chunk: only a reply that streams uses it, so the phone's
+ * first screen does without it. Until it loads, a streaming tail draws its words plain.
+ */
+let wordFade: { plugin: typeof import("./markdown-word-fade").rehypeWordFade; components: Components } | undefined;
+let wordFadeLoad: Promise<unknown> | undefined;
+export function loadWordFade(): Promise<unknown> {
+	wordFadeLoad ??= import("./markdown-word-fade").then(module => {
+		wordFade = { plugin: module.rehypeWordFade, components: { ...COMPONENTS, span: module.MarkdownWords } };
+	});
+	return wordFadeLoad;
+}
 
 function buildMarkdown(
 	content: string,
@@ -1022,9 +1033,9 @@ function buildMarkdown(
 			rehypeAlerts,
 			rehypeLocalPaths,
 			...(katex ? [katex] : []),
-			...(fadeFrom === undefined ? [] : [() => rehypeWordFade(fadeFrom, fadeHold)]),
+			...(fadeFrom === undefined || !wordFade ? [] : [() => wordFade?.plugin(fadeFrom, fadeHold)]),
 		],
-		components: fadeFrom === undefined ? COMPONENTS : FADING_COMPONENTS,
+		components: fadeFrom === undefined || !wordFade ? COMPONENTS : wordFade.components,
 		urlTransform: URL_TRANSFORM,
 	});
 }

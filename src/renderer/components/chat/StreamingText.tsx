@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { STREAM_FORMAT_FLUSH_MS, useThrottledText } from "../../hooks/use-throttled-text";
-import { selectedFadingWords, watchDocumentRange } from "../../lib/markdown-word-fade";
+import { loadWordFade } from "../../lib/markdown";
 import { motionAllowed } from "../../lib/motion";
 import { renderableTail, segmentStreamingMarkdown } from "../../lib/streaming-markdown";
 import { useMessagesStore } from "../../stores/messages";
@@ -63,9 +63,20 @@ export function StreamingText() {
 	const fades = motionAllowed();
 	const rootRef = useRef<HTMLDivElement>(null);
 	const tailRef = useRef<HTMLDivElement>(null);
-	useEffect(() => watchDocumentRange(), []);
+	// The fade's chunk loads with the first streaming reply; until then the words come plain.
+	const [fadeModule, setFadeModule] = useState<typeof import("../../lib/markdown-word-fade") | null>(null);
+	useEffect(() => {
+		let live = true;
+		void loadWordFade()
+			.then(() => import("../../lib/markdown-word-fade"))
+			.then(module => live && setFadeModule(module));
+		return () => {
+			live = false;
+		};
+	}, []);
+	useEffect(() => fadeModule?.watchDocumentRange(), [fadeModule]);
 	// Words a selection reaches keep their elements, so the selection keeps its nodes as the window moves on.
-	const fadeHold = fades ? selectedFadingWords(tailRef.current) : undefined;
+	const fadeHold = fades && fadeModule ? fadeModule.selectedFadingWords(tailRef.current) : undefined;
 	useKeptMathSelection(rootRef, Boolean(streamingText));
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
@@ -88,7 +99,7 @@ export function StreamingText() {
 					{tail.trim() ? (
 						<ChatMarkdown
 							content={tail}
-							fadeFrom={fades ? Math.max(0, fadeFrom - segments.tailStart) : undefined}
+							fadeFrom={fades && fadeModule ? Math.max(0, fadeFrom - segments.tailStart) : undefined}
 							fadeHold={fadeHold}
 							streaming
 						/>
