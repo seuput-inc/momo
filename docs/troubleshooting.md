@@ -4,8 +4,8 @@
 
 | Symptom | What to check |
 |---|---|
-| macOS says the app is from an "unidentified developer" | Expected. The build is signed with a self-signed certificate and is not notarized by Apple. In Finder, right-click the app and choose **Open** once. If it stays blocked, allow it in **System Settings › Privacy & Security**. |
-| Windows SmartScreen blocks the installer | Choose **More info → Run anyway**. If a company policy blocks it, ask your administrator. |
+| macOS says the app is from an "unidentified developer" | Expected. The build is signed with a self-signed certificate and is not notarized by Apple. Close the warning, then within about an hour open **System Settings › Privacy & Security**, click **Open Anyway**, enter your password and click **Open**. Right-click → Open no longer skips this on macOS 15 and later. See [Signing and first launch](../SECURITY.md#signing-and-first-launch). |
+| Windows SmartScreen blocks the installer | The installer is unsigned. At **Windows protected your PC**, choose **More info → Run anyway**. If **Smart App Control** blocks it, there is no per-app exception. If a company policy blocks it, ask your administrator. |
 | Momo does not open on macOS 13 or older | Momo 0.132.0 and later need macOS 14 or newer. |
 | After an update the previous version is back | The new version did not install completely or did not start, so the previous one was restored. That version is not installed automatically again: **Restart & install** tries it once more, and a newer release replaces it. The `app-update` lines of the [log](#logs) say what happened. |
 | A HEIC photo does not open on Windows | Install Microsoft's **HEIF Image Extensions** from the Microsoft Store. |
