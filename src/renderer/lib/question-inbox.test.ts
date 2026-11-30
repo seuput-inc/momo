@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Item } from "../../shared/bots";
 import type { Schedule } from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
+import { useBotsStore } from "../stores/bots";
 import { useRemoteStore } from "../stores/remote";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
@@ -210,6 +211,7 @@ describe("openQuestionInChat", () => {
 		if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
 		else (globalThis as Record<string, unknown>).window = previousWindow;
 		useTabsStore.setState({ tabs: [], activeTabId: null });
+		useBotsStore.setState({ state: { bots: [], items: [] } });
 		useRemoteStore.getState().reset();
 		useUiStore.setState({ destination: "session" });
 		useToastStore.setState({ toasts: [] });
@@ -289,34 +291,71 @@ describe("openQuestionInChat", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t-shared");
 	});
 
-	it("never falls through to direct switchTab for an unsaved shared bot question (tab:shared with no sessionFile)", async () => {
+	it("routes an unsaved shared bot tab (by authoritative botChatId, including /tmp vs /private/tmp alias) to openBotChat, while keeping an ordinary unsaved shared tab in a bot folder off bot IPC", async () => {
 		const openBotChatIpc = vi.fn(async () => ({ tabId: null, refusal: "bot-chat-occupied" as const }));
 		const setActiveIpc = vi.fn(async () => true);
 		const spawnIpc = vi.fn(async () => null);
+		const commandForTab = vi.fn(async (_id: string, request: unknown) => {
+			const type = request && typeof request === "object" && "type" in request ? request.type : undefined;
+			const data =
+				type === "get_state"
+					? { sessionId: "s", isStreaming: false, todoPhases: [] }
+					: type === "get_transcript_page"
+						? { messages: [], total: 0 }
+						: undefined;
+			return { type: "response", command: type, success: data !== undefined, data };
+		});
 		(globalThis as Record<string, unknown>).window = {
 			omp: {
 				tabs: { openBotChat: openBotChatIpc, setActive: setActiveIpc, spawn: spawnIpc },
-				rpc: { commandForTab: vi.fn(async () => ({ type: "response", success: true, data: {} })) },
+				rpc: { commandForTab },
 			},
 		};
 
-		const unsavedSummary: SessionSummary = {
-			tabId: "t-shared-unsaved",
-			sessionPath: "tab:t-shared-unsaved",
-			cwd: bot.folder,
+		const tmpBot: Bot = {
+			...bot,
+			id: "tmp-bot",
+			folder: "/private/tmp/bot-home",
+			home: "/private/tmp/bot-home/home.jsonl",
+			sessions: ["/private/tmp/bot-home/home.jsonl"],
+		};
+		useBotsStore.setState({ state: { bots: [bot, tmpBot], items: [] } });
+
+		// 1) Aliased unsaved shared bot tab (`/tmp/bot-home` vs `/private/tmp/bot-home`, authoritative `botChatId`):
+		//    MUST route through Main `openBotChat(tmpBot.id, null)` and NEVER bypass Main via `switchTab`.
+		const aliasedUnsavedSummary: SessionSummary = {
+			tabId: "t-shared-bot-unsaved",
+			sessionPath: "tab:t-shared-bot-unsaved",
+			cwd: "/tmp/bot-home",
 			kind: "agent",
 			status: "ready",
 			agents: [],
 			ask: "input",
-			requests: [{ id: "r-unsaved", kind: "input", label: "Need approval", askedAt: 4000 }],
+			requests: [{ id: "r-bot-unsaved", kind: "input", label: "Need approval", askedAt: 4000 }],
 		};
-		const [unsavedRow] = questionRows({ bots: [bot], items: [] }, [{ summaries: [unsavedSummary] }], empty, 5000, t);
-		if (unsavedRow?.source !== "ask") throw new Error("expected unsaved ask row");
+		const [botUnsavedRow] = questionRows(
+			{ bots: [bot, tmpBot], items: [] },
+			[{ summaries: [aliasedUnsavedSummary] }],
+			empty,
+			5000,
+			t,
+		);
+		if (botUnsavedRow?.source !== "ask") throw new Error("expected unsaved bot ask row");
+		expect(botUnsavedRow.bot?.id).toBe(tmpBot.id);
 
 		useTabsStore.setState({
 			tabs: [
 				{
-					id: "t-shared-unsaved",
+					id: "t-shared-bot-unsaved",
+					cwd: "/tmp/bot-home",
+					kind: "agent",
+					status: "ready",
+					shared: true,
+					botChatId: tmpBot.id,
+					unreadDone: false,
+				},
+				{
+					id: "t-ordinary-unsaved",
 					cwd: bot.folder,
 					kind: "agent",
 					status: "ready",
@@ -336,12 +375,39 @@ describe("openQuestionInChat", () => {
 		});
 		useUiStore.setState({ destination: "questions" });
 
-		await openQuestionInChat({ ...unsavedRow, localTabId: "t-shared-unsaved" });
+		await openQuestionInChat({ ...botUnsavedRow, localTabId: "t-shared-bot-unsaved" });
 		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
-		expect(openBotChatIpc).toHaveBeenCalledWith(bot.id, null);
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null);
 		expect(setActiveIpc).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().activeTabId).toBe("t-other");
 		expect(useUiStore.getState().destination).toBe("questions");
+
+		// 2) Ordinary unsaved shared tab that merely lives in a bot's folder (`botChatId` absent):
+		//    MUST NOT call bot IPC (`openBotChat`); focuses directly via ordinary session switching.
+		openBotChatIpc.mockClear();
+		const ordinaryUnsavedSummary: SessionSummary = {
+			tabId: "t-ordinary-unsaved",
+			sessionPath: "tab:t-ordinary-unsaved",
+			cwd: bot.folder,
+			kind: "agent",
+			status: "ready",
+			agents: [],
+			ask: "input",
+			requests: [{ id: "r-ord-unsaved", kind: "input", label: "Proceed?", askedAt: 4100 }],
+		};
+		const [ordUnsavedRow] = questionRows(
+			{ bots: [bot, tmpBot], items: [] },
+			[{ summaries: [ordinaryUnsavedSummary] }],
+			empty,
+			5000,
+			t,
+		);
+		if (ordUnsavedRow?.source !== "ask") throw new Error("expected unsaved ordinary ask row");
+
+		await openQuestionInChat({ ...ordUnsavedRow, localTabId: "t-ordinary-unsaved" });
+		expect(openBotChatIpc).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe("t-ordinary-unsaved");
+		expect(useUiStore.getState().destination).toBe("session");
 	});
 
 	it("opens an unregistered ordinary session in a bot's folder via the ordinary opener, not openBotChat", async () => {

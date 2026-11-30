@@ -171,6 +171,8 @@ export interface SessionTab {
 	retrySaga?: IpcRetrySaga;
 	/** Another window owns this tab and this one views it (multi-viewer); closing it here only leaves it. */
 	shared?: true;
+	/** Authoritative bot id when main acquired this tab as a dedicated bot chat lane. */
+	botChatId?: string;
 	/** How many windows besides the owner show this tab; absent when none does. Main's list is the authority. */
 	viewerCount?: number;
 	/**
@@ -389,6 +391,11 @@ function projectSessionTab(
 		...(info.status === "running" && info.retrySaga ? { retrySaga: info.retrySaga } : {}),
 		// A status push carries no viewer fields: only a tab list (GET_TABS, TAB_LIST_CHANGED) states them.
 		...(previous?.shared ? { shared: true as const } : {}),
+		...(info.botChatId !== undefined
+			? { botChatId: info.botChatId }
+			: previous?.botChatId !== undefined
+				? { botChatId: previous.botChatId }
+				: {}),
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
 	};
 }
@@ -1140,6 +1147,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						unreadDone: false,
 						sessionPath: args?.sessionPath,
 						pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
+						...(args?.localBot !== undefined ? { botChatId: args.localBot } : {}),
 					};
 					return { tabs: [...state.tabs, tab] };
 				});

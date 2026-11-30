@@ -11,6 +11,7 @@ import { wrapAgentMessage } from "./agent-control";
 import type { SessionInfo } from "./ipc-types";
 import {
 	CHATS_ORDER_KEY,
+	familyRows,
 	findSessionTab,
 	holdRows,
 	openerOfSessions,
@@ -888,5 +889,63 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		expect(findSessionTab(tabs, "c:\\users\\alice\\.omp\\chat.jsonl")?.id).toBe("t-win");
 		expect(findSessionTab(tabs, "/var/folders/x/chat.jsonl")?.id).toBe("t-mac");
 		expect(findSessionTab(tabs, "/var/folders/y/ghost.jsonl")).toBeUndefined();
+	});
+
+	it("threads Windows host platform into familyRows / openerOfSessions so a macOS viewer keeps UNC child rows nested under their parent", () => {
+		const parentPath = "\\\\SRV\\share\\sessions\\parent.jsonl";
+		const childPath = "\\\\SRV\\share\\sessions\\child.jsonl";
+		const repo = "\\\\SRV\\share\\repo";
+		const row = (path: string, id: string, created: string, openedBySession?: string): SessionInfo => ({
+			path,
+			id,
+			cwd: repo,
+			title: id,
+			created,
+			modified: created,
+			messageCount: 2,
+			size: 100,
+			status: "complete",
+			firstMessage: "hi",
+			...(openedBySession ? { openedBySession } : {}),
+		});
+		const winFacts: SidebarFacts = {
+			...world([]),
+			sessions: [
+				row(parentPath, "s-parent", "2026-10-01T00:00:00Z"),
+				row(childPath, "s-child", "2026-10-01T00:01:00Z", "//srv/Share/sessions/parent.jsonl"),
+			],
+			tabs: [
+				{
+					id: "t-parent",
+					cwd: repo,
+					kind: "agent",
+					title: null,
+					status: "ready",
+					seenAt: "2026-10-01T00:00:00Z",
+					sessionPath: parentPath,
+					sessionId: "s-parent",
+				},
+				{
+					id: "t-child",
+					cwd: repo,
+					kind: "agent",
+					title: null,
+					status: "ready",
+					seenAt: "2026-10-01T00:01:00Z",
+					sessionPath: childPath,
+					sessionId: "s-child",
+					openedBySession: "//srv/Share/sessions/parent.jsonl",
+				},
+			],
+			folder: () => ({ project: repo, gone: false }),
+			pathOptions: { windows: true },
+		};
+		const { rows: winRows } = familyRows(winFacts, []);
+		expect(winRows.rootOf.get(childPath)).toBe(parentPath);
+		expect(winRows.children.get(parentPath)?.map(entry => entry.path)).toEqual([childPath]);
+
+		// On a POSIX host (`windows: false`), `//srv/Share/...` MUST NOT match `\\SRV\share\...`.
+		const { rows: posixRows } = familyRows({ ...winFacts, pathOptions: { windows: false } }, []);
+		expect(posixRows.rootOf.get(childPath)).toBeUndefined();
 	});
 });

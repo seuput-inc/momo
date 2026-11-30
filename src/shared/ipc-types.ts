@@ -1951,6 +1951,8 @@ export interface IpcTabInfo {
 	rememberedSplit?: SplitLayout;
 	/** GET_TABS: another window owns the tab and this one views it (multi-viewer); closing it here only leaves it. */
 	shared?: true;
+	/** Authoritative bot id when main acquired this tab as a dedicated bot chat lane. */
+	botChatId?: string;
 	/** GET_TABS: how many windows besides the owner view the tab; absent when none does. */
 	viewerCount?: number;
 	/** True while automatic transcript compaction is mutating this session. */

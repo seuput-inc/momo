@@ -4,6 +4,7 @@ import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
 import { worktreeFolderSlug } from "../../shared/project-origin";
 import type { ExtensionUIRequest } from "../../shared/rpc-types";
 import type { ConnectorAsker, SchedulesState } from "../../shared/schedules";
+import { sameSessionPath, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 import { isSessionDown, type SessionSummary, unsavedSessionKey } from "../../shared/session-summary";
 import { APPROVAL_TITLE_PREFIX } from "../../shared/tool-approval";
 import { type ExtensionUiStore, isApprovalRequest, isUserBlockingRequest } from "../stores/extension-ui";
@@ -37,6 +38,7 @@ export type QuestionRow = Row &
 export interface QuestionComputer {
 	device?: string;
 	name?: string;
+	platform?: string;
 	summaries: readonly SessionSummary[];
 }
 
@@ -99,17 +101,26 @@ export function questionRows(
 		session: QuestionSession & Pick<SessionSummary, "ask" | "requests">,
 		device: string | undefined,
 		deviceName: string | undefined,
+		platform: string | undefined,
 		current?: LocalQuestions,
 	) {
-		const bot = state.bots.find(
-			b =>
-				b.device === device &&
-				(b.home === session.sessionPath || b.sessions.includes(session.sessionPath) || b.folder === session.cwd),
-		);
+		const pathOptions = sessionPathOptionsForPlatform(platform);
+		const bot =
+			(current?.tab?.botChatId
+				? state.bots.find(b => b.device === device && b.id === current.tab?.botChatId)
+				: undefined) ??
+			state.bots.find(
+				b =>
+					b.device === device &&
+					(sameSessionPath(b.home, session.sessionPath, pathOptions) ||
+						sameSessionPath(b.chatHome, session.sessionPath, pathOptions) ||
+						b.sessions.some(candidate => sameSessionPath(candidate, session.sessionPath, pathOptions)) ||
+						sameSessionPath(b.folder, session.cwd, pathOptions)),
+			);
 		const title =
 			session.title ||
 			session.autoTitle ||
-			(bot?.home === session.sessionPath ? t("bots.chats.home") : t("sidebar.untitled"));
+			(sameSessionPath(bot?.home, session.sessionPath, pathOptions) ? t("bots.chats.home") : t("sidebar.untitled"));
 		const project = worktreeFolderSlug(session.cwd);
 		function add(
 			requestId: string | undefined,
@@ -161,16 +172,21 @@ export function questionRows(
 			);
 		}
 	}
-	for (const { device, name, summaries } of computers) {
+	for (const { device, name, platform, summaries } of computers) {
+		const pathOptions = sessionPathOptionsForPlatform(platform);
 		for (const session of summaries) {
 			if (isSessionDown(session)) continue;
-			const current = local?.tab?.device === device && session.sessionPath === localPath ? local : undefined;
+			const current =
+				local?.tab?.device === device && sameSessionPath(session.sessionPath, localPath, pathOptions)
+					? local
+					: undefined;
 			if (current) listed = true;
-			if (session.ask || current?.pendingRequests.length) addSession(session, device, name, current);
+			if (session.ask || current?.pendingRequests.length) addSession(session, device, name, platform, current);
 		}
 	}
 	if (!listed && local && localPath && local.pendingRequests.length && !(local.tab && isSessionDown(local.tab))) {
 		const tab = local.tab;
+		const computer = computers.find(entry => entry.device === tab?.device);
 		addSession(
 			{
 				sessionPath: localPath,
@@ -180,7 +196,8 @@ export function questionRows(
 				autoTitle: tab?.autoTitle ?? undefined,
 			},
 			tab?.device,
-			computers.find(computer => computer.device === tab?.device)?.name,
+			computer?.name,
+			computer?.platform,
 			local,
 		);
 	}

@@ -3,7 +3,7 @@ import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summar
 import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
 import { openBotPage } from "../components/bots/bot-page";
 import { botChatHome } from "../components/bots/bot-view";
-import { isRegisteredBotSession } from "../stores/bots";
+import { botOfSession, isRegisteredBotSession, useBotsStore } from "../stores/bots";
 import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
 import { selectInlineQuestion } from "../stores/inline-questions";
 import { sessionPathOptionsForDevice } from "../stores/remote";
@@ -47,17 +47,34 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 	const tabs = useTabsStore.getState();
 	const pathOptions = sessionPathOptionsForDevice(device);
 	const unsaved = isUnsavedSession(session);
-	const localBot = row.bot !== undefined && !device && !webRuntime();
-	// Only registered bot chat paths (or an unowned unsaved bot-folder tab) route through Main's bot-only opener;
-	// saved unregistered ordinary sessions that merely live in a bot's folder use the ordinary session opener.
+	const tab = tabs.tabs.find(
+		entry =>
+			!entry.ghost &&
+			entry.device === device &&
+			sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath, pathOptions),
+	);
+	const localTab = row.localTabId ? tabs.tabs.find(entry => !entry.ghost && entry.id === row.localTabId) : undefined;
+	const authoritativeTab = localTab ?? tab;
+	const localDesktop = !device && !webRuntime();
+	const bots = useBotsStore.getState().state.bots;
+	// Authoritative bot identity:
+	// - Saved sessions: registered bot chat path (`home`, `chatHome`, `sessions`, matched via `sameSessionPath`).
+	// - Unsaved sessions (`tab:...`): ONLY Main's authoritative `tab.botChatId` (never guessing from raw folder string).
 	const registeredLocalBot =
-		localBot && row.bot && !unsaved && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
-			? row.bot
+		localDesktop && !unsaved
+			? row.bot && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
+				? row.bot
+				: botOfSession(bots, session.sessionPath, undefined, pathOptions)
+			: undefined;
+	const unsavedLocalBot =
+		localDesktop && unsaved && authoritativeTab?.botChatId
+			? row.bot?.id === authoritativeTab.botChatId
+				? row.bot
+				: bots.find(b => b.device === undefined && b.id === authoritativeTab.botChatId)
 			: undefined;
 	if (row.localTabId && row.requestId) {
-		const localTab = tabs.tabs.find(entry => !entry.ghost && entry.id === row.localTabId);
 		const unownedBotTab =
-			(registeredLocalBot !== undefined || (localBot && unsaved)) && !isOwnedLocalBotTab(localTab);
+			(registeredLocalBot !== undefined || unsavedLocalBot !== undefined) && !isOwnedLocalBotTab(localTab);
 		if (!unownedBotTab) {
 			const store =
 				sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
@@ -67,22 +84,16 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 			return;
 		}
 	}
-	const tab = tabs.tabs.find(
-		entry =>
-			!entry.ghost &&
-			entry.device === device &&
-			sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath, pathOptions),
-	);
 	if (registeredLocalBot && !isOwnedLocalBotTab(tab)) {
 		const tabId = await openBotChat(registeredLocalBot, session.sessionPath, undefined, session.cwd);
 		if (row.requestId && tabId)
 			sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.setState({ selectedRequestId: row.requestId });
 		return;
 	}
-	if (localBot && row.bot && unsaved && tab && !isOwnedLocalBotTab(tab)) {
-		// An unsaved shared/asleep tab for a local bot must never bypass Main with a direct `switchTab`:
-		// route through Main's pending bot-chat adjudicator (`session = null`).
-		const tabId = await openBotChat(row.bot, null, undefined, session.cwd);
+	if (unsavedLocalBot && !isOwnedLocalBotTab(authoritativeTab)) {
+		// Unsaved shared/asleep bot tab (identified authoritatively by `botChatId`): never bypass Main with direct
+		// `switchTab`; route through Main's pending bot-chat adjudicator (`session = null`).
+		const tabId = await openBotChat(unsavedLocalBot, null, undefined, session.cwd);
 		if (row.requestId && tabId)
 			sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.setState({ selectedRequestId: row.requestId });
 		return;

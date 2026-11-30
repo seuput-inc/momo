@@ -677,6 +677,7 @@ function DeviceSessions({
 				current: session =>
 					tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform))?.id === activeTabId,
 				now: minute,
+				pathOptions: sessionPathOptionsForPlatform(host.platform),
 			},
 			remoteTabs,
 		);
