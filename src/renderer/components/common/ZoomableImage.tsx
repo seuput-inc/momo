@@ -8,13 +8,24 @@
  * controls. The picture fits that area;
  * a click toggles actual size (scrollable) for screenshots whose detail the
  * fit scale hides. On a touch screen, whose page never zooms, two fingers zoom
- * the picture, one finger moves it and a tap zooms in or back (`use-pinch-view`). With a `gallery` (every picture of one message or result),
- * the viewer steps through it with ←/→ and its buttons; a picture that is a
+ * the picture, one finger moves it and a tap zooms in or back (`use-pinch-view`). A picture in the transcript opens
+ * the gallery of every picture loaded there when it opened, in order, as Orca's chat gallery does
+ * (`NativeChatImageGalleryDialog.tsx`, MIT, see THIRD_PARTY_NOTICES.txt); elsewhere a `gallery` (every picture of one
+ * message or result) is its set. The viewer steps with ←/→ and its buttons, stops at either end (focus moves to the
+ * other arrow when one turns off) and says each step to screen readers; a picture that is a
  * file (`path`) also opens in the system's default app. Right-click offers
  * open, copy, save as (and default app / remove when they apply).
  */
 import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Maximize2, Trash2, X } from "lucide-react";
-import { type ImgHTMLAttributes, type KeyboardEvent, type Ref, useImperativeHandle, useRef, useState } from "react";
+import {
+	type ImgHTMLAttributes,
+	type KeyboardEvent,
+	type Ref,
+	useImperativeHandle,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { copyImage, saveImage } from "../../lib/image-actions";
@@ -30,6 +41,21 @@ export interface GalleryImage {
 	alt: string;
 	/** The file behind the picture, when there is one. */
 	path?: string;
+}
+
+/** The transcript's pictures in order when one of them opens: what the transcript has loaded then, as Orca's gallery. */
+function transcriptGallery(thumb: HTMLButtonElement | null): { items: GalleryImage[]; index: number } | null {
+	const transcript = thumb?.closest(".omp-transcript-editorial");
+	if (!thumb || !transcript) return null;
+	const thumbs = [...transcript.querySelectorAll<HTMLButtonElement>("button[data-zoomable-image]")];
+	const index = thumbs.indexOf(thumb);
+	if (thumbs.length < 2 || index < 0) return null;
+	const items = thumbs.map(button => {
+		const img = button.querySelector("img");
+		const path = button.dataset.galleryPath;
+		return { src: img?.getAttribute("src") ?? "", alt: img?.getAttribute("alt") ?? "", ...(path ? { path } : {}) };
+	});
+	return { items, index };
 }
 
 /** What a toolbar can ask of a picture it sits beside. */
@@ -71,8 +97,10 @@ export function ZoomableImage({
 	const pinch = usePinchView();
 	const [index, setIndex] = useState(0);
 	const thumbRef = useRef<HTMLButtonElement>(null);
+	const viewerRef = useRef<HTMLDivElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
-	const items: readonly GalleryImage[] = gallery && gallery.length > 1 ? gallery : [{ src, alt, path }];
+	const [scope, setScope] = useState<readonly GalleryImage[] | null>(null);
+	const items: readonly GalleryImage[] = scope ?? (gallery && gallery.length > 1 ? gallery : [{ src, alt, path }]);
 	const shown = items[Math.min(index, items.length - 1)] ?? { src, alt, path };
 	// The bar names the file when there is one, else the picture's own description.
 	const viewerName = shown.path ? (shown.path.split(/[\\/]/).pop() ?? shown.path) : shown.alt;
@@ -80,15 +108,19 @@ export function ZoomableImage({
 	const close = () => {
 		setOpen(false);
 		setActualSize(false);
+		setScope(null);
 		pinch.reset();
 	};
 	const openViewer = () => {
 		setPane(thumbRef.current?.closest<HTMLElement>(".omp-session-pane") ?? null);
+		const transcript = transcriptGallery(thumbRef.current);
+		setScope(transcript?.items ?? null);
 		setIndex(
-			Math.max(
-				0,
-				items.findIndex(item => item.src === src),
-			),
+			transcript?.index ??
+				Math.max(
+					0,
+					items.findIndex(item => item.src === src),
+				),
 		);
 		setOpen(true);
 	};
@@ -141,11 +173,24 @@ export function ZoomableImage({
 				]
 			: []),
 	];
-	const step = (by: number) => {
-		setIndex(current => (current + by + items.length) % items.length);
+	const atFirst = index <= 0;
+	const atLast = index >= items.length - 1;
+	const stepped = useRef<-1 | 1 | null>(null);
+	const step = (by: -1 | 1) => {
+		if (by < 0 ? atFirst : atLast) return;
+		stepped.current = by;
+		setIndex(current => Math.min(items.length - 1, Math.max(0, current + by)));
 		setActualSize(false);
 		pinch.reset();
 	};
+	// An arrow that a step turned off loses focus: it moves to the other arrow (Orca's `recoverFocus`).
+	useLayoutEffect(() => {
+		const by = stepped.current;
+		stepped.current = null;
+		const active = document.activeElement as HTMLButtonElement | null;
+		if (by === null || active?.disabled !== true) return;
+		viewerRef.current?.querySelector<HTMLElement>(`[data-image-step="${by < 0 ? "next" : "previous"}"]`)?.focus();
+	}, [index]);
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (items.length < 2 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
 		event.preventDefault();
@@ -167,6 +212,7 @@ export function ZoomableImage({
 					"inline-block max-w-full cursor-zoom-in rounded-(--sc-radius-md) p-0 align-top focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--sc-accent)",
 					thumbClassName,
 				)}
+				data-gallery-path={path}
 				data-zoomable-image
 				onClick={openViewer}
 				onContextMenu={event => {
@@ -210,7 +256,12 @@ export function ZoomableImage({
 				size="full"
 			>
 				{/* ←/→ step the gallery from anywhere inside the viewer; the buttons stay the accessible path. */}
-				<div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+				<div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown} ref={viewerRef}>
+					{items.length > 1 ? (
+						<p aria-atomic="true" aria-live="polite" className="sr-only">
+							{t("image.step", { index: index + 1, total: items.length, name: shown.alt })}
+						</p>
+					) : null}
 					{/* The viewer's own bar, so its close never reads as the window's. A viewer over the window clears the
 					    caption buttons (Windows, top right) and the traffic lights (macOS, top left) drawn over it. */}
 					<div
@@ -289,14 +340,18 @@ export function ZoomableImage({
 						{items.length > 1 && (
 							<>
 								<IconButton
-									className="absolute top-1/2 left-2 z-10 -translate-y-1/2 bg-(--sc-elevated)"
+									className="absolute top-1/2 left-2 z-10 -translate-y-1/2 bg-(--sc-elevated) disabled:opacity-40"
+									data-image-step="previous"
+									disabled={atFirst}
 									icon={<ChevronLeft />}
 									label={t("image.previous")}
 									onClick={() => step(-1)}
 									size="sm"
 								/>
 								<IconButton
-									className="absolute top-1/2 right-2 z-10 -translate-y-1/2 bg-(--sc-elevated)"
+									className="absolute top-1/2 right-2 z-10 -translate-y-1/2 bg-(--sc-elevated) disabled:opacity-40"
+									data-image-step="next"
+									disabled={atLast}
 									icon={<ChevronRight />}
 									label={t("image.next")}
 									onClick={() => step(1)}

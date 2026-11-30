@@ -292,6 +292,14 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			"src/shared/native-chat/transcript/row-content/native-chat-text-reveal.ts",
 		],
 	],
+	[
+		"src/renderer/components/common/ZoomableImage.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement)",
+		[
+			`${ORCA_NC}/media/images/gallery/NativeChatImageGalleryDialog.tsx`,
+			`${ORCA_NC}/media/images/gallery/NativeChatImageGallery.tsx`,
+			`${ORCA_NC}/media/images/gallery/native-chat-image-gallery-capture.ts`,
+		],
+	],
 ];
 
 const MIT_TEXT = [

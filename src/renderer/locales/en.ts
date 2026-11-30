@@ -1948,6 +1948,7 @@ export const en: Record<string, string> = {
 	"image.previous": "Previous image",
 	"image.next": "Next image",
 	"image.position": "{index} of {total}",
+	"image.step": "Image {index} of {total}: {name}",
 	"image.openDefault": "Open in default app",
 	"link.openFailed": "Couldn't open the link",
 	"image.openFailed": "Couldn't open the image",

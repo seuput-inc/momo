@@ -131,18 +131,43 @@ describe("ZoomableImage", () => {
 		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
 		expect(shown()).toBe("Picture b");
 		expect(viewer()?.textContent).toContain("2 of 3");
-		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+		const next = () => viewer()?.querySelector('[aria-label="Next image"]') ?? null;
+		const press = async (name: string) =>
+			act(async () => {
+				const key = new Event("keydown", { bubbles: true, cancelable: true });
+				Object.assign(key, { key: name });
+				viewer()?.querySelector("[data-image-viewer]")?.dispatchEvent(key);
+			});
+		await click(next());
 		expect(shown()).toBe("Picture c");
-		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
-		expect(shown()).toBe("Picture a");
-		await act(async () => {
-			const key = new Event("keydown", { bubbles: true, cancelable: true });
-			Object.assign(key, { key: "ArrowLeft" });
-			viewer()?.querySelector("[data-image-viewer]")?.dispatchEvent(key);
-		});
+		// Orca's gallery stops at its ends, and says each step.
+		expect(next()?.hasAttribute("disabled")).toBe(true);
+		await press("ArrowRight");
 		expect(shown()).toBe("Picture c");
+		expect(viewer()?.querySelector("[aria-live='polite']")?.textContent).toBe("Image 3 of 3: Picture c");
+		await press("ArrowLeft");
+		expect(shown()).toBe("Picture b");
 		// No file behind these pictures: no default-app button.
 		expect(viewer()?.querySelector('[aria-label="Open in default app"]')).toBeNull();
+	});
+
+	it("steps through every picture loaded in the transcript, as Orca's chat gallery does, from the one clicked", async () => {
+		await mount(
+			<div className="omp-transcript-editorial">
+				<div>
+					<ZoomableImage alt="First reply's chart" src="data:image/png;base64,a" />
+				</div>
+				<div>
+					<ZoomableImage alt="Second reply's screenshot" src="data:image/png;base64,b" />
+				</div>
+			</div>,
+		);
+		await click(container.querySelectorAll("[data-zoomable-image]")[1] ?? null);
+		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
+		expect(shown()).toBe("Second reply's screenshot");
+		expect(viewer()?.textContent).toContain("2 of 2");
+		await click(viewer()?.querySelector('[aria-label="Previous image"]') ?? null);
+		expect(shown()).toBe("First reply's chart");
 	});
 
 	it("opens a file-backed picture in the default app", async () => {
