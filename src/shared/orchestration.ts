@@ -39,6 +39,7 @@ export type OrchestrationConfig = z.infer<typeof OrchestrationConfigSchema>;
 export const OrchestrationGetResponseSchema = z.object({
 	config: OrchestrationConfigSchema,
 	revision: z.number(),
+	coreInstanceId: z.optional(z.string()),
 });
 export type OrchestrationGetResponse = z.infer<typeof OrchestrationGetResponseSchema>;
 
@@ -51,6 +52,7 @@ export const OrchestrationUpdateResponseSchema = z.object({
 	ok: z.boolean(),
 	config: z.optional(z.nullable(OrchestrationConfigSchema)),
 	revision: z.optional(z.number()),
+	coreInstanceId: z.optional(z.string()),
 	error: z.optional(z.nullable(z.string())),
 });
 export type OrchestrationUpdateResponse = z.infer<typeof OrchestrationUpdateResponseSchema>;

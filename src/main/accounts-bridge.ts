@@ -109,6 +109,7 @@ export class AccountsCoreBridge {
 	#orchestrationRevision = 0;
 	#accountsError: string | null = null;
 	#orchestrationError: string | null = null;
+	#orchestrationAuthoritative = false;
 	#synced = false;
 	#coreEpoch = 0;
 	#accountsCoreInstanceId?: string;
@@ -205,6 +206,10 @@ export class AccountsCoreBridge {
 	 * persistence succeeds so transient write errors retry cleanly on the next sync!
 	 */
 	#syncRoleFile(allowExplicitClear = false): void {
+		// R8 P2-14: NEVER modify or clear `momo-roles.json` unless we hold an authoritative
+		// orchestration read with zero read errors (a corrupt/failed read returns defaults and
+		// must NEVER be misinterpreted as explicit role clearing!).
+		if (!this.#orchestrationAuthoritative || this.#orchestrationError || this.#accountsError) return;
 		const hasReview = Boolean(this.#orchestration.review);
 		const hasFastHelper = Boolean(this.#orchestration.fastHelper);
 		if (hasReview) this.#pendingClearReview = false;
@@ -383,6 +388,7 @@ export class AccountsCoreBridge {
 				this.#orchestrationRevision = nextRev;
 				this.#lastLiveOrchestrationEpoch = this.#coreEpoch;
 				this.#orchestrationError = null;
+				this.#orchestrationAuthoritative = true;
 				this.#synced = true;
 				this.#syncRoleFile(true);
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
@@ -425,34 +431,54 @@ export class AccountsCoreBridge {
 				nextInstance && this.#orchestrationCoreInstanceId && nextInstance !== this.#orchestrationCoreInstanceId,
 			);
 
-			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
+			let accountsUpdated = false;
+			let orchUpdated = false;
+			this.#accountsError = result?.accountsError ?? null;
+			this.#orchestrationError = result?.orchestrationError ?? null;
+
+			if (!this.#accountsError && result?.accounts && Array.isArray(result.accounts.accounts)) {
 				const nextRev = result.accounts.revision ?? 0;
 				const canReset = (allowRevisionReset || isNewAccountsInstance) && this.#lastLiveAccountsEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
 					this.#accountsRevision = nextRev;
 					if (nextInstance) this.#accountsCoreInstanceId = nextInstance;
+					accountsUpdated = true;
 				}
 			}
-			if (result?.orchestration?.config) {
+			// R8 P2-14: Only treat orchestration as authoritative when `orchestrationError` is absent!
+			if (!this.#orchestrationError && result?.orchestration?.config) {
 				const nextRev = result.orchestration.revision ?? 0;
 				const canReset = (allowRevisionReset || isNewOrchInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
 					this.#orchestrationRevision = nextRev;
 					if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
+					orchUpdated = true;
 				}
+				this.#orchestrationAuthoritative = true;
+			} else if (this.#orchestrationError) {
+				this.#orchestrationAuthoritative = false;
 			}
-			this.#accountsError = result?.accountsError ?? null;
-			this.#orchestrationError = result?.orchestrationError ?? null;
 			this.#synced = true;
-			this.#syncRoleFile(false);
+			if (!this.#orchestrationError && !this.#accountsError) {
+				this.#syncRoleFile(false);
+			}
+			// R8 P2-13: On a genuine Core restart (new `coreInstanceId`), broadcast fresh snapshots
+			// carrying the new `coreInstanceId` so open Renderer windows immediately reset their
+			// monotonic revision ceilings and accept `rev 0`!
+			if (isNewAccountsInstance && accountsUpdated) {
+				this.#broadcast?.(ACCOUNTS_CHANGED, this.list());
+			}
+			if (isNewOrchInstance && orchUpdated) {
+				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
+			}
 		} catch {
 			// Best-effort sync; keep existing snapshot until core becomes ready.
 		}
 	}
 
-	/** Refreshes `cachedModels` on the originating OMP account (never clobbering other isolated OMP accounts). */
+	/** Refreshes `cachedModels` on the originating OMP account; returns `true` ONLY when non-empty models persisted cleanly. */
 	async syncOmpModels(
 		coreClient: CoreAccountsClient,
 		models: Array<{
@@ -464,10 +490,10 @@ export class AccountsCoreBridge {
 			contextWindow?: number | null;
 		}>,
 		accountId?: string,
-	): Promise<void> {
-		if (models.length === 0) return;
+	): Promise<boolean> {
+		if (models.length === 0) return false;
 		try {
-			await coreClient.call("accounts.syncOmpModels", {
+			const res = await coreClient.call<{ ok?: boolean }>("accounts.syncOmpModels", {
 				userData: this.#userDataDir,
 				...(accountId ? { accountId } : {}),
 				models: models.map(m => ({
@@ -479,8 +505,9 @@ export class AccountsCoreBridge {
 					contextWindow: m.contextWindow ?? null,
 				})),
 			});
+			return res?.result?.ok !== false;
 		} catch {
-			// Best-effort catalog refresh.
+			return false;
 		}
 	}
 
@@ -582,6 +609,7 @@ export class AccountsCoreBridge {
 		return {
 			accounts: this.#accounts.map(account => ({ ...account })),
 			revision: this.#accountsRevision,
+			...(this.#accountsCoreInstanceId ? { coreInstanceId: this.#accountsCoreInstanceId } : {}),
 		};
 	}
 
@@ -589,6 +617,7 @@ export class AccountsCoreBridge {
 		return {
 			config: this.#orchestration,
 			revision: this.#orchestrationRevision,
+			...(this.#orchestrationCoreInstanceId ? { coreInstanceId: this.#orchestrationCoreInstanceId } : {}),
 		};
 	}
 

@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
@@ -2026,14 +2026,21 @@ export class SidecarManager extends EventEmitter {
 					"AWS_ACCESS_KEY_ID",
 					"AWS_SECRET_ACCESS_KEY",
 					"AWS_SESSION_TOKEN",
+					"AWS_SECURITY_TOKEN",
 					"AWS_PROFILE",
+					"AWS_DEFAULT_PROFILE",
+					"AWS_SHARED_CREDENTIALS_FILE",
+					"AWS_CONFIG_FILE",
 					"AWS_ROLE_ARN",
+					"AWS_ROLE_SESSION_NAME",
 					"AWS_SDK_LOAD_CONFIG",
 					"AWS_WEB_IDENTITY_TOKEN_FILE",
 					"AWS_CONTAINER_AUTHORIZATION_TOKEN",
+					"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 					"AWS_CONTAINER_CREDENTIALS_FULL_URI",
 					"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 					"AWS_EC2_METADATA_SERVICE_ENDPOINT",
+					"AWS_EC2_METADATA_DISABLED",
 					"AWS_BEARER_TOKEN_BEDROCK",
 					"OPENROUTER_API_KEY",
 					"ABLITERATION_API_KEY",
@@ -2198,6 +2205,18 @@ export class SidecarManager extends EventEmitter {
 					}
 				}
 			}
+			// R8 P1-7: Defense-in-depth AWS Bedrock credential isolation for isolated OMP profiles:
+			// always pin AWS_SHARED_CREDENTIALS_FILE / AWS_CONFIG_FILE inside the account's isolated
+			// directory and disable IMDS so isolated OMP NEVER reads host `~/.aws/*` profiles!
+			const isolatedHomeDir = this.#accountEnv?.OMP_AGENT_DIR || this.#accountEnv?.PI_CODING_AGENT_DIR || undefined;
+			const awsIsolationPin: Record<string, string> = isolatedHomeDir
+				? {
+						AWS_SHARED_CREDENTIALS_FILE:
+							this.#accountEnv?.AWS_SHARED_CREDENTIALS_FILE ?? join(isolatedHomeDir, "aws-credentials"),
+						AWS_CONFIG_FILE: this.#accountEnv?.AWS_CONFIG_FILE ?? join(isolatedHomeDir, "aws-config"),
+						AWS_EC2_METADATA_DISABLED: "true",
+					}
+				: {};
 			const env = childEnv({
 				// Bun's own defaults for omp first, so the user's environment still wins (`ompBunDefaults`).
 				...ompBunDefaults(),
@@ -2217,6 +2236,7 @@ export class SidecarManager extends EventEmitter {
 				...owned,
 				...this.#options.controlEnv?.(),
 				...(this.#accountEnv ?? {}),
+				...awsIsolationPin,
 				// Stock sets it for the agent's tool calls only; one inherited from the shell Momo was started in (a dev
 				// run from a session's shell) would make the person's `!` commands look like an agent's to the gh guard.
 				PI_TOOL_CALL_ID: "",

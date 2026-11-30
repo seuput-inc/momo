@@ -245,6 +245,7 @@ import { StatsServerManager } from "./stats-server";
 import { stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
 import { shellEngine, systemVersion } from "./system-version";
+import { runTabSelectionSerialized } from "./tab-account-selection";
 import { type PersistedTabLayout, sanitizePersistedTabLayouts, type TabLayoutDrop } from "./tab-layout";
 import { startTailscaleApp } from "./tailscale/cli";
 import { locateTailscale } from "./tailscale/locate";
@@ -1149,43 +1150,89 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	setOmpModelsCatalogAllAccountsProvider(() => accountsBridge.list().accounts);
 	setOmpAccountSwitchHandler(async ({ tabId, accountId, provider, modelId, subProvider, applyAccountSelection }) => {
-		const resolved = accountsBridge.resolveAccountSelection({
-			accountId,
-			modelId,
-			subProvider: subProvider ?? provider ?? null,
-		});
-		if (!resolved) {
-			throw new Error(`Account '${accountId}' is not available or disabled`);
-		}
-		if (tabId) {
-			const ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId));
-			if (ownerWin) {
-				const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
-					accountId: resolved.accountId,
-					backend: resolved.backend,
-					modelId: resolved.modelId,
-					subProvider: resolved.subProvider,
-				});
-				if (!recorded) {
+		const executeSwitch = async (isCurrentEpoch: () => boolean) => {
+			const resolved = accountsBridge.resolveAccountSelection({
+				accountId,
+				modelId,
+				subProvider: subProvider ?? provider ?? null,
+			});
+			if (!resolved) {
+				throw new Error(`Account '${accountId}' is not available or disabled`);
+			}
+			// R8 P1-10: Check busy state for BOTH window-displayed tabs AND remote/hosted tabs not
+			// shown in any host window BEFORE replacing the live session!
+			let ownerWin: ReturnType<typeof sidecarPool.tabWindows>[number] | undefined;
+			let prevState:
+				| {
+						accountId?: string;
+						backend?: typeof resolved.backend;
+						model?: string;
+						subProvider?: string | null;
+				  }
+				| undefined;
+			if (tabId) {
+				const poolBusy =
+					sidecarPool.tabInventory().some(entry => entry.tabId === tabId && entry.inFlight) ||
+					sidecarPool.resumeFacts().some(fact => fact.tabId === tabId && (fact.running || fact.awaitingUi));
+				const hostedBusy = hostServices.isTabBusy(tabId);
+				if (poolBusy || hostedBusy) {
 					throw new Error("Tab is busy or unavailable for account switch");
 				}
+				ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId));
+				if (ownerWin) {
+					const existing = sidecarPool.sidecarForTab(ownerWin, tabId);
+					prevState = existing
+						? {
+								accountId: existing.accountId,
+								backend: existing.backend,
+								model: existing.model,
+								subProvider: existing.subProvider ?? null,
+							}
+						: undefined;
+					const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
+						accountId: resolved.accountId,
+						backend: resolved.backend,
+						modelId: resolved.modelId,
+						subProvider: resolved.subProvider,
+					});
+					if (!recorded) {
+						throw new Error("Tab is busy or unavailable for account switch");
+					}
+				}
 			}
-		}
-		applyAccountSelection?.({
-			accountId: resolved.accountId,
-			backend: resolved.backend,
-			model: resolved.modelSpec,
-			subProvider: resolved.subProvider,
-			env: resolved.env,
-		});
-		return {
-			model: {
-				id: resolved.modelId,
-				provider: resolved.provider,
+			const applied =
+				applyAccountSelection?.({
+					accountId: resolved.accountId,
+					backend: resolved.backend,
+					model: resolved.modelSpec,
+					subProvider: resolved.subProvider,
+					env: resolved.env,
+				}) ?? false;
+			if (!applied) {
+				if (ownerWin && tabId && isCurrentEpoch() && prevState?.accountId && prevState.backend && prevState.model) {
+					sidecarPool.recordTabSelection(ownerWin, tabId, {
+						accountId: prevState.accountId,
+						backend: prevState.backend,
+						modelId: prevState.model,
+						subProvider: prevState.subProvider ?? null,
+						rollback: true,
+						preserveResumeHandle: true,
+					});
+				}
+				throw new Error("Failed to apply account switch on tab");
+			}
+			return {
+				model: {
+					id: resolved.modelId,
+					provider: resolved.provider,
+					accountId: resolved.accountId,
+				},
 				accountId: resolved.accountId,
-			},
-			accountId: resolved.accountId,
+			};
 		};
+		return tabId
+			? runTabSelectionSerialized(tabId, (_epoch, isCurrentEpoch) => executeSwitch(isCurrentEpoch))
+			: executeSwitch(() => true);
 	});
 	setOmpModelsCatalogObserver((models, accountId) => {
 		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {

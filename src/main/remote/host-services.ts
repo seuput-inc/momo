@@ -971,6 +971,23 @@ export class LocalHostServices implements HostServices {
 		return this.#byResumeId(id)?.sidecar ?? null;
 	}
 
+	/** R8 P1-10: Returns true if any hosted tab matching `tabId` (by `rtab` or `resumeId`) currently has an active turn. */
+	isTabBusy(tabId: string): boolean {
+		for (const tab of this.#tabs.values()) {
+			if ((tab.rtab === tabId || tab.resumeId === tabId) && runBusy(tab.run)) return true;
+		}
+		return false;
+	}
+
+	/** R8 P1-11: All locally-owned sidecars hosted for paired devices (excluding views of window tabs). */
+	allOwnedSidecars(): SidecarLike[] {
+		const out: SidecarLike[] = [];
+		for (const tab of this.#tabs.values()) {
+			if (!tab.viewing) out.push(tab.sidecar);
+		}
+		return out;
+	}
+
 	#charges(): Map<string, RunCharge> {
 		if (this.#runCharges) return this.#runCharges;
 		const file = this.#deps.runChargesFile;

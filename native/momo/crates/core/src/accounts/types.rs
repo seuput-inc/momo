@@ -341,6 +341,8 @@ pub struct HostCliProbeItem {
 pub struct AccountsListResponse {
     pub accounts: Vec<RegisteredAccount>,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_instance_id: Option<String>,
 }
 
 /// Response payload for `accounts:probe-host`.
@@ -536,6 +538,8 @@ pub struct RemoveAccountResponse {
 pub struct OrchestrationGetResponse {
     pub config: OrchestrationConfig,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_instance_id: Option<String>,
 }
 
 /// Request payload for `orchestration:update`.
@@ -553,6 +557,8 @@ pub struct OrchestrationUpdateResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<OrchestrationConfig>,
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

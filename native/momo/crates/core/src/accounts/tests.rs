@@ -2629,3 +2629,127 @@ fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_acco
     direct_handle.set_account_id("acc_openai_a");
     assert!(direct_handle.compatible_with_account(Some("acc_openai_b")));
 }
+
+#[tokio::test]
+async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retry() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+
+    // R8 P1-7: Isolated OMP accounts pin AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, and
+    // AWS_EC2_METADATA_DISABLED=true inside the account's isolated directory so AWS Bedrock
+    // NEVER falls back to host `~/.aws/*` or IMDS!
+    let omp_acct = reg
+        .add_omp(AddOmpRequest {
+            label: "Isolated OMP AWS Guard".to_owned(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let resolved = reg.resolve_session(&omp_acct.id).unwrap();
+    let omp_dir = resolved.isolated_env.get("OMP_AGENT_DIR").unwrap();
+    let aws_creds = resolved
+        .isolated_env
+        .get("AWS_SHARED_CREDENTIALS_FILE")
+        .expect("AWS_SHARED_CREDENTIALS_FILE must be pinned");
+    let aws_cfg = resolved
+        .isolated_env
+        .get("AWS_CONFIG_FILE")
+        .expect("AWS_CONFIG_FILE must be pinned");
+    assert!(aws_creds.starts_with(omp_dir));
+    assert!(aws_cfg.starts_with(omp_dir));
+    assert_eq!(
+        resolved
+            .isolated_env
+            .get("AWS_EC2_METADATA_DISABLED")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "AWS_SHARED_CREDENTIALS_FILE"
+    ));
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "AWS_CONFIG_FILE"
+    ));
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "AWS_DEFAULT_PROFILE"
+    ));
+
+    // R8 P2-13: Both `list()` and `orchestration_get()` expose `core_instance_id` so Renderer
+    // stores can reset monotonic revision ceilings after a Core restart!
+    let list_resp = reg.list().unwrap();
+    let orch_resp = reg.orchestration_get().unwrap();
+    assert!(
+        list_resp
+            .core_instance_id
+            .as_deref()
+            .is_some_and(|s| s.starts_with("core-"))
+    );
+    assert_eq!(list_resp.core_instance_id, orch_resp.core_instance_id);
+
+    // R8 P2-15: On cancel, if removing registration metadata fails, `login_id` MUST remain in
+    // `pending_logins` so a subsequent retry succeeds cleanly once metadata persistence recovers!
+    // Create an unverified account (`status: NeedsAuth`, `last_verified_at_ms: None`) just like
+    // a freshly started CLI login before auth completes.
+    let unverified = reg
+        .add_omp(AddOmpRequest {
+            label: "Cancel Retry Test".to_owned(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let accounts_file = profile.path().join("accounts.json");
+    let mut doc_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&accounts_file).unwrap()).unwrap();
+    for entry in doc_json["accounts"].as_array_mut().unwrap() {
+        if entry["id"] == unverified.id {
+            entry["status"] = json!({ "state": "needs_auth" });
+            entry["lastVerifiedAtMs"] = serde_json::Value::Null;
+        }
+    }
+    let saved_bytes = serde_json::to_vec_pretty(&doc_json).unwrap();
+    fs::write(&accounts_file, &saved_bytes).unwrap();
+    let reg_reloaded = AccountRegistry::new(profile.path());
+    let unverified_dir = profile
+        .path()
+        .join("accounts")
+        .join("omp")
+        .join(&unverified.id);
+    fs::create_dir_all(&unverified_dir).unwrap();
+    let (exit_tx, _) = reg_reloaded.insert_pending_login_for_test(
+        "login-r8-retry",
+        &unverified.id,
+        unverified_dir.clone(),
+        None,
+        None,
+    );
+    let _ = exit_tx.send(true);
+    // Load into cache, then sabotage `accounts.json` by replacing it with a directory so `remove()` fails.
+    assert!(reg_reloaded.get_account(&unverified.id).is_some());
+    fs::remove_file(&accounts_file).unwrap();
+    fs::create_dir(&accounts_file).unwrap();
+
+    let first_cancel = reg_reloaded
+        .add_cli_cancel_with_timeout("login-r8-retry", std::time::Duration::from_millis(200))
+        .await;
+    assert!(
+        !first_cancel.ok,
+        "cancel must fail when metadata removal fails"
+    );
+    assert!(
+        unverified_dir.exists(),
+        "profile dir must remain protected while metadata persists"
+    );
+
+    // Restore `accounts.json` and retry cancel with the SAME `loginId` -> MUST succeed (not `not_found`)!
+    fs::remove_dir_all(&accounts_file).unwrap();
+    fs::write(&accounts_file, &saved_bytes).unwrap();
+    let retry_cancel = reg_reloaded
+        .add_cli_cancel_with_timeout("login-r8-retry", std::time::Duration::from_millis(200))
+        .await;
+    assert!(
+        retry_cancel.ok,
+        "retry cancel must succeed after metadata recovery, got: {:?}",
+        retry_cancel.error
+    );
+    assert!(reg_reloaded.get_account(&unverified.id).is_none());
+}

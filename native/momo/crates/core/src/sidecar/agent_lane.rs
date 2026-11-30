@@ -32,14 +32,26 @@ pub(super) struct ActiveAgent {
     pub streaming: Arc<AtomicBool>,
 }
 
+/// Account/backend metadata committed onto [`AgentBackend`] ONLY after a replacement adapter
+/// starts cleanly (R8 P1-8: prevents failed replacement starts from corrupting active account state).
+pub(super) struct CommittedAccountSwitch {
+    pub account_id: String,
+    pub backend: BackendId,
+    pub model: String,
+    pub sub_provider: Option<String>,
+    pub isolated_env: BTreeMap<String, String>,
+    pub direct_api: Option<DirectApiConfig>,
+    pub clear_resume_handle: bool,
+}
+
 /// Result delivered back to the lane once `AgentAdapter::start` or `resume` finishes.
 pub(super) struct StartedAgent {
     pub adapter: Arc<dyn AgentAdapter>,
     pub session: AgentSession,
     pub events: Option<AgentEventStream>,
     pub history: Vec<Value>,
-    /// Monotonic start epoch captured when the start was initiated (guards against stale completions).
-    pub start_epoch: u64,
+    /// Present when this start came from a deferred account switch; committed strictly on success.
+    pub committed_switch: Option<Box<CommittedAccountSwitch>>,
 }
 
 /// Result of calling `AgentAdapter::hibernate` when a non-OMP lane enters `asleep`.
@@ -153,6 +165,44 @@ impl AgentTranscriptBridge {
         self.tool_calls.clear();
         self.tool_names.clear();
         self.turn_messages.clear();
+    }
+
+    /// R8 P1-6: Extracts profile-neutral `(role, content)` conversation turns from accumulated
+    /// history so a cross-account/cross-runtime switch can hand off prior context onto a fresh
+    /// CLI thread or Direct API session after discarding a profile-private resume handle.
+    pub(super) fn extract_history_messages(&self) -> Vec<crate::agent::types::HistoryMessage> {
+        let mut out = Vec::new();
+        for msg in &self.history {
+            let Some(role) = msg.get("role").and_then(Value::as_str) else {
+                continue;
+            };
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            let content = match msg.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(blocks)) => {
+                    let mut parts = Vec::new();
+                    for block in blocks {
+                        if block.get("type").and_then(Value::as_str) == Some("text")
+                            && let Some(text) = block.get("text").and_then(Value::as_str)
+                            && !text.trim().is_empty()
+                        {
+                            parts.push(text);
+                        }
+                    }
+                    parts.join("\n")
+                }
+                _ => String::new(),
+            };
+            if !content.trim().is_empty() {
+                out.push(crate::agent::types::HistoryMessage {
+                    role: role.to_owned(),
+                    content,
+                });
+            }
+        }
+        out
     }
 
     fn alloc_entry_id(&mut self, session_scope: &str) -> String {
@@ -935,11 +985,13 @@ pub(super) struct AgentBackend {
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
     /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
-    /// so racing `set_model` / `prompt` / `spawn_start` calls can NEVER start two adapters
-    /// concurrently or let a late completion overwrite the winning account.
+    /// and stops so racing `set_model` / `prompt` / `spawn_start` / `stop` calls can NEVER start
+    /// two adapters concurrently or let a late completion overwrite the winning account.
     start_epoch: Arc<AtomicU64>,
-    start_gate: Arc<AsyncMutex<()>>,
+    pub(super) start_gate: Arc<AsyncMutex<()>>,
     pub start_in_flight: bool,
+    /// R8 P1-6: Profile-neutral conversation turns captured across an account/backend switch.
+    pub handoff_history: Vec<crate::agent::types::HistoryMessage>,
 }
 
 impl AgentBackend {
@@ -966,6 +1018,7 @@ impl AgentBackend {
             start_epoch: Arc::new(AtomicU64::new(0)),
             start_gate: Arc::new(AsyncMutex::new(())),
             start_in_flight: false,
+            handoff_history: Vec::new(),
         }
     }
 
@@ -1002,25 +1055,34 @@ impl AgentBackend {
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())?;
-        let descriptor = self
-            .account_id
-            .as_deref()
+        Some(self.structured_model_info_for(
+            self.account_id.as_deref(),
+            self.backend,
+            model_id,
+            self.sub_provider.as_deref(),
+        ))
+    }
+
+    fn structured_model_info_for(
+        &self,
+        account_id: Option<&str>,
+        backend: BackendId,
+        model_id: &str,
+        sub_provider: Option<&str>,
+    ) -> Value {
+        let descriptor = account_id
             .and_then(crate::accounts::get_registered_account)
             .and_then(|acct| acct.cached_models.into_iter().find(|m| m.id == model_id));
-        let provider = self
-            .sub_provider
-            .as_deref()
+        let provider = sub_provider
             .or_else(|| descriptor.as_ref().map(|d| d.provider.as_str()))
-            .unwrap_or_else(|| self.backend.canonical_name());
+            .unwrap_or_else(|| backend.canonical_name());
         let name = descriptor.as_ref().map_or(model_id, |d| d.name.as_str());
         let mut obj = serde_json::Map::new();
         obj.insert("id".to_owned(), json!(model_id));
         obj.insert("provider".to_owned(), json!(provider));
         obj.insert("name".to_owned(), json!(name));
-        if let Some(sub) = self
-            .sub_provider
-            .as_deref()
-            .or_else(|| descriptor.as_ref().and_then(|d| d.sub_provider.as_deref()))
+        if let Some(sub) =
+            sub_provider.or_else(|| descriptor.as_ref().and_then(|d| d.sub_provider.as_deref()))
         {
             obj.insert("subProvider".to_owned(), json!(sub));
         }
@@ -1030,7 +1092,7 @@ impl AgentBackend {
                 obj.insert("contextWindow".to_owned(), json!(cw));
             }
         }
-        Some(Value::Object(obj))
+        Value::Object(obj)
     }
 
     /// Atomically applies a new `(account_id, backend, model_id, sub_provider)` selection.
@@ -1066,6 +1128,12 @@ impl AgentBackend {
             return Ok(false);
         }
 
+        // R8 P1-6: Capture profile-neutral conversation history BEFORE resetting the profile-private
+        // resume handle so the newly started thread on the target account receives prior context!
+        let prior_history = self.transcript.extract_history_messages();
+        if !prior_history.is_empty() {
+            self.handoff_history = prior_history;
+        }
         self.stop();
         self.account_id = Some(account_id);
         self.backend = backend;
@@ -1307,6 +1375,16 @@ impl AgentBackend {
             .clone()
             .filter(|h| h.compatible_with_account(self.account_id.as_deref()));
         spec.approval_mode = self.approval_mode;
+        if spec.resume.is_none() {
+            let history = if !self.handoff_history.is_empty() {
+                self.handoff_history.clone()
+            } else {
+                self.transcript.extract_history_messages()
+            };
+            if !history.is_empty() {
+                spec.initial_history = history;
+            }
+        }
         if !self.isolated_env.is_empty() {
             spec.isolated_env = self.isolated_env.clone();
         } else if let Some(account_id) = self.account_id.as_deref()
@@ -1387,7 +1465,7 @@ impl AgentBackend {
                     session,
                     events,
                     history,
-                    start_epoch: my_epoch,
+                    committed_switch: None,
                 })
             }
             .await;
@@ -1398,7 +1476,11 @@ impl AgentBackend {
                 }
                 return;
             }
-            let _ = inbox.send(super::lane::Msg::AgentStarted { generation, result });
+            let _ = inbox.send(super::lane::Msg::AgentStarted {
+                generation,
+                start_epoch: my_epoch,
+                result,
+            });
         });
     }
 
@@ -1483,10 +1565,10 @@ impl AgentBackend {
                 } else {
                     self.sub_provider.clone()
                 };
-                // R5/R6 P1-8 & P1-9: Honor optional `accountId` on remote `set_model` so a remote
-                // tab can cleanly switch between two host accounts sharing the same provider+model,
-                // AND re-initialize the adapter for the new account BEFORE answering `set_model`
-                // so the next `prompt` NEVER fails with `sidecar_disconnected`!
+                // R5/R6/R8 P1-8 & P1-11: Honor optional `accountId` on remote `set_model` WITHOUT
+                // mutating `self.account_id` / stopping the existing session until the replacement
+                // adapter actually starts cleanly and is re-verified enabled! On failure, ALWAYS
+                // clear `start_in_flight` via `Msg::AgentStarted(Err)` and leave Account A intact!
                 if let Some(req_acct) = parsed
                     .get("accountId")
                     .and_then(Value::as_str)
@@ -1505,109 +1587,167 @@ impl AgentBackend {
                             ),
                         ));
                     }
-                    let switched = self.apply_selection(
-                        req_acct.to_owned(),
-                        resolved.backend,
-                        model_id,
-                        next_sub_provider,
-                        resolved.isolated_env,
-                        resolved.custom_base_url,
-                    )?;
-                    if switched {
-                        let registry = self.effective_registry();
-                        let backend = self.backend;
-                        let spec = self.build_spec(tab, cwd);
-                        let (my_epoch, latest_epoch, start_gate) = self.begin_start();
-                        let response_payload = json!({
-                            "id": req_id,
-                            "type": "response",
-                            "command": "set_model",
-                            "success": true,
-                            "data": {
-                                "model": self.structured_model_info(),
-                                "accountId": self.account_id,
-                            }
-                        });
-                        let reply = reply.take();
-                        tokio::spawn(async move {
-                            let _guard = start_gate.lock().await;
-                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
-                                let _ = inbox.send(super::lane::Msg::AgentCommandDone {
-                                    generation,
-                                    seq,
-                                    reply,
-                                    result: Err(Fault::new(
-                                        "superseded",
-                                        "Model/account switch was superseded by a newer request",
-                                    )),
-                                });
-                                return;
-                            }
-                            let started = async {
-                                let Some(adapter) = registry.get(backend) else {
-                                    return Err(Fault::new(
-                                        "no_matching_backend",
-                                        format!("Agent backend `{backend}` is not registered"),
-                                    ));
-                                };
-                                let mut session = adapter
-                                    .start(spec)
-                                    .await
-                                    .map_err(|error| Fault::new(error.code(), error.to_string()))?;
-                                if latest_epoch.load(Ordering::SeqCst) != my_epoch {
-                                    let _ = adapter.stop(&mut session).await;
-                                    return Err(Fault::new(
-                                        "superseded",
-                                        "Model/account switch was superseded by a newer request",
-                                    ));
-                                }
-                                let history = adapter.session_messages(&session).await;
-                                let events = session.take_events();
-                                Ok(StartedAgent {
-                                    adapter,
-                                    session,
-                                    events,
-                                    history,
-                                    start_epoch: my_epoch,
-                                })
-                            }
-                            .await;
-                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
-                                if let Ok(mut stale) = started {
-                                    let _ = stale.adapter.stop(&mut stale.session).await;
-                                }
-                                let _ = inbox.send(super::lane::Msg::AgentCommandDone {
-                                    generation,
-                                    seq,
-                                    reply,
-                                    result: Err(Fault::new(
-                                        "superseded",
-                                        "Model/account switch was superseded by a newer request",
-                                    )),
-                                });
-                                return;
-                            }
-                            let cmd_result = match started {
-                                Ok(agent) => {
-                                    // FIFO inbox guarantees `Lane` attaches `self.active` BEFORE
-                                    // delivering the `set_model` success response!
-                                    let _ = inbox.send(super::lane::Msg::AgentStarted {
-                                        generation,
-                                        result: Ok(agent),
-                                    });
-                                    Ok(response_payload)
-                                }
-                                Err(err) => Err(err),
-                            };
+                    let target_account_id = req_acct.to_owned();
+                    let target_backend = resolved.backend;
+                    let target_direct_api = match target_backend {
+                        BackendId::DirectApi(provider) => Some(DirectApiConfig {
+                            provider,
+                            base_url: resolved.custom_base_url.clone(),
+                            api_key_env: None,
+                            max_output_tokens: None,
+                            max_tool_rounds: None,
+                        }),
+                        _ => None,
+                    };
+                    let prior_history = {
+                        let extracted = self.transcript.extract_history_messages();
+                        if !extracted.is_empty() {
+                            extracted
+                        } else {
+                            self.handoff_history.clone()
+                        }
+                    };
+                    let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
+                    spec.backend = Some(target_backend);
+                    spec.account_id = Some(target_account_id.clone());
+                    spec.model = Some(model_id.clone());
+                    spec.sub_provider = next_sub_provider.clone();
+                    spec.isolated_env = resolved.isolated_env.clone();
+                    spec.api_config = target_direct_api.clone();
+                    spec.resume = None;
+                    spec.initial_history = prior_history;
+
+                    let registry = self.effective_registry();
+                    let (my_epoch, latest_epoch, start_gate) = self.begin_start();
+                    let structured_model = self.structured_model_info_for(
+                        Some(&target_account_id),
+                        target_backend,
+                        &model_id,
+                        next_sub_provider.as_deref(),
+                    );
+                    let response_payload = json!({
+                        "id": req_id,
+                        "type": "response",
+                        "command": "set_model",
+                        "success": true,
+                        "data": {
+                            "model": structured_model,
+                            "accountId": target_account_id,
+                        }
+                    });
+                    let committed = CommittedAccountSwitch {
+                        account_id: target_account_id.clone(),
+                        backend: target_backend,
+                        model: model_id,
+                        sub_provider: next_sub_provider,
+                        isolated_env: resolved.isolated_env,
+                        direct_api: target_direct_api,
+                        clear_resume_handle: true,
+                    };
+                    let reply = reply.take();
+                    tokio::spawn(async move {
+                        let _guard = start_gate.lock().await;
+                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
                             let _ = inbox.send(super::lane::Msg::AgentCommandDone {
                                 generation,
                                 seq,
                                 reply,
-                                result: cmd_result,
+                                result: Err(Fault::new(
+                                    "superseded",
+                                    "Model/account switch was superseded by a newer request",
+                                )),
                             });
+                            return;
+                        }
+                        let started = async {
+                            let Some(adapter) = registry.get(target_backend) else {
+                                return Err(Fault::new(
+                                    "no_matching_backend",
+                                    format!("Agent backend `{target_backend}` is not registered"),
+                                ));
+                            };
+                            let mut session = adapter
+                                .start(spec)
+                                .await
+                                .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                let _ = adapter.stop(&mut session).await;
+                                return Err(Fault::new(
+                                    "superseded",
+                                    "Model/account switch was superseded by a newer request",
+                                ));
+                            }
+                            // R8 P1-11: Re-validate that target account is STILL registered &
+                            // enabled right after start finishes (guards against disable-in-flight).
+                            if crate::accounts::is_profile_configured()
+                                && crate::accounts::resolve_session_isolation(&target_account_id)
+                                    .is_err()
+                            {
+                                let _ = adapter.stop(&mut session).await;
+                                return Err(Fault::new(
+                                    "account_disabled",
+                                    format!(
+                                        "Account `{target_account_id}` was disabled or removed while switching"
+                                    ),
+                                ));
+                            }
+                            let history = adapter.session_messages(&session).await;
+                            let events = session.take_events();
+                            Ok(StartedAgent {
+                                adapter,
+                                session,
+                                events,
+                                history,
+                                committed_switch: Some(Box::new(committed)),
+                            })
+                        }
+                        .await;
+                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                            if let Ok(mut stale) = started {
+                                let _ = stale.adapter.stop(&mut stale.session).await;
+                            }
+                            let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                                generation,
+                                seq,
+                                reply,
+                                result: Err(Fault::new(
+                                    "superseded",
+                                    "Model/account switch was superseded by a newer request",
+                                )),
+                            });
+                            return;
+                        }
+                        let cmd_result = match started {
+                            Ok(agent) => {
+                                // FIFO inbox guarantees `Lane` commits & attaches `self.active`
+                                // BEFORE delivering the `set_model` success response!
+                                let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                    generation,
+                                    start_epoch: my_epoch,
+                                    result: Ok(agent),
+                                });
+                                Ok(response_payload)
+                            }
+                            Err(err) => {
+                                // R8 P1-8: Always deliver `AgentStarted(Err)` so `Lane` clears
+                                // `start_in_flight = false` while keeping Account A active!
+                                let err_copy = Fault::new(err.code.clone(), err.message.clone());
+                                let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                    generation,
+                                    start_epoch: my_epoch,
+                                    result: Err(err_copy),
+                                });
+                                Err(err)
+                            }
+                        };
+                        let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                            generation,
+                            seq,
+                            reply,
+                            result: cmd_result,
                         });
-                        return Ok(DispatchOutcome::Deferred);
-                    }
+                    });
+                    return Ok(DispatchOutcome::Deferred);
                 } else {
                     self.model = Some(model_id);
                     // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
@@ -1766,18 +1906,28 @@ impl AgentBackend {
                                         let events = session.take_events();
                                         let _ = inbox.send(super::lane::Msg::AgentStarted {
                                             generation,
+                                            start_epoch: my_epoch,
                                             result: Ok(StartedAgent {
                                                 adapter,
                                                 session,
                                                 events,
                                                 history,
-                                                start_epoch: my_epoch,
+                                                committed_switch: None,
                                             }),
                                         });
                                         res
                                     }
                                 }
-                                Err(err) => Err(err),
+                                Err(err) => {
+                                    if latest_epoch.load(Ordering::SeqCst) == my_epoch {
+                                        let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                            generation,
+                                            start_epoch: my_epoch,
+                                            result: Err(Fault::new(err.code(), err.to_string())),
+                                        });
+                                    }
+                                    Err(err)
+                                }
                             }
                         }
                     } else {
@@ -2116,7 +2266,11 @@ impl AgentBackend {
         let (frames, denials) = self.take_approvals();
         if let Some(active) = self.active.take() {
             active.streaming.store(false, Ordering::Relaxed);
+            // R8 P1-8: Serialize adapter stop behind `start_gate` so a subsequent start NEVER
+            // races with stopping the predecessor!
+            let start_gate = Arc::clone(&self.start_gate);
             tokio::spawn(async move {
+                let _guard = start_gate.lock().await;
                 let mut guard = active.session.lock().await;
                 for (request_id, decision) in denials {
                     let _ = active
@@ -2293,8 +2447,9 @@ mod tests {
         let (inbox, mut rx) = mpsc::unbounded_channel();
         backend.spawn_start("tab-direct-1".into(), "/repo".into(), 1, inbox.clone());
 
-        let super::super::lane::Msg::AgentStarted { generation, result } =
-            rx.recv().await.expect("AgentStarted arrives")
+        let super::super::lane::Msg::AgentStarted {
+            generation, result, ..
+        } = rx.recv().await.expect("AgentStarted arrives")
         else {
             panic!("expected AgentStarted");
         };
@@ -4311,6 +4466,14 @@ mod tests {
         };
         let started_b = result.unwrap();
         backend.start_in_flight = false;
+        if let Some(sw) = started_b.committed_switch {
+            backend.account_id = Some(sw.account_id);
+            backend.backend = sw.backend;
+            backend.model = Some(sw.model);
+            backend.sub_provider = sw.sub_provider;
+            backend.isolated_env = sw.isolated_env;
+            backend.direct_api = sw.direct_api;
+        }
         backend.resume_handle = started_b.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             session_id: String::new(),
@@ -4384,6 +4547,300 @@ mod tests {
                 Some("claude-opus-4-6".to_owned()),
                 Some("claude-opus-4-6".to_owned()),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_r8_failed_replacement_start_preserves_account_a_and_clears_busy_plus_history_handoff()
+     {
+        struct ResetRegistry;
+        impl Drop for ResetRegistry {
+            fn drop(&mut self) {
+                crate::accounts::set_shared_registry_for_test(None);
+            }
+        }
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let _reset = ResetRegistry;
+        let profile = tempfile::tempdir().unwrap();
+        let reg_accounts = Arc::new(crate::accounts::AccountRegistry::new(profile.path()));
+
+        let acct_a = reg_accounts
+            .add_api(crate::accounts::AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                label: "R8 Account A".to_owned(),
+                api_key: "sk-ant-r8-a-1234567890".to_owned(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        let acct_b = reg_accounts
+            .add_api(crate::accounts::AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                label: "R8 Account B".to_owned(),
+                api_key: "sk-ant-r8-b-1234567890".to_owned(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        crate::accounts::set_shared_registry_for_test(Some(Arc::clone(&reg_accounts)));
+
+        type SeenHistoryLog =
+            Arc<StdMutex<Vec<(Option<String>, Vec<crate::agent::types::HistoryMessage>)>>>;
+        struct FlakySwitchAdapter {
+            fail_account: Arc<StdMutex<Option<String>>>,
+            seen_histories: SeenHistoryLog,
+            turns_sent: Arc<StdMutex<Vec<String>>>,
+        }
+
+        impl AgentAdapter for FlakySwitchAdapter {
+            fn id(&self) -> BackendId {
+                BackendId::DirectApi(DirectApiProvider::Anthropic)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::direct_api()
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(
+                        BackendId::DirectApi(DirectApiProvider::Anthropic),
+                        DiscoverySource::EnvironmentCredentials,
+                    )
+                })
+            }
+            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                let fail_acct = self.fail_account.lock().unwrap().clone();
+                let seen_histories = Arc::clone(&self.seen_histories);
+                Box::pin(async move {
+                    seen_histories
+                        .lock()
+                        .unwrap()
+                        .push((spec.account_id.clone(), spec.initial_history.clone()));
+                    if fail_acct.as_deref() == spec.account_id.as_deref() {
+                        return Err(AgentError::SpawnFailed {
+                            message: "simulated account B startup failure".to_owned(),
+                        });
+                    }
+                    let (_tx, rx) = mpsc::channel(8);
+                    Ok(AgentSession::new(
+                        spec.session_id,
+                        BackendId::DirectApi(DirectApiProvider::Anthropic),
+                        AgentCapabilities::direct_api(),
+                        rx,
+                    ))
+                })
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+                input: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                self.turns_sent.lock().unwrap().push(input.prompt);
+                Box::pin(async { Ok(()) })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _session: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn hibernate<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+                let id = session.id().to_owned();
+                Box::pin(async move {
+                    Ok(ResumeHandle::new(
+                        BackendId::DirectApi(DirectApiProvider::Anthropic),
+                        id,
+                    ))
+                })
+            }
+            fn resume(
+                &self,
+                _handle: ResumeHandle,
+                spec: SessionSpec,
+            ) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                self.start(spec)
+            }
+            fn stop<'a>(
+                &'a self,
+                session: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async move {
+                    session.set_state(SessionLifecycleState::Stopped);
+                    Ok(())
+                })
+            }
+        }
+
+        let fail_account = Arc::new(StdMutex::new(Some(acct_b.id.clone())));
+        let seen_histories = Arc::new(StdMutex::new(Vec::new()));
+        let turns_sent = Arc::new(StdMutex::new(Vec::new()));
+        let adapter = Arc::new(FlakySwitchAdapter {
+            fail_account: Arc::clone(&fail_account),
+            seen_histories: Arc::clone(&seen_histories),
+            turns_sent: Arc::clone(&turns_sent),
+        });
+        let mut reg = AdapterRegistry::new();
+        reg.register(adapter as Arc<dyn AgentAdapter>);
+
+        let mut backend = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            Some("claude-sonnet-4-6".into()),
+            None,
+            None,
+        )
+        .with_account(Some(acct_a.id.clone()), None, BTreeMap::new());
+        backend.registry = Some(Arc::new(reg));
+
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        backend.spawn_start("tab-r8".into(), "/repo".into(), 1, inbox.clone());
+        let super::super::lane::Msg::AgentStarted { result, .. } = rx.recv().await.unwrap() else {
+            panic!("expected initial AgentStarted");
+        };
+        let started_a = result.unwrap();
+        backend.start_in_flight = false;
+        backend.active = Some(ActiveAgent {
+            session_id: String::new(),
+            adapter: started_a.adapter,
+            session: Arc::new(AsyncMutex::new(started_a.session)),
+            pid: None,
+            capabilities: AgentCapabilities::direct_api(),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+
+        // Seed conversation history on Account A before attempting switch to Account B.
+        backend
+            .transcript
+            .record_user_message("tab-r8", "Remember secret alpha", &[], 1000);
+        let _ = backend.translate_event(
+            &AgentEvent::TurnStarted {
+                turn_id: Some("t1".into()),
+                model: Some("claude-sonnet-4-6".into()),
+                resume_handle: None,
+            },
+            "tab-r8",
+            1001,
+        );
+        let _ = backend.translate_event(
+            &AgentEvent::TextDelta {
+                text: "Noted secret alpha.".into(),
+                block_index: Some(0),
+            },
+            "tab-r8",
+            1002,
+        );
+        let _ = backend.translate_event(
+            &AgentEvent::TurnFinished {
+                turn_id: Some("t1".into()),
+                reason: TurnFinishReason::Completed,
+                resume_handle: None,
+            },
+            "tab-r8",
+            1003,
+        );
+
+        // R8 P1-8: Attempt switch to Account B while B's `start()` fails!
+        let switch_cmd = serde_json::json!({
+            "type": "set_model",
+            "id": "m-fail",
+            "provider": "anthropic",
+            "modelId": "claude-opus-4-6",
+            "accountId": acct_b.id,
+        })
+        .to_string();
+        let mut no_reply = None;
+        let outcome = backend
+            .dispatch_command(
+                &switch_cmd,
+                "tab-r8",
+                "/repo",
+                20,
+                1,
+                2000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        assert!(matches!(outcome, DispatchOutcome::Deferred));
+
+        // Account A MUST still be active (NOT overwritten with B prematurely)!
+        assert_eq!(backend.account_id.as_deref(), Some(acct_a.id.as_str()));
+
+        // Failed replacement MUST send `Msg::AgentStarted(Err)` BEFORE `AgentCommandDone(Err)`
+        // so `Lane::on_agent_started` ALWAYS clears `start_in_flight`!
+        let msg1 = rx.recv().await.unwrap();
+        assert!(matches!(
+            msg1,
+            super::super::lane::Msg::AgentStarted { result: Err(_), .. }
+        ));
+        backend.start_in_flight = false;
+        let msg2 = rx.recv().await.unwrap();
+        assert!(matches!(
+            msg2,
+            super::super::lane::Msg::AgentCommandDone { result: Err(_), .. }
+        ));
+        assert_eq!(backend.account_id.as_deref(), Some(acct_a.id.as_str()));
+        assert!(backend.active.is_some());
+
+        // Subsequent prompt MUST NOT be stuck in `"busy"` and dispatches cleanly on Account A!
+        backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-after-fail","message":"still alive on A"}"#,
+                "tab-r8",
+                "/repo",
+                21,
+                1,
+                2001,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .expect("prompt after failed replacement start must NOT stick in busy");
+        let done_a = rx.recv().await.unwrap();
+        assert!(matches!(
+            done_a,
+            super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. }
+        ));
+        // Mark turn complete on Account A before initiating the second switch to Account B.
+        backend
+            .active
+            .as_ref()
+            .unwrap()
+            .streaming
+            .store(false, Ordering::Relaxed);
+
+        // R8 P1-6: Now allow Account B to succeed and verify prior conversation history was handed off!
+        *fail_account.lock().unwrap() = None;
+        backend
+            .dispatch_command(
+                &switch_cmd,
+                "tab-r8",
+                "/repo",
+                22,
+                1,
+                2002,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap();
+        let ok_started = rx.recv().await.unwrap();
+        assert!(matches!(
+            ok_started,
+            super::super::lane::Msg::AgentStarted { result: Ok(_), .. }
+        ));
+        let histories = seen_histories.lock().unwrap();
+        let (_, b_history) = histories.last().unwrap();
+        assert!(
+            b_history
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains("Remember secret alpha")),
+            "expected user turn handed off to target account, got: {b_history:?}"
+        );
+        assert!(
+            b_history
+                .iter()
+                .any(|m| m.role == "assistant" && m.content.contains("Noted secret alpha.")),
+            "expected assistant turn handed off to target account, got: {b_history:?}"
         );
     }
     /// An adapter whose approval requests wait for the person: it records every decision and

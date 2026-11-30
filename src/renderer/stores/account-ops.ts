@@ -193,11 +193,26 @@ export async function saveOrchestrationAction(
 			const savedConfig = res.config;
 			ctx.set(state => {
 				const nextRev = res.revision ?? state.revision + 1;
-				if (state.loaded && nextRev < state.revision) return { saving: false, error: null };
-				return { config: savedConfig, revision: nextRev, loaded: true, saving: false, error: null };
+				const nextInstance = res.coreInstanceId ?? state.coreInstanceId;
+				const restarted = Boolean(
+					res.coreInstanceId && state.coreInstanceId && res.coreInstanceId !== state.coreInstanceId,
+				);
+				if (state.loaded && !restarted && nextRev < state.revision) return { saving: false, error: null };
+				return {
+					config: savedConfig,
+					revision: nextRev,
+					coreInstanceId: nextInstance,
+					loaded: true,
+					saving: false,
+					error: null,
+				};
 			});
 		} else if (res.error === "revision_conflict" && res.config) {
-			ctx.get().applySnapshot({ config: res.config, revision: res.revision ?? ctx.get().revision });
+			ctx.get().applySnapshot({
+				config: res.config,
+				revision: res.revision ?? ctx.get().revision,
+				...(res.coreInstanceId ? { coreInstanceId: res.coreInstanceId } : {}),
+			});
 			ctx.set({
 				saving: false,
 				error: "Orchestration settings changed in another window; refreshed latest configuration.",

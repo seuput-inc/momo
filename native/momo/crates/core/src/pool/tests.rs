@@ -1668,6 +1668,120 @@ async fn restore_and_seed_preserve_account_id_model_and_sub_provider() {
     assert_eq!(restored_layout["tabs"][0]["modelId"], "openai/gpt-5.4");
     assert_eq!(restored_layout["tabs"][0]["subProvider"], "openai");
 }
+
+#[tokio::test]
+async fn codex_r8_set_tab_backend_validates_target_account_before_replacing_lane() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let anthropic_acct = reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+            label: "Anthropic Work".to_owned(),
+            api_key: "sk-ant-r8-pool-123456".to_owned(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let openai_acct = reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::OpenAi),
+            label: "OpenAI Work".to_owned(),
+            api_key: "sk-openai-r8-pool-123456".to_owned(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+
+    let mut main = Main::start(json!({
+        "accountsDir": profile.path().to_string_lossy(),
+    }))
+    .await;
+
+    let anthropic = json!({"kind": "direct_api", "provider": "anthropic"});
+    let openai = json!({"kind": "direct_api", "provider": "open_ai"});
+    let codex = json!({"kind": "provider_cli", "provider": "codex"});
+
+    main.call(
+        "seed",
+        json!({
+            "tabs": [{
+                "tab": "t-r8-backend",
+                "win": 1,
+                "kind": "agent",
+                "status": "ready",
+                "backend": anthropic,
+                "accountId": anthropic_acct.id,
+                "model": "claude-sonnet-4-6",
+            }]
+        }),
+    )
+    .await;
+
+    // 1. Switching to `codex` (which has NO registered enabled account) MUST fail BEFORE calling
+    //    `switchBackend` and MUST leave the existing tab on Anthropic intact!
+    let missing_reply = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabBackend",
+                "params": {"win": 1, "tab": "t-r8-backend", "backend": codex}
+            }),
+        )
+        .await;
+    assert_eq!(missing_reply["ok"], false);
+    assert_eq!(missing_reply["error"]["code"], "no_account_for_backend");
+    assert_eq!(
+        main.asked
+            .iter()
+            .filter(|(q, _)| q == "switchBackend")
+            .count(),
+        0,
+        "must reject BEFORE asking Main to dispose/replace the existing lane"
+    );
+
+    // 2. Switching to `open_ai` (which HAS an enabled account) MUST bind `openai_acct.id`
+    //    atomically (NEVER clearing `accountId` to None)!
+    main.answer = Box::new(|q, item| {
+        if q == "switchBackend" {
+            json!(true)
+        } else {
+            default_answer(q, item)
+        }
+    });
+    let switched = main
+        .call(
+            "setTabBackend",
+            json!({"win": 1, "tab": "t-r8-backend", "backend": openai}),
+        )
+        .await;
+    assert_eq!(switched, true);
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"][0]["backend"], openai);
+    assert_eq!(layout["tabs"][0]["accountId"], openai_acct.id);
+
+    // 3. R8 P1-11: Disabling `openai_acct` causes `recordTabSelection` for it to fail closed!
+    let _ = reg.update(crate::accounts::UpdateAccountRequest {
+        id: openai_acct.id.clone(),
+        label: None,
+        enabled: Some(false),
+        custom_base_url: None,
+    });
+    let recorded_disabled = main
+        .call(
+            "recordTabSelection",
+            json!({
+                "win": 1,
+                "tab": "t-r8-backend",
+                "accountId": openai_acct.id,
+                "backend": openai,
+                "modelId": "gpt-5.4",
+                "failover": true,
+            }),
+        )
+        .await;
+    assert_eq!(recorded_disabled, false);
+}
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {
     let mut main = Main::start(json!({})).await;

@@ -442,4 +442,86 @@ describe("localSidecarFactory", () => {
 		emitFrame("checkout_files");
 		expect(wakes).toEqual(["pass", "pass"]);
 	});
+
+	it("codex R8: normal user tabs use coordinator (never worker from tabId) and paired-device tabs bind a host account or fail closed at 0 accounts", () => {
+		const coordinatorSel = {
+			accountId: "acc_coord",
+			backend: { kind: "direct_api" as const, provider: "anthropic" as const },
+			modelId: "claude-opus-4-6",
+			subProvider: null,
+			provider: "anthropic",
+			modelSpec: "claude-opus-4-6",
+			env: {},
+		};
+		const workerSel = {
+			accountId: "acc_worker",
+			backend: { kind: "direct_api" as const, provider: "open_ai" as const },
+			modelId: "gpt-5.4",
+			subProvider: null,
+			provider: "open_ai",
+			modelSpec: "gpt-5.4",
+			env: {},
+		};
+		let hasAccounts = true;
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r8.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => hasAccounts,
+			defaultCoordinatorSelection: () => coordinatorSel,
+			resolveRoleSelection: role => (role === "worker" ? workerSel : undefined),
+		});
+
+		// P1-3: Normal new tab passed `tabId` as `itemWorkerTab` (like `index.ts:1388`) MUST use coordinator!
+		create("/w/normal", "agent", true, undefined, false, undefined, "tab-user-1");
+		const normalOpts = created.at(-1);
+		expect(normalOpts?.accountId).toBe("acc_coord");
+		expect(normalOpts?.orchestrationRole).toBe("defaultCoordinator");
+
+		// Explicit parent or `role: "worker"` DOES use worker account!
+		create("/w/child", "agent", true, undefined, false, undefined, "tab-child-1", "parent-session-1");
+		const childOpts = created.at(-1);
+		expect(childOpts?.accountId).toBe("acc_worker");
+		expect(childOpts?.orchestrationRole).toBe("worker");
+
+		// P1-9: Paired-device new tab (`origin` set) binds an enabled registered host account!
+		create(
+			"/w/remote",
+			"agent",
+			true,
+			{ deviceId: "peer-1", name: "Phone", hostName: "Desk" },
+			false,
+			undefined,
+			"rtab-1",
+		);
+		const pairedOpts = created.at(-1);
+		expect(pairedOpts?.accountId).toBe("acc_coord");
+		expect(pairedOpts?.deferUntilAccount).toBeUndefined();
+
+		// P1-9: When host truly has 0 enabled accounts, paired-device new tab also defers fail-closed!
+		hasAccounts = false;
+		create(
+			"/w/remote-zero",
+			"agent",
+			true,
+			{ deviceId: "peer-1", name: "Phone", hostName: "Desk" },
+			false,
+			undefined,
+			"rtab-2",
+		);
+		const zeroOpts = created.at(-1);
+		expect(zeroOpts?.deferUntilAccount).toBe(true);
+		expect(zeroOpts?.accountId).toBeUndefined();
+	});
 });

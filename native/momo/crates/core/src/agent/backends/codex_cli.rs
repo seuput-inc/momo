@@ -1016,6 +1016,9 @@ struct CodexSessionRuntime {
     /// A Stop that came before the turn's id did: sent as soon as the id arrives.
     interrupt_pending: std::sync::atomic::AtomicBool,
     next_rpc_id: AtomicU64,
+    /// R8 P1-6: Prior conversation history handed off when starting a fresh Codex thread on a new
+    /// account profile after discarding a profile-private `threadId`. Consumed on the first turn.
+    pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
 }
 
 impl CodexSessionRuntime {
@@ -1029,6 +1032,11 @@ impl CodexSessionRuntime {
         transcript: CliTranscriptJournal,
     ) -> Self {
         let resume = spec.resume.clone();
+        let handoff_history = if resume.is_none() {
+            spec.initial_history.clone()
+        } else {
+            Vec::new()
+        };
         Self {
             spec,
             binary,
@@ -1047,6 +1055,17 @@ impl CodexSessionRuntime {
             active_turn: StdMutex::new(None),
             interrupt_pending: std::sync::atomic::AtomicBool::new(false),
             next_rpc_id: AtomicU64::new(1),
+            pending_handoff_history: StdMutex::new(handoff_history),
+        }
+    }
+
+    /// The handed-off history a failed first turn did not deliver: staged again for the next one.
+    fn restore_handoff(&self, handoff: Vec<crate::agent::types::HistoryMessage>) {
+        if !handoff.is_empty() {
+            *self
+                .pending_handoff_history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = handoff;
         }
     }
 
@@ -2044,15 +2063,27 @@ impl AgentAdapter for CodexCliAdapter {
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
+            let handoff = std::mem::take(
+                &mut *runtime
+                    .pending_handoff_history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            let effective_prompt =
+                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
             if runtime.mode == CodexTransportMode::AppServer {
-                let thread_id = runtime.thread_id().ok_or(AgentError::SessionNotReady {
-                    state: SessionLifecycleState::Starting,
-                })?;
+                let Some(thread_id) = runtime.thread_id() else {
+                    runtime.restore_handoff(handoff);
+                    return Err(AgentError::SessionNotReady {
+                        state: SessionLifecycleState::Starting,
+                    });
+                };
                 let rpc_id = runtime.next_id();
-                let frame = app_server_turn_start_frame(rpc_id, &thread_id, &input.prompt);
+                let frame = app_server_turn_start_frame(rpc_id, &thread_id, &effective_prompt);
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
                     runtime.cancel_app_server_turn(rpc_id);
+                    runtime.restore_handoff(handoff);
                     return Err(err);
                 }
                 return Ok(());
@@ -2072,12 +2103,18 @@ impl AgentAdapter for CodexCliAdapter {
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
-            let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "codex CLI")?;
+            let (mut child, mut process_tree) = match spawn_managed_child(&mut cmd, "codex CLI") {
+                Ok(pair) => pair,
+                Err(err) => {
+                    runtime.restore_handoff(handoff);
+                    return Err(err);
+                }
+            };
             let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
             if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.prompt.as_bytes()).await?;
-                if !input.prompt.ends_with('\n') {
+                stdin.write_all(effective_prompt.as_bytes()).await?;
+                if !effective_prompt.ends_with('\n') {
                     stdin.write_all(b"\n").await?;
                 }
                 stdin.shutdown().await?;

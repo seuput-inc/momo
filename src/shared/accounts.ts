@@ -78,6 +78,7 @@ export type HostCliProbeItem = z.infer<typeof HostCliProbeItemSchema>;
 export const AccountsListResponseSchema = z.object({
 	accounts: z.array(RegisteredAccountSchema),
 	revision: z.number(),
+	coreInstanceId: z.optional(z.string()),
 });
 export type AccountsListResponse = z.infer<typeof AccountsListResponseSchema>;
 

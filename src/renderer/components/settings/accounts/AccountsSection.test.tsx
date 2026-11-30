@@ -523,4 +523,77 @@ describe("AccountsSection", () => {
 		expect(document.body.querySelector('[data-add-account-step="pending"]')).toBeNull();
 		expect(document.body.querySelector('[data-add-account-step="configure"]')).not.toBeNull();
 	});
+
+	it("codex R8 P2-13: resets Renderer accounts and orchestration revisions to rev 0 when coreInstanceId changes after a Core restart", () => {
+		const acctOld: RegisteredAccount = {
+			id: "acct_old",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "anthropic" },
+			label: "Old Core Account",
+			enabled: true,
+			status: { state: "ready" },
+			storage: { kind: "encrypted_secret" },
+			cachedModels: [{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		const acctFresh: RegisteredAccount = {
+			...acctOld,
+			id: "acct_fresh",
+			label: "Fresh Core Account",
+		};
+		useAccountsStore.getState().applySnapshot({
+			accounts: [acctOld],
+			revision: 11,
+			coreInstanceId: "core-instance-1",
+		});
+		// Same Core instance stale rev 10 is STILL rejected!
+		useAccountsStore.getState().applySnapshot({
+			accounts: [],
+			revision: 10,
+			coreInstanceId: "core-instance-1",
+		});
+		expect(useAccountsStore.getState().revision).toBe(11);
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_old"]);
+
+		// New Core instance (`core-instance-2`) with rev 0 resets and accepts cleanly!
+		useAccountsStore.getState().applySnapshot({
+			accounts: [acctFresh],
+			revision: 0,
+			coreInstanceId: "core-instance-2",
+		});
+		expect(useAccountsStore.getState().revision).toBe(0);
+		expect(useAccountsStore.getState().coreInstanceId).toBe("core-instance-2");
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_fresh"]);
+
+		// Same behavior for `useOrchestrationStore`: rev 11 -> stale rev 10 rejected, new coreInstanceId rev 0 accepted!
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_old", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 11,
+			coreInstanceId: "core-instance-1",
+		});
+		useOrchestrationStore.getState().applySnapshot({
+			config: { ...useOrchestrationStore.getState().config, defaultCoordinator: null },
+			revision: 10,
+			coreInstanceId: "core-instance-1",
+		});
+		expect(useOrchestrationStore.getState().revision).toBe(11);
+		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_old");
+
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_fresh", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 0,
+			coreInstanceId: "core-instance-2",
+		});
+		expect(useOrchestrationStore.getState().revision).toBe(0);
+		expect(useOrchestrationStore.getState().coreInstanceId).toBe("core-instance-2");
+		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_fresh");
+	});
 });

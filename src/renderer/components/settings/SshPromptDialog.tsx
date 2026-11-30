@@ -20,15 +20,19 @@ export function useNow(active: boolean): number {
 }
 
 /** One question at a time from Momo's ssh; nothing typed is kept. */
-export function SshPromptDialog() {
+export function SshPromptDialog({ initialPrompts }: { initialPrompts?: SshPrompt[] } = {}) {
 	const t = useT();
-	const [prompts, setPrompts] = useState<SshPrompt[]>([]);
+	const [prompts, setPrompts] = useState<SshPrompt[]>(() => initialPrompts ?? []);
 	const [value, setValue] = useState("");
 	useEffect(() => {
+		if (initialPrompts) setPrompts(initialPrompts);
+	}, [initialPrompts]);
+	useEffect(() => {
+		if (initialPrompts !== undefined) return;
 		const unsubscribe = window.omp.sshTools.onPrompt(setPrompts);
 		void window.omp.sshTools.prompts().then(setPrompts, () => {});
 		return unsubscribe;
-	}, []);
+	}, [initialPrompts]);
 	const prompt = prompts[0];
 	const now = useNow(Boolean(prompt));
 	const promptId = prompt?.id;

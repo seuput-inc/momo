@@ -17,6 +17,7 @@ import type {
 export interface OrchestrationStoreState {
 	config: OrchestrationConfig;
 	revision: number;
+	coreInstanceId: string | null;
 	loaded: boolean;
 	loading: boolean;
 	saving: boolean;
@@ -69,6 +70,7 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 	return {
 		config: emptyOrchestrationConfig(),
 		revision: 0,
+		coreInstanceId: null,
 		loaded: false,
 		loading: false,
 		saving: false,
@@ -76,10 +78,20 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 
 		applySnapshot: snapshot => {
 			set(state => {
-				if (state.loaded && snapshot.revision < state.revision) {
+				const nextInstance = snapshot.coreInstanceId ?? null;
+				// R8 P2-13: Reset monotonic revision ceiling when Rust Core restarts with a new `coreInstanceId`.
+				const restarted = Boolean(nextInstance && state.coreInstanceId && nextInstance !== state.coreInstanceId);
+				if (state.loaded && !restarted && snapshot.revision < state.revision) {
 					return state.loading ? { loading: false } : state;
 				}
-				return { config: snapshot.config, revision: snapshot.revision, loaded: true, loading: false, error: null };
+				return {
+					config: snapshot.config,
+					revision: snapshot.revision,
+					coreInstanceId: nextInstance ?? state.coreInstanceId,
+					loaded: true,
+					loading: false,
+					error: null,
+				};
 			});
 		},
 
@@ -92,13 +104,19 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 			ensureOrchestrationSync();
 			if (get().loaded && !force && !get().error) return get().config;
 			const revAtStart = get().revision;
+			const instanceAtStart = get().coreInstanceId;
 			set({ loading: true, error: null });
 			try {
 				const res = await api.get();
 				const current = get();
+				const restarted = Boolean(
+					res.coreInstanceId && current.coreInstanceId && res.coreInstanceId !== current.coreInstanceId,
+				);
+				const sameInstance = !res.coreInstanceId || !instanceAtStart || res.coreInstanceId === instanceAtStart;
 				if (
-					(current.loaded && res.revision < current.revision) ||
-					(current.revision > revAtStart && res.revision <= revAtStart)
+					!restarted &&
+					((current.loaded && res.revision < current.revision) ||
+						(sameInstance && current.revision > revAtStart && res.revision <= revAtStart))
 				) {
 					set({ loading: false });
 					return current.config;
@@ -125,6 +143,7 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 			set({
 				config: emptyOrchestrationConfig(),
 				revision: 0,
+				coreInstanceId: null,
 				loaded: false,
 				loading: false,
 				saving: false,

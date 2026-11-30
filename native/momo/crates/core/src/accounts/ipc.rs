@@ -12,8 +12,8 @@ use crate::server::{Answer, Call, Events, Fault, Registry, Reply};
 
 static MAIN_EVENTS: Mutex<Option<Events>> = Mutex::new(None);
 
-/// Unique per-process identifier for this `momo-core` instance so Main can distinguish a genuine
-/// Core restart (fresh `rev 0`) from an in-process stale `accounts.subscribe` replay.
+/// Unique per-process identifier for this `momo-core` instance so Main and Renderer can distinguish
+/// a genuine Core restart (fresh `rev 0`) from an in-process stale replay.
 static CORE_INSTANCE_ID: LazyLock<String> = LazyLock::new(|| {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -21,6 +21,10 @@ static CORE_INSTANCE_ID: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or(0);
     format!("core-{}-{ms}", std::process::id())
 });
+
+pub(crate) fn core_instance_id() -> &'static str {
+    CORE_INSTANCE_ID.as_str()
+}
 
 #[cfg(test)]
 pub(crate) fn clear_main_events_for_test() {
@@ -770,6 +774,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
                 super::types::AccountsListResponse {
                     accounts: Vec::new(),
                     revision: 0,
+                    core_instance_id: Some(CORE_INSTANCE_ID.to_string()),
                 },
                 Some(err),
             ),
@@ -780,6 +785,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
                 super::types::OrchestrationGetResponse {
                     config: OrchestrationConfig::default(),
                     revision: 0,
+                    core_instance_id: Some(CORE_INSTANCE_ID.to_string()),
                 },
                 Some(err),
             ),

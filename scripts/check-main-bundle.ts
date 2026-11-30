@@ -676,6 +676,31 @@ const addChunk = async (name: string, followDynamic: boolean): Promise<void> => 
 };
 await addChunk(webEntry, true);
 const firstScreenBytes = [...firstScreen.values()].reduce((total, size) => total + size, 0);
+// R8 P2-16: Also verify that `App.tsx` does NOT mount lazy chunks unconditionally inside `<Suspense>`
+// on the phone's first render (which would bypass the static import scan and still load on first paint!).
+const appTsx = await fs.readFile("src/renderer/App.tsx", "utf8");
+const eagerPhoneLazyMatches: string[] = [];
+for (const m of appTsx.matchAll(/<Suspense\b[^>]*>([\s\S]*?)<\/Suspense>/g)) {
+	const before = appTsx.slice(Math.max(0, (m.index ?? 0) - 180), m.index ?? 0);
+	// Skip blocks already guarded by `{cond && (<Suspense>` / `{cond ? (<Suspense>` / desktop-only `{webRuntime() === null &&`.
+	if (/(&&|\?)\s*\(?\s*$/.test(before.trimEnd())) continue;
+	const inner = m[1] ?? "";
+	for (const comp of inner.matchAll(/<([A-Z][A-Za-z0-9_]*)\b/g)) {
+		const name = comp[1];
+		if (!name) continue;
+		const compPos = comp.index ?? 0;
+		const prefix = inner.slice(Math.max(0, compPos - 80), compPos);
+		if (/(&&|\?)\s*\(?\s*$/.test(prefix.trimEnd())) continue;
+		eagerPhoneLazyMatches.push(name);
+	}
+}
+if (eagerPhoneLazyMatches.length > 0) {
+	console.error(
+		`src/renderer/App.tsx mounts lazy component(s) unconditionally on the phone's first render: ${eagerPhoneLazyMatches.join(", ")}. ` +
+			"Gate lazy chunks behind an open/triggered condition so they are NOT fetched during first paint.",
+	);
+	process.exit(1);
+}
 const desktopOnlyChunk = [...firstScreen.keys()].find(name => /^(PanelViews|DesktopChrome)-/.test(name));
 if (desktopOnlyChunk || firstScreenBytes > WEB_FIRST_SCREEN_JS_BYTES) {
 	console.error(

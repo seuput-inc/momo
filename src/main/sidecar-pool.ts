@@ -938,6 +938,9 @@ export class SidecarPool {
 							backend: targetBackend,
 							...(typeof item.modelId === "string" && item.modelId ? { model: item.modelId } : {}),
 							subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
+							...(item.isolatedEnv && typeof item.isolatedEnv === "object"
+								? { env: item.isolatedEnv as Record<string, string> }
+								: {}),
 						});
 					} else {
 						handle.sidecar.switchBackend(targetBackend);
@@ -1172,7 +1175,7 @@ export class SidecarPool {
 					return;
 				}
 				try {
-					this.recordTabSelection(handle.win, tab, {
+					const recorded = this.recordTabSelection(handle.win, tab, {
 						accountId: payload.accountId,
 						backend: payload.backend,
 						modelId: typeof payload.model === "string" && payload.model ? payload.model : "@default",
@@ -1180,6 +1183,11 @@ export class SidecarPool {
 						failover: true,
 						preserveResumeHandle: true,
 					});
+					// R8 P1-11: If Rust pool refused the late completion (e.g. account B was disabled/removed
+					// while the remote switch was in flight), immediately invalidate it on the live sidecar!
+					if (!recorded && handle.device === undefined) {
+						sidecar.invalidateAccount?.(payload.accountId);
+					}
 				} catch {
 					// Best-effort pool mirror sync.
 				}

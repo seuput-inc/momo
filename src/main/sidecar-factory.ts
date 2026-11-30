@@ -246,13 +246,16 @@ export function resolveEffectiveBackend(
 		savedDefault?: IpcAgentBackendId;
 		detectedDefault?: IpcAgentBackendId;
 		hasRegisteredAccounts?: boolean;
+		hasActiveSelection?: boolean;
 	},
 ): IpcAgentBackendId | undefined {
-	// Strict 0-account gate for ALL local tabs (fresh, restored, web, explicit-backend):
+	// R8 P1-9: Strict 0-account gate for ALL tabs (including paired-device new tabs when host has 0 accounts):
 	// never collapse or fall through into stock OMP while zero accounts are enabled.
-	if (opts.hasRegisteredAccounts === false && !opts.origin) return undefined;
+	if (opts.hasRegisteredAccounts === false) return undefined;
 	if (explicit) return explicit;
-	if (!opts.fresh || opts.origin || opts.web || opts.botChat) return undefined;
+	if (opts.botChat) return undefined;
+	if (opts.origin) return opts.hasActiveSelection ? opts.savedDefault : undefined;
+	if (!opts.fresh || opts.web) return undefined;
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 
@@ -275,7 +278,8 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 	) => {
 		if (botChat && (origin || web || kind !== "agent")) throw new Error("Bot chats require a local agent tab");
 		const hasRegisteredAccounts = deps.hasRegisteredAccounts?.();
-		const deferUntilAccount = hasRegisteredAccounts === false && !origin;
+		// R8 P1-9: Block paired-device new tabs too when the host truly has 0 enabled accounts.
+		const deferUntilAccount = hasRegisteredAccounts === false;
 		const restoredSelection =
 			!deferUntilAccount && restoredAccount?.accountId
 				? deps.resolveAccountSelection?.({
@@ -284,21 +288,26 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						subProvider: restoredAccount.subProvider ?? null,
 					})
 				: undefined;
-		const isWorkerTab = Boolean(itemWorkerTab || parent);
+		// R8 P1-3: Never infer worker role from `itemWorkerTab` (which carries every normal user
+		// tab's `tabId` from `index.ts`); only an explicit `"worker"` role or parent ownership
+		// selects the worker account — normal new user chats MUST use `defaultCoordinator`!
+		const isWorkerTab = restoredAccount?.role === "worker" || Boolean(parent);
 		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
 		// R6 P1-3: When an explicit specialist role (`review` / `fastHelper` / `worker`) is requested
 		// on a fresh role spawn, resolve its live configured `(accountId, backend, model, env)` so
 		// switching `review`/`fastHelper` from Account A to Account B runs under Account B's auth!
 		const explicitRoleSelection =
-			!deferUntilAccount && !origin && !botChat && restoredAccount?.role && !restoredSelection
+			!deferUntilAccount && !botChat && restoredAccount?.role && !restoredSelection
 				? deps.resolveRoleSelection?.(restoredAccount.role)
 				: undefined;
+		// R8 P1-9: Paired-device new tabs (`origin` set) also bind an allowed registered host
+		// account (coordinator/worker) so they start cleanly whenever the host has enabled accounts!
 		const roleSelection =
-			deferUntilAccount || restoredSelection || explicitRoleSelection || origin || botChat || backend
+			deferUntilAccount || restoredSelection || explicitRoleSelection || botChat || backend
 				? undefined
 				: isWorkerTab
 					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
-					: fresh || web
+					: fresh || web || origin
 						? deps.defaultCoordinatorSelection?.()
 						: undefined;
 		const activeSelection = restoredSelection ?? explicitRoleSelection ?? roleSelection;
@@ -316,11 +325,11 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					savedDefault,
 					detectedDefault,
 					hasRegisteredAccounts,
+					hasActiveSelection: Boolean(activeSelection),
 				});
 		const resolveInitialBackend =
 			!deferUntilAccount &&
 			effectiveBackend === undefined &&
-			hasRegisteredAccounts !== false &&
 			fresh &&
 			!origin &&
 			!web &&

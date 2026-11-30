@@ -12,7 +12,7 @@ import {
 	type CoreAccountsClient,
 	classifyFallbackTrigger,
 } from "./accounts-bridge";
-import { applyTabAccountSelection, type TabSelectionPool } from "./tab-account-selection";
+import { applyTabAccountSelection, runTabSelectionSerialized, type TabSelectionPool } from "./tab-account-selection";
 
 const tempDirs: string[] = [];
 
@@ -1125,6 +1125,117 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		// Orchestration-owned `smol` + `smolAccountId` cleared across restart, while legacy hand-written `review` stays!
 		expect(JSON.parse(fs.readFileSync(rolesFile2, "utf8"))).toEqual({
 			review: "anthropic/claude-opus-4-6",
+		});
+	});
+
+	it("codex R8: serializes manual vs failover selection, blocks cross-account role execution, gates syncOmpModels, and preserves momo-roles.json on orchestration read errors", async () => {
+		// P1-1: Manual selection and automatic failover share `runTabSelectionSerialized` so a
+		// failing manual selection NEVER rolls back a newer committed failover!
+		const order: string[] = [];
+		const manualDone = Promise.withResolvers<void>();
+		const first = runTabSelectionSerialized("tab-r8-race", async (_epoch, isCurrent) => {
+			order.push("manual:start");
+			await manualDone.promise;
+			order.push(`manual:end:${isCurrent()}`);
+			return isCurrent();
+		});
+		const second = runTabSelectionSerialized("tab-r8-race", async (_epoch, isCurrent) => {
+			order.push(`failover:run:${isCurrent()}`);
+			return isCurrent();
+		});
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(order).toEqual(["manual:start"]);
+		manualDone.resolve();
+		await expect(first).resolves.toBe(true);
+		await expect(second).resolves.toBe(true);
+		expect(order).toEqual(["manual:start", "manual:end:true", "failover:run:true"]);
+
+		// P1-4: Cross-account `review` / `smol` role invocations are explicitly refused instead of
+		// silently running under the parent session's `OMP_GUI_ACCOUNT_ID`!
+		const { findCrossAccountRoleForInvocation, crossAccountRoleRefusal, parseRoleAccountIds } = await import(
+			"../../resources/gui-bridge/momo-role-contracts"
+		);
+		const rolesDir = makeTempDir();
+		const parsedRoleAccounts = parseRoleAccountIds({
+			review: "anthropic/claude-opus-4-6",
+			reviewAccountId: "acc_review_b",
+			smol: "openai/gpt-5-mini",
+			smolAccountId: "acc_smol_b",
+		});
+		const reviewConflict = findCrossAccountRoleForInvocation(
+			"security-reviewer",
+			undefined,
+			parsedRoleAccounts,
+			"acc_parent_a",
+		);
+		expect(reviewConflict).toEqual({
+			roleId: "review",
+			boundAccountId: "acc_review_b",
+			sessionAccountId: "acc_parent_a",
+		});
+		expect(crossAccountRoleRefusal(reviewConflict!)).toContain("Refusing to silently execute 'review'");
+		const smolConflict = findCrossAccountRoleForInvocation("helper", "@smol", parsedRoleAccounts, "acc_parent_a");
+		expect(smolConflict?.roleId).toBe("smol");
+		expect(
+			findCrossAccountRoleForInvocation("security-reviewer", undefined, parsedRoleAccounts, "acc_review_b"),
+		).toBeUndefined();
+
+		// P2-12: `syncOmpModels` returns `false` on empty array or failed save, and `true` ONLY when saved!
+		const syncBridge = new AccountsCoreBridge(rolesDir);
+		const emptySaved = await syncBridge.syncOmpModels(
+			{ call: vi.fn(), on: () => () => {} } as never,
+			[],
+			"acc_omp_1",
+		);
+		expect(emptySaved).toBe(false);
+		const failedSaved = await syncBridge.syncOmpModels(
+			{
+				call: vi.fn(async () => {
+					throw new Error("disk full");
+				}),
+				on: () => () => {},
+			} as never,
+			[{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			"acc_omp_1",
+		);
+		expect(failedSaved).toBe(false);
+		const okSaved = await syncBridge.syncOmpModels(
+			{
+				call: vi.fn(async () => ({ result: { ok: true } })),
+				on: () => () => {},
+			} as never,
+			[{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			"acc_omp_1",
+		);
+		expect(okSaved).toBe(true);
+
+		// P2-14: When `accounts.subscribe` reports `orchestrationError` alongside empty default
+		// orchestration config, existing keys in `momo-roles.json` MUST NOT be wiped!
+		const errDir = makeTempDir();
+		const errRolesFile = path.join(errDir, "momo-roles.json");
+		fs.writeFileSync(
+			errRolesFile,
+			JSON.stringify({
+				review: "anthropic/claude-opus-4-6",
+				reviewAccountId: "acc_review_keep",
+			}),
+			"utf8",
+		);
+		const errBridge = new AccountsCoreBridge(errDir, { momoRolesFile: errRolesFile });
+		await errBridge.connect({
+			call: async () => ({
+				result: {
+					coreInstanceId: "core-err",
+					accounts: { accounts: [], revision: 0 },
+					orchestration: { config: emptyOrchestrationConfig(), revision: 0 },
+					orchestrationError: "corrupt orchestration.json",
+				},
+			}),
+			on: () => () => {},
+		} as never);
+		expect(JSON.parse(fs.readFileSync(errRolesFile, "utf8"))).toEqual({
+			review: "anthropic/claude-opus-4-6",
+			reviewAccountId: "acc_review_keep",
 		});
 	});
 });

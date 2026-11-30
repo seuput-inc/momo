@@ -1326,6 +1326,8 @@ struct AntigravitySessionRuntime {
     /// conversation) for a moment after it, and the next turn waits for that instead of killing it.
     settling: StdMutex<Option<tokio::sync::watch::Receiver<bool>>>,
     mode_notice_shown: std::sync::atomic::AtomicBool,
+    /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
+    pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
 }
 
 impl AntigravitySessionRuntime {
@@ -1756,6 +1758,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
             );
 
+            let handoff_history = if initial_resume.is_none() {
+                spec.initial_history.clone()
+            } else {
+                Vec::new()
+            };
             let runtime = Arc::new(AntigravitySessionRuntime {
                 spec,
                 binary,
@@ -1766,6 +1773,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 active_cancel: TurnCancelSlot::new(),
                 settling: StdMutex::new(None),
                 mode_notice_shown: std::sync::atomic::AtomicBool::new(false),
+                pending_handoff_history: StdMutex::new(handoff_history),
             });
             sessions
                 .lock()
@@ -1851,11 +1859,19 @@ impl AgentAdapter for AntigravityCliAdapter {
             }
             let stderr_task = spawn_agy_stderr(child.stderr.take(), tx.clone(), my_gen);
 
+            let handoff = std::mem::take(
+                &mut *runtime
+                    .pending_handoff_history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            let effective_prompt =
+                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
             // Under a strict mode the message waits until agy's `init` confirms the policy (the pump writes it);
             // otherwise it goes now.
             let required_permission_mode =
                 antigravity_required_permission_mode(runtime.spec.approval_mode);
-            let message = antigravity_stdin_turn(&input.prompt);
+            let message = antigravity_stdin_turn(&effective_prompt);
             let mut held_input = None;
             if let Some(mut stdin) = child.stdin.take() {
                 if required_permission_mode.is_some() {

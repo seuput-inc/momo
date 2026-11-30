@@ -44,9 +44,43 @@ function isTabRunning(sidecarPool: TabSelectionPool, tabId: string): boolean {
 	return false;
 }
 
-/** R7 P1-1: Per-tab serialization queues + monotonic epochs prevent racing windows from interleaving or rolling back a newer selection. */
+/** R7/R8 P1-1: Shared per-tab serialization queues + monotonic epochs across manual selection,
+ * automatic failover, and remote OMP cross-account `set_model` switches so racing paths NEVER
+ * interleave or let a stale failure roll back a newer committed selection. */
 const tabSelectionQueues = new Map<string, Promise<unknown>>();
 const tabSelectionEpochs = new Map<string, number>();
+
+export function currentTabSelectionEpoch(tabId: string): number {
+	return tabSelectionEpochs.get(tabId) ?? 0;
+}
+
+/**
+ * Serializes any tab account/model transition (`tabs:set-selection`, automatic failover,
+ * remote OMP cross-account `set_model`) onto the single per-tab queue and assigns a fresh
+ * monotonic epoch so a late failure from an older transition can NEVER roll back or overwrite
+ * a newer selection.
+ */
+export async function runTabSelectionSerialized<T>(
+	tabId: string,
+	fn: (epoch: number, isCurrentEpoch: () => boolean) => Promise<T> | T,
+): Promise<T> {
+	const prev = tabSelectionQueues.get(tabId) ?? Promise.resolve();
+	const run = prev
+		.catch(() => undefined)
+		.then(() => {
+			const myEpoch = (tabSelectionEpochs.get(tabId) ?? 0) + 1;
+			tabSelectionEpochs.set(tabId, myEpoch);
+			return fn(myEpoch, () => tabSelectionEpochs.get(tabId) === myEpoch);
+		});
+	tabSelectionQueues.set(tabId, run);
+	try {
+		return await run;
+	} finally {
+		if (tabSelectionQueues.get(tabId) === run) {
+			tabSelectionQueues.delete(tabId);
+		}
+	}
+}
 
 /** R7 P2-12: Normalize OMP model IDs without ever stripping `openrouter/*` raw model IDs (e.g. `openrouter/auto`). */
 function normalizeOmpModelId(
@@ -104,17 +138,9 @@ export async function applyTabAccountSelection(
 	) {
 		return { ok: false, error: "Invalid tab selection request" };
 	}
-	const tabId = request.tabId;
-	const prev = tabSelectionQueues.get(tabId) ?? Promise.resolve();
-	const run = prev.catch(() => undefined).then(() => applyTabAccountSelectionInner(caller, request, deps));
-	tabSelectionQueues.set(tabId, run);
-	try {
-		return await run;
-	} finally {
-		if (tabSelectionQueues.get(tabId) === run) {
-			tabSelectionQueues.delete(tabId);
-		}
-	}
+	return runTabSelectionSerialized(request.tabId, (_epoch, isCurrentEpoch) =>
+		applyTabAccountSelectionInner(caller, request, deps, isCurrentEpoch),
+	);
 }
 
 async function applyTabAccountSelectionInner(
@@ -128,13 +154,11 @@ async function applyTabAccountSelectionInner(
 			subProvider?: string | null;
 		}) => ResolvedAccountSelection | undefined;
 	},
+	isCurrentEpoch: () => boolean,
 ): Promise<AccountsTabSelectionResponse> {
 	if (!caller.win) {
 		return { ok: false, error: "No active window for tab selection" };
 	}
-
-	const myEpoch = (tabSelectionEpochs.get(request.tabId) ?? 0) + 1;
-	tabSelectionEpochs.set(request.tabId, myEpoch);
 
 	const { sidecarPool } = deps;
 	const sidecar = sidecarPool.sidecarForTab(caller.win, request.tabId);
@@ -215,8 +239,8 @@ async function applyTabAccountSelectionInner(
 
 	const win = caller.win;
 	const rollbackPool = () => {
-		// R7 P1-1: Never roll back if a newer selection epoch has already started/committed for this tab!
-		if (tabSelectionEpochs.get(request.tabId) !== myEpoch) return;
+		// R7/R8 P1-1: Never roll back if a newer selection epoch has already started/committed for this tab!
+		if (!isCurrentEpoch()) return;
 		if (!sidecarPool.recordTabSelection || !prevAccountId || !prevBackend || !prevModel) return;
 		const restoreModelId =
 			prevBackend.kind === "omp" ? normalizeOmpModelId(prevModel, prevSubProvider).modelId : prevModel;

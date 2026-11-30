@@ -424,6 +424,45 @@ impl ResumeHandle {
     }
 }
 
+/// Profile-neutral conversation turn carried across cross-account / cross-runtime handoffs
+/// when a profile-private native resume handle (e.g. Codex `threadId` in `CODEX_HOME`) cannot
+/// be reused under the target account's isolated home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// Formats prior profile-neutral conversation turns into a concise handoff preamble prepended to
+/// the first prompt sent to a newly started Provider CLI thread after an account switch.
+pub fn format_history_handoff_prompt(history: &[HistoryMessage], user_prompt: &str) -> String {
+    if history.is_empty() {
+        return user_prompt.to_owned();
+    }
+    let mut out = String::from(
+        "Continue this conversation seamlessly. Prior conversation history before account switch:\n",
+    );
+    for msg in history {
+        let role = match msg.role.as_str() {
+            "user" => "User",
+            "assistant" => "Assistant",
+            other => other,
+        };
+        let text = msg.content.trim();
+        if text.is_empty() {
+            continue;
+        }
+        out.push_str(role);
+        out.push_str(": ");
+        out.push_str(text);
+        out.push('\n');
+    }
+    out.push_str("\nCurrent user message:\n");
+    out.push_str(user_prompt);
+    out
+}
+
 /// Backend-neutral parameters required to launch or resume an agent session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -454,6 +493,10 @@ pub struct SessionSpec {
     pub extra_args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_config: Option<DirectApiConfig>,
+    /// R8 P1-6: Profile-neutral conversation turns handed off when switching accounts/backends
+    /// clears a profile-private native resume handle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_history: Vec<HistoryMessage>,
 }
 
 impl SessionSpec {
@@ -473,6 +516,7 @@ impl SessionSpec {
             isolated_env: BTreeMap::new(),
             extra_args: Vec::new(),
             api_config: None,
+            initial_history: Vec::new(),
         }
     }
 }

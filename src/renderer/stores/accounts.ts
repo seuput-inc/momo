@@ -23,6 +23,7 @@ import type { AccountModelRef } from "../../shared/orchestration";
 export interface AccountsStoreState {
 	accounts: RegisteredAccount[];
 	revision: number;
+	coreInstanceId: string | null;
 	loaded: boolean;
 	loading: boolean;
 	error: string | null;
@@ -103,6 +104,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 	return {
 		accounts: [],
 		revision: 0,
+		coreInstanceId: null,
 		loaded: false,
 		loading: false,
 		error: null,
@@ -110,12 +112,17 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 
 		applySnapshot: snapshot => {
 			set(state => {
-				if (state.loaded && snapshot.revision < state.revision) {
+				const nextInstance = snapshot.coreInstanceId ?? null;
+				// R8 P2-13: A changed `coreInstanceId` signals a genuine Core restart whose revision
+				// reset to 0 — bypass the monotonic floor and accept the fresh snapshot immediately!
+				const restarted = Boolean(nextInstance && state.coreInstanceId && nextInstance !== state.coreInstanceId);
+				if (state.loaded && !restarted && snapshot.revision < state.revision) {
 					return state.loading ? { loading: false } : state;
 				}
 				return {
 					accounts: snapshot.accounts,
 					revision: snapshot.revision,
+					coreInstanceId: nextInstance ?? state.coreInstanceId,
 					loaded: true,
 					loading: false,
 					error: null,
@@ -133,13 +140,20 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			ensureAccountsSync();
 			if (get().loaded && !force && !get().error) return get().accounts;
 			const revAtStart = get().revision;
+			const instanceAtStart = get().coreInstanceId;
 			set({ loading: true, error: null });
 			try {
 				const result = await api.list();
 				const current = get();
+				const restarted = Boolean(
+					result.coreInstanceId && current.coreInstanceId && result.coreInstanceId !== current.coreInstanceId,
+				);
+				const sameInstance =
+					!result.coreInstanceId || !instanceAtStart || result.coreInstanceId === instanceAtStart;
 				if (
-					(current.loaded && result.revision < current.revision) ||
-					(current.revision > revAtStart && result.revision <= revAtStart)
+					!restarted &&
+					((current.loaded && result.revision < current.revision) ||
+						(sameInstance && current.revision > revAtStart && result.revision <= revAtStart))
 				) {
 					set({ loading: false });
 					return current.accounts;
@@ -170,7 +184,15 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			unsubscribeAccountsSync?.();
 			unsubscribeAccountsSync = null;
 			boundOnChanged = undefined;
-			set({ accounts: [], revision: 0, loaded: false, loading: false, error: null, selectionByTab: {} });
+			set({
+				accounts: [],
+				revision: 0,
+				coreInstanceId: null,
+				loaded: false,
+				loading: false,
+				error: null,
+				selectionByTab: {},
+			});
 		},
 	};
 });

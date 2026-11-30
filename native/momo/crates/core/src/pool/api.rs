@@ -210,7 +210,95 @@ impl Ctx {
             prev_model: Option<String>,
             prev_sub_provider: Option<String>,
         }
+        struct ResolvedTargetAccount {
+            account_id: String,
+            model_id: Option<String>,
+            sub_provider: Option<String>,
+            isolated_env: std::collections::BTreeMap<String, String>,
+        }
+        let precheck = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            if !entry.shown_in(win) {
+                return None;
+            }
+            if entry.busy() || entry.switching_backend {
+                return Some(Err(super::state::fault(
+                    "busy",
+                    "Cannot switch backend while a turn or switch is actively running.",
+                )));
+            }
+            let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
+            let accounts_active =
+                pool.accounts_override.is_some() || crate::accounts::is_profile_configured();
+            if current == backend && (entry.account_id.is_some() || !accounts_active) {
+                return Some(Ok(None));
+            }
+            Some(Ok(Some((
+                pool.accounts_override.clone(),
+                entry.account_id.clone(),
+            ))))
+        });
+        let Some(precheck) = precheck else {
+            return Ok(false);
+        };
+        let Some((accounts_override, prev_account_id)) = precheck? else {
+            return Ok(true);
+        };
+
+        // R8 P1-2: Resolve and validate a target enabled account for `backend` BEFORE reserving or
+        // disposing the existing lane, so `tabs:set-backend` NEVER leaves a tab unbound (`needs_account`)!
+        let target_account: Option<ResolvedTargetAccount> = if accounts_override.is_some()
+            || crate::accounts::is_profile_configured()
+        {
+            let reg = accounts_override.unwrap_or_else(crate::accounts::shared_registry);
+            let list = reg
+                .list()
+                .map_err(|err| super::state::fault("corrupt_accounts_store", err))?;
+            // Prefer the currently bound account if it already belongs to `backend` and is enabled,
+            // otherwise pick an enabled Ready account for `backend` (falling back to any enabled
+            // account for `backend`).
+            let chosen = prev_account_id
+                .as_deref()
+                .and_then(|id| {
+                    list.accounts
+                        .iter()
+                        .find(|a| a.id == id && a.enabled && a.backend == backend)
+                })
+                .or_else(|| {
+                    list.accounts.iter().find(|a| {
+                        a.enabled
+                            && a.backend == backend
+                            && matches!(a.status, crate::accounts::AccountStatus::Ready)
+                    })
+                })
+                .or_else(|| {
+                    list.accounts
+                        .iter()
+                        .find(|a| a.enabled && a.backend == backend)
+                })
+                .ok_or_else(|| {
+                    super::state::fault(
+                        "no_account_for_backend",
+                        format!("No enabled registered account exists for backend `{backend}`."),
+                    )
+                })?;
+            let resolved = reg
+                .resolve_session(&chosen.id)
+                .map_err(|msg| super::state::fault("invalid_account", msg))?;
+            let default_model = chosen.cached_models.first();
+            Some(ResolvedTargetAccount {
+                account_id: resolved.account_id,
+                model_id: default_model.map(|m| m.id.clone()),
+                sub_provider: default_model.and_then(|m| m.sub_provider.clone()),
+                isolated_env: resolved.isolated_env,
+            })
+        } else {
+            None
+        };
+
         let check = self.with(|pool| {
+            let accounts_active =
+                pool.accounts_override.is_some() || crate::accounts::is_profile_configured();
             let entry = pool.entry_mut(tab)?;
             if !entry.shown_in(win) {
                 return None;
@@ -222,12 +310,12 @@ impl Ctx {
                 )));
             }
             let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
-            if current == backend {
+            if current == backend && (entry.account_id.is_some() || !accounts_active) {
                 return Some(Ok(None));
             }
             // R7 P1-2: Reserve the backend switch under the pool lock BEFORE asking Main so
             // no concurrent switch/selection can interleave and the lane is never disposed before
-            // busy/ownership validation.
+            // busy/ownership/account validation.
             entry.switching_backend = true;
             Some(Ok(Some(BackendSwitchSnapshot {
                 entry_seq: entry.seq,
@@ -259,13 +347,22 @@ impl Ctx {
                 return Err(super::state::fault("invalid_params", err.to_string()));
             }
         };
-        let answer = match self
-            .ask(
-                "switchBackend",
-                json!({ "tab": tab, "backend": backend_value, "clearAccount": true }),
-            )
-            .await
-        {
+        let mut ask_payload = json!({ "tab": tab, "backend": backend_value });
+        if let Some(target) = &target_account {
+            ask_payload["accountId"] = json!(target.account_id);
+            if let Some(m) = &target.model_id {
+                ask_payload["modelId"] = json!(m);
+            }
+            if let Some(sp) = &target.sub_provider {
+                ask_payload["subProvider"] = json!(sp);
+            }
+            if !target.isolated_env.is_empty() {
+                ask_payload["isolatedEnv"] = json!(target.isolated_env);
+            }
+        } else {
+            ask_payload["clearAccount"] = json!(true);
+        }
+        let answer = match self.ask("switchBackend", ask_payload).await {
             Ok(ans) => ans,
             Err(err) => {
                 clear_reservation();
@@ -289,12 +386,17 @@ impl Ctx {
             if !entry.shown_in(win) || entry.busy() {
                 return None;
             }
-            // R7 P1-2: Commit backend change atomically and clear stale account/model/sub_provider
-            // from the previous backend so an old backend's accountId can NEVER remain attached.
+            // R8 P1-2: Commit backend + resolved target account atomically!
             entry.backend = Some(backend);
-            entry.account_id = None;
-            entry.model_id = None;
-            entry.sub_provider = None;
+            if let Some(target) = &target_account {
+                entry.account_id = Some(target.account_id.clone());
+                entry.model_id = target.model_id.clone();
+                entry.sub_provider = target.sub_provider.clone();
+            } else {
+                entry.account_id = None;
+                entry.model_id = None;
+                entry.sub_provider = None;
+            }
             entry.resume_handle = None;
             Some(entry.win_id)
         });
@@ -674,6 +776,21 @@ impl Ctx {
         failover: bool,
         preserve_resume_handle: bool,
     ) -> Result<bool, crate::server::Fault> {
+        // R8 P1-11: Re-validate that `account_id` is STILL registered and enabled before recording
+        // it on the pool entry (e.g. if account B was disabled while a remote switch was in flight).
+        if !rollback {
+            let accounts_override = self.with(|pool| pool.accounts_override.clone());
+            if accounts_override.is_some() || crate::accounts::is_profile_configured() {
+                let resolved = match accounts_override {
+                    Some(reg) => reg.resolve_session(account_id),
+                    None => crate::accounts::resolve_session_isolation(account_id),
+                };
+                match resolved {
+                    Ok(res) if res.backend == backend => {}
+                    _ => return Ok(false),
+                }
+            }
+        }
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             if !entry.shown_in(win) {

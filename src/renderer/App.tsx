@@ -1,6 +1,7 @@
 import { type ComponentType, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import type { MenuAction, RunProgressState } from "../shared/ipc-types";
+import type { IpcWorktreeNotice, IpcWorktreePrompt, MenuAction, RunProgressState } from "../shared/ipc-types";
 import type { WebPairingRequest } from "../shared/mobile-web";
+import type { SshPrompt } from "../shared/ssh-tools";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
 import { ChildAsks } from "./components/dialogs/ChildAsks";
@@ -156,6 +157,71 @@ const ChangelogDialog = lazyChunk(() =>
 const WhatsNewNotice = lazyChunk(() =>
 	import("./components/dialogs/ChangelogDialog").then(m => ({ default: m.WhatsNewNotice })),
 );
+
+/**
+ * R8 P2-16: Lightweight subscription hosts that stay in the first-screen shell so `WorktreeLifecycleDialog`
+ * and `SshPromptDialog` chunks are fetched ONLY when a prompt actually opens (0 extra bytes on first phone paint).
+ */
+function WorktreeLifecycleHost() {
+	const t = useT();
+	const [prompts, setPrompts] = useState<IpcWorktreePrompt[]>([]);
+	useEffect(() => {
+		const api = window.omp.worktreeLifecycle;
+		let live = true;
+		const offPrompts = api.onPrompts(next => setPrompts(next));
+		const read = () =>
+			void api.prompts().then(open => {
+				if (live) setPrompts(open);
+			});
+		read();
+		const offResynced = webRuntime()?.onResynced(read);
+		const offNotice = api.onNotice((notice: IpcWorktreeNotice) => {
+			const msg =
+				notice.kind === "create-failed"
+					? t("worktreeLifecycle.createFailed", { message: notice.message })
+					: notice.kind === "kept-changed"
+						? t("worktreeLifecycle.keptChanged", { path: notice.path })
+						: notice.kind === "kept-running"
+							? t("worktreeLifecycle.keptRunning", { path: notice.path })
+							: t("worktreeLifecycle.removeFailed", { path: notice.path, message: notice.message });
+			toast({ variant: notice.kind.startsWith("kept-") ? "warning" : "error", message: msg });
+		});
+		return () => {
+			live = false;
+			offPrompts();
+			offNotice();
+			offResynced?.();
+		};
+	}, [t]);
+	return prompts.length > 0 ? (
+		<Suspense fallback={null}>
+			<WorktreeLifecycleDialog initialPrompts={prompts} />
+		</Suspense>
+	) : null;
+}
+
+function SshPromptHost() {
+	const [prompts, setPrompts] = useState<SshPrompt[]>([]);
+	useEffect(() => {
+		const off = window.omp.sshTools.onPrompt(setPrompts);
+		void window.omp.sshTools.prompts().then(setPrompts, () => {});
+		return off;
+	}, []);
+	return prompts.length > 0 ? (
+		<Suspense fallback={null}>
+			<SshPromptDialog initialPrompts={prompts} />
+		</Suspense>
+	) : null;
+}
+
+function WhatsNewHost() {
+	const ready = useSessionStore(state => state.status) === "ready";
+	return ready ? (
+		<Suspense fallback={null}>
+			<WhatsNewNotice />
+		</Suspense>
+	) : null;
+}
 
 function FocusedSessionEffects() {
 	useTraySync();
@@ -1065,10 +1131,8 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<InlineNotice live title={t("btw.dialogLoadFailed")} tone="danger" />
 					</Modal>
 				)}
-				<Suspense fallback={null}>
-					<WorktreeLifecycleDialog />
-					<SshPromptDialog />
-				</Suspense>
+				<WorktreeLifecycleHost />
+				<SshPromptHost />
 				<TabSwitcher />
 				{modelRestoreOpen && (
 					<Suspense fallback={null}>
@@ -1080,10 +1144,12 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<DebugConsoleDialog />
 					</Suspense>
 				) : null}
-				<Suspense fallback={null}>
-					{changelogOpen && <ChangelogDialog />}
-					<WhatsNewNotice />
-				</Suspense>
+				{changelogOpen && (
+					<Suspense fallback={null}>
+						<ChangelogDialog />
+					</Suspense>
+				)}
+				<WhatsNewHost />
 				{webRuntime() === null && (
 					<>
 						<DesktopMobileWebHost />

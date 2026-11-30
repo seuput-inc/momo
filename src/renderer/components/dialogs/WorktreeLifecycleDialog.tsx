@@ -30,12 +30,17 @@ function noticeMessage(
 	}
 }
 
-export function WorktreeLifecycleDialog() {
+export function WorktreeLifecycleDialog({ initialPrompts }: { initialPrompts?: IpcWorktreePrompt[] } = {}) {
 	const t = useT();
-	const [prompts, setPrompts] = useState<IpcWorktreePrompt[]>([]);
+	const [prompts, setPrompts] = useState<IpcWorktreePrompt[]>(() => initialPrompts ?? []);
 	const [answering, setAnswering] = useState<string | null>(null);
 
 	useEffect(() => {
+		if (initialPrompts) setPrompts(initialPrompts);
+	}, [initialPrompts]);
+
+	useEffect(() => {
+		if (initialPrompts !== undefined) return;
 		const api = window.omp.worktreeLifecycle;
 		let live = true;
 		const offPrompts = api.onPrompts(next => setPrompts(next));
@@ -56,7 +61,7 @@ export function WorktreeLifecycleDialog() {
 			offNotice();
 			offResynced?.();
 		};
-	}, [t]);
+	}, [initialPrompts, t]);
 
 	const prompt = prompts[0];
 	if (!prompt) return null;

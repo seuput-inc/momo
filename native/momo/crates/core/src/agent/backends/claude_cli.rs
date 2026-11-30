@@ -212,6 +212,8 @@ struct ClaudeSessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
+    pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
 }
 
 impl ClaudeSessionRuntime {
@@ -422,6 +424,11 @@ impl AgentAdapter for ClaudeCliAdapter {
                 initial_resume.as_ref().map(|h| h.native_id.as_str()),
             );
 
+            let handoff_history = if initial_resume.is_none() {
+                spec.initial_history.clone()
+            } else {
+                Vec::new()
+            };
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
                 binary,
@@ -430,6 +437,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                pending_handoff_history: StdMutex::new(handoff_history),
             });
             sessions
                 .lock()
@@ -492,9 +500,17 @@ impl AgentAdapter for ClaudeCliAdapter {
             let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "claude CLI")?;
             let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
+            let handoff = std::mem::take(
+                &mut *runtime
+                    .pending_handoff_history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            let effective_prompt =
+                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
             if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.prompt.as_bytes()).await?;
-                if !input.prompt.ends_with('\n') {
+                stdin.write_all(effective_prompt.as_bytes()).await?;
+                if !effective_prompt.ends_with('\n') {
                     stdin.write_all(b"\n").await?;
                 }
                 stdin.shutdown().await?;
@@ -1088,6 +1104,7 @@ mod tests {
                 None,
             )),
             active_cancel: TurnCancelSlot::new(),
+            pending_handoff_history: StdMutex::new(Vec::new()),
         });
 
         let runtime_bg = Arc::clone(&runtime);

@@ -1786,6 +1786,23 @@ impl AgentAdapter for DirectApiAdapter {
                     store.create_new(&header)?;
                 }
             }
+            // R8 P1-6: Seed prior profile-neutral conversation turns when switching accounts/backends
+            // into a fresh Direct API session with no persisted journal history yet.
+            if initial_history.is_empty() && !spec.initial_history.is_empty() {
+                for msg in &spec.initial_history {
+                    if msg.content.trim().is_empty() {
+                        continue;
+                    }
+                    match msg.role.as_str() {
+                        "user" => {
+                            initial_history.push(ConversationMessage::user(msg.content.clone()))
+                        }
+                        "assistant" => initial_history
+                            .push(ConversationMessage::assistant(msg.content.clone())),
+                        _ => {}
+                    }
+                }
+            }
 
             let runtime = Arc::new(DirectSessionRuntime {
                 spec,

@@ -80,3 +80,72 @@ export function parseRoleAccountIds(raw: unknown): Record<string, string> {
 	}
 	return accounts;
 }
+
+export interface CrossAccountRoleConflict {
+	roleId: string;
+	boundAccountId: string;
+	sessionAccountId: string;
+}
+
+/**
+ * R8 P1-4: Detects when an orchestration role (`review` or `smol`) is bound to a DIFFERENT account
+ * than a live OMP session's active `OMP_GUI_ACCOUNT_ID`.
+ */
+export function crossAccountRoleConflict(
+	roleId: string,
+	roleAccountIds: Readonly<Record<string, string>>,
+	sessionAccountId: string | undefined,
+): CrossAccountRoleConflict | undefined {
+	const activeId = sessionAccountId?.trim();
+	if (!activeId) return undefined;
+	const boundAccountId = roleAccountIds[`${roleId}AccountId`]?.trim();
+	if (!boundAccountId || boundAccountId === activeId) return undefined;
+	return { roleId, boundAccountId, sessionAccountId: activeId };
+}
+
+/** Explicit refusal message surfaced when a cross-account role would otherwise execute under the parent account. */
+export function crossAccountRoleRefusal(conflict: CrossAccountRoleConflict): string {
+	return (
+		`Cross-account role '${conflict.roleId}' is bound to account '${conflict.boundAccountId}', ` +
+		`which differs from this session's active account '${conflict.sessionAccountId}'. ` +
+		`Refusing to silently execute '${conflict.roleId}' under account '${conflict.sessionAccountId}'; ` +
+		`bind '${conflict.roleId}' to '${conflict.sessionAccountId}' or switch the tab to '${conflict.boundAccountId}'.`
+	);
+}
+
+/** Inspects a subagent/tool invocation's agent name and model selector(s) for any cross-account role reference. */
+export function findCrossAccountRoleForInvocation(
+	agentName: unknown,
+	modelSpec: unknown,
+	roleAccountIds: Readonly<Record<string, string>>,
+	sessionAccountId: string | undefined,
+): CrossAccountRoleConflict | undefined {
+	const referencedRoles = new Set<string>();
+	if (typeof agentName === "string") {
+		const lower = agentName.trim().toLowerCase();
+		if (lower === "reviewer" || lower === "code-reviewer" || lower === "security-reviewer") {
+			referencedRoles.add("review");
+		}
+		const tier = AGENT_TIERS[agentName.trim()];
+		if (tier) {
+			for (const entry of tier) {
+				if (entry === "@review") referencedRoles.add("review");
+				if (entry === "@smol") referencedRoles.add("smol");
+			}
+		}
+	}
+	const models = Array.isArray(modelSpec) ? modelSpec : typeof modelSpec === "string" ? [modelSpec] : [];
+	for (const entry of models) {
+		if (typeof entry !== "string") continue;
+		for (const part of entry.split(",")) {
+			const trimmed = part.trim().toLowerCase();
+			if (trimmed === "@review" || trimmed.startsWith("@review:")) referencedRoles.add("review");
+			if (trimmed === "@smol" || trimmed.startsWith("@smol:")) referencedRoles.add("smol");
+		}
+	}
+	for (const roleId of referencedRoles) {
+		const conflict = crossAccountRoleConflict(roleId, roleAccountIds, sessionAccountId);
+		if (conflict) return conflict;
+	}
+	return undefined;
+}

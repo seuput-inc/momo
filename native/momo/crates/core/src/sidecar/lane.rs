@@ -343,6 +343,7 @@ pub enum Msg {
     Shutdown(oneshot::Sender<Stopped>),
     AgentStarted {
         generation: u64,
+        start_epoch: u64,
         result: Result<StartedAgent, Fault>,
     },
     AgentEvent {
@@ -1310,7 +1311,11 @@ impl Lane {
                 let stopped = self.stop_all(true);
                 let _ = reply.send(stopped);
             }
-            Msg::AgentStarted { generation, result } => self.on_agent_started(generation, result),
+            Msg::AgentStarted {
+                generation,
+                start_epoch,
+                result,
+            } => self.on_agent_started(generation, start_epoch, result),
             Msg::AgentEvent {
                 generation,
                 turn_gen,
@@ -1941,7 +1946,12 @@ impl Lane {
         );
     }
 
-    fn on_agent_started(&mut self, generation: u64, result: Result<StartedAgent, Fault>) {
+    fn on_agent_started(
+        &mut self,
+        generation: u64,
+        start_epoch: u64,
+        result: Result<StartedAgent, Fault>,
+    ) {
         if !self.is_live(generation) || self.quit {
             if let Ok(mut started) = result {
                 tokio::spawn(async move {
@@ -1950,17 +1960,66 @@ impl Lane {
             }
             return;
         }
+        // R7/R8 P1-8: Drop any late-completing adapter (success or failure) from a superseded
+        // start epoch so it can NEVER overwrite the winning active account or clear a newer
+        // start's `start_in_flight` flag!
+        if start_epoch != self.agent.current_start_epoch() {
+            if let Ok(mut started) = result {
+                tokio::spawn(async move {
+                    let _ = started.adapter.stop(&mut started.session).await;
+                });
+            }
+            return;
+        }
+        self.agent.start_in_flight = false;
         match result {
             Ok(mut started) => {
-                // R7 P1-8: Drop any late-completing adapter from a superseded start epoch so it
-                // can NEVER overwrite the winning active account!
-                if started.start_epoch != self.agent.current_start_epoch() {
+                // R8 P1-8 & P1-11: Commit replacement account metadata ONLY on successful start
+                // AND re-verify the target account is still enabled before attaching!
+                if let Some(sw) = started.committed_switch {
+                    if crate::accounts::is_profile_configured()
+                        && crate::accounts::resolve_session_isolation(&sw.account_id).is_err()
+                    {
+                        tokio::spawn(async move {
+                            let _ = started.adapter.stop(&mut started.session).await;
+                        });
+                        return;
+                    }
+                    if let Some(old_active) = self.agent.active.take() {
+                        old_active
+                            .streaming
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
+                        let start_gate = Arc::clone(&self.agent.start_gate);
+                        tokio::spawn(async move {
+                            let _guard = start_gate.lock().await;
+                            let mut guard = old_active.session.lock().await;
+                            let _ = old_active.adapter.stop(&mut guard).await;
+                        });
+                    }
+                    self.agent.account_id = Some(sw.account_id);
+                    self.agent.backend = sw.backend;
+                    self.agent.model = Some(sw.model);
+                    self.agent.sub_provider = sw.sub_provider;
+                    self.agent.isolated_env = sw.isolated_env;
+                    self.agent.direct_api = sw.direct_api;
+                    if sw.clear_resume_handle {
+                        self.agent.resume_handle = None;
+                    }
+                    self.agent.transcript.reset();
+                } else if let Some(ref acct) = self.agent.account_id
+                    && crate::accounts::is_profile_configured()
+                    && crate::accounts::resolve_session_isolation(acct).is_err()
+                {
                     tokio::spawn(async move {
                         let _ = started.adapter.stop(&mut started.session).await;
                     });
+                    self.set_status(
+                        "error",
+                        Detail::message(format!("Account `{acct}` is disabled or removed.")),
+                    );
                     return;
                 }
-                self.agent.start_in_flight = false;
+                self.agent.handoff_history.clear();
                 let pid = started.session.pid();
                 let capabilities = started.session.capabilities().clone();
                 let backend = started.session.backend();
@@ -2034,8 +2093,11 @@ impl Lane {
                 self.set_status("ready", Detail::default());
             }
             Err(fault) => {
-                self.agent.start_in_flight = false;
-                self.set_status("error", Detail::message(fault.message));
+                // R8 P1-8: Only transition to error if there is NO live session (e.g. initial boot).
+                // If an account-switch start failed, Account A's active session stays intact & ready!
+                if self.agent.active.is_none() {
+                    self.set_status("error", Detail::message(fault.message));
+                }
             }
         }
     }

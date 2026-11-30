@@ -278,11 +278,14 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"
             | "GOOGLE_APPLICATION_CREDENTIALS"
+            | "AWS_SHARED_CREDENTIALS_FILE"
+            | "AWS_CONFIG_FILE"
     )
 }
 
 /// Validates a single isolated environment variable entry fail-closed.
-/// Only approved isolation path variables are accepted; arbitrary extra env vars are rejected.
+/// Only approved isolation path variables (and `AWS_EC2_METADATA_DISABLED=true`) are accepted;
+/// arbitrary extra env vars are rejected.
 pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty()
         || key
@@ -290,6 +293,12 @@ pub fn validate_isolated_env_entry(key: &str, value: &str) -> Result<(), String>
             .any(|b| matches!(b, b'=' | b'\0' | b'\r' | b'\n'))
     {
         return Err(format!("invalid isolated env var key `{key}`"));
+    }
+    if key == "AWS_EC2_METADATA_DISABLED" {
+        if value == "true" {
+            return Ok(());
+        }
+        return Err("isolated env var `AWS_EC2_METADATA_DISABLED` must be `true`".to_owned());
     }
     if !is_path_isolation_env_key(key) {
         return Err(format!("unexpected non-isolation env var key `{key}`"));
@@ -822,6 +831,7 @@ impl AccountRegistry {
                 .map(StoredAccount::to_wire)
                 .collect(),
             revision: guard.accounts_doc.revision,
+            core_instance_id: Some(super::ipc::core_instance_id().to_owned()),
         })
     }
 
@@ -1069,6 +1079,19 @@ impl AccountRegistry {
         }
 
         let mut isolated_env = BTreeMap::new();
+        let pin_isolated_aws =
+            |env: &mut BTreeMap<String, String>, dir: &Path| -> Result<(), String> {
+                // R8 P1-7: Pin AWS Bedrock credential/config paths inside the isolated account directory
+                // and disable EC2 IMDS so isolated OMP/CLI sessions NEVER read host `~/.aws/*` profiles.
+                let aws_creds = dir.join("aws-credentials").to_string_lossy().into_owned();
+                let aws_cfg = dir.join("aws-config").to_string_lossy().into_owned();
+                validate_isolated_env_entry("AWS_SHARED_CREDENTIALS_FILE", &aws_creds)?;
+                validate_isolated_env_entry("AWS_CONFIG_FILE", &aws_cfg)?;
+                env.insert("AWS_SHARED_CREDENTIALS_FILE".to_owned(), aws_creds);
+                env.insert("AWS_CONFIG_FILE".to_owned(), aws_cfg);
+                env.insert("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned());
+                Ok(())
+            };
         match &stored.storage_spec {
             AccountStorageSpec::ManagedCliHome {
                 relative_dir,
@@ -1086,6 +1109,7 @@ impl AccountRegistry {
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry(env_var, &dir_str)?;
                     isolated_env.insert(env_var.clone(), dir_str);
+                    pin_isolated_aws(&mut isolated_env, &dir)?;
                 }
             }
             AccountStorageSpec::OmpProfile {
@@ -1104,6 +1128,7 @@ impl AccountRegistry {
                     validate_isolated_env_entry("PI_CODING_AGENT_DIR", &dir_str)?;
                     isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str.clone());
                     isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str);
+                    pin_isolated_aws(&mut isolated_env, &dir)?;
                 }
             }
             AccountStorageSpec::EncryptedSecret { .. } => {}
@@ -1622,11 +1647,15 @@ impl AccountRegistry {
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .clone();
 
+                    let mut retain_pending_for_cancel_retry = false;
                     if cancelled {
+                        let mut cleanup_succeeded = true;
                         if let Some(stage) = &bg_staging
                             && verify_no_symlink_escape(&registry.user_data, stage).is_ok()
+                            && stage.exists()
+                            && fs::remove_dir_all(stage).is_err()
                         {
-                            let _ = fs::remove_dir_all(stage);
+                            cleanup_succeeded = false;
                         }
                         // R6 P2-14: Even if `add_cli_cancel` previously timed out waiting for reap,
                         // once the cancelled child finally exits, clean up the unauthenticated
@@ -1636,11 +1665,12 @@ impl AccountRegistry {
                                 a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready
                             });
                         if should_cleanup {
-                            // R7 P1-11: Check metadata removal result BEFORE touching the profile dir!
-                            // If `remove()` failed to update `accounts.json`, abort dir deletion so an
-                            // account still referenced by active metadata never loses its directory.
+                            // R7 P1-11 & R8 P2-15: Check metadata removal result BEFORE touching the
+                            // profile dir; if metadata or dir removal fails, keep `bg_login_id` in
+                            // `pending_logins` so a subsequent `add_cli_cancel` retry can complete it!
                             let rm = registry.remove(&bg_account_id);
                             if !rm.ok {
+                                cleanup_succeeded = false;
                                 eprintln!(
                                     "[accounts] cancel cleanup deferred for `{bg_account_id}`: {}",
                                     rm.error
@@ -1650,20 +1680,25 @@ impl AccountRegistry {
                             } else if registry.get_account(&bg_account_id).is_none()
                                 && verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok()
                                 && bg_dir.exists()
+                                && fs::remove_dir_all(&bg_dir).is_err()
                             {
-                                let _ = fs::remove_dir_all(&bg_dir);
+                                cleanup_succeeded = false;
                             }
                         }
-                        registry.record_terminal_login(
-                            bg_owner_key.clone(),
-                            CliLoginStatusResponse {
-                                login_id: bg_login_id.clone(),
-                                account_id: Some(bg_account_id.clone()),
-                                auth_url: captured_url,
-                                status: "error".to_owned(),
-                                error: Some("CLI sign-in was cancelled.".to_owned()),
-                            },
-                        );
+                        if cleanup_succeeded {
+                            registry.record_terminal_login(
+                                bg_owner_key.clone(),
+                                CliLoginStatusResponse {
+                                    login_id: bg_login_id.clone(),
+                                    account_id: Some(bg_account_id.clone()),
+                                    auth_url: captured_url,
+                                    status: "error".to_owned(),
+                                    error: Some("CLI sign-in was cancelled.".to_owned()),
+                                },
+                            );
+                        } else {
+                            retain_pending_for_cancel_retry = true;
+                        }
                     } else if succeeded {
                         let mut auth_verified = true;
                         if let Some(stage) = &bg_staging
@@ -1745,11 +1780,23 @@ impl AccountRegistry {
                     }
 
                     let _ = exit_tx.send(true);
-                    registry
-                        .pending_logins
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(&bg_login_id);
+                    if retain_pending_for_cancel_retry {
+                        // R8 P2-15: Keep entry alive with `cancelling = false` so retry succeeds.
+                        if let Some(entry) = registry
+                            .pending_logins
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .get_mut(&bg_login_id)
+                        {
+                            entry.cancelling = false;
+                        }
+                    } else {
+                        registry
+                            .pending_logins
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&bg_login_id);
+                    }
                     // Wake `add_cli_start` AFTER terminal status has been recorded so fast exits
                     // within the initial 1.2s window return `"completed"` / `"error"` immediately.
                     if let Some(tx) = url_sender.take() {
@@ -1871,15 +1918,23 @@ impl AccountRegistry {
             };
         }
 
-        // Child is reaped: now remove the pending entry before disk cleanup.
-        self.pending_logins
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(login_id);
+        let clear_cancelling = || {
+            if let Some(entry) = self
+                .pending_logins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut(login_id)
+            {
+                entry.cancelling = false;
+            }
+        };
 
+        // R8 P2-15: Keep `login_id` in `pending_logins` until ALL cleanup steps (staging removal,
+        // metadata removal, and profile dir removal) succeed so any transient failure can be retried!
         // Remove `.reauth-login` staging dir without disturbing committed account files.
         if let Some(stage) = &staging_dir {
             if let Err(err) = verify_no_symlink_escape(&self.user_data, stage) {
+                clear_cancelling();
                 return AddCliCancelResponse {
                     ok: false,
                     error: Some(err),
@@ -1888,6 +1943,7 @@ impl AccountRegistry {
             if stage.exists()
                 && let Err(err) = fs::remove_dir_all(stage)
             {
+                clear_cancelling();
                 return AddCliCancelResponse {
                     ok: false,
                     error: Some(format!("failed to remove login staging directory: {err}")),
@@ -1901,6 +1957,7 @@ impl AccountRegistry {
         if should_cleanup {
             let rm = self.remove(&account_id);
             if !rm.ok {
+                clear_cancelling();
                 return AddCliCancelResponse {
                     ok: false,
                     error: rm
@@ -1909,6 +1966,7 @@ impl AccountRegistry {
                 };
             }
             if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
+                clear_cancelling();
                 return AddCliCancelResponse {
                     ok: false,
                     error: Some(err),
@@ -1917,6 +1975,7 @@ impl AccountRegistry {
             if account_dir.exists()
                 && let Err(err) = fs::remove_dir_all(&account_dir)
             {
+                clear_cancelling();
                 return AddCliCancelResponse {
                     ok: false,
                     error: Some(format!(
@@ -1924,6 +1983,29 @@ impl AccountRegistry {
                     )),
                 };
             }
+        }
+        // Cleanup succeeded: now remove `login_id` from `pending_logins` and record terminal status.
+        if let Some(entry) = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(login_id)
+        {
+            let captured_url = entry
+                .auth_url
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            self.record_terminal_login(
+                entry.owner_key,
+                CliLoginStatusResponse {
+                    login_id: login_id.to_owned(),
+                    account_id: Some(account_id),
+                    auth_url: captured_url,
+                    status: "error".to_owned(),
+                    error: Some("CLI sign-in was cancelled.".to_owned()),
+                },
+            );
         }
         AddCliCancelResponse {
             ok: true,
@@ -2530,6 +2612,7 @@ impl AccountRegistry {
         Ok(OrchestrationGetResponse {
             config: guard.orchestration_doc.config.clone(),
             revision: guard.orchestration_doc.revision,
+            core_instance_id: Some(super::ipc::core_instance_id().to_owned()),
         })
     }
 
@@ -2547,6 +2630,7 @@ impl AccountRegistry {
         config: OrchestrationConfig,
         expected_revision: Option<u64>,
     ) -> OrchestrationUpdateResponse {
+        let cid = Some(super::ipc::core_instance_id().to_owned());
         let mut guard = self
             .state
             .lock()
@@ -2556,6 +2640,7 @@ impl AccountRegistry {
                 ok: false,
                 config: None,
                 revision: guard.orchestration_doc.revision,
+                core_instance_id: cid,
                 error: Some(redact_secrets(&err)),
             };
         }
@@ -2564,6 +2649,7 @@ impl AccountRegistry {
                 ok: false,
                 config: None,
                 revision: guard.orchestration_doc.revision,
+                core_instance_id: cid,
                 error: Some(redact_secrets(&err)),
             };
         }
@@ -2575,6 +2661,7 @@ impl AccountRegistry {
                 ok: false,
                 config: Some(guard.orchestration_doc.config.clone()),
                 revision: guard.orchestration_doc.revision,
+                core_instance_id: cid,
                 error: Some("revision_conflict".to_owned()),
             };
         }
@@ -2584,6 +2671,7 @@ impl AccountRegistry {
                 ok: false,
                 config: None,
                 revision: guard.orchestration_doc.revision,
+                core_instance_id: cid,
                 error: Some(err),
             };
         }
@@ -2596,6 +2684,7 @@ impl AccountRegistry {
                 ok: false,
                 config: None,
                 revision: guard.orchestration_doc.revision,
+                core_instance_id: cid,
                 error: Some(redact_secrets(&err)),
             };
         }
@@ -2605,6 +2694,7 @@ impl AccountRegistry {
             ok: true,
             config: Some(config),
             revision: guard.orchestration_doc.revision,
+            core_instance_id: cid,
             error: None,
         }
     }
