@@ -3011,9 +3011,18 @@ export class LocalHostServices implements HostServices {
 		const device = { deviceId: peer.deviceId, name: peer.name };
 		const host = this.#deps.hostName();
 		const canonical = canonicalLocalPath(sessionPath);
+		const holder = this.#holder(sessionPath);
+		const holderWindowPath =
+			holder?.viewing === "window" &&
+			holder.sessionFile &&
+			holder.sessionFile !== sessionPath &&
+			holder.sessionFile !== canonical
+				? holder.sessionFile
+				: null;
 		const window =
 			this.#deps.localTabs.viewForDevice(sessionPath, device, host) ??
-			(canonical !== sessionPath ? this.#deps.localTabs.viewForDevice(canonical, device, host) : null);
+			(canonical !== sessionPath ? this.#deps.localTabs.viewForDevice(canonical, device, host) : null) ??
+			(holderWindowPath ? this.#deps.localTabs.viewForDevice(holderWindowPath, device, host) : null);
 		if (window) return { sidecar: window, of: "window" };
 		const runner = this.#runner(sessionPath);
 		return runner ? { sidecar: this.#viewTab(runner, peer), of: runner } : null;

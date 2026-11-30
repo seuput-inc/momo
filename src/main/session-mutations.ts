@@ -46,6 +46,21 @@ function ownerPathCandidates(sessionPath: string, device: string | undefined): s
 	return canonical === sessionPath ? [sessionPath] : [sessionPath, canonical];
 }
 
+/**
+ * Picks the single path to pass to `tabs.closeSessionTab` so callers never duplicate close RPCs for
+ * synthetic paths (e.g. `/s/d.jsonl` on Windows) or Windows 8.3 short paths (`RUNNER~1`). Real
+ * `SidecarPool` canonicalizes inside core on the first call; non-canonicalizing stubs that hold an
+ * owner only under the canonical path are routed there without calling `closeSessionTab` twice.
+ */
+function closeTargetPath(tabs: SessionTabs, sessionPath: string, device: string | undefined): string {
+	if (device !== undefined) return sessionPath;
+	const canonical = canonicalLocalPath(sessionPath);
+	if (canonical === sessionPath) return sessionPath;
+	if (tabs.sessionOwner(sessionPath, device)) return sessionPath;
+	if (tabs.sessionOwner(canonical, device)) return canonical;
+	return sessionPath;
+}
+
 /** A transient refusal for opens; unlike a tombstone, a failed delete releases it. */
 export function sessionDeleteInProgress(sessionPath: string, device?: string): boolean {
 	return deleting.has(deleteLockKey(sessionPath, device));
@@ -74,10 +89,8 @@ export async function deleteSession(
 		if (deviceTabs) {
 			tellDevices = await deviceTabs.closeSessionTabs(sessionPath);
 		}
-		for (const candidate of candidates) {
-			if (!(await tabs.closeSessionTab(candidate, device)))
-				throw codedError("session_running", "Session is currently running");
-		}
+		if (!(await tabs.closeSessionTab(closeTargetPath(tabs, sessionPath, device), device)))
+			throw codedError("session_running", "Session is currently running");
 		await deleteStored();
 		deletedSessions().add(sessionPath, device);
 		for (const listener of deletedListeners) listener(sessionPath, device);
@@ -318,10 +331,8 @@ export async function handOffSession(
 		if (candidates.some(candidate => tabs.sessionRunning(candidate, undefined)))
 			throw codedError("session_running", "Session is currently running");
 		const tellDevices = deviceTabs ? await deviceTabs.closeSessionTabs(sessionPath) : undefined;
-		for (const candidate of candidates) {
-			if (!(await tabs.closeSessionTab(candidate, undefined)))
-				throw codedError("session_running", "Session is currently running");
-		}
+		if (!(await tabs.closeSessionTab(closeTargetPath(tabs, sessionPath, undefined), undefined)))
+			throw codedError("session_running", "Session is currently running");
 		const pending: PendingHandoff = { path: sessionPath, id: crypto.randomUUID(), device: host };
 		deletedSessions().beginHandoff(pending.path, pending.id, host);
 		settling.add(pending.id);

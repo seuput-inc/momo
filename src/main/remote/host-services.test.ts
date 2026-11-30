@@ -1677,13 +1677,17 @@ describe("LocalHostServices", () => {
 		symlinkSync(realDir, aliasDir, "dir");
 		const realFile = join(realDir, "shared.jsonl");
 		writeFileSync(realFile, "{}\n");
-		const canonicalFile = realpathSync(realFile);
+		const canonicalFile = realpathSync.native(realFile);
 		const aliasFile = join(aliasDir, "shared.jsonl");
+		const shortAliasDir = join(workDir, "short-alias-view");
+		symlinkSync(realDir, shortAliasDir, "dir");
 
 		const viewA = new FakeHostSidecar(workDir, "agent");
 		const viewB = new FakeHostSidecar(workDir, "agent");
+		const viewC = new FakeHostSidecar(workDir, "agent");
 		viewA.setStatus("ready");
 		viewB.setStatus("ready");
+		viewC.setStatus("ready");
 		const viewSpy = vi.spyOn(local.localTabs, "viewForDevice").mockImplementation(path => {
 			if (path === canonicalFile) return viewSpy.mock.calls.length === 1 ? (viewA as never) : (viewB as never);
 			return null;
@@ -1702,6 +1706,30 @@ describe("LocalHostServices", () => {
 		).toMatchObject({
 			viewing: true,
 		});
+
+		// Even when viewForDevice only recognizes a non-canonical alias (as with Windows 8.3 short paths like
+		// RUNNER~1 vs runneradmin), an existing window view on that alias lets a second device attach cleanly.
+		const viewD = new FakeHostSidecar(workDir, "agent");
+		viewD.setStatus("ready");
+		const shortFile = join(realDir, "short-only.jsonl");
+		writeFileSync(shortFile, "{}\n");
+		const aliasShortA = join(shortAliasDir, "short-only.jsonl");
+		const aliasShortB = join(aliasDir, "short-only.jsonl");
+		let shortCalls = 0;
+		viewSpy.mockImplementation(path => {
+			if (path === aliasShortA) return ++shortCalls === 1 ? (viewC as never) : (viewD as never);
+			return null;
+		});
+		expect(
+			await services.call(a.peer, "tab.open", { rtab: "vc", cwd: workDir, sessionPath: aliasShortA }, a),
+		).toMatchObject({
+			viewing: true,
+		});
+		expect(
+			await services.call(b.peer, "tab.open", { rtab: "vd", cwd: workDir, sessionPath: aliasShortB }, b),
+		).toMatchObject({
+			viewing: true,
+		});
 	});
 
 	it("closeSessionTabs matches device tabs across symlink alias paths before closing or deleting", async () => {
@@ -1712,7 +1740,7 @@ describe("LocalHostServices", () => {
 		symlinkSync(realDir, aliasDir, "dir");
 		const realFile = join(realDir, "s.jsonl");
 		writeFileSync(realFile, "{}\n");
-		const canonicalFile = realpathSync(realFile);
+		const canonicalFile = realpathSync.native(realFile);
 		const aliasFile = join(aliasDir, "s.jsonl");
 
 		const x = new FakeConnection(peer("owner"));

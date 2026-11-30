@@ -203,6 +203,36 @@ describe("deleteSession", () => {
 			);
 			expect(ipcErrorCode(refusedDirect)).toBe("session_running");
 			expect(deleteStored).not.toHaveBeenCalled();
+
+			// When an idle non-canonicalizing owner is held only under the canonical path, closeSessionTab is
+			// called exactly once on that canonical path (never duplicated across alias + canonical).
+			const closedIdle: string[] = [];
+			const idleStub: SessionTabs = {
+				sessionOwner: candidate => (candidate === canonicalFile ? { tabId: "tab-canon", winId: 1 } : null),
+				sessionOwnerIsLive: () => true,
+				sessionRunning: () => false,
+				commandForSession: vi.fn(async () => null),
+				noteSessionName: () => {},
+				closeSessionTab: vi.fn(async candidate => {
+					closedIdle.push(candidate);
+					return true;
+				}),
+			};
+			await deleteSession(idleStub, aliasFile, undefined, async () => {});
+			expect(closedIdle).toEqual([canonicalFile]);
+
+			// When no tab owns either path (e.g. Windows 8.3 short path vs canonical), closeSessionTab is called once.
+			const closedUnowned: string[] = [];
+			const unownedStub: SessionTabs = {
+				...idleStub,
+				sessionOwner: () => null,
+				closeSessionTab: vi.fn(async candidate => {
+					closedUnowned.push(candidate);
+					return true;
+				}),
+			};
+			await deleteSession(unownedStub, aliasFile, undefined, async () => {});
+			expect(closedUnowned).toEqual([aliasFile]);
 		} finally {
 			await fs.rm(base, { recursive: true, force: true });
 		}
