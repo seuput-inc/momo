@@ -36,10 +36,12 @@ import {
 	type DiskCareState,
 	type DiskCareTrigger,
 	type DiskUsage,
+	type SpaceTarget,
 } from "../../shared/disk-care";
 import type { RpcOrphanWorktree } from "../../shared/rpc-types";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
+import { primaryRoot } from "../local/git/changes";
 import { coreHeld, withRepoLock } from "../local/git/exec";
 import {
 	linkedWorktreePaths,
@@ -148,6 +150,42 @@ export class DiskCare {
 			lastRun: this.#lastRun,
 			automatic: this.#deps.automatic,
 		};
+	}
+
+	/**
+	 * What the storage panel measures (read only): each repository this computer knows (the ones Disk care reads and
+	 * the sidebar's projects) as its main checkout and every linked worktree git lists for it, then the sidebar's
+	 * project folders that are no repository. A repository whose listing fails still gives its main checkout.
+	 */
+	async spaceTargets(): Promise<SpaceTarget[]> {
+		const found = await orphanRepositories(this.#deps).catch(() => ({
+			repos: [] as string[],
+			known: [] as string[],
+		}));
+		const targets: SpaceTarget[] = [];
+		const seen = new Set<string>();
+		const add = (target: SpaceTarget): void => {
+			const key = path.resolve(target.path).toLowerCase();
+			if (seen.has(key)) return;
+			seen.add(key);
+			targets.push(target);
+		};
+		for (const repo of new Set([...found.repos, ...found.known])) {
+			const primary = await primaryRoot(repo).catch(() => null);
+			if (!primary) continue;
+			const repoName = path.basename(primary);
+			add({ id: primary, path: primary, repo: primary, repoName, main: true });
+			const linked = (await linkedWorktreePaths(primary, this.#deps).catch(() => null)) ?? [];
+			for (const worktree of linked) add({ id: worktree, path: worktree, repo: primary, repoName, main: false });
+		}
+		for (const folder of this.#deps.projects?.() ?? []) {
+			const inside = targets.some(target => {
+				const relative = path.relative(target.path, folder);
+				return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+			});
+			if (!inside) add({ id: folder, path: folder, main: true });
+		}
+		return targets;
 	}
 
 	/** Reads the last run and measurement an earlier launch kept; then the first run, unless one ran lately. */

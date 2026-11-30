@@ -111,9 +111,11 @@ import type {
 	IpcUpdateLaunchProfilePayload,
 	IpcWorktreePromptAnswer,
 	NotificationClickPayload,
+	ResourceUsage,
 	SessionContentMatch,
 	SessionKind,
 	SessionUse,
+	SpaceState,
 } from "../shared/ipc-types";
 import {
 	HOST_UPDATE_ACTIONS,
@@ -378,6 +380,10 @@ export interface IpcDeps {
 		use(): Promise<SessionUse[] | null>;
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		giveBack(tabId: string): Promise<"released" | "busy">;
+		/** Memory per workspace and chat (read only). */
+		workspaces(): Promise<ResourceUsage | null>;
+		/** Disk space per workspace: the kept measurement; `scan` starts one (read only). */
+		space(scan: boolean): Promise<SpaceState>;
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
@@ -2698,8 +2704,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 
-	// All sessions › Resources (Orca's resource usage and sleep): `resources:read`, `resources:end-process`, and
-	// `resources:give-back` route directly from tauri-shell to momo-core (`crates/core/src/procs/ipc.rs`).
+	// All sessions › Resources (Orca's resource usage and sleep): `resources:read`, `resources:end-process`,
+	// `resources:give-back` and the status bar's `resources:workspaces` and `resources:space` route directly from
+	// tauri-shell to momo-core (`crates/core/src/procs/ipc.rs`).
 	bindCorePort("procs.resourcesIpcPort", {
 		read: async () => (await deps.resources?.use()) ?? null,
 		endProcess: async (call: CoreIpcPortCall) => {
@@ -2710,6 +2717,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		giveBack: async (call: CoreIpcPortCall) => {
 			const tabId = call.args?.[0];
 			return typeof tabId === "string" && deps.resources ? deps.resources.giveBack(tabId) : "busy";
+		},
+		workspaces: async () => (await deps.resources?.workspaces()) ?? null,
+		space: async (call: CoreIpcPortCall) => {
+			const scan = (call.args?.[0] as { scan?: unknown } | undefined)?.scan === true;
+			return (await deps.resources?.space(scan)) ?? { snapshot: null, scanning: false };
 		},
 	});
 

@@ -124,3 +124,16 @@ export interface SavedWorktreeRestore {
 	branch: string | null;
 	archive: { restored: number; skipped: number };
 }
+
+/** One folder the storage panel measures (`disk.spaceScan`'s target): a worktree, a main checkout or a plain folder. */
+export interface SpaceTarget {
+	id: string;
+	path: string;
+	/** The repository's main checkout; absent for a folder that is no repository. */
+	repo?: string;
+	repoName?: string;
+	name?: string;
+	branch?: string;
+	/** A main checkout or a plain folder: never reclaimable. */
+	main: boolean;
+}

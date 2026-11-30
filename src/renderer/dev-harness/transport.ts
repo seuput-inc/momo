@@ -142,6 +142,7 @@ import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
 import { quietBots } from "./fixture-quiet-bot";
+import { resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
 import {
 	ACTIVE_TOOLS,
 	DIRECTORIES,
@@ -1239,6 +1240,10 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				};
 			case IPC_COMMANDS.UPDATER_GET_STATUS:
 				return { state: "idle" };
+			case IPC_COMMANDS.RESOURCES_WORKSPACES:
+				return resourceUsageFixture();
+			case IPC_COMMANDS.RESOURCES_SPACE:
+				return spaceStateFixture();
 			case IPC_COMMANDS.DISK_CARE_GET_STATE:
 			case IPC_COMMANDS.DISK_CARE_RUN:
 				return diskCareState();

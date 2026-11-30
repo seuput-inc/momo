@@ -5,7 +5,8 @@
  * listing (`SessionProcesses.use`: everything carrying the session's tag, its omp first), the largest first. A
  * session opens to its processes, each with Stop (never its omp, which is the tab's own; ending it is closing the
  * tab), and a quiet tab offers "Give back now", the idle release the memory watch does only while memory is short.
- * Paints its last read at once (`lib/last-read.ts`) and reads again every few seconds while the window shows.
+ * Paints its last read at once (`lib/last-read.ts`) and reads again every few seconds while the window shows. Its rows
+ * are the status bar Resources popover's (`resources/ResourceRow.tsx`).
  */
 import { MemoryStick, Square } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -15,7 +16,8 @@ import { useT } from "../../lib/i18n";
 import { lastRead, rememberRead } from "../../lib/last-read";
 import { pollWhileVisible } from "../../lib/visible-poll";
 import { toast, toastError } from "../../stores/toast";
-import { Button, Card, DisclosureButton, EmptyState, IconButton, InlineNotice } from "../common";
+import { Button, Card, EmptyState, IconButton, InlineNotice } from "../common";
+import { ResourceRow } from "../resources/ResourceRow";
 
 const READ_KEY = "board-resources";
 /** How often the listing is read again while the page shows. */
@@ -74,84 +76,73 @@ export function ResourcesView({ titleOf }: { titleOf: (use: SessionUse) => strin
 		);
 	if (use.length === 0) return <EmptyState size="md" title={t("board.resources.none")} />;
 	const total = use.reduce((sum, session) => sum + session.bytes, 0);
+	const largest = Math.max(1, ...use.map(session => session.bytes));
 	return (
 		<div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 min-[1280px]:px-10" data-board-resources>
 			<p className="pb-2 text-sc-sm text-(--sc-text-secondary)">
 				{t("board.resources.total", { size: formatBytes(total), count: use.length })}
 			</p>
-			<ul className="flex max-w-3xl flex-col gap-2">
-				{use.map(session => {
-					const key = session.ompPid ?? -1;
-					const expanded = open.has(key);
-					const title = titleOf(session);
-					return (
-						<Card
-							as="li"
-							data-board-resource={session.sessionPath ?? ""}
-							key={`${key}:${session.cwd}`}
-							padding="none"
-						>
-							<div className="flex items-center gap-2 px-2.5 py-1.5">
-								<DisclosureButton
-									className="min-w-0 flex-1"
-									onToggle={() =>
-										setOpen(current => {
-											const next = new Set(current);
-											if (next.has(key)) next.delete(key);
-											else next.add(key);
-											return next;
-										})
-									}
-									open={expanded}
-								>
-									<span className="min-w-0 truncate text-sc-sm font-medium">{title}</span>
-								</DisclosureButton>
-								<span className="shrink-0 text-sc-xs text-(--sc-text-muted) tabular-nums">
-									{t("board.resources.processes", { count: session.processes.length })} ·{" "}
-									{formatBytes(session.bytes)}
-								</span>
-								{session.tabId && session.quiet && (
-									<Button
-										data-board-give-back
-										icon={<MemoryStick />}
-										onClick={() => void giveBack(session.tabId as string)}
-										size="sm"
-										variant="secondary"
-									>
-										{t("board.resources.giveBack")}
-									</Button>
-								)}
-							</div>
-							{expanded && (
-								<ul className="border-t border-(--sc-border-subtle) px-2.5 py-1">
-									{session.processes.map(process => (
-										<li
-											className="flex items-center gap-2 py-0.5 text-sc-xs text-(--sc-text-secondary)"
-											data-board-process={process.pid}
-											key={process.pid}
+			<Card padding="none" className="max-w-3xl px-2.5 py-1">
+				<ul className="flex flex-col">
+					{use.map(session => {
+						const key = session.ompPid ?? -1;
+						return (
+							<ResourceRow
+								actions={
+									session.tabId && session.quiet ? (
+										<Button
+											data-board-give-back
+											icon={<MemoryStick />}
+											onClick={() => void giveBack(session.tabId as string)}
+											size="sm"
+											variant="secondary"
 										>
-											<span className="min-w-0 flex-1 truncate font-mono">
-												{process.omp ? t("board.resources.omp", { name: process.name }) : process.name}
-											</span>
-											<span className="shrink-0 tabular-nums text-(--sc-text-muted)">
-												{process.pid} · {formatBytes(process.bytes)}
-											</span>
-											{!process.omp && process.startedMs !== undefined && (
+											{t("board.resources.giveBack")}
+										</Button>
+									) : undefined
+								}
+								attrs={{ "data-board-resource": session.sessionPath ?? "" }}
+								bytes={session.bytes}
+								detail={t("board.resources.processes", { count: session.processes.length })}
+								key={`${key}:${session.cwd}`}
+								name={titleOf(session)}
+								onToggle={() =>
+									setOpen(current => {
+										const next = new Set(current);
+										if (next.has(key)) next.delete(key);
+										else next.add(key);
+										return next;
+									})
+								}
+								open={open.has(key)}
+								share={session.bytes / largest}
+							>
+								{session.processes.map(process => (
+									<ResourceRow
+										actions={
+											!process.omp && process.startedMs !== undefined ? (
 												<IconButton
 													icon={<Square />}
 													label={t("board.resources.stop", { name: process.name })}
 													onClick={() => void stop(session, process.pid, process.startedMs)}
 													size="sm"
 												/>
-											)}
-										</li>
-									))}
-								</ul>
-							)}
-						</Card>
-					);
-				})}
-			</ul>
+											) : undefined
+										}
+										attrs={{ "data-board-process": process.pid }}
+										bytes={process.bytes}
+										depth={1}
+										detail={String(process.pid)}
+										key={process.pid}
+										mono
+										name={process.omp ? t("board.resources.omp", { name: process.name }) : process.name}
+									/>
+								))}
+							</ResourceRow>
+						);
+					})}
+				</ul>
+			</Card>
 		</div>
 	);
 }

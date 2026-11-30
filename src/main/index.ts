@@ -189,6 +189,7 @@ import { HOST_TAB_GRACE_MS, LocalHostServices } from "./remote/host-services";
 import { type Identity, loadIdentity } from "./remote/identity";
 import { KeepAwakePolicy } from "./remote/keep-awake";
 import { readoptHostTabs } from "./remote/readopt";
+import { ResourceUsageService } from "./resource-usage";
 import { routinePorts } from "./routines/ports";
 import { writeRuntimeLog } from "./runtime-log";
 import { layoutsToSave } from "./saved-layouts";
@@ -2794,6 +2795,17 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	diskCare = care;
 	registerDiskCareIpc(care);
+	// The status bar's Resources popover: memory per workspace and chat, disk space per workspace. Read only.
+	const resourceUsage = new ResourceUsageService({
+		userData: app.getPath("userData"),
+		ompSessions: () => join(agentDir(), "sessions"),
+		sessions: () => sessionProcesses.liveMeta(),
+		tabs: () => sidecarPool.memoryTabs(),
+		projects: () => sidebarProjects.state().projects.map(project => project.path),
+		spaceTargets: () => care.spaceTargets(),
+		appPid: () => (process.env.MOMO_SHELL_SOCKET ? process.ppid : process.pid),
+		log: diskCareLog,
+	});
 	void care.start();
 
 	// A composer draft's pictures, per device, until the draft drops them (draft-pictures.ts; IPC runs directly in momo-core).
@@ -2865,6 +2877,8 @@ const appStartup = app.whenReady().then(async () => {
 				if (!canGiveBack(tab, await watchProcesses())) return "busy";
 				return (await sidecarPool.releaseIdle(tabId)) ? "released" : "busy";
 			},
+			workspaces: () => resourceUsage.workspaces(),
+			space: scan => resourceUsage.space(scan),
 		},
 		schedules: () => scheduleService,
 		mailAccounts: () => mailAccounts,

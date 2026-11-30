@@ -610,6 +610,21 @@ export class SessionProcesses {
 	 * processes, its omp first, from one native Rust `procs.sessionFootprints` pass, the largest session first.
 	 * Null when the core cannot list in time.
 	 */
+	/** Each live session's tag, folder, session file and omp: what the core attributes processes by. */
+	liveMeta(): SessionFootprintsMeta[] {
+		const meta: SessionFootprintsMeta[] = [];
+		for (const entry of this.#entries.values()) {
+			if (entry.state !== "live") continue;
+			meta.push({
+				tag: entry.record.tag,
+				cwd: entry.record.cwd,
+				...(entry.record.sessionPath !== undefined ? { sessionPath: entry.record.sessionPath } : {}),
+				...(entry.pid !== undefined ? { ompPid: entry.pid } : {}),
+			});
+		}
+		return meta;
+	}
+
 	async use(
 		list?: () => Promise<TaggedProcess[] | null>,
 		footprints: (
@@ -618,16 +633,7 @@ export class SessionProcesses {
 		) => Promise<SessionFootprintsReport | null> = sessionFootprints,
 	): Promise<SessionUse[] | null> {
 		if (!list) {
-			const liveMeta: SessionFootprintsMeta[] = [];
-			for (const entry of this.#entries.values()) {
-				if (entry.state !== "live") continue;
-				liveMeta.push({
-					tag: entry.record.tag,
-					cwd: entry.record.cwd,
-					...(entry.record.sessionPath !== undefined ? { sessionPath: entry.record.sessionPath } : {}),
-					...(entry.pid !== undefined ? { ompPid: entry.pid } : {}),
-				});
-			}
+			const liveMeta = this.liveMeta();
 			if (liveMeta.length === 0) return [];
 			const report = await footprints(liveMeta, { includeOrphans: false, topPerSession: 32 });
 			if (!report) return null;

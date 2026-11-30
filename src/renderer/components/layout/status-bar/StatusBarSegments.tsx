@@ -1,13 +1,16 @@
 /**
  * What the desktop status bar holds (Orca's `StatusBarSurface`, the owner's decision of 25 Nov 2026): a summary of
  * this tab's accounts' usage whose click opens the usage block over the bar (the block's desktop home: a phone or
- * tablet page keeps it in the sidebar footer), the paired computers' link, and an app update on its way. Each item
+ * tablet page keeps it in the sidebar footer), Resources (memory and disk per workspace and chat, read only; its
+ * popover is a chunk of its own, `resources/ResourcesPopover.tsx`), the paired computers' link, and an app update on
+ * its way. Each item
  * hides from the bar's own context menu (right click, Shift+F10), never in Settings (`sidebarFolds.statusHidden`,
  * device-local). Its own chunk, so the phone's first screen, which has no status bar, never loads it.
  */
-import { ArrowUpCircle, Gauge, MonitorSmartphone } from "lucide-react";
-import { type KeyboardEvent, type MouseEvent, useMemo, useRef, useState } from "react";
+import { ArrowUpCircle, Gauge, HardDrive, MemoryStick, MonitorSmartphone } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, Suspense, useMemo, useRef, useState } from "react";
 import { useUsageReports } from "../../../hooks/use-usage-reports";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { accountGauges } from "../../../lib/usage-windows";
 import { useModelStore } from "../../../stores/model";
@@ -22,11 +25,12 @@ import { SessionUsage } from "../SessionUsage";
 import { accountStanding, SidebarUsage, sourceOf } from "../sidebar/SidebarUsage";
 import { usageAccountGroups } from "../sidebar/usage-groups";
 
-const STATUS_ITEMS = ["usage", "link", "update", "session"] as const;
+const STATUS_ITEMS = ["usage", "resources", "link", "update", "session"] as const;
 type StatusItem = (typeof STATUS_ITEMS)[number];
 
 const ITEM_LABEL_KEY: Record<StatusItem, string> = {
 	usage: "sidebar.pin.usage",
+	resources: "statusBar.resources",
 	link: "statusBar.link",
 	update: "statusBar.update",
 	session: "sessionStatus.title",
@@ -90,6 +94,44 @@ function UsageItem() {
 				placement="top-start"
 			>
 				<SidebarUsage popover />
+			</Popover>
+		</>
+	);
+}
+
+const ResourcesPopover = lazyChunk(() => import("../../resources/ResourcesPopover"));
+
+/** Memory and disk per workspace and chat (read only): the popover loads its chunk on the first open. */
+function ResourcesItem() {
+	const t = useT();
+	const anchor = useRef<HTMLButtonElement>(null);
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button
+				aria-expanded={open}
+				aria-haspopup="dialog"
+				className={SEGMENT}
+				data-status-resources
+				onClick={() => setOpen(!open)}
+				ref={anchor}
+				size="sm"
+				title={t("statusBar.resources.tooltip")}
+				variant="ghost"
+			>
+				<MemoryStick aria-hidden className="size-(--sc-icon-sm)" />
+				<HardDrive aria-hidden className="size-(--sc-icon-sm)" />
+				<span>{t("statusBar.resources")}</span>
+			</Button>
+			<Popover
+				anchorRef={anchor}
+				ariaLabel={t("statusBar.resources")}
+				className="p-2"
+				onClose={() => setOpen(false)}
+				open={open}
+				placement="top-end"
+			>
+				<Suspense fallback={null}>{open && <ResourcesPopover />}</Suspense>
 			</Popover>
 		</>
 	);
@@ -160,6 +202,7 @@ export function StatusBarSegments({ sessionStats }: { sessionStats: boolean }) {
 			{hidden.usage !== true && <UsageItem />}
 			{sessionStats && hidden.session !== true && <SessionUsage inFooter />}
 			<span className="flex-1" />
+			{hidden.resources !== true && <ResourcesItem />}
 			{hidden.link !== true && <LinkItem />}
 			{hidden.update !== true && <UpdateItem />}
 			{menu && (

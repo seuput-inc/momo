@@ -454,6 +454,10 @@ export const IPC_COMMANDS = {
 	RESOURCES_READ: "resources:read",
 	RESOURCES_END_PROCESS: "resources:end-process",
 	RESOURCES_GIVE_BACK: "resources:give-back",
+	/** Memory per workspace and chat, the app's own and closed sessions' (`procs.workspaceFootprints`). Read only. */
+	RESOURCES_WORKSPACES: "resources:workspaces",
+	/** Disk space per workspace and the agents' history: the kept answer, or `{scan: true}` to measure again. */
+	RESOURCES_SPACE: "resources:space",
 	/** Fresh window pulls the session it was opened for (one-shot) */
 	SESSION_CONSUME_PENDING: "session:consume-pending",
 	/** Spawn a tab (own sidecar) bound to the calling window */
@@ -2379,6 +2383,166 @@ export interface SessionUse {
 	processes: SessionUseProcess[];
 }
 
+/** One process of a workspace read (`procs.workspaceFootprints`). */
+export interface ResourceProcess {
+	pid: number;
+	ppid: number;
+	name: string;
+	bytes: number;
+	cpuMs?: number;
+	startedMs?: number;
+	/** The session's omp itself. */
+	omp: boolean;
+	/** A stock shared worker (or under one). */
+	stock?: boolean;
+}
+
+/** One live session of a workspace read: its processes' total, the largest of them, and its last readings. */
+export interface ResourceSession {
+	tag: string;
+	tabId?: string;
+	sessionPath?: string;
+	cwd?: string;
+	label?: string;
+	ompPid?: number;
+	totalBytes: number;
+	ompBytes: number;
+	childrenBytes: number;
+	stockWorkerBytes: number;
+	totalCpuMs: number;
+	processCount: number;
+	childCount: number;
+	stockWorkerCount: number;
+	hasBlockingChildren: boolean;
+	overBudget: boolean;
+	topProcesses: ResourceProcess[];
+	/** Bytes at each of the last reads, oldest first (an in-memory ring in the core). */
+	history: number[];
+}
+
+/** A workspace (a worktree or project folder) and the sessions whose cwd it holds. */
+export interface ResourceWorkspace {
+	path: string;
+	name: string;
+	repo?: string;
+	repoName?: string;
+	/** Named by this computer's projects or worktrees; false: a session's cwd in none of them. */
+	known: boolean;
+	bytes: number;
+	cpuMs: number;
+	processCount: number;
+	sessions: ResourceSession[];
+	history: number[];
+}
+
+/** `RESOURCES_WORKSPACES`: what this computer's sessions, the app and closed sessions hold now. */
+export interface ResourceUsage {
+	sampledAtMs: number;
+	totalBytes: number;
+	workspaces: ResourceWorkspace[];
+	/** The app's own processes: the shell or main and what it started that carries no session's tag. */
+	app: { pid?: number; bytes: number; processCount: number; topProcesses: ResourceProcess[]; history: number[] };
+	/** Processes carrying a tag no live session holds: what closed sessions left running. */
+	closed: {
+		bytes: number;
+		processCount: number;
+		groups: Array<{
+			tag: string;
+			totalBytes: number;
+			totalCpuMs: number;
+			processCount: number;
+			topProcesses: ResourceProcess[];
+		}>;
+		history: number[];
+	};
+	history: number[];
+	/** The core's scan and attribution time. */
+	ms: number;
+}
+
+export type SpaceStatus = "ok" | "missing" | "permission-denied" | "unavailable" | "error";
+
+/** One top-level entry of a worktree (`Other` folds the rest past 48). */
+export interface SpaceItem {
+	name: string;
+	path: string;
+	kind: "directory" | "file" | "symlink" | "other";
+	sizeBytes: number;
+}
+
+/** One worktree measured (`disk.spaceScan`). */
+export interface SpaceWorktree {
+	id: string;
+	path: string;
+	repo?: string;
+	repoName?: string;
+	name?: string;
+	branch?: string;
+	/** A main checkout or plain folder: never reclaimable. */
+	main: boolean;
+	status: SpaceStatus;
+	error?: string;
+	scannedAt: number;
+	sizeBytes: number;
+	/** What removing it would free: its size, 0 for a main checkout. */
+	reclaimableBytes: number;
+	skippedEntryCount: number;
+	topLevelItems: SpaceItem[];
+	omittedTopLevelItemCount: number;
+	omittedTopLevelSizeBytes: number;
+	ms: number;
+}
+
+export interface SpaceRepo {
+	repo: string;
+	name: string;
+	worktreeCount: number;
+	scannedWorktreeCount: number;
+	unavailableWorktreeCount: number;
+	totalBytes: number;
+	reclaimableBytes: number;
+}
+
+export interface SpaceAnalysis {
+	scannedAt: number;
+	totalBytes: number;
+	reclaimableBytes: number;
+	worktreeCount: number;
+	scannedWorktreeCount: number;
+	unavailableWorktreeCount: number;
+	repos: SpaceRepo[];
+	worktrees: SpaceWorktree[];
+	ms: number;
+}
+
+/** The agents' own history on this computer (`disk.historyUsage`). */
+export interface HistoryUsage {
+	measuredAt: number;
+	totalBytes: number;
+	rows: Array<{
+		source: "omp" | "direct-api" | "claude" | "codex" | "gemini";
+		paths: string[];
+		status: "ok" | "missing";
+		bytes: number;
+	}>;
+	ms: number;
+}
+
+/** What `space.json` keeps: the last measurement. */
+export interface SpaceSnapshot {
+	version: number;
+	analysis: SpaceAnalysis;
+	history?: HistoryUsage;
+}
+
+/** `RESOURCES_SPACE`: the kept measurement and whether one runs now. */
+export interface SpaceState {
+	snapshot: SpaceSnapshot | null;
+	scanning: boolean;
+	/** The last measurement failed with this. */
+	error?: string;
+}
+
 // ============================================================================
 // Remote Devices Types
 // ============================================================================
@@ -2939,6 +3103,10 @@ export interface OmpApi {
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		/** Give a quiet tab's omp back now; `busy` when something in it still runs. */
 		giveBack(tabId: string): Promise<"released" | "busy">;
+		/** Memory per workspace and chat, the app's own and closed sessions' (read only); null: the core cannot answer. */
+		workspaceUse(): Promise<ResourceUsage | null>;
+		/** Disk space per workspace and the agents' history; `scan` starts a new measurement (read only). */
+		space(scan?: boolean): Promise<SpaceState>;
 		/** One-shot: the session this window was opened to display, if any. */
 		consumePendingOpen(): Promise<string | null>;
 		/** One computer's session summaries: this computer's, or a paired host's (null while not known). */
