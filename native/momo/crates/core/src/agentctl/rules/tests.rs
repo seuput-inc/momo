@@ -151,7 +151,11 @@ async fn the_mailbox_replays_the_typescripts_scenarios() {
                         "id": mail.id, "to": mail.to, "kind": mail.kind.as_str(),
                         "dispatch": mail.dispatch, "merged": mail.merged, "ok": !fail,
                     }));
-                    if fail { Err("down".to_owned()) } else { Ok(()) }
+                    if fail {
+                        Err("down".to_owned())
+                    } else {
+                        Ok(false)
+                    }
                 })
             })
         };
@@ -254,7 +258,7 @@ fn mailbox_with(log: Arc<Mutex<Vec<String>>>) -> Mailbox {
             log.lock()
                 .unwrap()
                 .push(format!("{}:{}", mail.id, mail.merged.unwrap_or(0)));
-            Ok(())
+            Ok(false)
         })
     }))
 }
@@ -1056,4 +1060,13 @@ mod child_watch {
         watch.step(&next(true, false));
         assert_eq!(watch.step(&next(false, true)), vec![Tell::Unanswered]);
     }
+}
+
+#[tokio::test]
+async fn a_report_the_receiver_already_holds_is_a_duplicate_after_a_relaunch() {
+    // A relaunch empties this mailbox's memory; the receiver's bridge still answers that its journal holds the id.
+    let mailbox = Mailbox::new(Arc::new(|_mail: Mail| Box::pin(async { Ok(true) })));
+    let done = Mail::new("d1", "kid", "K", "boss", MailKind::Done, "done", 0.0);
+    assert_eq!(mailbox.post(done.clone()).await, Ok(Posted::Duplicate));
+    assert_eq!(mailbox.post(done).await, Ok(Posted::Duplicate));
 }

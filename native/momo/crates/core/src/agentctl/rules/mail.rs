@@ -290,8 +290,9 @@ pub fn mail_details(mail: &Mail) -> Value {
     Value::Object(map)
 }
 
-/// A delivery into the receiver's session: resolves when it was taken, or says why not.
-pub type DeliverFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+/// A delivery into the receiver's session: resolves when it was taken (true when the receiver already held that id,
+/// as its journal says after a relaunch emptied this mailbox's memory), or says why not.
+pub type DeliverFuture = Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
 /// Deliver one mail into its receiver's session.
 pub type Deliver = Arc<dyn Fn(Mail) -> DeliverFuture + Send + Sync>;
 
@@ -376,7 +377,7 @@ fn arm(inner: Arc<Inner>, key: String, generation: u64, attempt: u32) {
         let delivered = (inner.deliver)(next.clone()).await;
         let mut tables = inner.tables();
         match delivered {
-            Ok(()) => {
+            Ok(_) => {
                 tables.seen.insert(next.id);
             }
             Err(_) => {
@@ -517,9 +518,13 @@ impl Mailbox {
             // Anything else supersedes the progress still waiting from the same sender.
             tables.pending.remove(&key);
         }
-        (inner.deliver)(stamped).await?;
+        let held = (inner.deliver)(stamped).await?;
         inner.tables().seen.insert(mail.id);
-        Ok(Posted::Delivered)
+        Ok(if held {
+            Posted::Duplicate
+        } else {
+            Posted::Delivered
+        })
     }
 
     /// A closed session leaves nothing behind.

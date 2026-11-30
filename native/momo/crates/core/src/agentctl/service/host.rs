@@ -599,6 +599,21 @@ impl Host {
         delivery: MailDelivery,
         attached: Option<&AttachedSet>,
     ) -> R<()> {
+        self.mail_held(tab_id, content, details, delivery, attached)
+            .await
+            .map(|_| ())
+    }
+
+    /// `mail_attached`, answering whether the receiver's bridge already held that id (`{duplicate}`): a report its
+    /// sender re-ran after a relaunch, which this launch's mailbox has never seen, is then no second delivery.
+    pub async fn mail_held(
+        &self,
+        tab_id: &str,
+        content: &str,
+        details: &Value,
+        delivery: MailDelivery,
+        attached: Option<&AttachedSet>,
+    ) -> R<bool> {
         let images = self.stored_images(attached).await?;
         let kept = self.outbox.as_ref().and_then(|(outbox, clock)| {
             let id = details.get("id")?.as_str()?;
@@ -641,18 +656,19 @@ impl Host {
         if let Some((_, _, Some(path), device)) = &kept
             && self.holds(path, device.as_deref())
         {
-            return Ok(());
+            return Ok(false);
         }
         let answer = self
             .send_mail_with(tab_id, content, details, delivery, &images)
             .await?;
+        let held = answer.as_ref().is_some_and(|answer| answer.duplicate);
         if let (Some((outbox, id, _, _)), Some(answer)) = (kept, answer)
             && answer.duplicate
             && answer.journaled
         {
             outbox.settle(&id);
         }
-        Ok(())
+        Ok(held)
     }
 
     /// One report to a tab's omp; the bridge's answer (`{duplicate, journaled}` for an id it already holds or queued).

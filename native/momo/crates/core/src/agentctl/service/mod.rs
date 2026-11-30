@@ -370,17 +370,18 @@ impl AgentControl {
         let deliver: Deliver = Arc::new(move |mail: Mail| {
             let host = deliver_host.clone();
             Box::pin(async move {
-                host.mail_attached(
-                    &mail.to,
-                    &mail_text(&mail),
-                    &mail_details(&mail),
-                    delivery_for(mail.kind),
-                    mail.attachments.as_ref(),
-                )
-                .await
-                .map_err(|error| error.message())?;
+                let held = host
+                    .mail_held(
+                        &mail.to,
+                        &mail_text(&mail),
+                        &mail_details(&mail),
+                        delivery_for(mail.kind),
+                        mail.attachments.as_ref(),
+                    )
+                    .await
+                    .map_err(|error| error.message())?;
                 host.review_changed(&mail.to);
-                Ok(())
+                Ok(held)
             })
         });
         let mailbox =
