@@ -78,6 +78,9 @@ import {
 	closeTerminal,
 	focusedTerminal,
 	NO_PANES,
+	type PaneRect,
+	paneIds,
+	paneRects,
 	pickTerminal,
 	type SplitDirection,
 	splitTerminal,
@@ -1144,12 +1147,25 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 				},
 			]
 		: moreItems;
-	const split = layout.panes.length > 1;
+	const split = paneIds(layout.root).length > 1;
 	const menuFor = (id: string): TerminalMenuExtra => {
 		const index = sessions.findIndex(session => session.id === id);
 		return {
 			panes: [
 				{ id: "rename", label: t("panel.terminal.rename"), icon: Pencil, onSelect: () => rename(id) },
+				// Any pane splits again (Orca's split, no count of its own); a split panel can show one pane again.
+				{
+					id: "split-right",
+					label: t("panel.terminal.splitRight"),
+					icon: Columns2,
+					onSelect: () => void add(undefined, "right", { from: id }),
+				},
+				{
+					id: "split-down",
+					label: t("panel.terminal.splitDown"),
+					icon: Rows2,
+					onSelect: () => void add(undefined, "down", { from: id }),
+				},
 				...(split
 					? [
 							{
@@ -1159,20 +1175,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 								onSelect: () => setLayout(current => unsplit(pickTerminal(current, id))),
 							},
 						]
-					: [
-							{
-								id: "split-right",
-								label: t("panel.terminal.splitRight"),
-								icon: Columns2,
-								onSelect: () => void add(undefined, "right", { from: id }),
-							},
-							{
-								id: "split-down",
-								label: t("panel.terminal.splitDown"),
-								icon: Rows2,
-								onSelect: () => void add(undefined, "down", { from: id }),
-							},
-						]),
+					: []),
 			],
 			close: {
 				id: "close",
@@ -1183,18 +1186,17 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			},
 		};
 	};
-	const pane = (id: string, index: number) => {
+	const pane = ({ id, left, top, width, height, edge }: PaneRect) => {
 		const session = sessions.find(item => item.id === id);
 		const focused = id === selected;
 		return (
 			<div
 				className={cx(
-					"flex min-h-0 min-w-0 flex-1 flex-col",
-					index > 0 &&
-						(layout.direction === "down" || compact
-							? "border-t border-(--sc-divider)"
-							: "border-l border-(--sc-divider)"),
+					"absolute flex min-h-0 min-w-0 flex-col",
+					edge === "left" && "border-l border-(--sc-divider)",
+					edge === "top" && "border-t border-(--sc-divider)",
 				)}
+				style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
 				data-pane-focus={split && focused ? "" : undefined}
 				data-terminal-pane={id}
 				key={id}
@@ -1389,15 +1391,13 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			)}
 			{loading ? (
 				<Spinner className="p-3" label={t("panel.terminal.starting")} size="sm" />
-			) : selected ? (
+			) : selected && layout.root ? (
 				<div
-					className={cx(
-						"flex min-h-0 min-w-0 flex-1",
-						layout.direction === "down" || compact ? "flex-col" : "flex-row",
-					)}
-					data-terminal-split={split ? layout.direction : undefined}
+					className="relative min-h-0 min-w-0 flex-1"
+					data-terminal-panes={paneIds(layout.root).length}
+					data-terminal-split={layout.root.kind === "split" ? layout.root.direction : undefined}
 				>
-					{layout.panes.map(pane)}
+					{paneRects(layout.root, compact).map(pane)}
 				</div>
 			) : (
 				<EmptyState
