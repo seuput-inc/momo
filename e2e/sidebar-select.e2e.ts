@@ -712,11 +712,15 @@ test("a split's rows read selected only where the window shows the split: a desk
 				"true",
 			);
 		} else {
-			await expect(page.locator(".omp-session-pane"), "the split, narrowed").toHaveCount(2);
-			await expect(selected, "both panes of the split, narrowed").toHaveCount(2);
+			// A window held at its 800 px floor leaves no 645 px for two 320 px panes beside the list: one pane
+			// and the switcher (panels-sidebar.md › A split shows one pane), and only that pane's row reads selected.
+			await expect(page.locator(".omp-session-pane"), "one pane of the split, narrowed").toHaveCount(1);
+			await expect(page.locator(".omp-pane-switcher"), "the switcher names the other").toBeVisible();
+			await expect(selected, "only the shown pane's row, narrowed").toHaveCount(1);
 		}
 
 		await resize(1440, 900);
+		await expect(page.locator(".omp-session-pane"), "the split, widened again").toHaveCount(2, { timeout: 30_000 });
 		await expect(selected, "both panes of the split, widened again").toHaveCount(2, { timeout: 30_000 });
 	};
 	await runCases([
