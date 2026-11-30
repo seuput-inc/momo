@@ -55,7 +55,6 @@ import { BashRenderer } from "./renderers/BashRenderer";
 import { BrowserRenderer } from "./renderers/BrowserRenderer";
 import { ComputerRenderer } from "./renderers/ComputerRenderer";
 import { WaitRenderer } from "./renderers/CoordinationRenderer";
-import { DebugRenderer } from "./renderers/DebugRenderer";
 import { DeviceNoteRenderer } from "./renderers/DeviceNoteRenderer";
 import { EvalRenderer } from "./renderers/EvalRenderer";
 import { FindRenderer } from "./renderers/FindRenderer";
@@ -63,22 +62,13 @@ import { GenericRenderer } from "./renderers/GenericRenderer";
 import { GlobRenderer } from "./renderers/GlobRenderer";
 import { GoalRenderer } from "./renderers/GoalRenderer";
 import { GrepRenderer } from "./renderers/GrepRenderer";
-import { HubRenderer } from "./renderers/HubRenderer";
 import { ImageRenderer } from "./renderers/ImageRenderer";
-import { LspRenderer } from "./renderers/LspRenderer";
 import { MCP_TOOL_NAME_PREFIX, McpRenderer, parseMcpToolName } from "./renderers/McpRenderer";
 import { MemoryRenderer } from "./renderers/MemoryRenderer";
 import { ReadRenderer } from "./renderers/ReadRenderer";
 import { ResolveRenderer } from "./renderers/ResolveRenderer";
 import { ThinkRenderer } from "./renderers/ThinkRenderer";
 import { TodoRenderer } from "./renderers/TodoRenderer";
-import {
-	VibeKillRenderer,
-	VibeListRenderer,
-	VibeSendRenderer,
-	VibeSpawnRenderer,
-	VibeWaitRenderer,
-} from "./renderers/VibeRenderer";
 import { WebSearchRenderer } from "./renderers/WebSearchRenderer";
 import { YieldRenderer } from "./renderers/YieldRenderer";
 import type { ToolRendererProps } from "./ToolCard";
@@ -238,6 +228,33 @@ const WriteRenderer = writeBody.Component;
 export function preloadFileChangeRenderers(): Promise<unknown> {
 	return Promise.all([editBody.preload(), writeBody.preload()]);
 }
+
+/**
+ * Bodies the first screen never draws (a row shows them only once opened): their own chunks, loaded in the first idle
+ * moment after start, so the paired phone's first screen stays well inside its budget (scripts/check-main-bundle.ts).
+ * A row opened before then holds a body's usual height meanwhile.
+ */
+function BodyPlaceholder() {
+	return <Skeleton className="h-16 w-full" data-tool-body-placeholder="" />;
+}
+const loadVibe = () => import("./renderers/VibeRenderer");
+const VibeSpawnRenderer = idleChunk(() => loadVibe().then(m => m.VibeSpawnRenderer), BodyPlaceholder).Component;
+const VibeSendRenderer = idleChunk(() => loadVibe().then(m => m.VibeSendRenderer), BodyPlaceholder).Component;
+const VibeWaitRenderer = idleChunk(() => loadVibe().then(m => m.VibeWaitRenderer), BodyPlaceholder).Component;
+const VibeKillRenderer = idleChunk(() => loadVibe().then(m => m.VibeKillRenderer), BodyPlaceholder).Component;
+const VibeListRenderer = idleChunk(() => loadVibe().then(m => m.VibeListRenderer), BodyPlaceholder).Component;
+const HubRenderer = idleChunk(
+	() => import("./renderers/HubRenderer").then(m => m.HubRenderer),
+	BodyPlaceholder,
+).Component;
+const LspRenderer = idleChunk(
+	() => import("./renderers/LspRenderer").then(m => m.LspRenderer),
+	BodyPlaceholder,
+).Component;
+const DebugRenderer = idleChunk(
+	() => import("./renderers/DebugRenderer").then(m => m.DebugRenderer),
+	BodyPlaceholder,
+).Component;
 
 /**
  * Tool name → renderer. Every name the sidecar can emit for a top-level call
