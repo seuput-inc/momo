@@ -342,6 +342,33 @@ The native e2e files above launch the app and cannot attach on this Mac (WKWebVi
 harness e2e for tail following, release and return, tab switch, a resnapshot under a reader, older pages, find and
 the phone (`e2e/transcript-viewport.e2e.ts`), and runs them before and after.
 
+### 3.2.3 Step 1d — what changed
+
+`chat/ChatStream.tsx` is the message list (rows 2, 36, 37: it projects rows with `chat-stream-utils.ts` and draws them);
+the viewport (rows 114–121) lives in `chat/viewport/`: `scroll.ts` (live edge, gesture rule, scroll writes,
+compensation, progressive overscan), `rail-anchors.ts`, `new-rows.ts`, `row-measurements.ts`, `reader-scroll-input.ts`,
+`find-query.ts`, `find-reveal.ts`, and the moved `TranscriptFind*.tsx`, `transcript-find.ts`, `ConversationNavigator*.tsx`,
+`PromptListPanel.tsx`, `ChatJumpPill.tsx`, `transcript-row-estimate.ts`, `content-anchor.ts`, `selection-drag.ts`.
+
+| Row | Done | Kept Momo's, with why |
+| --- | --- | --- |
+| 114 find | A folded prompt opens while the bar finds a match in it, and a step scrolls the boxes around its match (a code block's lines) before the transcript centres it (Orca's find query and visibility) | Counting over unmounted rows, CSS highlights and the bar were ported earlier; Orca's kept match by row key is what Momo's row-indexed hits already do |
+| 115 history | — | Older pages load within 240 px of the top on any scroll of an unpinned view and the prepend holds the reader's row (`e2e/transcript-viewport.e2e.ts`), the note waits 0.7 s, a failed page retries by itself once the session is ready: Orca's sentinel autoload, quiet fast pages and manual retry are the same behaviours |
+| 116 navigation | A remount restores every row's size by key, so a tab switch reopens a long transcript on the reader's row (it reopened 8,700 px off: TanStack read the measured rows alone as a prefix) | Rail jumps already land and stay while rows above are measured (one offset write, `compensateRowsAbove`; pinned now); Orca's history jump pages toward an outline item the loaded rows lack, which needs the rail outline (row 119, class B) |
+| 117 new rows | A reader who was following comes back to the first new row with the New line at the top, once; "New messages arrived while you were away" is announced | The line itself, its place and its end on send stay as `.omp/rules/composer.md:82` has them |
+| 118 rail | — | Momo's rail already has Orca's list, filter, previews and keyboard; its ticks and active turn read the virtualizer's own geometry |
+| 120 scroll | Only input that can move the transcript leaves the tail: nested scroll areas own gestures they can take, a zoom and keys typed in a field or with a modifier do not count; Jump to latest stays hidden while the latest output is within 48 px | The gesture-only following, the fling rules and iOS's deferred compensation stay (`.omp/rules/multi-viewer-web.md`) |
+| 121 virtualization | A row's estimate holds until it is measured, so a re-layout on a new message no longer moves the reader's row (a phone's learned estimate shifted it a pixel per unmeasured row above) | TanStack stays the virtualizer, as in Orca; Momo's desktop estimates stay just under real sizes (`transcript-row-estimate.test.ts`) and its live, selection and progressive-overscan pins stay |
+
+**Measured.** First paint (web.html, built per group): 9fa53b9 2,254,772 B → restore, reader input and Jump to latest
+2,256,660 (+1,888) → new rows and find 2,257,405 (+745) → the move into `chat/viewport/` 2,257,411 (+6); 1d +2,639 B,
+2,923 B under the 2,260,334 budget. A 5,000-row transcript set into the dev harness (headless Chromium, the medians of
+three interleaved runs on a loaded machine, `scratchpad/tools/bench-5000.mjs`): first render 127 → 151 ms; a scroll from
+the end to the top one screen a frame, frame mean 17.1 → 20.5 ms, p95 23.5 → 31 ms, worst 176 → 63 ms, long tasks 0 → 2
+(106 ms); JS heap added 21.2 → 20.9 MB; DOM nodes 1,234 both. The harness is a web page, whose unmeasured rows took
+a learned mean that kept moving (the scroll took 2,302 screens before, about 650 after with each row's first guess
+kept); the extra frame cost is the corrections as those guesses meet measured rows.
+
 ### 3.3 Wave 2 — class B (existing core APIs)
 
 The component is ported and bound to Momo's stores; any new page call goes through the named channel. Glue rows are not
