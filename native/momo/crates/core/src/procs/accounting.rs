@@ -195,7 +195,11 @@ fn is_console_host(name: &str, windows: bool) -> bool {
 /// On Windows a tab's `omp_pid` is often a launcher (`omp.exe` shim or `cmd.exe`) whose sole
 /// non-console direct child is the `bun.exe` running `omp` itself. Identify that one direct
 /// runtime PID so we don't misclassify the sidecar's own runtime as a hibernation-blocking child.
-fn windows_launcher_runtime_pid(rows: &[Row], omp_pid: u32, windows: bool) -> Option<u32> {
+pub(super) fn windows_launcher_runtime_pid(
+    rows: &[Row],
+    omp_pid: u32,
+    windows: bool,
+) -> Option<u32> {
     if !windows {
         return None;
     }

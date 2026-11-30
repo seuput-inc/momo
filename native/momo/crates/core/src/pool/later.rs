@@ -411,104 +411,122 @@ impl Ctx {
         Ok(())
     }
 
-    /// `releaseIdle`: give a quiet tab's omp back while memory is short: checked again, then stock's own settle
-    /// predicate (`isSettled`), then once more after that answer. Settles whether it went asleep.
+    /// `releaseIdle`: give a quiet tab's omp back while memory is short (`try_sleep`). Settles whether it went asleep.
     pub(super) async fn release_idle(&self, token: u64, tab: &str) -> R<()> {
-        let backend = self.with(|pool| pool.entry(tab).and_then(|entry| entry.backend));
-        if let Some(backend) =
-            backend.filter(|backend| backend.kind() != crate::agent::BackendKind::Omp)
-        {
-            return self.release_idle_agent(token, tab, backend).await;
-        }
-        let facts = self.facts(&[tab.to_string()]).await?;
-        let seq = self.with(|pool| pool.entry(tab).map(|entry| entry.seq));
-        let (Some(seq), true) = (seq, facts[tab]["rpc"].as_bool() == Some(true)) else {
-            self.settle_ok(token, Value::from(false));
-            return Ok(());
-        };
-        if !self.quiet(tab).await? {
-            self.settle_ok(token, Value::from(false));
-            return Ok(());
-        }
         let ctx = self.clone();
         let tab = tab.to_string();
         super::spawn(async move {
-            let response = ctx
-                .out
-                .ask_later(
-                    "rpc",
-                    &json!({"tab": tab, "command": {"type": "get_state"}}),
-                )
-                .await;
-            let state = response
-                .ok()
-                .filter(|response| response["success"].as_bool() == Some(true));
-            let settled = state.as_ref().is_some_and(|response| {
-                let data = &response["data"];
-                data.is_object()
-                    && data["isSettled"].as_bool() == Some(true)
-                    && data["isStreaming"].as_bool() != Some(true)
-            });
-            let result = async {
-                if !settled {
-                    return Ok(false);
-                }
-                let same = ctx.with(|pool| pool.entry(&tab).map(|entry| entry.seq)) == Some(seq);
-                if !same || !ctx.quiet(&tab).await? {
-                    return Ok(false);
-                }
-                ctx.ask("sleep", json!({"tab": tab})).await?;
-                Ok::<bool, crate::server::Fault>(true)
-            }
-            .await;
-            match result {
-                Ok(slept) => ctx.settle_ok(token, Value::from(slept)),
+            match ctx.try_sleep(&tab).await {
+                Ok(outcome) => ctx.settle_ok(token, Value::from(outcome.is_ok())),
                 Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
             }
         });
         Ok(())
     }
 
-    /// `releaseIdle` of a tab another backend runs (a provider CLI or a Direct API, `sidecar/agent_lane.rs`): its lane
-    /// hibernates through `AgentAdapter::hibernate`, keeping the resume handle it wakes on. Only a backend that can
-    /// hibernate goes; omp's settle predicate (`get_state`) is omp's alone, so the pool's own quiet reading decides,
-    /// read again right before the sleep.
-    async fn release_idle_agent(
-        &self,
-        token: u64,
-        tab: &str,
-        backend: crate::agent::BackendId,
-    ) -> R<()> {
-        let facts = self.facts(&[tab.to_string()]).await?;
-        let seq = self.with(|pool| pool.entry(tab).map(|entry| entry.seq));
-        let sleepable = facts[tab]["sleep"].as_bool() == Some(true);
-        let (Some(seq), true, true) = (seq, sleepable, backend.capabilities().idle_hibernation)
-        else {
-            self.settle_ok(token, Value::from(false));
-            return Ok(());
-        };
-        if !self.quiet(tab).await? {
-            self.settle_ok(token, Value::from(false));
-            return Ok(());
-        }
+    /// `sleepWorkspace`: the person's Sleep workspace (after Orca's workspace sleep,
+    /// `runtime/workspaces/sleep/*` at d75eb51c, MIT): every tab of this computer whose folder is `path` or inside it
+    /// goes asleep by the same checks as an idle release (`try_sleep`), each keeping its session and waking on it when
+    /// shown or messaged. A tab that is shown, working, asked something, holds a draft, or whose backend cannot sleep
+    /// stays, and the answer says why. Settles `{slept: [{tabId, label}], kept: [{tabId, label, reason}]}`.
+    pub(super) async fn sleep_workspace(&self, token: u64, path: &str) -> R<()> {
+        let tabs: Vec<String> = self.with(|pool| {
+            pool.entries
+                .iter()
+                .filter(|entry| !entry.hosted_view && entry.device.is_none())
+                .map(|entry| entry.tab_id.clone())
+                .collect()
+        });
+        let facts = self.facts(&tabs).await?;
+        let inside: Vec<String> = tabs
+            .into_iter()
+            .filter(|tab| {
+                facts[tab.as_str()]["cwd"]
+                    .as_str()
+                    .is_some_and(|cwd| crate::disk::cleanup_holds(path, cwd))
+            })
+            .collect();
         let ctx = self.clone();
-        let tab = tab.to_string();
         super::spawn(async move {
-            let result = async {
-                let same = ctx.with(|pool| pool.entry(&tab).map(|entry| entry.seq)) == Some(seq);
-                if !same || !ctx.quiet(&tab).await? {
-                    return Ok(false);
+            let mut slept = Vec::new();
+            let mut kept = Vec::new();
+            for tab in inside {
+                let label = ctx.with(|pool| {
+                    pool.entry(&tab).map(|entry| {
+                        entry
+                            .title
+                            .clone()
+                            .flatten()
+                            .filter(|title| !title.is_empty())
+                            .or_else(|| {
+                                entry.auto_title.clone().flatten().filter(|t| !t.is_empty())
+                            })
+                            .unwrap_or_else(|| entry.tab_id.clone())
+                    })
+                });
+                match ctx.try_sleep(&tab).await {
+                    Ok(Ok(())) => slept.push(json!({"tabId": tab, "label": label})),
+                    Ok(Err(reason)) => kept.push(json!({"tabId": tab, "label": label, "reason": reason})),
+                    Err(error) => kept.push(json!({"tabId": tab, "label": label, "reason": "failed", "error": error.message})),
                 }
-                ctx.ask("sleep", json!({"tab": tab})).await?;
-                Ok::<bool, crate::server::Fault>(true)
             }
-            .await;
-            match result {
-                Ok(slept) => ctx.settle_ok(token, Value::from(slept)),
-                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
-            }
+            ctx.settle_ok(token, json!({"slept": slept, "kept": kept}));
         });
         Ok(())
+    }
+
+    /// One tab put to sleep if it may go: checked, then (omp) stock's own settle predicate (`isSettled`), then checked
+    /// once more right before the sleep. Another backend's tab (a provider CLI or a Direct API, `sidecar/agent_lane.rs`)
+    /// hibernates through `AgentAdapter::hibernate` and keeps its resume handle; only a backend that can hibernate goes,
+    /// and omp's settle predicate is omp's alone. `Err(reason)` names why it stayed.
+    pub(super) async fn try_sleep(&self, tab: &str) -> R<Result<(), &'static str>> {
+        let backend = self.with(|pool| pool.entry(tab).and_then(|entry| entry.backend));
+        let omp = backend.is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp);
+        let facts = self.facts(&[tab.to_string()]).await?;
+        let Some(seq) = self.with(|pool| pool.entry(tab).map(|entry| entry.seq)) else {
+            return Ok(Err("gone"));
+        };
+        if backend.is_some_and(|backend| !backend.capabilities().idle_hibernation) {
+            return Ok(Err("cannot-sleep"));
+        }
+        let ready = if omp {
+            facts[tab]["rpc"].as_bool() == Some(true)
+        } else {
+            facts[tab]["sleep"].as_bool() == Some(true)
+        };
+        if !ready {
+            return Ok(Err("not-running"));
+        }
+        if !self.quiet(tab).await? {
+            return Ok(Err("in-use"));
+        }
+        if omp {
+            let response = self
+                .out
+                .ask_later(
+                    "rpc",
+                    &json!({"tab": tab, "command": {"type": "get_state"}}),
+                )
+                .await;
+            let settled = response
+                .ok()
+                .filter(|response| response["success"].as_bool() == Some(true))
+                .is_some_and(|response| {
+                    let data = &response["data"];
+                    data.is_object()
+                        && data["isSettled"].as_bool() == Some(true)
+                        && data["isStreaming"].as_bool() != Some(true)
+                });
+            if !settled {
+                return Ok(Err("unsettled"));
+            }
+        }
+        let same = self.with(|pool| pool.entry(tab).map(|entry| entry.seq)) == Some(seq);
+        if !same || !self.quiet(tab).await? {
+            return Ok(Err("in-use"));
+        }
+        self.ask("sleep", json!({"tab": tab})).await?;
+        Ok(Ok(()))
     }
 
     /// `settleFacts`: what the settle diagnostic logs: stock's own settle predicate inputs and main's run flags.

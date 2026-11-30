@@ -995,7 +995,7 @@ pub async fn remove(
             format!("git worktree remove failed: {path}{reason}"),
         ));
     }
-    git.raw(primary, &["worktree", "prune"]).await?;
+    super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await?;
     Ok(Removed { removed: true })
 }
 
@@ -1205,7 +1205,7 @@ pub async fn session_remove(
             "Failed to remove worktree {path}; branch '{branch}' kept."
         )));
     }
-    git.raw(primary, &["worktree", "prune"]).await?;
+    super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await?;
     if !moved
         && !super::permanent_branch(git, primary, branch).await?
         && git.raw(primary, &["branch", "-D", branch]).await?.code != 0

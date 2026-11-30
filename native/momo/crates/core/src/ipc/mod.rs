@@ -755,6 +755,10 @@ const OWNED: &[Owned] = &[
         handler: crate::remote::ipc_watch_tailnet,
     },
     Owned {
+        channel: "resources:act",
+        handler: crate::procs::ipc::ipc_resources_act,
+    },
+    Owned {
         channel: "resources:end-process",
         handler: crate::procs::ipc::ipc_resources_end_process,
     },

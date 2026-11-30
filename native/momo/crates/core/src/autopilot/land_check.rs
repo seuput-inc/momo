@@ -612,9 +612,12 @@ pub async fn check_candidate(
         )
         .await;
     drop(scratch);
-    let _ = git
-        .run(&input.root, &["worktree", "prune"], slow(60_000))
-        .await;
+    let _ = crate::git::prune_guard::guarded(
+        git,
+        &input.root,
+        git.run(&input.root, &["worktree", "prune"], slow(60_000)),
+    )
+    .await;
     finished(outcome)
 }
 

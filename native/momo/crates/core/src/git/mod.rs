@@ -28,6 +28,7 @@ pub(crate) mod origin;
 mod orphans;
 pub(crate) mod parse;
 pub(crate) mod project;
+pub(crate) mod prune_guard;
 pub(crate) mod read;
 pub(crate) mod run;
 mod scm;

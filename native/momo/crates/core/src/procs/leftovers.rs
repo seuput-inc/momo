@@ -1,0 +1,312 @@
+//! Ending what sessions left running, by the person's hand (after Orca's resource manager kill and "Kill all sessions",
+//! `components/status-bar/resources/popover/resource-usage-kill-dialog.tsx` and `runtime/terminal/stop/
+//! project-terminal-stop.ts` at d75eb51c, MIT; narrowed to Momo's session tags).
+//!
+//! `procs.endSession` ends the processes of one tag: all of them when no live session holds the tag (a closed
+//! session's leftovers), or, only when the person picked a live session (`picked`), what it started, never its omp
+//! (nor the launcher's runtime and console host on Windows), whose end is closing the tab. `procs.endAll` ends every
+//! tag no live session holds. Both go through `procs.end` (asked first, killed after the grace), so the app's own
+//! processes (a tag it runs under is refused as `own`), untagged processes and another user's (whose environment
+//! cannot be read, so they carry no tag) are never targets.
+
+use std::collections::HashSet;
+
+use serde::Deserialize;
+
+use super::{EndParams, Pinned, Report, Row, SESSION_TAG_ENV, check_env, check_tag, end, scan};
+use crate::server::{Call, Fault, Registry, Reply, Scope};
+
+const GRACE_MS: u64 = 5_000;
+const TIMEOUT_MS: u64 = 20_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionParams {
+    #[serde(default)]
+    env: Option<String>,
+    tag: String,
+    /// Every tag a live session holds now (main's `SessionProcesses`).
+    live: Vec<String>,
+    /// The person picked this live session: end what it started, keep its omp.
+    #[serde(default)]
+    picked: bool,
+    /// The session's omp (its launcher on Windows), kept when a live session is picked.
+    #[serde(default)]
+    omp_pid: Option<u32>,
+    #[serde(default)]
+    grace_ms: Option<u64>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AllParams {
+    #[serde(default)]
+    env: Option<String>,
+    live: Vec<String>,
+    #[serde(default)]
+    grace_ms: Option<u64>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry.add("procs.endSession", |call| Box::pin(end_session_call(call)));
+    registry.add("procs.endAll", |call| Box::pin(end_all_call(call)));
+}
+
+async fn end_session_call(call: Call) -> Result<Reply, Fault> {
+    let params: SessionParams = call.params()?;
+    Reply::json(&end_session(params, call.scope).await?)
+}
+
+async fn end_all_call(call: Call) -> Result<Reply, Fault> {
+    let params: AllParams = call.params()?;
+    Reply::json(&end_all(params, call.scope).await?)
+}
+
+/// The processes of a picked live session to end: every one carrying its tag but its omp, the omp's runtime under a
+/// Windows launcher, and console hosts, each by its id and start.
+fn picked_targets(rows: &[Row], tag: &str, omp_pid: Option<u32>, windows: bool) -> Vec<Pinned> {
+    let runtime =
+        omp_pid.and_then(|pid| super::accounting::windows_launcher_runtime_pid(rows, pid, windows));
+    rows.iter()
+        .filter(|row| row.tag.as_deref() == Some(tag))
+        .filter(|row| Some(row.pid) != omp_pid && Some(row.pid) != runtime)
+        .filter(|row| !(windows && row.name.eq_ignore_ascii_case("conhost.exe")))
+        .filter_map(|row| {
+            row.started_ms.map(|started_ms| Pinned {
+                pid: row.pid,
+                started_ms,
+            })
+        })
+        .collect()
+}
+
+async fn end_session(params: SessionParams, scope: Scope) -> Result<Report, Fault> {
+    let env = params.env.unwrap_or_else(|| SESSION_TAG_ENV.to_owned());
+    check_env(&env)?;
+    check_tag(&params.tag)?;
+    for tag in &params.live {
+        check_tag(tag)?;
+    }
+    let live = params.live.contains(&params.tag);
+    if live && !params.picked {
+        return Err(Fault::new(
+            "live_session",
+            "A live session holds these processes: pick that session to end what it started",
+        ));
+    }
+    let only = if live {
+        let rows = scan(
+            &env,
+            params.timeout_ms.unwrap_or(TIMEOUT_MS),
+            scope.clone(),
+            HashSet::from([params.tag.clone()]),
+            true,
+        )
+        .await?;
+        let targets = picked_targets(&rows, &params.tag, params.omp_pid, cfg!(windows));
+        if targets.is_empty() {
+            return Ok(Report::default());
+        }
+        Some(targets)
+    } else {
+        None
+    };
+    end(
+        EndParams {
+            env,
+            tags: vec![params.tag],
+            keep_arg: None,
+            only,
+            grace_ms: params.grace_ms.unwrap_or(GRACE_MS),
+            timeout_ms: params.timeout_ms.unwrap_or(TIMEOUT_MS),
+        },
+        scope,
+    )
+    .await
+}
+
+async fn end_all(params: AllParams, scope: Scope) -> Result<Report, Fault> {
+    let env = params.env.unwrap_or_else(|| SESSION_TAG_ENV.to_owned());
+    check_env(&env)?;
+    for tag in &params.live {
+        check_tag(tag)?;
+    }
+    let timeout_ms = params.timeout_ms.unwrap_or(TIMEOUT_MS);
+    let rows = scan(&env, timeout_ms, scope.clone(), HashSet::new(), false).await?;
+    let live: HashSet<&str> = params.live.iter().map(String::as_str).collect();
+    let mut tags: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.tag.clone())
+        .filter(|tag| !live.contains(tag.as_str()) && check_tag(tag).is_ok())
+        .collect();
+    tags.sort();
+    tags.dedup();
+    if tags.is_empty() {
+        return Ok(Report::default());
+    }
+    end(
+        EndParams {
+            env,
+            tags,
+            keep_arg: None,
+            only: None,
+            grace_ms: params.grace_ms.unwrap_or(GRACE_MS),
+            timeout_ms,
+        },
+        scope,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    // One variable per test: `endAll` ends every tag no live session holds, so tests running at once must not see
+    // each other's tags.
+    const ENV_ALL: &str = "MOMO_TEST_LEFTOVERS_ALL";
+    const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
+    const ENV_CLOSED: &str = "MOMO_TEST_LEFTOVERS_CLOSED";
+    const LIVE: &str = "11111111111111111111111111111111";
+    const CLOSED: &str = "22222222222222222222222222222222";
+
+    fn long(env: &str, tag: &str) -> Child {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("ping");
+            command.args(["-n", "120", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("sleep");
+            command.arg("120");
+            command
+        };
+        command
+            .env(env, tag)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Each in a console of its own, as a session's processes are: asking one to end never reaches another.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command.spawn().unwrap()
+    }
+
+    fn alive(child: &mut Child) -> bool {
+        matches!(child.try_wait(), Ok(None))
+    }
+
+    async fn wait_tagged(env: &str, tags: &[&str], count: usize) {
+        for _ in 0..100 {
+            let rows = scan(env, 10_000, Scope::detached(), HashSet::new(), false)
+                .await
+                .unwrap();
+            let found = rows
+                .iter()
+                .filter(|row| row.tag.as_deref().is_some_and(|tag| tags.contains(&tag)))
+                .count();
+            if found >= count {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the tagged processes never showed");
+    }
+
+    #[tokio::test]
+    async fn end_all_ends_only_what_no_live_session_holds() {
+        let mut live = long(ENV_ALL, LIVE);
+        let mut closed = long(ENV_ALL, CLOSED);
+        wait_tagged(ENV_ALL, &[LIVE, CLOSED], 2).await;
+        let report = end_all(
+            AllParams {
+                env: Some(ENV_ALL.into()),
+                live: vec![LIVE.into()],
+                grace_ms: Some(500),
+                timeout_ms: Some(10_000),
+            },
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            report.ended.iter().any(|e| e.pid == closed.id()),
+            "{report:?}"
+        );
+        assert!(
+            report.ended.iter().all(|e| e.pid != live.id()),
+            "{report:?}"
+        );
+        let _ = closed.wait();
+        assert!(alive(&mut live), "a live session's process was touched");
+        let _ = live.kill();
+        let _ = live.wait();
+    }
+
+    #[tokio::test]
+    async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
+        const ENV_TAG: &str = "33333333333333333333333333333333";
+        let mut omp = long(ENV_PICKED, ENV_TAG);
+        let mut child = long(ENV_PICKED, ENV_TAG);
+        wait_tagged(ENV_PICKED, &[ENV_TAG], 2).await;
+        let omp_pid = omp.id();
+        let ask = |picked| SessionParams {
+            env: Some(ENV_PICKED.into()),
+            tag: ENV_TAG.into(),
+            live: vec![ENV_TAG.into()],
+            picked,
+            omp_pid: Some(omp_pid),
+            grace_ms: Some(500),
+            timeout_ms: Some(10_000),
+        };
+        let refused = end_session(ask(false), Scope::detached())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "live_session");
+        assert!(alive(&mut omp) && alive(&mut child));
+        let report = end_session(ask(true), Scope::detached()).await.unwrap();
+        assert!(
+            report.ended.iter().any(|e| e.pid == child.id()),
+            "{report:?}"
+        );
+        let _ = child.wait();
+        assert!(alive(&mut omp), "the picked session's omp was ended");
+        let _ = omp.kill();
+        let _ = omp.wait();
+    }
+
+    #[tokio::test]
+    async fn end_session_of_a_closed_session_ends_all_of_it() {
+        const GONE: &str = "44444444444444444444444444444444";
+        let mut first = long(ENV_CLOSED, GONE);
+        let mut second = long(ENV_CLOSED, GONE);
+        wait_tagged(ENV_CLOSED, &[GONE], 2).await;
+        let report = end_session(
+            SessionParams {
+                env: Some(ENV_CLOSED.into()),
+                tag: GONE.into(),
+                live: vec![LIVE.into()],
+                picked: false,
+                omp_pid: None,
+                grace_ms: Some(500),
+                timeout_ms: Some(10_000),
+            },
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+        // Both, and on Windows the console host each one's hidden console has, which carries the tag too.
+        for pid in [first.id(), second.id()] {
+            assert!(report.ended.iter().any(|e| e.pid == pid), "{report:?}");
+        }
+        let _ = first.wait();
+        let _ = second.wait();
+    }
+}

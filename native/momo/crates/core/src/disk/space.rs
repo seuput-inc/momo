@@ -648,6 +648,15 @@ async fn wsl_output(args: &[&str], timeout_ms: u64, scope: &Scope) -> Result<Vec
     }
 }
 
+/// The WSL distributions running now (none when `wsl.exe` cannot answer).
+#[cfg(windows)]
+pub async fn running_distros(scope: &Scope) -> Vec<String> {
+    wsl_output(&["--list", "--running", "--quiet"], 10_000, scope)
+        .await
+        .map(|bytes| parse_running(&bytes))
+        .unwrap_or_default()
+}
+
 /// A WSL worktree measured inside its distribution, or why it could not be.
 #[cfg(windows)]
 async fn walk_wsl(wsl: &WslPath, scope: &Scope) -> Result<Scanned, Stop> {

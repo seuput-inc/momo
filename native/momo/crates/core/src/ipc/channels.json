@@ -160,6 +160,7 @@
 		"remote:set-peer-limits",
 		"remote:tailscale-action",
 		"remote:watch-tailnet",
+		"resources:act",
 		"resources:end-process",
 		"resources:give-back",
 		"resources:read",

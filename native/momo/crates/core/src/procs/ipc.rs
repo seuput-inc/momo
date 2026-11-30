@@ -1,5 +1,5 @@
 //! Direct core IPC handlers for all host system, editor, app-quit/remove, and resources channels
-//! (12 channels, H(c), routed `tauri-shell -> momo-core`).
+//! (13 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -69,6 +69,11 @@ pub(crate) fn ipc_resources_end_process(ctx: IpcContext, args: Vec<Value>) -> Ha
 
 pub(crate) fn ipc_resources_give_back(ctx: IpcContext, args: Vec<Value>) -> Handled {
     RESOURCES_PORT.ask_value("giveBack", ctx, args)
+}
+
+/// The person's Remove, Sleep workspace, End and Ignore, each behind its confirm in the page.
+pub(crate) fn ipc_resources_act(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    RESOURCES_PORT.ask_value("act", ctx, args)
 }
 
 #[cfg(test)]

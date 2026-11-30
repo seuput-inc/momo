@@ -28,6 +28,7 @@
 
 mod accounting;
 pub(crate) mod ipc;
+mod leftovers;
 mod pressure_record;
 mod workspaces;
 
@@ -210,6 +211,7 @@ pub fn register(registry: &mut Registry) {
     ipc::register(registry);
     pressure_record::register(registry);
     workspaces::register(registry);
+    leftovers::register(registry);
     registry.add("procs.list", |call| {
         Box::pin(async move {
             let params: ListParams = call.params()?;

@@ -406,6 +406,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         "releaseIdle" => {
             later(async move { done(ctx.release_idle(token(&p)?, &p.s("tab")?).await) })
         }
+        "sleepWorkspace" => {
+            later(async move { done(ctx.sleep_workspace(token(&p)?, &p.s("path")?).await) })
+        }
         "settleFacts" => {
             later(async move { done(ctx.settle_facts(token(&p)?, &p.s("tab")?).await) })
         }
