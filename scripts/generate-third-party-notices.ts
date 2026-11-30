@@ -271,6 +271,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/chat/MessageBubble.tsx and ChatStream.tsx (the latest response's controls)",
 		[`${ORCA_NC}/messages/rows/NativeChatAssistantMessageRow.tsx`],
 	],
+	[
+		"src/renderer/components/chat/CodeBlock.tsx and FigureHeader.tsx (the code block's header and margins)",
+		[`${ORCA_NC}/markdown/code/NativeChatCodeBlock.tsx`],
+	],
 ];
 
 const MIT_TEXT = [

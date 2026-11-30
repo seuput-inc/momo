@@ -6810,6 +6810,7 @@ of the one before it):
 - src/renderer/components/tools/renderers/WebSearchRenderer.tsx (the results list), from src/renderer/src/components/native-chat/tools/lines/NativeChatToolAnnotations.tsx
 - src/renderer/components/chat/ChatStream.tsx (the empty transcript's head), from src/renderer/src/components/native-chat/host-access/NativeChatEmptyState.tsx, native-chat-empty-state.css
 - src/renderer/components/chat/MessageBubble.tsx and ChatStream.tsx (the latest response's controls), from src/renderer/src/components/native-chat/messages/rows/NativeChatAssistantMessageRow.tsx
+- src/renderer/components/chat/CodeBlock.tsx and FigureHeader.tsx (the code block's header and margins), from src/renderer/src/components/native-chat/markdown/code/NativeChatCodeBlock.tsx
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

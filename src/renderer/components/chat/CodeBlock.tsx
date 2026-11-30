@@ -2,7 +2,7 @@ import type { HLJSApi } from "highlight.js";
 import { Code, Eye, SquareTerminal, WrapText } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useScrollOverflow } from "../../hooks/use-scroll-overflow";
-import { cx, escapeHtml, uiLocale } from "../../lib/format";
+import { cx, escapeHtml } from "../../lib/format";
 import { getLoadedHljs, HIGHLIGHT_CHAR_CAP, loadHljs } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
 import { runInTerminal, SHELL_LANGUAGES } from "../../lib/run-in-terminal";
@@ -203,28 +203,27 @@ export function CodeBlock({
 	const scrollStop = (on: boolean) =>
 		on ? { "aria-label": t("codeblock.scroll"), role: "group", tabIndex: 0 } : undefined;
 	const codeType = "text-[length:var(--omp-chat-code-size,var(--sc-font-sm))] leading-(--sc-leading-normal)";
+	const hasHeader = Boolean(
+		showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions,
+	);
+	// Orca's code block: under its header the code starts close to it and keeps a wider side margin.
 	const preClass = cx(
-		"px-3 py-3 font-mono",
+		hasHeader && !headerActions ? "px-3.5 pt-0.5 pb-3 font-mono" : "px-3 py-3 font-mono",
 		codeType,
 		wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "overflow-x-auto",
 	);
-
-	const lineMeta =
-		showLanguage && !headerActions && !bare && lineCount > 1
-			? t("tools.write.lines", { count: lineCount.toLocaleString(uiLocale()), plural: lineCount === 1 ? "" : "s" })
-			: undefined;
 
 	return (
 		<div
 			className={cx(
 				"omp-code-block group/code relative overflow-hidden text-(--sc-text)",
-				!bare && "rounded-(--sc-radius-md) border border-(--sc-code-border) bg-(--sc-code-bg)",
+				!bare && "rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg)",
 				className,
 			)}
 		>
 			{(showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions) && (
 				<FigureHeader
-					meta={lineMeta}
+					variant={headerActions ? "figure" : "code"}
 					title={
 						showLanguage
 							? (title ?? (lang === "plaintext" ? t("codeblock.plainText") : languageLabel(lang)))

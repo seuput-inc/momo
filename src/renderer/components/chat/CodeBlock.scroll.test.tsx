@@ -90,7 +90,7 @@ describe("CodeBlock keyboard scrolling", () => {
 		expect(pre && observed.has(pre)).toBe(true);
 	});
 
-	it("shows line-count metadata on multi-line blocks and offers inert preview for HTML documents", async () => {
+	it("names only the language, as Orca's code block does, and offers inert preview for HTML documents", async () => {
 		// Pre-warm the lazy preview chunk so React.lazy resolves deterministically under act().
 		await import("./InlineVisualCard");
 		const htmlDoc = "<!doctype html>\n<html>\n<body><h1>Card</h1></body>\n</html>";
@@ -104,7 +104,8 @@ describe("CodeBlock keyboard scrolling", () => {
 				</I18nProvider>,
 			),
 		);
-		expect(host.querySelector("[data-figure-meta]")?.textContent).toBe("4 lines");
+		expect(host.querySelector("[data-figure-meta]")).toBeNull();
+		expect(host.querySelector(".omp-code-header")).not.toBeNull();
 		const previewBtn = host.querySelector("[data-code-html-preview-btn]") as HTMLElement | null;
 		expect(previewBtn).not.toBeNull();
 		await act(async () => {
