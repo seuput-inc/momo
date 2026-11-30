@@ -43,6 +43,7 @@ import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { selectTodoCardVisible, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
+import { useUiStore } from "../stores/ui";
 import { loadOlderTranscript, recoverTabSession } from "./session-hydration";
 import { attachTabSession, hydrateSession, hydrateTabSession, useRpcEvents } from "./use-rpc-events";
 
@@ -2827,6 +2828,62 @@ describe("useRpcEvents background tabs", () => {
 			expect(notify).toHaveBeenCalledWith("Back task", translate("events.notificationAsk"), "t-back", "ask");
 		} finally {
 			restoreFocus();
+		}
+	});
+
+	it("plays no app sound for a banner the OS's Focus holds back, and the sound for one it shows (A01)", async () => {
+		installTabRoutedMockOmp();
+		let onExtensionUi: (request: ExtensionUIRequest, tabId: string) => void = () => {};
+		(window.omp.events as unknown as Record<string, unknown>).onExtensionUi = vi.fn(
+			(callback: typeof onExtensionUi) => {
+				onExtensionUi = callback;
+				return () => {};
+			},
+		);
+		const { notify } = window.omp.system as unknown as { notify: Mock<() => Promise<string>> };
+		notify.mockResolvedValueOnce("quiet").mockResolvedValueOnce("shown");
+		let notes = 0;
+		vi.stubGlobal(
+			"AudioContext",
+			class {
+				currentTime = 0;
+				destination = {};
+				resume = async () => undefined;
+				createGain = () => ({
+					gain: { setValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined },
+					connect: (next: unknown) => next,
+				});
+				createOscillator = () => ({
+					frequency: {},
+					connect: (next: unknown) => next,
+					start: () => {
+						notes++;
+					},
+					stop: () => undefined,
+				});
+			},
+		);
+		useUiStore.setState({ notificationSound: true, notificationTone: "pop", notificationVolume: 50 });
+		seedTabs();
+		const restoreFocus = blurWindow();
+		try {
+			await mount(<RpcEventsProbe />);
+			await act(async () => {
+				onExtensionUi({ type: "extension_ui_request", id: "ask-q", method: "ask", questions: [] }, "t-back");
+			});
+			await flush();
+			expect(notify).toHaveBeenCalledTimes(1);
+			expect(notes).toBe(0);
+			await act(async () => {
+				onExtensionUi({ type: "extension_ui_request", id: "ask-s", method: "ask", questions: [] }, "t-back");
+			});
+			await flush();
+			expect(notify).toHaveBeenCalledTimes(2);
+			expect(notes).toBe(1);
+		} finally {
+			restoreFocus();
+			vi.unstubAllGlobals();
+			useUiStore.setState({ notificationSound: false });
 		}
 	});
 

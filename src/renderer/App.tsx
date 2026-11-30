@@ -35,7 +35,7 @@ import { isImeKeyEvent } from "./lib/ime";
 import { chordFromEvent, compileKeymap, KEYMAP_ACTION_BY_ID, KEYMAP_ACTIONS, type KeymapActionId } from "./lib/keymap";
 import { restoreQueuedMessages, stopFromEscape } from "./lib/messages";
 import { openNotifiedTab } from "./lib/notification-click";
-import { isNotificationTone } from "./lib/notification-sound";
+import { isNotificationChoice } from "./lib/notification-sound";
 import { subscribeOmpUpdated } from "./lib/omp-update";
 import { loadOnDemandDialogs } from "./lib/on-demand-dialogs";
 import { installOutboxDelivery } from "./lib/outbox-delivery";
@@ -238,6 +238,7 @@ function FocusedSessionEffects() {
 	const awaiting = useSessionAttention() !== null;
 	const compactDensity = useUiStore(s => s.compactDensity);
 	const colorBlindMode = useUiStore(s => s.colorBlindMode);
+	const reduceVisualEffects = useUiStore(s => s.reduceVisualEffects);
 
 	const titleCwd = useSessionStore(s => s.cwd);
 	const titleIsChat = useActiveTabKind() === "chat";
@@ -267,7 +268,9 @@ function FocusedSessionEffects() {
 	useEffect(() => {
 		document.documentElement.dataset.density = compactDensity ? "tight" : "comfortable";
 		document.documentElement.dataset.colorblind = colorBlindMode ? "true" : "false";
-	}, [compactDensity, colorBlindMode]);
+		// I03: global.css drops every blur and see-through surface under `data-effects="reduced"`.
+		document.documentElement.dataset.effects = reduceVisualEffects ? "reduced" : "full";
+	}, [compactDensity, colorBlindMode, reduceVisualEffects]);
 	return null;
 }
 
@@ -483,12 +486,14 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 			for (const key of [
 				"compactDensity",
 				"colorBlindMode",
+				"reduceVisualEffects",
 				"followAgentTheme",
 				"fontSize",
 				"notifications",
 				"notificationSound",
 				"notificationVolume",
 				"notificationTone",
+				"notificationSoundFile",
 				"linkPreview",
 				"panelSide",
 				"thinkingExpanded",
@@ -518,6 +523,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				for (const key of [
 					"compactDensity",
 					"colorBlindMode",
+					"reduceVisualEffects",
 					"followAgentTheme",
 					"notificationSound",
 					"linkPreview",
@@ -539,8 +545,11 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				) {
 					useUiStore.setState({ notificationVolume: prefs.notificationVolume });
 				}
-				if (isNotificationTone(prefs.notificationTone) && !changedPreferences.has("notificationTone")) {
+				if (isNotificationChoice(prefs.notificationTone) && !changedPreferences.has("notificationTone")) {
 					useUiStore.setState({ notificationTone: prefs.notificationTone });
+				}
+				if (typeof prefs.notificationSoundFile === "string" && !changedPreferences.has("notificationSoundFile")) {
+					useUiStore.setState({ notificationSoundFile: prefs.notificationSoundFile || null });
 				}
 				if ((prefs.panelSide === "left" || prefs.panelSide === "right") && !changedPreferences.has("panelSide")) {
 					useUiStore.setState({ panelSide: prefs.panelSide });

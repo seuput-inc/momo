@@ -3763,6 +3763,43 @@ pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::i
     Ok(())
 }
 
+/// Windows Focus assist's profile (A01, `notify_focus.rs`): 0 off, 1 priority only, 2 alarms only; `None` when the
+/// state cannot be read. Read as Orca's native addon reads it: the shell's WNF state
+/// `WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`, one DWORD.
+#[cfg(windows)]
+pub fn focus_assist_profile() -> Option<u32> {
+    use std::ffi::c_void;
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryWnfStateData(
+            state_name: *const u64,
+            type_id: *const c_void,
+            explicit_scope: *const c_void,
+            change_stamp: *mut u32,
+            buffer: *mut c_void,
+            buffer_size: *mut u32,
+        ) -> i32;
+    }
+    const WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED: u64 = 0x0D83_063E_A3BF_1C75;
+    let name = WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED;
+    let mut stamp = 0_u32;
+    let mut profile = 0_u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: every pointer names a live local of the size the call is told; type and scope may be null.
+    let status = unsafe {
+        NtQueryWnfStateData(
+            &name,
+            std::ptr::null(),
+            std::ptr::null(),
+            &mut stamp,
+            (&mut profile as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (status >= 0 && size as usize == std::mem::size_of::<u32>()).then_some(profile)
+}
+
 #[cfg(test)]
 mod priority_tests {
     use std::process::Stdio;

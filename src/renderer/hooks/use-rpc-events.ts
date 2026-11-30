@@ -183,7 +183,9 @@ export type NotifySkip =
 	| "gone"
 	| "opened-by-agent"
 	| "muted"
-	| "dropped";
+	| "dropped"
+	/** Shown, but the OS's Focus holds banners back: the app played no sound. */
+	| "quiet";
 
 function logNotifySkip(tabId: string, kind: NotifyKind, reason: NotifySkip): void {
 	try {
@@ -240,7 +242,9 @@ async function maybeNotify(
 		// The tab rides along so a click on the banner brings that tab forward.
 		const result = await window.omp.system.notify(title, body, tabId, kind);
 		if (result === "muted" || result === "dropped") return logNotifySkip(tabId, kind, result);
-		playNotificationSound();
+		// The OS's Focus holds banners back: the banner went to it, the app adds no sound (A01).
+		if (result === "quiet") return logNotifySkip(tabId, kind, "quiet");
+		void playNotificationSound();
 		if (result === "blocked" && !blockedToastShown) {
 			blockedToastShown = true;
 			useToastStore.getState().push({

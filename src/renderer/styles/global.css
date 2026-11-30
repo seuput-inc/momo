@@ -1291,10 +1291,28 @@ html[data-gpu="software"] .omp-updating-hint {
 		box-shadow: var(--sc-shadow-md), inset 0 1px 0 rgb(255 255 255 / 0.12);
 	}
 
-	html[data-gpu="software"] .omp-floating {
+	html[data-gpu="software"] .omp-floating,
+	html[data-effects="reduced"] .omp-floating {
 		background: var(--sc-elevated);
 		backdrop-filter: none;
 	}
+}
+
+/* Reduce visual effects (I03, Orca's ReduceVisualEffectsSetting, MIT; Settings › Appearance, this device's): every
+   blur goes and every see-through surface is solid: the floating glass above, an overlay's backdrop blur, the drop
+   zone, Windows 11 Mica behind the sidebar. Motion is its own setting (`prefers-reduced-motion`, the tokens' tail);
+   the two combine freely. */
+html[data-effects="reduced"] * {
+	backdrop-filter: none !important;
+}
+
+html[data-effects="reduced"][data-mica="true"],
+html[data-effects="reduced"][data-mica="true"] body {
+	background: var(--sc-bg);
+}
+
+html[data-effects="reduced"][data-mica="true"] .omp-session-sidebar {
+	background: var(--sc-surface-1);
 }
 
 /* While a theme swaps (lib/themes.ts `holdTransitions`, two frames) no transition runs, so nothing eases from the old

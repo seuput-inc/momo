@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { CustomProviderView, IpcSavedFolder, SessionInfo } from "../../shared/ipc-types";
 import type { SshTarget } from "../../shared/ssh-tools";
 import { KEYMAP_ACTIONS, type KeymapOverrides, sanitizeOverrides } from "../lib/keymap";
-import type { NotificationTone } from "../lib/notification-sound";
+import type { NotificationChoice, SoundFileProblem } from "../lib/notification-sound";
 import { PREFS_BOOT_RETRY_MS, readPref } from "../lib/prefs-read";
 import { readSidebarVisible, writeSidebarVisible } from "../lib/sidebar-memory";
 import { readPrepaintThemeMode, type ThemeMode } from "../lib/theme";
@@ -268,7 +268,13 @@ interface UiStore {
 	/** Chime volume, 0–100. */
 	notificationVolume: number;
 	/** Which built-in sound plays (Settings › General, default the chime). */
-	notificationTone: NotificationTone;
+	notificationTone: NotificationChoice;
+	/** The person's own sound file (tone "file"), a path on this computer; null when none was chosen. */
+	notificationSoundFile: string | null;
+	/** Why the sound file last failed to play (the chime played instead); null once it played. Not persisted. */
+	notificationSoundFileProblem: SoundFileProblem | null;
+	/** Settings › Appearance › Reduce visual effects: no blur and no see-through surfaces (I03; this device's). */
+	reduceVisualEffects: boolean;
 	/** Left-clicked web links in replies open in the Preview panel instead of the browser. */
 	linkPreview: boolean;
 	/** Which edge the side panel docks to (Settings › General › Window). */
@@ -523,6 +529,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	notificationSound: false,
 	notificationVolume: 60,
 	notificationTone: "chime",
+	notificationSoundFile: null,
+	notificationSoundFileProblem: null,
+	reduceVisualEffects: false,
 	linkPreview: false,
 	panelSide: "right",
 	thinkingExpanded: false,

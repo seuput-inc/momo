@@ -19,6 +19,8 @@ export const DEVICE_LOCAL_PREF_KEYS: readonly string[] = [
 	"systemDarkTheme",
 	"followAgentTheme",
 	"colorBlindMode",
+	// Blur and see-through surfaces (I03): a slow GPU or a person's comfort is the device's.
+	"reduceVisualEffects",
 	// Type and density.
 	"fontSize",
 	"compactDensity",

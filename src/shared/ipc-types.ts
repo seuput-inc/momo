@@ -1490,9 +1490,10 @@ export type IpcNotifyKind = "completion" | "error" | "ask";
 
 /**
  * What became of a desktop notification: shown, left out for a muted project, dropped (a bot's quiet turn, a repeat
- * another window already reported), or the system refuses banners.
+ * another window already reported), the system refuses banners, or `quiet`: handed to the OS while its Focus or Do
+ * Not Disturb (Windows: Focus assist) holds notifications back, so the app plays no sound of its own (A01).
  */
-export type IpcNotifyResult = "shown" | "muted" | "dropped" | "blocked";
+export type IpcNotifyResult = "shown" | "muted" | "dropped" | "blocked" | "quiet";
 
 /** The test banner: shown (or no word from the system, as on macOS), refused (Windows' `failed`), or none can show. */
 export type IpcNotifyTestResult = "shown" | "failed" | "unsupported";

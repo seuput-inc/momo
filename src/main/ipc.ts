@@ -3053,7 +3053,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				const failing = bannersFailing;
 				// A quiet bot turn or a repeat another window already reported: nothing shows, and nothing sounds.
 				if (!(await notifyHandler(caller, payload))) return "dropped";
-				return failing ? "blocked" : "shown";
+				if (failing) return "blocked";
+				// The OS's Focus holds banners back: no app sound over it (core `notify.focus`; unreadable = not quiet).
+				const focus = await core()
+					.call<{ quiet: boolean }>("notify.focus", {})
+					.catch(() => null);
+				return focus?.result.quiet ? "quiet" : "shown";
 			});
 			return wrapOptionalValue(result);
 		},

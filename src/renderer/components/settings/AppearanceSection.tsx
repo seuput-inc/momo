@@ -7,6 +7,7 @@
 import {
 	ClipboardPaste,
 	CornerDownLeft,
+	Droplets,
 	Eye,
 	Gauge,
 	ListOrdered,
@@ -108,6 +109,7 @@ export function AppearanceSection() {
 	const fontSize = useUiStore(state => state.fontSize);
 	const compactDensity = useUiStore(state => state.compactDensity);
 	const colorBlindMode = useUiStore(state => state.colorBlindMode);
+	const reduceVisualEffects = useUiStore(state => state.reduceVisualEffects);
 	const followAgentTheme = useUiStore(state => state.followAgentTheme);
 	const transcriptDetail = useUiStore(state => state.transcriptDetail);
 	const pasteMenuThreshold = useDisplayPreference("pasteMenuThreshold");
@@ -131,7 +133,10 @@ export function AppearanceSection() {
 		};
 	}, []);
 
-	const applyStorePreference = (key: "compactDensity" | "colorBlindMode" | "followAgentTheme", value: boolean) => {
+	const applyStorePreference = (
+		key: "compactDensity" | "colorBlindMode" | "followAgentTheme" | "reduceVisualEffects",
+		value: boolean,
+	) => {
 		void saveGuiPreference(key, value, () => useUiStore.setState({ [key]: value }));
 	};
 
@@ -196,6 +201,14 @@ export function AppearanceSection() {
 					id="setting-gui-colorBlindMode"
 					label={t("settings.gui.colorBlindMode")}
 					onCheckedChange={value => applyStorePreference("colorBlindMode", value)}
+				/>
+				<SettingsSwitchRow
+					checked={reduceVisualEffects}
+					description={t("settings.gui.reduceVisualEffectsDesc")}
+					icon={<Droplets />}
+					id="setting-gui-reduceVisualEffects"
+					label={t("settings.gui.reduceVisualEffects")}
+					onCheckedChange={value => applyStorePreference("reduceVisualEffects", value)}
 				/>
 			</SettingsSection>
 

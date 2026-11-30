@@ -27,7 +27,13 @@ import { saveGuiPreference } from "../../lib/display-preferences";
 import { cx } from "../../lib/format";
 import { useLang, useT } from "../../lib/i18n";
 import { PLATFORM } from "../../lib/keymap";
-import { isNotificationTone, NOTIFICATION_TONES, playChime } from "../../lib/notification-sound";
+import {
+	isNotificationChoice,
+	NOTIFICATION_TONES,
+	type NotificationChoice,
+	previewNotificationSound,
+	SOUND_FILE_EXTENSIONS,
+} from "../../lib/notification-sound";
 import { migrateDefaultPanelTab, PANEL_TABS, type PanelSide, type PanelTab, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
 import { Button, LinkButton, Select } from "../common";
@@ -66,6 +72,29 @@ export function GeneralSection() {
 	const notificationSound = useUiStore(state => state.notificationSound);
 	const notificationVolume = useUiStore(state => state.notificationVolume);
 	const notificationTone = useUiStore(state => state.notificationTone);
+	const notificationSoundFile = useUiStore(state => state.notificationSoundFile);
+	const soundFileProblem = useUiStore(state => state.notificationSoundFileProblem);
+	/** A2: the person's own sound file, picked on this computer (a page cannot pick one of the host's files). */
+	const chooseSoundFile = async () => {
+		const picked = await window.omp.system
+			.showOpenDialog(
+				[{ name: t("settings.gui.notificationSoundFileType"), extensions: [...SOUND_FILE_EXTENSIONS] }],
+				{
+					title: t("settings.gui.notificationSoundFileChoose"),
+				},
+			)
+			.catch(() => undefined);
+		const path = Array.isArray(picked) ? picked[0] : undefined;
+		if (typeof path !== "string" || !path) return;
+		const saved = await saveGuiPreference("notificationSoundFile", path, () =>
+			useUiStore.setState({ notificationSoundFile: path, notificationSoundFileProblem: null }),
+		);
+		if (saved) await chooseTone("file", path);
+	};
+	const chooseTone = async (next: NotificationChoice, file = notificationSoundFile) => {
+		await saveGuiPreference("notificationTone", next, () => useUiStore.setState({ notificationTone: next }));
+		await previewNotificationSound(notificationVolume, next, file);
+	};
 	const [notifyTest, setNotifyTest] = useState<IpcNotifyTestResult | null>(null);
 	const [notifyTesting, setNotifyTesting] = useState(false);
 	const linkPreview = useUiStore(state => state.linkPreview);
@@ -161,27 +190,52 @@ export function GeneralSection() {
 								controlSize="sm"
 								onChange={event => {
 									const next = event.target.value;
-									if (!isNotificationTone(next)) return;
-									playChime(notificationVolume, next);
-									void saveGuiPreference("notificationTone", next, () =>
-										useUiStore.setState({ notificationTone: next }),
-									);
+									if (!isNotificationChoice(next)) return;
+									// The file entry picks a file the first time, and again from its own button.
+									if (next === "file" && !notificationSoundFile) void chooseSoundFile();
+									else void chooseTone(next);
 								}}
-								options={NOTIFICATION_TONES.map(value => ({
-									value,
-									label: t(`settings.gui.notificationTone.${value}`),
-								}))}
+								options={[
+									...NOTIFICATION_TONES.map(value => ({
+										value,
+										label: t(`settings.gui.notificationTone.${value}`),
+									})),
+									...(webRuntime()
+										? []
+										: [
+												{
+													value: "file",
+													label: notificationSoundFile
+														? notificationSoundFile.slice(notificationSoundFile.search(/[^\\/]*$/))
+														: t("settings.gui.notificationTone.file"),
+												},
+											]),
+								]}
 								value={notificationTone}
 							/>
+							{notificationTone === "file" && !webRuntime() && (
+								<Button onClick={() => void chooseSoundFile()} size="sm" variant="ghost">
+									{t("settings.gui.notificationSoundFileChoose")}
+								</Button>
+							)}
 							<Button
 								icon={<Play />}
-								onClick={() => playChime(notificationVolume, notificationTone)}
+								onClick={() => void previewNotificationSound(notificationVolume, notificationTone)}
 								size="sm"
 								variant="ghost"
 							>
 								{t("settings.gui.notificationSoundTest")}
 							</Button>
 						</span>
+					}
+					description={
+						notificationTone === "file" && soundFileProblem
+							? t(
+									soundFileProblem === "missing"
+										? "settings.gui.notificationSoundFileMissing"
+										: "settings.gui.notificationSoundFileUnreadable",
+								)
+							: t("settings.gui.notificationSoundFocus")
 					}
 					icon={<Volume2 />}
 					id="setting-gui-notificationSound"
@@ -208,7 +262,9 @@ export function GeneralSection() {
 										void saveGuiPreference("notificationVolume", next, () => {});
 									}}
 									// Letting go of the slider plays the chosen sound at the new volume.
-									onPointerUp={event => playChime(Number(event.currentTarget.value), notificationTone)}
+									onPointerUp={event =>
+										void previewNotificationSound(Number(event.currentTarget.value), notificationTone)
+									}
 									step={5}
 									type="range"
 									value={notificationVolume}

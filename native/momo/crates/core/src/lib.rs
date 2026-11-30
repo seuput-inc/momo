@@ -33,6 +33,7 @@ pub mod mcp_hub;
 pub mod memory;
 mod memsync;
 pub mod models;
+pub mod notify_focus;
 pub mod omp;
 pub mod owner;
 pub mod pages;

@@ -1,17 +1,47 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IpcFsReadBinaryResult } from "../../shared/ipc-types";
 import { useUiStore } from "../stores/ui";
-import { isNotificationTone, NOTIFICATION_TONES, playChime, playNotificationSound } from "./notification-sound";
+import {
+	isNotificationChoice,
+	isNotificationTone,
+	NOTIFICATION_TONES,
+	playChime,
+	playNotificationSound,
+	previewNotificationSound,
+} from "./notification-sound";
 
 /** What the fake audio graph was asked to play: each oscillator's frequency and start time. */
 const played: { frequency: number; start: number }[] = [];
+/** Decoded files played: the bytes' first value (a stand-in for the file) and the gain they played at. */
+const files: { first: number; gain: number }[] = [];
+let decodes = 0;
 
 class FakeAudioContext {
 	currentTime = 10;
 	destination = {};
 	resume = async () => undefined;
 	createGain() {
-		const gain = { setValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined };
+		const gain = { value: 1, setValueAtTime: () => undefined, exponentialRampToValueAtTime: () => undefined };
 		return { gain, connect: (next: unknown) => next };
+	}
+	async decodeAudioData(data: ArrayBuffer) {
+		decodes++;
+		const first = new Uint8Array(data)[0] ?? 0;
+		if (first === 0xff) throw new Error("not audio");
+		return { first };
+	}
+	createBufferSource() {
+		const node = { buffer: null as { first: number } | null, gain: 1 };
+		return {
+			set buffer(value: { first: number }) {
+				node.buffer = value;
+			},
+			connect: (gain: { gain: { value: number } }) => {
+				node.gain = gain.gain.value;
+				return { connect: () => undefined };
+			},
+			start: () => files.push({ first: node.buffer?.first ?? -1, gain: node.gain }),
+		};
 	}
 	createOscillator() {
 		const note = { frequency: 0, start: 0 };
@@ -36,7 +66,35 @@ beforeAll(() => vi.stubGlobal("AudioContext", FakeAudioContext));
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
 	played.length = 0;
+	files.length = 0;
 });
+
+/** This computer's files as the core's `fs.readBinary` answers them. */
+function disk(entries: Record<string, number[]>) {
+	const reads: string[] = [];
+	vi.stubGlobal("window", {
+		omp: {
+			fs: {
+				readBinary: async (path: string): Promise<IpcFsReadBinaryResult> => {
+					reads.push(path);
+					const bytes = entries[path];
+					return bytes
+						? { ok: true, data: new Uint8Array(bytes), mime: "audio/wav", size: bytes.length, truncated: false }
+						: {
+								ok: false,
+								data: new Uint8Array(0),
+								mime: "",
+								size: 0,
+								truncated: false,
+								error: "File not found",
+								code: "file_not_found",
+							};
+				},
+			},
+		},
+	});
+	return reads;
+}
 
 describe("notification tones", () => {
 	it("plays each tone's own notes in order", () => {
@@ -72,5 +130,60 @@ describe("notification tones", () => {
 		expect(isNotificationTone("bell")).toBe(true);
 		expect(isNotificationTone("custom.wav")).toBe(false);
 		expect(isNotificationTone(3)).toBe(false);
+	});
+});
+
+describe("the person's own sound file (A02)", () => {
+	it("plays the file at the chosen volume, read once, and the chime when it is gone or not audio", async () => {
+		const reads = disk({ "/Users/me/ding.wav": [7, 1, 2], "/Users/me/broken.mp3": [0xff] });
+		useUiStore.setState({
+			notificationSound: true,
+			notificationVolume: 40,
+			notificationTone: "file",
+			notificationSoundFile: "/Users/me/ding.wav",
+		});
+		await playNotificationSound();
+		await playNotificationSound();
+		expect(files).toEqual([
+			{ first: 7, gain: 0.4 },
+			{ first: 7, gain: 0.4 },
+		]);
+		expect(reads).toEqual(["/Users/me/ding.wav"]);
+		expect(played).toEqual([]);
+		expect(useUiStore.getState().notificationSoundFileProblem).toBeNull();
+
+		// Deleted since it was chosen: the chime plays and Settings says why.
+		useUiStore.setState({ notificationSoundFile: "/Users/me/deleted.wav" });
+		await playNotificationSound();
+		expect(played.map(note => note.frequency)).toEqual([880, 1318.5]);
+		expect(useUiStore.getState().notificationSoundFileProblem).toBe("missing");
+
+		played.length = 0;
+		useUiStore.setState({ notificationSoundFile: "/Users/me/broken.mp3" });
+		await playNotificationSound();
+		expect(played.map(note => note.frequency)).toEqual([880, 1318.5]);
+		expect(useUiStore.getState().notificationSoundFileProblem).toBe("unreadable");
+
+		played.length = 0;
+		useUiStore.setState({ notificationSoundFile: "/Users/me/notes.txt" });
+		await playNotificationSound();
+		expect(played.length).toBe(2);
+		expect(reads).not.toContain("/Users/me/notes.txt");
+	});
+
+	it("stays silent while the sound is off, but Settings' Play still plays it", async () => {
+		disk({ "/Users/me/other.wav": [9] });
+		useUiStore.setState({
+			notificationSound: false,
+			notificationVolume: 80,
+			notificationTone: "file",
+			notificationSoundFile: "/Users/me/other.wav",
+		});
+		await playNotificationSound();
+		expect(files).toEqual([]);
+		await previewNotificationSound(80, "file");
+		expect(files).toEqual([{ first: 9, gain: 0.8 }]);
+		expect(isNotificationChoice("file")).toBe(true);
+		expect(isNotificationChoice("custom.wav")).toBe(false);
 	});
 });

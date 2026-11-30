@@ -445,6 +445,12 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		aliases: "terminal colors palette theme import ghostty kitty warp yaml ansi 터미널 색 색상 테마 가져오기 팔레트",
 	},
 	{
+		id: "reduceVisualEffects",
+		section: "appearance",
+		labelKey: "settings.gui.reduceVisualEffects",
+		aliases: "reduceVisualEffects blur transparency glass mica 투명 블러 흐림 효과",
+	},
+	{
 		id: "desktopPet",
 		section: "appearance",
 		labelKey: "settings.gui.desktopPet",
