@@ -273,25 +273,30 @@ Momo file wherever Orca's component replaces it whole.
 | 1b-5 | 62 | `chat/disclosure-store.ts`: tool and reasoning rows keep the reader's open state by key per tab (512 newest) across the virtual list's remounts; a ⌃O or a reasoning-preference change starts a new generation they follow. A live reasoning row still has no key shared with its finished row, so a block opened while it streams lands closed | each row's own `useState` and the expand-all effect |
 | 1b-6 | 63, 64 (in part) | `chat/cards/EventRow.tsx` (Orca's event row: badged mark, one-line words, action and time shown on hover); the CI result line (Orca's PR event line) and the computer-use notice use it. The compaction and forked-from rules draw with `DividerRow` | the CI and computer-use notes' own rows |
 
+| 1b-7 | 38, 107, 67 (activity line) | The work card's head speaks Orca's turn status and run header (`NativeChatWorkingStatus`, `NativeChatToolRun`): "Worked for 1m 3s" / "Failed after …" / "Interrupted after …" in Orca's duration words with the page's unit words, the live clock "Working for 12s", and the step toggle reads what the calls did ("Read 2 files, edited 1 file, and ran 1 command", `src/shared/chat/tool-run-sentence.ts`). The owner's verdict, todos-remaining and goal headlines keep their place. The live line's words already were Orca's status words ("Working…", "Thinking…"); its reasoning opens in the turn's live `ReasoningRow`. `.omp/rules/work-board.md` (head, live card) and its pinning tests changed in the same commit | the "N steps" toggle, `formatDuration` in the head |
+| 1b-8 | 105 (annotations), 64 (rest) | The tool row's exit code beside its time, red when non-zero, and an MCP tool named "server / tool" (`NativeChatToolAnnotations`); the restart note as an event row (`NativeChatNoticeRow`) | the restart note's divider |
+
 Left in 1b, with why:
 
 - 2, 36, 37 (message list, projection, slots): Momo's `chat/ChatStream.tsx` and `chat-stream-utils.ts` already do this
   job; Orca's versions read its journal model (D1), and the virtual window they draw into is step 1d's. Folded into 1d.
-- 38 (working status bar) and 67's turn activity line: Momo's live surface is the work card's (`ExecutionGroup`,
-  `LiveStepPeek`), whose head, live step and verdict are pinned by `.omp/rules/work-board.md`. Porting Orca's bar means
-  changing those rules; a decision for the owner, not a port.
-- 107 (tool runs): the same work card; its member rows already take Orca's tool-line look (1b-3).
 - 102 (task list): Momo's list is stock's todo model (phases, blocked and abandoned states, roman phase numerals,
-  pinned to stock by `todo-stock.test.ts`); Orca's is a flat list. Only the look could move; not done.
-- 98 (subagent run row): `chat/work/SubagentRunCard.tsx` is already adapted from `NativeChatSubagentRun` (credited);
-  no further change made.
-- 41 (fork name), 42 (empty state), 61 (provider details): not done in this round.
-- From 68: the assistant row and the user-message fold (`PromptFold` already takes Orca's clip and fade). From 105: the
-  tool annotations, and the file target inside a row. The file target stays out on purpose: Orca makes it a
-  `role="link"` inside the row's button, one interactive control nested in another, which the axe audit
-  (`e2e/axe-surfaces.e2e.ts`) refuses.
+  pinned to stock by `todo-stock.test.ts`); kept as it is (coordinator).
+- 98 (subagent run row): `chat/work/SubagentRunCard.tsx` is already adapted from `NativeChatSubagentRun` (credited).
+- 41 (fork name): Momo's fork origin is drawn in the sidebar row and the title bar, not in the transcript, and is pinned
+  by `.omp/rules/interrupted-work.md` ("A fork shows where it came from": ⑂ and a muted "← parent"). Orca marks the
+  fork's own name ("Fork · name") and names the source only in a tooltip. Not done in this round.
+- 42 (empty state): Momo's empty transcript is its brand mark, a heading and the starter cards; Orca's is an icon in a
+  circle, a title and a subtitle, with a bot persona variant. Not done in this round.
+- 61 (provider details): Orca's provider-frame disclosure has no Momo counterpart in the transcript (stock's raw
+  frames show only in the debug renderer). Not done in this round.
+- 68: the user-message fold is already Orca's (`PromptFold`: its 11rem clip and 1.75rem fade, from an earlier wave);
+  the assistant row is not done in this round.
 - 63: the work card's note lines (`chat/work/WorkNotes.tsx`, the todo reminder) keep their own control under the
   work-board rules.
+- 105: the file target inside a row stays out on purpose: Orca makes it a `role="link"` inside the row's button, one
+  interactive control nested in another, which the axe audit (`e2e/axe-surfaces.e2e.ts`) refuses. Orca's web search
+  results list is not done; Momo's `WebSearchRenderer` draws the results in the opened body.
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
