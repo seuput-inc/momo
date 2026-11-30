@@ -546,7 +546,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					useUiStore.setState({ panelSide: prefs.panelSide });
 				}
 				if (typeof prefs.thinkingExpanded === "boolean" && !changedPreferences.has("thinkingExpanded")) {
-					useUiStore.setState({ thinkingExpanded: prefs.thinkingExpanded });
+					useUiStore.getState().setThinkingExpanded(prefs.thinkingExpanded);
 				}
 				if (
 					(prefs.transcriptDetail === "compact" || prefs.transcriptDetail === "full") &&

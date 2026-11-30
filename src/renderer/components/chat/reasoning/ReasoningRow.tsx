@@ -33,6 +33,14 @@ import { Collapse, LiveText } from "../../common";
 import { useDisclosure } from "../disclosure-store";
 import { formatTokenRate } from "../TurnOutputMeter";
 
+/**
+ * The disclosure key of a message's `ordinal`-th reasoning block. The live row is its streaming message's first block,
+ * so it and the saved row share a key and an opened row stays open when the message ends (Orca keys both by block).
+ */
+export function reasoningDisclosureKey(timestamp: number | string | undefined, ordinal: number): string {
+	return `reasoning:${timestamp}:${ordinal}`;
+}
+
 export interface ReasoningRowProps {
 	/** Finalized reasoning text (from a completed message). */
 	text?: string;
@@ -54,9 +62,15 @@ export function ReasoningRow({ text, live = false, disclosureKey, startTime, end
 	const hideThinkingBlock = useDisplayPreference("hideThinkingBlock");
 	const proseOnly = useDisplayPreference("proseOnlyThinking");
 	const thinkingExpanded = useUiStore(s => s.thinkingExpanded);
-	// Kept by the block's key (chat/disclosure-store.ts), so a row the virtual list remounts keeps the reader's choice;
-	// a Settings change of the preference applies to rows already drawn, and a click then overrides until the next one.
-	const { open, setOpen } = useDisclosure(disclosureKey, thinkingExpanded);
+	const thinkingExpandedSeq = useUiStore(s => s.thinkingExpandedSeq);
+	const streamingTimestamp = useMessagesStore(s => (live ? s.streamingMessage?.timestamp : undefined));
+	// Kept by the block's key (chat/disclosure-store.ts), so a row the virtual list remounts keeps the reader's choice,
+	// and the live row's choice carries to the saved row; each Settings change of the preference applies to rows already
+	// drawn, and a click then overrides until the next one.
+	const key =
+		disclosureKey ??
+		(live && streamingTimestamp !== undefined ? reasoningDisclosureKey(streamingTimestamp, 0) : undefined);
+	const { open, setOpen } = useDisclosure(key, thinkingExpanded, thinkingExpandedSeq);
 
 	const content = live ? streamingThinking : (text ?? "");
 	const isLive = live && content.length > 0;

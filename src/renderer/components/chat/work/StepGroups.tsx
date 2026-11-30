@@ -19,7 +19,7 @@ import {
 } from "../../tools/ToolCard";
 import { useStageCall } from "../LiveStepPeek";
 import { MessageBubble } from "../MessageBubble";
-import { ReasoningRow } from "../reasoning/ReasoningRow";
+import { ReasoningRow, reasoningDisclosureKey } from "../reasoning/ReasoningRow";
 import { UsageRow } from "../UsageRow";
 import { type StepReveal, StepRevealContext } from "./reveal-step";
 import { groupSteps, type StepGroup, type StepItem, type StepRow } from "./work-steps";
@@ -69,20 +69,23 @@ function useStepThoughts(messages: readonly AgentMessage[] | undefined): StepTho
 		count,
 		body: (
 			<div className="omp-step-thoughts-body">
-				{messages.map((message, index) => (
-					<div key={index}>
-						{(Array.isArray(message.content) ? message.content : []).map((block, blockIndex) =>
-							block.type === "thinking" && isRenderableMessageText(block.thinking) ? (
-								<ReasoningRow
-									disclosureKey={`reasoning:${message.timestamp}:step:${blockIndex}`}
-									key={blockIndex}
-									text={block.thinking}
-								/>
-							) : null,
-						)}
-						{message.usage ? <UsageRow message={message} /> : null}
-					</div>
-				))}
+				{messages.map((message, index) => {
+					let thoughts = 0;
+					return (
+						<div key={index}>
+							{(Array.isArray(message.content) ? message.content : []).map((block, blockIndex) =>
+								block.type === "thinking" && isRenderableMessageText(block.thinking) ? (
+									<ReasoningRow
+										disclosureKey={reasoningDisclosureKey(message.timestamp, thoughts++)}
+										key={blockIndex}
+										text={block.thinking}
+									/>
+								) : null,
+							)}
+							{message.usage ? <UsageRow message={message} /> : null}
+						</div>
+					);
+				})}
 			</div>
 		),
 	};

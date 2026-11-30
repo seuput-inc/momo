@@ -275,6 +275,8 @@ interface UiStore {
 	panelSide: PanelSide;
 	/** A shown reasoning block starts open (Settings › Appearance › Thinking: expanded; default off). */
 	thinkingExpanded: boolean;
+	/** Bumps with every change of `thinkingExpanded`: the rows follow the setting again from each change on. */
+	thinkingExpandedSeq: number;
 	/**
 	 * A request to show the work board of the pane holding `tabId` (an Autopilot run's home): `seq` bumps per request.
 	 * A docked board unfolds the run's section and scrolls to it; the status strip expands. Never the side panel.
@@ -523,6 +525,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	linkPreview: false,
 	panelSide: "right",
 	thinkingExpanded: false,
+	thinkingExpandedSeq: 0,
 	workBoardReveal: null,
 	transcriptDetail: "compact",
 	toggleSidebar: () => set({ sidebarVisible: !get().sidebarVisible }),
@@ -821,7 +824,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	setTheme: theme => set({ theme }),
 	setFontSize: size => set({ fontSize: size }),
 	setNotifications: enabled => set({ notifications: enabled }),
-	setThinkingExpanded: enabled => set({ thinkingExpanded: enabled }),
+	setThinkingExpanded: enabled =>
+		set(state =>
+			state.thinkingExpanded === enabled
+				? {}
+				: { thinkingExpanded: enabled, thinkingExpandedSeq: state.thinkingExpandedSeq + 1 },
+		),
 	revealWorkBoard: tabId => set({ workBoardReveal: { tabId, seq: (get().workBoardReveal?.seq ?? 0) + 1 } }),
 	setTranscriptDetail: detail => set({ transcriptDetail: detail }),
 	keymapOverrides: {} as KeymapOverrides,

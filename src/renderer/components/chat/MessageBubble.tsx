@@ -52,7 +52,7 @@ import { DividerRow } from "./cards/DividerRow";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
-import { ReasoningRow } from "./reasoning/ReasoningRow";
+import { ReasoningRow, reasoningDisclosureKey } from "./reasoning/ReasoningRow";
 import { MessageTimestamp } from "./rows/MessageTimestamp";
 import { TodoReminderNote } from "./TodoReminderNote";
 import { TurnErrorNotice } from "./TurnErrorNotice";
@@ -813,6 +813,7 @@ export const MessageBubble = memo(function MessageBubble({
 	// Assistant / system: render block by block.
 	const blocks: ReactNode[] = [];
 	const replyGallery = messageGallery(content, t("chat.attachedImage"));
+	let thoughts = 0;
 	for (const block of content) {
 		switch (block.type) {
 			case "text": {
@@ -825,7 +826,7 @@ export const MessageBubble = memo(function MessageBubble({
 				if (isRenderableMessageText(block.thinking)) {
 					blocks.push(
 						<ReasoningRow
-							disclosureKey={`reasoning:${message.timestamp}:${blocks.length}`}
+							disclosureKey={reasoningDisclosureKey(message.timestamp, thoughts++)}
 							key={blocks.length}
 							text={block.thinking}
 						/>,

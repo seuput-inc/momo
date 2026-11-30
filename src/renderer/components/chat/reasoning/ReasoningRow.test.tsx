@@ -6,7 +6,8 @@ import { I18nProvider } from "../../../lib/i18n";
 import { useMessagesStore } from "../../../stores/messages";
 import { useSettingsStore } from "../../../stores/settings";
 import { useUiStore } from "../../../stores/ui";
-import { ReasoningRow } from "./ReasoningRow";
+import { resetDisclosures } from "../disclosure-store";
+import { ReasoningRow, reasoningDisclosureKey } from "./ReasoningRow";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 
@@ -151,5 +152,39 @@ describe("ReasoningRow", () => {
 
 		expect(container.querySelector(".omp-caret")).not.toBeNull();
 		expect(container.querySelector(".omp-thinking-pulse")).toBeNull();
+	});
+
+	const header = () => container.querySelector(".omp-thinking-header") as unknown as HTMLElement;
+	const click = async () => {
+		await act(async () => header().dispatchEvent(new window.Event("click", { bubbles: true })));
+	};
+
+	it("keeps the open state of a streaming block when its message ends (one key for the live and the saved row)", async () => {
+		resetDisclosures();
+		useUiStore.getState().setThinkingExpanded(false);
+		useMessagesStore.setState({
+			streamingMessage: { role: "assistant", content: [], timestamp: 4242 } as never,
+			streamingThinking: HEADLINED_THINKING,
+		});
+		await mount(<ReasoningRow live />);
+		await click();
+		expect(header().getAttribute("aria-expanded")).toBe("true");
+		await act(async () => root.unmount());
+		container.remove();
+
+		await mount(<ReasoningRow disclosureKey={reasoningDisclosureKey(4242, 0)} text={HEADLINED_THINKING} />);
+		expect(header().getAttribute("aria-expanded")).toBe("true");
+	});
+
+	it("follows each change of the reasoning setting again, though the reader opened the row before", async () => {
+		resetDisclosures();
+		useUiStore.getState().setThinkingExpanded(false);
+		await mount(<ReasoningRow disclosureKey={reasoningDisclosureKey(77, 0)} text={HEADLINED_THINKING} />);
+		await click();
+		expect(header().getAttribute("aria-expanded")).toBe("true");
+		await act(async () => useUiStore.getState().setThinkingExpanded(true));
+		expect(header().getAttribute("aria-expanded")).toBe("true");
+		await act(async () => useUiStore.getState().setThinkingExpanded(false));
+		expect(header().getAttribute("aria-expanded")).toBe("false");
 	});
 });
