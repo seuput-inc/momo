@@ -257,6 +257,7 @@ import {
 	applyTabBackend,
 	bumpCommittedSelectionVersion,
 	currentCommittedSelectionVersion,
+	readHistoryForSwitch,
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
@@ -1741,12 +1742,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				const canPreserveSession = sameAccountAndBackend || (sameBackend && prevBackend?.kind === "direct_api");
 
 				let initialHistory: Array<{ role: string; content: string }> = [];
-				if (
-					!sameAccountAndBackend &&
-					sidecar.status === "ready" &&
-					typeof sidecar.snapshotHistoryForSwitch === "function"
-				) {
-					const snap = await sidecar.snapshotHistoryForSwitch();
+				// R14: The same read as a direct switch, for every tab state (a 429 can leave the tab in `error`).
+				if (!sameAccountAndBackend) {
+					const snap = await readHistoryForSwitch(sidecar);
 					// R10 P1-3: Abort failover instead of silently wiping live conversation history!
 					if (!snap.ok) {
 						writeRuntimeLog({

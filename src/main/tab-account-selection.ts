@@ -54,6 +54,23 @@ const tabSelectionEpochs = new Map<string, number>();
  * so a rejected manual click never cancels an in-flight deferred failover for the same account! */
 const tabCommittedSelectionVersions = new Map<string, number>();
 
+type HistoryRead = { ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string };
+
+/**
+ * R14: The one history read every switch path uses (direct `tab:set-backend`, account selection, auto-fallback):
+ * every tab state but `waiting` (needs an account: nothing ran) goes through `snapshotHistoryForSwitch`, which reads
+ * it or refuses the switch (asleep: woken; starting: awaited; error/exited with a conversation: refused).
+ */
+export async function readHistoryForSwitch(sidecar: {
+	status: string;
+	snapshotHistoryForSwitch?: () => Promise<HistoryRead>;
+}): Promise<HistoryRead> {
+	if (sidecar.status === "waiting" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
+		return { ok: true, history: [] };
+	}
+	return sidecar.snapshotHistoryForSwitch();
+}
+
 export function currentTabSelectionEpoch(tabId: string): number {
 	return tabSelectionEpochs.get(tabId) ?? 0;
 }
@@ -303,12 +320,8 @@ async function applyTabAccountSelectionInner(
 	const maybeSnapshotHistory = async (): Promise<
 		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
 	> => {
-		// R11 P1-5 / R13: Every state but `waiting` is read or refused by `snapshotHistoryForSwitch` (asleep, error,
-		// starting, ...): a tab's conversation is never skipped.
-		if (wasNeedsAccount || sidecar.status === "waiting" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
-			return { ok: true, history: [] };
-		}
-		const snap = await sidecar.snapshotHistoryForSwitch();
+		if (wasNeedsAccount) return { ok: true, history: [] };
+		const snap = await readHistoryForSwitch(sidecar);
 		if (!isCurrentEpoch()) return { ok: false, error: "Tab selection superseded" };
 		return snap;
 	};
@@ -478,13 +491,11 @@ export function applyTabBackend(
 		let initialHistory: Array<{ role: string; content: string }> = [];
 		// R12 P1-5: As in `applyTabAccountSelection`, an asleep tab is woken and read (the snapshot wakes it), or the
 		// switch is refused: its session is never switched away unread.
-		if (sidecar.status !== "waiting" && typeof sidecar.snapshotHistoryForSwitch === "function") {
-			const snap = await sidecar.snapshotHistoryForSwitch();
-			if (!snap.ok || !isCurrentEpoch()) return false;
-			initialHistory = snap.history;
-			if (initialHistory.length > 0) {
-				sidecar.setPendingInitialHistory?.(initialHistory);
-			}
+		const snap = await readHistoryForSwitch(sidecar);
+		if (!snap.ok || !isCurrentEpoch()) return false;
+		initialHistory = snap.history;
+		if (initialHistory.length > 0) {
+			sidecar.setPendingInitialHistory?.(initialHistory);
 		}
 		let switched: boolean | "unchanged";
 		try {

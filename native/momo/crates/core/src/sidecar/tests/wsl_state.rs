@@ -346,7 +346,10 @@ async fn admitted_candidate(mode: &str) -> Rig {
     let mut open = rig.open_params(seq, no_queue());
     open["cwd"] = json!(registration.cwd);
     open["wslProject"] = project.clone();
-    if mode == "ok-slow-reject" || mode == "ok-slow-success" {
+    if matches!(
+        mode,
+        "ok-local-input" | "ok-lost-ack" | "ok-slow-reject" | "ok-slow-success"
+    ) {
         open["initialHistory"] = json!([{"role":"user","content":"history R13"}]);
     }
     let _open = rig.post("sidecar.open", open);
@@ -550,5 +553,56 @@ async fn codex_r13_guest_that_completed_after_the_caller_left_consumes_the_hando
     assert!(
         !snapshot.to_string().contains("history R13"),
         "staged after actual completion: {snapshot}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_r14_guest_that_completed_then_exited_before_the_answer_consumes_the_handoff() {
+    // R14-8 (reviewer fixture): the guest wrote the answer and agent_end, then exited before the prompt's answer.
+    // The turn evidence decides "ran": the verified transcript has the answer and A is not staged again.
+    let mut rig = admitted_candidate("ok-lost-ack").await;
+    rig.status("ready").await;
+    let res = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"prompt","message":"fixture question"}}),
+        )
+        .await;
+    assert!(res.is_err());
+    rig.status("error").await;
+    let page = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_transcript_page","fromEnd":true}}),
+        )
+        .await
+        .unwrap();
+    assert!(page.to_string().contains("fixture answer"));
+    let snap = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_messages"}}),
+        )
+        .await;
+    finish(rig).await;
+    assert!(!format!("{snap:?}").contains("history R13"), "{snap:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_r14_locally_handled_guest_input_leaves_no_turn_active() {
+    // R14-9 (reviewer fixture): `agentInvoked: false` is no turn: the retry reaches the guest.
+    let mut rig = admitted_candidate("ok-local-input").await;
+    rig.status("ready").await;
+    let prompt = json!({"command":{"type":"prompt","message":"fixture question"}});
+    let _local = rig.tab_call("sidecar.command", prompt.clone()).await;
+    assert!(rig.dir.join("handled-input").exists());
+    let retry = rig.tab_call("sidecar.command", prompt).await;
+    let reached = rig.dir.join("guest-prompted").exists();
+    finish(rig).await;
+    assert!(
+        retry.is_ok() && reached,
+        "retry={retry:?} reached={reached}"
     );
 }

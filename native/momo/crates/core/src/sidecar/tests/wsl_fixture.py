@@ -33,6 +33,10 @@ if op == 'run':
         elif ty == 'get_messages':
             data = {'messages': []}
         elif ty == 'prompt':
+            if mode == 'ok-local-input' and not Path('handled-input').exists():
+                Path('handled-input').touch()
+                emit({'type': 'response', 'command': ty, 'id': req['id'], 'success': True, 'data': {'agentInvoked': False}})
+                continue
             if mode in ['ok-slow-reject', 'ok-slow-success']:
                 import time
                 Path('guest-read-r13').touch()
@@ -52,6 +56,10 @@ if op == 'run':
             emit({'type': 'host_tool_call', 'toolName': 'momo_session_send', 'id': 'deny', 'arguments': {'path': 'DO-NOT-FORWARD'}})
             emit({'type': 'message_end', 'message': msg})
             emit({'type': 'agent_end', 'messages': [msg]})
+        if mode == 'ok-lost-ack' and ty == 'prompt':
+            import time
+            time.sleep(.25)
+            sys.exit(0)
         emit({'type': 'response', 'command': ty, 'id': req['id'], 'success': True, 'data': data})
 elif op == 'bridge':
     print('OK', flush=True)
