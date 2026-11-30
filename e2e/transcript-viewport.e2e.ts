@@ -349,3 +349,21 @@ test("a gesture a nested scroller can still take, a zoom, or a key in a field ne
 		await context.close();
 	}
 });
+
+test("Jump to latest waits until the latest output is out of reach, not for the first pixel off the end", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		const pill = page.locator("[data-jump-to-latest]");
+		await page.locator(".omp-transcript-scroll").hover();
+		await page.mouse.wheel(0, -24);
+		await page.waitForTimeout(300);
+		expect(await fromEnd(page)).toBeGreaterThan(0);
+		await expect(pill).toHaveAttribute("aria-hidden", "true");
+		await page.mouse.wheel(0, -600);
+		await page.waitForTimeout(300);
+		await expect(pill).not.toHaveAttribute("aria-hidden", "true");
+	} finally {
+		await context.close();
+	}
+});

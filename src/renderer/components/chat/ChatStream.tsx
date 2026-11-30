@@ -119,6 +119,9 @@ const SelectionQuotePopover = lazy(() => import("./SelectionQuotePopover"));
 /** A bot's Slack thread chat's mirror bar (`bots/SlackThreadBar.tsx`), loaded only in a bot's chat. */
 const SlackThreadBar = lazy(() => import("../bots/SlackThreadBar"));
 
+/** How close the latest output may sit below the view before "Jump to latest" is offered (Orca's 48 px). */
+const LATEST_NEARBY_PX = 48;
+
 // TanStack's end check needs one CSS pixel for fractional scrollTop rounding.
 // User intent is enforced separately by switching away from end anchoring.
 const LIVE_EDGE_THRESHOLD_PX = 1;
@@ -229,6 +232,8 @@ function SessionTranscript() {
 	);
 	const [pinned, setPinned] = useState(restoreView?.pinned ?? true);
 	const [visibleRowIndex, setVisibleRowIndex] = useState(Number.MAX_SAFE_INTEGER);
+	// The latest output is still within reach below the view: no "Jump to latest" yet (Orca's `shouldShowJumpToLatest`).
+	const [latestNearby, setLatestNearby] = useState(true);
 	// Virtualizer measurements and programmatic scrollToIndex both emit scroll
 	// events. Only an actual wheel/touch/scrollbar/keyboard gesture may unpin the
 	// transcript; otherwise a session hydrate can mistake its own layout shift
@@ -439,6 +444,8 @@ function SessionTranscript() {
 					clientHeight: instance.scrollRect?.height ?? 0,
 				});
 				setVisibleRowIndex(current => (current === next ? current : next));
+				const nearby = size - (instance.scrollOffset ?? 0) - (instance.scrollRect?.height ?? 0) <= LATEST_NEARBY_PX;
+				setLatestNearby(current => (current === nearby ? current : nearby));
 			}
 			// A row measured taller (streamed text): pin in this same frame. The
 			// canvas observer below only sees the growth once React re-renders the
@@ -1374,7 +1381,7 @@ function SessionTranscript() {
 				<ChatJumpPill
 					className="bottom-5"
 					onClick={jumpToLatest}
-					pinned={pinned}
+					pinned={pinned || latestNearby}
 					streaming={isStreaming}
 					unreadCount={unreadWhileUnpinned}
 				/>
