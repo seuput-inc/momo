@@ -100,10 +100,11 @@ export function idleChunk<P extends object>(
 			loaded = component;
 		});
 	const Lazy = lazyChunk(() => preload().then(() => ({ default: loaded as ComponentType<P> })));
-	const Component = (props: P) =>
+	// Called once at module level per chunk (as `lazyChunk` is), so the view keeps one identity for every render.
+	const render = (props: P) =>
 		loaded
 			? createElement(loaded, props)
 			: createElement(Suspense, { fallback: fallback(props) }, createElement(Lazy as ComponentType<P>, props));
 	if (typeof window !== "undefined") whenIdle(() => void preload().catch(() => {}), 2000);
-	return { Component, preload };
+	return { Component: render, preload };
 }
