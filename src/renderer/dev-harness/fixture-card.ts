@@ -36,11 +36,14 @@ export function cardTurnMessages(base: number, variant: CardVariant): Record<str
 			timestamp: tick(),
 		},
 	];
+	// `&longdiff=1`: 120 added lines, the first 2,400 characters long (the phone-width diff captures).
+	const longDiff = typeof location !== "undefined" && new URLSearchParams(location.search).has("longdiff");
 	const diff = [
-		"@@ -1,4 +1,38 @@",
+		longDiff ? "@@ -1,4 +1,124 @@" : "@@ -1,4 +1,38 @@",
 		" export const workspace = {",
 		"-  ready: true,",
-		...Array.from({ length: 35 }, (_, i) => `+  check${i + 1}: true,`),
+		...(longDiff ? [`+  const message = "${"x".repeat(2400)}";`] : []),
+		...Array.from({ length: longDiff ? 119 : 35 }, (_, i) => `+  check${i + 1}: true,`),
 		" };",
 	].join("\n");
 	if (variant === "one") {
