@@ -4,25 +4,28 @@
  * that work and notes on rows that are not shown. The field keeps focus; a row is taken on mouse down, and the
  * pointer moves the highlight like the history search's (one highlight, never a hover beside a selection).
  */
-import { Cpu, FileCode2, GitPullRequest, Smile, Sparkles, Terminal } from "lucide-react";
-import { memo, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Bot, Cpu, FileCode2, GitPullRequest, MessagesSquare, Smile, Sparkles, Terminal } from "lucide-react";
+import { Fragment, memo, type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { currentShellMode, useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Kbd, OptionRow, useHeldOverlay } from "../../common";
-import type { CompletionItem, CompletionMenu } from "./use-completion-menu";
+import type { CompletionGroup, CompletionItem, CompletionMenu } from "./use-completion-menu";
 
-const SOURCE_META: Record<CompletionMenu["source"], { icon: typeof Terminal; tag: string }> = {
-	mention: { icon: FileCode2, tag: "@" },
-	command: { icon: Terminal, tag: "/" },
-	"slash-arg": { icon: Terminal, tag: "/" },
-	skill: { icon: Sparkles, tag: "$" },
-	model: { icon: Cpu, tag: "^" },
-	"github-ref": { icon: GitPullRequest, tag: "#" },
-	emoji: { icon: Smile, tag: ":" },
+const SOURCE_META: Record<CompletionMenu["source"], { icon: typeof Terminal; group: CompletionGroup }> = {
+	mention: { icon: FileCode2, group: "files" },
+	command: { icon: Terminal, group: "commands" },
+	"slash-arg": { icon: Terminal, group: "commands" },
+	skill: { icon: Sparkles, group: "skills" },
+	model: { icon: Cpu, group: "models" },
+	"github-ref": { icon: GitPullRequest, group: "references" },
+	emoji: { icon: Smile, group: "emoji" },
 };
 
-/** The label with the spans the query matched set in the accent colour (the history search's `<mark>` look). */
+/** A group's own icon where it is not the menu's (a bot or a session among the `@` files). */
+const GROUP_ICON: Partial<Record<CompletionGroup, typeof Terminal>> = { bots: Bot, sessions: MessagesSquare };
+
+/** The label with the spans the query matched set bold in the text colour (Orca's mention highlight). */
 function HighlightedLabel({ label, ranges }: { label: string; ranges: readonly [number, number][] | undefined }) {
 	if (!ranges || ranges.length === 0) return <>{label}</>;
 	const parts: Array<{ text: string; mark: boolean }> = [];
@@ -37,7 +40,7 @@ function HighlightedLabel({ label, ranges }: { label: string; ranges: readonly [
 		<>
 			{parts.map((part, index) =>
 				part.mark ? (
-					<mark className="bg-transparent font-semibold text-(--sc-accent)" key={index}>
+					<mark className="bg-transparent font-semibold text-(--sc-text)" key={index}>
 						{part.text}
 					</mark>
 				) : (
@@ -107,14 +110,13 @@ export const CompletionList = memo(function CompletionList({
 	if (!menu) return null;
 	const footer = menu.footer;
 	const meta = SOURCE_META[menu.source] ?? SOURCE_META.command;
-	const SourceIcon = meta.icon;
 	const shownCount = menu.items.length;
 	const totalCount = menu.total ?? shownCount;
 	return (
 		<div
 			aria-hidden={closing || undefined}
 			className={cx(
-				"absolute bottom-full left-0 z-(--sc-z-popover) mb-2 flex max-h-[60vh] w-[min(480px,100%)] flex-col overflow-hidden rounded-(--sc-radius-xl) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_left]",
+				"absolute bottom-full left-0 z-(--sc-z-popover) mb-1 flex max-h-[60vh] w-full flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) shadow-(--sc-shadow-md) [--omp-pop-origin:bottom_left]",
 				closing ? "omp-pop-out" : "omp-pop-in",
 			)}
 			data-completion-menu={menu.source}
@@ -123,75 +125,83 @@ export const CompletionList = memo(function CompletionList({
 			style={room === null ? undefined : { maxHeight: room }}
 		>
 			<div
-				className="flex shrink-0 items-center justify-between gap-2 border-b border-(--sc-divider) bg-(--sc-surface-1) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
-				data-completion-header
-			>
-				<span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-(--sc-text-secondary)">
-					<SourceIcon aria-hidden className="size-3.5 shrink-0 text-(--sc-accent)" />
-					<span className="truncate">{t("input.completion.label")}</span>
-					<span className="rounded-(--sc-radius-xs) border border-(--sc-border-subtle) bg-(--sc-elevated) px-1 font-mono text-sc-xs text-(--sc-text-muted)">
-						{meta.tag}
-					</span>
-				</span>
-				<span className="shrink-0 font-mono text-sc-xs text-(--sc-text-subtle) tabular-nums">
-					{totalCount > shownCount ? `${shownCount} / ${totalCount}` : shownCount}
-				</span>
-			</div>
-			<div
 				aria-label={t("input.completion.label")}
-				className="min-h-0 flex-1 overflow-y-auto p-1.5"
+				className="min-h-0 flex-1 overflow-y-auto p-1"
 				id={menuId}
 				role="listbox"
 			>
-				{menu.items.map((item, index) => (
-					<OptionRow
-						pointerMoves
-						active={index === menu.index}
-						// The name is the label; the description reads once, as the option's description.
-						aria-label={item.label}
-						aria-description={item.description ? item.description.replace(/\s+/g, " ").trim() : undefined}
-						id={`${menuId}-${index}`}
-						key={`${menu.source}:${item.label}`}
-						size="sm"
-						onMouseDown={event => {
-							event.preventDefault();
-							onPick(item);
-						}}
-						onMouseMove={() => {
-							if (index !== menu.index) onHover(index);
-						}}
-						title={
-							item.description ? `${item.label}\n${item.description.replace(/\s+/g, " ").trim()}` : item.label
-						}
-						className="items-center gap-2 rounded-(--sc-radius-md)"
-					>
-						<SourceIcon
-							aria-hidden
-							className={cx(
-								"size-3.5 shrink-0",
-								index === menu.index ? "text-(--sc-accent)" : "text-(--sc-text-subtle)",
+				{menu.items.map((item, index) => {
+					const group = item.group ?? meta.group;
+					const heading = index === 0 || (menu.items[index - 1]?.group ?? meta.group) !== group;
+					const RowIcon = GROUP_ICON[group] ?? meta.icon;
+					const active = index === menu.index;
+					return (
+						<Fragment key={`${menu.source}:${item.label}:${index}`}>
+							{heading && (
+								// Orca's picker group heading; the first one also says how many rows the menu holds.
+								<div
+									className="flex items-baseline justify-between gap-2 px-2 pt-1.5 pb-1 text-sc-2xs font-semibold tracking-[0.05em] text-(--sc-text-muted) uppercase"
+									data-completion-header={index === 0 ? "" : undefined}
+									data-completion-group={group}
+									role="presentation"
+								>
+									<span className="truncate">{t(`input.completion.group.${group}`)}</span>
+									{index === 0 && (
+										<span className="shrink-0 font-mono tracking-normal text-(--sc-text-subtle) tabular-nums normal-case">
+											{totalCount > shownCount ? `${shownCount} / ${totalCount}` : shownCount}
+										</span>
+									)}
+								</div>
 							)}
-						/>
-						<span
-							className={cx(
-								"min-w-0 truncate font-mono text-sc-sm font-medium text-(--sc-text)",
-								item.description ? "max-w-[55%] shrink-0" : "flex-1",
-							)}
-						>
-							<HighlightedLabel label={item.label} ranges={item.highlights} />
-						</span>
-						{item.description && (
-							<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text-muted)">
-								{item.description}
-							</span>
-						)}
-						{item.hint && (
-							<span className="ml-auto shrink-0 rounded-(--sc-radius-xs) bg-(--sc-surface-2) px-1.5 py-px font-mono text-sc-xs text-(--sc-text-subtle)">
-								{item.hint}
-							</span>
-						)}
-					</OptionRow>
-				))}
+							<OptionRow
+								pointerMoves
+								active={active}
+								// The name is the label; the description reads once, as the option's description.
+								aria-label={item.label}
+								aria-description={item.description ? item.description.replace(/\s+/g, " ").trim() : undefined}
+								id={`${menuId}-${index}`}
+								size="sm"
+								onMouseDown={event => {
+									event.preventDefault();
+									onPick(item);
+								}}
+								onMouseMove={() => {
+									if (index !== menu.index) onHover(index);
+								}}
+								title={
+									item.description
+										? `${item.label}\n${item.description.replace(/\s+/g, " ").trim()}`
+										: item.label
+								}
+								className="min-h-8 items-start gap-2 px-2 py-1.5"
+							>
+								<RowIcon
+									aria-hidden
+									className={cx(
+										"mt-0.5 size-3.5 shrink-0",
+										active ? "text-(--sc-text-secondary)" : "text-(--sc-text-subtle)",
+									)}
+								/>
+								{/* Orca's command row: the name in code type, its description on the line under it. */}
+								<span className="min-w-0 flex-1">
+									<span className="block truncate font-mono text-sc-sm font-medium text-(--sc-text)">
+										<HighlightedLabel label={item.label} ranges={item.highlights} />
+									</span>
+									{item.description && (
+										<span className="block truncate text-sc-xs text-(--sc-text-muted)">
+											{item.description}
+										</span>
+									)}
+								</span>
+								{item.hint && (
+									<span className="ml-auto shrink-0 pt-0.5 font-mono text-sc-2xs text-(--sc-text-subtle)">
+										{item.hint}
+									</span>
+								)}
+							</OptionRow>
+						</Fragment>
+					);
+				})}
 			</div>
 			{footer && (!touch || footer.notes.length > 0) && (
 				<div

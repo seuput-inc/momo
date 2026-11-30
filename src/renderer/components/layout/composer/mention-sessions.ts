@@ -41,6 +41,7 @@ export function sessionMentionItems(
 			value: sessionMentionText(session),
 			label: session.title,
 			description: session.child ? labels.child : labels.session,
+			group: "sessions",
 			highlights: needle ? [[at, at + needle.length]] : [],
 		});
 		if (items.length >= SESSION_MENTION_LIMIT) break;
@@ -95,6 +96,7 @@ export function botMentionItems(query: string, labels: { paused: string; bot: st
 			value: `bot “${bot.name}” (bot:${bot.name}) `,
 			label: bot.name,
 			description: bot.paused ? labels.paused : (bot.specialty ?? labels.bot),
+			group: "bots",
 			highlights: needle && at >= 0 ? [[at, at + needle.length]] : [],
 		});
 		if (items.length >= BOT_MENTION_LIMIT) break;

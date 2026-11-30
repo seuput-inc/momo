@@ -355,6 +355,15 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/dialogs/prompt/QuestionCard.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions)",
 		[`${ORCA_NC}/prompts/use-native-chat-question-keys.ts`],
 	],
+	[
+		"src/renderer/components/layout/composer/CompletionList.tsx (the / and @ menus: group headings, two-line rows, matches in bold text)",
+		[
+			`${ORCA_NC}/NativeChatPickerGroupHeading.tsx`,
+			`${ORCA_NC}/NativeChatMentionOption.tsx`,
+			`${ORCA_NC}/composer/pickers/NativeChatPickerParts.tsx`,
+			`${ORCA_NC}/composer/pickers/NativeChatAutocompleteMenus.tsx`,
+		],
+	],
 ];
 
 const MIT_TEXT = [

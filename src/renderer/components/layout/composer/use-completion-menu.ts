@@ -48,7 +48,12 @@ export interface CompletionItem {
 	hint?: string;
 	/** `[start, end)` UTF-16 spans of `label` the typed query matched, for the row to highlight. */
 	highlights?: [number, number][];
+	/** The group the row sits under (Orca's picker group headings); unset, the menu's own kind names it. */
+	group?: CompletionGroup;
 }
+
+/** The headings the `/` and `@` menus group their rows under. */
+export type CompletionGroup = "commands" | "skills" | "files" | "sessions" | "bots" | "models" | "emoji" | "references";
 
 /** What a menu says under its rows: the keys that work in it, and notes on rows that are not shown. */
 export interface CompletionFooter {
