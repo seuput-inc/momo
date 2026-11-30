@@ -81,6 +81,7 @@ struct PendingCliLogin {
     owner_key: String,
     staging_dir: Option<PathBuf>,
     account_dir: PathBuf,
+    fresh_account: bool,
     cancel_tx: Option<oneshot::Sender<()>>,
     exit_rx: watch::Receiver<bool>,
     auth_url: Arc<StdMutex<Option<String>>>,
@@ -280,7 +281,55 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
             | "GOOGLE_APPLICATION_CREDENTIALS"
             | "AWS_SHARED_CREDENTIALS_FILE"
             | "AWS_CONFIG_FILE"
+            | "AWS_SSO_CACHE_DIR"
     )
+}
+
+/// Scans an isolated AWS config/credentials file (if present) and rejects unisolatable AWS SSO
+/// directives (`sso_session`, `sso_start_url`, `sso_account_id`, `sso_role_name`, `[sso-session]`)
+/// because AWS SDKs resolve `~/.aws/sso/cache` via `HOME`/`USERPROFILE` even when `AWS_CONFIG_FILE`
+/// is pinned inside the account directory.
+fn validate_isolated_aws_config_file(path: &Path) -> Result<(), String> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(format!(
+                "failed to inspect isolated AWS config `{}`: {err}",
+                path.display()
+            ));
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("[sso-session") {
+            return Err(
+                "isolated AWS config contains unisolatable `[sso-session]` directive".to_owned(),
+            );
+        }
+        if let Some((key, _)) = lower.split_once('=') {
+            let key = key.trim();
+            if matches!(
+                key,
+                "sso_session"
+                    | "sso_start_url"
+                    | "sso_account_id"
+                    | "sso_role_name"
+                    | "sso_region"
+                    | "sso_registration_scopes"
+            ) {
+                return Err(format!(
+                    "isolated AWS config contains unisolatable AWS SSO directive `{key}`"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validates a single isolated environment variable entry fail-closed.
@@ -443,6 +492,18 @@ impl AccountRegistry {
         account_id: Option<&str>,
         models: Vec<AccountModelDescriptor>,
     ) -> Result<bool, String> {
+        let (_matched, updated) = self.sync_omp_models_for_account_detailed(account_id, models)?;
+        Ok(updated)
+    }
+
+    /// Like [`Self::sync_omp_models_for_account`], but returns `(matched_account, updated)` so RPC
+    /// callers can distinguish "no matching OMP account existed" (`matched == false`) from
+    /// "matching account already had the same cached catalog" (`matched == true, updated == false`).
+    pub fn sync_omp_models_for_account_detailed(
+        &self,
+        account_id: Option<&str>,
+        models: Vec<AccountModelDescriptor>,
+    ) -> Result<(bool, bool), String> {
         let normalized: Vec<AccountModelDescriptor> = models
             .into_iter()
             .filter_map(|mut m| {
@@ -497,9 +558,9 @@ impl AccountRegistry {
             })
             .collect();
         if normalized.is_empty() {
-            return Ok(false);
+            return Ok((false, false));
         }
-        let changed = {
+        let (matched, changed) = {
             let mut guard = self
                 .state
                 .lock()
@@ -511,6 +572,7 @@ impl AccountRegistry {
                 .iter()
                 .filter(|acct| acct.backend == BackendId::Omp)
                 .count();
+            let mut matched = false;
             let mut updated = false;
             for acct in &mut next_doc.accounts {
                 if acct.backend != BackendId::Omp {
@@ -529,10 +591,13 @@ impl AccountRegistry {
                             )
                     }
                 };
-                if matches_target && acct.cached_models != normalized {
-                    acct.cached_models = normalized.clone();
-                    acct.updated_at_ms = now_unix_ms();
-                    updated = true;
+                if matches_target {
+                    matched = true;
+                    if acct.cached_models != normalized {
+                        acct.cached_models = normalized.clone();
+                        acct.updated_at_ms = now_unix_ms();
+                        updated = true;
+                    }
                 }
             }
             if updated {
@@ -541,12 +606,12 @@ impl AccountRegistry {
                 guard.accounts_doc = next_doc;
                 guard.accounts_sanitization_dirty = false;
             }
-            updated
+            (matched, updated)
         };
         if changed {
             super::ipc::notify_accounts_changed(self, None, None);
         }
-        Ok(changed)
+        Ok((matched, changed))
     }
 
     pub fn pending_cleanup_file(&self) -> PathBuf {
@@ -628,6 +693,28 @@ impl AccountRegistry {
             return 0;
         };
         self.sweep_pending_cleanups_with_active(&doc.accounts)
+    }
+
+    /// Returns `true` if `accounts-pending-cleanup.json` still holds an unfinished cleanup
+    /// tombstone for `account_id` (or if the queue file exists and cannot be read/parsed).
+    fn has_pending_cleanup_for(&self, account_id: &str) -> bool {
+        let _lock = self
+            .cleanup_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.pending_cleanup_file();
+        if !path.exists() {
+            return false;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            return true;
+        };
+        let Ok(items) = serde_json::from_slice::<Vec<PendingAccountCleanup>>(&bytes) else {
+            return true;
+        };
+        items
+            .iter()
+            .any(|item| item.account_id.as_deref() == Some(account_id))
     }
 
     fn sweep_pending_cleanups_with_active(&self, active_accounts: &[StoredAccount]) -> usize {
@@ -1081,14 +1168,27 @@ impl AccountRegistry {
         let mut isolated_env = BTreeMap::new();
         let pin_isolated_aws =
             |env: &mut BTreeMap<String, String>, dir: &Path| -> Result<(), String> {
-                // R8 P1-7: Pin AWS Bedrock credential/config paths inside the isolated account directory
-                // and disable EC2 IMDS so isolated OMP/CLI sessions NEVER read host `~/.aws/*` profiles.
-                let aws_creds = dir.join("aws-credentials").to_string_lossy().into_owned();
-                let aws_cfg = dir.join("aws-config").to_string_lossy().into_owned();
+                // R8 P1-7 & R9 P1-9/P1-10: Verify no symlink escape on every pinned AWS leaf file
+                // inside the isolated account directory, reject unisolatable AWS SSO directives
+                // that would fall back to host `~/.aws/sso/cache`, pin `AWS_SSO_CACHE_DIR`, and
+                // disable EC2 IMDS so isolated OMP/CLI sessions NEVER read host `~/.aws/*` profiles.
+                let aws_creds_path = dir.join("aws-credentials");
+                let aws_cfg_path = dir.join("aws-config");
+                let aws_sso_cache_path = dir.join("aws-sso-cache");
+                verify_no_symlink_escape(&self.user_data, &aws_creds_path)?;
+                verify_no_symlink_escape(&self.user_data, &aws_cfg_path)?;
+                verify_no_symlink_escape(&self.user_data, &aws_sso_cache_path)?;
+                validate_isolated_aws_config_file(&aws_cfg_path)?;
+                validate_isolated_aws_config_file(&aws_creds_path)?;
+                let aws_creds = aws_creds_path.to_string_lossy().into_owned();
+                let aws_cfg = aws_cfg_path.to_string_lossy().into_owned();
+                let aws_sso_cache = aws_sso_cache_path.to_string_lossy().into_owned();
                 validate_isolated_env_entry("AWS_SHARED_CREDENTIALS_FILE", &aws_creds)?;
                 validate_isolated_env_entry("AWS_CONFIG_FILE", &aws_cfg)?;
+                validate_isolated_env_entry("AWS_SSO_CACHE_DIR", &aws_sso_cache)?;
                 env.insert("AWS_SHARED_CREDENTIALS_FILE".to_owned(), aws_creds);
                 env.insert("AWS_CONFIG_FILE".to_owned(), aws_cfg);
+                env.insert("AWS_SSO_CACHE_DIR".to_owned(), aws_sso_cache);
                 env.insert("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned());
                 Ok(())
             };
@@ -1190,6 +1290,7 @@ impl AccountRegistry {
                 PendingCliLogin {
                     account_id: account_id.to_owned(),
                     owner_key: owner_key.to_owned(),
+                    fresh_account: true,
                     account_dir,
                     staging_dir,
                     cancel_tx: Some(cancel_tx),
@@ -1558,6 +1659,7 @@ impl AccountRegistry {
                         PendingCliLogin {
                             account_id: account_id.clone(),
                             owner_key: owner_key.clone(),
+                            fresh_account: true,
                             staging_dir: staging_dir.clone(),
                             account_dir: isolated_dir.clone(),
                             cancel_tx: Some(cancel_tx),
@@ -1657,32 +1759,40 @@ impl AccountRegistry {
                         {
                             cleanup_succeeded = false;
                         }
-                        // R6 P2-14: Even if `add_cli_cancel` previously timed out waiting for reap,
-                        // once the cancelled child finally exits, clean up the unauthenticated
-                        // account record + isolated dir and record a terminal status!
-                        let should_cleanup =
-                            registry.get_account(&bg_account_id).is_some_and(|a| {
-                                a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready
-                            });
-                        if should_cleanup {
-                            // R7 P1-11 & R8 P2-15: Check metadata removal result BEFORE touching the
-                            // profile dir; if metadata or dir removal fails, keep `bg_login_id` in
-                            // `pending_logins` so a subsequent `add_cli_cancel` retry can complete it!
-                            let rm = registry.remove(&bg_account_id);
-                            if !rm.ok {
-                                cleanup_succeeded = false;
-                                eprintln!(
-                                    "[accounts] cancel cleanup deferred for `{bg_account_id}`: {}",
-                                    rm.error
-                                        .as_deref()
-                                        .unwrap_or("failed to remove account metadata")
-                                );
-                            } else if registry.get_account(&bg_account_id).is_none()
-                                && verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok()
-                                && bg_dir.exists()
-                                && fs::remove_dir_all(&bg_dir).is_err()
+                        // R6 P2-14 & R9 P2-14: Even if `add_cli_cancel` previously timed out waiting
+                        // for reap OR already removed metadata on an earlier attempt whose profile
+                        // directory / pending-cleanup tombstone failed to clear, clean up both the
+                        // unauthenticated account record and any residual isolated directory /
+                        // tombstone before dropping `bg_login_id`.
+                        {
+                            if let Some(acct) = registry.get_account(&bg_account_id)
+                                && acct.last_verified_at_ms.is_none()
+                                && acct.status != AccountStatus::Ready
                             {
-                                cleanup_succeeded = false;
+                                // R7 P1-11 & R8 P2-15: Check metadata removal result BEFORE touching
+                                // the profile dir; if metadata or dir removal fails, keep `bg_login_id`
+                                // in `pending_logins` so a subsequent `add_cli_cancel` retry can complete it!
+                                let rm = registry.remove(&bg_account_id);
+                                if !rm.ok {
+                                    cleanup_succeeded = false;
+                                    eprintln!(
+                                        "[accounts] cancel cleanup deferred for `{bg_account_id}`: {}",
+                                        rm.error
+                                            .as_deref()
+                                            .unwrap_or("failed to remove account metadata")
+                                    );
+                                }
+                            }
+                            if cleanup_succeeded && registry.get_account(&bg_account_id).is_none() {
+                                if verify_no_symlink_escape(&registry.user_data, &bg_dir).is_err()
+                                    || (bg_dir.exists() && fs::remove_dir_all(&bg_dir).is_err())
+                                {
+                                    cleanup_succeeded = false;
+                                }
+                                let _ = registry.sweep_pending_cleanups();
+                                if registry.has_pending_cleanup_for(&bg_account_id) {
+                                    cleanup_succeeded = false;
+                                }
                             }
                         }
                         if cleanup_succeeded {
@@ -1870,7 +1980,7 @@ impl AccountRegistry {
     ) -> AddCliCancelResponse {
         // R5 P2-13: Keep the entry in `pending_logins` (marked `cancelling = true`) while waiting
         // for child reap so concurrent `cli_login_status` polls NEVER receive a spurious `not_found`!
-        let (cancel_tx, mut exit_rx, account_id, staging_dir, account_dir) = {
+        let (cancel_tx, mut exit_rx, account_id, staging_dir, account_dir, fresh_account) = {
             let mut map = self
                 .pending_logins
                 .lock()
@@ -1888,6 +1998,7 @@ impl AccountRegistry {
                 entry.account_id.clone(),
                 entry.staging_dir.clone(),
                 entry.account_dir.clone(),
+                entry.fresh_account,
             )
         };
         if let Some(tx) = cancel_tx {
@@ -1950,38 +2061,54 @@ impl AccountRegistry {
                 };
             }
         }
-        // If this account was freshly created and never completed auth, clean up its unverified record.
-        let should_cleanup = self
-            .get_account(&account_id)
-            .is_some_and(|a| a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready);
-        if should_cleanup {
-            let rm = self.remove(&account_id);
-            if !rm.ok {
-                clear_cancelling();
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: rm
-                        .error
-                        .or_else(|| Some("failed to remove unverified account".to_owned())),
-                };
-            }
-            if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
-                clear_cancelling();
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: Some(err),
-                };
-            }
-            if account_dir.exists()
-                && let Err(err) = fs::remove_dir_all(&account_dir)
+        // R9 P2-14: If this account was freshly created and never completed auth, clean up its
+        // unverified record AND any residual profile directory or pending-cleanup tombstone
+        // (including on retry after metadata was already removed on an earlier failed attempt!).
+        if fresh_account {
+            if let Some(acct) = self.get_account(&account_id)
+                && acct.last_verified_at_ms.is_none()
+                && acct.status != AccountStatus::Ready
             {
-                clear_cancelling();
-                return AddCliCancelResponse {
-                    ok: false,
-                    error: Some(format!(
-                        "failed to remove unverified account directory: {err}"
-                    )),
-                };
+                let rm = self.remove(&account_id);
+                if !rm.ok {
+                    clear_cancelling();
+                    return AddCliCancelResponse {
+                        ok: false,
+                        error: rm
+                            .error
+                            .or_else(|| Some("failed to remove unverified account".to_owned())),
+                    };
+                }
+            }
+            if self.get_account(&account_id).is_none() {
+                if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
+                    clear_cancelling();
+                    return AddCliCancelResponse {
+                        ok: false,
+                        error: Some(err),
+                    };
+                }
+                if account_dir.exists()
+                    && let Err(err) = fs::remove_dir_all(&account_dir)
+                {
+                    clear_cancelling();
+                    return AddCliCancelResponse {
+                        ok: false,
+                        error: Some(format!(
+                            "failed to remove unverified account directory: {err}"
+                        )),
+                    };
+                }
+                let _ = self.sweep_pending_cleanups();
+                if self.has_pending_cleanup_for(&account_id) {
+                    clear_cancelling();
+                    return AddCliCancelResponse {
+                        ok: false,
+                        error: Some(format!(
+                            "deferred cleanup for unverified account `{account_id}` is still pending"
+                        )),
+                    };
+                }
             }
         }
         // Cleanup succeeded: now remove `login_id` from `pending_logins` and record terminal status.

@@ -1555,7 +1555,7 @@ pub struct DirectApiAdapter {
     transport: Arc<dyn SseTransport>,
     journal_store: Option<Arc<JournalStore>>,
     approval_callback: Option<ApprovalCallback>,
-    sessions: Arc<StdMutex<HashMap<String, Arc<DirectSessionRuntime>>>>,
+    sessions: Arc<StdMutex<HashMap<u64, Arc<DirectSessionRuntime>>>>,
 }
 
 impl fmt::Debug for DirectApiAdapter {
@@ -1638,8 +1638,10 @@ impl DirectApiAdapter {
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(session_id)
-            .cloned()?;
+            .iter()
+            .filter(|(_, rt)| rt.spec.session_id == session_id)
+            .max_by_key(|(id, _)| **id)
+            .map(|(_, rt)| Arc::clone(rt))?;
         Some(
             rt.history
                 .lock()
@@ -1683,11 +1685,11 @@ impl DirectApiAdapter {
             .filter(|k| !k.trim().is_empty()))
     }
 
-    fn lookup_session(&self, session_id: &str) -> Result<Arc<DirectSessionRuntime>, AgentError> {
+    fn lookup_session(&self, instance_id: u64) -> Result<Arc<DirectSessionRuntime>, AgentError> {
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(session_id)
+            .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
                 state: SessionLifecycleState::Stopped,
@@ -1816,10 +1818,12 @@ impl AgentAdapter for DirectApiAdapter {
                 journal_id,
                 next_seq: AtomicU64::new(next_seq),
             });
+            let session =
+                AgentSession::new_tagged(session_id, backend, caps, rx).with_resume_handle(handle);
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session_id.clone(), runtime);
+                .insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -1831,7 +1835,7 @@ impl AgentAdapter for DirectApiAdapter {
                 ))
                 .await;
 
-            Ok(AgentSession::new_tagged(session_id, backend, caps, rx).with_resume_handle(handle))
+            Ok(session)
         })
     }
 
@@ -1840,7 +1844,7 @@ impl AgentAdapter for DirectApiAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.id());
+        let runtime = self.lookup_session(session.instance_id());
         let provider = self.provider;
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
@@ -2227,7 +2231,7 @@ impl AgentAdapter for DirectApiAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.id());
+        let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
@@ -2241,7 +2245,7 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.id());
+        let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
@@ -2253,13 +2257,14 @@ impl AgentAdapter for DirectApiAdapter {
         &'a self,
         session: &'a mut AgentSession,
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+        let instance_id = session.instance_id();
         let session_id = session.id().to_owned();
         let backend = self.id();
         let sessions = Arc::clone(&self.sessions);
         let runtime = sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&session_id)
+            .get(&instance_id)
             .cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
@@ -2268,7 +2273,7 @@ impl AgentAdapter for DirectApiAdapter {
                 sessions
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&session_id);
+                    .remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -2311,19 +2316,28 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let history = self.session_history(session.id()).unwrap_or_default();
+        let history = self
+            .lookup_session(session.instance_id())
+            .ok()
+            .map(|rt| {
+                rt.history
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            })
+            .unwrap_or_default();
         Box::pin(
             async move { crate::agent::journal::conversation_messages_to_omp_transcript(history) },
         )
     }
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let session_id = session.id().to_owned();
+        let instance_id = session.instance_id();
         let runtime = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&session_id);
+            .remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();
@@ -3517,5 +3531,40 @@ mod tests {
             matches!(err, AgentError::InvalidSpec { ref message } if message.contains("notes.txt")),
             "expected AgentError::InvalidSpec naming attachment, got: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn codex_r9_stopping_old_session_preserves_same_tab_replacement_session() {
+        let ws = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("sk-ant-r9-p1-1");
+        let mut session_a = adapter
+            .start(SessionSpec::new("shared-tab-id", ws.path()))
+            .await
+            .unwrap();
+        let mut session_b = adapter
+            .start(SessionSpec::new("shared-tab-id", ws.path()))
+            .await
+            .unwrap();
+        assert_ne!(
+            session_a.instance_id(),
+            session_b.instance_id(),
+            "same-tab replacement session must receive a unique instance_id"
+        );
+
+        // Stopping old session A must clean up ONLY A and NEVER remove replacement session B!
+        adapter.stop(&mut session_a).await.unwrap();
+        assert!(
+            adapter.lookup_session(session_a.instance_id()).is_err(),
+            "old session A should be removed after stop"
+        );
+        assert!(
+            adapter.lookup_session(session_b.instance_id()).is_ok(),
+            "replacement session B on same tab_id must stay live after stopping A"
+        );
+
+        adapter.stop(&mut session_b).await.unwrap();
+        assert!(adapter.lookup_session(session_b.instance_id()).is_err());
     }
 }

@@ -5,6 +5,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SESSION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_session_instance_id() -> u64 {
+    NEXT_SESSION_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use tokio::sync::mpsc;
 
@@ -73,6 +80,10 @@ impl AgentEventStream {
 /// Runtime handle representing one live or hibernatable session created by an [`AgentAdapter`].
 #[derive(Debug)]
 pub struct AgentSession {
+    /// R9 P1-1: Globally unique monotonic instance ID distinguishing concurrent/replaced adapter
+    /// runs that share the same logical `session_id` (tab ID), so stopping an older instance A
+    /// NEVER removes a newly attached instance B from the adapter's session map!
+    instance_id: u64,
     session_id: String,
     backend: BackendId,
     capabilities: AgentCapabilities,
@@ -91,6 +102,7 @@ impl AgentSession {
         events: mpsc::Receiver<AgentEvent>,
     ) -> Self {
         Self {
+            instance_id: next_session_instance_id(),
             session_id: session_id.into(),
             backend,
             capabilities,
@@ -109,6 +121,7 @@ impl AgentSession {
         events: mpsc::Receiver<(Option<u64>, AgentEvent)>,
     ) -> Self {
         Self {
+            instance_id: next_session_instance_id(),
             session_id: session_id.into(),
             backend,
             capabilities,
@@ -117,6 +130,10 @@ impl AgentSession {
             resume_handle: None,
             events: Some(AgentEventStream::tagged(events)),
         }
+    }
+
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn with_state(mut self, state: SessionLifecycleState) -> Self {

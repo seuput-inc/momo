@@ -909,7 +909,7 @@ export class SidecarPool {
 							handle.sidecar.applyAccountSelection({
 								accountId: item.accountId,
 								backend: targetBackend,
-								...(typeof item.modelId === "string" && item.modelId ? { model: item.modelId } : {}),
+								model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
 								subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
 							});
 						} else if (typeof item.invalidateAccountId === "string" && item.invalidateAccountId) {
@@ -936,7 +936,7 @@ export class SidecarPool {
 						handle.sidecar.applyAccountSelection({
 							accountId: item.accountId,
 							backend: targetBackend,
-							...(typeof item.modelId === "string" && item.modelId ? { model: item.modelId } : {}),
+							model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
 							subProvider: typeof item.subProvider === "string" ? item.subProvider : null,
 							...(item.isolatedEnv && typeof item.isolatedEnv === "object"
 								? { env: item.isolatedEnv as Record<string, string> }

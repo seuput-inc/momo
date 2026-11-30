@@ -40,6 +40,8 @@ function orchestrationApi() {
 
 let boundOnChanged: NonNullable<ReturnType<typeof orchestrationApi>>["onChanged"] | undefined;
 let unsubscribeOrchestrationSync: (() => void) | null = null;
+const retiredCoreInstances = new Set<string>();
+let coreInstanceEpoch = 0;
 
 function ensureOrchestrationSync(): void {
 	const onChanged = orchestrationApi()?.onChanged;
@@ -79,8 +81,17 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 		applySnapshot: snapshot => {
 			set(state => {
 				const nextInstance = snapshot.coreInstanceId ?? null;
+				// R9 P2-12: Reject any delayed snapshot/response carrying a retired `coreInstanceId`
+				// that was already superseded by a newer Core restart.
+				if (nextInstance && retiredCoreInstances.has(nextInstance)) {
+					return state.loading ? { loading: false } : state;
+				}
 				// R8 P2-13: Reset monotonic revision ceiling when Rust Core restarts with a new `coreInstanceId`.
 				const restarted = Boolean(nextInstance && state.coreInstanceId && nextInstance !== state.coreInstanceId);
+				if (restarted && state.coreInstanceId) {
+					retiredCoreInstances.add(state.coreInstanceId);
+					coreInstanceEpoch += 1;
+				}
 				if (state.loaded && !restarted && snapshot.revision < state.revision) {
 					return state.loading ? { loading: false } : state;
 				}
@@ -105,14 +116,25 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 			if (get().loaded && !force && !get().error) return get().config;
 			const revAtStart = get().revision;
 			const instanceAtStart = get().coreInstanceId;
+			const instanceEpochAtStart = coreInstanceEpoch;
 			set({ loading: true, error: null });
 			try {
 				const res = await api.get();
 				const current = get();
-				const restarted = Boolean(
-					res.coreInstanceId && current.coreInstanceId && res.coreInstanceId !== current.coreInstanceId,
-				);
-				const sameInstance = !res.coreInstanceId || !instanceAtStart || res.coreInstanceId === instanceAtStart;
+				const resInstance = res.coreInstanceId ?? null;
+				if (resInstance && retiredCoreInstances.has(resInstance)) {
+					set({ loading: false });
+					return current.config;
+				}
+				if (
+					coreInstanceEpoch !== instanceEpochAtStart &&
+					(!resInstance || resInstance !== current.coreInstanceId)
+				) {
+					set({ loading: false });
+					return current.config;
+				}
+				const restarted = Boolean(resInstance && current.coreInstanceId && resInstance !== current.coreInstanceId);
+				const sameInstance = !resInstance || !instanceAtStart || resInstance === instanceAtStart;
 				if (
 					!restarted &&
 					((current.loaded && res.revision < current.revision) ||
@@ -140,6 +162,8 @@ export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) 
 			unsubscribeOrchestrationSync?.();
 			unsubscribeOrchestrationSync = null;
 			boundOnChanged = undefined;
+			retiredCoreInstances.clear();
+			coreInstanceEpoch = 0;
 			set({
 				config: emptyOrchestrationConfig(),
 				revision: 0,

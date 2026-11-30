@@ -254,6 +254,7 @@ import { stockHelperRequest } from "./stock-helper";
 import { shellEngine } from "./system-version";
 import {
 	applyTabAccountSelection,
+	currentTabSelectionEpoch,
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
@@ -1621,12 +1622,24 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			) {
 				return;
 			}
-			const syncKey = sidecar.accountId ?? "__default__";
+			// R9 P2-11: Capture `reqAccountId` and `reqEpoch` BEFORE calling `get_available_models`
+			// so a mid-flight account switch can NEVER save Account A's catalog onto Account B!
+			const reqAccountId = sidecar.accountId;
+			const reqEpoch = currentTabSelectionEpoch(tabId);
+			const syncKey = reqAccountId ?? "__default__";
 			if (syncedOmpAccountIds.has(syncKey) || syncingOmpAccountIds.has(syncKey)) return;
 			syncingOmpAccountIds.add(syncKey);
 			void sidecar.rpcClient
 				.command({ type: "get_available_models" })
 				.then(async response => {
+					// Discard stale catalog read if the tab switched account/backend while in flight!
+					if (
+						sidecar.backend?.kind !== "omp" ||
+						sidecar.accountId !== reqAccountId ||
+						currentTabSelectionEpoch(tabId) !== reqEpoch
+					) {
+						return;
+					}
 					const rawModels = (response?.data as { models?: unknown } | undefined)?.models;
 					// R8 P2-12: Only mark catalog sync complete when a NON-EMPTY valid model list is
 					// actually persisted to Rust Core (never on empty arrays or failed saves)!
@@ -1649,7 +1662,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						})
 						.filter((m): m is NonNullable<typeof m> => m !== null);
 					if (normalized.length === 0) return;
-					const saved = await deps.accountsBridge.syncOmpModels(core(), normalized, sidecar.accountId);
+					const saved = await deps.accountsBridge.syncOmpModels(core(), normalized, reqAccountId);
 					if (saved) {
 						syncedOmpAccountIds.add(syncKey);
 					}
@@ -1665,19 +1678,35 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		let failoverTriggeredForTurn = false;
 		let turnEpoch = 0;
 		const handledFailoverKeys = new Set<string>();
-		let pendingFailover:
-			| { trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>; key: string }
-			| undefined;
+		interface PendingFailover {
+			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>;
+			key: string;
+			capturedAccountId: string | undefined;
+			capturedSelectionEpoch: number;
+		}
+		// R9 P1-6: Keep prompt-scoped pending failovers (from `promptResult` with `sessionSettled: false`)
+		// completely separate from turn-scoped failovers so intermediate `turn_start`/`turn_end` events
+		// NEVER erase or prematurely flush a prompt failover before `sessionSettled`!
+		const pendingPromptFailovers = new Map<string, PendingFailover>();
+		let pendingTurnFailover: PendingFailover | undefined;
 
 		const executeFailover = (
 			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>,
 			afterTurnEnd: boolean,
 			dedupeKey: string,
+			capturedAccountId: string | undefined,
+			capturedSelectionEpoch: number,
+			isPromptScoped = false,
 		) => {
 			if (failoverInFlight || !sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
 			failoverInFlight = true;
-			void runTabSelectionSerialized(tabId, async (_epoch, isCurrentEpoch) => {
+			void runTabSelectionSerialized(tabId, async (myEpoch, isCurrentEpoch) => {
 				if (!sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
+				// R9 P1-7: Verify NO manual selection ran between when the error was captured and when
+				// this serialized failover entered, and that the bound account still matches!
+				if (myEpoch !== capturedSelectionEpoch + 1 || sidecar.accountId !== capturedAccountId) {
+					return;
+				}
 				if (sidecar.accountId) {
 					triedFallbacks.add(`${sidecar.accountId}:${sidecar.model ?? ""}:${sidecar.subProvider ?? ""}`);
 				}
@@ -1704,6 +1733,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				// home. Only preserve `resumeHandle` across the same account or Direct API sessions!
 				const canPreserveSession = sameAccountAndBackend || (sameBackend && prevBackend?.kind === "direct_api");
 
+				const initialHistory =
+					!sameAccountAndBackend &&
+					sidecar.status === "ready" &&
+					typeof sidecar.snapshotHistoryForSwitch === "function"
+						? await sidecar.snapshotHistoryForSwitch()
+						: [];
+				if (!isCurrentEpoch()) return;
+
 				// R6/R7/R8 P1-1 & P1-4: Serialized on the same per-tab queue as manual selection!
 				if (ownerWin) {
 					const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
@@ -1716,7 +1753,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					});
 					if (!recorded) {
 						if (!afterTurnEnd) {
-							pendingFailover = { trigger, key: dedupeKey };
+							const deferred: PendingFailover = {
+								trigger,
+								key: dedupeKey,
+								capturedAccountId,
+								capturedSelectionEpoch: myEpoch,
+							};
+							if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, deferred);
+							else pendingTurnFailover = deferred;
 						} else {
 							writeRuntimeLog({
 								source: "sidecar-restart",
@@ -1786,10 +1830,27 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						subProvider: next.subProvider,
 						env: next.env,
 						preserveSession: canPreserveSession,
+						...(initialHistory.length > 0 ? { initialHistory } : {}),
 					});
 					if (!applied) {
 						rollbackPool();
 						return;
+					}
+					if (typeof sidecar.waitForSwitchSettlement === "function") {
+						const settled = await sidecar.waitForSwitchSettlement();
+						if (!settled.ok) {
+							rollbackPool();
+							if (isCurrentEpoch() && prevAccountId && prevBackend) {
+								sidecar.applyAccountSelection?.({
+									accountId: prevAccountId,
+									backend: prevBackend,
+									model: prevModel ?? null,
+									subProvider: prevSubProvider,
+									...(initialHistory.length > 0 ? { initialHistory } : {}),
+								});
+							}
+							return;
+						}
 					}
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
@@ -1838,32 +1899,70 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			message: string | undefined,
 			settled: boolean,
 			promptKey?: string,
+			isPromptScoped = false,
 		) => {
 			const dedupeKey = promptKey ?? `turn:${turnEpoch}`;
 			if (failoverInFlight || failoverTriggeredForTurn || handledFailoverKeys.has(dedupeKey)) return;
 			const trigger = classifyFallbackTrigger(code, message);
 			if (!trigger) return;
+			const capturedAccountId = sidecar.accountId;
+			const capturedSelectionEpoch = currentTabSelectionEpoch(tabId);
 			const tabInFlight = !settled || sidecarPool.tabInventory().some(t => t.tabId === tabId && t.inFlight);
 			if (tabInFlight) {
-				pendingFailover = { trigger, key: dedupeKey };
+				const pending: PendingFailover = {
+					trigger,
+					key: dedupeKey,
+					capturedAccountId,
+					capturedSelectionEpoch,
+				};
+				if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, pending);
+				else pendingTurnFailover = pending;
 			} else {
-				executeFailover(trigger, true, dedupeKey);
+				executeFailover(trigger, true, dedupeKey, capturedAccountId, capturedSelectionEpoch, isPromptScoped);
 			}
 		};
 
-		const flushPendingFailover = () => {
-			if (!pendingFailover) return;
-			const pending = pendingFailover;
-			pendingFailover = undefined;
+		const flushPendingTurnFailover = () => {
+			if (!pendingTurnFailover) return;
+			const pending = pendingTurnFailover;
+			pendingTurnFailover = undefined;
 			if (!failoverTriggeredForTurn && !handledFailoverKeys.has(pending.key)) {
-				executeFailover(pending.trigger, true, pending.key);
+				executeFailover(
+					pending.trigger,
+					true,
+					pending.key,
+					pending.capturedAccountId,
+					pending.capturedSelectionEpoch,
+					false,
+				);
 			}
 		};
 
-		// R7/R8 P1-4 & P1-5: Stock `prompt_result` arrives on `promptResult` with `sessionSettled`.
-		// ONLY treat the turn as settled when `sessionSettled === true`; if `sessionSettled === false`,
-		// defer until `sessionSettled` / `turn_end` / `agent_end` so an in-flight turn is NEVER
-		// restarted prematurely or processed twice!
+		const flushPendingPromptFailovers = () => {
+			if (pendingPromptFailovers.size > 0) {
+				const items = [...pendingPromptFailovers.values()];
+				pendingPromptFailovers.clear();
+				for (const pending of items) {
+					if (!failoverTriggeredForTurn && !handledFailoverKeys.has(pending.key)) {
+						executeFailover(
+							pending.trigger,
+							true,
+							pending.key,
+							pending.capturedAccountId,
+							pending.capturedSelectionEpoch,
+							true,
+						);
+						return;
+					}
+				}
+			}
+			flushPendingTurnFailover();
+		};
+
+		// R7/R8/R9 P1-4, P1-5, P1-6: Stock `prompt_result` arrives on `promptResult` with `sessionSettled`.
+		// ONLY treat the prompt as settled when `sessionSettled === true`; if `sessionSettled === false`,
+		// hold in `pendingPromptFailovers` until `sessionSettled` fires (NEVER dropped/flushed early by
+		// intermediate `turn_start`/`turn_end` events!).
 		sidecar.on("promptResult", (frame: unknown) => {
 			if (!frame || typeof frame !== "object") return;
 			const raw = frame as Record<string, unknown>;
@@ -1876,11 +1975,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: typeof raw.id === "string" && raw.id
 						? `prompt:${raw.id}`
 						: `turn:${turnEpoch}`;
-			maybeScheduleFailover(code, message, settled, promptKey);
+			maybeScheduleFailover(code, message, settled, promptKey, true);
 		});
 
 		sidecar.on("sessionSettled", () => {
-			flushPendingFailover();
+			flushPendingPromptFailovers();
 		});
 
 		// A run a paired device started here (or one of its children) spends that device's quota with every reply.
@@ -1891,14 +1990,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (ev.type === "agent_start" || ev.type === "turn_start") {
 					turnEpoch += 1;
 					failoverTriggeredForTurn = false;
-					pendingFailover = undefined;
+					pendingTurnFailover = undefined;
 					if (handledFailoverKeys.size > 64) handledFailoverKeys.clear();
 					continue;
 				}
 				if (ev.type === "agent_end" || ev.type === "turn_end") {
-					if (pendingFailover) {
-						flushPendingFailover();
-					} else if (!failoverTriggeredForTurn) {
+					if (pendingTurnFailover) {
+						flushPendingTurnFailover();
+					} else if (!failoverTriggeredForTurn && pendingPromptFailovers.size === 0) {
 						triedFallbacks.clear();
 					}
 					continue;
@@ -1910,14 +2009,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					(raw.type === "notice" && raw.level === "error");
 				if (isProviderError) {
 					const { code, message } = extractErrorFields(raw);
-					const settled = raw.type === "prompt_result" && raw.sessionSettled === true;
+					const isPrompt = raw.type === "prompt_result";
+					const settled = isPrompt && raw.sessionSettled === true;
 					const promptKey =
 						typeof raw.promptId === "string" && raw.promptId
 							? `prompt:${raw.promptId}`
 							: typeof raw.id === "string" && raw.id
 								? `prompt:${raw.id}`
 								: `turn:${turnEpoch}`;
-					maybeScheduleFailover(code, message, settled, promptKey);
+					maybeScheduleFailover(code, message, settled, promptKey, isPrompt);
 				}
 			}
 		});

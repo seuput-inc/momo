@@ -7,6 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gui-bridge/modes/auto-title-contracts";
@@ -298,6 +299,8 @@ export interface SidecarOptions {
 	resumeHandle?: unknown;
 	/** Optional model identifier for non-OMP backends. */
 	model?: string;
+	/** Optional prior conversation history handed off on account/backend switch (`sidecar.open`). */
+	initialHistory?: Array<{ role: string; content: string }>;
 	/** Optional Direct LLM API configuration when `backend` is `direct_api`. */
 	directApi?: unknown;
 	/**
@@ -955,11 +958,12 @@ export class SidecarManager extends EventEmitter {
 	applyAccountSelection(selection: {
 		accountId: string;
 		backend: IpcAgentBackendId;
-		model?: string;
+		model?: string | null;
 		subProvider?: string | null;
 		env?: Record<string, string>;
 		reopen?: boolean;
 		preserveSession?: boolean;
+		initialHistory?: Array<{ role: string; content: string }>;
 	}): boolean {
 		if (this.#disposed) return false;
 		const wasDeferred = this.#deferUntilAccount;
@@ -971,7 +975,17 @@ export class SidecarManager extends EventEmitter {
 				selection.backend.kind !== "omp" &&
 				prevBackend.provider !== selection.backend.provider);
 		const accountChanged = this.#accountId !== selection.accountId;
-		const modelChanged = selection.model !== undefined && this.#options.model !== selection.model;
+		// R9 P2-15: Explicit `model: null` (or switching account/backend without a new model) MUST
+		// clear the previous backend/account's stale model instead of carrying it across!
+		const nextModel =
+			selection.model === null
+				? undefined
+				: selection.model !== undefined
+					? selection.model
+					: accountChanged || backendChanged
+						? undefined
+						: this.#options.model;
+		const modelChanged = this.#options.model !== nextModel;
 		const subProviderChanged =
 			selection.subProvider !== undefined && (this.#subProvider ?? null) !== (selection.subProvider ?? null);
 		const nextEnv = selection.env ? { ...selection.env } : undefined;
@@ -985,7 +999,10 @@ export class SidecarManager extends EventEmitter {
 			accountId: selection.accountId,
 			subProvider: selection.subProvider ?? null,
 			accountEnv: nextEnv,
-			...(selection.model !== undefined ? { model: selection.model } : {}),
+			model: nextModel,
+			...(selection.initialHistory && selection.initialHistory.length > 0
+				? { initialHistory: selection.initialHistory }
+				: {}),
 		};
 		if (selection.reopen === false) {
 			return false;
@@ -1013,6 +1030,101 @@ export class SidecarManager extends EventEmitter {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * R9 P1-3: Captures compact conversation history from a live ready lane before a reopening
+	 * account/backend switch so the replacement lane receives prior context via `sidecar.open`.
+	 */
+	async snapshotHistoryForSwitch(timeoutMs = 1500): Promise<Array<{ role: string; content: string }>> {
+		if (this.#disposed || this.#status !== "ready" || !this.#rpcClient) return [];
+		const client = this.#rpcClient;
+		try {
+			const response = await Promise.race([
+				client.command({ type: "get_transcript" }),
+				new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), timeoutMs)),
+			]);
+			const data = response?.data as { messages?: unknown; entries?: unknown } | undefined;
+			const rawMessages = Array.isArray(data?.messages)
+				? data.messages
+				: Array.isArray(data?.entries)
+					? data.entries
+					: [];
+			const history: Array<{ role: string; content: string }> = [];
+			for (const entry of rawMessages) {
+				if (!entry || typeof entry !== "object") continue;
+				const row = entry as Record<string, unknown>;
+				const role = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
+				if (role !== "user" && role !== "assistant") continue;
+				let text = "";
+				if (typeof row.content === "string") {
+					text = row.content.trim();
+				} else if (Array.isArray(row.content)) {
+					text = row.content
+						.map(part => {
+							if (!part || typeof part !== "object") return "";
+							const block = part as Record<string, unknown>;
+							return typeof block.text === "string" ? block.text : "";
+						})
+						.filter(Boolean)
+						.join("\n")
+						.trim();
+				}
+				if (text) history.push({ role, content: text });
+			}
+			return history.slice(-40);
+		} catch {
+			return [];
+		}
+	}
+
+	/**
+	 * R9 P1-3: Waits for a newly reopened lane to settle into `"ready"` (success) or `"error"` /
+	 * `"waiting"` / dispose / timeout (failure) so callers never report success before launch.
+	 */
+	waitForSwitchSettlement(timeoutMs = 15_000): Promise<{ ok: boolean; error?: string }> {
+		if (this.#disposed) return Promise.resolve({ ok: false, error: "Tab was closed while switching" });
+		if (this.#status === "ready") return Promise.resolve({ ok: true });
+		if (this.#status === "error" || this.#status === "waiting") {
+			return Promise.resolve({
+				ok: false,
+				error: this.#statusDetail.message ?? `Replacement runtime failed (${this.#status})`,
+			});
+		}
+		const targetGen = this.#lifecycleGen;
+		return new Promise(resolve => {
+			let done = false;
+			const finish = (outcome: { ok: boolean; error?: string }) => {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				this.off("status", onStatus);
+				resolve(outcome);
+			};
+			const onStatus = (payload: SidecarStatusPayload) => {
+				if (this.#disposed) {
+					finish({ ok: false, error: "Tab was closed while switching" });
+					return;
+				}
+				if (this.#lifecycleGen !== targetGen) {
+					finish({ ok: false, error: "Tab switch was superseded" });
+					return;
+				}
+				if (payload.status === "ready") {
+					finish({ ok: true });
+				} else if (payload.status === "error" || payload.status === "waiting") {
+					finish({
+						ok: false,
+						error:
+							payload.message ?? this.#statusDetail.message ?? `Replacement runtime failed (${payload.status})`,
+					});
+				}
+			};
+			const timer = setTimeout(() => {
+				finish({ ok: false, error: "Timed out waiting for replacement runtime to become ready" });
+			}, timeoutMs);
+			this.on("status", onStatus);
+		});
 	}
 
 	/**
@@ -1220,6 +1332,10 @@ export class SidecarManager extends EventEmitter {
 		this.#lifecycleGen += 1;
 		const openedTab = this.#tab;
 		const options = this.#options;
+		const initialHistory = options.initialHistory;
+		if (initialHistory) {
+			this.#options = { ...this.#options, initialHistory: undefined };
+		}
 		const bot = this.#botLaunch?.path === initialPath ? this.#botLaunch : undefined;
 		this.#botLaunch = undefined;
 		this.#botLane = bot !== undefined;
@@ -1247,6 +1363,7 @@ export class SidecarManager extends EventEmitter {
 					...(this.#accountId ? { accountId: this.#accountId } : {}),
 					...(options.resumeHandle ? { resumeHandle: options.resumeHandle } : {}),
 					...(options.model ? { model: options.model } : {}),
+					...(initialHistory && initialHistory.length > 0 ? { initialHistory } : {}),
 					...(this.#subProvider ? { subProvider: this.#subProvider } : {}),
 					...(this.#accountEnv && Object.keys(this.#accountEnv).length > 0
 						? { isolatedEnv: this.#accountEnv }
@@ -2042,6 +2159,8 @@ export class SidecarManager extends EventEmitter {
 					"AWS_EC2_METADATA_SERVICE_ENDPOINT",
 					"AWS_EC2_METADATA_DISABLED",
 					"AWS_BEARER_TOKEN_BEDROCK",
+					"AWS_CREDENTIAL_EXPIRATION",
+					"AWS_CA_BUNDLE",
 					"OPENROUTER_API_KEY",
 					"ABLITERATION_API_KEY",
 					"ABLIT_KEY",
@@ -2195,6 +2314,7 @@ export class SidecarManager extends EventEmitter {
 					"AWS_SECRET_ACCESS_",
 					"AWS_BEARER_TOKEN_",
 					"AWS_CONTAINER_CREDENTIALS_",
+					"AWS_SSO_",
 					"CLOUDFLARE_AI_GATEWAY_",
 					"OMP_AUTH_BROKER_",
 				];
@@ -2205,18 +2325,60 @@ export class SidecarManager extends EventEmitter {
 					}
 				}
 			}
-			// R8 P1-7: Defense-in-depth AWS Bedrock credential isolation for isolated OMP profiles:
-			// always pin AWS_SHARED_CREDENTIALS_FILE / AWS_CONFIG_FILE inside the account's isolated
-			// directory and disable IMDS so isolated OMP NEVER reads host `~/.aws/*` profiles!
+			// R8 P1-7 & R9 P1-9/P1-10: Defense-in-depth AWS Bedrock credential isolation for isolated
+			// OMP profiles: refuse symlinked leaf files, reject unisolatable AWS SSO directives that
+			// would read host `~/.aws/sso/cache`, pin `AWS_SSO_CACHE_DIR` alongside
+			// `AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE`, and disable IMDS!
 			const isolatedHomeDir = this.#accountEnv?.OMP_AGENT_DIR || this.#accountEnv?.PI_CODING_AGENT_DIR || undefined;
-			const awsIsolationPin: Record<string, string> = isolatedHomeDir
-				? {
-						AWS_SHARED_CREDENTIALS_FILE:
-							this.#accountEnv?.AWS_SHARED_CREDENTIALS_FILE ?? join(isolatedHomeDir, "aws-credentials"),
-						AWS_CONFIG_FILE: this.#accountEnv?.AWS_CONFIG_FILE ?? join(isolatedHomeDir, "aws-config"),
-						AWS_EC2_METADATA_DISABLED: "true",
+			const awsIsolationPin: Record<string, string> = {};
+			if (isolatedHomeDir) {
+				const awsCredsPath =
+					this.#accountEnv?.AWS_SHARED_CREDENTIALS_FILE ?? join(isolatedHomeDir, "aws-credentials");
+				const awsConfigPath = this.#accountEnv?.AWS_CONFIG_FILE ?? join(isolatedHomeDir, "aws-config");
+				const awsSsoCachePath = this.#accountEnv?.AWS_SSO_CACHE_DIR ?? join(isolatedHomeDir, "aws-sso-cache");
+				for (const leaf of [awsCredsPath, awsConfigPath, awsSsoCachePath]) {
+					try {
+						if (lstatSync(leaf).isSymbolicLink()) {
+							throw new Error(`Refusing to follow symlink at isolated AWS path: ${leaf}`);
+						}
+					} catch (err) {
+						if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
 					}
-				: {};
+				}
+				for (const cfgPath of [awsConfigPath, awsCredsPath]) {
+					try {
+						const content = readFileSync(cfgPath, "utf8");
+						for (const rawLine of content.split(/\r?\n/)) {
+							const line = rawLine.trim();
+							if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+							const lower = line.toLowerCase();
+							if (lower.startsWith("[sso-session")) {
+								throw new Error("Isolated AWS config contains unisolatable [sso-session] directive");
+							}
+							const eq = lower.indexOf("=");
+							if (eq > 0) {
+								const k = lower.slice(0, eq).trim();
+								if (
+									k === "sso_session" ||
+									k === "sso_start_url" ||
+									k === "sso_account_id" ||
+									k === "sso_role_name" ||
+									k === "sso_region" ||
+									k === "sso_registration_scopes"
+								) {
+									throw new Error(`Isolated AWS config contains unisolatable AWS SSO directive: ${k}`);
+								}
+							}
+						}
+					} catch (err) {
+						if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+					}
+				}
+				awsIsolationPin.AWS_SHARED_CREDENTIALS_FILE = awsCredsPath;
+				awsIsolationPin.AWS_CONFIG_FILE = awsConfigPath;
+				awsIsolationPin.AWS_SSO_CACHE_DIR = awsSsoCachePath;
+				awsIsolationPin.AWS_EC2_METADATA_DISABLED = "true";
+			}
 			const env = childEnv({
 				// Bun's own defaults for omp first, so the user's environment still wins (`ompBunDefaults`).
 				...ompBunDefaults(),

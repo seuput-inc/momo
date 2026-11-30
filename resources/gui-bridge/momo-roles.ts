@@ -294,8 +294,8 @@ export function install(pi: ExtensionAPI): void {
 		await settleMomoRoles(settings());
 		return undefined;
 	});
-	// R8 P1-4: Block in-process `task` / role tool calls bound to a DIFFERENT account than this
-	// session's active `OMP_GUI_ACCOUNT_ID` so they NEVER silently execute under the wrong account!
+	// R8 P1-4 & R9 P1-5: Block in-process `task` / role tool calls bound to a DIFFERENT account than
+	// this session's active `OMP_GUI_ACCOUNT_ID` so they NEVER silently execute under the wrong account!
 	pi.on("tool_call", event => {
 		const input = record(event.input);
 		const conflict = findCrossAccountRoleForInvocation(
@@ -303,6 +303,7 @@ export function install(pi: ExtensionAPI): void {
 			input.model,
 			readRoleAccountIds(),
 			process.env.OMP_GUI_ACCOUNT_ID,
+			{ modelRole: input.modelRole, patterns: input.patterns },
 		);
 		if (conflict) {
 			return { block: true, reason: crossAccountRoleRefusal(conflict) };
@@ -311,14 +312,24 @@ export function install(pi: ExtensionAPI): void {
 	});
 	// The held tier outranks an agent file's own `model:` line; a user's own agent of that name keeps its line.
 	pi.on("before_subagent_spawn", async (event, ctx) => {
+		// R9 P1-5: Inspect stock `BeforeSubagentSpawnEvent`'s real fields (`modelRole`, `patterns`,
+		// `agent`) AND return `{ block: true, reason }` (stock catches/logs thrown exceptions instead
+		// of blocking the spawn!).
+		const spawnEvent = event as {
+			agent?: unknown;
+			model?: unknown;
+			modelRole?: unknown;
+			patterns?: unknown;
+		};
 		const conflict = findCrossAccountRoleForInvocation(
-			event.agent,
-			(event as { model?: unknown }).model,
+			spawnEvent.agent,
+			spawnEvent.model,
 			readRoleAccountIds(),
 			process.env.OMP_GUI_ACCOUNT_ID,
+			{ modelRole: spawnEvent.modelRole, patterns: spawnEvent.patterns },
 		);
 		if (conflict) {
-			throw new Error(crossAccountRoleRefusal(conflict));
+			return { block: true, reason: crossAccountRoleRefusal(conflict) };
 		}
 		if (!(event.agent in AGENT_TIERS) || !held.get(settings())?.has(`agent:${event.agent}`)) return undefined;
 		const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;

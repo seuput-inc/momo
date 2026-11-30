@@ -2753,3 +2753,133 @@ async fn codex_r8_aws_bedrock_isolation_core_instance_id_and_cancel_cleanup_retr
     );
     assert!(reg_reloaded.get_account(&unverified.id).is_none());
 }
+
+#[tokio::test]
+async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(dir.path());
+
+    // 1. Create an isolated OMP account.
+    let added = reg.add_omp(AddOmpRequest {
+        label: "Isolated AWS OMP".to_owned(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(added.ok, "add_omp failed: {:?}", added.error);
+    let omp_acct = added.account.unwrap();
+    let resolved = reg.resolve_session(&omp_acct.id).unwrap();
+    assert!(
+        resolved.isolated_env.contains_key("AWS_SSO_CACHE_DIR"),
+        "R9 P1-10: isolated OMP must pin AWS_SSO_CACHE_DIR"
+    );
+    assert_eq!(
+        resolved
+            .isolated_env
+            .get("AWS_EC2_METADATA_DISABLED")
+            .map(String::as_str),
+        Some("true")
+    );
+
+    // 2. R9 P1-10: Ambient AWS SSO / expiration / CA bundle vars are scrubbed case-insensitively.
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "AWS_SSO_START_URL"
+    ));
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "aws_credential_expiration"
+    ));
+    assert!(crate::agent::backends::detect::is_ambient_auth_env_key(
+        "AWS_CA_BUNDLE"
+    ));
+
+    // 3. R9 P1-10: Unisolatable AWS SSO directive inside isolated `aws-config` MUST fail closed!
+    let omp_dir = dir.path().join("accounts").join("omp").join(&omp_acct.id);
+    let aws_cfg = omp_dir.join("aws-config");
+    fs::write(
+        &aws_cfg,
+        "[profile default]\nsso_start_url = https://example.awsapps.com/start\n",
+    )
+    .unwrap();
+    let sso_err = reg
+        .resolve_session(&omp_acct.id)
+        .expect_err("aws-config with sso_start_url must fail closed");
+    assert!(
+        sso_err.to_lowercase().contains("sso"),
+        "expected SSO refusal error, got: {sso_err}"
+    );
+    fs::remove_file(&aws_cfg).unwrap();
+
+    // 4. R9 P1-9: Symlinked `aws-credentials` inside isolated dir MUST fail closed (when OS permits symlinks).
+    let outside_secret = dir.path().join("outside-aws-creds");
+    fs::write(&outside_secret, "[default]\naws_access_key_id = LEAK\n").unwrap();
+    let aws_creds = omp_dir.join("aws-credentials");
+    #[cfg(unix)]
+    let symlink_created = std::os::unix::fs::symlink(&outside_secret, &aws_creds).is_ok();
+    #[cfg(windows)]
+    let symlink_created = std::os::windows::fs::symlink_file(&outside_secret, &aws_creds).is_ok();
+    if symlink_created {
+        let sym_err = reg
+            .resolve_session(&omp_acct.id)
+            .expect_err("symlinked aws-credentials must fail closed");
+        assert!(
+            sym_err.to_lowercase().contains("symlink"),
+            "expected symlink refusal error, got: {sym_err}"
+        );
+        fs::remove_file(&aws_creds).unwrap();
+    }
+
+    // 5. R9 P2-11: `sync_omp_models_for_account_detailed` distinguishes unmatched account (`matched=false`).
+    let (matched_missing, updated_missing) = reg
+        .sync_omp_models_for_account_detailed(
+            Some("nonexistent-omp-id"),
+            vec![super::types::AccountModelDescriptor {
+                id: "claude-sonnet-4-6".to_owned(),
+                name: "Claude Sonnet 4.6".to_owned(),
+                provider: "anthropic".to_owned(),
+                sub_provider: Some("anthropic".to_owned()),
+                reasoning: true,
+                context_window: Some(200_000),
+            }],
+        )
+        .unwrap();
+    assert!(!matched_missing && !updated_missing);
+    let (matched_ok, updated_ok) = reg
+        .sync_omp_models_for_account_detailed(
+            Some(&omp_acct.id),
+            vec![super::types::AccountModelDescriptor {
+                id: "claude-sonnet-4-6".to_owned(),
+                name: "Claude Sonnet 4.6".to_owned(),
+                provider: "anthropic".to_owned(),
+                sub_provider: Some("anthropic".to_owned()),
+                reasoning: true,
+                context_window: Some(200_000),
+            }],
+        )
+        .unwrap();
+    assert!(matched_ok && updated_ok);
+
+    // 6. R9 P2-14: Fresh CLI login whose metadata was already removed on an earlier attempt still
+    //    cleans up residual `account_dir` on `add_cli_cancel`!
+    let ghost_id = "ghost-cli-r9";
+    let ghost_dir = dir.path().join("accounts").join("claude").join(ghost_id);
+    fs::create_dir_all(&ghost_dir).unwrap();
+    fs::write(ghost_dir.join("partial-cred.json"), "{}").unwrap();
+    let (exit_tx, _) = reg.insert_pending_login_for_test(
+        "login-r9-ghost",
+        ghost_id,
+        ghost_dir.clone(),
+        None,
+        None,
+    );
+    let _ = exit_tx.send(true);
+    let res = reg
+        .add_cli_cancel_with_timeout("login-r9-ghost", std::time::Duration::from_millis(200))
+        .await;
+    assert!(
+        res.ok,
+        "residual cancel cleanup must succeed: {:?}",
+        res.error
+    );
+    assert!(
+        !ghost_dir.exists(),
+        "R9 P2-14: residual profile dir MUST be deleted even after metadata was already removed"
+    );
+}

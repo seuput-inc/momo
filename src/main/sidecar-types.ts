@@ -91,14 +91,20 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	applyAccountSelection?(selection: {
 		accountId: string;
 		backend: IpcAgentBackendId;
-		model?: string;
+		model?: string | null;
 		subProvider?: string | null;
 		env?: Record<string, string>;
 		/** Set false to stage metadata without triggering a reopen. */
 		reopen?: boolean;
 		/** Preserve the current session path when switching accounts on the same compatible backend (e.g. failover). */
 		preserveSession?: boolean;
+		/** Prior conversation history handed off on a reopening account/backend switch. */
+		initialHistory?: Array<{ role: string; content: string }>;
 	}): boolean;
+	/** Local sidecars only: snapshot compact conversation history before a reopening switch. */
+	snapshotHistoryForSwitch?(timeoutMs?: number): Promise<Array<{ role: string; content: string }>>;
+	/** Local sidecars only: await replacement lane readiness or startup failure after a reopening switch. */
+	waitForSwitchSettlement?(timeoutMs?: number): Promise<{ ok: boolean; error?: string }>;
 	/** Local sidecars only: detach & stop a tab whose bound account was disabled or removed. */
 	invalidateAccount?(accountId: string): boolean;
 	/** Local sidecars only: adopt a newly detected non-OMP default backend if this fresh tab was waiting on OMP. */

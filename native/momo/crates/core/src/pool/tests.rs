@@ -1781,6 +1781,64 @@ async fn codex_r8_set_tab_backend_validates_target_account_before_replacing_lane
         )
         .await;
     assert_eq!(recorded_disabled, false);
+
+    // 4. R9 P1-4(a): Same-backend `setTabBackend` when currently bound account (`openai_acct`) is
+    //    disabled MUST NOT short-circuit as a no-op! With no other enabled OpenAI account, it MUST
+    //    fail `no_account_for_backend`.
+    let same_backend_disabled = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabBackend",
+                "params": {"win": 1, "tab": "t-r8-backend", "backend": openai}
+            }),
+        )
+        .await;
+    assert_eq!(same_backend_disabled["ok"], false);
+    assert_eq!(
+        same_backend_disabled["error"]["code"],
+        "no_account_for_backend"
+    );
+
+    // 5. R9 P1-4(b): If a target account is disabled WHILE `ask("switchBackend")` is awaiting Main,
+    //    `setTabBackend` MUST re-validate before committing, roll back Main (`rollback: true`), and
+    //    return `account_disabled`!
+    let reg_for_answer = std::sync::Arc::clone(&reg);
+    let anthropic_id = anthropic_acct.id.clone();
+    main.answer = Box::new(move |q, item| {
+        if q == "switchBackend" && item.get("rollback").and_then(Value::as_bool) != Some(true) {
+            let _ = reg_for_answer.update(crate::accounts::UpdateAccountRequest {
+                id: anthropic_id.clone(),
+                label: None,
+                enabled: Some(false),
+                custom_base_url: None,
+            });
+            json!(true)
+        } else if q == "switchBackend" {
+            json!(true)
+        } else {
+            default_answer(q, item)
+        }
+    });
+    let disabled_mid_flight = main
+        .exchange(
+            "hub.call",
+            json!({
+                "to": main.instance,
+                "method": "setTabBackend",
+                "params": {"win": 1, "tab": "t-r8-backend", "backend": anthropic}
+            }),
+        )
+        .await;
+    assert_eq!(disabled_mid_flight["ok"], false);
+    assert_eq!(disabled_mid_flight["error"]["code"], "account_disabled");
+    assert!(
+        main.asked.iter().any(|(q, item)| {
+            q == "switchBackend" && item.get("rollback").and_then(Value::as_bool) == Some(true)
+        }),
+        "must roll back Main sidecar when target account is disabled while switchBackend is in flight"
+    );
 }
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {

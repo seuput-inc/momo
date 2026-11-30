@@ -523,5 +523,40 @@ describe("localSidecarFactory", () => {
 		const zeroOpts = created.at(-1);
 		expect(zeroOpts?.deferUntilAccount).toBe(true);
 		expect(zeroOpts?.accountId).toBeUndefined();
+
+		// R9 P1-8: Phone web tab (`web: true`) with an active non-OMP coordinator selection MUST keep
+		// its configured non-OMP backend (never collapsing to `undefined` / stock OMP)!
+		hasAccounts = true;
+		const claudeBackend = { kind: "provider_cli" as const, provider: "claude_code" as const };
+		const webCreate = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds-r9-web.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => ({
+				accountId: "acc_claude_web",
+				backend: claudeBackend,
+				modelId: "claude-sonnet-4-6",
+				subProvider: null,
+				provider: "claude_code",
+				modelSpec: "claude-sonnet-4-6",
+				env: {},
+			}),
+		});
+		webCreate("/w/phone", "agent", true, undefined, true, undefined, "phone-tab-1");
+		const phoneOpts = created.at(-1);
+		expect(phoneOpts?.accountId).toBe("acc_claude_web");
+		expect(phoneOpts?.backend).toEqual(claudeBackend);
 	});
 });

@@ -736,10 +736,10 @@ fn rpc_accounts_sync_omp_models(call: Call) -> Answer {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let updated = reg
-            .sync_omp_models_for_account(target_account_id, params.models)
+        let (matched, updated) = reg
+            .sync_omp_models_for_account_detailed(target_account_id, params.models)
             .map_err(|err| Fault::new("accounts_sync_failed", err))?;
-        Reply::json(&json!({ "ok": true, "updated": updated }))
+        Reply::json(&json!({ "ok": matched, "updated": updated }))
     })
 }
 

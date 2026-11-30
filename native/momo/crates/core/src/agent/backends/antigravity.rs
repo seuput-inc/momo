@@ -1613,7 +1613,7 @@ pub struct AntigravityCliAdapter {
     binary_override: Option<PathBuf>,
     discovery_env: Option<DiscoveryEnv>,
     journal_store: Option<Arc<JournalStore>>,
-    sessions: Arc<StdMutex<HashMap<String, Arc<AntigravitySessionRuntime>>>>,
+    sessions: Arc<StdMutex<HashMap<u64, Arc<AntigravitySessionRuntime>>>>,
 }
 
 impl Default for AntigravityCliAdapter {
@@ -1682,12 +1682,12 @@ impl AntigravityCliAdapter {
 
     fn lookup_session(
         &self,
-        session_id: &str,
+        instance_id: u64,
     ) -> Result<Arc<AntigravitySessionRuntime>, AgentError> {
         self.sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(session_id)
+            .get(&instance_id)
             .cloned()
             .ok_or(AgentError::SessionNotReady {
                 state: SessionLifecycleState::Stopped,
@@ -1775,10 +1775,14 @@ impl AgentAdapter for AntigravityCliAdapter {
                 mode_notice_shown: std::sync::atomic::AtomicBool::new(false),
                 pending_handoff_history: StdMutex::new(handoff_history),
             });
+            let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
+            if let Some(handle) = initial_resume {
+                session.set_resume_handle(handle);
+            }
             sessions
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session_id.clone(), runtime);
+                .insert(session.instance_id(), runtime);
 
             let _ = tx
                 .send((
@@ -1790,10 +1794,6 @@ impl AgentAdapter for AntigravityCliAdapter {
                 ))
                 .await;
 
-            let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
-            if let Some(handle) = initial_resume {
-                session.set_resume_handle(handle);
-            }
             Ok(session)
         })
     }
@@ -1803,7 +1803,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.id());
+        let runtime = self.lookup_session(session.instance_id());
         let backend = self.id();
         Box::pin(async move {
             if !input.attachments.is_empty() {
@@ -2023,7 +2023,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.id());
+        let runtime = self.lookup_session(session.instance_id());
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
@@ -2035,12 +2035,12 @@ impl AgentAdapter for AntigravityCliAdapter {
         &'a self,
         session: &'a mut AgentSession,
     ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
-        let session_id = session.id().to_owned();
+        let instance_id = session.instance_id();
         let sessions = Arc::clone(&self.sessions);
         let runtime = sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&session_id)
+            .get(&instance_id)
             .cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
@@ -2059,7 +2059,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 sessions
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&session_id);
+                    .remove(&instance_id);
                 let _ = rt.event_tx.try_send((
                     None,
                     AgentEvent::SessionStateChanged {
@@ -2105,19 +2105,19 @@ impl AgentAdapter for AntigravityCliAdapter {
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
         let messages = self
-            .lookup_session(session.id())
+            .lookup_session(session.instance_id())
             .map(|rt| rt.transcript_messages())
             .unwrap_or_default();
         Box::pin(async move { messages })
     }
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let session_id = session.id().to_owned();
+        let instance_id = session.instance_id();
         let runtime = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&session_id);
+            .remove(&instance_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
                 let _ = rt.cancel_active_turn();

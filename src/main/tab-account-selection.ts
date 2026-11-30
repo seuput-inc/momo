@@ -253,8 +253,35 @@ async function applyTabAccountSelectionInner(
 			preserveResumeHandle: true,
 		});
 	};
+	const rollbackSidecar = (history: Array<{ role: string; content: string }>) => {
+		if (!isCurrentEpoch()) return;
+		if (prevAccountId && prevBackend) {
+			sidecar.applyAccountSelection?.({
+				accountId: prevAccountId,
+				backend: prevBackend,
+				model: prevModel ?? null,
+				subProvider: prevSubProvider,
+				...(history.length > 0 ? { initialHistory: history } : {}),
+			});
+		} else if (wasNeedsAccount) {
+			sidecar.invalidateAccount?.(resolved.accountId);
+		}
+	};
+
+	const maybeSnapshotHistory = async (): Promise<Array<{ role: string; content: string }> | null> => {
+		if (wasNeedsAccount || sidecar.status !== "ready" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
+			return [];
+		}
+		const history = await sidecar.snapshotHistoryForSwitch();
+		if (!isCurrentEpoch()) return null;
+		return history;
+	};
 
 	if (backendChanged) {
+		const initialHistory = await maybeSnapshotHistory();
+		if (initialHistory === null) {
+			return { ok: false, error: "Tab selection superseded" };
+		}
 		// R5 P1-2: Validate & commit Rust pool busy/ownership FIRST via `recordTabSelection` BEFORE
 		// restarting Main's sidecar so a rejected switch NEVER tears down a live session!
 		if (sidecarPool.recordTabSelection) {
@@ -279,7 +306,18 @@ async function applyTabAccountSelectionInner(
 			model: resolved.modelSpec,
 			subProvider: resolved.subProvider,
 			env: resolved.env,
+			...(initialHistory.length > 0 ? { initialHistory } : {}),
 		});
+		// R9 P1-3: Wait for the replacement lane to settle into `ready` before reporting `{ ok: true }`;
+		// roll back pool + sidecar if the replacement lane fails to launch!
+		if (typeof sidecar.waitForSwitchSettlement === "function") {
+			const settled = await sidecar.waitForSwitchSettlement();
+			if (!settled.ok) {
+				rollbackPool();
+				rollbackSidecar(initialHistory);
+				return { ok: false, error: settled.error ?? "Replacement runtime failed to start" };
+			}
+		}
 		return { ok: true, error: null };
 	}
 
@@ -328,6 +366,11 @@ async function applyTabAccountSelectionInner(
 		return { ok: true, error: null };
 	}
 
+	const initialHistory = await maybeSnapshotHistory();
+	if (initialHistory === null) {
+		return { ok: false, error: "Tab selection superseded" };
+	}
+
 	// Verify pool ownership/idle BEFORE reopening lane; roll back pool if sidecar refuses reopen.
 	if (sidecarPool.recordTabSelection) {
 		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
@@ -348,9 +391,18 @@ async function applyTabAccountSelectionInner(
 			model: resolved.modelSpec,
 			subProvider: resolved.subProvider,
 			env: resolved.env,
+			...(initialHistory.length > 0 ? { initialHistory } : {}),
 		}) ?? false;
 
 	if (laneReopened || accountChanged) {
+		if (laneReopened && typeof sidecar.waitForSwitchSettlement === "function") {
+			const settled = await sidecar.waitForSwitchSettlement();
+			if (!settled.ok) {
+				rollbackPool();
+				rollbackSidecar(initialHistory);
+				return { ok: false, error: settled.error ?? "Replacement runtime failed to start" };
+			}
+		}
 		return { ok: true, error: null };
 	}
 

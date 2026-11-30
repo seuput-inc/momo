@@ -32,6 +32,15 @@ pub(super) struct ActiveAgent {
     pub streaming: Arc<AtomicBool>,
 }
 
+/// Deferred `set_model` account-switch caller reply owned by [`super::lane::Lane::on_agent_started`]
+/// so `set_model` replies `success` ONLY AFTER final attachment commits (R9 P1-2: never replying
+/// success when target-account disable or epoch mismatch rejects final attachment!).
+pub(super) struct PendingSwitchReply {
+    pub seq: u64,
+    pub reply: Option<super::lane::StockReply>,
+    pub response_payload: Value,
+}
+
 /// Account/backend metadata committed onto [`AgentBackend`] ONLY after a replacement adapter
 /// starts cleanly (R8 P1-8: prevents failed replacement starts from corrupting active account state).
 pub(super) struct CommittedAccountSwitch {
@@ -1480,6 +1489,7 @@ impl AgentBackend {
                 generation,
                 start_epoch: my_epoch,
                 result,
+                switch_reply: None,
             });
         });
     }
@@ -1717,34 +1727,18 @@ impl AgentBackend {
                             });
                             return;
                         }
-                        let cmd_result = match started {
-                            Ok(agent) => {
-                                // FIFO inbox guarantees `Lane` commits & attaches `self.active`
-                                // BEFORE delivering the `set_model` success response!
-                                let _ = inbox.send(super::lane::Msg::AgentStarted {
-                                    generation,
-                                    start_epoch: my_epoch,
-                                    result: Ok(agent),
-                                });
-                                Ok(response_payload)
-                            }
-                            Err(err) => {
-                                // R8 P1-8: Always deliver `AgentStarted(Err)` so `Lane` clears
-                                // `start_in_flight = false` while keeping Account A active!
-                                let err_copy = Fault::new(err.code.clone(), err.message.clone());
-                                let _ = inbox.send(super::lane::Msg::AgentStarted {
-                                    generation,
-                                    start_epoch: my_epoch,
-                                    result: Err(err_copy),
-                                });
-                                Err(err)
-                            }
-                        };
-                        let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                        // R9 P1-2: Transfer the `set_model` reply directly inside `Msg::AgentStarted`
+                        // so `Lane::on_agent_started` answers `success` ONLY AFTER final attachment
+                        // validates enabled status & epoch and commits cleanly!
+                        let _ = inbox.send(super::lane::Msg::AgentStarted {
                             generation,
-                            seq,
-                            reply,
-                            result: cmd_result,
+                            start_epoch: my_epoch,
+                            result: started,
+                            switch_reply: Some(Box::new(PendingSwitchReply {
+                                seq,
+                                reply,
+                                response_payload,
+                            })),
                         });
                     });
                     return Ok(DispatchOutcome::Deferred);
@@ -1914,6 +1908,7 @@ impl AgentBackend {
                                                 history,
                                                 committed_switch: None,
                                             }),
+                                            switch_reply: None,
                                         });
                                         res
                                     }
@@ -1924,6 +1919,7 @@ impl AgentBackend {
                                             generation,
                                             start_epoch: my_epoch,
                                             result: Err(Fault::new(err.code(), err.to_string())),
+                                            switch_reply: None,
                                         });
                                     }
                                     Err(err)
@@ -4461,8 +4457,13 @@ mod tests {
         assert_eq!(concurrent_prompt.code, "busy");
 
         let first = rx.recv().await.unwrap();
-        let super::super::lane::Msg::AgentStarted { result, .. } = first else {
-            panic!("expected Msg::AgentStarted before Msg::AgentCommandDone");
+        let super::super::lane::Msg::AgentStarted {
+            result,
+            switch_reply,
+            ..
+        } = first
+        else {
+            panic!("expected Msg::AgentStarted with deferred switch_reply");
         };
         let started_b = result.unwrap();
         backend.start_in_flight = false;
@@ -4484,14 +4485,17 @@ mod tests {
             streaming: Arc::new(AtomicBool::new(false)),
         });
 
-        let second = rx.recv().await.unwrap();
-        let super::super::lane::Msg::AgentCommandDone { result, .. } = second else {
-            panic!("expected Msg::AgentCommandDone after Msg::AgentStarted");
-        };
-        let done_val = result.unwrap();
+        let pending_reply = switch_reply
+            .expect("R9 P1-2: set_model account switch must attach switch_reply to AgentStarted");
+        let done_val = pending_reply.response_payload;
         assert_eq!(done_val["success"], true);
         assert_eq!(done_val["data"]["accountId"], acct_b.id);
         assert_eq!(done_val["data"]["model"]["id"], "claude-opus-4-6");
+        // No premature separate `Msg::AgentCommandDone` should have been queued!
+        assert!(
+            rx.try_recv().is_err(),
+            "R9 P1-2: no separate AgentCommandDone should be emitted before Lane::on_agent_started commits"
+        );
 
         // Next prompt succeeds under Account B (never `sidecar_disconnected`)!
         backend
@@ -4767,19 +4771,22 @@ mod tests {
         // Account A MUST still be active (NOT overwritten with B prematurely)!
         assert_eq!(backend.account_id.as_deref(), Some(acct_a.id.as_str()));
 
-        // Failed replacement MUST send `Msg::AgentStarted(Err)` BEFORE `AgentCommandDone(Err)`
-        // so `Lane::on_agent_started` ALWAYS clears `start_in_flight`!
+        // R9 P1-2: Failed replacement sends `Msg::AgentStarted(Err)` carrying `switch_reply` so
+        // `Lane::on_agent_started` ALWAYS clears `start_in_flight` and rejects the `set_model` call!
         let msg1 = rx.recv().await.unwrap();
         assert!(matches!(
             msg1,
-            super::super::lane::Msg::AgentStarted { result: Err(_), .. }
+            super::super::lane::Msg::AgentStarted {
+                result: Err(_),
+                switch_reply: Some(_),
+                ..
+            }
         ));
         backend.start_in_flight = false;
-        let msg2 = rx.recv().await.unwrap();
-        assert!(matches!(
-            msg2,
-            super::super::lane::Msg::AgentCommandDone { result: Err(_), .. }
-        ));
+        assert!(
+            rx.try_recv().is_err(),
+            "R9 P1-2: failed replacement switch answers via AgentStarted.switch_reply only"
+        );
         assert_eq!(backend.account_id.as_deref(), Some(acct_a.id.as_str()));
         assert!(backend.active.is_some());
 

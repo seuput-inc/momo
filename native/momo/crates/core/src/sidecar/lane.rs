@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::agent_lane::{
-    ActiveAgent, AgentBackend, DispatchOutcome, HibernatedAgent, StartedAgent,
+    ActiveAgent, AgentBackend, DispatchOutcome, HibernatedAgent, PendingSwitchReply, StartedAgent,
 };
 use super::bot::BotChat;
 use super::bridge::{Bridge, CONNECT_TIMEOUT, Out, Sink, new_address, remove_address};
@@ -79,7 +79,7 @@ pub(super) fn no_bridge() -> Fault {
 }
 
 /// A stock command's answer is an event (`sidecar.answer`, in order with the frames); this settles the request behind it.
-pub type StockReply = oneshot::Sender<Result<(), Fault>>;
+pub(super) type StockReply = oneshot::Sender<Result<(), Fault>>;
 pub type BridgeReply = oneshot::Sender<Result<Option<Box<RawValue>>, Fault>>;
 type QueueReply = oneshot::Sender<Result<Box<RawValue>, Fault>>;
 
@@ -345,6 +345,7 @@ pub enum Msg {
         generation: u64,
         start_epoch: u64,
         result: Result<StartedAgent, Fault>,
+        switch_reply: Option<Box<PendingSwitchReply>>,
     },
     AgentEvent {
         generation: u64,
@@ -438,6 +439,10 @@ pub struct OpenParams {
     /// process-wide configured profile from `ipc.start` when omitted).
     #[serde(default)]
     pub accounts_dir: Option<String>,
+    /// R9 P1-3: Optional profile-neutral conversation history handed off when Main disposes an
+    /// older lane and opens a replacement lane on a new account/backend.
+    #[serde(default)]
+    pub initial_history: Vec<crate::agent::types::HistoryMessage>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -890,13 +895,23 @@ impl Lane {
                 .as_deref()
                 .map(std::path::Path::new)
                 .map(crate::accounts::registry_for_dir),
-            agent: AgentBackend::new(
-                backend,
-                params.model,
-                params.direct_api,
-                params.resume_handle,
-            )
-            .with_account(params.account_id, params.sub_provider, params.isolated_env),
+            agent: {
+                let mut agent = AgentBackend::new(
+                    backend,
+                    params.model,
+                    params.direct_api,
+                    params.resume_handle,
+                )
+                .with_account(
+                    params.account_id,
+                    params.sub_provider,
+                    params.isolated_env,
+                );
+                if !params.initial_history.is_empty() {
+                    agent.handoff_history = params.initial_history;
+                }
+                agent
+            },
         };
         tokio::spawn(async move {
             while let Some(message) = messages.recv().await {
@@ -1315,7 +1330,8 @@ impl Lane {
                 generation,
                 start_epoch,
                 result,
-            } => self.on_agent_started(generation, start_epoch, result),
+                switch_reply,
+            } => self.on_agent_started(generation, start_epoch, result, switch_reply),
             Msg::AgentEvent {
                 generation,
                 turn_gen,
@@ -1951,6 +1967,7 @@ impl Lane {
         generation: u64,
         start_epoch: u64,
         result: Result<StartedAgent, Fault>,
+        switch_reply: Option<Box<PendingSwitchReply>>,
     ) {
         if !self.is_live(generation) || self.quit {
             if let Ok(mut started) = result {
@@ -1958,31 +1975,67 @@ impl Lane {
                     let _ = started.adapter.stop(&mut started.session).await;
                 });
             }
+            if let Some(sr) = switch_reply
+                && let Some(reply) = sr.reply
+            {
+                let _ = reply.send(Err(disconnected()));
+            }
             return;
         }
-        // R7/R8 P1-8: Drop any late-completing adapter (success or failure) from a superseded
-        // start epoch so it can NEVER overwrite the winning active account or clear a newer
-        // start's `start_in_flight` flag!
+        // R7/R8/R9 P1-2 & P1-8: Drop any late-completing adapter (success or failure) from a
+        // superseded start epoch AND explicitly reply `superseded` to any deferred `set_model` caller!
         if start_epoch != self.agent.current_start_epoch() {
             if let Ok(mut started) = result {
                 tokio::spawn(async move {
                     let _ = started.adapter.stop(&mut started.session).await;
                 });
             }
+            if let Some(sr) = switch_reply {
+                self.on_agent_command_done(
+                    generation,
+                    sr.seq,
+                    sr.reply,
+                    Err(Fault::new(
+                        "superseded",
+                        "Model/account switch was superseded by a newer request",
+                    )),
+                );
+            }
             return;
         }
         self.agent.start_in_flight = false;
         match result {
             Ok(mut started) => {
-                // R8 P1-8 & P1-11: Commit replacement account metadata ONLY on successful start
-                // AND re-verify the target account is still enabled before attaching!
+                // R8/R9 P1-2, P1-8 & P1-11: Commit replacement account metadata ONLY on successful
+                // start AND re-verify the target account is still enabled before attaching; on
+                // rejection, reply `Err("account_disabled")` directly to `set_model`!
                 if let Some(sw) = started.committed_switch {
-                    if crate::accounts::is_profile_configured()
-                        && crate::accounts::resolve_session_isolation(&sw.account_id).is_err()
-                    {
+                    let account_still_enabled = match &self.accounts_override {
+                        Some(reg) => reg.resolve_session(&sw.account_id).is_ok(),
+                        None => {
+                            !crate::accounts::is_profile_configured()
+                                || crate::accounts::resolve_session_isolation(&sw.account_id)
+                                    .is_ok()
+                        }
+                    };
+                    if !account_still_enabled {
                         tokio::spawn(async move {
                             let _ = started.adapter.stop(&mut started.session).await;
                         });
+                        if let Some(sr) = switch_reply {
+                            self.on_agent_command_done(
+                                generation,
+                                sr.seq,
+                                sr.reply,
+                                Err(Fault::new(
+                                    "account_disabled",
+                                    format!(
+                                        "Account `{}` was disabled or removed before attachment",
+                                        sw.account_id
+                                    ),
+                                )),
+                            );
+                        }
                         return;
                     }
                     if let Some(old_active) = self.agent.active.take() {
@@ -2006,18 +2059,35 @@ impl Lane {
                         self.agent.resume_handle = None;
                     }
                     self.agent.transcript.reset();
-                } else if let Some(ref acct) = self.agent.account_id
-                    && crate::accounts::is_profile_configured()
-                    && crate::accounts::resolve_session_isolation(acct).is_err()
-                {
-                    tokio::spawn(async move {
-                        let _ = started.adapter.stop(&mut started.session).await;
-                    });
-                    self.set_status(
-                        "error",
-                        Detail::message(format!("Account `{acct}` is disabled or removed.")),
-                    );
-                    return;
+                } else if let Some(acct) = self.agent.account_id.clone() {
+                    let account_still_enabled = match &self.accounts_override {
+                        Some(reg) => reg.resolve_session(&acct).is_ok(),
+                        None => {
+                            !crate::accounts::is_profile_configured()
+                                || crate::accounts::resolve_session_isolation(&acct).is_ok()
+                        }
+                    };
+                    if !account_still_enabled {
+                        tokio::spawn(async move {
+                            let _ = started.adapter.stop(&mut started.session).await;
+                        });
+                        self.set_status(
+                            "error",
+                            Detail::message(format!("Account `{acct}` is disabled or removed.")),
+                        );
+                        if let Some(sr) = switch_reply {
+                            self.on_agent_command_done(
+                                generation,
+                                sr.seq,
+                                sr.reply,
+                                Err(Fault::new(
+                                    "account_disabled",
+                                    format!("Account `{acct}` is disabled or removed."),
+                                )),
+                            );
+                        }
+                        return;
+                    }
                 }
                 self.agent.handoff_history.clear();
                 let pid = started.session.pid();
@@ -2091,12 +2161,24 @@ impl Lane {
                     }),
                 );
                 self.set_status("ready", Detail::default());
+                // R9 P1-2: Reply `success` to `set_model` ONLY AFTER final attachment has committed!
+                if let Some(sr) = switch_reply {
+                    self.on_agent_command_done(
+                        generation,
+                        sr.seq,
+                        sr.reply,
+                        Ok(sr.response_payload),
+                    );
+                }
             }
             Err(fault) => {
-                // R8 P1-8: Only transition to error if there is NO live session (e.g. initial boot).
-                // If an account-switch start failed, Account A's active session stays intact & ready!
+                // R8/R9 P1-2 & P1-8: Only transition to error if there is NO live session (initial boot).
+                // Always deliver the failure to any deferred `set_model` caller!
                 if self.agent.active.is_none() {
-                    self.set_status("error", Detail::message(fault.message));
+                    self.set_status("error", Detail::message(fault.message.clone()));
+                }
+                if let Some(sr) = switch_reply {
+                    self.on_agent_command_done(generation, sr.seq, sr.reply, Err(fault));
                 }
             }
         }

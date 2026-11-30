@@ -230,30 +230,45 @@ impl Ctx {
             let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
             let accounts_active =
                 pool.accounts_override.is_some() || crate::accounts::is_profile_configured();
-            if current == backend && (entry.account_id.is_some() || !accounts_active) {
+            if current == backend && !accounts_active {
                 return Some(Ok(None));
             }
             Some(Ok(Some((
                 pool.accounts_override.clone(),
+                current,
                 entry.account_id.clone(),
             ))))
         });
         let Some(precheck) = precheck else {
             return Ok(false);
         };
-        let Some((accounts_override, prev_account_id)) = precheck? else {
+        let Some((accounts_override, precheck_backend, prev_account_id)) = precheck? else {
             return Ok(true);
         };
 
-        // R8 P1-2: Resolve and validate a target enabled account for `backend` BEFORE reserving or
-        // disposing the existing lane, so `tabs:set-backend` NEVER leaves a tab unbound (`needs_account`)!
+        // R8 P1-2 & R9 P1-4: Resolve and validate a target enabled account for `backend` BEFORE
+        // reserving or disposing the existing lane. On same-backend calls when accounts are active,
+        // verify the currently bound account is STILL registered, enabled, and belongs to `backend`
+        // before allowing a no-op short-circuit!
         let target_account: Option<ResolvedTargetAccount> = if accounts_override.is_some()
             || crate::accounts::is_profile_configured()
         {
-            let reg = accounts_override.unwrap_or_else(crate::accounts::shared_registry);
+            let reg = accounts_override
+                .clone()
+                .unwrap_or_else(crate::accounts::shared_registry);
             let list = reg
                 .list()
                 .map_err(|err| super::state::fault("corrupt_accounts_store", err))?;
+            if precheck_backend == backend
+                && let Some(prev_id) = prev_account_id.as_deref()
+                && list
+                    .accounts
+                    .iter()
+                    .any(|a| a.id == prev_id && a.enabled && a.backend == backend)
+                && reg.resolve_session(prev_id).is_ok()
+            {
+                return Ok(true);
+            }
             // Prefer the currently bound account if it already belongs to `backend` and is enabled,
             // otherwise pick an enabled Ready account for `backend` (falling back to any enabled
             // account for `backend`).
@@ -310,7 +325,10 @@ impl Ctx {
                 )));
             }
             let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
-            if current == backend && (entry.account_id.is_some() || !accounts_active) {
+            let same_validated_account = target_account
+                .as_ref()
+                .is_some_and(|t| entry.account_id.as_deref() == Some(t.account_id.as_str()));
+            if current == backend && (!accounts_active || same_validated_account) {
                 return Some(Ok(None));
             }
             // R7 P1-2: Reserve the backend switch under the pool lock BEFORE asking Main so
@@ -376,6 +394,40 @@ impl Ctx {
         if !confirmed {
             clear_reservation();
             return Ok(false);
+        }
+        // R9 P1-4: Re-verify that `target_account` is STILL registered, enabled, and belongs to
+        // `backend` right before committing (e.g. if it was disabled/removed while awaiting Main).
+        if let Some(target) = &target_account {
+            let recheck = match &accounts_override {
+                Some(reg) => reg.resolve_session(&target.account_id),
+                None => crate::accounts::resolve_session_isolation(&target.account_id),
+            };
+            let still_enabled = matches!(recheck, Ok(ref res) if res.backend == backend);
+            if !still_enabled {
+                clear_reservation();
+                let prev_backend_val = snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
+                let _ = self
+                    .ask(
+                        "switchBackend",
+                        json!({
+                            "tab": tab,
+                            "rollback": true,
+                            "invalidateAccountId": target.account_id,
+                            "backend": prev_backend_val,
+                            "accountId": snap.prev_account_id,
+                            "modelId": snap.prev_model,
+                            "subProvider": snap.prev_sub_provider,
+                        }),
+                    )
+                    .await;
+                return Err(super::state::fault(
+                    "account_disabled",
+                    format!(
+                        "Account `{}` was disabled or removed while switching backend.",
+                        target.account_id
+                    ),
+                ));
+            }
         }
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
@@ -468,7 +520,7 @@ impl Ctx {
             Ok(pool.accounts_override.clone())
         })?;
 
-        let resolved = match accounts_override {
+        let resolved = match &accounts_override {
             Some(reg) => reg.resolve_session(account_id),
             None => crate::accounts::resolve_session_isolation(account_id),
         }
@@ -660,6 +712,32 @@ impl Ctx {
                         )
                         .await;
                     return Ok(false);
+                }
+                // R9 P1-4: Re-verify that `account_id` is STILL registered, enabled, and belongs
+                // to `target_backend` after awaiting Main's `switchBackend` BEFORE mutating the
+                // live lane or committing the pool entry!
+                let recheck = match &accounts_override {
+                    Some(reg) => reg.resolve_session(account_id),
+                    None => crate::accounts::resolve_session_isolation(account_id),
+                };
+                if !matches!(recheck, Ok(ref res) if res.backend == target_backend) {
+                    let _ = self
+                        .ask(
+                            "switchBackend",
+                            rollback_main(
+                                &prev_account_id,
+                                prev_backend,
+                                &prev_model,
+                                &prev_sub_provider,
+                            ),
+                        )
+                        .await;
+                    return Err(super::state::fault(
+                        "account_disabled",
+                        format!(
+                            "Account `{account_id}` was disabled or removed while switching selection."
+                        ),
+                    ));
                 }
                 let lane_mutated = if crate::sidecar::has_live_lane(tab) {
                     if let Err(err) = crate::sidecar::set_tab_selection(

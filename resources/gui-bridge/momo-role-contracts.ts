@@ -113,14 +113,21 @@ export function crossAccountRoleRefusal(conflict: CrossAccountRoleConflict): str
 	);
 }
 
-/** Inspects a subagent/tool invocation's agent name and model selector(s) for any cross-account role reference. */
+/** Inspects a subagent/tool invocation's agent name, model selector(s), modelRole, and patterns for any cross-account role reference. */
 export function findCrossAccountRoleForInvocation(
 	agentName: unknown,
 	modelSpec: unknown,
 	roleAccountIds: Readonly<Record<string, string>>,
 	sessionAccountId: string | undefined,
+	extra?: { modelRole?: unknown; patterns?: unknown },
 ): CrossAccountRoleConflict | undefined {
 	const referencedRoles = new Set<string>();
+	const inspectRoleString = (raw: unknown): void => {
+		if (typeof raw !== "string") return;
+		const normalized = raw.trim().toLowerCase().replace(/^@/, "");
+		if (normalized === "review" || normalized.startsWith("review:")) referencedRoles.add("review");
+		if (normalized === "smol" || normalized.startsWith("smol:")) referencedRoles.add("smol");
+	};
 	if (typeof agentName === "string") {
 		const lower = agentName.trim().toLowerCase();
 		if (lower === "reviewer" || lower === "code-reviewer" || lower === "security-reviewer") {
@@ -134,7 +141,15 @@ export function findCrossAccountRoleForInvocation(
 			}
 		}
 	}
-	const models = Array.isArray(modelSpec) ? modelSpec : typeof modelSpec === "string" ? [modelSpec] : [];
+	inspectRoleString(extra?.modelRole);
+	const models: unknown[] = [
+		...(Array.isArray(modelSpec) ? modelSpec : typeof modelSpec === "string" ? [modelSpec] : []),
+		...(Array.isArray(extra?.patterns)
+			? extra.patterns
+			: typeof extra?.patterns === "string"
+				? [extra.patterns]
+				: []),
+	];
 	for (const entry of models) {
 		if (typeof entry !== "string") continue;
 		for (const part of entry.split(",")) {

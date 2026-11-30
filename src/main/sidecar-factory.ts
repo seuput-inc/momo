@@ -254,8 +254,11 @@ export function resolveEffectiveBackend(
 	if (opts.hasRegisteredAccounts === false) return undefined;
 	if (explicit) return explicit;
 	if (opts.botChat) return undefined;
-	if (opts.origin) return opts.hasActiveSelection ? opts.savedDefault : undefined;
-	if (!opts.fresh || opts.web) return undefined;
+	// R9 P1-8: Any tab with an active resolved coordinator/role selection (including phone `web`
+	// tabs and paired `origin` tabs) MUST preserve its non-OMP coordinator backend instead of
+	// falling back to stock OMP!
+	if (opts.hasActiveSelection && opts.savedDefault) return opts.savedDefault;
+	if (opts.origin || !opts.fresh || opts.web) return undefined;
 	return opts.savedDefault ?? opts.detectedDefault;
 }
 

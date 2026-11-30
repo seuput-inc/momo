@@ -1238,4 +1238,156 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			reviewAccountId: "acc_review_keep",
 		});
 	});
+
+	it("codex R9: checks modelRole/patterns with { block: true }, rolls back failed replacement launch with history handoff, and skips role sync on mismatched coreInstanceId", async () => {
+		// 1. P1-5: `findCrossAccountRoleForInvocation` detects stock `BeforeSubagentSpawnEvent`'s
+		//    `modelRole` ("review" / "smol") and `patterns` ("@review" / "@smol").
+		const { findCrossAccountRoleForInvocation } = await import("../../resources/gui-bridge/momo-role-contracts");
+		const roleAccounts = { reviewAccountId: "acc_review_b", smolAccountId: "acc_smol_c" };
+		const byModelRole = findCrossAccountRoleForInvocation("generic-agent", undefined, roleAccounts, "acc_parent_a", {
+			modelRole: "review",
+		});
+		expect(byModelRole?.roleId).toBe("review");
+		expect(byModelRole?.boundAccountId).toBe("acc_review_b");
+
+		const byPatterns = findCrossAccountRoleForInvocation("generic-agent", undefined, roleAccounts, "acc_parent_a", {
+			patterns: ["@smol", "anthropic/claude-haiku-4-5"],
+		});
+		expect(byPatterns?.roleId).toBe("smol");
+		expect(byPatterns?.boundAccountId).toBe("acc_smol_c");
+
+		// Also verify `momo-roles.ts` `before_subagent_spawn` returns `{ block: true, reason }` instead of throwing!
+		const rolesDir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-r9-roles-"));
+		const rolesFile = path.join(rolesDir, "momo-roles.json");
+		fs.writeFileSync(
+			rolesFile,
+			JSON.stringify({ review: "anthropic/claude-opus-4-6", reviewAccountId: "acc_review_b" }),
+			"utf8",
+		);
+		const prevRolesEnv = process.env.OMP_GUI_MOMO_ROLES;
+		const prevAcctEnv = process.env.OMP_GUI_ACCOUNT_ID;
+		process.env.OMP_GUI_MOMO_ROLES = rolesFile;
+		process.env.OMP_GUI_ACCOUNT_ID = "acc_parent_a";
+		try {
+			const rolesModulePath = "../../resources/gui-bridge/momo-roles";
+			const { install } = (await import(/* @vite-ignore */ rolesModulePath)) as {
+				install: (pi: unknown) => void;
+			};
+			const handlers = new Map<string, (...args: unknown[]) => unknown>();
+			install({
+				pi: { Settings: { instance: {} }, AgentRegistry: { global: () => new Map() }, MAIN_AGENT_ID: "main" },
+				logger: { error: () => {} },
+				on: (name: string, fn: (...args: unknown[]) => unknown) => {
+					handlers.set(name, fn);
+				},
+			} as never);
+			const spawnHandler = handlers.get("before_subagent_spawn");
+			expect(spawnHandler).toBeTypeOf("function");
+			const spawnResult = (await spawnHandler?.(
+				{ agent: "custom-worker", invocationKind: "task", modelRole: "review", patterns: ["@review"] },
+				{ cwd: rolesDir },
+			)) as { block?: boolean; reason?: string } | undefined;
+			expect(spawnResult?.block).toBe(true);
+			expect(spawnResult?.reason).toContain("acc_review_b");
+		} finally {
+			if (prevRolesEnv === undefined) delete process.env.OMP_GUI_MOMO_ROLES;
+			else process.env.OMP_GUI_MOMO_ROLES = prevRolesEnv;
+			if (prevAcctEnv === undefined) delete process.env.OMP_GUI_ACCOUNT_ID;
+			else process.env.OMP_GUI_ACCOUNT_ID = prevAcctEnv;
+			fs.rmSync(rolesDir, { recursive: true, force: true });
+		}
+
+		// 2. P2-13: Mismatched `accountsCoreInstanceId` vs `orchestrationCoreInstanceId` skips `#syncRoleFile`!
+		const mismatchDir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-r9-mismatch-"));
+		const mismatchRolesFile = path.join(mismatchDir, "momo-roles.json");
+		fs.writeFileSync(
+			mismatchRolesFile,
+			JSON.stringify({ review: "anthropic/claude-opus-4-6", reviewAccountId: "acc_review_1" }),
+			"utf8",
+		);
+		const listeners = new Map<string, (data: unknown) => void>();
+		const mismatchBridge = new AccountsCoreBridge(mismatchDir, { momoRolesFile: mismatchRolesFile });
+		await mismatchBridge.connect({
+			call: async () => ({
+				result: {
+					coreInstanceId: "core-inst-1",
+					accounts: { accounts: [], revision: 1 },
+					orchestration: {
+						config: {
+							...emptyOrchestrationConfig(),
+							review: { accountId: "acc_review_1", modelId: "claude-opus-4-6", subProvider: "anthropic" },
+						},
+						revision: 1,
+					},
+				},
+			}),
+			on: (event: string, fn: (data: unknown) => void) => {
+				listeners.set(event, fn);
+				return () => {};
+			},
+		} as never);
+		// Early `accounts.changed` from restarted `core-inst-2` while orchestration is still `core-inst-1`
+		// MUST NOT wipe `momo-roles.json`!
+		listeners.get("accounts.changed")?.({
+			coreInstanceId: "core-inst-2",
+			accounts: [],
+			revision: 0,
+		});
+		expect(JSON.parse(fs.readFileSync(mismatchRolesFile, "utf8"))).toEqual({
+			review: "anthropic/claude-opus-4-6",
+			reviewAccountId: "acc_review_1",
+		});
+		fs.rmSync(mismatchDir, { recursive: true, force: true });
+
+		// 3. P1-3: `applyTabAccountSelection` snapshots history, passes `initialHistory`, awaits
+		//    `waitForSwitchSettlement`, and rolls back pool + sidecar on replacement failure!
+		const recordedCalls: Array<Record<string, unknown>> = [];
+		const appliedSelections: Array<Record<string, unknown>> = [];
+		const fakeSidecar = {
+			accountId: "acc_a",
+			backend: { kind: "direct_api" as const, provider: "anthropic" as const },
+			model: "claude-sonnet-4-6",
+			subProvider: null,
+			status: "ready" as const,
+			needsAccount: false,
+			snapshotHistoryForSwitch: async () => [{ role: "user", content: "remember alpha" }],
+			applyAccountSelection: (sel: Record<string, unknown>) => {
+				appliedSelections.push(sel);
+				return true;
+			},
+			waitForSwitchSettlement: async () => ({ ok: false, error: "replacement crashed on boot" }),
+		};
+		const fakeWin = { id: 1 } as never;
+		const res = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: "tab-r9-p1-3",
+				accountId: "acc_b",
+				backend: { kind: "direct_api", provider: "open_ai" },
+				modelId: "gpt-5.4",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => fakeSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+					recordTabSelection: (_w, _t, opts) => {
+						recordedCalls.push(opts as unknown as Record<string, unknown>);
+						return true;
+					},
+				},
+			},
+		);
+		expect(res.ok).toBe(false);
+		expect(res.error).toContain("replacement crashed on boot");
+		expect(appliedSelections[0]?.accountId).toBe("acc_b");
+		expect(appliedSelections[0]?.initialHistory).toEqual([{ role: "user", content: "remember alpha" }]);
+		// Rolled back BOTH pool and sidecar to `acc_a` with the preserved history!
+		expect(recordedCalls.at(-1)?.rollback).toBe(true);
+		expect(recordedCalls.at(-1)?.accountId).toBe("acc_a");
+		expect(appliedSelections.at(-1)?.accountId).toBe("acc_a");
+		expect(appliedSelections.at(-1)?.initialHistory).toEqual([{ role: "user", content: "remember alpha" }]);
+	});
 });

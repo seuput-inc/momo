@@ -206,10 +206,18 @@ export class AccountsCoreBridge {
 	 * persistence succeeds so transient write errors retry cleanly on the next sync!
 	 */
 	#syncRoleFile(allowExplicitClear = false): void {
-		// R8 P2-14: NEVER modify or clear `momo-roles.json` unless we hold an authoritative
-		// orchestration read with zero read errors (a corrupt/failed read returns defaults and
-		// must NEVER be misinterpreted as explicit role clearing!).
+		// R8 P2-14 & R9 P2-13: NEVER modify or clear `momo-roles.json` unless we hold an authoritative
+		// orchestration read with zero read errors AND accounts + orchestration belong to the SAME
+		// `coreInstanceId` (otherwise a Core restart's early `accounts.changed` can arrive before
+		// `orchestration.changed` and briefly evaluate against stale/mismatched orchestration state!).
 		if (!this.#orchestrationAuthoritative || this.#orchestrationError || this.#accountsError) return;
+		if (
+			this.#accountsCoreInstanceId &&
+			this.#orchestrationCoreInstanceId &&
+			this.#accountsCoreInstanceId !== this.#orchestrationCoreInstanceId
+		) {
+			return;
+		}
 		const hasReview = Boolean(this.#orchestration.review);
 		const hasFastHelper = Boolean(this.#orchestration.fastHelper);
 		if (hasReview) this.#pendingClearReview = false;

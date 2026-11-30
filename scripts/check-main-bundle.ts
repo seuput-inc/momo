@@ -654,7 +654,8 @@ if (legacyFonts.length > 0) {
 	process.exit(1);
 }
 
-// The phone's first screen: web.html's entry chunk, the app chunk it imports (`main-*`), and their static imports.
+// The phone's first screen: ALL startup scripts loaded by web.html (including synchronous classic scripts
+// such as ./pre-paint.js), web.html's module entry chunk, the app chunk it imports (`main-*`), and their static imports.
 const transpiler = new Bun.Transpiler({ loader: "js" });
 const webHtml = await fs.readFile(path.join(RENDERER, "web.html"), "utf8");
 const webEntry = /<script type="module"[^>]*src="\.\/assets\/([^"]+)"/.exec(webHtml)?.[1];
@@ -674,6 +675,18 @@ const addChunk = async (name: string, followDynamic: boolean): Promise<void> => 
 		else if (followDynamic && kind === "dynamic-import" && file.startsWith("main-")) await addChunk(file, false);
 	}
 };
+// R9 P2-16: Count every relative `<script ... src="./...">` referenced by `web.html` (including
+// synchronous classic scripts like `./pre-paint.js` alongside the module entry graph).
+for (const match of webHtml.matchAll(/<script\b[^>]*\bsrc="\.\/([^"]+)"[^>]*>/g)) {
+	const relSrc = match[1];
+	if (!relSrc?.endsWith(".js")) continue;
+	if (relSrc.startsWith("assets/")) {
+		await addChunk(relSrc.slice("assets/".length), true);
+	} else if (!firstScreen.has(relSrc)) {
+		const code = await fs.readFile(path.join(RENDERER, relSrc), "utf8");
+		firstScreen.set(relSrc, Buffer.byteLength(code));
+	}
+}
 await addChunk(webEntry, true);
 const firstScreenBytes = [...firstScreen.values()].reduce((total, size) => total + size, 0);
 // R8 P2-16: Also verify that `App.tsx` does NOT mount lazy chunks unconditionally inside `<Suspense>`

@@ -596,4 +596,91 @@ describe("AccountsSection", () => {
 		expect(useOrchestrationStore.getState().coreInstanceId).toBe("core-instance-2");
 		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_fresh");
 	});
+
+	it("codex R9 P2-12: discards stale in-flight load() response from a retired coreInstanceId after a Core restart push arrives", async () => {
+		const acctOld: RegisteredAccount = {
+			id: "acct_old_r9",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "anthropic" },
+			label: "Old Core Account",
+			enabled: true,
+			status: { state: "ready" },
+			storage: { kind: "encrypted_secret" },
+			cachedModels: [{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		const acctNew: RegisteredAccount = {
+			...acctOld,
+			id: "acct_new_r9",
+			label: "New Core Account",
+		};
+		let resolveStaleList!: (val: { accounts: RegisteredAccount[]; revision: number; coreInstanceId: string }) => void;
+		let resolveStaleOrch!: (val: {
+			config: ReturnType<typeof useOrchestrationStore.getState>["config"];
+			revision: number;
+			coreInstanceId: string;
+		}) => void;
+		Reflect.set(window, "omp", {
+			accounts: {
+				list: () =>
+					new Promise(resolve => {
+						resolveStaleList = resolve;
+					}),
+			},
+			orchestration: {
+				get: () =>
+					new Promise(resolve => {
+						resolveStaleOrch = resolve;
+					}),
+			},
+		});
+
+		// Seed both stores on `core-old` rev 9, then start in-flight `load(true)` queries.
+		useAccountsStore.getState().applySnapshot({ accounts: [acctOld], revision: 9, coreInstanceId: "core-old" });
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_old_r9", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 9,
+			coreInstanceId: "core-old",
+		});
+
+		const pendingAccountsLoad = useAccountsStore.getState().load(true);
+		const pendingOrchLoad = useOrchestrationStore.getState().load(true);
+
+		// Core restarts -> live push delivers `core-new` rev 0 while the old loads are still in flight!
+		useAccountsStore.getState().applySnapshot({ accounts: [acctNew], revision: 0, coreInstanceId: "core-new" });
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_new_r9", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 0,
+			coreInstanceId: "core-new",
+		});
+
+		// Now the delayed pre-restart `load()` responses resolve with `core-old` rev 9 -> MUST be discarded!
+		resolveStaleList({ accounts: [acctOld], revision: 9, coreInstanceId: "core-old" });
+		resolveStaleOrch({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_old_r9", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 9,
+			coreInstanceId: "core-old",
+		});
+		await pendingAccountsLoad;
+		await pendingOrchLoad;
+
+		expect(useAccountsStore.getState().coreInstanceId).toBe("core-new");
+		expect(useAccountsStore.getState().revision).toBe(0);
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_new_r9"]);
+
+		expect(useOrchestrationStore.getState().coreInstanceId).toBe("core-new");
+		expect(useOrchestrationStore.getState().revision).toBe(0);
+		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_new_r9");
+	});
 });

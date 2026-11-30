@@ -74,6 +74,8 @@ function pruneSelectionByTab(
 
 let boundOnChanged: NonNullable<ReturnType<typeof accountsApi>>["onChanged"] | undefined;
 let unsubscribeAccountsSync: (() => void) | null = null;
+const retiredCoreInstances = new Set<string>();
+let coreInstanceEpoch = 0;
 
 function ensureAccountsSync(): void {
 	const onChanged = accountsApi()?.onChanged;
@@ -113,9 +115,19 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 		applySnapshot: snapshot => {
 			set(state => {
 				const nextInstance = snapshot.coreInstanceId ?? null;
+				// R9 P2-12: Reject any delayed snapshot/response carrying a `coreInstanceId` that
+				// was already superseded by a newer Core restart (prevents old `rev 9` from
+				// clobbering new-instance `rev 0`).
+				if (nextInstance && retiredCoreInstances.has(nextInstance)) {
+					return state.loading ? { loading: false } : state;
+				}
 				// R8 P2-13: A changed `coreInstanceId` signals a genuine Core restart whose revision
 				// reset to 0 — bypass the monotonic floor and accept the fresh snapshot immediately!
 				const restarted = Boolean(nextInstance && state.coreInstanceId && nextInstance !== state.coreInstanceId);
+				if (restarted && state.coreInstanceId) {
+					retiredCoreInstances.add(state.coreInstanceId);
+					coreInstanceEpoch += 1;
+				}
 				if (state.loaded && !restarted && snapshot.revision < state.revision) {
 					return state.loading ? { loading: false } : state;
 				}
@@ -141,15 +153,25 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			if (get().loaded && !force && !get().error) return get().accounts;
 			const revAtStart = get().revision;
 			const instanceAtStart = get().coreInstanceId;
+			const instanceEpochAtStart = coreInstanceEpoch;
 			set({ loading: true, error: null });
 			try {
 				const result = await api.list();
 				const current = get();
-				const restarted = Boolean(
-					result.coreInstanceId && current.coreInstanceId && result.coreInstanceId !== current.coreInstanceId,
-				);
-				const sameInstance =
-					!result.coreInstanceId || !instanceAtStart || result.coreInstanceId === instanceAtStart;
+				const resInstance = result.coreInstanceId ?? null;
+				if (resInstance && retiredCoreInstances.has(resInstance)) {
+					set({ loading: false });
+					return current.accounts;
+				}
+				if (
+					coreInstanceEpoch !== instanceEpochAtStart &&
+					(!resInstance || resInstance !== current.coreInstanceId)
+				) {
+					set({ loading: false });
+					return current.accounts;
+				}
+				const restarted = Boolean(resInstance && current.coreInstanceId && resInstance !== current.coreInstanceId);
+				const sameInstance = !resInstance || !instanceAtStart || resInstance === instanceAtStart;
 				if (
 					!restarted &&
 					((current.loaded && result.revision < current.revision) ||
@@ -184,6 +206,8 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			unsubscribeAccountsSync?.();
 			unsubscribeAccountsSync = null;
 			boundOnChanged = undefined;
+			retiredCoreInstances.clear();
+			coreInstanceEpoch = 0;
 			set({
 				accounts: [],
 				revision: 0,
