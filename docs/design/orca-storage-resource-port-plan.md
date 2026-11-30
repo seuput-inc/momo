@@ -389,3 +389,15 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
   - The phone has no status bar; in Wave 1 it keeps All sessions › Resources (now on the shared row). A phone view of
     Storage waits for Wave 2's actions, which need its confirms anyway.
   - Orca's sortable table is a list sorted by size under each project; the treemap and the three totals sit above it.
+- Measured on the owner's Windows desktop (1 Dec 2026, another worker's Rust build running beside it), release
+  `momo-core`: the 46.4 GB desktop checkout of Momo in 9.5 s cold and 7.5 s warm, this 9.1 GB worktree (its
+  `node_modules` and Rust `target`) in about 4.5 s, the core's peak working set 13.4 MB (9.7 MB idle);
+  `procs.workspaceFootprints` 13 ms. WSL: `/etc` of a running Ubuntu in 200 ms through `du`; the stopped distribution
+  read `unavailable` and stayed stopped. The phone's first screen: 2,259,470 bytes against the base's 2,259,392
+  (78 bytes: the two shared lazy chunks' names in the entry's preload map), budget unchanged at 2,260,334.
+- Screenshots (headless dev harness, Windows chrome, light and dark): `docs/design/resources-wave1-before-*.png`
+  (the status bar before), `resources-wave1-after-memory-*.png`, `resources-wave1-after-storage-*.png`.
+- Collectors: the Windows path (Toolhelp32, working set, environment tags) is pinned by the live test
+  `procs::workspaces::tests::the_collector_of_this_machine_finds_a_tagged_process_and_the_app`, which runs on every
+  OS; macOS's footprint is pinned by `procs::workspaces::tests::macos_counts_the_footprint_of_the_apps_processes`
+  (macOS CI only); the hard-link and symlink walk test runs on POSIX only.
