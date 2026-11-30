@@ -151,3 +151,41 @@ test("a finished write row keeps its place while its renderer's chunk loads", as
 		await context.close();
 	}
 });
+
+test("a phone reads the whole computer-use fallback notice, its reason and the settings path, with a tap", async () => {
+	test.setTimeout(180_000);
+	const context = await phone();
+	const page = await context.newPage();
+	try {
+		await openHarness(page);
+		await page.evaluate(() => {
+			const at = Date.now() - 60_000;
+			window.__stores?.messages.setState({
+				messages: [
+					{ role: "user", content: [{ type: "text", text: "Click the Save button" }], timestamp: at },
+					{
+						role: "custom",
+						customType: "momo-computer-use",
+						content: "",
+						display: true,
+						details: { v: 1, reason: "missing" },
+						timestamp: at + 1_000,
+					},
+				],
+			});
+		});
+		const note = page.locator("[data-computer-use-note]");
+		const row = note.locator("button[aria-expanded]");
+		await expect(row).toHaveAttribute("aria-expanded", "false");
+		await row.tap();
+		await expect(row).toHaveAttribute("aria-expanded", "true");
+		for (const words of ["Not installed yet.", "Settings › Agent behavior › Computer use"]) {
+			const shown = note.getByText(words);
+			await expect(shown).toBeInViewport();
+			// Whole on screen: not clipped to the row's one line.
+			expect(await shown.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+		}
+	} finally {
+		await context.close();
+	}
+});

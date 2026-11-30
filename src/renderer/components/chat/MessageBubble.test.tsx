@@ -719,10 +719,11 @@ describe("MessageBubble computer use fallback line", () => {
 			</I18nProvider>,
 		);
 
-	it("is one muted line with the reason, never a message bubble labelled with the custom type", () => {
+	it("is one muted event row that opens to the reason, never a message bubble labelled with the custom type", () => {
 		const html = render(fallback({ v: 1, reason: "missing" }));
 		expect(html).toContain('data-computer-use-note="missing"');
-		expect(html).toContain("Not installed yet.");
+		expect(html).toContain("so this session uses the built-in computer use.");
+		expect(html).toContain('aria-expanded="false"');
 		expect(html).not.toContain("momo-computer-use");
 		expect(html).not.toContain("omp-user-bubble");
 		expect(render({ ...fallback({ v: 1, reason: "missing" }), display: false })).toBe("");

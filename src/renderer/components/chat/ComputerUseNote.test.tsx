@@ -6,6 +6,7 @@ import { COMPUTER_USE_NOTICE_TYPE } from "../../../../resources/gui-bridge/modes
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { ComputerUseNote } from "./ComputerUseNote";
+import { resetDisclosures } from "./disclosure-store";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -43,24 +44,38 @@ async function show(details: unknown): Promise<string> {
 	return container.textContent ?? "";
 }
 
+/** Opens the note's details as a tap or click on its row does, and returns everything it then shows. */
+async function open(): Promise<string> {
+	const row = container.querySelector("button[aria-expanded]") as unknown as HTMLElement | null;
+	expect(row?.getAttribute("aria-expanded")).toBe("false");
+	await act(async () => row?.dispatchEvent(new window.Event("click", { bubbles: true })));
+	expect(row?.getAttribute("aria-expanded")).toBe("true");
+	return container.textContent ?? "";
+}
+
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
+	resetDisclosures();
 });
 
 describe("computer use fallback note", () => {
-	it("says agent-desktop is not installed and where to change the engine", async () => {
-		const text = await show({ v: 1, reason: "missing" });
+	it("says agent-desktop is not installed and where to change the engine, in details its row opens (Orca's event row)", async () => {
+		const line = await show({ v: 1, reason: "missing" });
+		expect(line).toContain("agent-desktop isn't available here, so this session uses the built-in computer use.");
 
-		expect(text).toContain("agent-desktop isn't available here, so this session uses the built-in computer use.");
+		// The line stays one line; a tap opens the reason and the settings path, whole, on any screen.
+		const text = await open();
 		expect(text).toContain("Not installed yet.");
 		expect(text).toContain("Settings › Agent behavior › Computer use");
 	});
 
-	it("says why the server did not start", async () => {
-		const text = await show({ v: 1, reason: "failed", error: "spawn ENOENT" });
+	it("says why the server did not start, the whole error", async () => {
+		const error = `spawn ENOENT ${"x".repeat(300)}`;
+		await show({ v: 1, reason: "failed", error });
+		const text = await open();
 
-		expect(text).toContain("It didn't start: spawn ENOENT");
+		expect(text).toContain(`It didn't start: ${error}`);
 		expect(text).not.toContain("Not installed yet.");
 	});
 

@@ -4818,6 +4818,8 @@ export const en: Record<string, string> = {
 	"chat.messageTime.yesterday": "Yesterday {time}",
 	"chat.eventRow.running": "Running",
 	"chat.eventRow.failed": "Failed",
+	"chat.eventRow.showMore": "Show more",
+	"chat.eventRow.showLess": "Show less",
 	"diff.moreLines": "… {count} more lines …",
 	"diff.showMore": "Show {count} more lines",
 
