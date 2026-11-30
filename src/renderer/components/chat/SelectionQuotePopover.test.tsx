@@ -145,12 +145,17 @@ describe("SelectionQuotePopover helpers", () => {
 
 			await act(async () => {
 				document.dispatchEvent(new Event("selectionchange"));
-				window.dispatchEvent(Object.assign(new Event("mouseup"), { button: 0, detail: 1 }));
+				window.dispatchEvent(
+					Object.assign(new Event("mouseup"), { button: 0, detail: 1, clientX: 150, clientY: 110 }),
+				);
 				await vi.advanceTimersByTimeAsync(20);
 			});
 
-			const popover = document.querySelector("[data-selection-actions]");
+			const popover = document.querySelector("[data-selection-actions]") as HTMLElement | null;
 			expect(popover).not.toBeNull();
+			// Orca's anchor: where the pointer was released, the bar's left edge there and 6 px above it.
+			expect(popover?.style.left).toBe("150px");
+			expect(popover?.style.top).toBe("104px");
 			const quoteBtn = Array.from(popover?.querySelectorAll("button") ?? []).find(btn =>
 				btn.textContent?.includes("Add to chat"),
 			) as HTMLElement | undefined;

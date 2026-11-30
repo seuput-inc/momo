@@ -368,6 +368,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/layout/composer/ContextUsagePopover.tsx (the context ring: its track, its colour below a warning, the delayed hover open and close, focus kept on a press)",
 		[`${ORCA_NC}/usage/NativeChatContextUsageRing.tsx`],
 	],
+	[
+		"src/renderer/components/common/SelectionActions.tsx (the selection offer opens where the pointer was released, its left edge there, and follows the text)",
+		[`${ORCA_NC}/selection-quotes/SelectionAddToChatPopover.tsx`],
+	],
 ];
 
 const MIT_TEXT = [

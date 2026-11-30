@@ -6,8 +6,9 @@
  * Rules (Orca's): offered only once the selection settles (a mouse release, a key release; with no mouse button down,
  * as a finger's long press selects, once the selection has kept still for `QUIET_SETTLE_MS`); after a double click it
  * waits `DOUBLE_CLICK_SETTLE_MS` so a third click that selects the paragraph is not taken by a button that appeared under
- * the pointer. It never takes focus, and a press on it keeps the selection (mousedown is held), so the text stays
- * selected until an action takes it. It follows the text as its scroller scrolls, hides while the text is out of
+ * the pointer. It opens where the pointer was released (a keyboard or touch selection: at its last line's end), its
+ * left edge at that point and 6 px above it, kept 8 px inside the window. It never takes focus, and a press on it keeps
+ * the selection (mousedown is held), so the text stays selected until an action takes it. It follows the text as its scroller scrolls, hides while the text is out of
  * `root`'s box, and closes on a press elsewhere, a changed selection, a resize or the window losing focus. A
  * selection that `accept` refuses (empty, outside the parts that may be quoted) offers nothing.
  */
@@ -73,7 +74,8 @@ export function SelectionActions({
 	accept?: (root: HTMLElement) => { text: string; range: Range } | null;
 }) {
 	const t = useT();
-	const [offer, setOffer] = useState<{ text: string; range: Range } | null>(null);
+	/** The offered selection, and where it opens relative to the selection's box (so it follows the text's scroll). */
+	const [offer, setOffer] = useState<{ text: string; range: Range; dx: number; dy: number } | null>(null);
 	const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
 	const barRef = useRef<HTMLDivElement>(null);
 	const acceptRef = useRef(accept);
@@ -87,21 +89,33 @@ export function SelectionActions({
 		let quiet: number | undefined;
 		let mouseDown = false;
 		let offered: string | null = null;
-		const show = (next: { text: string; range: Range } | null) => {
+		const show = (next: { text: string; range: Range } | null, point: { x: number; y: number } | null = null) => {
 			offered = next?.text ?? null;
-			setOffer(next);
+			if (!next) {
+				setOffer(null);
+				return;
+			}
+			// Orca's anchor: the release point, else the end of the selection's last line.
+			const held = next.range.getBoundingClientRect();
+			const rects = next.range.getClientRects();
+			const end = rects.length > 0 ? rects[rects.length - 1] : held;
+			setOffer({
+				...next,
+				dx: (point?.x ?? end?.right ?? held.left) - held.left,
+				dy: (point?.y ?? end?.top ?? held.top) - held.top,
+			});
 		};
 		const close = () => {
 			window.clearTimeout(timer);
 			window.clearTimeout(quiet);
 			show(null);
 		};
-		const settle = (delay: number) => {
+		const settle = (delay: number, point: { x: number; y: number } | null = null) => {
 			// A press or key that left the selection as it was (a scrollbar, a modifier) selected nothing new.
 			if (!changed) return;
 			changed = false;
 			window.clearTimeout(timer);
-			timer = window.setTimeout(() => show(acceptRef.current(root)), delay);
+			timer = window.setTimeout(() => show(acceptRef.current(root), point), delay);
 		};
 		const onPointerDown = (event: PointerEvent) => {
 			if (event.pointerType === "mouse") mouseDown = true;
@@ -113,7 +127,8 @@ export function SelectionActions({
 			if (event.pointerType === "mouse") mouseDown = false;
 		};
 		const onMouseUp = (event: MouseEvent) => {
-			if (event.button === 0) settle(event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0);
+			if (event.button === 0)
+				settle(event.detail === 2 ? DOUBLE_CLICK_SETTLE_MS : 0, { x: event.clientX, y: event.clientY });
 		};
 		const onKeyUp = () => settle(0);
 		const onSelectionChange = () => {
@@ -144,7 +159,7 @@ export function SelectionActions({
 		};
 	}, [enabled, rootRef]);
 
-	// Where the bar sits: above the selection's last line, at its end; again on every scroll inside the page.
+	// Where the bar sits: its left edge at the anchor, 6 px above it; again on every scroll inside the page.
 	useEffect(() => {
 		const root = rootRef.current;
 		if (!offer || !root) {
@@ -152,24 +167,32 @@ export function SelectionActions({
 			return;
 		}
 		const measure = () => {
-			const rects = offer.range.getClientRects();
-			const end = rects.length > 0 ? rects[rects.length - 1] : offer.range.getBoundingClientRect();
+			const now = offer.range.getBoundingClientRect();
+			const x = now.left + offer.dx;
+			const y = now.top + offer.dy;
 			const box = root.getBoundingClientRect();
-			if (!end || end.bottom < box.top || end.top > box.bottom) {
+			// Hidden while the anchor is scrolled out of the surface's box (Orca's hideWhenDetached).
+			if (y < box.top || y > box.bottom) {
 				setPlace(null);
 				return;
 			}
-			setPlace({ left: Math.max(8, Math.min(end.right, window.innerWidth - 8)), top: Math.max(8, end.top - 6) });
+			const width = barRef.current?.offsetWidth ?? 0;
+			setPlace({ left: Math.max(8, Math.min(x, window.innerWidth - width - 8)), top: Math.max(8, y - 6) });
 		};
 		measure();
+		// Once the bar is drawn its width is known: keep it inside the window's right edge.
+		const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measure) : undefined;
 		document.addEventListener("scroll", measure, { capture: true, passive: true });
-		return () => document.removeEventListener("scroll", measure, { capture: true });
+		return () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			document.removeEventListener("scroll", measure, { capture: true });
+		};
 	}, [offer, rootRef]);
 
 	if (!offer || !place || actions.length === 0) return null;
 	return createPortal(
 		<div
-			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex -translate-x-1/2 -translate-y-full gap-0.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-0.5"
+			className="omp-floating omp-pop-in no-drag fixed z-(--sc-z-popover) flex -translate-y-full gap-0.5 rounded-(--sc-radius-md) border border-(--sc-border-subtle) p-0.5"
 			data-selection-actions
 			onMouseDown={event => event.preventDefault()}
 			ref={barRef}
