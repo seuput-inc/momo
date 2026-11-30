@@ -56,44 +56,26 @@ import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
 import { compactBotHistory } from "./bots/quiet-turns";
-import { ChatJumpPill } from "./ChatJumpPill";
-import { ConversationNavigator, useConversationRailWake } from "./ConversationNavigator";
 import {
-	buildConversationAnchors,
 	buildHistoryRowKeys,
 	buildHistoryRows,
 	buildTranscriptRowKeys,
 	claimRowEntrances,
-	compensateRowsAbove,
-	conversationReadingRowIndex,
-	countUnseenRowsSince,
 	createRowEntranceState,
 	endsOnSteer,
-	findConversationAnchorIndex,
-	firstUnseenRowKey,
-	type GestureTowardTail,
 	type HistoryRow,
-	isTranscriptAtLiveEdge,
 	isVisibleTranscriptMessage,
-	lastFinalizedRowKey,
 	liveWorkTail,
 	type MountedTranscriptRow,
 	mergeTodoSnapshots,
 	nextTranscriptIdentity,
-	progressiveRange,
 	type Row,
-	readerMoved,
 	replyMarkdownTail,
 	reuseTranscriptRows,
-	scrollTranscriptToTail,
-	shouldRePinTranscript,
-	transcriptScrollTo,
-	viewMark,
 	type WorkTurn,
 	type WorkTurnRow,
 	workTurns,
 } from "./chat-stream-utils";
-import { type ContentAnchor, contentAnchor } from "./content-anchor";
 import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
 import { ExecutionGroup } from "./ExecutionGroup";
 import { createStageCall, StageCallContext, useStageCall, WorkCardPending } from "./LiveStepPeek";
@@ -101,13 +83,33 @@ import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { installPaneKeys } from "./pane-keys";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
 import { StreamingText } from "./StreamingText";
-import { installSelectionDrag, selectionRowSpan } from "./selection-drag";
 import { FoldedReminders } from "./TodoReminderNote";
-import { TranscriptFind } from "./TranscriptFind";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
-import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./transcript-row-estimate";
+import { ChatJumpPill } from "./viewport/ChatJumpPill";
+import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
+import { type ContentAnchor, contentAnchor } from "./viewport/content-anchor";
+import { countUnseenRowsSince, firstUnseenRowKey, lastFinalizedRowKey } from "./viewport/new-rows";
+import {
+	buildConversationAnchors,
+	conversationReadingRowIndex,
+	findConversationAnchorIndex,
+} from "./viewport/rail-anchors";
 import { gestureReachesTranscript, scrollKeyReachesTranscript } from "./viewport/reader-scroll-input";
 import { FrozenEstimates, layoutSnapshot, restoredMeasurements } from "./viewport/row-measurements";
+import {
+	compensateRowsAbove,
+	type GestureTowardTail,
+	isTranscriptAtLiveEdge,
+	progressiveRange,
+	readerMoved,
+	scrollTranscriptToTail,
+	shouldRePinTranscript,
+	transcriptScrollTo,
+	viewMark,
+} from "./viewport/scroll";
+import { installSelectionDrag, selectionRowSpan } from "./viewport/selection-drag";
+import { TranscriptFind } from "./viewport/TranscriptFind";
+import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./viewport/transcript-row-estimate";
 import { ChildrenAtWork, useHasChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
 import { StepGroups } from "./work/StepGroups";
@@ -2154,25 +2156,29 @@ export function TranscriptSkeleton() {
 export type { HistoryRow, Row, TimelineMarkerSeed } from "./chat-stream-utils";
 // Re-export transcript helpers for consumers/tests that import them from ChatStream.
 export {
-	buildConversationAnchors,
 	buildHistoryRowKeys,
 	buildHistoryRows,
 	buildTimelineMarkers,
 	buildTranscriptRowKeys,
 	claimRowEntrances,
-	conversationReadingRowIndex,
 	createRowEntranceState,
-	findConversationAnchorIndex,
 	hasStreamingTranscriptContent,
-	isTranscriptAtLiveEdge,
-	LIVE_EDGE_SLACK_PX,
 	liveWorkTail,
 	mergeTodoSnapshots,
 	nextTranscriptIdentity,
 	ROW_ENTRANCE_TAIL_ROWS,
+} from "./chat-stream-utils";
+export {
+	buildConversationAnchors,
+	conversationReadingRowIndex,
+	findConversationAnchorIndex,
+} from "./viewport/rail-anchors";
+export {
+	isTranscriptAtLiveEdge,
+	LIVE_EDGE_SLACK_PX,
 	scrollTranscriptToTail,
 	shouldRePinTranscript,
-} from "./chat-stream-utils";
+} from "./viewport/scroll";
 
 /**
  * "Show N earlier messages": the button leaves the transcript once they show, so keyboard focus moves to the

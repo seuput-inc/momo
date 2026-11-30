@@ -1,6 +1,6 @@
 import { Virtualizer } from "@tanstack/react-virtual";
 import { describe, expect, it } from "vitest";
-import { compensateRowsAbove, readerMoved, transcriptScrollTo, viewMark } from "./chat-stream-utils";
+import { compensateRowsAbove, readerMoved, transcriptScrollTo, viewMark } from "./scroll";
 
 /** A scroll element as the virtualizer writes it: `scrollTo` moves `scrollTop` at once, as a browser does. */
 interface FakeScroller {

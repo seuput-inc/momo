@@ -18,7 +18,7 @@ import {
 	useState,
 	type WheelEvent,
 } from "react";
-import { isTranscriptAtLiveEdge } from "../chat/chat-stream-utils";
+import { isTranscriptAtLiveEdge } from "../chat/viewport/scroll";
 
 export interface StickToBottom {
 	scrollerRef: RefObject<HTMLDivElement | null>;

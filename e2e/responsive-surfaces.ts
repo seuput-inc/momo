@@ -2011,7 +2011,7 @@ export const SURFACES: readonly Surface[] = [
 		// B's "Parity stress" session, whose one turn the fake omp answers with the harness's stress reply.
 		parity: { session: "stress" },
 	},
-	// Find in the conversation (⌘F, chat/TranscriptFind.tsx): the bar over the transcript, its count, the marked match.
+	// Find in the conversation (⌘F, chat/viewport/TranscriptFind.tsx): the bar over the transcript, its count, the marked match.
 	{
 		id: "transcript-find",
 		area: "A",

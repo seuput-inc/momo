@@ -11,9 +11,9 @@
  * kind from what rows of that kind measured in this transcript so far; a tablet (desktop type, a wider column; 100 px
  * a fling on an iPad) guesses every kind from what it measured.
  */
-import type { AgentMessage } from "../../../shared/rpc-types";
-import { messageText } from "../../lib/messages";
-import type { Row } from "./chat-stream-utils";
+import type { AgentMessage } from "../../../../shared/rpc-types";
+import { messageText } from "../../../lib/messages";
+import type { Row } from "../chat-stream-utils";
 
 /** The desktop's guesses, by kind. */
 export function desktopRowEstimate(row: Row | undefined): number {

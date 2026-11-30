@@ -1,13 +1,13 @@
 import { ChevronUp, ListFilter } from "lucide-react";
 import { Suspense, useRef, useState } from "react";
-import { lazyChunk, loadChunk } from "../../lib/chunk-load";
-import { cx, formatShortClock } from "../../lib/format";
-import { useT } from "../../lib/i18n";
-import { revealAndFocus } from "../../lib/reveal-focus";
-import { IconButton, Popover } from "../common";
+import { lazyChunk, loadChunk } from "../../../lib/chunk-load";
+import { cx, formatShortClock } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { revealAndFocus } from "../../../lib/reveal-focus";
+import { IconButton, Popover } from "../../common";
 import { type ConversationNavigatorProps, TURN_RAIL_LIMIT } from "./ConversationNavigator";
-import type { ConversationAnchor } from "./chat-stream-utils";
 import type PromptListPanelComponent from "./PromptListPanel";
+import type { ConversationAnchor } from "./rail-anchors";
 
 const loadPromptList = () => import("./PromptListPanel");
 const LazyPromptList = lazyChunk(loadPromptList);

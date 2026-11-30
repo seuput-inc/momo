@@ -477,7 +477,7 @@ export const KEYMAP_ACTIONS = [
 	},
 	{
 		// ⌘F — find in what has focus: a focused terminal's scrollback (Orca `terminal.search`; the terminal reads it
-		// before its shell does and claims the key), else the focused session's conversation (chat/TranscriptFind.tsx;
+		// before its shell does and claims the key), else the focused session's conversation (chat/viewport/TranscriptFind.tsx;
 		// Orca's `chat.find`). One action, because two owners of one chord leave one of them dead.
 		id: "find",
 		labelKey: "hotkeys.row.find",

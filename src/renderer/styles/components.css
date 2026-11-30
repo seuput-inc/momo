@@ -1194,7 +1194,7 @@
 	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);
 }
 
-/* Find in the conversation (chat/TranscriptFind.tsx): every match a mounted row shows, the current one stronger.
+/* Find in the conversation (chat/viewport/TranscriptFind.tsx): every match a mounted row shows, the current one stronger.
    CSS highlights paint without touching the DOM React owns; only color and background apply. */
 ::highlight(omp-find) {
 	background-color: color-mix(in srgb, var(--sc-warning) 30%, transparent);

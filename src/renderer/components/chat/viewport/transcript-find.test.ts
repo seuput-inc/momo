@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Row } from "./chat-stream-utils";
+import type { Row } from "../chat-stream-utils";
 import { countOccurrences, findHits, findScrollDelta, matchSpans, rowFindText, startingHit } from "./transcript-find";
 
 const prompt = (text: string): Row => ({ kind: "message", message: { role: "user", content: text, timestamp: 1 } });

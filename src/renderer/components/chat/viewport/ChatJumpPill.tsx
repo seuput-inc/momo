@@ -10,8 +10,8 @@
 
 import { ArrowDown } from "lucide-react";
 import type { ComponentProps, MouseEvent } from "react";
-import { cx } from "../../lib/format";
-import { useT } from "../../lib/i18n";
+import { cx } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
 
 export interface ChatJumpPillProps extends Omit<ComponentProps<"button">, "children" | "aria-label"> {
 	/** The reader is at the live edge: hide the pill. */

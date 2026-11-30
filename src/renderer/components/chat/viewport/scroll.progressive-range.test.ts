@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { progressiveRange } from "./chat-stream-utils";
+import { progressiveRange } from "./scroll";
 
 const key = (index: number) => `row-${index}`;
 const range = { startIndex: 10, endIndex: 12, overscan: 3, count: 30 };

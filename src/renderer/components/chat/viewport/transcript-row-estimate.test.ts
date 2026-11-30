@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentMessage } from "../../../shared/rpc-types";
-import type { Row } from "./chat-stream-utils";
+import type { AgentMessage } from "../../../../shared/rpc-types";
+import type { Row } from "../chat-stream-utils";
 import { desktopRowEstimate, estimateRowSize, RowSizeLearner } from "./transcript-row-estimate";
 
 const message = (role: "user" | "assistant", text: string): Row => ({

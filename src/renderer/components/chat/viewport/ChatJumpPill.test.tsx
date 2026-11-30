@@ -2,10 +2,11 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentMessage } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
+import type { AgentMessage } from "../../../../shared/rpc-types";
+import { I18nProvider } from "../../../lib/i18n";
+import type { Row } from "../chat-stream-utils";
 import { ChatJumpPill } from "./ChatJumpPill";
-import { countUnseenRowsSince, type Row } from "./chat-stream-utils";
+import { countUnseenRowsSince } from "./new-rows";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {

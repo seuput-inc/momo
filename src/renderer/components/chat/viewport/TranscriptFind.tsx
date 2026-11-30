@@ -8,8 +8,8 @@
  * Enter steps down, Shift+Enter up, Escape closes and gives focus back to where it was.
  */
 import { type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { lazyChunk, loadChunk } from "../../lib/chunk-load";
-import type { Row } from "./chat-stream-utils";
+import { lazyChunk, loadChunk } from "../../../lib/chunk-load";
+import type { Row } from "../chat-stream-utils";
 import type TranscriptFindBarComponent from "./TranscriptFindBar";
 
 const loadFindBar = () => import("./TranscriptFindBar");

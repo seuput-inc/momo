@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { firstUnseenRowKey, lastFinalizedRowKey, type Row } from "./chat-stream-utils";
+import type { Row } from "../chat-stream-utils";
+import { firstUnseenRowKey, lastFinalizedRowKey } from "./new-rows";
 
 const message = (text: string): Row => ({
 	kind: "message",

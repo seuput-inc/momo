@@ -4,11 +4,11 @@
  * match in bold accent; the arrows move, Enter or a click picks.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { formatShortClock } from "../../lib/format";
-import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
-import { OptionRow, SearchField } from "../common";
-import type { ConversationAnchor } from "./chat-stream-utils";
+import { formatShortClock } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { isImeKeyEvent } from "../../../lib/ime";
+import { OptionRow, SearchField } from "../../common";
+import type { ConversationAnchor } from "./rail-anchors";
 
 /** A filter's match in a prompt's preview, null when nothing is typed, undefined when the preview lacks it. */
 export function matchPrompt(preview: string, query: string): { start: number; end: number } | null | undefined {

@@ -4,9 +4,9 @@
  * or not, and a step scrolls its row into view before the mounted text is marked. Only what a person wrote and the
  * replies' text count (Orca's rule: message text, never timestamps, buttons or folded tool output).
  */
-import type { AgentMessage } from "../../../shared/rpc-types";
-import { promptDisplayText } from "../../lib/prompt-text";
-import type { Row } from "./chat-stream-utils";
+import type { AgentMessage } from "../../../../shared/rpc-types";
+import { promptDisplayText } from "../../../lib/prompt-text";
+import type { Row } from "../chat-stream-utils";
 
 /** One occurrence: its row, and which occurrence of the query it is inside that row's text. */
 export interface FindHit {

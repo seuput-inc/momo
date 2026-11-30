@@ -6624,7 +6624,7 @@ Conversation code adapted from the same Orca commit, with changes:
 - src/renderer/components/layout/composer/pasted-links.ts, from
   src/renderer/src/components/native-chat/paste/native-chat-pasted-links.ts and
   src/shared/clipboard/clipboard-link-html.ts (links kept in a paste, a URL over a selection)
-- src/renderer/components/chat/transcript-find.ts (`findScrollDelta`), from
+- src/renderer/components/chat/viewport/transcript-find.ts (`findScrollDelta`), from
   src/renderer/src/components/native-chat/viewport/find/native-chat-find-visibility.ts
 - English bot inspector copy in src/renderer/locales/en.ts, from BotItemsSection.tsx and BotUpcomingSection.tsx
 
@@ -6707,9 +6707,9 @@ d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f (paths below are Orca's at that commit)
   SelectionAddToChatPopover.tsx and native-chat-transcript-selection.ts
 - src/renderer/components/chat/work/SubagentRunCard.tsx, from
   src/renderer/src/components/native-chat/subagents/NativeChatSubagentRun.tsx
-- src/renderer/components/chat/ConversationNavigatorRail.tsx, from
+- src/renderer/components/chat/viewport/ConversationNavigatorRail.tsx, from
   src/renderer/src/components/native-chat/viewport/rail/NativeChatMessageRail.tsx and NativeChatRailMessagePanel.tsx
-- src/renderer/components/chat/ChatJumpPill.tsx, from
+- src/renderer/components/chat/viewport/ChatJumpPill.tsx, from
   src/renderer/src/components/native-chat/viewport/scroll/NativeChatJumpToLatest.tsx and
   viewport/new-rows/NativeChatNewRowsMarker.tsx
 - src/renderer/components/chat/LinkPeekCard.tsx, from

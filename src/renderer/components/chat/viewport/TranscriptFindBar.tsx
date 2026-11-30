@@ -4,12 +4,12 @@
  * mounted rows' matches marked with CSS highlights (`::highlight(omp-find)`, `omp-find-active`).
  */
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useT } from "../../lib/i18n";
-import { FindBar } from "../common";
+import { useT } from "../../../lib/i18n";
+import { FindBar } from "../../common";
+import { setFindQuery } from "./find-query";
+import { revealInNestedBoxes } from "./find-reveal";
 import type { TranscriptFindProps } from "./TranscriptFind";
 import { type FindHit, findHits, findScrollDelta, rowRanges, startingHit } from "./transcript-find";
-import { setFindQuery } from "./viewport/find-query";
-import { revealInNestedBoxes } from "./viewport/find-reveal";
 
 /** The page's highlight registry; absent where the CSS Custom Highlight API is (an older WebKit): nothing is painted. */
 function highlightRegistry(): HighlightRegistry | null {

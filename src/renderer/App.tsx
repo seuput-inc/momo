@@ -2,7 +2,7 @@ import { type ComponentType, type ReactNode, Suspense, useEffect, useMemo, useRe
 import type { IpcWorktreeNotice, IpcWorktreePrompt, MenuAction, RunProgressState } from "../shared/ipc-types";
 import type { WebPairingRequest } from "../shared/mobile-web";
 import type { SshPrompt } from "../shared/ssh-tools";
-import { TRANSCRIPT_FIND_EVENT } from "./components/chat/TranscriptFind";
+import { TRANSCRIPT_FIND_EVENT } from "./components/chat/viewport/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
 import { ChildAsks } from "./components/dialogs/ChildAsks";
 import { ExtensionDialog } from "./components/dialogs/ExtensionDialog";
@@ -815,7 +815,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					ui.openFilesSearch();
 					return;
 				case "find":
-					// ⌘F — the focused pane's Find bar (chat/TranscriptFind.tsx); a focused terminal claimed the key first.
+					// ⌘F — the focused pane's Find bar (chat/viewport/TranscriptFind.tsx); a focused terminal claimed the key first.
 					window.dispatchEvent(
 						new CustomEvent(TRANSCRIPT_FIND_EVENT, { detail: { tabId: focusedRuntimeTabId() } }),
 					);

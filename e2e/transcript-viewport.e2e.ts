@@ -312,7 +312,7 @@ test("a gesture a nested scroller can still take, a zoom, or a key in a field ne
 		await page.evaluate(
 			text =>
 				window.__stores?.messages.setState({
-					streamingText: `${(window.__stores?.messages.getState() as { streamingText?: string }).streamingText ?? ""}\`\`\`ts\n${text}\n\`\`\`\n\nAfter the code.\n\n`,
+					streamingText: `${(window.__stores?.messages.getState() as { streamingText?: string } | undefined)?.streamingText ?? ""}\`\`\`ts\n${text}\n\`\`\`\n\nAfter the code.\n\n`,
 				}),
 			code,
 		);

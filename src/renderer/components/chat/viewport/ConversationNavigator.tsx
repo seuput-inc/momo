@@ -1,7 +1,7 @@
 import { type RefObject, Suspense, useCallback, useEffect, useRef } from "react";
-import { lazyChunk, loadChunk } from "../../lib/chunk-load";
+import { lazyChunk, loadChunk } from "../../../lib/chunk-load";
 import type ConversationNavigatorRailComponent from "./ConversationNavigatorRail";
-import type { ConversationAnchor } from "./chat-stream-utils";
+import type { ConversationAnchor } from "./rail-anchors";
 
 /** Below this many user turns the transcript is short enough to scroll; a rail would be noise. */
 const MIN_ANCHORS = 3;
