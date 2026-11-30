@@ -44,13 +44,13 @@ export function StoragePane({ initial }: { initial?: SpaceState }) {
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 	const asked = useRef(false);
 	const read = useCallback((scan: boolean) => {
-		window.omp.sessions.space(scan).then(setState, () => {});
+		window.omp.sessions.use({ space: true, scan }).then(setState, () => {});
 	}, []);
 	useEffect(() => {
 		if (asked.current) return;
 		asked.current = true;
 		// The first open measures when nothing was ever measured; later opens paint the kept answer.
-		window.omp.sessions.space(false).then(
+		window.omp.sessions.use({ space: true }).then(
 			next => {
 				setState(next);
 				if (!next.snapshot && !next.scanning) read(true);

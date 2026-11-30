@@ -366,9 +366,10 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
 ### Wave 1 as built (read only)
 
 - Core: `disk.spaceScan`, `disk.spaceSnapshot` (`disk/space.rs`), `disk.historyUsage` (`disk/history_usage.rs`),
-  `procs.workspaceFootprints` (`procs/workspaces.rs`), `memory.series` (`memory/series.rs`). Page channels
-  `resources:workspaces` and `resources:space` (core IPC table, port `procs.resourcesIpcPort`, web policy `workspace`,
-  agent risk `never`). Main: `src/main/resource-usage.ts`, `DiskCare.spaceTargets()`,
+  `procs.workspaceFootprints` (`procs/workspaces.rs`), `memory.series` (`memory/series.rs`). No new page channel: the
+  existing read-only `resources:read` takes a view (`"workspaces"`, `{ space: true, scan }`), because two new channels
+  and their API methods added 283 bytes to the phone's first screen (2,259,392 → 2,259,675) and the view argument adds
+  none of that. Main: `src/main/resource-usage.ts`, `DiskCare.spaceTargets()`,
   `SessionProcesses.liveMeta()`. UI: the status bar's Resources item and its popover (Memory and Storage tabs, its own
   chunk loaded on the first open); `ResourcesView` and the popover draw the same `resources/ResourceRow.tsx`.
 - Differences from section 4, decided while building:

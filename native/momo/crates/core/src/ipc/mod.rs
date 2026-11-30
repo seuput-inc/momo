@@ -767,14 +767,6 @@ const OWNED: &[Owned] = &[
         handler: crate::procs::ipc::ipc_resources_read,
     },
     Owned {
-        channel: "resources:space",
-        handler: crate::procs::ipc::ipc_resources_space,
-    },
-    Owned {
-        channel: "resources:workspaces",
-        handler: crate::procs::ipc::ipc_resources_workspaces,
-    },
-    Owned {
         channel: "resume:cancel-wait",
         handler: crate::resume::ipc_cancel_wait,
     },

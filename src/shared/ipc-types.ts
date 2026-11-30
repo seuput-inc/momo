@@ -454,10 +454,6 @@ export const IPC_COMMANDS = {
 	RESOURCES_READ: "resources:read",
 	RESOURCES_END_PROCESS: "resources:end-process",
 	RESOURCES_GIVE_BACK: "resources:give-back",
-	/** Memory per workspace and chat, the app's own and closed sessions' (`procs.workspaceFootprints`). Read only. */
-	RESOURCES_WORKSPACES: "resources:workspaces",
-	/** Disk space per workspace and the agents' history: the kept answer, or `{scan: true}` to measure again. */
-	RESOURCES_SPACE: "resources:space",
 	/** Fresh window pulls the session it was opened for (one-shot) */
 	SESSION_CONSUME_PENDING: "session:consume-pending",
 	/** Spawn a tab (own sidecar) bound to the calling window */
@@ -2435,7 +2431,7 @@ export interface ResourceWorkspace {
 	history: number[];
 }
 
-/** `RESOURCES_WORKSPACES`: what this computer's sessions, the app and closed sessions hold now. */
+/** `RESOURCES_READ` with `"workspaces"`: what this computer's sessions, the app and closed sessions hold now. */
 export interface ResourceUsage {
 	sampledAtMs: number;
 	totalBytes: number;
@@ -2535,7 +2531,13 @@ export interface SpaceSnapshot {
 	history?: HistoryUsage;
 }
 
-/** `RESOURCES_SPACE`: the kept measurement and whether one runs now. */
+/** `RESOURCES_READ`'s view for disk space: the kept measurement, and with `scan` a new one started. */
+export interface ResourcesSpaceView {
+	space: true;
+	scan?: boolean;
+}
+
+/** `RESOURCES_READ` with a `ResourcesSpaceView`: the kept measurement and whether one runs now. */
 export interface SpaceState {
 	snapshot: SpaceSnapshot | null;
 	scanning: boolean;
@@ -3099,14 +3101,14 @@ export interface OmpApi {
 		openBoardWindow(): Promise<boolean>;
 		/** What each live session holds on this computer now; null when the processes cannot be listed in time. */
 		use(): Promise<SessionUse[] | null>;
+		/** The status bar's Resources (read only): memory per workspace and chat; null when the core cannot answer. */
+		use(view: "workspaces"): Promise<ResourceUsage | null>;
+		/** Disk space per workspace and the agents' history; `scan` starts a new measurement. */
+		use(view: ResourcesSpaceView): Promise<SpaceState>;
 		/** End one process a session started (never its omp); true when it ended. */
 		endProcess(ompPid: number, pid: number, startedMs: number): Promise<boolean>;
 		/** Give a quiet tab's omp back now; `busy` when something in it still runs. */
 		giveBack(tabId: string): Promise<"released" | "busy">;
-		/** Memory per workspace and chat, the app's own and closed sessions' (read only); null: the core cannot answer. */
-		workspaceUse(): Promise<ResourceUsage | null>;
-		/** Disk space per workspace and the agents' history; `scan` starts a new measurement (read only). */
-		space(scan?: boolean): Promise<SpaceState>;
 		/** One-shot: the session this window was opened to display, if any. */
 		consumePendingOpen(): Promise<string | null>;
 		/** One computer's session summaries: this computer's, or a paired host's (null while not known). */

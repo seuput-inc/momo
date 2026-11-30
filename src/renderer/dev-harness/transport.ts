@@ -1240,10 +1240,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				};
 			case IPC_COMMANDS.UPDATER_GET_STATUS:
 				return { state: "idle" };
-			case IPC_COMMANDS.RESOURCES_WORKSPACES:
-				return resourceUsageFixture();
-			case IPC_COMMANDS.RESOURCES_SPACE:
-				return spaceStateFixture();
+			// The status bar's Resources views; the board's per-session read keeps its default answer.
+			case IPC_COMMANDS.RESOURCES_READ:
+				if (payload === "workspaces") return resourceUsageFixture();
+				if (typeof payload === "object" && payload !== null) return spaceStateFixture();
+				return [];
 			case IPC_COMMANDS.DISK_CARE_GET_STATE:
 			case IPC_COMMANDS.DISK_CARE_RUN:
 				return diskCareState();

@@ -26,9 +26,13 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+/** The one resources channel: `"workspaces"` answers memory, `{ space, scan }` disk space. */
+const workspaceUse = vi.fn(async () => resourceUsageFixture());
+const space = vi.fn(async (_scan?: boolean): Promise<SpaceState> => spaceStateFixture());
 const sessions = {
-	workspaceUse: vi.fn(async () => resourceUsageFixture()),
-	space: vi.fn(async (_scan?: boolean): Promise<SpaceState> => spaceStateFixture()),
+	use: vi.fn(async (view?: unknown) =>
+		view === "workspaces" ? workspaceUse() : space((view as { scan?: boolean } | undefined)?.scan === true),
+	),
 };
 Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions } });
 
@@ -59,9 +63,9 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
-	sessions.workspaceUse.mockClear();
-	sessions.space.mockClear();
-	sessions.space.mockImplementation(async () => spaceStateFixture());
+	workspaceUse.mockClear();
+	space.mockClear();
+	space.mockImplementation(async () => spaceStateFixture());
 	vi.useRealTimers();
 });
 
@@ -92,18 +96,18 @@ describe("Resources popover › Memory", () => {
 
 	it("reads again every 2 seconds while it shows", async () => {
 		await mount(<MemoryPane />);
-		expect(sessions.workspaceUse).toHaveBeenCalledTimes(1);
+		expect(workspaceUse).toHaveBeenCalledTimes(1);
 		await act(async () => vi.advanceTimersByTime(2_000));
 		await flush();
-		expect(sessions.workspaceUse).toHaveBeenCalledTimes(2);
+		expect(workspaceUse).toHaveBeenCalledTimes(2);
 	});
 });
 
 describe("Resources popover › Storage", () => {
 	it("paints the kept measurement with its totals, treemap, worktrees and agent history", async () => {
 		await mount(<StoragePane />);
-		expect(sessions.space).toHaveBeenCalledWith(false);
-		expect(sessions.space).toHaveBeenCalledTimes(1);
+		expect(space).toHaveBeenCalledWith(false);
+		expect(space).toHaveBeenCalledTimes(1);
 		expect(all("[data-resources-treemap] rect")).toHaveLength(4);
 		expect(all("[data-resources-worktree]")).toHaveLength(5);
 		const gone = all("[data-resources-worktree][data-status='missing']");
@@ -114,23 +118,23 @@ describe("Resources popover › Storage", () => {
 	});
 
 	it("measures at once when nothing was ever measured, and asks again while it runs", async () => {
-		sessions.space.mockImplementation(async (scan?: boolean) =>
+		space.mockImplementation(async (scan?: boolean) =>
 			scan ? { snapshot: null, scanning: true } : { snapshot: null, scanning: false },
 		);
 		await mount(<StoragePane />);
-		expect(sessions.space.mock.calls.map(call => call[0])).toEqual([false, true]);
+		expect(space.mock.calls.map(call => call[0])).toEqual([false, true]);
 		expect(document.body.textContent).toContain("Measuring…");
-		sessions.space.mockImplementation(async () => spaceStateFixture());
+		space.mockImplementation(async () => spaceStateFixture());
 		await act(async () => vi.advanceTimersByTime(2_000));
 		await flush();
-		expect(sessions.space.mock.calls.at(-1)?.[0]).toBe(false);
+		expect(space.mock.calls.at(-1)?.[0]).toBe(false);
 		expect(all("[data-resources-worktree]")).toHaveLength(5);
 	});
 
 	it("Measure again starts a new measurement", async () => {
 		await mount(<StoragePane />);
 		await click(all("[data-resources-scan]")[0]);
-		expect(sessions.space.mock.calls.at(-1)?.[0]).toBe(true);
+		expect(space.mock.calls.at(-1)?.[0]).toBe(true);
 	});
 });
 

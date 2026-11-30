@@ -47,7 +47,7 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 	const [failed, setFailed] = useState(false);
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 	const read = useCallback(() => {
-		window.omp.sessions.workspaceUse().then(
+		window.omp.sessions.use("workspaces").then(
 			next => {
 				setFailed(next === null);
 				if (next) setUsage(next);
