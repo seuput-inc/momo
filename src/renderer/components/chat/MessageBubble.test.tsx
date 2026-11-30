@@ -13,7 +13,7 @@ import { useSessionStore } from "../../stores/session";
 import { useToolsStore } from "../../stores/tools";
 
 import { CustomMessageCard } from "./CustomMessageCard";
-import { MessageBubble } from "./MessageBubble";
+import { MessageBubble, preloadStatusLines } from "./MessageBubble";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -701,6 +701,8 @@ describe("MessageBubble memory recall line", () => {
 });
 
 describe("MessageBubble computer use fallback line", () => {
+	// The status lines are their own chunk (MessageBubble.tsx); the app loads it in its first idle moment.
+	beforeAll(() => preloadStatusLines());
 	const fallback = (details: unknown): AgentMessage => ({
 		role: "custom",
 		customType: "momo-computer-use",

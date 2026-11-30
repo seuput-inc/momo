@@ -12,6 +12,7 @@ import { extractFileMentions, replaceFileMentions, splitAttachedMentions } from 
 import type { AgentMessage, ImageContent, MessageContent, ToolCallContent } from "../../../shared/rpc-types";
 import { useShellInput } from "../../hooks/use-shell-mode";
 import { AnsiText, hasAnsi } from "../../lib/ansi";
+import { idleChunk } from "../../lib/chunk-load";
 import { compactionDoneKey, compactionTook } from "../../lib/compaction-action";
 import { handToComposer } from "../../lib/composer-handoff";
 import { basename, cx, extractResultImage, formatDuration, uiLocale } from "../../lib/format";
@@ -46,8 +47,6 @@ import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
 import { ItemNote, isBotMail, QuietReply, useBotChat } from "./bots/bot-card-kind";
 import { quietMarker } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { CiNote } from "./CiNote";
-import { ComputerUseNote } from "./ComputerUseNote";
 import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote, RecapCard } from "./CustomMessageCard";
 import { DividerRow } from "./cards/DividerRow";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
@@ -535,6 +534,21 @@ function MessageActions({
 	);
 }
 
+// The CI result and the computer-use notice are rare status lines: their own chunk, off the phone's first screen
+// (scripts/check-main-bundle.ts), loaded in the first idle moment. Before it, a line of the event row's own height
+// holds their place, so nothing under them moves.
+const eventLinePlace = () => <div aria-hidden className="min-h-8" />;
+const ciLine = idleChunk(() => import("./CiNote").then(module => module.CiNote), eventLinePlace);
+const computerUseLine = idleChunk(
+	() => import("./ComputerUseNote").then(module => module.ComputerUseNote),
+	eventLinePlace,
+);
+
+/** Loads the status-line chunk; also run in the first idle moment after start. */
+export function preloadStatusLines(): Promise<unknown> {
+	return Promise.all([ciLine.preload(), computerUseLine.preload()]);
+}
+
 /**
  * Whether a message's own row draws its action row, and so its clock: a prompt, a reply with something besides tool
  * calls (or its failure), a generic extension message. A card, a note, a tool-only reply and a message that renders
@@ -618,8 +632,8 @@ export const MessageBubble = memo(function MessageBubble({
 		if (message.customType === MAIL_CUSTOM_TYPE)
 			return isBotMail(message) || botChat ? <ItemNote message={message} /> : <MailNote message={message} />;
 		if (message.customType === MEMORY_RECALL_MESSAGE_TYPE) return <MemoryRecallNote message={message} />;
-		if (message.customType === COMPUTER_USE_NOTICE_TYPE) return <ComputerUseNote message={message} />;
-		if (message.customType === CI_MESSAGE_TYPE) return <CiNote message={message} />;
+		if (message.customType === COMPUTER_USE_NOTICE_TYPE) return <computerUseLine.Component message={message} />;
+		if (message.customType === CI_MESSAGE_TYPE) return <ciLine.Component message={message} />;
 		// Dedicated cards for the TUI customType set; unknown types fall through
 		// to the generic label + content bubble below.
 		if (isCustomMessageCardType(message.customType)) {

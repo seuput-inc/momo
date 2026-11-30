@@ -42,10 +42,9 @@ import {
 import { type ComponentType, Suspense } from "react";
 import { AGENT_CONTROL_TOOLS } from "../../../shared/agent-control";
 import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "../../lib/agent-desktop-name";
-import { lazyChunk } from "../../lib/chunk-load";
+import { idleChunk, lazyChunk } from "../../lib/chunk-load";
 import { resultDetails, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
-import { whenIdle } from "../../lib/idle";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
 import { editArgumentPaths, editArgumentSummary } from "./edit-args";
@@ -221,6 +220,25 @@ function BashWithCommands(props: ToolRendererProps) {
 	);
 }
 
+// Their own chunk: a file change's body (and lib/diff with it) shows only once its row opens or the work card's live
+// surface draws it, so it stays off the paired phone's first screen (scripts/check-main-bundle.ts;
+// docs/design/orca-chat-port-plan.md D3). The first idle moment loads it; before that the placeholder holds its shape.
+const editBody = idleChunk(
+	() => import("./renderers/EditRenderer").then(module => module.EditRenderer),
+	(props: ToolRendererProps) => <FileChangePlaceholder {...props} />,
+);
+const writeBody = idleChunk(
+	() => import("./renderers/WriteRenderer").then(module => module.WriteRenderer),
+	(props: ToolRendererProps) => <FileChangePlaceholder {...props} />,
+);
+const EditRenderer = editBody.Component;
+const WriteRenderer = writeBody.Component;
+
+/** Loads the file-change renderers; also run in the first idle moment after start. */
+export function preloadFileChangeRenderers(): Promise<unknown> {
+	return Promise.all([editBody.preload(), writeBody.preload()]);
+}
+
 /**
  * Tool name → renderer. Every name the sidecar can emit for a top-level call
  * belongs here or in `GENERIC_TOOL_NAMES` below; `xd://` device names resolve
@@ -277,23 +295,6 @@ const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	...NOTE_DEVICES,
 };
 
-// Their own chunk: a file change's body (and lib/diff with it) shows only once its row opens or the work card's live
-// surface draws it, so it stays off the paired phone's first screen (scripts/check-main-bundle.ts;
-// docs/design/orca-chat-port-plan.md D3). The first idle moment loads it, and once loaded it draws at once, so neither
-// an opened row nor the live surface ever shows its skeleton after start.
-let editModule: typeof import("./renderers/EditRenderer") | undefined;
-let writeModule: typeof import("./renderers/WriteRenderer") | undefined;
-const loadEdit = () => import("./renderers/EditRenderer").then(module => (editModule = module));
-const loadWrite = () => import("./renderers/WriteRenderer").then(module => (writeModule = module));
-const LazyEditRenderer = lazyChunk(() => loadEdit().then(module => ({ default: module.EditRenderer })));
-const LazyWriteRenderer = lazyChunk(() => loadWrite().then(module => ({ default: module.WriteRenderer })));
-
-/** Loads the file-change renderers; also run in the first idle moment after start. */
-export function preloadFileChangeRenderers(): Promise<unknown> {
-	return Promise.all([loadEdit(), loadWrite()]);
-}
-if (typeof window !== "undefined") whenIdle(() => void preloadFileChangeRenderers().catch(() => {}), 2000);
-
 /** The text a file change's body draws: its diff (one file's or every file's), else the written content. */
 function fileChangeText({ args, result, partialResult }: ToolRendererProps): string {
 	const details = resultDetails(result) ?? resultDetails(partialResult);
@@ -328,24 +329,6 @@ export function FileChangePlaceholder(props: ToolRendererProps) {
 				<Skeleton className="h-16 w-full" />
 			)}
 		</div>
-	);
-}
-
-function EditRenderer(props: ToolRendererProps) {
-	if (editModule) return <editModule.EditRenderer {...props} />;
-	return (
-		<Suspense fallback={<FileChangePlaceholder {...props} />}>
-			<LazyEditRenderer {...props} />
-		</Suspense>
-	);
-}
-
-function WriteRenderer(props: ToolRendererProps) {
-	if (writeModule) return <writeModule.WriteRenderer {...props} />;
-	return (
-		<Suspense fallback={<FileChangePlaceholder {...props} />}>
-			<LazyWriteRenderer {...props} />
-		</Suspense>
 	);
 }
 

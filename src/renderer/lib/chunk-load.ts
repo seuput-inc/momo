@@ -13,8 +13,9 @@
  *   recovered within `RECOVERY_GRACE_MS` marks nothing.
  * - `RootErrorBoundary` marks the app itself gone (`appGone`) for a chunk error at the root.
  */
-import { type ComponentType, type LazyExoticComponent, lazy } from "react";
+import { type ComponentType, createElement, type LazyExoticComponent, lazy, type ReactNode, Suspense } from "react";
 import { create } from "zustand";
+import { whenIdle } from "./idle";
 
 /** The messages a failed module or chunk-style load carries in WebKit, Chromium, Firefox and Vite's preload. */
 const CHUNK_ERROR =
@@ -82,4 +83,27 @@ export function watchChunkFailures(
 			if (recoveredAt < failedAt) useChunkFailureStore.setState({ failed: true, cause: `preload: ${payload}` });
 		}, RECOVERY_GRACE_MS);
 	});
+}
+
+/**
+ * A view in its own chunk, off the first screen, that the first idle moment loads; once loaded it draws at once (no
+ * Suspense pass), and before that `fallback` holds its place with the view's own shape. `preload` loads it now (a
+ * test, a caller that knows it is about to need it).
+ */
+export function idleChunk<P extends object>(
+	load: () => Promise<ComponentType<P>>,
+	fallback: (props: P) => ReactNode,
+): { Component: (props: P) => ReactNode; preload: () => Promise<unknown> } {
+	let loaded: ComponentType<P> | undefined;
+	const preload = () =>
+		load().then(component => {
+			loaded = component;
+		});
+	const Lazy = lazyChunk(() => preload().then(() => ({ default: loaded as ComponentType<P> })));
+	const Component = (props: P) =>
+		loaded
+			? createElement(loaded, props)
+			: createElement(Suspense, { fallback: fallback(props) }, createElement(Lazy as ComponentType<P>, props));
+	if (typeof window !== "undefined") whenIdle(() => void preload().catch(() => {}), 2000);
+	return { Component, preload };
 }
