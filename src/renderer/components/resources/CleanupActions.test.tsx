@@ -1,7 +1,8 @@
 /**
- * Wave 2's manual actions in the Resources popover: the Clean up list names every protection that keeps a
- * workspace and offers Remove only where none does; Remove, Sleep workspace and End each open a confirm that names what
- * goes or stops and what is kept, and only its confirm acts; Cancel acts on nothing.
+ * The manual actions in the Resources popover: the Clean up list names every protection on a workspace and offers
+ * Delete only where nothing running or open keeps it; Delete says the folder is gone for good and what is kept, and work
+ * that exists nowhere else needs a second confirm naming it; Sleep workspace and End each open a confirm that names
+ * what stops and what is kept, and only its confirm acts; Cancel acts on nothing.
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -27,7 +28,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 
 const act$ = vi.fn(async (action: ResourcesAction) =>
 	action.kind === "remove"
-		? { kind: "removed", path: action.path, savedId: "s1", branch: "fix/flaky-sidebar", savedBranch: "momo/saved/x" }
+		? { kind: "removed", path: action.path, branch: "fix/flaky-sidebar", branchDeleted: true }
 		: { kind: "failed", message: "test" },
 );
 const sessions = {
@@ -72,7 +73,7 @@ afterEach(async () => {
 describe("Clean up (Storage tab)", () => {
 	const sizes = spaceStateFixture().snapshot?.analysis.worktrees ?? [];
 
-	it("checks only when asked, offers Remove only where nothing keeps a workspace, and names each protection", async () => {
+	it("checks only when asked, offers Delete only where nothing running or open keeps it, and names each protection", async () => {
 		await mount(<CleanupSection sizes={sizes} />);
 		expect(sessions.use).not.toHaveBeenCalled();
 		await click(one("[data-resources-cleanup-check]"));
@@ -85,30 +86,54 @@ describe("Clean up (Storage tab)", () => {
 		]);
 		expect(all("[data-resources-remove]").map(button => button.getAttribute("data-resources-remove"))).toEqual([
 			"/Users/me/.omp/wt/momo-flaky-sidebar",
+			"/Users/me/.omp/wt/momo-env-only",
 		]);
 		const kept = one(
 			"[data-resources-candidate='/Users/me/.omp/wt/momo-settings-dark-mode'] [data-resources-kept-by]",
 		);
-		expect(kept?.textContent).toBe("Kept: agent running, a tab is open in it, uncommitted changes, unpushed commits");
+		expect(kept?.textContent).toBe("Kept: agent running, a tab is open in it");
 		expect(
-			one("[data-resources-candidate='/Users/me/.omp/wt/momo-env-only'] [data-resources-kept-by]")?.textContent,
-		).toBe("Kept: ignored files like .env");
+			one("[data-resources-candidate='/Users/me/.omp/wt/momo-env-only'] [data-resources-needs-review]")?.textContent,
+		).toBe("Asks again before deleting: ignored files like .env");
 	});
 
-	it("removes only from its confirm, which names the folder, its size and what is kept", async () => {
+	it("deletes only from its confirm, which says the folder is gone for good, its size and what is kept", async () => {
 		await mount(<CleanupSection sizes={sizes} />);
 		await click(one("[data-resources-cleanup-check]"));
 		await click(one("[data-resources-remove]"));
 		const confirm = one("[data-resources-remove-confirm]");
-		expect(confirm?.textContent).toContain("/Users/me/.omp/wt/momo-flaky-sidebar (1.2 GB)");
-		expect(confirm?.textContent).toContain("Kept: the branch fix/flaky-sidebar and a saved copy");
+		expect(confirm?.textContent).toContain(
+			"This deletes the folder /Users/me/.omp/wt/momo-flaky-sidebar (1.2 GB) for good. It can't be brought back.",
+		);
+		expect(confirm?.textContent).toContain("Its branch fix/flaky-sidebar is merged, so it is deleted too.");
+		expect(confirm?.textContent).not.toContain("saved");
 		expect(act$).not.toHaveBeenCalled();
 		await click(buttonNamed("Cancel"));
 		expect(act$).not.toHaveBeenCalled();
 		await click(one("[data-resources-remove]"));
-		await click(buttonNamed("Save and remove"));
+		await click(buttonNamed("Delete"));
 		expect(act$).toHaveBeenCalledTimes(1);
-		expect(act$.mock.calls[0]?.[0]).toMatchObject({ kind: "remove", path: "/Users/me/.omp/wt/momo-flaky-sidebar" });
+		expect(act$.mock.calls[0]?.[0]).toMatchObject({
+			kind: "remove",
+			path: "/Users/me/.omp/wt/momo-flaky-sidebar",
+			approved: [],
+		});
+	});
+
+	it("asks a second time, naming the work lost, before deleting work that exists nowhere else", async () => {
+		await mount(<CleanupSection sizes={sizes} />);
+		await click(one("[data-resources-cleanup-check]"));
+		await click(one("[data-resources-remove='/Users/me/.omp/wt/momo-env-only']"));
+		expect(one("[data-resources-remove-confirm]")?.textContent).toContain("Kept: the branch spike/env.");
+		await click(buttonNamed("Delete"));
+		expect(act$).not.toHaveBeenCalled();
+		expect(one("[data-resources-force-confirm]")?.textContent).toContain("ignored files like .env: .env");
+		await click(buttonNamed("Delete anyway"));
+		expect(act$.mock.calls[0]?.[0]).toMatchObject({
+			kind: "remove",
+			path: "/Users/me/.omp/wt/momo-env-only",
+			approved: ["ignored-files"],
+		});
 	});
 });
 

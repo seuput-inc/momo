@@ -2593,7 +2593,15 @@ export interface ResourcesCleanupView {
 
 /** The person's manual actions (`RESOURCES_ACT`), each behind its confirm. */
 export type ResourcesAction =
-	| { kind: "remove"; path: string; visible?: string[]; dirtyEditors?: string[]; keepIgnored?: boolean }
+	| {
+			kind: "remove";
+			path: string;
+			visible?: string[];
+			dirtyEditors?: string[];
+			keepIgnored?: boolean;
+			/** The person approved deleting past these (`NEEDS_FORCE_APPROVAL`) in the second confirm. */
+			approved?: CleanupBlocker[];
+	  }
 	| { kind: "sleep"; path: string }
 	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
 	| { kind: "endAll" }
@@ -2601,8 +2609,15 @@ export type ResourcesAction =
 
 /** What an action did. */
 export type ResourcesActionResult =
-	| { kind: "removed"; path: string; savedId: string; branch: string | null; savedBranch: string | null }
-	| { kind: "kept"; path: string; blockers: CleanupBlocker[]; reason?: string }
+	| { kind: "removed"; path: string; branch: string | null; branchDeleted: boolean }
+	| {
+			kind: "kept";
+			path: string;
+			blockers: CleanupBlocker[];
+			reason?: string;
+			/** Removable once the person approves these in a second confirm. */
+			needsApproval?: CleanupBlocker[];
+	  }
 	| {
 			kind: "slept";
 			slept: Array<{ tabId: string; label: string }>;

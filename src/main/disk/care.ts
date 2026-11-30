@@ -36,14 +36,13 @@ import {
 	type DiskCareState,
 	type DiskCareTrigger,
 	type DiskUsage,
-	type SavedWorktree,
 	type SpaceTarget,
 } from "../../shared/disk-care";
 import type { RpcOrphanWorktree } from "../../shared/rpc-types";
 import { CorePort } from "../core/ports";
-import { core } from "../core/process";
+import { CoreError, core } from "../core/process";
 import { primaryRoot } from "../local/git/changes";
-import { coreHeld, withRepoLock } from "../local/git/exec";
+import { coreGit, coreHeld, withRepoLock } from "../local/git/exec";
 import {
 	linkedWorktreePaths,
 	linkedWorktrees,
@@ -61,7 +60,6 @@ import {
 	dropArtifacts,
 	KeepWorktree,
 	type SavedWorktreeStore,
-	type SaveTarget,
 	saveAndRemoveWorktree,
 } from "./saved-worktrees";
 import type { ScratchCare } from "./scratch";
@@ -82,6 +80,15 @@ export const DISK_CARE_INTERVAL_MS = DAY_MS;
 /** A launch within this long of the last run's end does not run again; the daily timer comes due instead. */
 const LAUNCH_THROTTLE_MS = 20 * 60 * 60_000;
 export const HTTP_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+/** A removal's whole move-aside, unregister and delete (a big `node_modules` takes a while to delete). */
+const SLOW_REMOVAL_MS = 10 * 60_000;
+
+/** What `disk.removeWorkspace` answers. */
+export interface RemovedWorkspace {
+	path: string;
+	branch: string | null;
+	branchDeleted: boolean;
+}
 
 export interface DiskCareDeps extends OrphanDeps {
 	userData: string;
@@ -200,35 +207,51 @@ export class DiskCare {
 		return targets;
 	}
 
+	/** Where removals in flight are written (`disk/removal.rs`). */
+	get removalLedger(): string {
+		return path.join(this.#deps.userData, "disk-care", "removals.json");
+	}
+
 	/**
-	 * The person's Remove of one workspace (Wave 2, after Orca's workspace cleanup removal): never a plain delete. It is
-	 * saved first, as Disk care saves an idle worktree (its branch kept, a `momo/saved/…` branch, the private archive of
-	 * what no tool makes again), then the folder goes; the Work tree view restores it. `blocked` names every protection
-	 * that holds it now (the cleanup scan of this one workspace): read under the repository lock and the removal claim
-	 * before anything is written, and again right before the folder goes, with HEAD, the half-done operation and
-	 * `git status` unchanged. Anything found keeps it (`KeepWorktree`); the save is then taken back.
+	 * Removes one workspace for real (Orca's workspace removal; nothing is saved: a removed workspace cannot be brought
+	 * back, the owner's rule). `blocked` names what keeps it now (the cleanup scan of this one workspace), read under
+	 * the repository lock and the removal claim right before the core moves the folder aside, unregisters it and
+	 * deletes it (`disk.removeWorkspace`). A merged branch goes with it when `deleteBranch`; any other branch stays.
+	 * Unless `force` (the person's second confirm), git status must be empty right before. Anything found keeps it.
 	 */
-	async removeWorkspace(target: SaveTarget, blocked: () => Promise<string[]>): Promise<SavedWorktree> {
+	async removeWorkspace(
+		target: { path: string; primary: string; branch: string | null; deleteBranch: boolean; force: boolean },
+		blocked: () => Promise<string[]>,
+	): Promise<RemovedWorkspace> {
 		return withRepoLock(target.primary, () =>
 			withRemovalClaim(target.path, this.#deps.openFolders, async () => {
-				const first = await blocked();
-				if (first.length > 0) throw new KeepWorktree(`kept by ${first.join(", ")}`);
-				const fresh = await readWorktreeFiles(target.path);
-				const head = await worktreeHead(target.path);
-				const stillSame = async (): Promise<boolean> => {
-					if ((await blocked()).length > 0) return false;
-					if ((await inProgressOperation(target.path)) !== null) return false;
-					if ((await worktreeHead(target.path)) !== head) return false;
-					return (await readWorktreeFiles(target.path)).fingerprint === fresh.fingerprint;
-				};
-				return saveAndRemoveWorktree(target, fresh, this.#deps.saved, stillSame);
+				const now = await blocked();
+				if (now.length > 0) throw new KeepWorktree(`kept by ${now.join(", ")}`);
+				try {
+					return await coreGit<RemovedWorkspace>(
+						"disk.removeWorkspace",
+						{ ledger: this.removalLedger, ...target, branch: target.branch ?? undefined },
+						1,
+						SLOW_REMOVAL_MS,
+					);
+				} catch (error) {
+					if (error instanceof CoreError && (error.code === "dirty" || error.code === "busy"))
+						throw new KeepWorktree(error.message);
+					throw error;
+				}
 			}),
 		);
+	}
+
+	/** Finishes removals an ended app left half done (`disk.finishRemovals`): at start and before each cleanup run. */
+	async finishRemovals(): Promise<number> {
+		return coreGit<number>("disk.finishRemovals", { ledger: this.removalLedger }, 1, SLOW_REMOVAL_MS).catch(() => 0);
 	}
 
 	/** Reads the last run and measurement an earlier launch kept; then the first run, unless one ran lately. */
 	async start(): Promise<void> {
 		this.#stopped = false;
+		await this.finishRemovals();
 		const kept = await coreHeld<Pick<DiskCareState, "usage" | "lastRun">>(
 			"disk.readRunState",
 			{ profile: this.#deps.userData },

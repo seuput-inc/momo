@@ -1,23 +1,23 @@
 /**
- * Wave 2's Remove of a workspace, through the status bar's action (`ResourceUsageService.act`), the cleanup scan of the
- * real core (`disk.cleanupScan`) and Disk care's save-then-remove: every protection keeps the workspace and says which
- * one, a removal is always saved first and the Work tree's restore brings it back (uncommitted and untracked files
- * too), and a removal stopped half way leaves the workspace either whole or restorable.
+ * Deleting a workspace by hand (`ResourceUsageService.act` › `DiskCare.removeWorkspace` › the core's
+ * `disk.removeWorkspace`), as Orca lets a person delete one: really deleted, nothing saved; never past a protection
+ * that guards something running or the main checkout; past one that guards work (uncommitted, unpushed, ignored files)
+ * only once the person approved exactly that work in a second confirm; an unmerged branch stays and a merged one goes;
+ * a removal the app ended in the middle of is finished at the next start, never left half.
  */
-import { closeSync, promises as fs, openSync } from "node:fs";
+import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CleanupBlocker, ResourcesActionResult } from "../../shared/ipc-types";
 import { gitSync } from "../local/git/test-repos";
 import { type CleanupFacts, ResourceUsageService } from "../resource-usage";
 import { diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
-import { KeepWorktree, listSavedWorktrees, restoreSavedWorktree } from "./saved-worktrees";
+import { listSavedWorktrees } from "./saved-worktrees";
 
 const w = diskCareWorld();
 
 const NONE: CleanupFacts = { live: [], open: [], recent: [], pinned: [] };
 
-/** The status bar's service over this world: its repository's main checkout and the worktrees made in a test. */
 function service(worktrees: Array<{ path: string; branch: string }>, facts: Partial<CleanupFacts> = {}) {
 	const care = w.care();
 	return new ResourceUsageService({
@@ -46,8 +46,7 @@ function service(worktrees: Array<{ path: string; branch: string }>, facts: Part
 	});
 }
 
-/** A worktree whose branch holds no work of its own: nothing would keep it but the protection a test adds. */
-async function cleanWorktree(name: string): Promise<{ path: string; branch: string }> {
+async function worktree(name: string): Promise<{ path: string; branch: string }> {
 	return { path: await w.worktree(name), branch: `omp/agent/${name}` };
 }
 
@@ -56,181 +55,137 @@ function kept(result: ResourcesActionResult, blocker: CleanupBlocker): void {
 	if (result.kind === "kept") expect(result.blockers).toContain(blocker);
 }
 
-describe("Remove workspace (Wave 2)", () => {
+const branches = () => gitSync(w.repo, "branch", "--list", "--format=%(refname:short)").split("\n");
+
+/** Nothing saved anywhere: no `momo/saved` branch, no record, no archive folder. */
+async function nothingSaved(): Promise<void> {
+	expect(w.savedRefs()).toEqual([]);
+	expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+	expect(await fs.readdir(path.join(w.userData, "disk-care", "saved")).catch(() => [])).toEqual([]);
+}
+
+describe("Delete workspace by hand", () => {
 	it(
-		"keeps a workspace for each protection, naming it, and never touches its folder",
+		"never deletes past what guards something running, open or shown, or the main checkout",
 		async () => {
-			const one = await cleanWorktree("guarded");
+			const one = await worktree("guarded");
 			const inside = path.join(one.path, "src");
 			const cases: Array<[CleanupBlocker, Partial<CleanupFacts>, { visible?: string[]; dirtyEditors?: string[] }]> =
 				[
 					["open-tab", { open: [one.path] }, {}],
 					["live-agent", { live: [{ cwd: inside, terminal: false }] }, {}],
 					["running-terminal", { live: [{ cwd: one.path, terminal: true }] }, {}],
-					["pinned", { pinned: [one.path] }, {}],
-					["recent-visible-context", { recent: [inside] }, {}],
 					["active-workspace", {}, { visible: [one.path] }],
 					["dirty-editor-buffer", {}, { dirtyEditors: [one.path] }],
 				];
 			for (const [blocker, facts, window] of cases) {
-				kept(await service([one], facts).act({ kind: "remove", path: one.path, ...window }), blocker);
+				// Approving every work blocker changes nothing here: these are never approvable.
+				const result = await service([one], facts).act({
+					kind: "remove",
+					path: one.path,
+					approved: ["dirty-files", "unpushed-commits", "ignored-files", "unknown-base", "git-status-error"],
+					...window,
+				});
+				kept(result, blocker);
 				expect(w.listed()).toContain(one.path);
 			}
-			// The main checkout never goes.
 			kept(await service([one]).act({ kind: "remove", path: w.repo }), "main-worktree");
-			// Ignored (Stop suggesting it) keeps it until the person lets it go again.
-			const usage = service([one]);
-			await usage.act({ kind: "dismiss", path: one.path, dismissed: true });
-			kept(await usage.act({ kind: "remove", path: one.path }), "dismissed");
-			await usage.act({ kind: "dismiss", path: one.path, dismissed: false });
-			expect(w.listed()).toContain(one.path);
-			expect(w.savedRefs()).toEqual([]);
+			expect(await exists(path.join(w.repo, "package.json"))).toBe(true);
 		},
 		SLOW,
 	);
 
 	it(
-		"keeps uncommitted files, unpushed commits and ignored files no tool makes again",
+		"asks a second time before deleting work, and deletes only what the person approved",
 		async () => {
-			const dirty = await cleanWorktree("dirty");
+			const dirty = await worktree("dirty");
 			await write(dirty.path, "notes.md", "draft\n");
-			kept(await service([dirty]).act({ kind: "remove", path: dirty.path }), "dirty-files");
+			const first = await service([dirty]).act({ kind: "remove", path: dirty.path });
+			kept(first, "dirty-files");
+			if (first.kind === "kept") expect(first.needsApproval).toEqual(["dirty-files"]);
+			expect(await fs.readFile(path.join(dirty.path, "notes.md"), "utf8")).toBe("draft\n");
+			const approved = await service([dirty]).act({ kind: "remove", path: dirty.path, approved: ["dirty-files"] });
+			expect(approved.kind, JSON.stringify(approved)).toBe("removed");
+			expect(await exists(dirty.path)).toBe(false);
 
-			const ahead = await cleanWorktree("ahead");
+			const secret = await worktree("secret");
+			await write(secret.path, ".env", "API_KEY=local\n");
+			kept(await service([secret]).act({ kind: "remove", path: secret.path }), "ignored-files");
+			// Approving other work does not approve this.
+			kept(
+				await service([secret]).act({ kind: "remove", path: secret.path, approved: ["dirty-files"] }),
+				"ignored-files",
+			);
+			expect(await fs.readFile(path.join(secret.path, ".env"), "utf8")).toBe("API_KEY=local\n");
+			const gone = await service([secret]).act({ kind: "remove", path: secret.path, approved: ["ignored-files"] });
+			expect(gone.kind).toBe("removed");
+			expect(await exists(secret.path)).toBe(false);
+			await nothingSaved();
+		},
+		SLOW,
+	);
+
+	it(
+		"deletes the folder for real, saves nothing, and keeps an unmerged branch",
+		async () => {
+			const ahead = await worktree("ahead");
 			await write(ahead.path, "feature.ts", "export const x = 1;\n");
 			gitSync(ahead.path, "add", "feature.ts");
 			gitSync(ahead.path, "commit", "-q", "-m", "own work");
 			kept(await service([ahead]).act({ kind: "remove", path: ahead.path }), "unpushed-commits");
-
-			const secret = await cleanWorktree("secret");
-			await write(secret.path, ".env", "API_KEY=local\n");
-			kept(await service([secret]).act({ kind: "remove", path: secret.path }), "ignored-files");
-			for (const one of [dirty, ahead, secret]) expect(w.listed()).toContain(one.path);
-			expect(await fs.readFile(path.join(secret.path, ".env"), "utf8")).toBe("API_KEY=local\n");
+			const result = await service([ahead]).act({
+				kind: "remove",
+				path: ahead.path,
+				approved: ["unpushed-commits"],
+			});
+			expect(result).toEqual({ kind: "removed", path: ahead.path, branch: ahead.branch, branchDeleted: false });
+			expect(await exists(ahead.path)).toBe(false);
+			expect(w.listed()).not.toContain(ahead.path);
+			expect(branches()).toContain(ahead.branch);
+			expect(gitSync(w.repo, "log", "-1", "--format=%s", ahead.branch)).toBe("own work");
+			await nothingSaved();
 		},
 		SLOW,
 	);
 
 	it(
-		"saves then removes a workspace nothing keeps, and the Work tree's restore brings it back",
+		"deletes a merged branch with its workspace, and a pinned or recently used one only by hand",
 		async () => {
-			const one = await cleanWorktree("landed");
-			// With the person's keep-ignored option off, the .env goes into the private archive, not lost.
-			await write(one.path, ".env", "API_KEY=keep-me\n");
-			const result = await service([one]).act({ kind: "remove", path: one.path, keepIgnored: false });
-			expect(result.kind, JSON.stringify(result)).toBe("removed");
-			if (result.kind !== "removed") return;
+			const merged = await worktree("merged");
+			await write(merged.path, "done.ts", "export const done = true;\n");
+			gitSync(merged.path, "add", "done.ts");
+			gitSync(merged.path, "commit", "-q", "-m", "done");
+			gitSync(w.repo, "merge", "-q", "--ff-only", merged.branch);
+			// Pinned and used in the last hour keep it from the automatic runner, not from the person.
+			const result = await service([merged], { pinned: [merged.path], recent: [merged.path] }).act({
+				kind: "remove",
+				path: merged.path,
+			});
+			expect(result).toEqual({ kind: "removed", path: merged.path, branch: merged.branch, branchDeleted: true });
+			expect(branches()).not.toContain(merged.branch);
+			expect(gitSync(w.repo, "log", "-1", "--format=%s")).toBe("done");
+			await nothingSaved();
+		},
+		SLOW,
+	);
+
+	it(
+		"finishes at the next start a removal the app ended after moving the folder aside",
+		async () => {
+			const one = await worktree("ended");
+			const admin = gitSync(one.path, "rev-parse", "--path-format=absolute", "--git-dir");
+			const trash = path.join(path.dirname(one.path), `.${path.basename(one.path)}.momo-deleting-1`);
+			await fs.rename(one.path, trash);
+			const care = w.care();
+			await fs.mkdir(path.dirname(care.removalLedger), { recursive: true });
+			await fs.writeFile(
+				care.removalLedger,
+				JSON.stringify({ pending: [{ path: one.path, trash, admin, primary: w.repo, branch: one.branch }] }),
+			);
+			expect(await care.finishRemovals()).toBe(1);
 			expect(w.listed()).not.toContain(one.path);
-			expect(await exists(one.path)).toBe(false);
-			expect(result.branch).toBe(one.branch);
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
-			expect(record?.id).toBe(result.savedId);
-			await restoreSavedWorktree(result.savedId, w.saved);
-			expect(w.listed()).toContain(one.path);
-			expect(gitSync(one.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe(one.branch);
-			expect(await fs.readFile(path.join(one.path, ".env"), "utf8")).toBe("API_KEY=keep-me\n");
-		},
-		SLOW,
-	);
-
-	it(
-		"round-trips uncommitted and untracked files through the same save-then-remove",
-		async () => {
-			const dir = await w.busyWorktree("roundtrip");
-			await write(dir, "untracked/new-file.txt", "made in the worktree\n");
-			// The path Remove takes, past the protections (each is proven above), to show what a save keeps.
-			await w
-				.care()
-				.removeWorkspace(
-					{ path: dir, primary: w.repo, branch: "omp/agent/roundtrip", unlanded: true },
-					async () => [],
-				);
-			expect(w.listed()).not.toContain(dir);
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
-			await restoreSavedWorktree(record?.id ?? "", w.saved);
-			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("hello, edited\n");
-			expect(await fs.readFile(path.join(dir, "notes/todo.md"), "utf8")).toBe("next: tests\n");
-			expect(await fs.readFile(path.join(dir, "untracked/new-file.txt"), "utf8")).toBe("made in the worktree\n");
-			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("API_KEY=edited-in-worktree\n");
-			expect(gitSync(dir, "log", "-1", "--format=%s")).toBe("feature");
-		},
-		SLOW,
-	);
-
-	it(
-		"stopped before the folder goes (a protection appears, or the app ends): the workspace stays whole",
-		async () => {
-			const dir = await w.busyWorktree("stopped");
-			let reads = 0;
-			// The recheck right before the folder goes finds a tab opened meanwhile.
-			const blocked = async (): Promise<string[]> => (++reads > 1 ? ["open-tab"] : []);
-			await expect(
-				w
-					.care()
-					.removeWorkspace({ path: dir, primary: w.repo, branch: "omp/agent/stopped", unlanded: true }, blocked),
-			).rejects.toBeInstanceOf(KeepWorktree);
-			expect(w.listed()).toContain(dir);
-			expect(await fs.readFile(path.join(dir, "notes/todo.md"), "utf8")).toBe("next: tests\n");
-			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
-			expect(w.savedRefs()).toEqual([]);
-			// The app ending during the recheck (its read throws) leaves the same.
-			const crashing = async (): Promise<string[]> => {
-				if (++reads > 3) throw new Error("the app ended");
-				return [];
-			};
-			reads = 2;
-			await expect(
-				w
-					.care()
-					.removeWorkspace({ path: dir, primary: w.repo, branch: "omp/agent/stopped", unlanded: true }, crashing),
-			).rejects.toThrow("the app ended");
-			// The folder is whole. When the outcome is unknown the save core keeps its recovery copy on purpose (never
-			// takes back what it cannot prove is still there), so a saved copy may stand beside the whole workspace.
-			expect(w.listed()).toContain(dir);
-			expect(await fs.readFile(path.join(dir, "notes/todo.md"), "utf8")).toBe("next: tests\n");
-			expect((await listSavedWorktrees(w.repo, w.saved)).length).toBeLessThanOrEqual(1);
-		},
-		SLOW,
-	);
-
-	it(
-		"stopped while the folder goes (a file held open): the workspace is whole, or saved and restorable",
-		async () => {
-			const dir = await w.busyWorktree("held");
-			const heldFile = path.join(dir, "notes/todo.md");
-			// Windows: opened without delete sharing (libuv's exclusive open), so the removal cannot finish. POSIX: a
-			// folder whose entries cannot be removed.
-			let handle: number | null = null;
-			const lockedDir = path.join(dir, "notes");
-			if (process.platform === "win32") handle = openSync(heldFile, 0x10000000);
-			else await fs.chmod(lockedDir, 0o555);
-			let failed = false;
-			try {
-				await w
-					.care()
-					.removeWorkspace(
-						{ path: dir, primary: w.repo, branch: "omp/agent/held", unlanded: true },
-						async () => [],
-					);
-			} catch {
-				failed = true;
-			} finally {
-				if (handle !== null) closeSync(handle);
-				else await fs.chmod(lockedDir, 0o755).catch(() => {});
-			}
-			const records = await listSavedWorktrees(w.repo, w.saved);
-			const whole =
-				w.listed().includes(dir) && (await exists(heldFile)) && (await exists(path.join(dir, "README.md")));
-			expect(failed || records.length === 1).toBe(true);
-			if (whole && records.length === 0) return;
-			// Saved: the record and its branch hold everything; once what was left is cleared, restore brings it back.
-			expect(records).toHaveLength(1);
-			await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
-			gitSync(w.repo, "worktree", "prune");
-			await restoreSavedWorktree(records[0]?.id ?? "", w.saved);
-			expect(await fs.readFile(heldFile, "utf8")).toBe("next: tests\n");
-			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("hello, edited\n");
-			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("API_KEY=edited-in-worktree\n");
+			expect(await exists(trash)).toBe(false);
+			expect(branches()).toContain(one.branch);
 		},
 		SLOW,
 	);

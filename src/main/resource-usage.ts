@@ -12,7 +12,8 @@
  */
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SavedWorktree, SpaceTarget } from "../shared/disk-care";
+import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../shared/cleanup-blocker-sets";
+import type { SpaceTarget } from "../shared/disk-care";
 import type {
 	CleanupBlocker,
 	CleanupCandidate,
@@ -26,7 +27,8 @@ import type {
 	SpaceState,
 } from "../shared/ipc-types";
 import { core } from "./core/process";
-import { KeepWorktree, type SaveTarget } from "./disk/saved-worktrees";
+import type { RemovedWorkspace } from "./disk/care";
+import { KeepWorktree } from "./disk/saved-worktrees";
 import { coreGit } from "./local/git/exec";
 import type { SessionFootprintsMeta } from "./session-processes";
 
@@ -97,8 +99,11 @@ export interface ResourceUsageDeps {
 	appPid(): number;
 	/** Live sessions, open tabs, sessions used in the last hour, pins. */
 	cleanupFacts(): Promise<CleanupFacts>;
-	/** Save-then-remove of one workspace (`DiskCare.removeWorkspace`). */
-	removeWorkspace(target: SaveTarget, blocked: () => Promise<string[]>): Promise<SavedWorktree>;
+	/** Removes one workspace for real (`DiskCare.removeWorkspace`). */
+	removeWorkspace(
+		target: { path: string; primary: string; branch: string | null; deleteBranch: boolean; force: boolean },
+		blocked: () => Promise<string[]>,
+	): Promise<RemovedWorkspace>;
 	/** Sleep workspace (`SidecarPool.sleepWorkspace`). */
 	sleepWorkspace(path: string): Promise<Extract<ResourcesActionResult, { kind: "slept" }>>;
 	/** Every tag a live session holds now. */
@@ -275,6 +280,12 @@ export class ResourceUsageService {
 		}
 	}
 
+	/**
+	 * The person's Delete of one workspace, as Orca lets it go by hand: never past `BLOCKS_MANUAL_REMOVAL`; past
+	 * `NEEDS_FORCE_APPROVAL` only once the person approved exactly those in the second confirm (forced then); the rest
+	 * (pinned, used in the last hour, dismissed) are the automatic runner's keeps, not the person's. Every protection
+	 * is read again right before the folder goes; one that appeared since keeps it.
+	 */
 	async #remove(action: Extract<ResourcesAction, { kind: "remove" }>): Promise<ResourcesActionResult> {
 		const view: ResourcesCleanupView = {
 			cleanup: true,
@@ -282,35 +293,40 @@ export class ResourceUsageService {
 			dirtyEditors: action.dirtyEditors ?? [],
 			keepIgnored: action.keepIgnored !== false,
 		};
+		const approved = new Set(action.approved ?? []);
+		const holding = (blockers: readonly CleanupBlocker[]): CleanupBlocker[] =>
+			blockers.filter(
+				blocker =>
+					BLOCKS_MANUAL_REMOVAL.has(blocker) || (NEEDS_FORCE_APPROVAL.has(blocker) && !approved.has(blocker)),
+			);
 		const candidate = await this.#candidate(action.path, view);
 		if (!candidate) return { kind: "kept", path: action.path, blockers: [], reason: "not a workspace Momo knows" };
-		if (!candidate.removable || !candidate.repo)
-			return { kind: "kept", path: action.path, blockers: candidate.blockers };
+		if (!candidate.repo) return { kind: "kept", path: action.path, blockers: ["folder-repo"] };
+		const hard = candidate.blockers.filter(blocker => BLOCKS_MANUAL_REMOVAL.has(blocker));
+		if (hard.length > 0) return { kind: "kept", path: action.path, blockers: hard };
+		const risky = candidate.blockers.filter(blocker => NEEDS_FORCE_APPROVAL.has(blocker));
+		const unapproved = risky.filter(blocker => !approved.has(blocker));
+		if (unapproved.length > 0) return { kind: "kept", path: action.path, blockers: unapproved, needsApproval: risky };
 		const blocked = async (): Promise<CleanupBlocker[]> =>
-			(await this.#candidate(action.path, view))?.blockers ?? ["git-status-error"];
+			holding((await this.#candidate(action.path, view))?.blockers ?? ["git-status-error"]);
 		try {
-			const saved = await this.#deps.removeWorkspace(
+			const removed = await this.#deps.removeWorkspace(
 				{
 					path: candidate.path,
 					primary: candidate.repo,
 					branch: candidate.branch ?? null,
-					unlanded: !candidate.reasons.includes("merged"),
+					deleteBranch: candidate.reasons.includes("merged"),
+					force: risky.length > 0,
 				},
 				blocked,
 			);
 			this.#deps.log("workspace removed", {
-				path: saved.path,
-				savedBranch: saved.savedBranch,
-				branch: saved.branch,
-				archivedFiles: saved.archivedFiles,
+				path: removed.path,
+				branch: removed.branch,
+				branchDeleted: removed.branchDeleted,
+				forced: risky.join(",") || undefined,
 			});
-			return {
-				kind: "removed",
-				path: saved.path,
-				savedId: saved.id,
-				branch: saved.branch,
-				savedBranch: saved.savedBranch,
-			};
+			return { kind: "removed", path: removed.path, branch: removed.branch, branchDeleted: removed.branchDeleted };
 		} catch (error) {
 			if (error instanceof KeepWorktree) {
 				const now = await blocked().catch(() => [] as CleanupBlocker[]);

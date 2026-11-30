@@ -17,6 +17,7 @@ mod history_usage;
 pub(crate) mod local_files;
 mod low_space;
 mod regenerable;
+mod removal;
 mod run_state;
 mod saved;
 mod saved_records;
@@ -146,6 +147,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.usage", |call| Box::pin(usage::handle(call)));
     registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));
+    removal::register(registry);
     registry.add("disk.spaceSnapshot", |call| {
         Box::pin(space::read_snapshot(call))
     });
