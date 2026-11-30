@@ -52,6 +52,7 @@ import { EMPTY_GITHUB_AUTH_STATE } from "../../shared/github-auth";
 import {
 	IPC_COMMANDS,
 	IPC_EVENTS,
+	type IpcFsMutation,
 	type IpcFsReadImageResult,
 	type IpcSessionsArtworkPayload,
 	type IpcSessionsListPayload,
@@ -1156,6 +1157,18 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			case IPC_COMMANDS.SET_TAB_VIEW:
 				activeTabId = (payload as ViewPayload).focusedTabId;
 				return true;
+			// A Files panel move (F02) lands as main answers a clean one; the fixture's tree itself stays as it is.
+			case IPC_COMMANDS.FS_MUTATE: {
+				const { mutation } = payload as { mutation: IpcFsMutation };
+				if (mutation.op !== "move") return { ok: false, error: "The layout harness keeps its files as they are" };
+				return {
+					ok: true,
+					moves: mutation.items.map(({ path, parent }) => ({
+						path,
+						to: `${parent ? `${parent}/` : ""}${path.slice(path.lastIndexOf("/") + 1)}`,
+					})),
+				};
+			}
 			// The harness has no files: a reply's picture reads as main answers a missing one, so it settles on its chip.
 			case IPC_COMMANDS.FS_READ_IMAGE:
 				return { ok: false, dataUrl: null, mime: null, size: 0, error: "ENOENT" } satisfies IpcFsReadImageResult;

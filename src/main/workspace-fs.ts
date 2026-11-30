@@ -1,6 +1,6 @@
 /**
  * Workspace filesystem behind fs:list / fs:read / fs:read-image / fs:read-binary / fs:stat, plus the
- * Files panel's few writes (fs:mutate: new file or folder, rename, write, move to the trash), rooted at a tab's cwd.
+ * Files panel's few writes (fs:mutate: new file or folder, rename, move into a folder, write, move to the trash), rooted at a tab's cwd.
  * Shared by the local IPC handlers and by the remote host (src/main/remote/host-services.ts), which serves the same
  * calls for a paired device's tabs with the same confinement and caps. Never throws (`listDirectories` aside): every
  * failure is an `ok: false` result with a stable code.
@@ -16,6 +16,7 @@ import type {
 	FsTreeEntry,
 	IpcFsListPayload,
 	IpcFsListResult,
+	IpcFsMoved,
 	IpcFsMutateResult,
 	IpcFsReadBinaryPayload,
 	IpcFsReadBinaryResult,
@@ -359,21 +360,48 @@ export async function mutateWorkspace(
 			? (request as Record<string, unknown>)
 			: null;
 	const rel = fields?.op === "createFile" || fields?.op === "createFolder" ? fields.parent : fields?.path;
-	const resolved = typeof rel === "string" ? resolveWithin(root, rel.replace(/\\/g, "/").replace(/^\.\//, "")) : null;
+	const within = (value: unknown) =>
+		typeof value === "string" ? resolveWithin(root, value.replace(/\\/g, "/").replace(/^\.\//, "")) : null;
+	const resolved = within(rel);
+	// A move's items, each resolved as `path` is; the core checks their shape against the request's.
+	const items = fields?.op === "move" && Array.isArray(fields.items) ? (fields.items as unknown[]) : [];
+	const resolvedItems = items.map(item => {
+		const entry = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : {};
+		return { path: within(entry.path), parent: within(entry.parent) };
+	});
 	// A write's text goes as the frame's bytes, encoded as node writes it.
 	const content =
 		fields?.op === "write" && typeof fields.content === "string" ? Buffer.from(fields.content, "utf8") : undefined;
-	const done = await ask<{ abs: string; trash?: boolean; mtimeMs?: number }>(
+	const done = await ask<{
+		abs: string;
+		trash?: boolean;
+		mtimeMs?: number;
+		moves?: Array<{ to?: string; code?: string; error?: string }>;
+	}>(
 		"fs.mutate",
 		{
 			root,
 			request: content ? { ...fields, content: undefined } : request,
 			resolved,
+			resolvedItems,
 			maxWriteBytes: FS_WRITE_MAX_BYTES,
 		},
 		content,
 	);
 	if (!done.ok) return fail(done.error, done.code);
+	const relativeTo = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
+	if (done.result.moves) {
+		const moves = done.result.moves.map((moved, index): IpcFsMoved => {
+			const asked = (items[index] as { path: string }).path;
+			if (moved.to !== undefined) return { path: asked, to: relativeTo(moved.to) };
+			return {
+				path: asked,
+				error: moved.error ?? "Couldn't move",
+				...(moved.code && isIpcErrorCode(moved.code) ? { code: moved.code } : {}),
+			};
+		});
+		return { ok: true, moves };
+	}
 	const { abs, mtimeMs } = done.result;
 	if (done.result.trash) {
 		try {
@@ -382,6 +410,6 @@ export async function mutateWorkspace(
 			return fail(err instanceof Error ? err.message : String(err));
 		}
 	}
-	const relative = path.relative(root, abs).split(path.sep).join("/");
+	const relative = relativeTo(abs);
 	return mtimeMs === undefined ? { ok: true, path: relative } : { ok: true, path: relative, mtimeMs };
 }

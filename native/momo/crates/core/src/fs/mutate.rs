@@ -1,7 +1,8 @@
 //! `fs.mutate`: the Files panel's writes inside a workspace. Create an empty file or a folder, rename an entry in
-//! place, write an edited text file, or say what to move to the trash (main does that through Electron, on the path
-//! this answer validated). An existing target is `exists`, never overwritten; a write whose file changed since the
-//! editor loaded it is `changed_on_disk` unless forced.
+//! place, move entries into another folder of the project, write an edited text file, or say what to move to the
+//! trash (main does that through Electron, on the path this answer validated). An existing target is `exists`, never
+//! overwritten; a write whose file changed since the editor loaded it is `changed_on_disk` unless forced. A move
+//! answers each entry on its own, so the panel's undo moves back exactly the entries that moved (F02).
 
 use std::path::MAIN_SEPARATOR;
 
@@ -25,7 +26,21 @@ struct Params {
     resolved: Option<String>,
     /// The most a write may save (`FS_WRITE_MAX_BYTES`).
     max_write_bytes: u64,
+    /// A `move`'s items, each resolved and confined by main as `resolved` is.
+    #[serde(default)]
+    resolved_items: Vec<ResolvedItem>,
 }
+
+#[derive(Deserialize)]
+struct ResolvedItem {
+    /// The entry to move; `null` when it escapes the workspace.
+    path: Option<String>,
+    /// The folder it moves into; `null` when it escapes the workspace.
+    parent: Option<String>,
+}
+
+/// The most entries one `move` takes: a selection of the panel's tree, which lists at most 2,000 files.
+const MAX_MOVE_ITEMS: usize = 2000;
 
 /// `IpcFsMutation`, as its zod schema accepted it.
 enum Mutation {
@@ -33,6 +48,8 @@ enum Mutation {
     Create { folder: bool, name: String },
     /// An operation on the existing entry the resolved `path` names.
     Existing(Existing),
+    /// Move `count` entries, each into its own folder, keeping its name.
+    Move { count: usize },
 }
 
 enum Existing {
@@ -63,6 +80,18 @@ fn parse(request: &Value, has_content: bool) -> Option<Mutation> {
         "trash" => {
             string("path")?;
             Mutation::Existing(Existing::Trash)
+        }
+        "move" => {
+            let items = request.get("items")?.as_array()?;
+            if items.is_empty() || items.len() > MAX_MOVE_ITEMS {
+                return None;
+            }
+            for item in items {
+                let item = item.as_object()?;
+                item.get("path")?.as_str()?;
+                item.get("parent")?.as_str()?;
+            }
+            Mutation::Move { count: items.len() }
         }
         "write" => {
             string("path")?;
@@ -135,6 +164,25 @@ struct Done {
     mtime_ms: Option<f64>,
 }
 
+/// One entry of a `move`: where it went (`to`, the entry itself when it was already there), or why it stayed.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Moved {
+    /// The entry as main resolved it; `null` when it escaped the workspace.
+    from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<std::borrow::Cow<'static, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MoveDone {
+    moves: Vec<Moved>,
+}
+
 fn done(abs: String) -> Result<Reply, Fault> {
     Reply::json(&Done {
         abs,
@@ -178,6 +226,95 @@ fn create(parent: Option<String>, folder: bool, name: &str) -> Result<Reply, Fau
     done(abs)
 }
 
+/// Move the resolved `source` into the resolved folder `dest`, keeping its name; the new path, or the source when it
+/// was already there. The source moves as itself (a link moves, not what it points to) but must sit in a folder of
+/// the project, the destination must be a folder of the project (through links too), a folder never moves into
+/// itself, and nothing already at the target is ever replaced.
+fn move_into(
+    real_root: &std::path::Path,
+    root: &str,
+    source: Option<&str>,
+    dest: Option<&str>,
+) -> Result<String, Fault> {
+    let (source, dest) = (source.ok_or_else(escapes)?, dest.ok_or_else(escapes)?);
+    if source == root {
+        return Err(Fault::new(
+            "invalid_path",
+            "The project folder itself can't move",
+        ));
+    }
+    let from = disk::lstat(source).map_err(|_| Fault::new("file_not_found", "File not found"))?;
+    let parent = &source[..source.rfind(is_separator).map_or(0, |at| at + 1)];
+    let real_parent = disk::realpath(parent).map_err(fs_fault)?;
+    if !within(real_root, &real_parent) {
+        return Err(escapes());
+    }
+    let real_dest = disk::realpath(dest).map_err(fs_fault)?;
+    if !within(real_root, &real_dest) {
+        return Err(escapes());
+    }
+    if !disk::stat(dest).map_err(fs_fault)?.is_dir() {
+        return Err(Fault::new("not_a_directory", "Not a directory"));
+    }
+    if from.is_dir() && real_dest.starts_with(real_parent.join(&source[parent.len()..])) {
+        return Err(Fault::new(
+            "invalid_path",
+            "A folder can't move into itself",
+        ));
+    }
+    let target = join(dest, &source[parent.len()..]);
+    if target == source {
+        return Ok(target);
+    }
+    if let Ok(to) = disk::lstat(&target) {
+        // The same entry under another spelling of its own folder (a case-insensitive disk) is already there.
+        return if disk::same_entry(&from, &to, source, &target) {
+            Ok(source.to_owned())
+        } else {
+            Err(Fault::new("exists", "A file with that name already exists"))
+        };
+    }
+    std::fs::rename(source, &target).map_err(|error| {
+        fs_fault(NodeError::with_dest(
+            &error,
+            "rename",
+            Some(source),
+            Some(&target),
+        ))
+    })?;
+    Ok(target)
+}
+
+/// Every item of a `move`, in order; one that fails never stops the rest.
+fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
+    let real_root = disk::realpath(root).map_err(fs_fault)?;
+    let moves = items
+        .iter()
+        .map(|item| {
+            match move_into(
+                &real_root,
+                root,
+                item.path.as_deref(),
+                item.parent.as_deref(),
+            ) {
+                Ok(to) => Moved {
+                    from: item.path.clone(),
+                    to: Some(to),
+                    code: None,
+                    error: None,
+                },
+                Err(fault) => Moved {
+                    from: item.path.clone(),
+                    to: None,
+                    code: Some(fault.code),
+                    error: Some(fault.message),
+                },
+            }
+        })
+        .collect();
+    Reply::json(&MoveDone { moves })
+}
+
 pub fn mutate(call: Call) -> Result<Reply, Fault> {
     let params: Params = call.params()?;
     let Some(mutation) = parse(&params.request, call.bin.is_some()) else {
@@ -185,6 +322,12 @@ pub fn mutate(call: Call) -> Result<Reply, Fault> {
     };
     let existing = match mutation {
         Mutation::Create { folder, name } => return create(params.resolved, folder, &name),
+        Mutation::Move { count } => {
+            if params.resolved_items.len() != count {
+                return Err(Fault::new("invalid_path", "Invalid file operation"));
+            }
+            return move_each(&params.root, &params.resolved_items);
+        }
         Mutation::Existing(existing) => existing,
     };
     let source = params.resolved.ok_or_else(escapes)?;
@@ -369,6 +512,211 @@ mod tests {
         assert_eq!(join("/", "a"), "/a");
         assert_eq!(sibling("/w/src/a.ts", "b.ts"), "/w/src/b.ts");
         assert_eq!(sibling("/a", "b"), "/b");
+    }
+
+    /// A project with `a.txt`, `b.txt`, `src/b.txt` (another b) and `dest/`, in a fresh temp folder.
+    fn project() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = disk::spelled(&disk::realpath(dir.path().to_str().unwrap()).unwrap());
+        for (file, text) in [("a.txt", "A"), ("b.txt", "B"), ("src/b.txt", "src B")] {
+            let path = std::path::Path::new(&root).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::create_dir(std::path::Path::new(&root).join("dest")).unwrap();
+        (dir, root)
+    }
+
+    fn at(root: &str, rel: &str) -> Option<String> {
+        Some(join(root, &rel.replace('/', std::path::MAIN_SEPARATOR_STR)))
+    }
+
+    fn item(root: &str, path: &str, parent: &str) -> ResolvedItem {
+        ResolvedItem {
+            path: at(root, path),
+            parent: if parent.is_empty() {
+                Some(root.to_owned())
+            } else {
+                at(root, parent)
+            },
+        }
+    }
+
+    fn moved(root: &str, items: &[ResolvedItem]) -> Vec<(Option<String>, Option<String>)> {
+        let real_root = disk::realpath(root).unwrap();
+        items
+            .iter()
+            .map(|item| {
+                match move_into(
+                    &real_root,
+                    root,
+                    item.path.as_deref(),
+                    item.parent.as_deref(),
+                ) {
+                    Ok(to) => (Some(to), None),
+                    Err(fault) => (None, Some(fault.code.into_owned())),
+                }
+            })
+            .collect()
+    }
+
+    /// Every file under `root`, relative and `/`-separated, with its text.
+    fn files(root: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                if meta.is_dir() {
+                    stack.push(path);
+                } else if meta.is_file() {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_move_answers_each_entry_and_a_collision_or_a_failure_stops_only_its_own() {
+        let (_dir, root) = project();
+        let before = files(&root);
+        std::fs::write(std::path::Path::new(&root).join("dest/b.txt"), "taken").unwrap();
+        let items = [
+            item(&root, "a.txt", "dest"),
+            item(&root, "b.txt", "dest"),
+            item(&root, "missing.txt", "dest"),
+            item(&root, "src", "dest"),
+        ];
+        let result = moved(&root, &items);
+        assert_eq!(result[0], (at(&root, "dest/a.txt"), None));
+        assert_eq!(result[1], (None, Some("exists".into())));
+        assert_eq!(result[2], (None, Some("file_not_found".into())));
+        assert_eq!(result[3], (at(&root, "dest/src"), None));
+        assert_eq!(
+            std::fs::read_to_string(at(&root, "dest/b.txt").unwrap()).unwrap(),
+            "taken"
+        );
+        // Undo moves back only what moved: each `to` into its old folder.
+        let undo = [item(&root, "dest/a.txt", ""), item(&root, "dest/src", "")];
+        assert_eq!(
+            moved(&root, &undo),
+            vec![(at(&root, "a.txt"), None), (at(&root, "src"), None)]
+        );
+        std::fs::remove_file(at(&root, "dest/b.txt").unwrap()).unwrap();
+        assert_eq!(files(&root), before);
+    }
+
+    #[test]
+    fn a_move_never_leaves_the_project_or_goes_into_itself() {
+        let (_dir, root) = project();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_path = outside.path().to_str().unwrap().to_owned();
+        let result = moved(
+            &root,
+            &[
+                ResolvedItem {
+                    path: None,
+                    parent: at(&root, "dest"),
+                },
+                ResolvedItem {
+                    path: at(&root, "a.txt"),
+                    parent: None,
+                },
+                ResolvedItem {
+                    path: Some(root.clone()),
+                    parent: at(&root, "dest"),
+                },
+                item(&root, "src", "src"),
+                item(&root, "dest", "dest"),
+                item(&root, "a.txt", "b.txt"),
+                item(&root, "a.txt", ""),
+            ],
+        );
+        let codes: Vec<_> = result.iter().map(|(_, code)| code.clone()).collect();
+        assert_eq!(
+            codes,
+            vec![
+                Some("path_escapes_workspace".into()),
+                Some("path_escapes_workspace".into()),
+                Some("invalid_path".into()),
+                Some("invalid_path".into()),
+                Some("invalid_path".into()),
+                Some("not_a_directory".into()),
+                None,
+            ]
+        );
+        // Already in its folder: answered as itself, nothing moved.
+        assert_eq!(result[6].0, at(&root, "a.txt"));
+        assert!(std::fs::read_dir(&outside_path).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moves_as_itself_and_a_linked_folder_outside_is_no_destination() {
+        let (_dir, root) = project();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "theirs").unwrap();
+        std::os::unix::fs::symlink(at(&root, "src").unwrap(), at(&root, "link-in").unwrap())
+            .unwrap();
+        std::os::unix::fs::symlink(outside.path(), at(&root, "link-out").unwrap()).unwrap();
+        let result = moved(
+            &root,
+            &[
+                item(&root, "link-in", "dest"),
+                item(&root, "a.txt", "link-out"),
+                item(&root, "link-out/secret.txt", "dest"),
+                // The link moved first: its new place is still a way into `src`.
+                item(&root, "a.txt", "dest/link-in"),
+            ],
+        );
+        assert_eq!(result[0], (at(&root, "dest/link-in"), None));
+        assert!(
+            std::fs::symlink_metadata(at(&root, "dest/link-in").unwrap())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(result[1], (None, Some("path_escapes_workspace".into())));
+        assert_eq!(result[2], (None, Some("path_escapes_workspace".into())));
+        // A link to a folder of the project is a destination, through the link.
+        assert_eq!(result[3], (at(&root, "dest/link-in/a.txt"), None));
+        assert_eq!(
+            std::fs::read_to_string(at(&root, "src/a.txt").unwrap()).unwrap(),
+            "A"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+            "theirs"
+        );
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_move_request_takes_items_of_two_strings() {
+        let ok = |request: Value| matches!(parse(&request, false), Some(Mutation::Move { .. }));
+        assert!(ok(
+            serde_json::json!({"op": "move", "items": [{"path": "a", "parent": ""}]})
+        ));
+        assert!(!ok(serde_json::json!({"op": "move", "items": []})));
+        assert!(!ok(
+            serde_json::json!({"op": "move", "items": [{"path": "a"}]})
+        ));
+        assert!(!ok(
+            serde_json::json!({"op": "move", "items": [{"path": 1, "parent": ""}]})
+        ));
+        assert!(!ok(serde_json::json!({"op": "move", "items": "a"})));
+        let many: Vec<Value> = (0..=MAX_MOVE_ITEMS)
+            .map(|_| serde_json::json!({"path": "a", "parent": ""}))
+            .collect();
+        assert!(!ok(serde_json::json!({"op": "move", "items": many})));
     }
 
     #[test]

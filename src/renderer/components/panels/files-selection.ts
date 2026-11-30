@@ -1,0 +1,163 @@
+/**
+ * The Files panel's selection of several entries, the move of that selection into a folder and the undo of moves
+ * (F02). Pure: the panel owns the state and sends the moves through `fs.mutate` `move`, which answers each entry on
+ * its own; the history keeps only the entries that actually moved, so an undo moves back exactly those.
+ *
+ * The selection modes (replace, toggle, range, additive range) and the bounded undo stack follow Orca's file
+ * explorer (stablyai/orca, src/renderer/src/components/right-sidebar/file-explorer/selection/
+ * file-explorer-selection.ts and mutations/fileExplorerUndoRedo.ts, useFileExplorerMoveDrop.ts; MIT,
+ * THIRD_PARTY_NOTICES.txt).
+ */
+import type { IpcFsMoved, IpcFsMoveItem, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
+
+/** A tree row's id: `file:<path>` or `dir:<path>`, the path workspace-relative and `/`-separated. */
+export type EntryId = string;
+
+export interface FilesSelection {
+	picked: ReadonlySet<EntryId>;
+	/** Where a Shift range starts. */
+	anchor: EntryId | null;
+}
+
+export const NO_SELECTION: FilesSelection = { picked: new Set(), anchor: null };
+
+export type SelectionMode = "replace" | "toggle" | "range" | "additiveRange";
+
+/** ⌘ on macOS (Ctrl elsewhere) toggles a row, Shift extends from the anchor, both add a range. */
+export function selectionMode(
+	modifiers: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean },
+	mac: boolean,
+): SelectionMode {
+	const toggle = mac ? modifiers.metaKey : modifiers.ctrlKey;
+	if (modifiers.shiftKey && toggle) return "additiveRange";
+	if (modifiers.shiftKey) return "range";
+	return toggle ? "toggle" : "replace";
+}
+
+/** The selection after a click on `id` in `mode`; `ordered` is the rows as the tree shows them. */
+export function updateSelection(
+	current: FilesSelection,
+	ordered: readonly EntryId[],
+	id: EntryId,
+	mode: SelectionMode,
+): FilesSelection {
+	if (mode === "replace") return { picked: new Set([id]), anchor: id };
+	if (mode === "toggle") {
+		const picked = new Set(current.picked);
+		if (picked.has(id)) picked.delete(id);
+		else picked.add(id);
+		return { picked, anchor: picked.has(id) ? id : (ordered.find(row => picked.has(row)) ?? null) };
+	}
+	const anchor = current.anchor && ordered.includes(current.anchor) ? current.anchor : id;
+	const from = ordered.indexOf(anchor);
+	const to = ordered.indexOf(id);
+	const range = from < 0 || to < 0 ? [id] : ordered.slice(Math.min(from, to), Math.max(from, to) + 1);
+	const picked = new Set(mode === "additiveRange" ? current.picked : []);
+	for (const row of range) picked.add(row);
+	return { picked, anchor };
+}
+
+export function entryPath(id: EntryId): string {
+	return id.slice(id.indexOf(":") + 1);
+}
+
+function parentOf(path: string): string {
+	const slash = path.lastIndexOf("/");
+	return slash < 0 ? "" : path.slice(0, slash);
+}
+
+function under(path: string, folder: string): boolean {
+	return folder === "" || path === folder || path.startsWith(`${folder}/`);
+}
+
+/**
+ * The items that move `ids` into `folder` ("" is the project folder): an entry already there, the folder itself or
+ * one of its parents, and an entry inside another moved folder (it moves with that folder) are left out.
+ */
+export function moveItems(ids: Iterable<EntryId>, folder: string): IpcFsMoveItem[] {
+	const paths = [...new Set([...ids].map(entryPath))].filter(path => path !== "");
+	const folders = new Set([...ids].filter(id => id.startsWith("dir:")).map(entryPath));
+	return paths
+		.filter(path => parentOf(path) !== folder)
+		.filter(path => !under(folder, path))
+		.filter(path => ![...folders].some(other => other !== path && path.startsWith(`${other}/`)))
+		.map(path => ({ path, parent: folder }));
+}
+
+/** One move as the panel keeps it for undo: only the entries that moved, from where to where. */
+export interface MoveStep {
+	moved: Array<{ from: string; to: string }>;
+}
+
+/** What `fs.mutate` `move` answered, split into what moved (and where) and what stayed (with why). */
+export function moveOutcome(result: IpcFsMutateResult): { moved: MoveStep["moved"]; failed: IpcFsMoved[] } {
+	const moved: MoveStep["moved"] = [];
+	const failed: IpcFsMoved[] = [];
+	for (const item of result.moves ?? []) {
+		if (item.to === undefined) failed.push(item);
+		else if (item.to !== item.path) moved.push({ from: item.path, to: item.to });
+	}
+	return { moved, failed };
+}
+
+/** The most steps the panel can undo (Orca's explorer keeps the same). */
+export const MAX_UNDO_STEPS = 50;
+
+/**
+ * The panel's undo history of moves. `undo` moves each entry of the newest step from where it went back into its
+ * old folder; an entry that cannot go back (its old place was taken meanwhile, it was moved or deleted outside)
+ * stays on the history as a smaller step, so the person can fix that and undo again.
+ */
+export class MoveHistory {
+	#steps: MoveStep[] = [];
+
+	get size(): number {
+		return this.#steps.length;
+	}
+
+	record(moved: MoveStep["moved"]): void {
+		if (moved.length === 0) return;
+		this.#steps.push({ moved });
+		if (this.#steps.length > MAX_UNDO_STEPS) this.#steps.shift();
+	}
+
+	clear(): void {
+		this.#steps = [];
+	}
+
+	/** Undo the newest step through `mutate`; what went back and what could not. Throws what `mutate` throws. */
+	async undo(
+		mutate: (mutation: IpcFsMutation) => Promise<IpcFsMutateResult>,
+	): Promise<{ restored: MoveStep["moved"]; failed: IpcFsMoved[] } | null> {
+		const step = this.#steps.pop();
+		if (!step) return null;
+		let result: IpcFsMutateResult;
+		try {
+			result = await mutate({
+				op: "move",
+				items: step.moved.map(({ from, to }) => ({ path: to, parent: parentOf(from) })),
+			});
+		} catch (cause) {
+			// The link may have dropped before or after the host moved anything: keep the step, nothing is known.
+			this.#steps.push(step);
+			throw cause;
+		}
+		if (!result.ok || !result.moves) {
+			this.#steps.push(step);
+			return {
+				restored: [],
+				failed: step.moved.map(({ to }) => ({ path: to, error: result.error, code: result.code })),
+			};
+		}
+		const restored: MoveStep["moved"] = [];
+		const left: MoveStep["moved"] = [];
+		result.moves.forEach((item, index) => {
+			const entry = step.moved[index];
+			if (!entry) return;
+			if (item.to === undefined) left.push(entry);
+			else restored.push({ from: entry.to, to: item.to });
+		});
+		if (left.length > 0) this.#steps.push({ moved: left });
+		return { restored, failed: result.moves.filter(item => item.to === undefined) };
+	}
+}

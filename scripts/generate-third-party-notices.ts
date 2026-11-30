@@ -409,6 +409,7 @@ function vendoredSections(): string {
 		commit: string;
 		version: string;
 	};
+	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const lobeLicense = read("LICENSES/MIT-lobe-icons.txt");
 	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const cefLicense = read("LICENSES/CEF-LICENSE.txt");
@@ -719,6 +720,18 @@ function vendoredSections(): string {
 			...ORCA_CHAT_PORT_FILES.map(([momo, orca]) => `- ${momo}, from ${orca.join(", ")}`),
 			"",
 			"Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):",
+			"",
+			orcaLicense,
+		].join("\n"),
+		[
+			"Files code adapted from Orca (https://github.com/stablyai/orca,",
+			"commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes",
+			"(license text: LICENSES/MIT-orca.txt):",
+			"",
+			"- src/renderer/components/panels/files-selection.ts and its test, from",
+			"  src/renderer/src/components/right-sidebar/file-explorer/selection/file-explorer-selection.ts,",
+			"  useFileExplorerKeys.test.ts, mutations/fileExplorerUndoRedo.ts and useFileExplorerMoveDrop.ts",
+			"  (picking rows by click, toggle and range; a bounded undo history of moves)",
 			"",
 			orcaLicense,
 		].join("\n"),

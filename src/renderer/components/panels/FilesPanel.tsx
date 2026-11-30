@@ -2,7 +2,10 @@
  * Files panel: workspace file tree sourced via the dedicated `fs:list` /
  * `fs:read` main-process IPC (node:fs — cross-platform, works with no live
  * agent session), the in-drawer file viewer (panels/viewers), and @mention
- * insertion via the "omp:insert-mention" window event.
+ * insertion via the "omp:insert-mention" window event. Several rows can be
+ * picked (⌘/Ctrl-click, Shift-click, the row menu's Select) and moved into a
+ * folder by a drag or the folder's menu; the last moves undo (F02,
+ * `files-selection.ts`).
  */
 
 import {
@@ -13,6 +16,7 @@ import {
 	ExternalLink as ExternalLinkIcon,
 	FilePlus,
 	Folder,
+	FolderInput,
 	FolderOpen,
 	FolderPlus,
 	ListCollapse,
@@ -22,11 +26,14 @@ import {
 	Pencil,
 	Pin,
 	RefreshCw,
+	SquareCheck,
 	Trash2,
+	Undo2,
+	X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipcErrorCode } from "../../../shared/ipc-error-codes";
-import type { FsTreeEntry, IpcFsMutation } from "../../../shared/ipc-types";
+import type { FsTreeEntry, IpcFsMoved, IpcFsMutation } from "../../../shared/ipc-types";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
 import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
 import { errorMessage } from "../../lib/error-detail";
@@ -56,11 +63,23 @@ import {
 	SkeletonRows,
 	Tabs,
 	Tooltip,
+	type TreeActivation,
 	type TreeNode,
 	TreeView,
 } from "../common";
 import { PathLink } from "../tools/media/PathLink";
 import { FileContentSearch } from "./FileContentSearch";
+import {
+	type EntryId,
+	entryPath,
+	type FilesSelection,
+	MoveHistory,
+	moveItems,
+	moveOutcome,
+	NO_SELECTION,
+	selectionMode,
+	updateSelection,
+} from "./files-selection";
 import { PanelToolbar } from "./PanelChrome";
 import { EDITABLE_KINDS, FileEditor } from "./viewers/FileEditor";
 import { FileIcon, FileViewer } from "./viewers/FileViewer";
@@ -73,6 +92,21 @@ const MAX_DEPTH = 8;
 const FILES_SKELETON_WIDTHS = [46, 62, 54, 70, 38, 58, 50] as const;
 /** A listing up to this long is also kept for the next run (a bigger one only for this run). */
 const TREE_PERSIST_MAX = 1500;
+/** Rows dragged onto a folder to move them: `{ tabId, ids }`, taken only by the same tab's tree. */
+const FILES_MOVE_DRAG_TYPE = "application/x-momo-files-move";
+
+/** The rows a move drag carries, when it came from this tab's tree. */
+function readMoveDrag(data: string, tabId: string | null | undefined): EntryId[] | null {
+	try {
+		const value: unknown = JSON.parse(data);
+		if (!value || typeof value !== "object" || !("ids" in value) || !Array.isArray(value.ids)) return null;
+		if (!("tabId" in value) || (value.tabId ?? null) !== (tabId ?? null)) return null;
+		const ids = value.ids.filter((id: unknown): id is string => typeof id === "string" && /^(file|dir):./.test(id));
+		return ids.length > 0 ? ids : null;
+	} catch {
+		return null;
+	}
+}
 
 interface Entry {
 	kind: "file" | "dir";
@@ -195,6 +229,32 @@ function EntryNameField({
 			}}
 		/>
 	);
+}
+
+/** The rows the tree shows, in order (folders open as `expanded` says): what a Shift-click ranges over. */
+function visibleIds(entries: FsTreeEntry[], expanded: ReadonlySet<string>, out: EntryId[] = []): EntryId[] {
+	for (const entry of entries) {
+		const id = `${entry.kind}:${entry.path}`;
+		out.push(id);
+		if (entry.kind === "dir" && expanded.has(id)) visibleIds(entry.children ?? [], expanded, out);
+	}
+	return out;
+}
+
+/** The tree row a drag is over, if any. */
+function dropRow(target: EventTarget | null): Element | null {
+	return target instanceof Element ? target.closest("[data-tree-id]") : null;
+}
+
+/** Marks `row` as where a drop would land (and nothing else in `tree`). */
+function markDrop(tree: Element, row: Element | null): void {
+	for (const marked of tree.querySelectorAll("[data-tree-drop]"))
+		if (marked !== row) marked.removeAttribute("data-tree-drop");
+	row?.setAttribute("data-tree-drop", "");
+}
+
+function parentFolder(path: string): string {
+	return path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 }
 
 function countFiles(entries: FsTreeEntry[]): number {
@@ -577,7 +637,14 @@ export function FilesPanel() {
 	const [git, setGit] = useState<GitDecorations>(NO_GIT);
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; entry: Entry } | null>(null);
-	const [trashing, setTrashing] = useState<Entry | null>(null);
+	/** Entries waiting for the Move to Trash confirm: one row, or the picked ones. */
+	const [trashing, setTrashing] = useState<Entry[] | null>(null);
+	/** Rows picked together (F02); a plain click leaves them. */
+	const [selection, setSelection] = useState<FilesSelection>(NO_SELECTION);
+	const history = useRef(new MoveHistory());
+	/** Re-renders when the undo history changes (it lives in the ref). */
+	const [undoSteps, setUndoSteps] = useState(0);
+	const [moving, setMoving] = useState(false);
 
 	const loadGit = useCallback(async () => {
 		if (!runtime) return;
@@ -621,6 +688,7 @@ export function FilesPanel() {
 		setTree(lastRead<FsTreeEntry[]>(device, treeKey) ?? []);
 		setExpanded(new Set());
 		setSelectedId(null);
+		setSelection(NO_SELECTION);
 		setEditing(null);
 		void load();
 		return () => {
@@ -632,6 +700,13 @@ export function FilesPanel() {
 		setGit(NO_GIT);
 		void loadGit();
 	}, [loadGit]);
+
+	// The undo history belongs to one project folder on one computer.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new tab, folder or computer starts a new history.
+	useEffect(() => {
+		history.current.clear();
+		setUndoSteps(0);
+	}, [tabId, cwd, device]);
 
 	const refresh = () => {
 		void load();
@@ -670,6 +745,85 @@ export function FilesPanel() {
 			toastError({ title: t("filesPanel.changeFailed"), error: cause });
 		}
 	};
+	/** One toast for the entries a move, an undo or a trash left where they were. */
+	const reportStayed = (failed: IpcFsMoved[], title: string) => {
+		if (failed.length === 0) return;
+		const names = failed.map(item => item.path).join(", ");
+		toastError({ title, error: { ...failed[0], error: `${names}: ${failed[0].error ?? ""}` } });
+	};
+	const refreshAfterMove = async () => {
+		await load();
+		void loadGit();
+	};
+	/** Move `ids` into `folder` ("" the project folder); what moved goes on the undo history. */
+	const moveTo = async (ids: Iterable<EntryId>, folder: string) => {
+		const items = moveItems(ids, folder);
+		if (items.length === 0 || moving) return;
+		setMoving(true);
+		try {
+			const result = await window.omp.fs.mutate({ op: "move", items }, tabId ?? undefined);
+			if (!result.ok) {
+				toastError({ title: t("filesPanel.moveFailed"), error: result });
+				return;
+			}
+			const { moved, failed } = moveOutcome(result);
+			history.current.record(moved);
+			setUndoSteps(history.current.size);
+			setSelection(NO_SELECTION);
+			if (folder) expandTo(folder, true);
+			reportStayed(failed, t("filesPanel.moveFailed"));
+			if (moved.length > 0 && failed.length === 0)
+				toast({
+					variant: "success",
+					message: t("filesPanel.moved", { count: moved.length }),
+					action: { label: t("filesPanel.undoMove"), run: () => void undoMove() },
+				});
+		} catch (cause) {
+			toastError({ title: t("filesPanel.moveFailed"), error: cause });
+		} finally {
+			setMoving(false);
+			await refreshAfterMove();
+		}
+	};
+	const undoMove = async () => {
+		if (history.current.size === 0) return;
+		setMoving(true);
+		try {
+			const undone = await history.current.undo(mutation => window.omp.fs.mutate(mutation, tabId ?? undefined));
+			setSelection(NO_SELECTION);
+			if (undone) reportStayed(undone.failed, t("filesPanel.undoFailed"));
+		} catch (cause) {
+			toastError({ title: t("filesPanel.undoFailed"), error: cause });
+		} finally {
+			setUndoSteps(history.current.size);
+			setMoving(false);
+			await refreshAfterMove();
+		}
+	};
+	/** Each entry to the Trash through the one `trash` write; a failure stops only its own entry. */
+	const trashEntries = async (entries: Entry[]) => {
+		if (entries.length === 1) return mutate({ op: "trash", path: entries[0].path });
+		const folders = entries.filter(entry => entry.kind === "dir").map(entry => entry.path);
+		const failed: IpcFsMoved[] = [];
+		for (const entry of entries) {
+			// What sits inside a picked folder goes with it.
+			if (folders.some(folder => entry.path.startsWith(`${folder}/`))) continue;
+			try {
+				const result = await window.omp.fs.mutate({ op: "trash", path: entry.path }, tabId ?? undefined);
+				if (!result.ok) failed.push({ path: entry.path, error: result.error, code: result.code });
+			} catch (cause) {
+				failed.push({ path: entry.path, error: cause instanceof Error ? cause.message : String(cause) });
+			}
+		}
+		setSelection(NO_SELECTION);
+		setSelectedId(null);
+		reportStayed(failed, t("filesPanel.changeFailed"));
+		await refreshAfterMove();
+	};
+	const pickedEntries = (): Entry[] =>
+		[...selection.picked].map(id => ({ kind: id.startsWith("dir:") ? "dir" : "file", path: entryPath(id) }));
+	const togglePick = (id: EntryId) =>
+		setSelection(current => updateSelection(current, visibleIds(tree, expanded), id, "toggle"));
 	/** Kind of the entry being renamed, read once the rename lands. */
 	const editingKind = useRef<Entry["kind"]>("file");
 	const startCreate = (op: "createFile" | "createFolder", parent: string) => {
@@ -702,6 +856,18 @@ export function FilesPanel() {
 
 	const menuItems = (entry: Entry): ContextMenuItem[] => {
 		const items: ContextMenuItem[] = [];
+		const id = `${entry.kind}:${entry.path}`;
+		const picked = selection.picked;
+		const pickedHere = picked.has(id) && picked.size > 1;
+		const intoHere = entry.kind === "dir" ? moveItems(picked, entry.path).length : 0;
+		if (intoHere > 0)
+			items.push({
+				id: "move-here",
+				label: t("filesPanel.moveHere", { count: intoHere }),
+				icon: FolderInput,
+				disabled: moving,
+				onSelect: () => void moveTo(picked, entry.path),
+			});
 		if (entry.kind === "dir") items.push(...createItems(entry.path));
 		else
 			items.push({
@@ -713,18 +879,24 @@ export function FilesPanel() {
 			});
 		items.push(
 			{
+				id: "select",
+				label: t(picked.has(id) ? "filesPanel.deselect" : "filesPanel.select"),
+				icon: SquareCheck,
+				separatorBefore: true,
+				onSelect: () => togglePick(id),
+			},
+			{
 				id: "rename",
 				label: t("filesPanel.rename"),
 				icon: Pencil,
-				separatorBefore: true,
 				onSelect: () => startRename(entry),
 			},
 			{
 				id: "trash",
-				label: t("filesPanel.trash"),
+				label: pickedHere ? t("filesPanel.trashPicked", { count: picked.size }) : t("filesPanel.trash"),
 				icon: Trash2,
 				danger: true,
-				onSelect: () => setTrashing(entry),
+				onSelect: () => setTrashing(pickedHere ? pickedEntries() : [entry]),
 			},
 		);
 		if (!remote)
@@ -776,7 +948,21 @@ export function FilesPanel() {
 	const keepArm = useRef<string | null>(null);
 	// Wire file activation: clicking a file previews it, clicking a dir toggles.
 	const onNodeClick = useCallback(
-		(id: string) => {
+		(id: string, activation?: TreeActivation) => {
+			const mode = activation ? selectionMode(activation, PLATFORM === "mac") : "replace";
+			if (mode !== "replace") {
+				// Picking rows never opens or folds one; the first pick ranges from the row selected before.
+				setSelection(current =>
+					updateSelection(
+						current.anchor || !selectedId ? current : { picked: new Set([selectedId]), anchor: selectedId },
+						visibleIds(tree, expanded),
+						id,
+						mode,
+					),
+				);
+				return;
+			}
+			setSelection(NO_SELECTION);
 			if (id.startsWith("file:")) {
 				keepArm.current = id.slice(5);
 				openFilePreview(id.slice(5));
@@ -790,7 +976,7 @@ export function FilesPanel() {
 				});
 			}
 		},
-		[openFilePreview],
+		[openFilePreview, tree, expanded, selectedId],
 	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: mutate is rebuilt each render and reads the latest tab; the listed state decides the rows.
@@ -857,7 +1043,7 @@ export function FilesPanel() {
 						</span>
 					</Tooltip>
 				) : undefined,
-				onClick: renaming ? undefined : () => onNodeClick(id),
+				onClick: renaming ? undefined : activation => onNodeClick(id, activation),
 				onMenu: anchor =>
 					setMenu({ anchor, entry: { kind: entry.kind === "dir" ? "dir" : "file", path: entry.path } }),
 				onDragStart: renaming
@@ -865,7 +1051,10 @@ export function FilesPanel() {
 					: event => {
 							event.dataTransfer.setData(FILE_DRAG_TYPE, JSON.stringify({ path: entry.path, tabId }));
 							event.dataTransfer.setData("text/plain", entry.path);
-							event.dataTransfer.effectAllowed = "copy";
+							// A picked row carries every picked row; another row only itself.
+							const ids = selection.picked.has(id) ? [...selection.picked] : [id];
+							event.dataTransfer.setData(FILES_MOVE_DRAG_TYPE, JSON.stringify({ tabId: tabId ?? null, ids }));
+							event.dataTransfer.effectAllowed = "copyMove";
 						},
 				children: children.length > 0 ? children : undefined,
 			};
@@ -876,7 +1065,7 @@ export function FilesPanel() {
 		return editing && editing.op !== "rename" && editing.parent === ""
 			? [createNode(editing.op, ""), ...roots]
 			: roots;
-	}, [tree, query, expanded, onNodeClick, editing, git, t, tabId]);
+	}, [tree, query, expanded, onNodeClick, editing, git, t, tabId, selection]);
 
 	const fileCount = useMemo(() => countFiles(tree), [tree]);
 
@@ -901,6 +1090,14 @@ export function FilesPanel() {
 					icon={<ListCollapse />}
 					label={t("prCenter.files.collapseAll")}
 					onClick={() => setExpanded(new Set())}
+					size="sm"
+				/>
+				<IconButton
+					data-files-undo
+					disabled={undoSteps === 0 || moving}
+					icon={<Undo2 />}
+					label={t("filesPanel.undoMove")}
+					onClick={() => void undoMove()}
 					size="sm"
 				/>
 				<IconButton
@@ -946,6 +1143,17 @@ export function FilesPanel() {
 							},
 						},
 						...createItems(createParent),
+						...(moveItems(selection.picked, "").length > 0
+							? [
+									{
+										id: "move-root",
+										label: t("filesPanel.moveToRoot", { count: moveItems(selection.picked, "").length }),
+										icon: FolderInput,
+										disabled: moving,
+										onSelect: () => void moveTo(selection.picked, ""),
+									},
+								]
+							: []),
 					]}
 					label={t("filesPanel.actions")}
 					size="sm"
@@ -963,6 +1171,26 @@ export function FilesPanel() {
 					]}
 					value={contentSearch ? "contents" : "names"}
 				/>
+				{!contentSearch && selection.picked.size > 0 && (
+					<div className="flex min-w-0 items-center gap-1" data-files-picked>
+						<span aria-live="polite" className="min-w-0 flex-1 truncate text-sc-xs text-(--sc-text-muted)">
+							{t("filesPanel.pickedCount", { count: selection.picked.size })}
+						</span>
+						<IconButton
+							disabled={moving}
+							icon={<Trash2 />}
+							label={t("filesPanel.trashPicked", { count: selection.picked.size })}
+							onClick={() => setTrashing(pickedEntries())}
+							size="sm"
+						/>
+						<IconButton
+							icon={<X />}
+							label={t("filesPanel.clearPicked")}
+							onClick={() => setSelection(NO_SELECTION)}
+							size="sm"
+						/>
+					</div>
+				)}
 				{!contentSearch && (
 					<div className="min-w-0 flex-1">
 						<SearchField
@@ -984,7 +1212,44 @@ export function FilesPanel() {
 			{contentSearch ? (
 				<FileContentSearch focusSeq={searchSeq} tabId={tabId ?? undefined} />
 			) : (
-				<div className="min-h-0 flex-1 overflow-y-auto px-1 pb-2">
+				// The tree's own keys: ⌘Z/Ctrl+Z undoes the last move, Escape lets go of the picked rows. Rows dragged onto
+				// a folder move into it, onto a file into its folder, onto the space below the rows into the project folder.
+				<div
+					className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 [&_[data-tree-drop]]:outline-(length:--sc-focus-width) [&_[data-tree-drop]]:-outline-offset-1 [&_[data-tree-drop]]:outline-(--sc-focus-ring)"
+					data-files-tree
+					onDragOver={event => {
+						if (!Array.from(event.dataTransfer.types).includes(FILES_MOVE_DRAG_TYPE)) return;
+						event.preventDefault();
+						event.dataTransfer.dropEffect = "move";
+						markDrop(event.currentTarget, dropRow(event.target));
+					}}
+					onDragLeave={event => {
+						if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+							markDrop(event.currentTarget, null);
+					}}
+					onDrop={event => {
+						markDrop(event.currentTarget, null);
+						const dropped = readMoveDrag(event.dataTransfer.getData(FILES_MOVE_DRAG_TYPE), tabId);
+						if (!dropped) return;
+						event.preventDefault();
+						const id = dropRow(event.target)?.getAttribute("data-tree-id") ?? "";
+						void moveTo(
+							dropped,
+							id.startsWith("dir:") ? id.slice(4) : id.startsWith("file:") ? parentFolder(id.slice(5)) : "",
+						);
+					}}
+					onKeyDown={event => {
+						if (event.target instanceof HTMLInputElement) return;
+						const mod = PLATFORM === "mac" ? event.metaKey : event.ctrlKey;
+						if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z" && undoSteps > 0) {
+							event.preventDefault();
+							void undoMove();
+						} else if (event.key === "Escape" && selection.picked.size > 0) {
+							event.preventDefault();
+							setSelection(NO_SELECTION);
+						}
+					}}
+				>
 					{loading && tree.length === 0 ? (
 						<SkeletonRows className="py-1" label={t("filesPanel.scanning")} widths={FILES_SKELETON_WIDTHS} />
 					) : error !== null ? (
@@ -1018,7 +1283,8 @@ export function FilesPanel() {
 							expanded={expanded}
 							nodes={nodes}
 							onExpandedChange={setExpanded}
-							selectedId={selectedId}
+							picked={selection.picked}
+							selectedId={selection.picked.size > 0 ? null : selectedId}
 						/>
 					)}
 				</div>
@@ -1040,13 +1306,21 @@ export function FilesPanel() {
 			)}
 			<ConfirmDialog
 				open={trashing !== null}
-				title={t(trashing?.kind === "dir" ? "filesPanel.trashFolderTitle" : "filesPanel.trashFileTitle")}
-				message={t("filesPanel.trashMessage", { name: trashing?.path ?? "" })}
+				title={
+					trashing && trashing.length > 1
+						? t("filesPanel.trashPickedTitle", { count: trashing.length })
+						: t(trashing?.[0]?.kind === "dir" ? "filesPanel.trashFolderTitle" : "filesPanel.trashFileTitle")
+				}
+				message={
+					trashing && trashing.length > 1
+						? t("filesPanel.trashPickedMessage", { names: trashing.map(entry => entry.path).join(", ") })
+						: t("filesPanel.trashMessage", { name: trashing?.[0]?.path ?? "" })
+				}
 				confirmLabel={t("filesPanel.trash")}
 				onConfirm={() => {
-					const entry = trashing;
+					const entries = trashing;
 					setTrashing(null);
-					if (entry) void mutate({ op: "trash", path: entry.path });
+					if (entries?.length) void trashEntries(entries);
 				}}
 				onCancel={() => setTrashing(null)}
 			/>

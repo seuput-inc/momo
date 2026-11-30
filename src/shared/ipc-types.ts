@@ -1623,6 +1623,11 @@ export type IpcFsMutation =
 	| { op: "rename"; path: string; name: string }
 	| { op: "trash"; path: string }
 	/**
+	 * Move each entry into its folder `parent`, keeping its name (F02: the Files panel's drag of a selection and its
+	 * undo). Each item is answered on its own in `moves`, in order; one that fails never stops the rest.
+	 */
+	| { op: "move"; items: IpcFsMoveItem[] }
+	/**
 	 * Replace an existing text file's contents (C2, the viewer's Edit). `expectedMtimeMs` is the
 	 * modification time the editor loaded; a different one on disk is `changed_on_disk` unless `force`.
 	 */
@@ -1661,10 +1666,27 @@ export interface IpcFsSearchResult {
 	code?: IpcErrorCode;
 }
 
+export interface IpcFsMoveItem {
+	/** The entry, workspace-relative. */
+	path: string;
+	/** The folder it moves into, workspace-relative ("" for the project folder). */
+	parent: string;
+}
+
+/** One item of a `move`: where it went (`to`; the same path when it was already there), or why it stayed. */
+export interface IpcFsMoved {
+	path: string;
+	to?: string;
+	code?: IpcErrorCode;
+	error?: string;
+}
+
 export interface IpcFsMutateResult {
 	ok: boolean;
 	/** The created, renamed, trashed or written entry's workspace-relative path. */
 	path?: string;
+	/** After `move`: each item's outcome, in the request's order. */
+	moves?: IpcFsMoved[];
 	/** After `write`: the file's new modification time, which the next save expects. */
 	mtimeMs?: number;
 	error?: string;

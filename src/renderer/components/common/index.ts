@@ -129,7 +129,7 @@ export { TextEditor, type TextEditorLanguage, type TextEditorProps } from "./Tex
 export { TimeAgo } from "./TimeAgo";
 export { ToastStack } from "./Toast";
 export { Tooltip, type TooltipProps, type TooltipSide } from "./Tooltip";
-export { type TreeNode, TreeView, type TreeViewProps } from "./TreeView";
+export { type TreeActivation, type TreeNode, TreeView, type TreeViewProps } from "./TreeView";
 export { MAX_USAGE_COLUMNS, NEAR_FRACTION, UsageGauges, usageDescription, usageTooltip } from "./UsageGauges";
 export { useHeldOverlay } from "./use-held-overlay";
 export { useModalLayer } from "./use-modal-layer";

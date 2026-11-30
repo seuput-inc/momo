@@ -446,6 +446,61 @@ describe("Files panel writes", () => {
 		expect(trashed).toEqual([join(root, "src", "c.ts")]);
 		expect((await listWorkspace(root, {})).entries.map(entry => entry.path)).toEqual(["docs", "src"]);
 	});
+	it("moves a selection into a folder, answers each entry, and undoes only what moved (F02)", async () => {
+		mkdirSync(join(root, "dest"));
+		mkdirSync(join(root, "src"));
+		writeFileSync(join(root, "a.txt"), "A");
+		writeFileSync(join(root, "b.txt"), "B");
+		writeFileSync(join(root, "src", "c.txt"), "C");
+		writeFileSync(join(root, "dest", "b.txt"), "taken");
+		const moved = await mutateWorkspace(
+			root,
+			{
+				op: "move",
+				items: [
+					{ path: "a.txt", parent: "dest" },
+					{ path: "b.txt", parent: "dest" },
+					{ path: "src", parent: "dest" },
+					{ path: "../x", parent: "dest" },
+				],
+			},
+			trash,
+		);
+		expect(moved).toMatchObject({
+			ok: true,
+			moves: [
+				{ path: "a.txt", to: "dest/a.txt" },
+				{ path: "b.txt", code: "exists" },
+				{ path: "src", to: "dest/src" },
+				{ path: "../x", code: "path_escapes_workspace" },
+			],
+		});
+		expect(readFileSync(join(root, "dest", "b.txt"), "utf8")).toBe("taken");
+		const undo = await mutateWorkspace(
+			root,
+			{
+				op: "move",
+				items: [
+					{ path: "dest/a.txt", parent: "" },
+					{ path: "dest/src", parent: "" },
+				],
+			},
+			trash,
+		);
+		expect(undo).toEqual({
+			ok: true,
+			moves: [
+				{ path: "dest/a.txt", to: "a.txt" },
+				{ path: "dest/src", to: "src" },
+			],
+		});
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("A");
+		expect(readFileSync(join(root, "src", "c.txt"), "utf8")).toBe("C");
+		expect(await mutateWorkspace(root, { op: "move", items: [] }, trash)).toMatchObject({
+			ok: false,
+			code: "invalid_path",
+		});
+	});
 	it("refuses escapes, the root itself, bad names and malformed requests", async () => {
 		for (const [request, code] of [
 			[{ op: "createFile", parent: "..", name: "x" }, "path_escapes_workspace"],
