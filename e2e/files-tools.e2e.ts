@@ -254,6 +254,10 @@ for (const [language, theme] of variants([
 			// The header's size follows the save (33 bytes now), not the 18 the file had when it was opened.
 			await expect(aside.locator("[data-file-meta]")).toContainText(`${Buffer.byteLength(edited, "utf8")} B`);
 			await capture("files-edit");
+			// F01: an edit saves itself a moment after the last keystroke, with no ⌘S.
+			await page.keyboard.type("Autosaved\n");
+			await expect(status).toHaveText(label.saved, { timeout: 10_000 });
+			await expect.poll(() => fs.readFile(path.join(project, "notes.md"), "utf8")).toBe(`${edited}Autosaved\n`);
 			await page.keyboard.type("draft");
 			await fs.writeFile(path.join(project, "notes.md"), "# Someone else\n");
 			await expect(aside.getByText(label.changedOnDisk)).toBeVisible({ timeout: 10_000 });

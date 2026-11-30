@@ -6858,6 +6858,10 @@ Files code adapted from Orca (https://github.com/stablyai/orca,
 commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
 (license text: LICENSES/MIT-orca.txt):
 
+- src/renderer/components/panels/viewers/file-editor-saves.ts and its test, from
+  src/renderer/src/components/editor/autosave/EditorAutosaveController.tsx, editor-autosave.ts,
+  editor-autosave-controller.ts and editor-autosave-conflict-flow.test.ts (autosave held at a
+  marked conflict, a draft typed during a save kept, the echo of the editor's own write ignored)
 - src/renderer/components/panels/files-selection.ts and its test, from
   src/renderer/src/components/right-sidebar/file-explorer/selection/file-explorer-selection.ts,
   useFileExplorerKeys.test.ts, mutations/fileExplorerUndoRedo.ts and useFileExplorerMoveDrop.ts

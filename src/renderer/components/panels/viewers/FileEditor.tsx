@@ -3,16 +3,20 @@
  * saved through the confined `fs.mutate` write (also on a paired host's tab).
  * A save carries the modification time the editor loaded, so a file that
  * changed on disk meanwhile is never overwritten silently: the editor offers
- * to save anyway or to load the disk version. Files over main's 2 MB text cap
- * or that aren't text stay read-only.
+ * to save anyway or to load the disk version. Edits also save themselves a
+ * second after the last keystroke (F01): Save, ⌘S and autosave are the one
+ * conditional save in `file-editor-saves.ts`, which keeps both the disk and the
+ * draft through racing writes. Files over main's 2 MB text cap or that aren't
+ * text stay read-only.
  */
 import { Save } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
-import { type InlineFailure, inlineFailure } from "../../../lib/error-detail";
+import { inlineFailure } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
 import { toastError } from "../../../stores/toast";
 import { Banner, Button, InlineNotice, TextEditor, type TextEditorLanguage } from "../../common";
+import { FileEditorSaves } from "./file-editor-saves";
 import type { ViewerKind } from "./file-kind";
 import { ViewerLoading } from "./viewer-chrome";
 
@@ -26,17 +30,12 @@ export const EDITABLE_KINDS: Partial<Record<ViewerKind, true>> = {
 	csv: true,
 };
 
-type EditorState =
-	| { status: "loading" }
-	| { status: "error"; failure: InlineFailure }
-	| { status: "readOnly"; reason: "tooLarge" | "binary" }
-	| { status: "ready"; saved: string; mtimeMs: number };
-
 export function FileEditor({
 	path,
 	tabId,
 	kind,
 	diskRevision,
+	autosaveHeld = false,
 	onSaved,
 	onDirtyChange,
 }: {
@@ -45,88 +44,60 @@ export function FileEditor({
 	kind: ViewerKind;
 	/** Bumped by the panel's disk watch when the file changed outside this editor. */
 	diskRevision: number;
+	/** The person is being asked whether to drop the edits: autosave waits for the answer. */
+	autosaveHeld?: boolean;
 	/** The new modification time and byte size after a save: the disk watch must not take the write for an outside change, and the header's size follows it. */
 	onSaved: (mtimeMs: number, size: number) => void;
 	onDirtyChange: (dirty: boolean) => void;
 }) {
 	const t = useT();
-	const [state, setState] = useState<EditorState>({ status: "loading" });
-	const [draft, setDraft] = useState("");
-	/** Remounts the CodeMirror field with a freshly loaded document. */
-	const [generation, setGeneration] = useState(0);
-	const [saving, setSaving] = useState(false);
-	const [conflict, setConflict] = useState(false);
-	const name = path.split("/").pop() ?? path;
-	const dirty = state.status === "ready" && draft !== state.saved;
-	const dirtyRef = useRef(dirty);
-	dirtyRef.current = dirty;
-
-	useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
-
-	const load = useCallback(async () => {
-		setConflict(false);
-		try {
-			// The time first: a change between the two reads then shows as a conflict, never as a lost edit.
-			const stat = await window.omp.fs.stat(path, tabId);
-			if (!stat.ok) {
-				setState({ status: "error", failure: inlineFailure(stat, t("filesPanel.readFailed")) });
-				return;
-			}
-			const read = await window.omp.fs.read(path, FS_WRITE_MAX_BYTES, tabId);
-			if (!read.ok) setState({ status: "error", failure: inlineFailure(read, t("filesPanel.readFailed")) });
-			else if (read.binary) setState({ status: "readOnly", reason: "binary" });
-			else if (read.truncated) setState({ status: "readOnly", reason: "tooLarge" });
-			else {
-				setState({ status: "ready", saved: read.content, mtimeMs: stat.mtimeMs });
-				setDraft(read.content);
-				setGeneration(value => value + 1);
-			}
-		} catch (cause) {
-			setState({ status: "error", failure: inlineFailure(cause, t("filesPanel.readFailed")) });
-		}
-	}, [path, tabId, t]);
+	const [, rerender] = useReducer((value: number) => value + 1, 0);
+	const [saves, setSaves] = useState<FileEditorSaves | null>(null);
+	const onSavedRef = useRef(onSaved);
+	onSavedRef.current = onSaved;
+	const tRef = useRef(t);
+	tRef.current = t;
 
 	useEffect(() => {
-		void load();
-	}, [load]);
+		const editor = new FileEditorSaves({
+			stat: () => window.omp.fs.stat(path, tabId),
+			read: () => window.omp.fs.read(path, FS_WRITE_MAX_BYTES, tabId),
+			write: (content, expectedMtimeMs, force) =>
+				window.omp.fs.mutate(
+					{ op: "write", path, content, expectedMtimeMs, ...(force ? { force: true } : {}) },
+					tabId,
+				),
+			changed: rerender,
+			saved: (mtimeMs, size) => onSavedRef.current(mtimeMs, size),
+			failed: error => toastError({ title: tRef.current("fileViewer.saveFailed"), error }),
+		});
+		setSaves(editor);
+		void editor.load();
+		return () => editor.dispose();
+	}, [path, tabId]);
+
+	const name = path.split("/").pop() ?? path;
+	const dirty = saves?.dirty ?? false;
+	useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+	useEffect(() => saves?.hold(autosaveHeld), [saves, autosaveHeld]);
 
 	// An outside change: a clean editor follows it; unsaved edits are kept and the conflict is shown.
 	const seenRevision = useRef(diskRevision);
 	useEffect(() => {
 		if (diskRevision === seenRevision.current) return;
 		seenRevision.current = diskRevision;
-		if (dirtyRef.current) setConflict(true);
-		else void load();
-	}, [diskRevision, load]);
+		void saves?.diskChanged();
+	}, [diskRevision, saves]);
 
-	const save = async (force = false) => {
-		if (state.status !== "ready" || saving || (!dirty && !force)) return;
-		setSaving(true);
-		try {
-			const result = await window.omp.fs.mutate(
-				{ op: "write", path, content: draft, expectedMtimeMs: state.mtimeMs, ...(force ? { force: true } : {}) },
-				tabId,
-			);
-			if (result.ok && typeof result.mtimeMs === "number") {
-				setState({ status: "ready", saved: draft, mtimeMs: result.mtimeMs });
-				setConflict(false);
-				onSaved(result.mtimeMs, new TextEncoder().encode(draft).byteLength);
-			} else if (result.code === "changed_on_disk") setConflict(true);
-			else toastError({ title: t("fileViewer.saveFailed"), error: result });
-		} catch (cause) {
-			toastError({ title: t("fileViewer.saveFailed"), error: cause });
-		} finally {
-			setSaving(false);
-		}
-	};
-
+	const state = saves?.view ?? { status: "loading" };
 	if (state.status === "loading") {
 		return <ViewerLoading />;
 	}
 	if (state.status === "error") {
+		const failure = inlineFailure(state.cause, t("filesPanel.readFailed"));
 		return (
 			<div className="p-3">
-				<InlineNotice detail={state.failure.cause} live title={state.failure.message} tone="danger" />
+				<InlineNotice detail={failure.cause} live title={failure.message} tone="danger" />
 			</div>
 		);
 	}
@@ -139,6 +110,8 @@ export function FileEditor({
 			</div>
 		);
 	}
+	if (!saves) return <ViewerLoading />;
+	const saving = saves.saving;
 	const language: TextEditorLanguage = kind === "markdown" ? "markdown" : kind === "json" ? "json" : "text";
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-file-editor>
@@ -150,22 +123,22 @@ export function FileEditor({
 					disabled={!dirty || saving}
 					icon={<Save />}
 					loading={saving}
-					onClick={() => void save()}
+					onClick={() => void saves.save()}
 					size="sm"
 					variant="primary"
 				>
 					{t("fileViewer.save")}
 				</Button>
 			</div>
-			{conflict && (
+			{saves.conflict && (
 				<div className="shrink-0 px-3 pt-2">
 					<Banner
 						actions={
 							<>
-								<Button disabled={saving} onClick={() => void save(true)} size="sm">
+								<Button disabled={saving} onClick={() => void saves.save({ force: true })} size="sm">
 									{t("fileViewer.overwrite")}
 								</Button>
-								<Button disabled={saving} onClick={() => void load()} size="sm">
+								<Button disabled={saving} onClick={() => void saves.load("discard")} size="sm">
 									{t("fileViewer.reloadDisk")}
 								</Button>
 							</>
@@ -182,12 +155,12 @@ export function FileEditor({
 					ariaLabel={t("fileViewer.editorLabel", { name })}
 					autoFocus
 					className="h-full"
-					key={generation}
+					key={saves.generation}
 					language={language}
 					lineNumbers
-					onChange={setDraft}
-					onSave={() => void save()}
-					value={draft}
+					onChange={text => saves.edit(text)}
+					onSave={() => void saves.save()}
+					value={saves.draft}
 				/>
 			</div>
 		</div>

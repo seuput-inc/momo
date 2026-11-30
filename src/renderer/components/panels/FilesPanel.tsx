@@ -642,6 +642,7 @@ function FilePreview({
 			<div className="min-h-0 flex-1 bg-(--sc-surface-1)">
 				{editing ? (
 					<FileEditor
+						autosaveHeld={pendingLeave !== null || pendingSwitch}
 						diskRevision={revision}
 						kind={kind}
 						onDirtyChange={onDirtyChange}
