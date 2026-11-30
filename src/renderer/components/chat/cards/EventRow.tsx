@@ -76,6 +76,7 @@ function EventDetails({ id, children }: { id: string; children: ReactNode }) {
 				{children}
 			</div>
 			{cut || full ? (
+				// controls-ok: Orca's event-details Show more, a text link-styled toggle under the clipped words
 				<button
 					aria-expanded={full}
 					className="mt-1.5 rounded-(--sc-radius-xs) text-sc-xs font-medium text-(--sc-text) hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring)"
@@ -131,6 +132,7 @@ export function EventRow({
 		<div className={className} {...data}>
 			<div className="group/event-row @container/event-row relative flex min-h-6 items-start gap-1.5 text-sc-sm leading-relaxed text-(--sc-text-subtle)">
 				{toggles ? (
+					// controls-ok: Orca's event row, the whole row is one transparent button under its words and links
 					<button
 						aria-controls={open ? detailsId : undefined}
 						aria-expanded={open}

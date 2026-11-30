@@ -184,6 +184,7 @@ export function ZoomableImage({
 		pinch.reset();
 	};
 	// An arrow that a step turned off loses focus: it moves to the other arrow (Orca's `recoverFocus`).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs in the commit of each step, which `index` marks.
 	useLayoutEffect(() => {
 		const by = stepped.current;
 		stepped.current = null;
