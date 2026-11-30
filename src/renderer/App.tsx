@@ -1,17 +1,25 @@
-import { type ComponentType, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type ComponentType,
+	type ReactNode,
+	Suspense,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import type { MenuAction, RunProgressState } from "../shared/ipc-types";
+import type { WebPairingRequest } from "../shared/mobile-web";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
 import { ChangelogDialog, WhatsNewNotice } from "./components/dialogs/ChangelogDialog";
 import { ChildAsks } from "./components/dialogs/ChildAsks";
 import { ExtensionDialog } from "./components/dialogs/ExtensionDialog";
-import { ModelRestoreDialog } from "./components/dialogs/ModelRestoreDialog";
 import { TabSwitcher, useTabSwitcherStore } from "./components/dialogs/TabSwitcher";
+import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
 import { WorktreeLifecycleDialog } from "./components/dialogs/WorktreeLifecycleDialog";
 import { AppShell } from "./components/layout/AppShell";
-import { DesktopSlotIndicator } from "./components/layout/DesktopSlotIndicator";
 import { FirstRunGate } from "./components/onboarding/FirstRunGate";
-import { SetupTakeoverHost } from "./components/onboarding/SetupTakeover";
 import { SshPromptDialog } from "./components/settings/SshPromptDialog";
 import { useExtensionUi } from "./hooks/use-extension-ui";
 import { useHostAppearance } from "./hooks/use-host-appearance";
@@ -72,12 +80,12 @@ import {
 import { startVoiceAutoSpeak } from "./lib/voice";
 import { focusWorkBoard } from "./lib/work-board-focus";
 import { selectFocusedTabProject } from "./lib/workspace-dirs";
-import { hydrateDesktopSlot } from "./stores/desktop-slot";
+import { hydrateDesktopSlot, useDesktopSlotStore } from "./stores/desktop-slot";
 import { useExtensionUiStore } from "./stores/extension-ui";
 import { openHandoffDialog } from "./stores/fork-handoff";
 import { useHostedSessionsSync } from "./stores/hosted-sessions";
 import { setInlineQuestionsChunkFailed } from "./stores/inline-questions";
-import { useMachineSetupStore } from "./stores/machine-setup";
+import { useMachineSetupNeeded, useMachineSetupStore } from "./stores/machine-setup";
 import { useModelWaitTogetherSync } from "./stores/model-wait-together";
 import { usePreviewVisualEvents } from "./stores/preview-visuals";
 import { settleRemoteDirectory, useRemotePickerStore, useRemoteStateSync } from "./stores/remote";
@@ -115,8 +123,14 @@ const LaunchIncidentNotice = lazyChunk(() =>
 const WebPairingDialog = lazyChunk(() =>
 	import("./components/dialogs/WebPairingDialog").then(m => ({ default: m.WebPairingDialog })),
 );
-const WebDeviceNotice = lazyChunk(() =>
-	import("./components/dialogs/WebDeviceNotice").then(m => ({ default: m.WebDeviceNotice })),
+const ModelRestoreDialog = lazyChunk(() =>
+	import("./components/dialogs/ModelRestoreDialog").then(m => ({ default: m.ModelRestoreDialog })),
+);
+const DesktopSlotIndicator = lazyChunk(() =>
+	import("./components/layout/DesktopSlotIndicator").then(m => ({ default: m.DesktopSlotIndicator })),
+);
+const SetupTakeover = lazyChunk(() =>
+	import("./components/onboarding/SetupTakeover").then(m => ({ default: m.SetupTakeover })),
 );
 // Loaded when a getting-started step's tour or a surface's first-visit tour starts.
 const StarterTour = lazyChunk(() =>
@@ -219,10 +233,76 @@ function HostAppearanceEffects() {
 
 /** Boot read of the desktop slot (frames keep it current after); own component so tab updates never re-render App. */
 function DesktopSlotEffects() {
+	const hasHolder = useDesktopSlotStore(s => s.state.holder !== null);
 	useEffect(() => {
 		void hydrateDesktopSlot();
 	}, []);
-	return <DesktopSlotIndicator />;
+	if (!hasHolder) return null;
+	return (
+		<Suspense fallback={null}>
+			<DesktopSlotIndicator />
+		</Suspense>
+	);
+}
+
+/**
+ * Eager desktop-only mobile-web listeners: pairing requests and device-connected notices are one-shot IPC events,
+ * so subscribing eagerly prevents dropping events while the pairing dialog UI chunk loads on demand.
+ */
+function DesktopMobileWebHost() {
+	const [requests, setRequests] = useState<WebPairingRequest[]>([]);
+	useEffect(
+		() =>
+			window.omp.mobileWeb.pairing.onRequest(request =>
+				setRequests(queue => [...queue.filter(entry => entry.id !== request.id), request]),
+			),
+		[],
+	);
+	const current = requests[0];
+	useEffect(() => {
+		if (!current) return;
+		const timer = window.setTimeout(
+			() => setRequests(queue => queue.filter(entry => entry.id !== current.id)),
+			Math.max(0, current.expiresAt - Date.now()),
+		);
+		return () => window.clearTimeout(timer);
+	}, [current]);
+	return (
+		<>
+			<WebDeviceNotice />
+			{requests.length > 0 && (
+				<Suspense fallback={null}>
+					<WebPairingDialog
+						onAnswered={id => setRequests(queue => queue.filter(entry => entry.id !== id))}
+						requests={requests}
+					/>
+				</Suspense>
+			)}
+		</>
+	);
+}
+
+/**
+ * Publishes `useMachineSetupNeeded()` to `useMachineSetupStore.takeover` eagerly while code-splitting the full-window
+ * setup UI (`SetupTakeover` + `MachineSetupView`) off the phone first screen until setup is actually needed.
+ */
+function SetupTakeoverHost() {
+	const needed = useMachineSetupNeeded();
+	const [mounted, setMounted] = useState(needed);
+	if (needed && !mounted) setMounted(true);
+	useLayoutEffect(() => {
+		useMachineSetupStore.getState().setTakeover(needed);
+		if (!needed) return;
+		useUiStore.getState().closeCommandPalette();
+		useUiStore.setState({ destination: "session" });
+		return () => useMachineSetupStore.getState().setTakeover(false);
+	}, [needed]);
+	if (!mounted) return null;
+	return (
+		<Suspense fallback={null}>
+			<SetupTakeover open={needed} />
+		</Suspense>
+	);
 }
 
 /** ⌥⌘ arrow actions → the direction `paneInDirection` looks in. */
@@ -281,6 +361,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	const [debugMounted, setDebugMounted] = useState(false);
 	if (debugOpen && !debugMounted) setDebugMounted(true);
 	const modelSetupOpen = useUiStore(s => s.modelSetupOpen);
+	const modelRestoreOpen = useUiStore(s => s.modelRestorePrompt !== null);
 	const importDialogOpen = useUiStore(s => s.importDialogOpen);
 	// The dialogs only the person opens (OnDemandDialogs.tsx), rendered from their loaded module, never through lazy()
 	// and its Suspense throttle: loaded at once on the desktop; on a paired web page in the first idle moment after its
@@ -1010,7 +1091,11 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				)}
 				<WorktreeLifecycleDialog />
 				<TabSwitcher />
-				<ModelRestoreDialog />
+				{modelRestoreOpen && (
+					<Suspense fallback={null}>
+						<ModelRestoreDialog />
+					</Suspense>
+				)}
 				{debugMounted ? (
 					<Suspense fallback={null}>
 						<DebugConsoleDialog />
@@ -1019,13 +1104,14 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				<ChangelogDialog />
 				<WhatsNewNotice />
 				{webRuntime() === null && (
-					<Suspense fallback={null}>
-						<MacosRequirementNotice />
-						<LaunchIncidentNotice />
-						<PetOverlay />
-						<WebPairingDialog />
-						<WebDeviceNotice />
-					</Suspense>
+					<>
+						<DesktopMobileWebHost />
+						<Suspense fallback={null}>
+							<MacosRequirementNotice />
+							<LaunchIncidentNotice />
+							<PetOverlay />
+						</Suspense>
+					</>
 				)}
 				{starterTouring && (
 					<Suspense fallback={null}>

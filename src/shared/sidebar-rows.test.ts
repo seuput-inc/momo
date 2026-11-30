@@ -817,11 +817,28 @@ describe("a parent the person gave", () => {
 });
 
 describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
-	it("matches macOS /private aliases and dot-segments while keeping POSIX case-sensitive", () => {
+	it("matches macOS /private aliases and single-dot segments while keeping POSIX case-sensitive", () => {
 		expect(sameSessionPath("/var/folders/a/s.jsonl", "/private/var/folders/a/s.jsonl")).toBe(true);
-		expect(sameSessionPath("/tmp/x/../y/s.jsonl", "/private/tmp/y/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/tmp/./y/s.jsonl", "/private/tmp/y/s.jsonl")).toBe(true);
 		expect(sameSessionPath("/etc/app/s.jsonl", "/private/etc/app/s.jsonl")).toBe(true);
 		expect(sameSessionPath("/Users/Alice/s.jsonl", "/Users/alice/s.jsonl")).toBe(false);
+	});
+
+	it("never lexically collapses .. segments across symlinks", () => {
+		expect(sameSessionPath("/symlink/../other.jsonl", "/other.jsonl")).toBe(false);
+		expect(sameSessionPath("/tmp/symlink/../other.jsonl", "/private/tmp/other.jsonl")).toBe(false);
+		expect(sameSessionPath("/private/tmp/../other.jsonl", "/other.jsonl")).toBe(false);
+		expect(sameSessionPath("C:\\symlink\\..\\other.jsonl", "C:\\other.jsonl")).toBe(false);
+		// Exact identical string still matches itself.
+		expect(sameSessionPath("/symlink/../other.jsonl", "/symlink/../other.jsonl")).toBe(true);
+	});
+
+	it("keeps POSIX //server/share paths distinct from both Windows UNC and single-slash POSIX paths", () => {
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "\\\\server\\share\\dir\\s.jsonl")).toBe(false);
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "/server/share/dir/s.jsonl")).toBe(false);
+		expect(sameSessionPath("//server/share/./dir//s.jsonl", "//server/share/dir/s.jsonl")).toBe(true);
+		// POSIX 3+ leading slashes collapse to a single root slash.
+		expect(sameSessionPath("///server/share/s.jsonl", "/server/share/s.jsonl")).toBe(true);
 	});
 
 	it("matches Windows drive/path case, slash direction, verbatim prefixes and UNC paths", () => {
@@ -831,14 +848,23 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		expect(sameSessionPath("C:\\Users\\Alice\\a.jsonl", "C:\\Users\\Alice\\b.jsonl")).toBe(false);
 	});
 
-	it("finds open tabs via tabOfRow and findSessionTab across Windows case and macOS /private aliases", () => {
+	it("finds live tabs via tabOfRow and findSessionTab across aliases while excluding ghost tabs", () => {
 		const tabs = [
 			{ id: "t-win", sessionPath: "C:\\Users\\Alice\\.omp\\chat.jsonl", device: undefined },
 			{ id: "t-mac", sessionPath: "/private/var/folders/x/chat.jsonl", device: undefined },
-			{ id: "t-ghost", sessionPath: "/var/folders/y/ghost.jsonl", device: undefined, ghost: true },
+			{
+				id: "t-ghost",
+				sessionPath: "/var/folders/y/ghost.jsonl",
+				sessionId: "id-ghost",
+				device: undefined,
+				ghost: true,
+			},
 		];
 		expect(tabOfRow(tabs, { id: "id-1", path: "c:/users/alice/.omp/chat.jsonl" })?.id).toBe("t-win");
 		expect(tabOfRow(tabs, { id: "id-2", path: "/var/folders/x/chat.jsonl" })?.id).toBe("t-mac");
+		expect(
+			tabOfRow(tabs, { id: "id-ghost", path: "/var/folders/y/ghost.jsonl", liveTabId: "t-ghost" }),
+		).toBeUndefined();
 		expect(findSessionTab(tabs, "c:\\users\\alice\\.omp\\chat.jsonl")?.id).toBe("t-win");
 		expect(findSessionTab(tabs, "/var/folders/x/chat.jsonl")?.id).toBe("t-mac");
 		expect(findSessionTab(tabs, "/var/folders/y/ghost.jsonl")).toBeUndefined();

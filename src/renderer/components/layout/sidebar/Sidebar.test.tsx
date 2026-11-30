@@ -4307,6 +4307,49 @@ describe("Sidebar device sections", () => {
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
+	it("opens a session backed only by a ghost placeholder tab instead of no-oping on switchTab", async () => {
+		const target = session("/work/alpha/ghosted.jsonl", "/work/alpha", { id: "s-ghosted", title: "Ghosted" });
+		const active = session("/work/alpha/live.jsonl", "/work/alpha", { id: "s-live", title: "Live" });
+		const omp = installMockOmp([active, target]);
+		seedStores();
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t-live",
+					cwd: active.cwd,
+					status: "ready",
+					kind: "agent",
+					sessionPath: active.path,
+					sessionId: active.id,
+					unreadDone: false,
+				},
+				{
+					id: "t-ghost",
+					cwd: target.cwd,
+					status: "starting",
+					kind: "agent",
+					sessionPath: target.path,
+					sessionId: target.id,
+					ghost: true,
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-live",
+		});
+		omp.tabs.spawn.mockResolvedValue({ tabId: "t-opened", cwd: target.cwd });
+		await mount(<Sidebar />);
+
+		const row = container.querySelector(`[data-session-path="${target.path}"] button`);
+		expect(row).not.toBeNull();
+		await fire(row, "onClick");
+
+		expect(omp.tabs.spawn).toHaveBeenCalledWith({
+			cwd: target.cwd,
+			sessionPath: target.path,
+			kind: "agent",
+		});
+	});
+
 	const emptyLayout: SidebarLayout = {
 		pinnedSessions: [],
 		pinnedGroups: [],

@@ -238,14 +238,14 @@ export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessio
  * on its id (stock sends the id only with a rare session_info_update). The file outranks the id: a tab whose id is late
  * never takes another tab's row.
  */
-export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string }>(
+export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string; ghost?: boolean }>(
 	tabs: readonly T[],
 	session: { path: string; id: string; liveTabId?: string },
 ): T | undefined {
 	return (
-		(session.liveTabId ? tabs.find(tab => tab.id === session.liveTabId) : undefined) ??
-		tabs.find(tab => sameSessionPath(tab.sessionPath, session.path)) ??
-		tabs.find(tab => tab.sessionId !== undefined && tab.sessionId === session.id)
+		(session.liveTabId ? tabs.find(tab => !tab.ghost && tab.id === session.liveTabId) : undefined) ??
+		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path)) ??
+		tabs.find(tab => !tab.ghost && tab.sessionId !== undefined && tab.sessionId === session.id)
 	);
 }
 

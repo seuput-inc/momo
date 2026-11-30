@@ -4,9 +4,13 @@
  * only shows it and may ask for a retry or a cancel; main installs on its own.
  */
 
+import { useEffect } from "react";
 import { create } from "zustand";
 import type { SetupItemId, SetupState } from "../../shared/setup";
 import { translate } from "../lib/i18n";
+import { useSessionStore } from "./session";
+import { useRuntimeTabId } from "./session-runtime-context";
+import { useTabsStore } from "./tabs";
 import { toastError } from "./toast";
 
 interface MachineSetupStore {
@@ -110,3 +114,25 @@ export const useMachineSetupStore = create<MachineSetupStore>()((set, get) => {
 		},
 	};
 });
+
+/**
+ * True while this tab is local, its omp is not usable (the session is
+ * `waiting` for omp, or in `error`/`exited`) and machine setup says omp is
+ * missing, being installed, or was until main's restart brings the session
+ * back. Remote tabs never show this machine's setup: their host sets itself up.
+ */
+export function useMachineSetupNeeded(): boolean {
+	const tabId = useRuntimeTabId();
+	const local = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device === undefined);
+	const status = useSessionStore(state => state.status);
+	const state = useMachineSetupStore(store => store.state);
+	const installSeen = useMachineSetupStore(store => store.installSeen);
+	const down = local && (status === "waiting" || status === "error" || status === "exited");
+	useEffect(() => {
+		if (down) useMachineSetupStore.getState().ensureLoaded();
+	}, [down]);
+	useEffect(() => {
+		if (status === "ready" && installSeen) useMachineSetupStore.getState().clearInstallSeen();
+	}, [installSeen, status]);
+	return down && state !== null && (!state.ompReady || state.requiredRunning || installSeen);
+}

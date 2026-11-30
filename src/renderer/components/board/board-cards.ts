@@ -70,6 +70,7 @@ export function boardCards(
 		const tabOf = (path: string, tabId?: string) =>
 			tabs.find(
 				tab =>
+					!tab.ghost &&
 					(tab.device ?? undefined) === computer.device &&
 					(sameSessionPath(tab.sessionPath, path) ||
 						(tabId !== undefined && tab.id === tabId && !tab.sessionPath)),

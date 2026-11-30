@@ -106,30 +106,41 @@ function PairingRequestDialog({
 	);
 }
 
-export function WebPairingDialog() {
-	const [requests, setRequests] = useState<WebPairingRequest[]>([]);
-	useEffect(
-		() =>
-			window.omp.mobileWeb.pairing.onRequest(request =>
-				setRequests(queue => [...queue.filter(entry => entry.id !== request.id), request]),
-			),
-		[],
-	);
-	const current = requests[0];
-	// A request nobody answered in time is gone on main's side too.
+export interface WebPairingDialogProps {
+	/**
+	 * Controlled pairing queue subscribed eagerly by the desktop host so one-shot requests arriving before this lazy
+	 * chunk finishes loading are never dropped. When omitted, the dialog subscribes on its own.
+	 */
+	requests?: readonly WebPairingRequest[];
+	onAnswered?: (id: string) => void;
+}
+
+export function WebPairingDialog({ requests: controlled, onAnswered }: WebPairingDialogProps = {}) {
+	const [ownRequests, setOwnRequests] = useState<WebPairingRequest[]>([]);
 	useEffect(() => {
-		if (!current) return;
+		if (controlled !== undefined) return;
+		return window.omp.mobileWeb.pairing.onRequest(request =>
+			setOwnRequests(queue => [...queue.filter(entry => entry.id !== request.id), request]),
+		);
+	}, [controlled]);
+	const requests = controlled ?? ownRequests;
+	const current = requests[0];
+	// A request nobody answered in time is gone on main's side too (managed by the host in controlled mode).
+	useEffect(() => {
+		if (controlled !== undefined || !current) return;
 		const timer = window.setTimeout(
-			() => setRequests(queue => queue.filter(entry => entry.id !== current.id)),
+			() => setOwnRequests(queue => queue.filter(entry => entry.id !== current.id)),
 			Math.max(0, current.expiresAt - Date.now()),
 		);
 		return () => window.clearTimeout(timer);
-	}, [current]);
+	}, [controlled, current]);
 	if (!current) return null;
 	return (
 		<PairingRequestDialog
 			key={current.id}
-			onAnswered={id => setRequests(queue => queue.filter(entry => entry.id !== id))}
+			onAnswered={id =>
+				onAnswered ? onAnswered(id) : setOwnRequests(queue => queue.filter(entry => entry.id !== id))
+			}
 			request={current}
 		/>
 	);

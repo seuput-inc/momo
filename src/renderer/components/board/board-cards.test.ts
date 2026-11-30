@@ -97,6 +97,15 @@ describe("boardCards", () => {
 			["tab:new", "PC-B", "working"],
 		]);
 	});
+
+	it("never attaches a ghost placeholder tab to a card so clicking it opens the session", () => {
+		const [card] = boardCards(
+			[{ sessions: [info("ghosted", "2026-11-26T10:00:00Z")], summaries: [] }],
+			[tab("ghosted", { ghost: true })],
+		);
+		expect(card?.sessionPath).toBe("/s/ghosted.jsonl");
+		expect(card?.tab).toBeUndefined();
+	});
 });
 
 describe("matchesBoard", () => {

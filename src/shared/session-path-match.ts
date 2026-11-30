@@ -1,5 +1,6 @@
 const URI = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 const WIN_DRIVE = /^[A-Za-z]:[\\/]/;
+const WIN_EXT_UNC = /^\\\\\?\\unc\\/i;
 const MAC_PRIVATE = /^\/private(\/(?:var|tmp|etc)(?:\/|$))/;
 
 /** Whether `path` starts with a Windows drive prefix (`C:\` or `C:/`). */
@@ -7,15 +8,16 @@ export const isWindowsDrivePath = (path: string): boolean => WIN_DRIVE.test(path
 
 /**
  * Lexical comparison key for a session path across platform spelling differences:
- * Windows drive/UNC paths normalize `\\?\`, separators, dot-segments and case;
- * POSIX paths normalize separators, dot-segments and macOS `/private/{var,tmp,etc}` aliases;
- * URI refs (e.g. `wsl://...`) stay literal.
+ * Windows drive/UNC paths normalize `\\?\`, separators, `.` segments and case;
+ * POSIX paths normalize redundant separators (preserving an exact leading `//`), `.` segments and macOS
+ * `/private/{var,tmp,etc}` aliases; `..` segments are never collapsed lexically because symlinks can redirect their
+ * parent; URI refs (e.g. `wsl://...`) stay literal.
  */
 export function normalizeSessionPathKey(path: string): string {
 	if (!path || URI.test(path)) return path;
-	const p = path.startsWith("\\\\?\\UNC\\")
+	const p = WIN_EXT_UNC.test(path)
 		? `\\\\${path.slice(8)}`
-		: path.startsWith("\\\\?\\")
+		: path.startsWith("\\\\?\\") && WIN_DRIVE.test(path.slice(4))
 			? path.slice(4)
 			: path;
 	const win = WIN_DRIVE.test(p) || p.startsWith("\\\\");
@@ -31,16 +33,21 @@ export function normalizeSessionPathKey(path: string): string {
 	} else if (win) {
 		prefix = raw.slice(0, 2);
 		rest = raw.slice(2);
+	} else if (raw.startsWith("//") && !raw.startsWith("///")) {
+		// POSIX preserves an exact leading `//` (implementation-defined, distinct from `/` and Windows `\\`).
+		prefix = "/";
+		rest = raw.slice(2);
 	}
 	const sep = win ? "\\" : "/";
 	const stack: string[] = [];
+	let hasParent = false;
 	for (const part of rest.split(sep)) {
 		if (!part || part === ".") continue;
-		if (part === "..") stack.pop();
-		else stack.push(part);
+		if (part === "..") hasParent = true;
+		stack.push(part);
 	}
 	const out = `${prefix}${sep}${stack.join(sep)}`;
-	return win ? out : out.replace(MAC_PRIVATE, "$1");
+	return win || hasParent ? out : out.replace(MAC_PRIVATE, "$1");
 }
 
 /** Whether two session file paths refer to the same session file across lexical/OS path aliases. */

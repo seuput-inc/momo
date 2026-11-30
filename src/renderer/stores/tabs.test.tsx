@@ -609,6 +609,43 @@ describe("tabs store switch", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t0");
 		expect(useUiStore.getState().destination).toBe("session");
 		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// A shared/hosted view (`shared: true`) in this window is NOT owned by this window: openBotChat MUST
+		// still route through Main so cross-window / hosted ownership checks are never bypassed.
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t0" ? { ...tab, sessionPath: "/shared-bot-chat.jsonl", shared: true } : tab,
+			),
+			activeTabId: "t1",
+		}));
+		omp.tabs.openBotChat.mockClear();
+		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: null, refusal: "bot-chat-occupied" });
+		expect(await openBotChat(bot, "/shared-bot-chat.jsonl")).toBeNull();
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/shared-bot-chat.jsonl");
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.launch.occupied"));
+
+		// A dormant (`asleep`) or unopened bot chat clicked via a path alias resolves back to the bot's exact
+		// registered session path before calling Main's openBotChat (so Rust `chat_pins` exact lookup matches).
+		useToastStore.setState({ toasts: [] });
+		const botWithRegistered = {
+			id: "bot",
+			folder: "/private/var/bots/ada",
+			home: "/private/var/bots/ada/home.jsonl",
+			sessions: ["/private/var/bots/ada/home.jsonl"],
+		};
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t0"
+					? { ...tab, sessionPath: "/private/var/bots/ada/home.jsonl", status: "asleep", shared: undefined }
+					: tab,
+			),
+			activeTabId: "t1",
+		}));
+		omp.tabs.openBotChat.mockClear();
+		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-woken", cwd: botWithRegistered.folder });
+		expect(await openBotChat(botWithRegistered, "/var/bots/ada/home.jsonl")).toBe("bot-woken");
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/private/var/bots/ada/home.jsonl");
 	});
 
 	it("opens Work as an agent in the main-owned default workspace", async () => {

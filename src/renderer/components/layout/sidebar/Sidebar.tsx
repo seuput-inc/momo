@@ -1213,11 +1213,11 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 			session,
 			owner,
 		);
-		// Registered local bot chats route through the bot-chat entry point when unopened or dormant
-		// (`asleep`), so clicking them gets a dedicated bot lane instead of waking an ordinary tab.
+		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
+		// (`asleep`), or shared/hosted so Main adjudicates ownership and gives them a dedicated bot lane.
 		// Unregistered sessions that only share the bot's folder fall through to ordinary tab open.
 		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && (!owner || owner.status === "asleep")) {
+		if (localBot && (!owner || owner.status === "asleep" || owner.shared)) {
 			void openBotChat(localBot, reopened.path).catch(() => {});
 			return;
 		}

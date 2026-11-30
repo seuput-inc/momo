@@ -129,4 +129,28 @@ describe("WebPairingDialog", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("renders and answers controlled requests from an eager desktop host without double-subscribing", async () => {
+		const onAnswered = vi.fn();
+		const root = createRoot(document.body as unknown as globalThis.Element);
+		await act(async () => {
+			root.render(
+				<I18nProvider>
+					<WebPairingDialog onAnswered={onAnswered} requests={[REQUEST]} />
+				</I18nProvider>,
+			);
+		});
+		roots.push(root);
+		expect(fake.api.pairing.onRequest).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain(translate("mobileWeb.request.title", { name: "Kim's iPhone" }));
+		await act(async () => {
+			buttonLabeled(translate("mobileWeb.request.approve"))?.click();
+		});
+		expect(fake.api.pairing.respond).toHaveBeenCalledWith({
+			id: "request-1",
+			approve: true,
+			grants: [...WEB_GRANT_PRESETS.full],
+		});
+		expect(onAnswered).toHaveBeenCalledWith("request-1");
+	});
 });
