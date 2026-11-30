@@ -267,16 +267,31 @@ Momo file wherever Orca's component replaces it whole.
 | Sub-step | Rows | Done | Deleted / replaced |
 | --- | --- | --- | --- |
 | 1b-1 | 3, 4 | `chat/cards/CardFrame.tsx` (CardFrame, CardStatus, CardActions, CardAvatar), `chat/cards/DividerRow.tsx`; the card takes the user bubble's fill; D4's token table is in `styles/tokens.css` | `chat/ChatCardFrame.tsx`, `chat/ChatDividerRow.tsx` (+ test), the `.omp-divider-*` CSS |
-| 1b-2 | 67 | `chat/reasoning/ReasoningRow.tsx`, `src/shared/chat/reasoning-headline.ts`, `src/shared/chat/duration.ts` | `chat/ThinkingBlock.tsx` |
-| 1b-3 | 103, 105 (row, output well) | Orca tool-line look on `tools/ToolCard.tsx`, `ReadGroupCard.tsx` and the step-group row; `ToolTextPreview.tsx` as Orca's output well; `DiffView variant="chat"` as Orca's diff card rows | the hairline-ruled step bodies |
-| 1b-4 | 68 (user row meta), 57 (time) | the user turn's meta line under the bubble, shown on hover or focus; `chat/rows/MessageTimestamp.tsx`; `formatClock`'s "Yesterday" form and `formatClockFull`; edit and write bodies (with `lib/diff`) in their own chunk, loaded in the first idle moment | the transcript row hover wash (Orca has none) |
+| 1b-2 | 67 (in part) | `chat/reasoning/ReasoningRow.tsx` (Orca's reasoning row and disclosure), `src/shared/chat/reasoning-headline.ts`, `src/shared/chat/duration.ts`. Not yet: `NativeChatTurnActivityLine` (the live line under a working turn; Momo's is `chat/LiveStepPeek.tsx`, under the work-board rules). "Thought for …" is reachable but no caller passes a block's start and end yet, so finished rows read "Thought" | `chat/ThinkingBlock.tsx` |
+| 1b-3 | 103, 105 (in part: row, output well) | Orca tool-line look on `tools/ToolCard.tsx`, `ReadGroupCard.tsx` and the step-group row (`chat/work/StepGroups.tsx`); `ToolTextPreview.tsx` as Orca's output well; `DiffView variant="chat"` as Orca's diff card rows (long lines wrap, muted gutter numbers at 4.5:1) | the hairline-ruled step bodies |
+| 1b-4 | 68 (in part: user row meta, timestamp) | the user turn's meta line under the bubble, its time shown on hover or focus where a pointer can hover (always on touch); `chat/rows/MessageTimestamp.tsx`, moving on at midnight (`useToday`); `formatClock`'s "Yesterday" form and `formatClockFull`; edit and write bodies (with `lib/diff`) in their own chunk, loaded in the first idle moment, with a placeholder of the body's own shape meanwhile | the transcript row hover wash (Orca has none) |
+| 1b-5 | 62 | `chat/disclosure-store.ts`: tool and reasoning rows keep the reader's open state by key per tab (512 newest) across the virtual list's remounts; a ⌃O or a reasoning-preference change starts a new generation they follow. A live reasoning row still has no key shared with its finished row, so a block opened while it streams lands closed | each row's own `useState` and the expand-all effect |
+| 1b-6 | 63, 64 (in part) | `chat/cards/EventRow.tsx` (Orca's event row: badged mark, one-line words, action and time shown on hover); the CI result line (Orca's PR event line) and the computer-use notice use it. The compaction and forked-from rules draw with `DividerRow` | the CI and computer-use notes' own rows |
 
-Left in 1b, for the next round: 2, 36–38 (list, projection, slots, working status), 41 (fork name), 42 (empty state),
-61, 62 (provider details, disclosure store), 63, 64 (event and notice rows; the compaction and forked-from rules already
-draw with `DividerRow`), 98 (subagent run row), 102 (task list), 107 (tool runs: the work card's step list), and from 105
-and 68 the clickable file target in a row, the tool annotations, the assistant row and the user-message fold.
-The row's file target is held back on purpose: Orca makes it a `role="link"` inside the row's button. That nests one
-interactive control in another, which the axe audit (`e2e/axe-surfaces.e2e.ts`) refuses.
+Left in 1b, with why:
+
+- 2, 36, 37 (message list, projection, slots): Momo's `chat/ChatStream.tsx` and `chat-stream-utils.ts` already do this
+  job; Orca's versions read its journal model (D1), and the virtual window they draw into is step 1d's. Folded into 1d.
+- 38 (working status bar) and 67's turn activity line: Momo's live surface is the work card's (`ExecutionGroup`,
+  `LiveStepPeek`), whose head, live step and verdict are pinned by `.omp/rules/work-board.md`. Porting Orca's bar means
+  changing those rules; a decision for the owner, not a port.
+- 107 (tool runs): the same work card; its member rows already take Orca's tool-line look (1b-3).
+- 102 (task list): Momo's list is stock's todo model (phases, blocked and abandoned states, roman phase numerals,
+  pinned to stock by `todo-stock.test.ts`); Orca's is a flat list. Only the look could move; not done.
+- 98 (subagent run row): `chat/work/SubagentRunCard.tsx` is already adapted from `NativeChatSubagentRun` (credited);
+  no further change made.
+- 41 (fork name), 42 (empty state), 61 (provider details): not done in this round.
+- From 68: the assistant row and the user-message fold (`PromptFold` already takes Orca's clip and fade). From 105: the
+  tool annotations, and the file target inside a row. The file target stays out on purpose: Orca makes it a
+  `role="link"` inside the row's button, one interactive control nested in another, which the axe audit
+  (`e2e/axe-surfaces.e2e.ts`) refuses.
+- 63: the work card's note lines (`chat/work/WorkNotes.tsx`, the todo reminder) keep their own control under the
+  work-board rules.
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
@@ -422,7 +437,7 @@ session client, English and Korean strings):
 | Wave | Entries added |
 | --- | --- |
 | 1a | none: the shared rows are credited with the step that ports them |
-| 1b | `ORCA_CHAT_PORT_FILES` in the generator: the card frame, divider, reasoning row and its headline and duration, the step row, output well and chat diff, the message timestamp and the clock's Yesterday form, the user turn layout; more as the rest of 1b lands |
+| 1b | `ORCA_CHAT_PORT_FILES` in the generator, one entry per Momo file and its Orca sources; every file the table above names is there |
 | 1c | `chat/markdown/*`, `chat/visuals/*`, `chat/links/*`, `chat/media/ImageGallery*` ← rows 48–51, 54, 56; the existing `inline-visual-*` and `LinkPeekCard` credits (D5) fold into these |
 | 1d | `chat/viewport/**` ← rows 114–118, 120, 121; the 02cecc98 entry for `transcript-find.ts` moves here with the new commit |
 | 1e | `dialogs/prompt/*` ← rows 74, 78, 79 |
