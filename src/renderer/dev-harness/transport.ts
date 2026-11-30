@@ -289,6 +289,8 @@ export interface Harness {
 	 * shows of a session's run, ask and subagents. Set a tab's facts, write a stock subagent frame, restart its omp.
 	 */
 	summaries: HarnessSummaries;
+	/** `?long`: messages written to the first session's journal after it opened, as the agent would add them. */
+	longAppended: Record<string, unknown>[];
 }
 
 declare global {
@@ -545,6 +547,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		data,
 	});
 
+	const longAppended: Record<string, unknown>[] = [];
 	const rpc = ({ command, tabId = activeTabId }: RpcPayload) => {
 		if (stalePlan && tabId === "tab-1") {
 			if (command.type === "get_state")
@@ -576,7 +579,9 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return respond(command, model);
 			}
 			case "get_transcript_page": {
-				const messages = FIRST_RUN ? [] : transcriptFor(tabId);
+				const messages = FIRST_RUN
+					? []
+					: [...transcriptFor(tabId), ...(LONG_TRANSCRIPT > 0 && tabId === "tab-1" ? longAppended : [])];
 				// `?long`: pages of `limit` from the end, each with the cursor of the one before it.
 				if (LONG_TRANSCRIPT > 0 && tabId === "tab-1") {
 					const limit = typeof command.limit === "number" ? command.limit : 200;
@@ -1476,6 +1481,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		terminal: { lease: "you" },
 		sessions: [],
 		summaries,
+		longAppended,
 	};
 
 	const transport: OmpTransport = {

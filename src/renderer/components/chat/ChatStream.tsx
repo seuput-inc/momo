@@ -927,6 +927,21 @@ function SessionTranscript() {
 		gestureTowardTailRef.current = towardTail;
 	}, []);
 
+	// A reader who was following the end comes back to the first row that arrived while they were away, its "New" line
+	// at the top (Orca's new-rows marker), once; a reader who had scrolled up keeps their place. Rows that all fit in
+	// the view at the end leave it at the end.
+	const revealedNewRef = useRef(false);
+	useLayoutEffect(() => {
+		if (revealedNewRef.current || !restoreView?.pinned || !newRowKey) return;
+		const element = parentRef.current;
+		const start = virtualizer.getOffsetForIndex(rowKeys.indexOf(newRowKey), "start")?.[0];
+		if (!element || start === undefined) return;
+		revealedNewRef.current = true;
+		if (start >= virtualizer.getTotalSize() - element.clientHeight) return;
+		beginGesture(null);
+		setPinned(false);
+		virtualizer.scrollToOffset(start);
+	}, [restoreView, newRowKey, rowKeys, virtualizer, beginGesture]);
 	// A gesture can end without ever producing a scroll delta: a downward flick
 	// while already at the bottom, or a scrollbar press that never moves. Since
 	// handleScroll is the only other place the latch clears, an unlatched scroll
@@ -1376,7 +1391,7 @@ function SessionTranscript() {
 					</div>
 				</div>
 				<div aria-live="polite" className="sr-only">
-					{newRowKey ? t("chat.newSince") : null}
+					{newRowKey ? t("chat.newSinceAnnouncement") : null}
 				</div>
 				<ChatJumpPill
 					className="bottom-5"

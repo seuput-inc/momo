@@ -3521,6 +3521,7 @@ export const en: Record<string, string> = {
 	"chat.branchSaved": "Branch created. Open it from the session list.",
 	"chat.jumpToLatest": "Jump to latest",
 	"chat.newSince": "New",
+	"chat.newSinceAnnouncement": "New messages arrived while you were away",
 	"chat.process.title": "Steps",
 	"chat.process.statusRunning": "{running} running · {total} step{plural}",
 	"chat.process.statusWorking": "Working · {total} step{plural}",

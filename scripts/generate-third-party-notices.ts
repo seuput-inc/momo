@@ -322,6 +322,14 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/viewport/scroll/native-chat-autoscroll.ts`,
 		],
 	],
+	[
+		"src/renderer/components/chat/ChatStream.tsx (a returning reader brought to the New line, its announcement, Jump to latest held back near the end)",
+		[
+			`${ORCA_NC}/viewport/new-rows/NativeChatNewRowsMarker.tsx`,
+			`${ORCA_NC}/viewport/new-rows/native-chat-new-rows-marker.ts`,
+			`${ORCA_NC}/viewport/scroll/native-chat-autoscroll.ts`,
+		],
+	],
 ];
 
 const MIT_TEXT = [

@@ -367,3 +367,66 @@ test("Jump to latest waits until the latest output is out of reach, not for the 
 		await context.close();
 	}
 });
+
+test("a rail jump lands its turn at the top and keeps it there while the rows around it are measured", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		const ticks = page.locator(".omp-conversation-nav-marker");
+		await ticks.first().waitFor({ state: "attached" });
+		await ticks.first().dispatchEvent("click");
+		await frames(page, 2);
+		const landed = await topRow(page);
+		expect(landed?.key).toMatch(/^message-user-/);
+		await page.waitForTimeout(1200);
+		const after = landed ? await rowOffset(page, landed.key) : null;
+		expect(Math.abs(after ?? 999)).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
+
+test("a reader who was following comes back to the first new row, its New line at the top (Orca's new-rows marker)", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await page.getByText("Add dark mode to the settings page", { exact: true }).first().click();
+		await page.waitForTimeout(1200);
+		// While the reader is in another session, the first one's journal gets a long run of new rows.
+		await page.evaluate(() => {
+			const at = Date.now();
+			const body =
+				"A new reply that arrived while you were away, long enough to fill a good part of the view. ".repeat(6);
+			const added = Array.from({ length: 12 }, (_, i) =>
+				i % 2 === 0
+					? { role: "user", content: [{ type: "text", text: `New prompt ${i}` }], timestamp: at + i * 1000 }
+					: {
+							role: "assistant",
+							content: [{ type: "text", text: body }],
+							stopReason: "stop",
+							timestamp: at + i * 1000,
+						},
+			);
+			window.__harness?.longAppended.push(...added);
+			window.__harness?.emit("rpc:events", {
+				tabId: "tab-1",
+				payload: added.map(message => ({ type: "message_end", message })),
+			});
+		});
+		await page.getByText("Fix the flaky sidebar test", { exact: true }).first().click();
+		await page.getByText("New prompt 10", { exact: true }).waitFor({ state: "attached", timeout: 30_000 });
+		await page.waitForTimeout(800);
+		const marker = page.locator("[data-transcript-new]");
+		await expect(marker).toBeAttached();
+		const top = await marker.evaluate(el => {
+			const scroller = el.closest(".omp-transcript-scroll") as HTMLElement;
+			return Math.round(el.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+		});
+		expect(top).toBeGreaterThanOrEqual(0);
+		expect(top).toBeLessThanOrEqual(64);
+		expect(await fromEnd(page)).toBeGreaterThan(48);
+	} finally {
+		await context.close();
+	}
+});

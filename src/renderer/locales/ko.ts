@@ -3511,6 +3511,7 @@ export const ko: Record<string, string> = {
 	"chat.branchSaved": "분기를 만들었어요. 세션 목록에서 열 수 있어요.",
 	"chat.jumpToLatest": "최신으로 이동",
 	"chat.newSince": "새 메시지",
+	"chat.newSinceAnnouncement": "자리를 비운 사이 새 메시지가 왔어요",
 	"chat.process.title": "진행 단계",
 	"chat.process.statusRunning": "{running}개 실행 중 · {total}단계",
 	"chat.process.statusWorking": "작업 중 · {total}단계",
