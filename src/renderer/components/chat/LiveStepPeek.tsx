@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { formatChatDuration } from "../../../shared/chat/duration";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { useMediaQuery } from "../../hooks/use-media-query";
@@ -38,6 +39,7 @@ import { CoordinationSub } from "./work/CoordinationSub";
 import { isCoordination } from "./work/coordination";
 import { claimDoneMark } from "./work/done-mark";
 import { collapseWaitSteps, selectLiveStep, type WorkStripStep } from "./work/live-step";
+import { durationUnits } from "./work/run-sentence-words";
 import { liveFocusTarget, revealLiveFocus, STAGE_SCROLL_KEYS } from "./work/stage-follow";
 import { useWorkFrameOutgoing, WorkCrossfade } from "./work/WorkCrossfade";
 import { SubagentSurface, WorkMap } from "./work/WorkMap";
@@ -573,7 +575,13 @@ export function LiveStepPeek({
 	// The head counts the whole run, never restarting per step.
 	const runStart =
 		runStartedAt ?? steps.reduce((first, step) => Math.min(first, step.startedAt), Number.POSITIVE_INFINITY);
-	const runClock = !nested && turnIsLive && Number.isFinite(runStart) ? formatElapsed(now - runStart) : "";
+	// Orca's turn status while it runs: "Working for 12s" (`NativeChatWorkingStatus`), in Orca's duration words.
+	const runClock =
+		!nested && turnIsLive && Number.isFinite(runStart)
+			? t("chat.work.workingFor", {
+					duration: formatChatDuration(Math.max(0, (now - runStart) / 1000), durationUnits(t)),
+				})
+			: "";
 	// Reserved from the first live frame so the head never changes height while the run goes on;
 	// once the run ends it folds away together with the stage.
 	const wasLive = useRef(false);

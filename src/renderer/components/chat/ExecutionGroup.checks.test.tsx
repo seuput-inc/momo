@@ -127,7 +127,10 @@ describe("work card findings", () => {
 			["test-1", bash("bunx vitest run", " Tests  128 passed (128)", 0, 1_000)],
 			["status-1", bash("git status --short", " M src/a.ts", 0, 3_000)],
 		]);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("3 steps");
+		// Orca's run header: what the calls did, in first-use order.
+		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
+			"Edited 1 file and ran 2 commands",
+		);
 		expect(finding("changes")).not.toBeNull();
 		expect(finding("tests")).not.toBeNull();
 	});
@@ -158,7 +161,8 @@ describe("work card verdict", () => {
 	it("marks a passing run done with a tick", async () => {
 		await mount([["types-1", bash("bun run check:types", "ok", 0, 0)]]);
 		expect(mark()?.getAttribute("data-state")).toBe("complete");
-		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Work complete");
+		// Orca's turn status: a settled run reads how long it worked.
+		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("Worked for 1s");
 		expect(container.querySelector(".omp-execution-group")?.getAttribute("data-verdict")).toBeNull();
 		expect(finding("check-typecheck")?.getAttribute("data-tone")).toBe("ok");
 	});

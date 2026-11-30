@@ -224,6 +224,26 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/chat/ComputerUseNote.tsx (its row)",
 		[`${ORCA_NC}/messages/events/NativeChatEventRow.tsx`],
 	],
+	[
+		"src/shared/chat/tool-run-sentence.ts and tool-run-sentence.test.ts",
+		[`${ORCA_SC}/tools/native-chat-tool-run-sentence.ts`, "native-chat-tool-icon.ts"],
+	],
+	["src/renderer/components/chat/work/run-sentence-words.ts", [`${ORCA_SC}/tools/native-chat-tool-run-sentence.ts`]],
+	[
+		"src/renderer/components/chat/ExecutionGroup.tsx (the head: turn status and run header)",
+		[
+			`${ORCA_NC}/conversation/turns/NativeChatWorkingStatus.tsx`,
+			`${ORCA_NC}/tools/runs/NativeChatToolRun.tsx`,
+			`${ORCA_SC}/transcript/turns/native-chat-turn-status.ts`,
+		],
+	],
+	[
+		"src/renderer/components/chat/LiveStepPeek.tsx (the run clock and the live line words)",
+		[
+			`${ORCA_NC}/conversation/turns/NativeChatWorkingStatus.tsx`,
+			`${ORCA_NC}/messages/reasoning/NativeChatTurnActivityLine.tsx`,
+		],
+	],
 ];
 
 const MIT_TEXT = [

@@ -10,6 +10,7 @@ describe("formatChatDuration", () => {
 		expect(formatChatDuration(3723)).toBe("1h 2m 3s");
 		expect(formatChatDuration(-5)).toBe("0s");
 		expect(formatChatDuration(Number.NaN)).toBe("0s");
+		expect(formatChatDuration(185, { s: "초", m: "분", h: "시간" })).toBe("3분 5초");
 	});
 });
 

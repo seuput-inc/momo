@@ -437,8 +437,8 @@ describe("todo row after a reload", () => {
 	});
 
 	it.each([
-		["failed", "failed", "작업이 실패했어요"],
-		["interrupted", "stopped", "작업이 중단됐어요"],
+		["failed", "failed", "1초 만에 실패함"],
+		["interrupted", "stopped", "1초 만에 중단됨"],
 		["complete", "pending", "할 일이 남았어요"],
 	])("does not call a %s run complete because a todo phase says 완료", async (ending, mark, title) => {
 		setLanguage("ko");
@@ -554,7 +554,9 @@ describe("agents after a relaunch", () => {
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toMatch(
 			/^Steps: 2 interrupted · build OK · 1 command · 1 agent/,
 		);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("3 steps");
+		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
+			"Ran 2 commands and ran 1 agent",
+		);
 	});
 
 	it("heads a finished run with one agent by how the run ended, never the agent's own task", async () => {
@@ -577,7 +579,7 @@ describe("agents after a relaunch", () => {
 			}),
 			reply("Mapped it.", at + 3_000),
 		]);
-		expect(container.querySelector(".omp-work-head .omp-work-narrative")?.textContent).toBe("Work complete");
+		expect(container.querySelector(".omp-work-head .omp-work-narrative")?.textContent).toBe("Worked for 1s");
 		expect(container.querySelector(".omp-work-card-name")?.textContent).toBe("Scout");
 	});
 });

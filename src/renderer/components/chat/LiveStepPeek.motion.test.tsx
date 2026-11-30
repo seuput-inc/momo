@@ -208,7 +208,7 @@ it("#16 counts the whole run in the head and the step on its heading", async () 
 		["two", bash("echo two", { startTime: 8_000 })],
 	]);
 	await show(<LiveStepPeek thinkingLive={false} toolCallIds={["one", "two"]} summaryRow={<span>2 steps</span>} />);
-	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("9s");
+	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 9s");
 	expect(container.querySelector(".omp-work-head .omp-work-clock")).toBeNull();
 	expect(container.querySelector(".omp-work-surface .omp-work-clock")?.textContent).toBe("2s");
 	await show(
@@ -219,7 +219,7 @@ it("#16 counts the whole run in the head and the step on its heading", async () 
 			summaryRow={<span>2 steps</span>}
 		/>,
 	);
-	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("10s");
+	expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 10s");
 	expect(rule(".omp-work-head-clock")).toContain("font-size: var(--sc-font-xs)");
 	expect(rule(".omp-execution-group-header--embedded")).toContain("font-size: var(--sc-font-xs)");
 });

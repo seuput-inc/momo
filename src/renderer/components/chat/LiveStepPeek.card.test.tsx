@@ -195,7 +195,7 @@ describe("stop between steps", () => {
 		);
 		expect(container.querySelector(".omp-execution-group")?.getAttribute("data-state")).toBe("interrupted");
 		expect(container.querySelector(".omp-work-head [role='img']")?.getAttribute("data-state")).toBe("stopped");
-		expect(narrative()).toBe("Work interrupted");
+		expect(narrative()).toBe("Interrupted after 4s");
 	});
 });
 
@@ -241,7 +241,7 @@ describe("run clock", () => {
 			</ExecutionGroup>,
 		);
 		// The clock no longer pops in with the first call: it counts from the same message.
-		expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("6s");
+		expect(container.querySelector(".omp-work-head-clock")?.textContent).toBe("Working for 6s");
 	});
 });
 

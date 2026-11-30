@@ -1,368 +1,368 @@
-2026-10-18-bb6a5b225c55#0/0 complete ok | 3 commands · 30m 7s |  | board: -
-2026-10-18-bb6a5b225c55#0/1 complete ok | 1 file changed +12 −15 · 18.7s | changes=1 file changed | board: -
+2026-10-18-bb6a5b225c55#0/0 complete ok | 3 commands · 30m 6s |  | board: -
+2026-10-18-bb6a5b225c55#0/1 complete ok | 1 file changed +12 −15 · 18s | changes=1 file changed | board: -
 2026-10-18-bb6a5b225c55#1/0 complete ok | 1 file changed +14 −11 · 1 command · 1m 13s | changes=1 file changed | board: passed lint toolu_01SLNqvwa8BD6ipT7zUeXe9K
-2026-10-18-bb6a5b225c55#1/1 complete ok | 1 error along the way · tests passed · lint clean · 1 command · 35.2s | intermediate=1 error along the way ; tests=tests passed ; check-lint=lint clean | board: passed lint toolu_01SLNqvwa8BD6ipT7zUeXe9K
-2026-10-18-bb6a5b225c55#2/0 complete ok | 1 file changed +1 −1 · 1 command · 6.5s | changes=1 file changed | board: -
+2026-10-18-bb6a5b225c55#1/1 complete ok | 1 error along the way · tests passed · lint clean · 1 command · 35s | intermediate=1 error along the way ; tests=tests passed ; check-lint=lint clean | board: passed lint toolu_01SLNqvwa8BD6ipT7zUeXe9K
+2026-10-18-bb6a5b225c55#2/0 complete ok | 1 file changed +1 −1 · 1 command · 6s | changes=1 file changed | board: -
 2026-10-18-bbe29016985a#0/0 complete ok | 1 file changed · 4 commands · 1m 52s | changes=1 file changed | board: -
-2026-10-18-bbe29016985a#1/0 complete ok | 1 error along the way · 3 files changed +51 −7 · 5 commands · 1m 4s | intermediate=1 error along the way ; changes=3 files changed | board: -
-2026-10-18-bbe29016985a#1/1 failed ok | 1 failed · Read 1 file · 10.6s | error=Error | board: -
-2026-10-18-bbe29016985a#2/0 complete ok | 2 files changed +21 −7 · 13.8s | changes=2 files changed | board: -
-2026-10-18-bbe29016985a#2/1 complete ok | 1 file changed +2 −0 · 2 commands · 18.1s | changes=1 file changed | board: -
-2026-10-18-bbe29016985a#2/2 failed ok | 1 failed · 2 errors along the way · 1 file changed +24 −0 · 2 commands · 33.6s | error=Error ; intermediate=2 errors along the way ; changes=1 file changed | board: -
+2026-10-18-bbe29016985a#1/0 complete ok | 1 error along the way · 3 files changed +51 −7 · 5 commands · 1m 3s | intermediate=1 error along the way ; changes=3 files changed | board: -
+2026-10-18-bbe29016985a#1/1 failed ok | 1 failed · Read 1 file · 10s | error=Error | board: -
+2026-10-18-bbe29016985a#2/0 complete ok | 2 files changed +21 −7 · 13s | changes=2 files changed | board: -
+2026-10-18-bbe29016985a#2/1 complete ok | 1 file changed +2 −0 · 2 commands · 18s | changes=1 file changed | board: -
+2026-10-18-bbe29016985a#2/2 failed ok | 1 failed · 2 errors along the way · 1 file changed +24 −0 · 2 commands · 33s | error=Error ; intermediate=2 errors along the way ; changes=1 file changed | board: -
 2026-10-18-bbe29016985a#3/0 complete ok | 1 error along the way · 5 files changed +25 −10 · 9 tests passed · 3 commands · 1m 35s | intermediate=1 error along the way ; changes=5 files changed ; tests=9 tests passed | board: passed test 9 toolu_01HStvsLpxvAp9zyg4tGGkN9
 2026-10-18-bbe29016985a#4/0 complete ok | 1 error along the way · 1 file changed +1 −0 · 292 tests passed · lint clean · 2 commands · 10m 55s | intermediate=1 error along the way ; changes=1 file changed ; tests=292 tests passed ; check-lint=lint clean | board: passed test toolu_01NojDwoZq1UR8bATuN4WaRE
-2026-10-18-bbe29016985a#4/1 complete ok | 2 files changed +85 −15 · tests passed · 1 command · 1m 1s | changes=2 files changed ; tests=tests passed | board: passed test toolu_01NojDwoZq1UR8bATuN4WaRE
+2026-10-18-bbe29016985a#4/1 complete ok | 2 files changed +85 −15 · tests passed · 1 command · 1m 0s | changes=2 files changed ; tests=tests passed | board: passed test toolu_01NojDwoZq1UR8bATuN4WaRE
 2026-10-18-bbe29016985a#5/0 complete ok | 1 error along the way · 1 file changed +7 −5 · 184 tests passed · 7 commands · 1m 28s | intermediate=1 error along the way ; changes=1 file changed ; tests=184 tests passed | board: passed test 184 toolu_01QVRvAnjo13MrGptwGhi3Nn
-2026-10-18-f55a6766f7fd#0/0 complete ok | 6 commands · 55.2s | skills=Skills used: momo | board: -
-2026-10-18-f55a6766f7fd#1/0 complete ok | 1 error along the way · 1 file changed · 19.5s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-18-f55a6766f7fd#1/1 complete ok | 1 error along the way · 5 files changed +22 −0 · 1 command · 37.2s | intermediate=1 error along the way ; changes=5 files changed | board: -
-2026-10-18-f55a6766f7fd#1/2 complete ok | 1 error along the way · 1 file changed +3 −1 · 6.4s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-18-f55a6766f7fd#2/0 complete ok | 1 error along the way · 1 step · 1.9s | intermediate=1 error along the way | board: failed test 1 toolu_01Grc9dYQQrBZqMUxPh2wR4z
-2026-10-18-f55a6766f7fd#2/1 complete ok | 2 files changed +1 −0 · 96 tests passed · 24.3s | changes=2 files changed ; tests=96 tests passed | board: failed test 1 toolu_01Grc9dYQQrBZqMUxPh2wR4z
+2026-10-18-f55a6766f7fd#0/0 complete ok | 6 commands · 55s | skills=Skills used: momo | board: -
+2026-10-18-f55a6766f7fd#1/0 complete ok | 1 error along the way · 1 file changed · 19s | intermediate=1 error along the way ; changes=1 file changed | board: -
+2026-10-18-f55a6766f7fd#1/1 complete ok | 1 error along the way · 5 files changed +22 −0 · 1 command · 37s | intermediate=1 error along the way ; changes=5 files changed | board: -
+2026-10-18-f55a6766f7fd#1/2 complete ok | 1 error along the way · 1 file changed +3 −1 · 6s | intermediate=1 error along the way ; changes=1 file changed | board: -
+2026-10-18-f55a6766f7fd#2/0 complete ok | 1 error along the way · 1 step · 1s | intermediate=1 error along the way | board: failed test 1 toolu_01Grc9dYQQrBZqMUxPh2wR4z
+2026-10-18-f55a6766f7fd#2/1 complete ok | 2 files changed +1 −0 · 96 tests passed · 24s | changes=2 files changed ; tests=96 tests passed | board: failed test 1 toolu_01Grc9dYQQrBZqMUxPh2wR4z
 2026-10-18-f55a6766f7fd#2/2 complete RED | 6 files changed · 1 test failed · 2 commands · 1m 13s | error=1 test failed: ❯ |node| src/main/agent-control/skill-drift.test.ts (4 tests | 1 failed) 5ms ; changes=6 files changed | board: failed test 1 toolu_01Grc9dYQQrBZqMUxPh2wR4z
-2026-10-18-f55a6766f7fd#3/0 complete RED | 1 file changed +1 −1 · 2 tests failed · 6.6s | error=2 tests failed: × momo skill matches the host tools > names only defined tools, and the kernel names every one 3ms ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
-2026-10-18-f55a6766f7fd#3/1 complete ok | 1 error along the way · 1 file changed +2 −0 · 6 commands · 2m 43s | intermediate=1 error along the way ; unknown=Status unknown ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
-2026-10-18-f55a6766f7fd#4/0 complete ok | 1 error along the way · 8 commands · 24m 1s | intermediate=1 error along the way | board: -
-2026-10-19-1852d6c5e4a9#0/0 complete ok | 1 file changed · 1 command · 1m 19s | changes=1 file changed ; skills=Skills used: poteto-mode | board: -
-2026-10-19-1852d6c5e4a9#0/1 complete ok | 4 steps · 38.9s |  | board: -
-2026-10-19-1852d6c5e4a9#1/0 complete ok | 14 steps · 3m 20s |  | board: -
-2026-10-19-1852d6c5e4a9#2/0 complete ok | 1 file changed +1 −0 · 13 tests passed · 3 commands · 7m 59s | unknown=Status unknown ; changes=1 file changed ; tests=13 tests passed | board: running test toolu_01GyF7mnDczoz53CBFoKa8x6
+2026-10-18-f55a6766f7fd#3/0 complete RED | 1 file changed +1 −1 · 2 tests failed · 6s | error=2 tests failed: × momo skill matches the host tools > names only defined tools, and the kernel names every one 3ms ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
+2026-10-18-f55a6766f7fd#3/1 complete ok | 1 error along the way · 1 file changed +2 −0 · 6 commands · 2m 42s | intermediate=1 error along the way ; unknown=Status unknown ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
+2026-10-18-f55a6766f7fd#4/0 complete ok | 1 error along the way · 8 commands · 24m 0s | intermediate=1 error along the way | board: -
+2026-10-19-1852d6c5e4a9#0/0 complete ok | 1 file changed · 1 command · 1m 18s | changes=1 file changed ; skills=Skills used: poteto-mode | board: -
+2026-10-19-1852d6c5e4a9#0/1 complete ok | 4 steps · 38s |  | board: -
+2026-10-19-1852d6c5e4a9#1/0 complete ok | 14 steps · 3m 19s |  | board: -
+2026-10-19-1852d6c5e4a9#2/0 complete ok | 1 file changed +1 −0 · 13 tests passed · 3 commands · 7m 58s | unknown=Status unknown ; changes=1 file changed ; tests=13 tests passed | board: running test toolu_01GyF7mnDczoz53CBFoKa8x6
 2026-10-19-1852d6c5e4a9#3/0 complete ok | tests passed · 4 commands · 3m 24s | tests=tests passed | board: passed test toolu_01A6YJG9E2gMnGJBMSbT5g5y
 2026-10-19-1852d6c5e4a9#4/0 failed ok | 1 failed · 1 error along the way · 1 test failed · 5 commands · 4m 42s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=1 error along the way | board: failed test 1 toolu_01HXVEj2cFqtoWsDNk2wEnm1
-2026-10-19-1852d6c5e4a9#5/0 complete ok | 3 steps · 13.4s |  | board: -
-2026-10-19-1852d6c5e4a9#5/1 complete ok | 2 commands · 10.9s |  | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
-2026-10-19-1852d6c5e4a9#5/2 complete ok | 27 tests passed · lint clean · 1 command · 20.7s | tests=27 tests passed ; check-lint=lint clean | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
-2026-10-19-4639a7a1ccae#0/0 failed ok | 1 failed · 1 error along the way · 1 file changed +13 −3 · 4 commands · 1m 8s | error=Error ; intermediate=1 error along the way ; changes=1 file changed ; skills=Skills used: figure-it-out | board: -
-2026-10-19-4639a7a1ccae#1/0 complete ok | 3 files changed +13 −1 · 12 tests passed · lint clean · 6 commands · 4m 53s | changes=3 files changed ; tests=12 tests passed ; check-lint=lint clean | board: passed lint toolu_01Qu7sfYixyQkfjwuJdKCcSg
+2026-10-19-1852d6c5e4a9#5/0 complete ok | 3 steps · 13s |  | board: -
+2026-10-19-1852d6c5e4a9#5/1 complete ok | 2 commands · 10s |  | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
+2026-10-19-1852d6c5e4a9#5/2 complete ok | 27 tests passed · lint clean · 1 command · 20s | tests=27 tests passed ; check-lint=lint clean | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
+2026-10-19-4639a7a1ccae#0/0 failed ok | 1 failed · 1 error along the way · 1 file changed +13 −3 · 4 commands · 1m 7s | error=Error ; intermediate=1 error along the way ; changes=1 file changed ; skills=Skills used: figure-it-out | board: -
+2026-10-19-4639a7a1ccae#1/0 complete ok | 3 files changed +13 −1 · 12 tests passed · lint clean · 6 commands · 4m 52s | changes=3 files changed ; tests=12 tests passed ; check-lint=lint clean | board: passed lint toolu_01Qu7sfYixyQkfjwuJdKCcSg
 2026-10-19-4639a7a1ccae#2/0 complete ok | 1 error along the way · 2 files changed +10 −0 · 8 commands · 3m 44s | intermediate=1 error along the way ; changes=2 files changed | board: -
-2026-10-19-4639a7a1ccae#3/0 complete ok | 1 error along the way · 2 commands · 13.7s | intermediate=1 error along the way | board: -
-2026-10-19-4639a7a1ccae#3/1 failed ok | 1 failed · 1 error along the way · 5 commands · 6m 40s | intermediate=1 error along the way ; unknown=Status unknown | board: -
+2026-10-19-4639a7a1ccae#3/0 complete ok | 1 error along the way · 2 commands · 13s | intermediate=1 error along the way | board: -
+2026-10-19-4639a7a1ccae#3/1 failed ok | 1 failed · 1 error along the way · 5 commands · 6m 39s | intermediate=1 error along the way ; unknown=Status unknown | board: -
 2026-10-19-4639a7a1ccae#4/0 complete ok | 4 steps · 1m 45s |  | board: running lint toolu_01MfZJFqRNbfpKw8NYe7MaJj
 2026-10-19-4639a7a1ccae#4/1 complete ok | 2 files changed +8 −1 · 6 commands · 6m 8s | unknown=Status unknown ; changes=2 files changed | board: running lint toolu_01MfZJFqRNbfpKw8NYe7MaJj
 2026-10-19-4639a7a1ccae#5/0 complete ok | 1 step · 1m 50s |  | board: -
-2026-10-19-4639a7a1ccae#5/1 complete ok | 2 errors along the way · 1 file changed +2 −1 · 3 commands · 34.8s | intermediate=2 errors along the way ; changes=1 file changed | board: -
-2026-10-19-4639a7a1ccae#5/2 complete ok | 3 steps · 6.8s |  | board: -
-2026-10-19-4639a7a1ccae#5/3 complete ok | 1 search · 3.8s |  | board: -
-2026-10-19-4639a7a1ccae#6/0 complete ok | 1 error along the way · Read 1 file · 10.8s | intermediate=1 error along the way | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
-2026-10-19-4639a7a1ccae#6/1 complete ok | 1 error along the way · 1 file changed +15 −10 · 1 command · 35.5s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
-2026-10-19-4639a7a1ccae#6/2 complete ok | 1 file changed +8 −9 · 12 tests passed · 2 commands · 1m 28s | changes=1 file changed ; tests=12 tests passed | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
+2026-10-19-4639a7a1ccae#5/1 complete ok | 2 errors along the way · 1 file changed +2 −1 · 3 commands · 34s | intermediate=2 errors along the way ; changes=1 file changed | board: -
+2026-10-19-4639a7a1ccae#5/2 complete ok | 3 steps · 6s |  | board: -
+2026-10-19-4639a7a1ccae#5/3 complete ok | 1 search · 3s |  | board: -
+2026-10-19-4639a7a1ccae#6/0 complete ok | 1 error along the way · Read 1 file · 10s | intermediate=1 error along the way | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
+2026-10-19-4639a7a1ccae#6/1 complete ok | 1 error along the way · 1 file changed +15 −10 · 1 command · 35s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
+2026-10-19-4639a7a1ccae#6/2 complete ok | 1 file changed +8 −9 · 12 tests passed · 2 commands · 1m 27s | changes=1 file changed ; tests=12 tests passed | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
 2026-10-19-4639a7a1ccae#6/3 complete ok | 2 commands · 2m 23s |  | board: passed test 12 toolu_013tGMWg7xZY6TivTx4XFHkD
-2026-10-19-5a29ab28ef38#0/0 complete ok | 6 commands · 38.6s |  | board: -
-2026-10-19-5a29ab28ef38#1/0 complete ok | 3 files changed +0 −5 · 11.5s | changes=3 files changed | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
-2026-10-19-5a29ab28ef38#1/1 complete ok | 1 error along the way · tests passed · 1 command · 40.6s | intermediate=1 error along the way ; tests=tests passed | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
-2026-10-19-5a29ab28ef38#1/2 complete ok | 4 commands · 23.7s |  | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
-2026-10-19-5a29ab28ef38#2/0 complete ok | 1 file changed · 1 command · 12.4s | changes=1 file changed | board: -
-2026-10-19-5a29ab28ef38#2/1 complete ok | 5 commands · 4m 2s |  | board: -
-2026-10-19-5a29ab28ef38#3/0 complete ok | 7 files changed +3 −20 · 2 commands · 33.9s | unknown=Status unknown ; changes=7 files changed | board: -
-2026-10-19-5a29ab28ef38#3/1 complete ok | 1 command · 18.5s |  | board: -
-2026-10-19-5a29ab28ef38#4/0 complete ok | 1 error along the way · 2 files changed +1 −2 · tests passed · 4 commands · 3m 7s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01AhXkK3a3EduwBuywZZzXBR
-2026-10-19-5a29ab28ef38#5/0 complete RED | 1 error along the way · type check failed · tests passed · 2 commands · 2m 28s | error=type check failed: src/renderer/components/chat/TurnErrorNotice.tsx(130,10): error TS2345: Argument of type '{ variant: "success"; title: string; }' is not as… ; intermediate=1 error along the way ; tests=tests passed | board: failed typecheck toolu_01XL9RXmEMh1xd8PKpatkG97
+2026-10-19-5a29ab28ef38#0/0 complete ok | 6 commands · 38s |  | board: -
+2026-10-19-5a29ab28ef38#1/0 complete ok | 3 files changed +0 −5 · 11s | changes=3 files changed | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
+2026-10-19-5a29ab28ef38#1/1 complete ok | 1 error along the way · tests passed · 1 command · 40s | intermediate=1 error along the way ; tests=tests passed | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
+2026-10-19-5a29ab28ef38#1/2 complete ok | 4 commands · 23s |  | board: passed test toolu_01ExhcPnH7L57d57JxD98Ekx
+2026-10-19-5a29ab28ef38#2/0 complete ok | 1 file changed · 1 command · 12s | changes=1 file changed | board: -
+2026-10-19-5a29ab28ef38#2/1 complete ok | 5 commands · 4m 1s |  | board: -
+2026-10-19-5a29ab28ef38#3/0 complete ok | 7 files changed +3 −20 · 2 commands · 33s | unknown=Status unknown ; changes=7 files changed | board: -
+2026-10-19-5a29ab28ef38#3/1 complete ok | 1 command · 18s |  | board: -
+2026-10-19-5a29ab28ef38#4/0 complete ok | 1 error along the way · 2 files changed +1 −2 · tests passed · 4 commands · 3m 6s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01AhXkK3a3EduwBuywZZzXBR
+2026-10-19-5a29ab28ef38#5/0 complete RED | 1 error along the way · type check failed · tests passed · 2 commands · 2m 27s | error=type check failed: src/renderer/components/chat/TurnErrorNotice.tsx(130,10): error TS2345: Argument of type '{ variant: "success"; title: string; }' is not as… ; intermediate=1 error along the way ; tests=tests passed | board: failed typecheck toolu_01XL9RXmEMh1xd8PKpatkG97
 2026-10-19-5a29ab28ef38#5/1 complete ok | 4 commands · 1m 23s |  | board: failed typecheck toolu_01XL9RXmEMh1xd8PKpatkG97
-2026-10-19-5a29ab28ef38#5/2 complete ok | 1 command · 5.4s |  | board: failed typecheck toolu_01XL9RXmEMh1xd8PKpatkG97
-2026-10-19-5a29ab28ef38#6/0 complete ok | 1 step · 10.8s |  | board: -
+2026-10-19-5a29ab28ef38#5/2 complete ok | 1 command · 5s |  | board: failed typecheck toolu_01XL9RXmEMh1xd8PKpatkG97
+2026-10-19-5a29ab28ef38#6/0 complete ok | 1 step · 10s |  | board: -
 2026-10-19-5a29ab28ef38#6/2 complete ok | 3 files changed +19 −17 · 3 commands · 1m 27s | unknown=Status unknown ; changes=3 files changed | board: running test toolu_01GStW7MvPeP8Hh8fDjEKjTz
 2026-10-19-5a29ab28ef38#7/0 complete ok | 1 command · 1m 57s |  | board: -
-2026-10-19-67c3e8c90895#0/0 complete ok | 3 commands · 11.9s | skills=Skills used: figure-it-out | board: -
-2026-10-19-67c3e8c90895#0/1 complete ok | Read 2 files · 16.4s |  | board: -
-2026-10-19-67c3e8c90895#0/2 complete ok | Read 3 files · 3 searches · 16.5s |  | board: -
-2026-10-19-67c3e8c90895#1/0 complete ok | 3 files changed +14 −4 · 1m 1s | changes=3 files changed | board: -
-2026-10-19-67c3e8c90895#10/0 complete RED | 3 errors along the way · 1 file changed +213 −50 · type check failed · 2m 3s | error=type check failed: src/main/agent-control/host.test.ts(52,3): error TS2739: Type '{ tabsForWindow: () => IpcTabInfo[]; tabFacts: (tabId: string) => { title: s… ; intermediate=3 errors along the way ; changes=1 file changed | board: failed typecheck toolu_01VC11rM9xqvNmgNYXSS3hVK
-2026-10-19-67c3e8c90895#11/0 complete ok | 4 files changed +27 −1 · 20.9s | changes=4 files changed | board: passed test 76 toolu_019PN32zUPaDBtkh7DyG8vPM
-2026-10-19-67c3e8c90895#11/1 complete ok | 1 file changed +116 −9 · 76 tests passed · 1 command · 1m 35s | changes=1 file changed ; tests=76 tests passed | board: passed test 76 toolu_019PN32zUPaDBtkh7DyG8vPM
+2026-10-19-67c3e8c90895#0/0 complete ok | 3 commands · 11s | skills=Skills used: figure-it-out | board: -
+2026-10-19-67c3e8c90895#0/1 complete ok | Read 2 files · 16s |  | board: -
+2026-10-19-67c3e8c90895#0/2 complete ok | Read 3 files · 3 searches · 16s |  | board: -
+2026-10-19-67c3e8c90895#1/0 complete ok | 3 files changed +14 −4 · 1m 0s | changes=3 files changed | board: -
+2026-10-19-67c3e8c90895#10/0 complete RED | 3 errors along the way · 1 file changed +213 −50 · type check failed · 2m 2s | error=type check failed: src/main/agent-control/host.test.ts(52,3): error TS2739: Type '{ tabsForWindow: () => IpcTabInfo[]; tabFacts: (tabId: string) => { title: s… ; intermediate=3 errors along the way ; changes=1 file changed | board: failed typecheck toolu_01VC11rM9xqvNmgNYXSS3hVK
+2026-10-19-67c3e8c90895#11/0 complete ok | 4 files changed +27 −1 · 20s | changes=4 files changed | board: passed test 76 toolu_019PN32zUPaDBtkh7DyG8vPM
+2026-10-19-67c3e8c90895#11/1 complete ok | 1 file changed +116 −9 · 76 tests passed · 1 command · 1m 34s | changes=1 file changed ; tests=76 tests passed | board: passed test 76 toolu_019PN32zUPaDBtkh7DyG8vPM
 2026-10-19-67c3e8c90895#12/0 complete RED | 2 errors along the way · 4 files changed +21 −17 · 6 tests failed · 3 commands · 1m 15s | error=6 tests failed: × momo skill matches the host tools > documents every parameter 5ms ; intermediate=2 errors along the way ; changes=4 files changed ; skills=Skills used: momo | board: failed test 6 toolu_01LhfM5391zo8iTDMcDvT3Kx
 2026-10-19-67c3e8c90895#13/0 complete ok | 3 errors along the way · 4 files changed +19 −6 · 47 tests passed · lint clean · 2 commands · 2m 27s | intermediate=3 errors along the way ; changes=4 files changed ; tests=47 tests passed ; check-lint=lint clean | board: passed lint toolu_01QMaZwrR8Eucq3Txw7hEjNv
-2026-10-19-67c3e8c90895#14/0 complete RED | 1 error along the way · 1 test failed · 1 command · 1m 6s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=1 error along the way | board: failed test 1 toolu_012gxPi9eJsCaFtUtvegp9YZ
-2026-10-19-67c3e8c90895#14/1 complete ok | 5 commands · 56.8s |  | board: failed test 1 toolu_012gxPi9eJsCaFtUtvegp9YZ
-2026-10-19-67c3e8c90895#15/0 complete ok | 2 commands · 12.0s |  | board: -
-2026-10-19-67c3e8c90895#15/1 complete ok | 1 error along the way · 2 files changed +18 −0 · 5 commands · 1m 4s | intermediate=1 error along the way ; changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#16/0 complete ok | 1 file changed +6 −4 · 2 commands · 47.6s | changes=1 file changed | board: passed lint toolu_015fZUGwem8mDM6H1kfAbqQw
+2026-10-19-67c3e8c90895#14/0 complete RED | 1 error along the way · 1 test failed · 1 command · 1m 5s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=1 error along the way | board: failed test 1 toolu_012gxPi9eJsCaFtUtvegp9YZ
+2026-10-19-67c3e8c90895#14/1 complete ok | 5 commands · 56s |  | board: failed test 1 toolu_012gxPi9eJsCaFtUtvegp9YZ
+2026-10-19-67c3e8c90895#15/0 complete ok | 2 commands · 12s |  | board: -
+2026-10-19-67c3e8c90895#15/1 complete ok | 1 error along the way · 2 files changed +18 −0 · 5 commands · 1m 3s | intermediate=1 error along the way ; changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#16/0 complete ok | 1 file changed +6 −4 · 2 commands · 47s | changes=1 file changed | board: passed lint toolu_015fZUGwem8mDM6H1kfAbqQw
 2026-10-19-67c3e8c90895#16/1 complete ok | 1 file changed +53 −0 · lint clean · 1 command · 1m 5s | changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_015fZUGwem8mDM6H1kfAbqQw
-2026-10-19-67c3e8c90895#16/2 complete ok | 1 file changed +3 −3 · 14.0s | changes=1 file changed | board: passed lint toolu_015fZUGwem8mDM6H1kfAbqQw
-2026-10-19-67c3e8c90895#17/0 complete ok | 1 error along the way · 3 files changed +16 −1 · 76 tests passed · 4 commands · 1m 15s | intermediate=1 error along the way ; changes=3 files changed ; tests=76 tests passed ; skills=Skills used: resolving-merge-conflicts | board: passed test 76 toolu_01FzYPR4gb2co1KzUVD6PL7m
-2026-10-19-67c3e8c90895#17/1 complete ok | 1 command · 3.2s |  | board: passed test 76 toolu_01FzYPR4gb2co1KzUVD6PL7m
-2026-10-19-67c3e8c90895#18/0 complete ok | 2 files changed +4 −0 · 2 commands · 55.4s | changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#19/0 complete ok | 2 files changed +0 −3 · 393 tests passed · lint clean · 3 commands · 1m 15s | unknown=Status unknown ; changes=2 files changed ; tests=393 tests passed ; check-lint=lint clean | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
-2026-10-19-67c3e8c90895#19/1 complete ok | Read 1 file · 1 search · 10.4s |  | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
-2026-10-19-67c3e8c90895#19/2 complete ok | 1 search · 9.8s |  | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
-2026-10-19-67c3e8c90895#2/0 complete ok | 1 command · 36.4s |  | board: -
-2026-10-19-67c3e8c90895#20/0 complete ok | 1 error along the way · Read 1 file · 1 search · 25.5s | intermediate=1 error along the way | board: -
-2026-10-19-67c3e8c90895#20/1 failed ok | 1 failed · 3 errors along the way · 1 file changed +6 −65 · 2 commands · 39.0s | intermediate=3 errors along the way ; changes=1 file changed | board: -
-2026-10-19-67c3e8c90895#21/0 complete ok | 1 error along the way · 6 files changed +16 −57 · 56.5s | intermediate=1 error along the way ; changes=6 files changed | board: -
+2026-10-19-67c3e8c90895#16/2 complete ok | 1 file changed +3 −3 · 13s | changes=1 file changed | board: passed lint toolu_015fZUGwem8mDM6H1kfAbqQw
+2026-10-19-67c3e8c90895#17/0 complete ok | 1 error along the way · 3 files changed +16 −1 · 76 tests passed · 4 commands · 1m 14s | intermediate=1 error along the way ; changes=3 files changed ; tests=76 tests passed ; skills=Skills used: resolving-merge-conflicts | board: passed test 76 toolu_01FzYPR4gb2co1KzUVD6PL7m
+2026-10-19-67c3e8c90895#17/1 complete ok | 1 command · 3s |  | board: passed test 76 toolu_01FzYPR4gb2co1KzUVD6PL7m
+2026-10-19-67c3e8c90895#18/0 complete ok | 2 files changed +4 −0 · 2 commands · 55s | changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#19/0 complete ok | 2 files changed +0 −3 · 393 tests passed · lint clean · 3 commands · 1m 14s | unknown=Status unknown ; changes=2 files changed ; tests=393 tests passed ; check-lint=lint clean | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
+2026-10-19-67c3e8c90895#19/1 complete ok | Read 1 file · 1 search · 10s |  | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
+2026-10-19-67c3e8c90895#19/2 complete ok | 1 search · 9s |  | board: running test toolu_01VUWJLATuhiY8QNmTjznjNx
+2026-10-19-67c3e8c90895#2/0 complete ok | 1 command · 36s |  | board: -
+2026-10-19-67c3e8c90895#20/0 complete ok | 1 error along the way · Read 1 file · 1 search · 25s | intermediate=1 error along the way | board: -
+2026-10-19-67c3e8c90895#20/1 failed ok | 1 failed · 3 errors along the way · 1 file changed +6 −65 · 2 commands · 39s | intermediate=3 errors along the way ; changes=1 file changed | board: -
+2026-10-19-67c3e8c90895#21/0 complete ok | 1 error along the way · 6 files changed +16 −57 · 56s | intermediate=1 error along the way ; changes=6 files changed | board: -
 2026-10-19-67c3e8c90895#22/0 complete RED | 3 errors along the way · 2 files changed +17 −67 · type check failed · 2 commands · 1m 27s | error=type check failed: src/main/agent-control/service.test.ts(5,2): error TS2305: Module '"../../shared/agent-control"' has no exported member 'MAX_AGENT_AUTOPILO… ; intermediate=3 errors along the way ; changes=2 files changed | board: failed typecheck toolu_01PSxLz4nrbjwxF7ohHq9Pn3
-2026-10-19-67c3e8c90895#23/0 complete ok | 3 files changed +4 −9 · 254 tests passed · 2 commands · 36.8s | changes=3 files changed ; tests=254 tests passed ; skills=Skills used: momo | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
-2026-10-19-67c3e8c90895#23/1 complete ok | 4 files changed +6 −6 · 2 commands · 27.3s | changes=4 files changed | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
+2026-10-19-67c3e8c90895#23/0 complete ok | 3 files changed +4 −9 · 254 tests passed · 2 commands · 36s | changes=3 files changed ; tests=254 tests passed ; skills=Skills used: momo | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
+2026-10-19-67c3e8c90895#23/1 complete ok | 4 files changed +6 −6 · 2 commands · 27s | changes=4 files changed | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
 2026-10-19-67c3e8c90895#24/0 complete ok | 1 error along the way · 1 file changed +1 −1 · 4 commands · 1m 19s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-19-67c3e8c90895#24/1 complete ok | 4 commands · 51.0s |  | board: -
-2026-10-19-67c3e8c90895#25/0 complete ok | 1 error along the way · 3 files changed +59 −0 · 1 command · 1m 21s | intermediate=1 error along the way ; changes=3 files changed | board: -
-2026-10-19-67c3e8c90895#26/0 complete ok | 2 files changed +76 −5 · 25.6s | changes=2 files changed | board: failed typecheck toolu_012i9nPUvqNa8357dbfGD8Db
+2026-10-19-67c3e8c90895#24/1 complete ok | 4 commands · 51s |  | board: -
+2026-10-19-67c3e8c90895#25/0 complete ok | 1 error along the way · 3 files changed +59 −0 · 1 command · 1m 20s | intermediate=1 error along the way ; changes=3 files changed | board: -
+2026-10-19-67c3e8c90895#26/0 complete ok | 2 files changed +76 −5 · 25s | changes=2 files changed | board: failed typecheck toolu_012i9nPUvqNa8357dbfGD8Db
 2026-10-19-67c3e8c90895#26/1 complete RED | 4 files changed +81 −1 · type check failed · 1m 5s | error=type check failed: src/main/agent-control/host.ts(484,3): error TS2739: Type '{ enabled: () => boolean; approveEnabled: () => boolean; manageEnabled: () => bo… ; changes=4 files changed | board: failed typecheck toolu_012i9nPUvqNa8357dbfGD8Db
-2026-10-19-67c3e8c90895#3/0 complete ok | 3 commands · 1m 3s |  | board: -
-2026-10-19-67c3e8c90895#4/0 complete ok | 2 files changed +19 −0 · 58.8s | changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#4/1 complete ok | 1 file changed +10 −0 · 4.5s | changes=1 file changed | board: -
-2026-10-19-67c3e8c90895#5/0 complete ok | 4 files changed +27 −14 · 38.4s | changes=4 files changed | board: -
-2026-10-19-67c3e8c90895#5/1 complete ok | Read 1 file · 5.9s |  | board: -
-2026-10-19-67c3e8c90895#6/0 complete ok | 2 files changed +38 −2 · 2 commands · 29.0s | changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#6/1 complete ok | 4 files changed +9 −1 · 12.8s | changes=4 files changed | board: -
+2026-10-19-67c3e8c90895#3/0 complete ok | 3 commands · 1m 2s |  | board: -
+2026-10-19-67c3e8c90895#4/0 complete ok | 2 files changed +19 −0 · 58s | changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#4/1 complete ok | 1 file changed +10 −0 · 4s | changes=1 file changed | board: -
+2026-10-19-67c3e8c90895#5/0 complete ok | 4 files changed +27 −14 · 38s | changes=4 files changed | board: -
+2026-10-19-67c3e8c90895#5/1 complete ok | Read 1 file · 5s |  | board: -
+2026-10-19-67c3e8c90895#6/0 complete ok | 2 files changed +38 −2 · 2 commands · 29s | changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#6/1 complete ok | 4 files changed +9 −1 · 12s | changes=4 files changed | board: -
 2026-10-19-67c3e8c90895#7/0 complete ok | 1 error along the way · 2 files changed +143 −25 · 1m 15s | intermediate=1 error along the way ; changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#8/0 complete ok | 2 files changed +62 −9 · 43.1s | changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#8/0 complete ok | 2 files changed +62 −9 · 43s | changes=2 files changed | board: -
 2026-10-19-67c3e8c90895#8/1 failed ok | 1 failed · 2 files changed +94 −28 · 1m 0s | error=Error ; changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#9/0 complete ok | 1 file changed +105 −7 · 19.6s | changes=1 file changed | board: -
-2026-10-19-67c3e8c90895#9/1 complete ok | 1 error along the way · 2 files changed +71 −16 · 40.8s | intermediate=1 error along the way ; changes=2 files changed | board: -
-2026-10-19-67c3e8c90895#9/2 complete ok | 1 file changed +56 −3 · 23.5s | changes=1 file changed | board: -
-2026-10-19-69975e3c02b8#0/0 complete ok | 1 error along the way · 3 commands · 30.9s | intermediate=1 error along the way ; skills=Skills used: poteto-mode | board: -
-2026-10-19-69975e3c02b8#0/1 complete ok | Read 1 file · 1 search · 4.0s |  | board: -
+2026-10-19-67c3e8c90895#9/0 complete ok | 1 file changed +105 −7 · 19s | changes=1 file changed | board: -
+2026-10-19-67c3e8c90895#9/1 complete ok | 1 error along the way · 2 files changed +71 −16 · 40s | intermediate=1 error along the way ; changes=2 files changed | board: -
+2026-10-19-67c3e8c90895#9/2 complete ok | 1 file changed +56 −3 · 23s | changes=1 file changed | board: -
+2026-10-19-69975e3c02b8#0/0 complete ok | 1 error along the way · 3 commands · 30s | intermediate=1 error along the way ; skills=Skills used: poteto-mode | board: -
+2026-10-19-69975e3c02b8#0/1 complete ok | Read 1 file · 1 search · 3s |  | board: -
 2026-10-19-69975e3c02b8#1/0 complete ok | 3 commands · 2m 48s |  | board: -
 2026-10-19-69975e3c02b8#10/0 complete ok | 1 error along the way · 3 files changed +27 −2 · 20 tests passed · 6 commands · 1m 4s | intermediate=1 error along the way ; changes=3 files changed ; tests=20 tests passed | board: passed test 20 toolu_01DP5y4DyBftrB1ijLYxTJ8n
 2026-10-19-69975e3c02b8#11/0 complete ok | 2 files changed +3 −3 · 6 tests passed · 2 commands · 1m 35s | changes=2 files changed ; tests=6 tests passed | board: passed test 6 toolu_0119rn7JSAdJfP3L8pvgpgaN
-2026-10-19-69975e3c02b8#2/0 complete ok | 1 file changed · 2 commands · 59.2s | changes=1 file changed | board: -
-2026-10-19-69975e3c02b8#2/1 complete ok | 2 files changed +5 −0 · 1 command · 24.6s | changes=2 files changed | board: -
-2026-10-19-69975e3c02b8#3/0 complete ok | 1 error along the way · 1 step · 3.8s | intermediate=1 error along the way | board: -
-2026-10-19-69975e3c02b8#3/1 complete ok | 3 errors along the way · 6 files changed +19 −0 · 2 commands · 42.9s | intermediate=3 errors along the way ; changes=6 files changed | board: -
-2026-10-19-69975e3c02b8#4/0 complete ok | 6 files changed +42 −7 · 2 commands · 49.3s | changes=6 files changed | board: -
-2026-10-19-69975e3c02b8#5/0 complete ok | 1 file changed +18 −0 · 1 command · 5.8s | changes=1 file changed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
-2026-10-19-69975e3c02b8#5/1 complete ok | 1 error along the way · 2 files changed +6 −12 · 10.7s | intermediate=1 error along the way ; changes=2 files changed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
-2026-10-19-69975e3c02b8#5/2 complete ok | 2 files changed +46 −1 · tests passed · 2 commands · 33.7s | changes=2 files changed ; tests=tests passed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
-2026-10-19-69975e3c02b8#6/0 complete ok | 1 error along the way · 3 files changed +41 −0 · 6 commands · 50.6s | intermediate=1 error along the way ; changes=3 files changed | board: -
-2026-10-19-69975e3c02b8#7/0 complete ok | 1 error along the way · 2 files changed +27 −4 · 5 tests passed · 5 commands · 1m 16s | intermediate=1 error along the way ; changes=2 files changed ; tests=5 tests passed | board: passed test 5 toolu_01NY7kv5eZj9pBRGBHEuWqhN
-2026-10-19-69975e3c02b8#7/1 complete ok | 2 commands · 30.7s |  | board: passed test 5 toolu_01NY7kv5eZj9pBRGBHEuWqhN
-2026-10-19-69975e3c02b8#8/0 complete ok | 3608 tests passed · 1 command · 33.0s | tests=3608 tests passed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
-2026-10-19-69975e3c02b8#8/1 complete ok | 1 error along the way · 1 file changed +1 −0 · 1 command · 23.3s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
-2026-10-19-69975e3c02b8#8/2 complete ok | 1 file changed +5 −0 · 1 command · 33.4s | changes=1 file changed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
-2026-10-19-69975e3c02b8#9/0 complete ok | 1 error along the way · 3 files changed +23 −1 · 2 commands · 25.3s | intermediate=1 error along the way ; changes=3 files changed | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
-2026-10-19-69975e3c02b8#9/1 complete ok | Read 1 file · 2.5s |  | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
-2026-10-19-69975e3c02b8#9/2 complete ok | 1 file changed +7 −0 · tests passed · 2 commands · 18.6s | changes=1 file changed ; tests=tests passed | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
-2026-10-19-6e66725509ba#0/0 complete ok | 1 error along the way · 5 commands · 24.5s | intermediate=1 error along the way ; skills=Skills used: poteto-mode | board: -
-2026-10-19-6e66725509ba#0/1 complete ok | 1 command · 2m 36s |  | board: -
+2026-10-19-69975e3c02b8#2/0 complete ok | 1 file changed · 2 commands · 59s | changes=1 file changed | board: -
+2026-10-19-69975e3c02b8#2/1 complete ok | 2 files changed +5 −0 · 1 command · 24s | changes=2 files changed | board: -
+2026-10-19-69975e3c02b8#3/0 complete ok | 1 error along the way · 1 step · 3s | intermediate=1 error along the way | board: -
+2026-10-19-69975e3c02b8#3/1 complete ok | 3 errors along the way · 6 files changed +19 −0 · 2 commands · 42s | intermediate=3 errors along the way ; changes=6 files changed | board: -
+2026-10-19-69975e3c02b8#4/0 complete ok | 6 files changed +42 −7 · 2 commands · 49s | changes=6 files changed | board: -
+2026-10-19-69975e3c02b8#5/0 complete ok | 1 file changed +18 −0 · 1 command · 5s | changes=1 file changed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
+2026-10-19-69975e3c02b8#5/1 complete ok | 1 error along the way · 2 files changed +6 −12 · 10s | intermediate=1 error along the way ; changes=2 files changed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
+2026-10-19-69975e3c02b8#5/2 complete ok | 2 files changed +46 −1 · tests passed · 2 commands · 33s | changes=2 files changed ; tests=tests passed | board: passed test toolu_014Peefw1CXNkN6PTKMzbXKf
+2026-10-19-69975e3c02b8#6/0 complete ok | 1 error along the way · 3 files changed +41 −0 · 6 commands · 50s | intermediate=1 error along the way ; changes=3 files changed | board: -
+2026-10-19-69975e3c02b8#7/0 complete ok | 1 error along the way · 2 files changed +27 −4 · 5 tests passed · 5 commands · 1m 15s | intermediate=1 error along the way ; changes=2 files changed ; tests=5 tests passed | board: passed test 5 toolu_01NY7kv5eZj9pBRGBHEuWqhN
+2026-10-19-69975e3c02b8#7/1 complete ok | 2 commands · 30s |  | board: passed test 5 toolu_01NY7kv5eZj9pBRGBHEuWqhN
+2026-10-19-69975e3c02b8#8/0 complete ok | 3608 tests passed · 1 command · 32s | tests=3608 tests passed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
+2026-10-19-69975e3c02b8#8/1 complete ok | 1 error along the way · 1 file changed +1 −0 · 1 command · 23s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
+2026-10-19-69975e3c02b8#8/2 complete ok | 1 file changed +5 −0 · 1 command · 33s | changes=1 file changed | board: passed test 3608 toolu_01BpZjvwmQAr6PrXe6NehUcq
+2026-10-19-69975e3c02b8#9/0 complete ok | 1 error along the way · 3 files changed +23 −1 · 2 commands · 25s | intermediate=1 error along the way ; changes=3 files changed | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
+2026-10-19-69975e3c02b8#9/1 complete ok | Read 1 file · 2s |  | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
+2026-10-19-69975e3c02b8#9/2 complete ok | 1 file changed +7 −0 · tests passed · 2 commands · 18s | changes=1 file changed ; tests=tests passed | board: passed test toolu_01EkT6SDSRzasZX9pVt5yoT5
+2026-10-19-6e66725509ba#0/0 complete ok | 1 error along the way · 5 commands · 24s | intermediate=1 error along the way ; skills=Skills used: poteto-mode | board: -
+2026-10-19-6e66725509ba#0/1 complete ok | 1 command · 2m 35s |  | board: -
 2026-10-19-6e66725509ba#0/2 complete ok | 2 steps · 2m 4s |  | board: -
-2026-10-19-6e66725509ba#1/0 complete ok | 3 steps · 24m 26s |  | board: -
+2026-10-19-6e66725509ba#1/0 complete ok | 3 steps · 24m 25s |  | board: -
 2026-10-19-6e66725509ba#1/1 complete RED | 1 test failed · 1 command · 12m 1s | error=1 test failed: × Korean coverage of installed stock settings > has an explicit Korean entry for every UI setting, group and option text 190ms | board: failed test 1 toolu_0179GMcpgtd1gRqFYnV4ejvW
-2026-10-19-6e66725509ba#1/3 complete ok | 3 steps · 40.9s |  | board: failed test 1 toolu_0179GMcpgtd1gRqFYnV4ejvW
+2026-10-19-6e66725509ba#1/3 complete ok | 3 steps · 40s |  | board: failed test 1 toolu_0179GMcpgtd1gRqFYnV4ejvW
 2026-10-19-6e66725509ba#1/4 complete ok | 4 steps · 4m 9s |  | board: failed test 1 toolu_0179GMcpgtd1gRqFYnV4ejvW
 2026-10-19-6e66725509ba#2/0 complete ok | 2 steps · 12m 22s |  | board: -
-2026-10-19-6e66725509ba#2/1 complete ok | 2 steps · 2m 19s |  | board: -
-2026-10-19-6e66725509ba#2/2 complete ok | 1 command · 16.3s |  | board: -
-2026-10-19-a96c123092ad#0/0 complete ok | 7 commands · 50.6s |  | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
-2026-10-19-a96c123092ad#0/1 complete ok | 2 files changed +6 −9 · tests passed · 46.4s | changes=2 files changed ; tests=tests passed | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
-2026-10-19-a96c123092ad#1/0 complete ok | 1 error along the way · 1 command · 14.2s | intermediate=1 error along the way | board: -
-2026-10-19-a96c123092ad#1/1 complete ok | 6 commands · 26.5s |  | board: -
-2026-10-19-a96c123092ad#2/0 complete ok | 4 commands · 2m 6s |  | board: -
-2026-10-19-a96c123092ad#2/1 complete ok | 6 commands · 34.6s |  | board: -
-2026-10-19-a96c123092ad#3/0 complete ok | 2 errors along the way · 2 files changed +15 −6 · 2 commands · 30.8s | intermediate=2 errors along the way ; changes=2 files changed | board: failed test toolu_01RWdKqcRfsobGNUd22BDrbE
+2026-10-19-6e66725509ba#2/1 complete ok | 2 steps · 2m 18s |  | board: -
+2026-10-19-6e66725509ba#2/2 complete ok | 1 command · 16s |  | board: -
+2026-10-19-a96c123092ad#0/0 complete ok | 7 commands · 50s |  | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
+2026-10-19-a96c123092ad#0/1 complete ok | 2 files changed +6 −9 · tests passed · 46s | changes=2 files changed ; tests=tests passed | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
+2026-10-19-a96c123092ad#1/0 complete ok | 1 error along the way · 1 command · 14s | intermediate=1 error along the way | board: -
+2026-10-19-a96c123092ad#1/1 complete ok | 6 commands · 26s |  | board: -
+2026-10-19-a96c123092ad#2/0 complete ok | 4 commands · 2m 5s |  | board: -
+2026-10-19-a96c123092ad#2/1 complete ok | 6 commands · 34s |  | board: -
+2026-10-19-a96c123092ad#3/0 complete ok | 2 errors along the way · 2 files changed +15 −6 · 2 commands · 30s | intermediate=2 errors along the way ; changes=2 files changed | board: failed test toolu_01RWdKqcRfsobGNUd22BDrbE
 2026-10-19-a96c123092ad#3/1 complete RED | 1 file changed +0 −1 · tests failed · 2 commands · 1m 34s | error=tests failed: [check:changed] ✗ vitest (exit 1) ; changes=1 file changed | board: failed test toolu_01RWdKqcRfsobGNUd22BDrbE
-2026-10-19-a96c123092ad#4/0 complete ok | tests passed · 2 commands · 2m 54s | tests=tests passed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
-2026-10-19-a96c123092ad#4/1 complete ok | 1 command · 12.8s |  | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
+2026-10-19-a96c123092ad#4/0 complete ok | tests passed · 2 commands · 2m 53s | tests=tests passed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
+2026-10-19-a96c123092ad#4/1 complete ok | 1 command · 12s |  | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
 2026-10-19-a96c123092ad#4/2 complete ok | 2 steps · 1m 15s |  | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
-2026-10-19-a96c123092ad#4/3 complete ok | 1 file changed +8 −2 · 1 command · 16.8s | changes=1 file changed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
+2026-10-19-a96c123092ad#4/3 complete ok | 1 file changed +8 −2 · 1 command · 16s | changes=1 file changed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
 2026-10-19-a96c123092ad#5/0 complete ok | 1 file changed +3 −2 · 3 commands · 2m 36s | changes=1 file changed | board: -
 2026-10-19-a96c123092ad#5/1 complete ok | 2 commands · 3m 30s |  | board: -
 2026-10-19-a96c123092ad#6/0 complete ok | 1 file changed +9 −9 · 3 commands · 4m 38s | changes=1 file changed | board: -
 2026-10-19-a96c123092ad#7/0 complete ok | 4 commands · 9m 7s |  | board: -
-2026-10-19-a96c123092ad#8/1 interrupted ok | 1 error along the way · 1 file changed +9 −0 · lint clean · 5 commands · 46.9s | intermediate=1 error along the way ; changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_018ZD2ko87eiqnaAN8EuY4N9
-2026-10-19-d740cf9c21fa#0/0 complete ok | 5 commands · 30.8s | unknown=Status unknown ; skills=Skills used: poteto-mode | board: -
-2026-10-19-d740cf9c21fa#0/1 complete ok | 2 commands · 34.3s |  | board: -
-2026-10-19-d740cf9c21fa#1/0 complete ok | 2 files changed +3 −7 · 5 commands · 1m 1s | unknown=Status unknown ; changes=2 files changed | board: -
-2026-10-19-d740cf9c21fa#1/1 complete ok | 1 command · 2.7s |  | board: -
+2026-10-19-a96c123092ad#8/1 interrupted ok | 1 error along the way · 1 file changed +9 −0 · lint clean · 5 commands · 46s | intermediate=1 error along the way ; changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_018ZD2ko87eiqnaAN8EuY4N9
+2026-10-19-d740cf9c21fa#0/0 complete ok | 5 commands · 30s | unknown=Status unknown ; skills=Skills used: poteto-mode | board: -
+2026-10-19-d740cf9c21fa#0/1 complete ok | 2 commands · 34s |  | board: -
+2026-10-19-d740cf9c21fa#1/0 complete ok | 2 files changed +3 −7 · 5 commands · 1m 0s | unknown=Status unknown ; changes=2 files changed | board: -
+2026-10-19-d740cf9c21fa#1/1 complete ok | 1 command · 2s |  | board: -
 2026-10-19-d740cf9c21fa#10/0 complete ok | 1 error along the way · 1 file changed +4 −1 · 8 commands · 3m 9s | intermediate=1 error along the way ; unknown=Status unknown ; changes=1 file changed | board: -
 2026-10-19-d740cf9c21fa#11/0 complete ok | 1 error along the way · tests passed · 2 commands · 3m 37s | intermediate=1 error along the way ; tests=tests passed | board: passed test toolu_013keXFE2pYXsHdXauaViaZu
-2026-10-19-d740cf9c21fa#11/1 complete ok | 1 command · 28.3s |  | board: passed test toolu_013keXFE2pYXsHdXauaViaZu
-2026-10-19-d740cf9c21fa#12/0 complete ok | Read 1 file · 2.2s |  | board: -
-2026-10-19-d740cf9c21fa#12/1 complete ok | 2 files changed +49 −7 · 3 commands · 43.1s | changes=2 files changed | board: -
-2026-10-19-d740cf9c21fa#12/2 complete ok | 1 error along the way · 1 file changed +2 −0 · 16.6s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#13/0 complete ok | 4 errors along the way · 3 files changed +60 −25 · 52 tests passed · 4 commands · 1m 15s | intermediate=4 errors along the way ; changes=3 files changed ; tests=52 tests passed | board: passed test 52 toolu_01KEBVxVeNm9SxZix6k5W5zQ
-2026-10-19-d740cf9c21fa#14/0 complete ok | 1 error along the way · 3 files changed +30 −2 · 4 commands · 40.9s | intermediate=1 error along the way ; changes=3 files changed | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
-2026-10-19-d740cf9c21fa#14/1 complete RED | 1 error along the way · 7 tests failed · 32.2s | error=7 tests failed: × restart > a run on a branch the user picked goes on on that branch: the journal's branch is what is armed and pushed to 124ms ; intermediate=1 error along the way | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
-2026-10-19-d740cf9c21fa#15/0 complete ok | 1 file changed +18 −3 · 89 tests passed · 1 command · 31.2s | changes=1 file changed ; tests=89 tests passed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#15/1 complete ok | 2 files changed +9 −9 · 2 commands · 21.6s | changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#15/2 complete RED | 1 error along the way · 2 files changed +2 −3 · type check failed · 1 command · 32.4s | error=type check failed: src/renderer/components/panels/autopilot/AreaMix.tsx(95,7): error TS2304: Cannot find name 'SettingInfo'. ; intermediate=1 error along the way ; changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#16/0 complete RED | 2 errors along the way · 4 files changed +15 −9 · 1 test failed · 4 commands · 2m 7s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=4 files changed | board: failed test 1 toolu_01MoEP8qZUe6jo5QAZUXNYBs
-2026-10-19-d740cf9c21fa#17/0 complete ok | 1 file changed · 4 commands · 2m 12s | changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#17/1 complete ok | 5 commands · 2m 59s |  | board: -
-2026-10-19-d740cf9c21fa#18/0 complete ok | 2 errors along the way · 2 files changed +11 −6 · tests passed · 6 commands · 3m 17s | intermediate=2 errors along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01FSDX12LYMA6H8raAGjciZG
+2026-10-19-d740cf9c21fa#11/1 complete ok | 1 command · 28s |  | board: passed test toolu_013keXFE2pYXsHdXauaViaZu
+2026-10-19-d740cf9c21fa#12/0 complete ok | Read 1 file · 2s |  | board: -
+2026-10-19-d740cf9c21fa#12/1 complete ok | 2 files changed +49 −7 · 3 commands · 43s | changes=2 files changed | board: -
+2026-10-19-d740cf9c21fa#12/2 complete ok | 1 error along the way · 1 file changed +2 −0 · 16s | intermediate=1 error along the way ; changes=1 file changed | board: -
+2026-10-19-d740cf9c21fa#13/0 complete ok | 4 errors along the way · 3 files changed +60 −25 · 52 tests passed · 4 commands · 1m 14s | intermediate=4 errors along the way ; changes=3 files changed ; tests=52 tests passed | board: passed test 52 toolu_01KEBVxVeNm9SxZix6k5W5zQ
+2026-10-19-d740cf9c21fa#14/0 complete ok | 1 error along the way · 3 files changed +30 −2 · 4 commands · 40s | intermediate=1 error along the way ; changes=3 files changed | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
+2026-10-19-d740cf9c21fa#14/1 complete RED | 1 error along the way · 7 tests failed · 32s | error=7 tests failed: × restart > a run on a branch the user picked goes on on that branch: the journal's branch is what is armed and pushed to 124ms ; intermediate=1 error along the way | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
+2026-10-19-d740cf9c21fa#15/0 complete ok | 1 file changed +18 −3 · 89 tests passed · 1 command · 31s | changes=1 file changed ; tests=89 tests passed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
+2026-10-19-d740cf9c21fa#15/1 complete ok | 2 files changed +9 −9 · 2 commands · 21s | changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
+2026-10-19-d740cf9c21fa#15/2 complete RED | 1 error along the way · 2 files changed +2 −3 · type check failed · 1 command · 32s | error=type check failed: src/renderer/components/panels/autopilot/AreaMix.tsx(95,7): error TS2304: Cannot find name 'SettingInfo'. ; intermediate=1 error along the way ; changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
+2026-10-19-d740cf9c21fa#16/0 complete RED | 2 errors along the way · 4 files changed +15 −9 · 1 test failed · 4 commands · 2m 6s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=4 files changed | board: failed test 1 toolu_01MoEP8qZUe6jo5QAZUXNYBs
+2026-10-19-d740cf9c21fa#17/0 complete ok | 1 file changed · 4 commands · 2m 11s | changes=1 file changed | board: -
+2026-10-19-d740cf9c21fa#17/1 complete ok | 5 commands · 2m 58s |  | board: -
+2026-10-19-d740cf9c21fa#18/0 complete ok | 2 errors along the way · 2 files changed +11 −6 · tests passed · 6 commands · 3m 16s | intermediate=2 errors along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01FSDX12LYMA6H8raAGjciZG
 2026-10-19-d740cf9c21fa#19/0 complete ok | 10 commands · 1m 4s |  | board: -
-2026-10-19-d740cf9c21fa#2/0 complete ok | 1 file changed +3 −7 · build OK · 7 commands · 56.1s | unknown=Status unknown ; changes=1 file changed ; check-build=build OK | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
-2026-10-19-d740cf9c21fa#2/1 complete ok | 1 file changed +7 −3 · 14.7s | changes=1 file changed | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
-2026-10-19-d740cf9c21fa#20/0 complete ok | 1 file changed +17 −0 · 5 commands · 38.2s | changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
-2026-10-19-d740cf9c21fa#20/1 complete RED | 2 errors along the way · 1 file changed +3 −0 · type check failed · 1 command · 42.6s | error=type check failed: src/main/autopilot.test.ts(193,8): error TS2741: Property 'noteSessionName' is missing in type '{ sidecarOf: (tab: string) => SidecarLike |… ; intermediate=2 errors along the way ; changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
-2026-10-19-d740cf9c21fa#21/0 complete ok | 1 error along the way · 2 files changed +10 −0 · 193 tests passed · 8 commands · 4m 7s | intermediate=1 error along the way ; changes=2 files changed ; tests=193 tests passed | board: passed test 193 toolu_01QyUoPLuF4gV8QsFrtDfEya
-2026-10-19-d740cf9c21fa#22/0 interrupted ok | tests passed · 2 commands · 57.1s | tests=tests passed | board: passed test toolu_01JdRdkGjzzWzVtx2H3ByVR6
-2026-10-19-d740cf9c21fa#3/0 complete ok | 3 files changed +19 −16 · 3 commands · 1m 2s | changes=3 files changed | board: -
-2026-10-19-d740cf9c21fa#4/0 complete ok | 1 error along the way · 2 files changed +32 −0 · tests passed · 2 commands · 46.3s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
-2026-10-19-d740cf9c21fa#4/1 complete RED | 2 errors along the way · 2 files changed +19 −15 · 2 tests failed · 1m 1s | error=2 tests failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=2 files changed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
-2026-10-19-d740cf9c21fa#5/0 complete ok | 1 file changed +3 −2 · 3.4s | changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#5/1 complete ok | 6 commands · 45.6s |  | board: -
-2026-10-19-d740cf9c21fa#6/0 complete ok | 7 files changed +4 −63 · 1 command · 37.8s | changes=7 files changed | board: -
-2026-10-19-d740cf9c21fa#6/1 complete ok | 2 errors along the way · 7 files changed +15 −64 · 1 command · 57.7s | intermediate=2 errors along the way ; changes=7 files changed | board: -
-2026-10-19-d740cf9c21fa#7/0 complete ok | 1 error along the way · 1 file changed +17 −130 · 22.5s | intermediate=1 error along the way ; changes=1 file changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
-2026-10-19-d740cf9c21fa#7/1 complete RED | 3 files changed +8 −26 · 9 tests failed · type check failed · 2 commands · 49.1s | error=9 tests failed: × Autopilot settings rows > shipping starts at local only and writes a whole policy for the chosen preset 15ms ; more-failed=+1 more failed ; changes=3 files changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
-2026-10-19-d740cf9c21fa#8/0 complete ok | 1 file changed +12 −38 · 1 command · 18.2s | changes=1 file changed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
-2026-10-19-d740cf9c21fa#8/1 complete ok | 2 files changed +40 −39 · tests passed · 24.2s | changes=2 files changed ; tests=tests passed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
-2026-10-19-d740cf9c21fa#8/2 complete RED | tests failed · lint clean · 1 command · 56.6s | error=tests failed: × Some errors were emitted while running checks. ; check-lint=lint clean | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
+2026-10-19-d740cf9c21fa#2/0 complete ok | 1 file changed +3 −7 · build OK · 7 commands · 56s | unknown=Status unknown ; changes=1 file changed ; check-build=build OK | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
+2026-10-19-d740cf9c21fa#2/1 complete ok | 1 file changed +7 −3 · 14s | changes=1 file changed | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
+2026-10-19-d740cf9c21fa#20/0 complete ok | 1 file changed +17 −0 · 5 commands · 38s | changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
+2026-10-19-d740cf9c21fa#20/1 complete RED | 2 errors along the way · 1 file changed +3 −0 · type check failed · 1 command · 42s | error=type check failed: src/main/autopilot.test.ts(193,8): error TS2741: Property 'noteSessionName' is missing in type '{ sidecarOf: (tab: string) => SidecarLike |… ; intermediate=2 errors along the way ; changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
+2026-10-19-d740cf9c21fa#21/0 complete ok | 1 error along the way · 2 files changed +10 −0 · 193 tests passed · 8 commands · 4m 6s | intermediate=1 error along the way ; changes=2 files changed ; tests=193 tests passed | board: passed test 193 toolu_01QyUoPLuF4gV8QsFrtDfEya
+2026-10-19-d740cf9c21fa#22/0 interrupted ok | tests passed · 2 commands · 57s | tests=tests passed | board: passed test toolu_01JdRdkGjzzWzVtx2H3ByVR6
+2026-10-19-d740cf9c21fa#3/0 complete ok | 3 files changed +19 −16 · 3 commands · 1m 1s | changes=3 files changed | board: -
+2026-10-19-d740cf9c21fa#4/0 complete ok | 1 error along the way · 2 files changed +32 −0 · tests passed · 2 commands · 46s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
+2026-10-19-d740cf9c21fa#4/1 complete RED | 2 errors along the way · 2 files changed +19 −15 · 2 tests failed · 1m 0s | error=2 tests failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=2 files changed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
+2026-10-19-d740cf9c21fa#5/0 complete ok | 1 file changed +3 −2 · 3s | changes=1 file changed | board: -
+2026-10-19-d740cf9c21fa#5/1 complete ok | 6 commands · 45s |  | board: -
+2026-10-19-d740cf9c21fa#6/0 complete ok | 7 files changed +4 −63 · 1 command · 37s | changes=7 files changed | board: -
+2026-10-19-d740cf9c21fa#6/1 complete ok | 2 errors along the way · 7 files changed +15 −64 · 1 command · 57s | intermediate=2 errors along the way ; changes=7 files changed | board: -
+2026-10-19-d740cf9c21fa#7/0 complete ok | 1 error along the way · 1 file changed +17 −130 · 22s | intermediate=1 error along the way ; changes=1 file changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
+2026-10-19-d740cf9c21fa#7/1 complete RED | 3 files changed +8 −26 · 9 tests failed · type check failed · 2 commands · 49s | error=9 tests failed: × Autopilot settings rows > shipping starts at local only and writes a whole policy for the chosen preset 15ms ; more-failed=+1 more failed ; changes=3 files changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
+2026-10-19-d740cf9c21fa#8/0 complete ok | 1 file changed +12 −38 · 1 command · 18s | changes=1 file changed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
+2026-10-19-d740cf9c21fa#8/1 complete ok | 2 files changed +40 −39 · tests passed · 24s | changes=2 files changed ; tests=tests passed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
+2026-10-19-d740cf9c21fa#8/2 complete RED | tests failed · lint clean · 1 command · 56s | error=tests failed: × Some errors were emitted while running checks. ; check-lint=lint clean | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
 2026-10-19-d740cf9c21fa#9/0 complete ok | 1 error along the way · 2 files changed +3 −3 · lint clean · 4 commands · 2m 33s | intermediate=1 error along the way ; unknown=Status unknown ; changes=2 files changed ; check-lint=lint clean | board: running test toolu_01Lgxu4pyXm5qBpbh81bPQ81
-2026-10-19-dacd4ae11162#0/0 complete ok | 3 commands · 31.4s | skills=Skills used: poteto-mode | board: -
-2026-10-19-dacd4ae11162#0/1 complete ok | 1 command · 38.2s |  | board: -
-2026-10-19-dacd4ae11162#1/0 complete ok | 2 errors along the way · 1 file changed +42 −15 · 1 command · 41.5s | intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01SfTd6Se6xYfRjHiVZoZCcy
-2026-10-19-dacd4ae11162#1/1 complete RED | 2 files changed +63 −7 · 1 test failed · 1 command · 40.0s | error=1 test failed: ✓ LocalHostServices > daily limits beyond the first ten commands > counts a benchmark by its model runs and a model setup as one request, r… ; changes=2 files changed | board: failed test 1 toolu_01SfTd6Se6xYfRjHiVZoZCcy
-2026-10-19-dacd4ae11162#10/0 complete RED | 1 file changed +19 −0 · 1 test failed · 1 command · 12.4s | error=1 test failed: × LocalHostServices > deletes only after every one of the device's duplicate omps on the file has exited, in any order 6ms ; changes=1 file changed | board: failed test 1 toolu_01VbRjHCXgTft7W2mSBFRLMD
-2026-10-19-dacd4ae11162#10/1 complete ok | 2 steps · 37.8s |  | board: failed test 1 toolu_01VbRjHCXgTft7W2mSBFRLMD
-2026-10-19-dacd4ae11162#2/0 complete ok | 1 command · 5.4s |  | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
-2026-10-19-dacd4ae11162#2/1 complete ok | 1 error along the way · 1 step · 5.9s | intermediate=1 error along the way | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
-2026-10-19-dacd4ae11162#2/2 complete ok | tests passed · 2 commands · 52.6s | tests=tests passed | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
-2026-10-19-dacd4ae11162#3/0 complete ok | 1 command · 3.8s |  | board: -
+2026-10-19-dacd4ae11162#0/0 complete ok | 3 commands · 31s | skills=Skills used: poteto-mode | board: -
+2026-10-19-dacd4ae11162#0/1 complete ok | 1 command · 38s |  | board: -
+2026-10-19-dacd4ae11162#1/0 complete ok | 2 errors along the way · 1 file changed +42 −15 · 1 command · 41s | intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01SfTd6Se6xYfRjHiVZoZCcy
+2026-10-19-dacd4ae11162#1/1 complete RED | 2 files changed +63 −7 · 1 test failed · 1 command · 40s | error=1 test failed: ✓ LocalHostServices > daily limits beyond the first ten commands > counts a benchmark by its model runs and a model setup as one request, r… ; changes=2 files changed | board: failed test 1 toolu_01SfTd6Se6xYfRjHiVZoZCcy
+2026-10-19-dacd4ae11162#10/0 complete RED | 1 file changed +19 −0 · 1 test failed · 1 command · 12s | error=1 test failed: × LocalHostServices > deletes only after every one of the device's duplicate omps on the file has exited, in any order 6ms ; changes=1 file changed | board: failed test 1 toolu_01VbRjHCXgTft7W2mSBFRLMD
+2026-10-19-dacd4ae11162#10/1 complete ok | 2 steps · 37s |  | board: failed test 1 toolu_01VbRjHCXgTft7W2mSBFRLMD
+2026-10-19-dacd4ae11162#2/0 complete ok | 1 command · 5s |  | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
+2026-10-19-dacd4ae11162#2/1 complete ok | 1 error along the way · 1 step · 5s | intermediate=1 error along the way | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
+2026-10-19-dacd4ae11162#2/2 complete ok | tests passed · 2 commands · 52s | tests=tests passed | board: passed test toolu_016rx35PKrnovU4Ko2JhnN1T
+2026-10-19-dacd4ae11162#3/0 complete ok | 1 command · 3s |  | board: -
 2026-10-19-dacd4ae11162#3/1 complete RED | 4 commands · 10m 48s | error=Command failed: git add src/main/remote/host-services.test.ts && git commit -qm "test(remote): one host tab and one omp per session file: a second rtab, a concurrent or reconnect-racing open, and a tab moving onto a held file (fail first)" && git add src/main/remote/host-services.ts AGENTS.md && git commit -qm "fix(remote): a host never runs two omps on one session file: refuse an open of a file another tab holds (same connection or another device), re-check after the open's awaits, and stop the duplicate when a tab moves onto a held file" && git fetch -q origin && git rebase -q origin/main && git push -q origin HEAD:main && git log --oneline -2: error: could not apply a45a556c... fix(remote): a host never runs two omps on one session file: refuse an open of a file another tab holds … | board: -
-2026-10-19-dacd4ae11162#3/2 failed ok | 1 failed · 2 commands · 33.1s |  | board: -
-2026-10-19-dacd4ae11162#4/0 complete ok | 2 steps · 6.9s |  | board: -
-2026-10-19-dacd4ae11162#4/1 complete RED | 2 files changed +51 −11 · 1 test failed · 2 commands · 58.5s | error=1 test failed: × LocalHostServices > deletes a session the device's own tabs still hold from an earlier connection or as a duplicate, never one running a … ; changes=2 files changed | board: failed test 1 toolu_01JZUxHcGWbsMy65FCzYdnzj
-2026-10-19-dacd4ae11162#5/0 complete ok | 7 commands · 50.3s |  | board: -
+2026-10-19-dacd4ae11162#3/2 failed ok | 1 failed · 2 commands · 33s |  | board: -
+2026-10-19-dacd4ae11162#4/0 complete ok | 2 steps · 6s |  | board: -
+2026-10-19-dacd4ae11162#4/1 complete RED | 2 files changed +51 −11 · 1 test failed · 2 commands · 58s | error=1 test failed: × LocalHostServices > deletes a session the device's own tabs still hold from an earlier connection or as a duplicate, never one running a … ; changes=2 files changed | board: failed test 1 toolu_01JZUxHcGWbsMy65FCzYdnzj
+2026-10-19-dacd4ae11162#5/0 complete ok | 7 commands · 50s |  | board: -
 2026-10-19-dacd4ae11162#6/0 complete ok | 1 file changed +36 −0 · 5 tests passed · 6 commands · 1m 1s | changes=1 file changed ; tests=5 tests passed | board: passed test 5 toolu_01BdHMyNyNRqUMsFoL6cdDZm
 2026-10-19-dacd4ae11162#7/0 complete ok | 3 errors along the way · 1 file changed +19 −0 · 4 commands · 1m 25s | intermediate=3 errors along the way ; changes=1 file changed | board: -
-2026-10-19-dacd4ae11162#7/1 complete ok | 1 file changed +16 −5 · 1 command · 1m 5s | changes=1 file changed | board: -
-2026-10-19-dacd4ae11162#8/0 complete ok | 1 error along the way · 1 file changed +2 −5 · lint clean · 5 commands · 2m 24s | intermediate=1 error along the way ; changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_01BqQJehR4EyCDdJfVQXaknC
-2026-10-19-dacd4ae11162#9/0 complete ok | 1 command · 2.5s |  | board: passed test toolu_013NohM1yP2Djvb1rXoe3oTm
+2026-10-19-dacd4ae11162#7/1 complete ok | 1 file changed +16 −5 · 1 command · 1m 4s | changes=1 file changed | board: -
+2026-10-19-dacd4ae11162#8/0 complete ok | 1 error along the way · 1 file changed +2 −5 · lint clean · 5 commands · 2m 23s | intermediate=1 error along the way ; changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_01BqQJehR4EyCDdJfVQXaknC
+2026-10-19-dacd4ae11162#9/0 complete ok | 1 command · 2s |  | board: passed test toolu_013NohM1yP2Djvb1rXoe3oTm
 2026-10-19-dacd4ae11162#9/1 complete ok | tests passed · 3 commands · 1m 34s | tests=tests passed | board: passed test toolu_013NohM1yP2Djvb1rXoe3oTm
-2026-10-19-dacd4ae11162#9/2 complete ok | 1 file changed +9 −6 · 1 command · 13.7s | changes=1 file changed | board: passed test toolu_013NohM1yP2Djvb1rXoe3oTm
-2026-10-19-e4fd490cdc25#0/0 complete ok | 10 commands · 43.2s | unknown=Status unknown | board: -
-2026-10-19-e4fd490cdc25#0/1 complete ok | 2 commands · 39.1s |  | board: -
+2026-10-19-dacd4ae11162#9/2 complete ok | 1 file changed +9 −6 · 1 command · 13s | changes=1 file changed | board: passed test toolu_013NohM1yP2Djvb1rXoe3oTm
+2026-10-19-e4fd490cdc25#0/0 complete ok | 10 commands · 43s | unknown=Status unknown | board: -
+2026-10-19-e4fd490cdc25#0/1 complete ok | 2 commands · 39s |  | board: -
 2026-10-19-e4fd490cdc25#1/0 complete ok | 1 step · 2m 32s |  | board: -
 2026-10-19-e4fd490cdc25#1/1 complete ok | 8 commands · 8m 30s |  | board: -
-2026-10-19-e4fd490cdc25#2/0 complete ok | 2 commands · 1m 28s |  | board: passed test 548 toolu_01VEFAgcahH74uvG9gaEEQLC
+2026-10-19-e4fd490cdc25#2/0 complete ok | 2 commands · 1m 27s |  | board: passed test 548 toolu_01VEFAgcahH74uvG9gaEEQLC
 2026-10-19-e4fd490cdc25#2/1 complete ok | 548 tests passed · lint clean · 8 commands · 1m 54s | tests=548 tests passed ; check-lint=lint clean | board: passed test 548 toolu_01VEFAgcahH74uvG9gaEEQLC
 2026-10-19-e4fd490cdc25#3/0 complete ok | 1 command · 1m 4s |  | board: passed test 548 toolu_01DgvV4fHTd58JkokcM3FTtb
-2026-10-19-e4fd490cdc25#3/1 complete ok | 548 tests passed · 7 commands · 2m 18s | tests=548 tests passed | board: passed test 548 toolu_01DgvV4fHTd58JkokcM3FTtb
-2026-10-19-e4fd490cdc25#4/0 complete ok | 11 commands · 10m 5s |  | board: -
-2026-10-19-e4fd490cdc25#5/0 complete ok | lint clean · 1 command · 38.5s | check-lint=lint clean | board: passed test 549 toolu_01FwLKm1Vb372neByAj615J3
+2026-10-19-e4fd490cdc25#3/1 complete ok | 548 tests passed · 7 commands · 2m 17s | tests=548 tests passed | board: passed test 548 toolu_01DgvV4fHTd58JkokcM3FTtb
+2026-10-19-e4fd490cdc25#4/0 complete ok | 11 commands · 10m 4s |  | board: -
+2026-10-19-e4fd490cdc25#5/0 complete ok | lint clean · 1 command · 38s | check-lint=lint clean | board: passed test 549 toolu_01FwLKm1Vb372neByAj615J3
 2026-10-19-e4fd490cdc25#5/1 complete ok | 549 tests passed · 5 commands · 2m 23s | tests=549 tests passed | board: passed test 549 toolu_01FwLKm1Vb372neByAj615J3
 2026-10-19-e4fd490cdc25#6/0 complete ok | 5 commands · 1m 52s |  | board: -
-2026-10-19-e4fd490cdc25#6/1 complete ok | 4 commands · 5m 27s | unknown=Status unknown | board: -
-2026-10-19-e4fd490cdc25#7/0 complete ok | 2 errors along the way · 1 command · 1m 36s | intermediate=2 errors along the way | board: -
-2026-10-19-e5c844e92d37#0/0 complete ok | 4 commands · 12.9s |  | board: -
-2026-10-19-e5c844e92d37#0/1 complete ok | 1 file changed +1 −9 · 3 commands · 29.9s | changes=1 file changed | board: -
-2026-10-19-e5c844e92d37#0/2 complete ok | 2 files changed +0 −5 · 4.4s | changes=2 files changed | board: -
+2026-10-19-e4fd490cdc25#6/1 complete ok | 4 commands · 5m 26s | unknown=Status unknown | board: -
+2026-10-19-e4fd490cdc25#7/0 complete ok | 2 errors along the way · 1 command · 1m 35s | intermediate=2 errors along the way | board: -
+2026-10-19-e5c844e92d37#0/0 complete ok | 4 commands · 12s |  | board: -
+2026-10-19-e5c844e92d37#0/1 complete ok | 1 file changed +1 −9 · 3 commands · 29s | changes=1 file changed | board: -
+2026-10-19-e5c844e92d37#0/2 complete ok | 2 files changed +0 −5 · 4s | changes=2 files changed | board: -
 2026-10-19-e5c844e92d37#1/0 complete ok | 2 files changed +24 −59 · tests passed · 1 command · 2m 19s | changes=2 files changed ; tests=tests passed | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
-2026-10-19-e5c844e92d37#1/1 complete ok | 1 error along the way · 2 steps · 12.7s | intermediate=1 error along the way | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
-2026-10-19-e5c844e92d37#1/2 complete ok | 1 command · 6.8s |  | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
-2026-10-19-e5c844e92d37#1/3 complete ok | 1 command · 9.3s |  | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
-2026-10-19-e5c844e92d37#2/0 complete ok | 2 errors along the way · 2 files changed +40 −18 · 4 commands · 1m 1s | intermediate=2 errors along the way ; changes=2 files changed | board: -
-2026-10-19-e5c844e92d37#2/1 complete ok | 1 command · 3.0s |  | board: -
-2026-10-19-e5c844e92d37#3/0 complete ok | 2 errors along the way · 1 file changed +4 −4 · 8.8s | intermediate=2 errors along the way ; changes=1 file changed | board: passed lint toolu_015P42aGvVzNa9bmSfJix8h7
-2026-10-19-e5c844e92d37#3/1 complete ok | 1 error along the way · 3 files changed +16 −8 · lint clean · 1 command · 37.8s | intermediate=1 error along the way ; changes=3 files changed ; check-lint=lint clean | board: passed lint toolu_015P42aGvVzNa9bmSfJix8h7
+2026-10-19-e5c844e92d37#1/1 complete ok | 1 error along the way · 2 steps · 12s | intermediate=1 error along the way | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
+2026-10-19-e5c844e92d37#1/2 complete ok | 1 command · 6s |  | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
+2026-10-19-e5c844e92d37#1/3 complete ok | 1 command · 9s |  | board: passed test toolu_01Sjh8mmXMzHX8pXgos8S8fR
+2026-10-19-e5c844e92d37#2/0 complete ok | 2 errors along the way · 2 files changed +40 −18 · 4 commands · 1m 0s | intermediate=2 errors along the way ; changes=2 files changed | board: -
+2026-10-19-e5c844e92d37#2/1 complete ok | 1 command · 2s |  | board: -
+2026-10-19-e5c844e92d37#3/0 complete ok | 2 errors along the way · 1 file changed +4 −4 · 8s | intermediate=2 errors along the way ; changes=1 file changed | board: passed lint toolu_015P42aGvVzNa9bmSfJix8h7
+2026-10-19-e5c844e92d37#3/1 complete ok | 1 error along the way · 3 files changed +16 −8 · lint clean · 1 command · 37s | intermediate=1 error along the way ; changes=3 files changed ; check-lint=lint clean | board: passed lint toolu_015P42aGvVzNa9bmSfJix8h7
 2026-10-19-e5c844e92d37#4/0 complete RED | 1 error along the way · 1 file changed +18 −1 · tests failed · 1m 17s | error=tests failed: [check:changed] ✗ vitest (exit 1) ; intermediate=1 error along the way ; changes=1 file changed | board: failed test toolu_01SLLvM9Z9rE7dviq8VJVsMG
 2026-10-19-e5c844e92d37#4/1 complete ok | 1 file changed +1 −1 · 6 commands · 12m 2s | changes=1 file changed | board: failed test toolu_01SLLvM9Z9rE7dviq8VJVsMG
-2026-10-19-e5c844e92d37#5/0 complete ok | 1 command · 18.6s |  | board: -
-2026-10-19-e5c844e92d37#5/1 complete ok | 1 command · 6.1s |  | board: passed test 8 toolu_01QmxUkHuvnd1BiHWKm327rT
-2026-10-19-e5c844e92d37#5/2 complete ok | 1 file changed +3 −4 · 8 tests passed · 6m 18s | changes=1 file changed ; tests=8 tests passed | board: passed test 8 toolu_01QmxUkHuvnd1BiHWKm327rT
-2026-10-19-edcbaeef8d9c#0/0 complete ok | 4 commands · 12.1s | unknown=Status unknown | board: -
-2026-10-19-edcbaeef8d9c#0/1 complete ok | 1 file changed +1 −4 · 5 commands · 30.2s | changes=1 file changed | board: -
-2026-10-19-edcbaeef8d9c#0/2 complete ok | 1 command · 2.9s |  | board: -
+2026-10-19-e5c844e92d37#5/0 complete ok | 1 command · 18s |  | board: -
+2026-10-19-e5c844e92d37#5/1 complete ok | 1 command · 6s |  | board: passed test 8 toolu_01QmxUkHuvnd1BiHWKm327rT
+2026-10-19-e5c844e92d37#5/2 complete ok | 1 file changed +3 −4 · 8 tests passed · 6m 17s | changes=1 file changed ; tests=8 tests passed | board: passed test 8 toolu_01QmxUkHuvnd1BiHWKm327rT
+2026-10-19-edcbaeef8d9c#0/0 complete ok | 4 commands · 12s | unknown=Status unknown | board: -
+2026-10-19-edcbaeef8d9c#0/1 complete ok | 1 file changed +1 −4 · 5 commands · 30s | changes=1 file changed | board: -
+2026-10-19-edcbaeef8d9c#0/2 complete ok | 1 command · 2s |  | board: -
 2026-10-19-edcbaeef8d9c#1/0 complete ok | 2 errors along the way · 4 files changed +1 −4 · 1 command · 1m 28s | intermediate=2 errors along the way ; changes=4 files changed | board: passed test toolu_01TExm1LhKHD4BeMwc5FskjD
-2026-10-19-edcbaeef8d9c#1/1 complete ok | tests passed · lint clean · 2 commands · 1m 41s | tests=tests passed ; check-lint=lint clean | board: passed test toolu_01TExm1LhKHD4BeMwc5FskjD
-2026-10-19-edcbaeef8d9c#1/2 complete ok | 2 commands · 9.4s |  | board: passed test toolu_01TExm1LhKHD4BeMwc5FskjD
-2026-10-19-edcbaeef8d9c#2/0 complete ok | 2 files changed +4 −0 · 3 commands · 34.3s | changes=2 files changed | board: -
+2026-10-19-edcbaeef8d9c#1/1 complete ok | tests passed · lint clean · 2 commands · 1m 40s | tests=tests passed ; check-lint=lint clean | board: passed test toolu_01TExm1LhKHD4BeMwc5FskjD
+2026-10-19-edcbaeef8d9c#1/2 complete ok | 2 commands · 9s |  | board: passed test toolu_01TExm1LhKHD4BeMwc5FskjD
+2026-10-19-edcbaeef8d9c#2/0 complete ok | 2 files changed +4 −0 · 3 commands · 34s | changes=2 files changed | board: -
 2026-10-19-edcbaeef8d9c#2/1 failed ok | 1 failed · 1 file changed · 5 commands · 1m 48s | changes=1 file changed | board: -
-2026-10-19-edcbaeef8d9c#3/0 complete RED | 1 error along the way · 1 test failed · 5 commands · 3m 29s | error=1 test failed: [check:changed] FAILED: playwright in 65.5s ; intermediate=1 error along the way | board: failed test 1 toolu_017DWtPWy1y7kxink3svQx3x
-2026-10-19-edcbaeef8d9c#4/0 interrupted ok | 1 interrupted · 3 commands · 11.9s | stopped=1 interrupted | board: -
-2026-10-19-edcbaeef8d9c#4/1 complete ok | tests passed · 5.0s | tests=tests passed | board: passed test toolu_01SuEUqRbvzXzatNmH7buCXn
+2026-10-19-edcbaeef8d9c#3/0 complete RED | 1 error along the way · 1 test failed · 5 commands · 3m 28s | error=1 test failed: [check:changed] FAILED: playwright in 65.5s ; intermediate=1 error along the way | board: failed test 1 toolu_017DWtPWy1y7kxink3svQx3x
+2026-10-19-edcbaeef8d9c#4/0 interrupted ok | 1 interrupted · 3 commands · 11s | stopped=1 interrupted | board: -
+2026-10-19-edcbaeef8d9c#4/1 complete ok | tests passed · 5s | tests=tests passed | board: passed test toolu_01SuEUqRbvzXzatNmH7buCXn
 2026-10-19-edcbaeef8d9c#4/2 complete ok | 1 file changed · 4 commands · 1m 3s | changes=1 file changed | board: passed test toolu_01SuEUqRbvzXzatNmH7buCXn
-2026-10-19-edcbaeef8d9c#5/0 complete ok | 1 command · 1m 33s |  | board: -
-2026-10-19-f27502fc685f#0/0 complete ok | 6 commands · 28.2s |  | board: -
-2026-10-19-f27502fc685f#0/1 complete ok | 1 error along the way · 2 files changed +10 −22 · 1 command · 20.4s | intermediate=1 error along the way ; changes=2 files changed | board: -
-2026-10-19-f27502fc685f#1/0 complete ok | Read 3 files · 3.3s |  | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
-2026-10-19-f27502fc685f#1/1 complete ok | 3 files changed +3 −11 · 1 command · 6.6s | changes=3 files changed | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
-2026-10-19-f27502fc685f#1/2 complete ok | 1 error along the way · 3 files changed +4 −11 · tests passed · 2m 11s | intermediate=1 error along the way ; changes=3 files changed ; tests=tests passed | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
-2026-10-19-f27502fc685f#2/0 complete ok | 1 error along the way · 2 files changed +10 −11 · tests passed · 1 command · 40.4s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01RdPKwSETcjeKLYJDdshm6c
-2026-10-19-f27502fc685f#2/1 complete ok | 1 command · 19.7s |  | board: failed lint toolu_014ur3Dmk9GWaCheatgHyFFR
-2026-10-19-f27502fc685f#2/2 failed ok | 1 failed · lint failed · 2 commands · 29.8s | error=lint failed: 24 | if (!re.test(s)) throw new Error(`${file} ${k}`); | board: failed lint toolu_014ur3Dmk9GWaCheatgHyFFR
-2026-10-19-f27502fc685f#3/0 complete ok | lint clean · 2 commands · 10.8s | check-lint=lint clean | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
-2026-10-19-f27502fc685f#3/1 complete ok | tests passed · 1 command · 5.5s | tests=tests passed | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
-2026-10-19-f27502fc685f#3/2 complete ok | 6 commands · 3m 44s | unknown=Status unknown | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
-2026-10-19-f27502fc685f#4/0 complete RED | 1 error along the way · 4 tests failed · 6 commands · 10m 7s | error=4 tests failed: e2e/machine-setup.e2e.ts:282:1 › @smoke missing omp installs on its own; a failed attempt shows why and retries into a ready session ; intermediate=1 error along the way | board: failed test 4 toolu_01XYEnwjvxnWddUgo6gzfjHU
+2026-10-19-edcbaeef8d9c#5/0 complete ok | 1 command · 1m 32s |  | board: -
+2026-10-19-f27502fc685f#0/0 complete ok | 6 commands · 28s |  | board: -
+2026-10-19-f27502fc685f#0/1 complete ok | 1 error along the way · 2 files changed +10 −22 · 1 command · 20s | intermediate=1 error along the way ; changes=2 files changed | board: -
+2026-10-19-f27502fc685f#1/0 complete ok | Read 3 files · 3s |  | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
+2026-10-19-f27502fc685f#1/1 complete ok | 3 files changed +3 −11 · 1 command · 6s | changes=3 files changed | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
+2026-10-19-f27502fc685f#1/2 complete ok | 1 error along the way · 3 files changed +4 −11 · tests passed · 2m 10s | intermediate=1 error along the way ; changes=3 files changed ; tests=tests passed | board: passed test toolu_01FZNQmuXbxJ5w8DtNfKCkSf
+2026-10-19-f27502fc685f#2/0 complete ok | 1 error along the way · 2 files changed +10 −11 · tests passed · 1 command · 40s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01RdPKwSETcjeKLYJDdshm6c
+2026-10-19-f27502fc685f#2/1 complete ok | 1 command · 19s |  | board: failed lint toolu_014ur3Dmk9GWaCheatgHyFFR
+2026-10-19-f27502fc685f#2/2 failed ok | 1 failed · lint failed · 2 commands · 29s | error=lint failed: 24 | if (!re.test(s)) throw new Error(`${file} ${k}`); | board: failed lint toolu_014ur3Dmk9GWaCheatgHyFFR
+2026-10-19-f27502fc685f#3/0 complete ok | lint clean · 2 commands · 10s | check-lint=lint clean | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
+2026-10-19-f27502fc685f#3/1 complete ok | tests passed · 1 command · 5s | tests=tests passed | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
+2026-10-19-f27502fc685f#3/2 complete ok | 6 commands · 3m 43s | unknown=Status unknown | board: running test toolu_01Mz9SGtTTZivdvJSBr4Y2c4
+2026-10-19-f27502fc685f#4/0 complete RED | 1 error along the way · 4 tests failed · 6 commands · 10m 6s | error=4 tests failed: e2e/machine-setup.e2e.ts:282:1 › @smoke missing omp installs on its own; a failed attempt shows why and retries into a ready session ; intermediate=1 error along the way | board: failed test 4 toolu_01XYEnwjvxnWddUgo6gzfjHU
 2026-10-19-f27502fc685f#5/0 complete ok | lint clean · build OK · 9 commands · 2m 27s | unknown=Status unknown ; check-lint=lint clean ; check-build=build OK | board: passed lint toolu_01BkzrcxL3L4hijsFxmimUin
-2026-10-19-f27502fc685f#6/0 complete ok | 1 step · 31.2s |  | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
-2026-10-19-f27502fc685f#6/1 complete RED | 1 test failed · 3 commands · 5m 33s | error=1 test failed: [check:changed] FAILED: playwright in 175.3s | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
-2026-10-19-f27502fc685f#6/2 complete ok | 1 file changed +13 −10 · 2 commands · 14.0s | changes=1 file changed | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
-2026-10-19-f27502fc685f#7/0 complete ok | lint clean · 6.2s | check-lint=lint clean | board: passed test 2 toolu_016dYYoNAo6u5B8YCGS6UyfS
-2026-10-19-f27502fc685f#7/1 interrupted ok | 2 tests passed · 1 command · 46.1s | tests=2 tests passed | board: passed test 2 toolu_016dYYoNAo6u5B8YCGS6UyfS
-2026-10-21-6fa7cfc4dd6f#0/0 complete ok | 3 commands · 22.4s | skills=Skills used: poteto-mode | board: -
-2026-10-21-6fa7cfc4dd6f#0/1 complete ok | Read 1 file · 3 searches · 15.1s |  | board: -
-2026-10-21-6fa7cfc4dd6f#1/0 complete RED | 1 file changed +40 −1 · 1 test failed · 47.3s | error=1 test failed: × Sidebar device sections > ends every device row in New chat in the Chat lane, starting the chat on that device 71ms ; changes=1 file changed | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
-2026-10-21-6fa7cfc4dd6f#1/1 complete ok | 1 file changed +39 −18 · 1 command · 16.2s | changes=1 file changed | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
-2026-10-21-6fa7cfc4dd6f#1/2 complete ok | Read 2 files · 2.7s |  | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
-2026-10-21-6fa7cfc4dd6f#2/0 complete ok | 5 files changed +19 −8 · 113 tests passed · 3 commands · 39.9s | changes=5 files changed ; tests=113 tests passed | board: passed test 113 toolu_01V2QpvSU7TujnDk7g85Q3RH
-2026-10-21-6fa7cfc4dd6f#3/0 complete ok | 1 error along the way · 3 files changed +8 −4 · 290 tests passed · 5 commands · 1m 2s | intermediate=1 error along the way ; changes=3 files changed ; tests=290 tests passed | board: passed test 290 toolu_018KowaDvPcpBUHx5uA6ktBs
-2026-10-21-6fa7cfc4dd6f#4/0 complete ok | 1 error along the way · 1 command · 36.0s | intermediate=1 error along the way | board: passed test 115 toolu_011K49754D2tsFFSL26PSXaw
+2026-10-19-f27502fc685f#6/0 complete ok | 1 step · 31s |  | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
+2026-10-19-f27502fc685f#6/1 complete RED | 1 test failed · 3 commands · 5m 32s | error=1 test failed: [check:changed] FAILED: playwright in 175.3s | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
+2026-10-19-f27502fc685f#6/2 complete ok | 1 file changed +13 −10 · 2 commands · 14s | changes=1 file changed | board: failed test 1 toolu_016wCX44oxKkR1wahPDcHTr1
+2026-10-19-f27502fc685f#7/0 complete ok | lint clean · 6s | check-lint=lint clean | board: passed test 2 toolu_016dYYoNAo6u5B8YCGS6UyfS
+2026-10-19-f27502fc685f#7/1 interrupted ok | 2 tests passed · 1 command · 46s | tests=2 tests passed | board: passed test 2 toolu_016dYYoNAo6u5B8YCGS6UyfS
+2026-10-21-6fa7cfc4dd6f#0/0 complete ok | 3 commands · 22s | skills=Skills used: poteto-mode | board: -
+2026-10-21-6fa7cfc4dd6f#0/1 complete ok | Read 1 file · 3 searches · 15s |  | board: -
+2026-10-21-6fa7cfc4dd6f#1/0 complete RED | 1 file changed +40 −1 · 1 test failed · 47s | error=1 test failed: × Sidebar device sections > ends every device row in New chat in the Chat lane, starting the chat on that device 71ms ; changes=1 file changed | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
+2026-10-21-6fa7cfc4dd6f#1/1 complete ok | 1 file changed +39 −18 · 1 command · 16s | changes=1 file changed | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
+2026-10-21-6fa7cfc4dd6f#1/2 complete ok | Read 2 files · 2s |  | board: failed test 1 toolu_01VZ1nJkD2WGxWDiC3cUqCeK
+2026-10-21-6fa7cfc4dd6f#2/0 complete ok | 5 files changed +19 −8 · 113 tests passed · 3 commands · 39s | changes=5 files changed ; tests=113 tests passed | board: passed test 113 toolu_01V2QpvSU7TujnDk7g85Q3RH
+2026-10-21-6fa7cfc4dd6f#3/0 complete ok | 1 error along the way · 3 files changed +8 −4 · 290 tests passed · 5 commands · 1m 1s | intermediate=1 error along the way ; changes=3 files changed ; tests=290 tests passed | board: passed test 290 toolu_018KowaDvPcpBUHx5uA6ktBs
+2026-10-21-6fa7cfc4dd6f#4/0 complete ok | 1 error along the way · 1 command · 36s | intermediate=1 error along the way | board: passed test 115 toolu_011K49754D2tsFFSL26PSXaw
 2026-10-21-6fa7cfc4dd6f#4/1 complete ok | 115 tests passed · 2 commands · 3m 39s | tests=115 tests passed | board: passed test 115 toolu_011K49754D2tsFFSL26PSXaw
 2026-10-25-7193f2b793c0#0/0 complete ok | 9 commands · 1m 26s | unknown=Status unknown ; skills=Skills used: figure-it-out | board: -
-2026-10-25-7193f2b793c0#1/0 complete ok | 9 commands · 14m 29s |  | board: -
-2026-10-25-7193f2b793c0#10/0 complete ok | 7 commands · 1m 24s | preview=Open http://127.0.0.1:5199/ in Preview ; skills=Skills used: architect | board: -
+2026-10-25-7193f2b793c0#1/0 complete ok | 9 commands · 14m 28s |  | board: -
+2026-10-25-7193f2b793c0#10/0 complete ok | 7 commands · 1m 23s | preview=Open http://127.0.0.1:5199/ in Preview ; skills=Skills used: architect | board: -
 2026-10-25-7193f2b793c0#11/0 complete ok | 1 error along the way · 1 file changed +2 −0 · 4 commands · 16m 45s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-25-7193f2b793c0#12/0 complete ok | 1 error along the way · 1 command · 2m 23s | intermediate=1 error along the way | board: -
+2026-10-25-7193f2b793c0#12/0 complete ok | 1 error along the way · 1 command · 2m 22s | intermediate=1 error along the way | board: -
 2026-10-25-7193f2b793c0#13/0 complete ok | 5 commands · 10m 25s |  | board: -
-2026-10-25-7193f2b793c0#13/1 complete ok | 1 error along the way · 1 file changed +7 −2 · 6.4s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-25-7193f2b793c0#14/0 complete ok | 1 error along the way · 4 files changed +7 −2 · 1 command · 17.9s | intermediate=1 error along the way ; changes=4 files changed | board: -
-2026-10-25-7193f2b793c0#14/1 complete ok | 2 files changed +1 −3 · 1 command · 30.9s | changes=2 files changed | board: -
-2026-10-25-7193f2b793c0#15/0 complete RED | 1 file changed +5 −4 · 3 tests failed · 5 commands · 5m 46s | error=3 tests failed: 1000×360 desktop with a draft: the expanded work strip stays in its pane, clear of the composer (3.5s) ; changes=1 file changed | board: failed test 3 toolu_01QeHfkzPXhRtkEH4D5ei53j
-2026-10-25-7193f2b793c0#16/0 complete ok | 1 file changed +6 −0 · 6 commands · 3m 42s | changes=1 file changed | board: -
-2026-10-25-7193f2b793c0#17/0 complete ok | 1 error along the way · 2 files changed +31 −1 · 15 tests passed · 4 commands · 9m 59s | intermediate=1 error along the way ; changes=2 files changed ; tests=15 tests passed | board: passed test 15 toolu_01Pwn37FfT6NH6dhM2NPifLu
-2026-10-25-7193f2b793c0#18/0 complete ok | 1 command · 4.5s |  | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
-2026-10-25-7193f2b793c0#18/1 complete ok | 1 error along the way · 1 command · 10.0s | intermediate=1 error along the way | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
-2026-10-25-7193f2b793c0#18/2 complete ok | 1 error along the way · 1 file changed +6 −0 · 9.3s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
-2026-10-25-7193f2b793c0#18/3 complete ok | 3 files changed +17 −2 · 121 tests passed · 3 commands · 40.5s | unknown=Status unknown ; changes=3 files changed ; tests=121 tests passed | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
+2026-10-25-7193f2b793c0#13/1 complete ok | 1 error along the way · 1 file changed +7 −2 · 6s | intermediate=1 error along the way ; changes=1 file changed | board: -
+2026-10-25-7193f2b793c0#14/0 complete ok | 1 error along the way · 4 files changed +7 −2 · 1 command · 17s | intermediate=1 error along the way ; changes=4 files changed | board: -
+2026-10-25-7193f2b793c0#14/1 complete ok | 2 files changed +1 −3 · 1 command · 30s | changes=2 files changed | board: -
+2026-10-25-7193f2b793c0#15/0 complete RED | 1 file changed +5 −4 · 3 tests failed · 5 commands · 5m 45s | error=3 tests failed: 1000×360 desktop with a draft: the expanded work strip stays in its pane, clear of the composer (3.5s) ; changes=1 file changed | board: failed test 3 toolu_01QeHfkzPXhRtkEH4D5ei53j
+2026-10-25-7193f2b793c0#16/0 complete ok | 1 file changed +6 −0 · 6 commands · 3m 41s | changes=1 file changed | board: -
+2026-10-25-7193f2b793c0#17/0 complete ok | 1 error along the way · 2 files changed +31 −1 · 15 tests passed · 4 commands · 9m 58s | intermediate=1 error along the way ; changes=2 files changed ; tests=15 tests passed | board: passed test 15 toolu_01Pwn37FfT6NH6dhM2NPifLu
+2026-10-25-7193f2b793c0#18/0 complete ok | 1 command · 4s |  | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
+2026-10-25-7193f2b793c0#18/1 complete ok | 1 error along the way · 1 command · 10s | intermediate=1 error along the way | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
+2026-10-25-7193f2b793c0#18/2 complete ok | 1 error along the way · 1 file changed +6 −0 · 9s | intermediate=1 error along the way ; changes=1 file changed | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
+2026-10-25-7193f2b793c0#18/3 complete ok | 3 files changed +17 −2 · 121 tests passed · 3 commands · 40s | unknown=Status unknown ; changes=3 files changed ; tests=121 tests passed | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
 2026-10-25-7193f2b793c0#18/4 complete ok | 1 step · 1m 17s |  | board: passed test 121 toolu_01DZyLm8n1niMu562SWKZ5yF
-2026-10-25-7193f2b793c0#19/0 complete ok | 1 error along the way · 2 commands · 1m 15s | intermediate=1 error along the way | board: -
+2026-10-25-7193f2b793c0#19/0 complete ok | 1 error along the way · 2 commands · 1m 14s | intermediate=1 error along the way | board: -
 2026-10-25-7193f2b793c0#19/1 complete ok | 2 steps · 3m 59s |  | board: -
-2026-10-25-7193f2b793c0#19/3 complete ok | 2 commands · 55.5s | preview=Open http://127.0.0.1:5199/ in Preview | board: -
-2026-10-25-7193f2b793c0#2/0 complete ok | 1 file changed +6 −1 · 4 commands · 49.5s | changes=1 file changed | board: -
+2026-10-25-7193f2b793c0#19/3 complete ok | 2 commands · 55s | preview=Open http://127.0.0.1:5199/ in Preview | board: -
+2026-10-25-7193f2b793c0#2/0 complete ok | 1 file changed +6 −1 · 4 commands · 49s | changes=1 file changed | board: -
 2026-10-25-7193f2b793c0#20/0 complete ok | Read 9 files · 40m 7s |  | board: -
-2026-10-25-7193f2b793c0#21/0 complete ok | tests passed · 1 command · 70m 39s | tests=tests passed | board: passed test toolu_0199HasKVSmZ15F5ekmYEpSm
+2026-10-25-7193f2b793c0#21/0 complete ok | tests passed · 1 command · 1h 10m 38s | tests=tests passed | board: passed test toolu_0199HasKVSmZ15F5ekmYEpSm
 2026-10-25-7193f2b793c0#22/0 complete RED | 1 test failed · 8 commands · 6m 37s | error=1 test failed: ✘ 36 e2e/daily-flows.e2e.ts:467:1 › daily flow c: a host's question survives a cut link, is answered on the device, and the device delete… | board: failed test 1 toolu_01Siwe6aKMkjAEk5duJ3vCP3
-2026-10-25-7193f2b793c0#23/0 complete ok | 4 commands · 21m 25s | unknown=Status unknown | board: running test toolu_01T84LAiaRLfetCPDdyG6vUr
-2026-10-25-7193f2b793c0#24/0 complete ok | 2 files changed +41 −1 · 3 commands · 13m 55s | changes=2 files changed | board: -
-2026-10-25-7193f2b793c0#249/0 complete ok | 1 command · 14.9s |  | board: -
+2026-10-25-7193f2b793c0#23/0 complete ok | 4 commands · 21m 24s | unknown=Status unknown | board: running test toolu_01T84LAiaRLfetCPDdyG6vUr
+2026-10-25-7193f2b793c0#24/0 complete ok | 2 files changed +41 −1 · 3 commands · 13m 54s | changes=2 files changed | board: -
+2026-10-25-7193f2b793c0#249/0 complete ok | 1 command · 14s |  | board: -
 2026-10-25-7193f2b793c0#25/1 interrupted ok | 3 commands · 1m 4s | preview=Open http://127.0.0.1:5199/ in Preview ; skills=Skills used: poteto-mode | board: -
-2026-10-25-7193f2b793c0#25/2 complete ok | Read 2 files · 21.9s |  | board: -
-2026-10-25-7193f2b793c0#3/0 complete ok | 8 commands · 1m 59s | unknown=Status unknown | board: -
-2026-10-25-7193f2b793c0#4/0 complete ok | 7 commands · 56.9s | skills=Skills used: principle-fix-root-causes | board: -
+2026-10-25-7193f2b793c0#25/2 complete ok | Read 2 files · 21s |  | board: -
+2026-10-25-7193f2b793c0#3/0 complete ok | 8 commands · 1m 58s | unknown=Status unknown | board: -
+2026-10-25-7193f2b793c0#4/0 complete ok | 7 commands · 56s | skills=Skills used: principle-fix-root-causes | board: -
 2026-10-25-7193f2b793c0#5/0 complete ok | 1 error along the way · 2 files changed +20 −9 · 35 tests passed · 6 commands · 1m 0s | intermediate=1 error along the way ; changes=2 files changed ; tests=35 tests passed | board: passed test 35 toolu_01AkmfAapMcZttXheb2qwZAd
 2026-10-25-7193f2b793c0#6/0 complete ok | 10 commands · 1m 40s |  | board: -
-2026-10-25-7193f2b793c0#7/0 complete RED | 1 file changed +34 −0 · 1 test failed · 5 commands · 59.6s | error=1 test failed: × tabs store close races and failures > a close whose answer the dropped link lost stays closed without an error once main no longer lists … ; changes=1 file changed | board: failed test 1 toolu_01KghushpFd4iS7tterQ7CtV
+2026-10-25-7193f2b793c0#7/0 complete RED | 1 file changed +34 −0 · 1 test failed · 5 commands · 59s | error=1 test failed: × tabs store close races and failures > a close whose answer the dropped link lost stays closed without an error once main no longer lists … ; changes=1 file changed | board: failed test 1 toolu_01KghushpFd4iS7tterQ7CtV
 2026-10-25-7193f2b793c0#8/0 complete ok | 1 file changed +4 −3 · 44 tests passed · 5 commands · 5m 22s | changes=1 file changed ; tests=44 tests passed | board: passed test 44 toolu_01XMFrsCHVJ7zcF9KbzUXmyK
 2026-10-25-7193f2b793c0#9/0 complete ok | 2 commands · 6m 49s |  | board: -
-2026-10-25-7193f2b793c0#9/2 complete ok | Read 5 files · 1 search · 18.5s | skills=Skills used: poteto-mode, how | board: -
-2026-10-29-32f92168423c#0/0 complete ok | 1 command · 25.6s | skills=Skills used: poteto-mode | board: -
-2026-10-29-32f92168423c#0/1 complete ok | 3 commands · 21.5s |  | board: -
-2026-10-29-32f92168423c#1/0 complete ok | 2 commands · 1m 10s |  | board: -
-2026-10-29-32f92168423c#2/0 complete ok | 1 search · 3.2s |  | board: -
-2026-10-29-32f92168423c#2/1 complete ok | 2 commands · 2m 19s |  | board: -
-2026-10-29-32f92168423c#3/0 complete ok | 8 commands · 1m 33s |  | board: -
-2026-10-29-32f92168423c#4/0 complete ok | 3 files changed +41 −37 · 6 commands · 2m 22s | changes=3 files changed | board: -
-2026-10-29-32f92168423c#4/1 complete ok | 1 file changed +1 −0 · 4.3s | changes=1 file changed | board: -
-2026-10-29-32f92168423c#5/0 failed ok | 1 failed · 2 errors along the way · 1 file changed +24 −3 · 1 test failed · 4 commands · 59.0s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01Xf4YJA3gvvcizz9abZpekq
+2026-10-25-7193f2b793c0#9/2 complete ok | Read 5 files · 1 search · 18s | skills=Skills used: poteto-mode, how | board: -
+2026-10-29-32f92168423c#0/0 complete ok | 1 command · 25s | skills=Skills used: poteto-mode | board: -
+2026-10-29-32f92168423c#0/1 complete ok | 3 commands · 21s |  | board: -
+2026-10-29-32f92168423c#1/0 complete ok | 2 commands · 1m 9s |  | board: -
+2026-10-29-32f92168423c#2/0 complete ok | 1 search · 3s |  | board: -
+2026-10-29-32f92168423c#2/1 complete ok | 2 commands · 2m 18s |  | board: -
+2026-10-29-32f92168423c#3/0 complete ok | 8 commands · 1m 32s |  | board: -
+2026-10-29-32f92168423c#4/0 complete ok | 3 files changed +41 −37 · 6 commands · 2m 21s | changes=3 files changed | board: -
+2026-10-29-32f92168423c#4/1 complete ok | 1 file changed +1 −0 · 4s | changes=1 file changed | board: -
+2026-10-29-32f92168423c#5/0 failed ok | 1 failed · 2 errors along the way · 1 file changed +24 −3 · 1 test failed · 4 commands · 59s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01Xf4YJA3gvvcizz9abZpekq
 2026-10-29-32f92168423c#6/0 complete ok | 2 errors along the way · 2 files changed +33 −16 · 1 test passed · 4 commands · 1m 24s | intermediate=2 errors along the way ; changes=2 files changed ; tests=1 test passed | board: passed test 1 toolu_01AiyQxsxNwvLh6pT2LJwbQB
-2026-10-29-32f92168423c#7/0 interrupted ok | 1 interrupted · 1 test failed · 2 commands · 14.8s | error=1 test failed: × work verdict corpus > holds nothing the redactor would still take out 100ms ; stopped=1 interrupted | board: failed test 1 toolu_01PxG5azDtiVBbsztDyZ2hh7
-2026-10-29-375deab9dac7#0/0 complete ok | 2 commands · 50.1s | skills=Skills used: poteto-mode | board: -
-2026-10-29-375deab9dac7#1/0 interrupted ok | 1 command · 4.5s |  | board: -
-2026-10-29-5aea272834fd#0/0 complete ok | 2 commands · 26.1s | skills=Skills used: momo-formal-verify | board: -
-2026-10-29-5aea272834fd#0/1 complete ok | Read 6 files · 13.5s | skills=Skills used: poteto-mode | board: -
-2026-10-29-5aea272834fd#1/0 complete ok | 1 error along the way · 1 file changed · 4 commands · 8m 34s | intermediate=1 error along the way ; changes=1 file changed | board: -
+2026-10-29-32f92168423c#7/0 interrupted ok | 1 interrupted · 1 test failed · 2 commands · 14s | error=1 test failed: × work verdict corpus > holds nothing the redactor would still take out 100ms ; stopped=1 interrupted | board: failed test 1 toolu_01PxG5azDtiVBbsztDyZ2hh7
+2026-10-29-375deab9dac7#0/0 complete ok | 2 commands · 50s | skills=Skills used: poteto-mode | board: -
+2026-10-29-375deab9dac7#1/0 interrupted ok | 1 command · 4s |  | board: -
+2026-10-29-5aea272834fd#0/0 complete ok | 2 commands · 26s | skills=Skills used: momo-formal-verify | board: -
+2026-10-29-5aea272834fd#0/1 complete ok | Read 6 files · 13s | skills=Skills used: poteto-mode | board: -
+2026-10-29-5aea272834fd#1/0 complete ok | 1 error along the way · 1 file changed · 4 commands · 8m 33s | intermediate=1 error along the way ; changes=1 file changed | board: -
 2026-10-29-5aea272834fd#2/0 interrupted ok | 1 interrupted · 1 error along the way · 1 file changed +28 −28 · 5 commands · 1m 34s | intermediate=1 error along the way ; stopped=1 interrupted ; changes=1 file changed | board: -
-2026-10-29-5e4f7249a066#0/0 interrupted ok | 3 commands · 51.0s | skills=Skills used: momo-formal-verify, poteto-mode | board: -
-2026-10-29-5e4f7249a066#1/0 complete ok | 2 commands · 2m 36s |  | board: -
-2026-10-29-754325f1aca6#0/0 complete ok | 1 command · 1m 2s | skills=Skills used: poteto-mode, momo-formal-verify, turn-resume-verify | board: -
+2026-10-29-5e4f7249a066#0/0 interrupted ok | 3 commands · 50s | skills=Skills used: momo-formal-verify, poteto-mode | board: -
+2026-10-29-5e4f7249a066#1/0 complete ok | 2 commands · 2m 35s |  | board: -
+2026-10-29-754325f1aca6#0/0 complete ok | 1 command · 1m 1s | skills=Skills used: poteto-mode, momo-formal-verify, turn-resume-verify | board: -
 2026-10-29-754325f1aca6#1/0 complete ok | 1 command · 4m 51s |  | board: failed test 1 toolu_01FYsUMXMHKkJeuvcQvkTyAv
-2026-10-29-754325f1aca6#1/1 complete RED | 4 files changed +14 −11 · 1 test failed · 1m 56s | error=1 test failed: ⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯ ; changes=4 files changed | board: failed test 1 toolu_01FYsUMXMHKkJeuvcQvkTyAv
-2026-10-29-754325f1aca6#2/0 complete ok | 1 error along the way · 2 files changed +10 −13 · 1 test passed · 37.8s | intermediate=1 error along the way ; changes=2 files changed ; tests=1 test passed | board: failed test 1 toolu_01UQkYwMth9w7YghZ15yPLsy
-2026-10-29-754325f1aca6#2/1 complete RED | 2 errors along the way · 1 file changed +6 −5 · 1 test failed · 22.1s | error=1 test failed: × random event orders keep formal/turn-resume's properties > holds P1, P2, P4, P5, P8, P9 and P11 at every step, and P3 and P10 once the wo… ; intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01UQkYwMth9w7YghZ15yPLsy
-2026-10-29-754325f1aca6#3/0 complete ok | 1 file changed +6 −2 · 50 tests passed · 2 commands · 55.1s | unknown=Status unknown ; changes=1 file changed ; tests=50 tests passed | board: running test toolu_019jDfF1BrzPX5mRByuLGWYT
-2026-10-29-a1cbf53fcf55#0/0 complete ok | 1 command · 24.1s |  | board: -
-2026-10-29-a1cbf53fcf55#0/1 complete ok | 1 command · 17.1s | skills=Skills used: poteto-mode | board: -
+2026-10-29-754325f1aca6#1/1 complete RED | 4 files changed +14 −11 · 1 test failed · 1m 55s | error=1 test failed: ⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯ ; changes=4 files changed | board: failed test 1 toolu_01FYsUMXMHKkJeuvcQvkTyAv
+2026-10-29-754325f1aca6#2/0 complete ok | 1 error along the way · 2 files changed +10 −13 · 1 test passed · 37s | intermediate=1 error along the way ; changes=2 files changed ; tests=1 test passed | board: failed test 1 toolu_01UQkYwMth9w7YghZ15yPLsy
+2026-10-29-754325f1aca6#2/1 complete RED | 2 errors along the way · 1 file changed +6 −5 · 1 test failed · 22s | error=1 test failed: × random event orders keep formal/turn-resume's properties > holds P1, P2, P4, P5, P8, P9 and P11 at every step, and P3 and P10 once the wo… ; intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01UQkYwMth9w7YghZ15yPLsy
+2026-10-29-754325f1aca6#3/0 complete ok | 1 file changed +6 −2 · 50 tests passed · 2 commands · 55s | unknown=Status unknown ; changes=1 file changed ; tests=50 tests passed | board: running test toolu_019jDfF1BrzPX5mRByuLGWYT
+2026-10-29-a1cbf53fcf55#0/0 complete ok | 1 command · 24s |  | board: -
+2026-10-29-a1cbf53fcf55#0/1 complete ok | 1 command · 17s | skills=Skills used: poteto-mode | board: -
 2026-10-29-a1cbf53fcf55#1/0 complete ok | Read 10 files · 3 searches · 2m 29s | skills=Skills used: how | board: -
-2026-10-29-a1cbf53fcf55#2/0 complete ok | 220 tests passed · 7 commands · 3m 41s | tests=220 tests passed ; skills=Skills used: session-listing-verify | board: passed test 220 toolu_0175w7vGihSQ7mhKq4FsjoEU
+2026-10-29-a1cbf53fcf55#2/0 complete ok | 220 tests passed · 7 commands · 3m 40s | tests=220 tests passed ; skills=Skills used: session-listing-verify | board: passed test 220 toolu_0175w7vGihSQ7mhKq4FsjoEU
 2026-10-29-a1cbf53fcf55#3/0 complete ok | 1 file changed +186 −0 · 8 commands · 3m 44s | changes=1 file changed | board: passed test 2 toolu_018WyNLHWwBRHBhUjauKamWB
-2026-10-29-a1cbf53fcf55#3/1 complete ok | 2 tests passed · 5.4s | tests=2 tests passed | board: passed test 2 toolu_018WyNLHWwBRHBhUjauKamWB
-2026-10-29-a1cbf53fcf55#4/0 complete ok | 1 error along the way · 1 file changed +4 −3 · tests passed · 1 command · 23.0s | intermediate=1 error along the way ; changes=1 file changed ; tests=tests passed | board: passed test toolu_01GtXcbm5bfvbgT9ypSU6g5r
-2026-10-29-c9924658e953#0/0 complete ok | 1 command · 47.5s | skills=Skills used: poteto-mode, momo-formal-verify | board: -
-2026-10-29-c9924658e953#0/1 complete ok | Read 4 files · 30.5s |  | board: -
+2026-10-29-a1cbf53fcf55#3/1 complete ok | 2 tests passed · 5s | tests=2 tests passed | board: passed test 2 toolu_018WyNLHWwBRHBhUjauKamWB
+2026-10-29-a1cbf53fcf55#4/0 complete ok | 1 error along the way · 1 file changed +4 −3 · tests passed · 1 command · 23s | intermediate=1 error along the way ; changes=1 file changed ; tests=tests passed | board: passed test toolu_01GtXcbm5bfvbgT9ypSU6g5r
+2026-10-29-c9924658e953#0/0 complete ok | 1 command · 47s | skills=Skills used: poteto-mode, momo-formal-verify | board: -
+2026-10-29-c9924658e953#0/1 complete ok | Read 4 files · 30s |  | board: -
 2026-10-29-c9924658e953#1/0 complete ok | 3 commands · 4m 3s |  | board: -
-2026-10-29-c9924658e953#2/0 complete ok | 2 commands · 2m 0s |  | board: -
-2026-10-29-c9924658e953#3/0 complete ok | 5 commands · 1m 20s |  | board: -
-2026-10-29-c9924658e953#4/0 complete ok | 5 commands · 2m 18s |  | board: -
-2026-10-29-c9924658e953#5/0 complete ok | Read 1 file · 2.5s |  | board: -
+2026-10-29-c9924658e953#2/0 complete ok | 2 commands · 1m 59s |  | board: -
+2026-10-29-c9924658e953#3/0 complete ok | 5 commands · 1m 19s |  | board: -
+2026-10-29-c9924658e953#4/0 complete ok | 5 commands · 2m 17s |  | board: -
+2026-10-29-c9924658e953#5/0 complete ok | Read 1 file · 2s |  | board: -

@@ -1,11 +1,13 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
+import { formatChatDuration } from "../../../shared/chat/duration";
+import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { githubItemLink } from "../../../shared/session-links";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { agentDesktopCall } from "../../lib/agent-desktop-name";
-import { cx, formatDuration, resultText } from "../../lib/format";
+import { cx, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
@@ -22,6 +24,7 @@ import type { WorkTurn } from "./chat-stream-utils";
 import { LiveStepPeek } from "./LiveStepPeek";
 import { LiveTurnMeter, OutputMeter } from "./TurnOutputMeter";
 import { revealStep, type StepReveal, StepRevealContext } from "./work/reveal-step";
+import { durationUnits, runSentenceWords } from "./work/run-sentence-words";
 import { useRunOutcome, useRunStores, useTurnScope } from "./work/use-work-run";
 import { type WorkFact, WorkMetrics } from "./work/WorkFacts";
 import { type GroupAgent, isInterruptedError, resolveWorkGroup } from "./work/WorkStatus";
@@ -298,11 +301,32 @@ export function ExecutionGroup({
 					? t("chat.process.statusWorking", { total: totalSteps, plural })
 					: facts.join(" · ");
 	const spanMs = clock.spanMs || toolSpanMs;
-	const duration = state !== "running" && spanMs > 0 ? formatDuration(spanMs) : null;
+	// Orca's turn status (`NativeChatWorkingStatus`): a settled run reads "Worked for 1m 3s", "Interrupted after …" or
+	// "Failed after …", in Orca's duration words.
+	const duration =
+		state !== "running" && spanMs > 0 ? formatChatDuration(Math.max(1, spanMs / 1000), durationUnits(t)) : null;
+	const turnStatus = duration
+		? t(
+				state === "failed"
+					? "chat.work.failedAfter"
+					: state === "interrupted"
+						? "chat.work.interruptedAfter"
+						: "chat.work.workedFor",
+				{ duration },
+			)
+		: undefined;
+	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count.
+	const runSentence = toolRunSentence(
+		groupEntries.flatMap(([, entry]) => (isSkippedWork(entry) ? [] : [entry.toolName])),
+		{ live: state === "running" },
+		runSentenceWords(t),
+	);
 	// A running card says its step count; a finished one that produced nothing (only desktop steps, reads and searches)
 	// says what it did instead, so its head is not an empty "7 steps".
 	const shownParts =
-		state !== "running" && readFacts.length ? readFacts : [t("chat.work.stepCount", { total: totalSteps, plural })];
+		state !== "running" && readFacts.length
+			? readFacts
+			: [runSentence ?? t("chat.work.stepCount", { total: totalSteps, plural })];
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
 	const error = state === "running" ? undefined : verdict.error;
 	const previewUrl =
@@ -327,8 +351,10 @@ export function ExecutionGroup({
 			: mark === "pending"
 				? t("chat.work.todosRemain")
 				: state === "failed" || state === "interrupted"
-					? t(`chat.work.${state}`)
-					: finishedHeadline({ goal, todo });
+					? (turnStatus ?? t(`chat.work.${state}`))
+					: (finishedHeadline({ goal, todo }) ?? turnStatus);
+	// The head shows the time once: in the headline when it is the turn status, else at the toggle's start.
+	const toggleDuration = headline === turnStatus ? null : duration;
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
 	// Skills in the order the run met them: the prompt that began it, skills injected into it, then the ones it read.
@@ -358,9 +384,9 @@ export function ExecutionGroup({
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
 			    (the button's label still reads every one) instead of cutting each one mid-word. */}
 			<span className="omp-summary-line">
-				{duration ? (
+				{toggleDuration ? (
 					<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
-						{duration}
+						{toggleDuration}
 					</span>
 				) : null}
 				{shownParts.length ? (
