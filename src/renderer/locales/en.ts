@@ -2721,6 +2721,7 @@ export const en: Record<string, string> = {
 	"approval.tier.write": "write",
 	"approval.tier.exec": "exec",
 	"approval.noArgs": "No arguments to preview.",
+	"approval.details": "Details",
 	"approval.waitedFor": "Waiting {time}",
 	"approval.deny": "Deny",
 	"approval.approve": "Approve",

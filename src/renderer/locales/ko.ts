@@ -2713,6 +2713,7 @@ export const ko: Record<string, string> = {
 	"approval.tier.write": "쓰기",
 	"approval.tier.exec": "실행",
 	"approval.noArgs": "미리 볼 인수가 없어요.",
+	"approval.details": "자세히",
 	"approval.waitedFor": "{time}째 기다리는 중",
 	"approval.deny": "거부",
 	"approval.approve": "승인",

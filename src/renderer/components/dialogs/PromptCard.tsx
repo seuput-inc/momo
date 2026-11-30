@@ -150,6 +150,15 @@ export function PromptCard({
 			onCancel();
 			return;
 		}
+		// Held on the card, the first Tab reaches the default answer, not the header's buttons (Orca's approval card).
+		if (event.key === "Tab" && !event.shiftKey && event.target === event.currentTarget) {
+			const answer = event.currentTarget.querySelector<HTMLElement>("[data-prompt-default]");
+			if (answer) {
+				event.preventDefault();
+				answer.focus();
+				return;
+			}
+		}
 		if (!onDigit || isTextField(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
 		if (/^[1-9]$/.test(event.key)) {
 			event.preventDefault();

@@ -343,6 +343,14 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			"src/shared/native-chat/input/questions/native-chat-question-auto-advance.ts",
 		],
 	],
+	[
+		"src/renderer/components/dialogs/ApprovalDialog.tsx, PromptCard.tsx and common/ChoiceList.tsx (the approval card's default answer reached by the first Tab; its arguments three lines with Details)",
+		[
+			`${ORCA_NC}/prompts/NativeChatApprovalCard.tsx`,
+			`${ORCA_NC}/prompts/NativeChatApprovalOption.tsx`,
+			`${ORCA_NC}/prompts/use-native-chat-approval-quiet-detail.ts`,
+		],
+	],
 ];
 
 const MIT_TEXT = [

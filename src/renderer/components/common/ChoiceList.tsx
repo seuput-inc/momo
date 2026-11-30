@@ -10,7 +10,8 @@
  *
  * Keys: ↑/↓ move focus over the enabled rows and wrap at the ends (a disabled row is skipped); Enter and Space press
  * the focused row. Number keys belong to the surface around the list, because they answer from anywhere in it but a
- * text field: `PromptCard`'s `onDigit` picks row n. Rows carry `data-choice` (their key) under `data-choice-list`.
+ * text field: `PromptCard`'s `onDigit` picks row n. Rows carry `data-choice` (their key) under `data-choice-list`; a
+ * `primary` row is the default answer (`data-prompt-default`, filled number), which the card's first Tab reaches.
  * On a touch screen no key exists to press, so no number is drawn: an `action` row starts at its label, and a choosing
  * row keeps its box, with a ✓ in it while checked, so the check is never colour alone.
  */
@@ -27,6 +28,8 @@ export interface ChoiceListOption {
 	/** Shown after the label (e.g. a "Recommended" badge). */
 	aside?: ReactNode;
 	tone?: "default" | "danger";
+	/** The card's default answer: the first Tab from the card reaches it (`data-prompt-default`), and its number is filled. */
+	primary?: boolean;
 	/** Unavailable right now (e.g. a field it needs is empty); arrows skip it. */
 	disabled?: boolean;
 }
@@ -72,6 +75,7 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 									: "border-(--sc-border-subtle) bg-(--sc-surface-1) enabled:hover:border-(--sc-border) enabled:hover:bg-(--sc-hover) focus-visible:bg-(--sc-hover)",
 						)}
 						data-choice={choice.key}
+						data-prompt-default={choice.primary ? "" : undefined}
 						disabled={choice.disabled}
 						key={choice.key}
 						onClick={() => onChoose(choice.key, index)}
@@ -84,7 +88,7 @@ export function ChoiceList({ choices, onChoose, selected, mode = "action", label
 								aria-hidden
 								className={cx(
 									"mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-(--sc-radius-sm) border font-mono text-sc-xs font-medium tabular-nums transition-colors duration-(--sc-duration-fast)",
-									checked
+									checked || (choice.primary && mode === "action")
 										? "border-(--sc-accent) bg-(--sc-accent) text-(--sc-accent-fg)"
 										: "border-(--sc-border) bg-(--sc-elevated) text-(--sc-text-muted)",
 								)}

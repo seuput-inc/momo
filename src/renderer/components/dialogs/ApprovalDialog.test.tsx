@@ -35,17 +35,20 @@ afterEach(async () => {
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 });
 
-function request(options: string[]): ApprovalSelect {
+function request(options: string[], title = "Allow tool: read\n~/project/src/notes.txt"): ApprovalSelect {
 	return {
 		type: "extension_ui_request",
 		id: "a1",
 		method: "select",
-		title: "Allow tool: read\n~/project/src/notes.txt",
+		title,
 		options,
 	};
 }
 
-async function mount(options: string[] | ApprovalSelect): Promise<(response: ApprovalResponse) => void> {
+async function mount(
+	options: string[] | ApprovalSelect,
+	title?: string,
+): Promise<(response: ApprovalResponse) => void> {
 	const onRespond = vi.fn<(response: ApprovalResponse) => void>();
 	const host = document.createElement("div");
 	document.body.appendChild(host);
@@ -58,7 +61,7 @@ async function mount(options: string[] | ApprovalSelect): Promise<(response: App
 					arrivedAt={undefined}
 					onRespond={onRespond}
 					remaining={null}
-					request={Array.isArray(options) ? request(options) : options}
+					request={Array.isArray(options) ? request(options, title) : options}
 				/>
 			</I18nProvider>,
 		);
@@ -146,5 +149,47 @@ describe("ApprovalDialog for a CLI tab's approval", () => {
 			)?.click();
 		});
 		expect(onRespond).toHaveBeenLastCalledWith({ value: "Approve command for this session" });
+	});
+});
+
+describe("ApprovalDialog as Orca's approval card", () => {
+	it("makes this call's approval the default answer, which the first Tab from the card reaches", async () => {
+		await mount([
+			"Approve Directory: ~/project/src",
+			"Approve File",
+			"Always Approve Directory: ~/project/src",
+			"Always Approve File",
+			"Approve Once",
+			"Approve read for this session",
+			"Deny",
+		]);
+		const answer = document.body.querySelector("[data-prompt-default]") as HTMLButtonElement | null;
+		expect(answer?.getAttribute("data-choice")).toBe("Approve Once");
+		expect(document.body.querySelectorAll("[data-prompt-default]")).toHaveLength(1);
+		const focus = vi.fn();
+		if (answer) answer.focus = focus;
+		const card = document.body.querySelector("[data-prompt-card]") as HTMLElement | null;
+		await act(async () => {
+			const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "Tab" });
+			card?.dispatchEvent(event);
+		});
+		expect(focus).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows the arguments three lines at a time, with Details to open the rest", async () => {
+		await mount(["Approve", "Deny"], "Allow tool: bash\none\ntwo\nthree\nfour\nfive");
+		const args = document.body.querySelector("[data-approval-args]");
+		const details = document.body.querySelector("[data-approval-details]") as HTMLButtonElement | null;
+		expect(args?.getAttribute("data-approval-args")).toBe("clamped");
+		expect(details?.getAttribute("aria-expanded")).toBe("false");
+		expect(details?.textContent).toContain(translate("approval.details"));
+		await act(async () => details?.click());
+		expect(args?.getAttribute("data-approval-args")).toBe("open");
+		expect(details?.getAttribute("aria-expanded")).toBe("true");
+	});
+
+	it("draws no Details for arguments that fit their three lines", async () => {
+		await mount(["Approve", "Deny"]);
+		expect(document.body.querySelector("[data-approval-details]")).toBeNull();
 	});
 });
