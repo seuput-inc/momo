@@ -1182,11 +1182,16 @@ impl AgentControl {
             self.arrive(&to);
         }
         // A session a bot's item links says how its work ended: the item's Activity shows it.
+        // Keyed by the report's id, so a report resent after a quit (the receiver may or may not have kept it, this
+        // launch's mailbox remembers nothing) adds its item event exactly once.
         if to_parent
-            && matches!(outcome, Posted::Delivered | Posted::Queued)
+            && matches!(
+                outcome,
+                Posted::Delivered | Posted::Queued | Posted::Duplicate
+            )
             && (kind_name == "done" || kind_name == "blocked")
         {
-            self.item_worker_report(caller, kind_name, &args.text)?;
+            self.item_worker_report(caller, kind_name, &args.text, &mail.id)?;
         }
         if let Some(parent) = &parent {
             self.host.review_changed(parent);

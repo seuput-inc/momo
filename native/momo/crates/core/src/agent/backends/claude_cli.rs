@@ -81,9 +81,9 @@ pub fn build_claude_command(
     args.push("--permission-mode".to_owned());
     args.push(claude_permission_mode(spec.approval_mode).to_owned());
 
-    if let Some(system_prompt) = spec
-        .system_prompt
-        .as_deref()
+    if let Some(system_prompt) = turn
+        .and_then(|input| input.system_prompt.as_deref())
+        .or(spec.system_prompt.as_deref())
         .filter(|prompt| !prompt.is_empty())
     {
         args.push("--append-system-prompt".to_owned());
@@ -813,6 +813,23 @@ mod tests {
                 "12",
             ]
         );
+    }
+
+    #[test]
+    fn a_turns_instructions_go_in_the_system_channel_never_in_the_prompt() {
+        let mut spec = SessionSpec::new("tab-claude", "/repo");
+        spec.system_prompt = Some("Be concise.".to_owned());
+        let mut turn = TurnInput::text("/review hello");
+        turn.system_prompt = Some("<momo-bot>rules</momo-bot>".to_owned());
+        let cmd = build_claude_command(PathBuf::from("claude"), &spec, Some(&turn), None, false);
+        let at = cmd
+            .args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .unwrap();
+        assert_eq!(cmd.args[at + 1], "<momo-bot>rules</momo-bot>");
+        assert!(!cmd.args.iter().any(|arg| arg.contains("/review")));
+        assert_eq!(turn.prompt, "/review hello");
     }
 
     #[tokio::test]

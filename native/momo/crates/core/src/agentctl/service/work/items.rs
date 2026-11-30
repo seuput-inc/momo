@@ -883,7 +883,13 @@ impl AgentControl {
     }
 
     /// A session an item links reported to its opener that it is done or blocked: the item's Activity says so.
-    pub(crate) fn item_worker_report(&self, caller: &ControlTab, kind: &str, text: &str) -> R<()> {
+    pub(crate) fn item_worker_report(
+        &self,
+        caller: &ControlTab,
+        kind: &str,
+        text: &str,
+        report: &str,
+    ) -> R<()> {
         let path = caller.session_path.clone().filter(|path| !path.is_empty());
         let mut targets = vec![caller.tab_id.as_str()];
         if let Some(path) = path.as_deref() {
@@ -906,6 +912,14 @@ impl AgentControl {
         let link = path.unwrap_or_else(|| caller.tab_id.clone());
         let mut changed = false;
         let result = ids.into_iter().try_for_each(|id| {
+            // The same report once: an item that holds its event already is left as it is.
+            if store.get(&id).is_some_and(|item| {
+                item.events
+                    .iter()
+                    .any(|event| event.kind == "worker" && event.report.as_deref() == Some(report))
+            }) {
+                return Ok(());
+            }
             let updated = store.change(&id, |item| {
                 let event = item.event(
                     &at,
@@ -915,6 +929,7 @@ impl AgentControl {
                 );
                 event.link = Some(link.clone());
                 event.state = Some(kind.to_owned());
+                event.report = Some(report.to_owned());
                 item.version += 1;
                 item.updated_at = at.clone();
                 item.touched = now;

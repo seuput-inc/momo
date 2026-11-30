@@ -180,6 +180,13 @@ describe("what a bot chat tells the core's memory journal", () => {
 			text: "",
 			from: "Sender",
 		});
+		// Quoted lines and pasted blocks are not the owner's typed words.
+		expect(
+			lastTurn([
+				owner("> staging endpoint retired\nkeep <pasted_content id=1>old notes</pasted_content> this"),
+				said("ok"),
+			]),
+		).toEqual({ owner: true, text: "keep\nthis" });
 		// A turn still waiting for its answer is not the last answered one.
 		expect(lastTurn([owner("first"), said("ok"), mail])).toEqual({ owner: true, text: "first" });
 		expect(chatFacts([owner("first"), said("ok")], undefined, false).lastTurn).toEqual({

@@ -2264,8 +2264,7 @@ impl Lane {
                 let pid = started.session.pid();
                 let capabilities = started.session.capabilities().clone();
                 let backend = started.session.backend();
-                if let Some(handle) = started.session.resume_handle().cloned() {
-                    let mut handle = self.agent.adopt_handle(handle, None);
+                if let Some(mut handle) = started.session.resume_handle().cloned() {
                     if let Some(acct) = &self.agent.account_id {
                         handle.set_account_id(acct.clone());
                     }
@@ -2431,7 +2430,6 @@ impl Lane {
                         .streaming
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        let handle = self.agent.adopt_handle(handle, turn_gen);
                         let native_id = handle.native_id.clone();
                         self.agent.resume_handle = Some(handle.clone());
                         self.set_tab_session(Some(native_id), false);
@@ -2443,7 +2441,6 @@ impl Lane {
                         .streaming
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        let handle = self.agent.adopt_handle(handle, turn_gen);
                         let native_id = handle.native_id.clone();
                         self.agent.resume_handle = Some(handle.clone());
                         self.set_tab_session(Some(native_id), false);
@@ -2486,7 +2483,6 @@ impl Lane {
             Ok(hibernated) => {
                 self.agent.active = None;
                 if let Some(handle) = hibernated.handle {
-                    let handle = self.agent.adopt_handle(handle, None);
                     let native_id = handle.native_id.clone();
                     self.agent.resume_handle = Some(handle.clone());
                     self.set_tab_session(Some(native_id), false);

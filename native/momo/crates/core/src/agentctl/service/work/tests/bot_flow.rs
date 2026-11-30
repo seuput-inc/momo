@@ -225,3 +225,106 @@ async fn a_bot_hands_one_item_to_one_worker_and_keeps_the_single_result_across_a
     assert_eq!(context["items"][0]["number"], 1);
     assert_eq!(context["items"][0]["title"], "Build the tool");
 }
+
+#[tokio::test]
+async fn one_report_id_is_one_item_result_whatever_the_receiver_remembers() {
+    let root = Scratch::new();
+    let files = flow_files(&root);
+    let receiver = Receiver::default();
+    // A receiver that says what `remembers` holds: kept (`duplicate`) or new each time.
+    let remembers = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held = remembers.clone();
+    let fresh = move |method: &str, args: &Value| -> Option<Value> {
+        (method == "mail").then(|| json!({ "duplicate": held.load(std::sync::atomic::Ordering::SeqCst), "journaled": true, "itemSession": args["details"]["itemSession"] }))
+    };
+    let opener = worker_main(receiver.clone());
+    let (control, _, bot) = ada_in(&root, &files, Mails::default(), move |method, args| {
+        fresh(method, args).or_else(|| opener(method, args))
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let folder = control.bot_named("Ada").unwrap().folder;
+    assert!(
+        !control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({ "action": "add", "title": "Build" }),
+                None
+            )
+            .await
+            .is_error
+    );
+    let item = control
+        .items()
+        .find(&bot, "#1")
+        .unwrap()
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        !control
+            .run(
+                "bot1",
+                "momo_session_open",
+                json!({ "item": item, "worktree": false, "message": "go" }),
+                None
+            )
+            .await
+            .is_error
+    );
+    crate::ports::apply_state(control.host.port(), 1, &opened_world(&folder).to_string()).unwrap();
+    let report = json!({ "kind": "done", "text": "Built.", "id": "r-9" });
+    // The item store refuses the write after the receiver took the report (a quit before the item event).
+    control.items().set_fail_writes(true).unwrap();
+    let cut = control
+        .run("work1", "momo_report", report.clone(), None)
+        .await;
+    assert!(cut.is_error, "{}", cut.text);
+    control.items().set_fail_writes(false).unwrap();
+    let results = |control: &AgentControl| {
+        control
+            .items()
+            .get(&item)
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| event.kind == "worker")
+            .count()
+    };
+    assert_eq!(results(&control), 0);
+    // Sent again: a receiver that kept it answers duplicate, and the item still gets its result.
+    remembers.store(true, std::sync::atomic::Ordering::SeqCst);
+    let kept = control
+        .run(
+            "work1",
+            "momo_report",
+            report.clone(),
+            Some(CallId {
+                id: "again-0".into(),
+                resent: false,
+                local_session: None,
+            }),
+        )
+        .await;
+    assert!(!kept.is_error, "{}", kept.text);
+    assert_eq!(results(&control), 1);
+    // Sent again under new calls, through a receiver that says new each time: still one result.
+    remembers.store(false, std::sync::atomic::Ordering::SeqCst);
+    for call in ["again-1", "again-2"] {
+        let sent = control
+            .run(
+                "work1",
+                "momo_report",
+                report.clone(),
+                Some(CallId {
+                    id: call.into(),
+                    resent: false,
+                    local_session: None,
+                }),
+            )
+            .await;
+        assert!(!sent.is_error, "{}", sent.text);
+    }
+    assert_eq!(results(&control), 1);
+}

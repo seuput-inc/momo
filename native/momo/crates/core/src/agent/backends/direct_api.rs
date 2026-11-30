@@ -1889,9 +1889,18 @@ impl AgentAdapter for DirectApiAdapter {
                     .or(runtime.spec.sub_provider.as_deref())
                     .map(str::to_owned),
             };
+            // This turn's standing instructions go in the request's own system field, never into the history.
+            let turn_spec = std::sync::Arc::new(match input.system_prompt.as_deref() {
+                Some(system) => {
+                    let mut spec = runtime.spec.clone();
+                    spec.system_prompt = Some(system.to_owned());
+                    spec
+                }
+                None => runtime.spec.clone(),
+            });
             let initial_req = build_http_request_with_sub_provider(
                 provider,
-                &runtime.spec,
+                &turn_spec,
                 &messages,
                 &tools,
                 api_key.as_deref(),
@@ -1925,7 +1934,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 .clone();
                             match build_http_request_with_sub_provider(
                                 provider,
-                                &runtime_bg.spec,
+                                &turn_spec,
                                 &snapshot,
                                 &tools,
                                 api_key.as_deref(),

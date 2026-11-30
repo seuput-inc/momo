@@ -33,6 +33,82 @@ fn write(path: &Path, bytes: &[u8]) -> R<()> {
     }
 }
 
+/// `rel` (`/`-separated) inside `folder`, refused when any part of it below the folder is a link (what a bot's files
+/// reach stays inside its folder) or an existing last part is no regular file.
+pub(super) fn inside(folder: &Path, rel: &str) -> R<PathBuf> {
+    let mut path = folder.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (at, part) in parts.iter().enumerate() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return fail(format!(
+                    "{rel} goes through a link; Momo changes no file outside the bot's folder."
+                ));
+            }
+            Ok(meta) if at + 1 == parts.len() && !meta.file_type().is_file() => {
+                return fail(format!("{rel} is not a regular file."));
+            }
+            Ok(meta) if at + 1 < parts.len() && !meta.is_dir() => {
+                return fail(format!("{rel} is not inside a folder."));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return fail(format!("Could not read {rel}: {error}")),
+        }
+    }
+    Ok(folder.join(rel))
+}
+
+/// `rel` of the bot's folder as text: None only when it does not exist. Any other failure (unreadable, not UTF-8,
+/// over `FILE_MAX`, through a link) is an error, so nothing is written over a file that could not be read.
+pub(super) fn read_text(folder: &Path, rel: &str) -> R<Option<String>> {
+    let path = inside(folder, rel)?;
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.len() > FILE_MAX => fail(format!("{rel} is over {FILE_MAX} bytes.")),
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .or_else(|_| fail(format!("{rel} is not UTF-8 text; Momo leaves it as it is."))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => fail(format!("Could not read {rel}: {error}")),
+    }
+}
+
+/// The permission bits `path` has now, to keep on its replacement; None for a new file.
+fn mode_of(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Replaces `rel` of the bot's folder with `next` only while it still holds `expected` (None: while it does not
+/// exist), checked again right before the rename, keeping its permission bits (Orca's `replaceText`). Whether it was
+/// written; false when it changed meanwhile.
+pub(super) fn replace_text(
+    folder: &Path,
+    rel: &str,
+    expected: Option<&str>,
+    next: &str,
+) -> R<bool> {
+    let path = inside(folder, rel)?;
+    if read_text(folder, rel)?.as_deref() != expected {
+        return Ok(false);
+    }
+    let mode = mode_of(&path).or_else(|| mode_of(&folder.join("MEMORY.md")));
+    let still = || matches!(read_text(folder, rel), Ok(now) if now.as_deref() == expected);
+    write_atomic_if(&path, next.as_bytes(), mode, 0o777, &still)
+        .or_else(|fault| fail(format!("Could not write {rel}: {}", fault.message)))
+}
+
 fn mtime_ms(path: &Path) -> f64 {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -209,7 +285,8 @@ fn md_files(dir: &Path) -> Vec<String> {
 /// `{changed: true, content, mtimeMs}` and keeps what is on disk (Orca's "file changed on disk"), unless `force`.
 pub fn file_request(folder: &Path, request: &Value) -> R<Value> {
     let file = request.get("file").and_then(Value::as_str).unwrap_or("");
-    let path = bot_file(folder, file)?;
+    bot_file(folder, file)?;
+    let path = inside(folder, file)?;
     let read = |path: &Path| -> Value {
         let content = std::fs::read(path).ok().map(|bytes| {
             let cut = &bytes[..bytes.len().min(FILE_MAX)];
@@ -244,7 +321,10 @@ pub fn file_request(folder: &Path, request: &Value) -> R<Value> {
         now["changed"] = json!(true);
         return Ok(now);
     }
-    write(&path, content.as_bytes())?;
+    // The file keeps its permission bits (a 0600 MEMORY.md stays 0600).
+    let mode = mode_of(&path);
+    write_atomic_if(&path, content.as_bytes(), mode, 0o777, &|| true)
+        .or_else(|fault| fail(format!("Could not write {file}: {}", fault.message)))?;
     Ok(read(&path))
 }
 

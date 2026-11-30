@@ -1,6 +1,7 @@
-//! A bot's memory kept by code (`work/bot_memory.rs`): the journal and where each line came from, a tidy-up applied
-//! by the core, the re-add guard against an older chat and the owner's own restore, and a restart in the middle of a
-//! tidy-up.
+//! A bot's memory kept by code (`work/bot_memory.rs`), each case from the wave-1 review's repro: the journal and
+//! where each line came from, masked; a tidy-up applied by the core with Orca's checks; the re-add guard against an
+//! older chat and the owner's own restore; a quit in the middle of a tidy-up; concurrent edits, unreadable and linked
+//! files, permission bits, several writers and a guard that could not write.
 
 use super::*;
 
@@ -49,22 +50,27 @@ fn show(control: &AgentControl, folder: &str, version: u64, runs: [u64; 2]) {
     .unwrap();
 }
 
-fn memory(folder: &str) -> String {
-    std::fs::read_to_string(Path::new(folder).join("MEMORY.md")).unwrap()
+fn read(folder: &str, rel: &str) -> String {
+    std::fs::read_to_string(Path::new(folder).join(rel)).unwrap_or_default()
 }
 
-fn archive(folder: &str) -> String {
-    std::fs::read_to_string(Path::new(folder).join("memory/archive.md")).unwrap_or_default()
+fn write(folder: &str, rel: &str, text: &str) {
+    let path = Path::new(folder).join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
 }
 
-fn history(control: &AgentControl, bot: &str) -> Vec<Value> {
-    control
-        .items()
-        .memory_history(bot, 0.0)
+/// The history oldest first, as the owner's journal reads it.
+async fn history(control: &AgentControl, bot: &str) -> Vec<Value> {
+    let mut rows = control
+        .bots_command(json!({ "action": "memoryHistory", "id": bot }))
+        .await
+        .unwrap()["history"]
+        .as_array()
         .unwrap()
-        .into_iter()
-        .map(|row| serde_json::to_value(row).unwrap())
-        .collect()
+        .clone();
+    rows.reverse();
+    rows
 }
 
 async fn owner_writes(control: &AgentControl, bot: &str, text: &str) {
@@ -89,196 +95,459 @@ async fn tidy(
         .await
 }
 
-const STAGING: &str = "- Staging is at old-host";
+/// Drops `control` once no background pass still holds it, as a quit does (its items store is let go).
+async fn quit(control: AgentControl) {
+    for _ in 0..10_000 {
+        if Arc::strong_count(&control.0) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(control);
+}
+
+const STAGING: &str = "- 2026-11-01 Staging is at old-host";
+
+async fn ada_with_memory(
+    root: &Scratch,
+    turns: &Turns,
+    text: &str,
+) -> (AgentControl, String, String) {
+    let (control, _, bot) =
+        ada_in(root, &kept_files(root), Mails::default(), turns_main(turns)).await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    show(&control, &folder, 1, [0, 0]);
+    owner_writes(&control, &bot, text).await;
+    (control, bot, folder)
+}
 
 #[tokio::test]
 async fn a_tidied_line_an_older_chat_writes_back_is_kept_out_unless_the_owner_asks_for_it() {
     let root = Scratch::new();
     let turns = Turns::default();
-    let (control, _, bot) = ada_in(
-        &root,
-        &kept_files(&root),
-        Mails::default(),
-        turns_main(&turns),
-    )
-    .await;
-    let folder = control.bot_named("Ada").unwrap().folder;
-    show(&control, &folder, 1, [0, 0]);
-
-    // The owner's memory, with a repeated line.
     let start = format!(
-        "{STAGING}\n- Deploys go out on Fridays\n- Deploys go out on Fridays\n- Tea at 3\n"
+        "{STAGING}\n- 2026-11-02 Deploys go out on Fridays\n- 2026-11-03 Tea at 3\n- 2026-11-04 The repo is o/r\n"
     );
-    owner_writes(&control, &bot, &start).await;
+    let (control, bot, folder) = ada_with_memory(&root, &turns, &start).await;
 
-    // The upkeep run asks for one archive; the core writes everything and merges the repeat itself.
     let tidied = tidy(&control, json!([{ "op": "archive", "line": STAGING }])).await;
     assert!(!tidied.is_error, "{}", tidied.text);
-    assert_eq!(memory(&folder), "- Deploys go out on Fridays\n- Tea at 3\n");
-    assert!(archive(&folder).contains(&format!("{STAGING} · archived ")));
+    assert!(!read(&folder, "MEMORY.md").contains("Staging"));
+    assert!(read(&folder, "memory/archive.md").contains(&format!("{STAGING} · archived ")));
     // What a tidy-up keeps is its history row, as Orca keeps it: no copy of MEMORY.md, no dated file.
     assert!(!Path::new(&folder).join("memory/history").exists());
-    let rows = history(&control, &bot);
-    let tidied = rows.iter().find(|row| row["by"]["kind"] == "tidy").unwrap();
-    let notes: Vec<&str> = tidied["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        notes.contains(&format!("Archived: {STAGING}").as_str()),
-        "{notes:?}"
-    );
-    assert!(
-        notes.contains(&"Merged: - Deploys go out on Fridays (repeated)"),
-        "{notes:?}"
-    );
-    assert_eq!(tidied["removed"][0], STAGING);
-    assert_eq!(tidied["anchors"][0], "", "it was the first line");
-    assert!(
-        tidy(
-            &control,
-            json!([{ "op": "archive", "line": "- not there" }])
-        )
-        .await
-        .is_error
-    );
+    let rows = history(&control, &bot).await;
+    let tidy_row = rows.iter().find(|row| row["by"]["kind"] == "tidy").unwrap();
+    assert_eq!(tidy_row["removed"], json!([STAGING]));
+    assert_eq!(tidy_row["anchors"], json!([""]), "it was the first line");
+    assert_eq!(tidy_row["notes"], json!([format!("Archived: {STAGING}")]));
 
-    // An older chat rewrites MEMORY.md from what it read before the tidy-up, on a message from another session.
-    std::fs::write(
-        Path::new(&folder).join("MEMORY.md"),
-        format!(
-            "{STAGING}\n- Deploys go out on Fridays\n- Tea at 3\n- The CI runner is macos-15\n"
-        ),
-    )
-    .unwrap();
+    // An older chat rewrites MEMORY.md from what it read before, on another session's message.
+    write(
+        &folder,
+        "MEMORY.md",
+        &format!("{start}- 2026-11-05 The CI runner is macos-15\n"),
+    );
     turns.lock().unwrap().insert(
         "old1".into(),
         json!({ "owner": false, "text": "", "from": "Sender" }),
     );
     show(&control, &folder, 2, [0, 1]);
     control.bots_tick().await;
+    let memory = read(&folder, "MEMORY.md");
+    assert!(!memory.contains("Staging"), "kept out: {memory}");
+    assert!(memory.contains("macos-15"), "the new line stays: {memory}");
     assert_eq!(
-        memory(&folder),
-        "- Deploys go out on Fridays\n- Tea at 3\n- The CI runner is macos-15\n",
-        "the moved line is kept out, the new one stays"
+        read(&folder, "memory/archive.md")
+            .matches("Staging is at old-host")
+            .count(),
+        1,
+        "filed once"
     );
-    assert!(archive(&folder).contains(&format!("{STAGING} · kept out ")));
-    let rows = history(&control, &bot);
-    let chat = rows.iter().find(|row| row["by"]["kind"] == "chat").unwrap();
+    let rows = history(&control, &bot).await;
+    let chat = rows
+        .iter()
+        .rev()
+        .find(|row| row["by"]["kind"] == "chat")
+        .unwrap();
     assert_eq!(chat["by"]["session"], "/s/old.jsonl");
     assert_eq!(chat["by"]["source"], "Sender");
-    assert_eq!(
-        chat["added"],
-        json!([STAGING, "- The CI runner is macos-15"])
-    );
     let guard = rows
         .iter()
+        .rev()
         .find(|row| row["by"]["kind"] == "guard")
         .unwrap();
     assert_eq!(guard["removed"], json!([STAGING]));
 
     // The owner asks for it back in the home chat, in their own words: it stays.
-    std::fs::write(
-        Path::new(&folder).join("MEMORY.md"),
-        format!("{}{STAGING}\n", memory(&folder)),
-    )
-    .unwrap();
+    write(
+        &folder,
+        "MEMORY.md",
+        &format!("{}{STAGING}\n", read(&folder, "MEMORY.md")),
+    );
     turns.lock().unwrap().insert(
         "bot1".into(),
         json!({ "owner": true, "text": "Remember again that staging is at old-host, we moved back." }),
     );
     show(&control, &folder, 3, [1, 1]);
     control.bots_tick().await;
-    assert!(
-        memory(&folder).ends_with(&format!("{STAGING}\n")),
-        "{}",
-        memory(&folder)
-    );
-    let rows = history(&control, &bot);
-    let restored = rows.last().unwrap();
+    assert!(read(&folder, "MEMORY.md").ends_with(&format!("{STAGING}\n")));
+    let restored = history(&control, &bot).await.pop().unwrap();
     assert_eq!(restored["by"]["kind"], "chat");
-    assert_eq!(restored["by"]["session"], "/s/bot.jsonl");
-    assert!(
-        restored["by"].get("source").is_none(),
-        "the owner's own words: {restored}"
-    );
-    assert_eq!(restored["added"], json!([STAGING]));
+    assert!(restored["by"].get("source").is_none(), "{restored}");
+}
 
-    // Another tidy-up moves it again; the owner puts it back on the Bots page (an Undo): never guarded.
+#[tokio::test]
+async fn several_chats_ending_together_get_no_owner_exception_and_a_deleted_file_is_a_change() {
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = format!("{STAGING}\n- 2026-11-02 b\n- 2026-11-03 c\n- 2026-11-04 d\n");
+    let (control, bot, folder) = ada_with_memory(&root, &turns, &start).await;
     assert!(
         !tidy(&control, json!([{ "op": "archive", "line": STAGING }]))
             .await
             .is_error
     );
-    let mut undone = memory(&folder);
-    undone.push_str(STAGING);
-    undone.push('\n');
-    owner_writes(&control, &bot, &undone).await;
-    show(&control, &folder, 4, [1, 1]);
+    // Both chats end in one pass; one has the owner's words asking for the line: they cover only that chat.
+    write(&folder, "MEMORY.md", &start);
+    turns.lock().unwrap().insert(
+        "bot1".into(),
+        json!({ "owner": true, "text": "Remember again that staging is at old-host" }),
+    );
+    show(&control, &folder, 2, [1, 1]);
     control.bots_tick().await;
-    assert_eq!(memory(&folder), undone);
-    let journal = control
-        .bots_command(json!({ "action": "memoryHistory", "id": bot }))
-        .await
+    assert!(!read(&folder, "MEMORY.md").contains("Staging"));
+    let rows = history(&control, &bot).await;
+    let chat = rows
+        .iter()
+        .rev()
+        .find(|row| row["by"]["kind"] == "chat")
         .unwrap();
-    let newest = &journal["history"][0];
-    assert_eq!(newest["by"]["kind"], "owner");
-    assert_eq!(newest["added"], json!([STAGING]));
+    assert_eq!(chat["by"]["source"], "2 chats whose turns ended together");
+    // The file deleted outside Momo: its lines' removal is recorded.
+    std::fs::remove_file(Path::new(&folder).join("MEMORY.md")).unwrap();
+    control.bots_tick().await;
+    let last = history(&control, &bot).await.pop().unwrap();
+    assert_eq!(last["by"]["kind"], "outside");
+    assert_eq!(last["removed"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
-async fn a_tidy_up_cut_off_by_a_restart_finishes_once_on_the_next_start() {
+async fn the_history_masks_credentials_and_the_data_folder_holds_no_copy_of_a_file() {
     let root = Scratch::new();
-    let files = kept_files(&root);
-    let (control, _, bot) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
-    let folder = control.bot_named("Ada").unwrap().folder;
-    let start = format!("{STAGING}\n- Tea at 3\n- The repo is o/r\n");
-    owner_writes(&control, &bot, &start).await;
-
-    // The app quits after the topic file was written, before the archive and MEMORY.md.
-    control.mem().memory_tidy_cut = Some(1);
-    let cut = tidy(
+    let turns = Turns::default();
+    let (control, bot, folder) = ada_with_memory(&root, &turns, "- 2026-11-01 keep\n").await;
+    // A line written outside Momo before this launch saw the file: it must not reach the data folder.
+    quit(control).await;
+    write(
+        &folder,
+        "MEMORY.md",
+        "- 2026-11-01 keep\n- 2026-11-02 zebra-untouched-77\n",
+    );
+    let (control, _) = rig_files(
+        chats(&folder, [0, 0]),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), turns_main(&turns)),
+    );
+    control.bots_tick().await;
+    owner_writes(
         &control,
-        json!([{ "op": "archive", "line": STAGING }, { "op": "file", "line": "- The repo is o/r", "topic": "repos" }]),
+        &bot,
+        "- 2026-11-01 keep\n- 2026-11-02 zebra-untouched-77\n- db password=hunter2\n- 2026-11-03 old\n- 2026-11-04 x\n- 2026-11-05 y\n",
     )
     .await;
-    assert!(cut.is_error, "{}", cut.text);
-    assert_eq!(memory(&folder), start, "MEMORY.md is written last");
-    assert!(control.items().memory_tidy(&bot).unwrap().is_some());
-    drop(control);
+    let rows = history(&control, &bot).await;
+    let last = rows.last().unwrap();
+    assert_eq!(last["added"][0], "- db password=[redacted]");
+    assert_eq!(last["undoable"], false);
+    assert!(
+        !tidy(
+            &control,
+            json!([{ "op": "archive", "line": "- 2026-11-03 old" }])
+        )
+        .await
+        .is_error
+    );
+    let db = std::fs::read(root.0.join("items.sqlite3")).unwrap();
+    let text = String::from_utf8_lossy(&db);
+    assert!(!text.contains("hunter2"));
+    assert!(
+        !text.contains("zebra-untouched-77"),
+        "a raw copy of MEMORY.md is in the data folder"
+    );
+}
+
+#[tokio::test]
+async fn a_tidy_up_cut_off_by_a_quit_loses_no_line_and_the_next_run_files_it_once() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let turns = Turns::default();
+    let start =
+        format!("{STAGING}\n- 2026-11-02 Tea at 3\n- 2026-11-03 The repo is o/r\n- 2026-11-04 d\n");
+    let (control, bot, folder) = ada_with_memory(&root, &turns, &start).await;
+    let changes = json!([
+        { "op": "file", "line": "- 2026-11-03 The repo is o/r", "topic": "repos" },
+        { "op": "archive", "line": STAGING }
+    ]);
+    // The app quits after the topic file was written, before the archive and MEMORY.md.
+    control.mem().memory_tidy_cut = Some(1);
+    assert!(tidy(&control, changes.clone()).await.is_error);
+    assert_eq!(
+        read(&folder, "MEMORY.md"),
+        start,
+        "MEMORY.md is written last: nothing lost"
+    );
+    assert_eq!(
+        read(&folder, "memory/repos.md")
+            .matches("The repo is o/r")
+            .count(),
+        1
+    );
+    quit(control).await;
 
     let (control, _) = rig_files(
-        bot_world(&folder),
+        chats(&folder, [0, 0]),
         Caps::default(),
         &files,
-        bots_main(Mails::default(), |_, _| None),
+        bots_main(Mails::default(), turns_main(&turns)),
     );
     control.bots_tick().await;
-    assert_eq!(memory(&folder), "- Tea at 3\n");
     assert_eq!(
-        archive(&folder).matches(STAGING).count(),
-        1,
-        "{}",
-        archive(&folder)
+        read(&folder, "MEMORY.md"),
+        start,
+        "a start writes nothing of its own"
     );
-    let repos = std::fs::read_to_string(Path::new(&folder).join("memory/repos.md")).unwrap();
-    assert_eq!(repos.matches("- The repo is o/r").count(), 1, "{repos}");
-    assert!(control.items().memory_tidy(&bot).unwrap().is_none());
-    let tidies = |control: &AgentControl| {
-        history(control, &bot)
-            .into_iter()
-            .filter(|row| row["by"]["kind"] == "tidy")
-            .count()
-    };
-    assert_eq!(tidies(&control), 1);
-    assert!(!Path::new(&folder).join("memory/history").exists());
+    // The next run finishes it: the topic line is not filed twice.
+    let again = tidy(&control, changes).await;
+    assert!(!again.is_error, "{}", again.text);
+    assert_eq!(
+        read(&folder, "MEMORY.md"),
+        "- 2026-11-02 Tea at 3\n- 2026-11-04 d\n"
+    );
+    assert_eq!(
+        read(&folder, "memory/repos.md")
+            .matches("The repo is o/r")
+            .count(),
+        1
+    );
+    assert_eq!(
+        read(&folder, "memory/archive.md")
+            .matches("Staging")
+            .count(),
+        1
+    );
+    let tidies = history(&control, &bot)
+        .await
+        .into_iter()
+        .filter(|row| row["by"]["kind"] == "tidy")
+        .count();
+    assert_eq!(tidies, 1);
+}
 
-    // Another start finds nothing left to do.
-    control.finish_memory_tidies();
+#[tokio::test]
+async fn a_tidy_up_keeps_an_edit_made_while_it_ran_and_restores_no_archive_line_the_owner_deleted()
+{
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = format!("{STAGING}\n- 2026-11-02 Tea at 3\n- 2026-11-03 c\n- 2026-11-04 d\n");
+    let (control, _, folder) = ada_with_memory(&root, &turns, &start).await;
+    // The owner deletes an old archive line; then, while the tidy-up runs, saves a new fact.
+    write(
+        &folder,
+        "memory/archive.md",
+        "# Archive\n\n- an old archived line · archived 2026-10-01\n",
+    );
+    write(&folder, "memory/archive.md", "# Archive\n\n");
+    let edited = format!("{start}- 2026-11-05 saved meanwhile\n");
+    control.mem().memory_tidy_race = Some((Path::new(&folder).join("MEMORY.md"), edited));
+    let tidied = tidy(&control, json!([{ "op": "archive", "line": STAGING }])).await;
+    assert!(!tidied.is_error, "{}", tidied.text);
+    let memory = read(&folder, "MEMORY.md");
+    assert!(
+        memory.contains("saved meanwhile"),
+        "the edit made meanwhile stays: {memory}"
+    );
+    assert!(!memory.contains("Staging"));
+    let archive = read(&folder, "memory/archive.md");
+    assert!(!archive.contains("an old archived line"), "{archive}");
+    assert_eq!(archive.matches("Staging").count(), 1);
+}
+
+#[tokio::test]
+async fn a_tidy_up_changes_no_owner_rule_no_fenced_line_and_no_file_it_cannot_read_or_that_is_a_link()
+ {
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = "- Never deploy on Fridays\n- 2026-11-02 a\n- 2026-11-03 b\n- 2026-11-04 c\n```\n- 2026-11-02 a\n```\n";
+    let (control, _, folder) = ada_with_memory(&root, &turns, start).await;
+    // The owner's rule is skipped; an empty request deletes nothing in the fence.
+    let rule = tidy(
+        &control,
+        json!([{ "op": "archive", "line": "- Never deploy on Fridays" }]),
+    )
+    .await;
+    assert!(
+        !rule.is_error && rule.text.contains("only your owner changes"),
+        "{}",
+        rule.text
+    );
+    assert!(!tidy(&control, json!([])).await.is_error);
+    assert_eq!(read(&folder, "MEMORY.md"), start);
+    // A topic file in another encoding is left as it is, and so is MEMORY.md.
+    let latin = b"# Repos\n\n- caf\xe9 notes\n";
+    std::fs::create_dir_all(Path::new(&folder).join("memory")).unwrap();
+    std::fs::write(Path::new(&folder).join("memory/repos.md"), latin).unwrap();
+    let unreadable = tidy(
+        &control,
+        json!([{ "op": "file", "line": "- 2026-11-02 a", "topic": "repos" }]),
+    )
+    .await;
+    assert!(
+        unreadable.is_error && unreadable.text.contains("not UTF-8"),
+        "{}",
+        unreadable.text
+    );
+    assert_eq!(
+        std::fs::read(Path::new(&folder).join("memory/repos.md")).unwrap(),
+        latin
+    );
+    assert_eq!(read(&folder, "MEMORY.md"), start);
+    // memory/ as a link to a folder outside the bot's: nothing there is written.
+    #[cfg(unix)]
+    {
+        let outside = root.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(Path::new(&folder).join("memory")).unwrap();
+        std::os::unix::fs::symlink(&outside, Path::new(&folder).join("memory")).unwrap();
+        let linked = tidy(
+            &control,
+            json!([{ "op": "archive", "line": "- 2026-11-02 a" }]),
+        )
+        .await;
+        assert!(
+            linked.is_error && linked.text.contains("link"),
+            "{}",
+            linked.text
+        );
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+        assert_eq!(read(&folder, "MEMORY.md"), start);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tidy_up_and_the_owners_write_keep_a_files_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = "- 2026-11-01 a\n- 2026-11-02 b\n- 2026-11-03 c\n- 2026-11-04 d\n";
+    let (control, bot, folder) = ada_with_memory(&root, &turns, start).await;
+    let path = Path::new(&folder).join("MEMORY.md");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        !tidy(
+            &control,
+            json!([{ "op": "archive", "line": "- 2026-11-01 a" }])
+        )
+        .await
+        .is_error
+    );
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(
+        mode(&Path::new(&folder).join("memory/archive.md")),
+        0o600,
+        "a new file takes MEMORY.md's bits"
+    );
+    owner_writes(&control, &bot, "- 2026-11-02 b\n").await;
+    assert_eq!(mode(&path), 0o600);
+}
+
+#[tokio::test]
+async fn a_guard_that_could_not_write_tries_again_on_the_next_pass() {
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = format!("{STAGING}\n- 2026-11-02 b\n- 2026-11-03 c\n- 2026-11-04 d\n");
+    let (control, _, folder) = ada_with_memory(&root, &turns, &start).await;
+    assert!(
+        !tidy(&control, json!([{ "op": "archive", "line": STAGING }]))
+            .await
+            .is_error
+    );
+    // The archive can't be written (a folder stands where it goes) when an older chat puts the line back.
+    std::fs::remove_file(Path::new(&folder).join("memory/archive.md")).unwrap();
+    std::fs::create_dir(Path::new(&folder).join("memory/archive.md")).unwrap();
+    write(&folder, "MEMORY.md", &start);
+    show(&control, &folder, 2, [0, 1]);
     control.bots_tick().await;
-    assert_eq!(memory(&folder), "- Tea at 3\n");
-    assert_eq!(archive(&folder).matches(STAGING).count(), 1);
-    assert_eq!(tidies(&control), 1);
+    assert!(
+        read(&folder, "MEMORY.md").contains("Staging"),
+        "nothing written yet"
+    );
+    std::fs::remove_dir(Path::new(&folder).join("memory/archive.md")).unwrap();
+    control.bots_tick().await;
+    assert!(
+        !read(&folder, "MEMORY.md").contains("Staging"),
+        "kept out on the next pass"
+    );
+}
+
+#[tokio::test]
+async fn a_paired_computer_reads_the_memory_history_and_a_failed_upkeep_update_is_tried_again() {
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let (control, bot, _) = ada_with_memory(&root, &turns, "- 2026-11-01 a\n").await;
+    // The host answers a paired computer's memoryHistory as it answers file: the rows themselves.
+    let answer = control
+        .bots_from(
+            json!({ "action": "memoryHistory", "id": bot }),
+            "peer",
+            "Peer",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer["history"][0]["added"], json!(["- 2026-11-01 a"]));
+    quit(control).await;
+
+    // A memory upkeep routine saved by an older version, whose first update fails.
+    let folder = root.0.join("ada");
+    let mut bots: Value = serde_json::from_slice(&std::fs::read(root.0.join("bots.json")).unwrap())
+        .unwrap_or_else(|_| json!([]));
+    if bots.as_array().is_none_or(Vec::is_empty) {
+        bots = json!([{ "id": bot, "name": "Ada", "folder": folder, "home": "/s/bot.jsonl" }]);
+    }
+    bots[0]["tidy"] = json!("sch1");
+    std::fs::write(root.0.join("bots.json"), bots.to_string()).unwrap();
+    let book = Arc::new(Mutex::new(vec![scheduled(
+        "sch1",
+        "Ada: Memory upkeep",
+        json!({ "kind": "daily", "time": "03:00", "days": [] }),
+    )]));
+    let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saves = schedule_book(book.clone());
+    let failing = failed_once.clone();
+    let (control, _) = rig_files(
+        quiet_world(),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, args| {
+            if method == "schedules.command"
+                && args["request"]["action"] == "save"
+                && !failing.swap(true, Ordering::SeqCst)
+            {
+                return Some(Value::Null);
+            }
+            saves(method, args)
+        }),
+    );
+    control.arm_tidies().await;
+    assert_eq!(book.lock().unwrap()[0]["prompt"], "p", "the update failed");
+    control.arm_tidies().await;
+    assert_eq!(
+        book.lock().unwrap()[0]["prompt"],
+        super::super::bots::TIDY_PROMPT,
+        "tried again and brought over"
+    );
 }

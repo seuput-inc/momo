@@ -7007,30 +7007,44 @@ SOFTWARE.
 Bot harness code adapted from Orca (https://github.com/stablyai/orca, commit d75eb51c),
 Copyright (c) 2026 Lovecast Inc., with changes:
 
-- native/momo/crates/core/src/sidecar/bot_rules.rs and the section receipt in
-  native/momo/crates/core/src/sidecar/agent_lane.rs, from src/main/bots/bot-session-instructions.ts and
-  src/main/bots/bot-turn-rules-update.ts (a bot chat's instructions once per version its conversation holds)
+- native/momo/crates/core/src/sidecar/bot_rules.rs and the bot instructions of
+  native/momo/crates/core/src/sidecar/agent_lane.rs, from src/main/bots/bot-session-instructions.ts
+  (a bot chat's instructions apart from the user's turn)
 - native/momo/crates/core/src/agentctl/service/work/bot_memory.rs and
   native/momo/crates/core/src/agentctl/journal/items/memory.rs, from src/shared/bot-memory-lines.ts,
-  src/main/bots/bot-memory-line-words.ts, bot-memory-record.ts, bot-memory-history.ts,
-  bot-memory-tidy-up-apply.ts, bot-memory-tidy-up-draft.ts and bot-memory-readd-guard.ts (a bot's memory
-  journal, its tidy-up applied by code and the guard against tidied lines coming back)
-- lastTurn in resources/gui-bridge/modes/bots-core.ts, from src/shared/bots/bot-memory-source.ts
+  src/shared/bot-memory-line-kinds.ts, src/main/bots/bot-memory-line-words.ts, bot-memory-record.ts,
+  bot-memory-history.ts, bot-memory-ops.ts, bot-memory-tidy-up-apply.ts, bot-memory-tidy-up-draft.ts,
+  bot-memory-ops-pilot.ts and bot-memory-readd-guard.ts (a bot's memory journal, its tidy-up applied by
+  code and the guard against tidied lines coming back)
+- native/momo/crates/core/src/redact.rs, from src/shared/crash-reporting/crash-report-redaction.ts
+  (redactSecretLike, as a scanner)
+- lastTurn and typedWords in resources/gui-bridge/modes/bots-core.ts, from src/shared/bots/bot-memory-source.ts
+  and src/main/bots/bot-memory-ops-pilot.ts
+- src/renderer/components/bots/memory-lines.ts, from src/shared/bots/bot-memory-history.ts (Undo of a row)
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes
-and associated documentation files (the "Software"), to deal in the Software without
-restriction, including without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
+Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commit named above):
 
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
+MIT License
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 

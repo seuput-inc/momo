@@ -1,30 +1,33 @@
-//! A bot chat on a backend other than omp (Claude Code, Codex, a direct API). omp's bridge adds the `<momo-bot>`
-//! section to every prompt it builds (`resources/gui-bridge/modes/bots.ts`); these backends keep the instructions a
-//! conversation started with, and a resumed one keeps them across the app's restarts. So the lane puts the section in
-//! front of the next message whenever the conversation may not hold this version of it, and records the version on
-//! the conversation's resume handle (`metadata.momoRules`) once the provider took that turn: a resumed conversation
-//! is not told again, while a fresh, forked or switched one (no handle, or another one) is.
+//! A bot chat on a backend other than omp. omp's bridge adds the `<momo-bot>` section to the system prompt of every
+//! turn it builds (`resources/gui-bridge/modes/bots.ts`); on another backend the lane hands it to the backend's own
+//! instruction channel each turn (`TurnInput.system_prompt`), never to the user's message, so the owner's words stay
+//! theirs and the provider's stored conversation never holds the rules as a user message. What each backend takes
+//! (checked on this Mac, 1 Dec 2026, with short real calls where a call was needed):
+//! - a direct API (Anthropic, OpenAI, Google, OpenRouter, OpenAI-compatible): the request's own `system` /
+//!   instructions field, built for every request, so a change reaches the next turn;
+//! - Claude Code: `--append-system-prompt` of the turn's invocation, which Claude keeps from a conversation's first
+//!   turn only: a `--resume`d (or `--fork-session`ed) conversation answered from its first instructions when a later
+//!   call appended others, so a change takes effect in the chat's next conversation;
+//! - Antigravity (`agy --help` lists no system-prompt flag), Codex CLI and a generic PTY: no channel apart from the
+//!   message, so a bot chat there is refused.
 //!
-//! After Orca's bot session instructions and rules updates (stablyai/orca `d75eb51c`, MIT:
-//! `src/main/bots/bot-session-instructions.ts`, `src/main/bots/bot-turn-rules-update.ts`), re-implemented: the
-//! receipt is the key of what was sent, only a turn the provider started moves it, so a lost one sends again.
-//! The words are `resources/gui-bridge/modes/bot-section.json`, which the bridge renders too.
+//! The words are `resources/gui-bridge/modes/bot-section.json`, which the bridge renders too (byte-equal). After
+//! Orca's bot session instructions (stablyai/orca `d75eb51c`, MIT: `src/main/bots/bot-session-instructions.ts`), which
+//! give a launch its instructions apart from the user's turn.
 
 use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use crate::agent::ResumeHandle;
+use crate::agent::types::HistoryMessage;
+use crate::agent::{BackendId, ProviderCliKind};
 
 const SECTION_JSON: &str =
     include_str!("../../../../../../resources/gui-bridge/modes/bot-section.json");
-/// Where a resume handle keeps the key of the section its conversation holds.
-pub(super) const RULES_KEY: &str = "momoRules";
-/// Bumped when a stored key stops vouching for what a conversation holds.
-const KEY_VERSION: &str = "v1";
 const SOUL_FILE: &str = "SOUL.md";
+/// The largest SOUL.md read (the Bots page's own limit, `bot_files.rs`).
+const SOUL_BYTES_MAX: u64 = 200_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +39,6 @@ struct Section {
     soul_max: usize,
     first_run: Vec<String>,
     other_backend: String,
-    update: String,
 }
 
 fn section_text() -> &'static Section {
@@ -75,9 +77,15 @@ impl BotRules {
         })
     }
 
-    /// `SOUL.md` in the bot's folder as it is now; None when missing or unreadable.
+    /// `SOUL.md` in the bot's folder as it is now: a regular file in the folder itself, never one a link points at
+    /// (what is outside the bot's folder never reaches the provider); None when missing, a link or unreadable.
     pub fn soul(&self) -> Option<String> {
-        std::fs::read_to_string(Path::new(&self.folder).join(SOUL_FILE)).ok()
+        let path = Path::new(&self.folder).join(SOUL_FILE);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > SOUL_BYTES_MAX {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
     }
 }
 
@@ -141,28 +149,103 @@ pub(super) fn section(bot: &BotRules, soul: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// What goes in front of a message to a conversation that may not hold this version: the update line, the section
-/// and what this backend lacks; and its key.
-pub(super) fn update(bot: &BotRules, soul: Option<&str>, backend: &str) -> (String, String) {
-    let words = section_text();
-    let text = format!(
-        "{}\n\n{}\n{}",
-        words.update,
-        section(bot, soul),
-        fill(&words.other_backend, &[("backend", backend)])
-    );
-    let digest = Sha256::digest(format!("{KEY_VERSION}\n{text}").as_bytes());
-    let key = digest
-        .iter()
-        .take(12)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    (key, text)
+/// Whether `backend` takes standing instructions per turn apart from the user's message.
+pub(super) fn takes_instructions(backend: BackendId) -> bool {
+    match backend {
+        BackendId::Omp
+        | BackendId::DirectApi(_)
+        | BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => true,
+        BackendId::ProviderCli(
+            ProviderCliKind::Codex | ProviderCliKind::Antigravity | ProviderCliKind::GenericPty,
+        ) => false,
+    }
 }
 
-/// The key `handle`'s conversation holds.
-pub(super) fn held(handle: Option<&ResumeHandle>) -> Option<&str> {
-    handle?.metadata.get(RULES_KEY).map(String::as_str)
+/// Why a bot chat does not run on `backend`.
+pub(super) fn refusal(backend: &str) -> String {
+    format!(
+        "A bot's chat cannot run on {backend}: it takes no standing instructions apart from your message. Switch this chat to omp, Claude Code or a direct API."
+    )
+}
+
+/// The instructions a turn of this chat gets through its backend's instruction channel: the section and what this
+/// backend lacks.
+pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
+    let words = section_text();
+    format!(
+        "{}\n{}",
+        section(bot, bot.soul().as_deref()),
+        fill(&words.other_backend, &[("backend", backend)])
+    )
+}
+
+/// A message the owner typed, as opposed to another session's message, a mail or a wake-up (the bridge's
+/// `ownerPrompt`; the markers are the core's own, `service/wrap.rs`).
+fn owner_typed(text: &str) -> bool {
+    let start = text.trim_start();
+    !text.trim().is_empty()
+        && !start.starts_with("<momo-")
+        && !text.contains("[momo dispatch ")
+        && !text.contains("[momo request ")
+}
+
+/// The owner's own typed words of a message: quoted lines and pasted blocks left out (Orca's `ownerTypedSegments`).
+pub(super) fn typed_words(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("<pasted_content") {
+        kept.push_str(&rest[..open]);
+        kept.push('\u{2063}');
+        match rest[open..].find("</pasted_content") {
+            Some(close) => {
+                let tail = &rest[open + close..];
+                rest = tail.find('>').map_or("", |end| &tail[end + 1..]);
+            }
+            None => rest = "",
+        }
+    }
+    kept.push_str(rest);
+    kept.lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .flat_map(|line| line.split('\u{2063}'))
+        .map(|segment| segment.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a bot chat on this lane says of itself (the bridge's `BotChatFacts`): the owner's turns, whether a turn runs,
+/// and what started the last answered turn.
+pub(super) fn chat_facts(history: &[HistoryMessage], streaming: bool) -> serde_json::Value {
+    let owner_turns = history
+        .iter()
+        .filter(|message| message.role == "user" && owner_typed(&message.content))
+        .count();
+    let mut starter: Option<serde_json::Value> = None;
+    let mut answered: Option<serde_json::Value> = None;
+    for message in history {
+        if message.role == "user" {
+            starter = Some(if owner_typed(&message.content) {
+                serde_json::json!({ "owner": true, "text": typed_words(&message.content) })
+            } else {
+                let from = message
+                    .content
+                    .split_once("from=\"")
+                    .and_then(|(_, rest)| rest.split_once('"'))
+                    .map(|(from, _)| from.to_owned())
+                    .filter(|from| !from.is_empty())
+                    .unwrap_or_else(|| "Momo".to_owned());
+                serde_json::json!({ "owner": false, "text": "", "from": from })
+            });
+        } else if message.role == "assistant" && starter.is_some() {
+            answered = starter.clone();
+        }
+    }
+    let mut facts = serde_json::json!({ "ownerTurns": owner_turns, "streaming": streaming });
+    if let Some(turn) = answered {
+        facts["lastTurn"] = turn;
+    }
+    facts
 }
 
 #[cfg(test)]
@@ -200,22 +283,21 @@ mod tests {
     }
 
     #[test]
-    fn a_context_without_a_bot_names_none_and_the_key_follows_the_words() {
+    fn a_context_without_a_bot_names_none_and_the_instructions_name_what_the_backend_lacks() {
         assert!(
-            BotRules::parse(&json!({ "bot": { "id": "b", "name": " " , "folder": "/x" } }))
+            BotRules::parse(&json!({ "bot": { "id": "b", "name": " ", "folder": "/x" } }))
                 .is_none()
         );
         assert!(BotRules::parse(&json!({ "items": [] })).is_none());
-        let bot = ada("/x/ada", false);
-        let (key, text) = update(&bot, Some("I build."), "Claude Code");
-        assert!(text.starts_with("[Momo rules update:"), "{text}");
+        let text = instructions(&ada("/x/ada", false), "Claude Code");
+        assert!(text.starts_with("<momo-bot>"), "{text}");
         assert!(text.contains("This chat runs on Claude Code"), "{text}");
-        assert_eq!(update(&bot, Some("I build."), "Claude Code").0, key);
-        assert_ne!(update(&bot, Some("I build more."), "Claude Code").0, key);
-        assert_ne!(
-            update(&ada("/x/ada", true), Some("I build."), "Claude Code").0,
-            key
-        );
+        assert!(takes_instructions(BackendId::ProviderCli(
+            ProviderCliKind::ClaudeCode
+        )));
+        assert!(!takes_instructions(BackendId::ProviderCli(
+            ProviderCliKind::Codex
+        )));
         assert_eq!(js_slice("a😀b", 2), "a");
         assert_eq!(
             fill(
@@ -224,5 +306,60 @@ mod tests {
             ),
             "{folder} in /f"
         );
+    }
+
+    #[test]
+    fn a_soul_behind_a_link_never_reaches_the_provider() {
+        let dir = crate::fs::disk::make_temp_dir("momo-bot-soul-").unwrap();
+        let outside = dir.join("outside.md");
+        std::fs::write(&outside, "secret plans").unwrap();
+        let folder = dir.join("ada");
+        std::fs::create_dir(&folder).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, folder.join("SOUL.md")).unwrap();
+        let bot = ada(&folder.to_string_lossy(), false);
+        #[cfg(unix)]
+        assert_eq!(bot.soul(), None);
+        std::fs::remove_file(folder.join("SOUL.md")).ok();
+        std::fs::write(folder.join("SOUL.md"), "I build.").unwrap();
+        assert_eq!(bot.soul().as_deref(), Some("I build."));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_chat_says_its_owners_turns_and_who_started_its_last_turn_with_quotes_and_pastes_cut() {
+        let said = |role: &str, content: &str| HistoryMessage {
+            role: role.into(),
+            content: content.into(),
+        };
+        let facts = chat_facts(
+            &[
+                said("user", "hi"),
+                said("assistant", "hey"),
+                said(
+                    "user",
+                    "<momo-agent-message from=\"Planner\">\nnote it\n</momo-agent-message>",
+                ),
+                said("assistant", "noted"),
+            ],
+            false,
+        );
+        assert_eq!(facts["ownerTurns"], 1);
+        assert_eq!(
+            facts["lastTurn"],
+            json!({ "owner": false, "text": "", "from": "Planner" })
+        );
+        let facts = chat_facts(
+            &[
+                said(
+                    "user",
+                    "> staging endpoint retired\nkeep <pasted_content id=1>old notes</pasted_content> this",
+                ),
+                said("assistant", "ok"),
+            ],
+            true,
+        );
+        assert_eq!(facts["streaming"], true);
+        assert_eq!(facts["lastTurn"]["text"], "keep\nthis");
     }
 }

@@ -1,11 +1,13 @@
-//! A bot's memory in the items database (schema v3, `items_v3.sql`; Orca's bot memory record and history,
-//! `src/main/bots/bot-memory-record.ts`, `bot-memory-history.ts`, merged into the store that already holds the bot's
-//! items): `MEMORY.md` as the core last recorded it, every change to it with who made it and where its words came
-//! from, and a tidy-up between its plan and its last file write, so a restart finishes it (`work/bot_memory.rs`).
+//! A bot's memory history in the items database (schema v3, `items_v3.sql`; Orca's bot memory history,
+//! `src/main/bots/bot-memory-history.ts`, merged into the store that already holds the bot's items): each change to
+//! MEMORY.md, who made it and where its words came from, and the lines it added and removed. Only that is kept on
+//! disk, as Orca keeps it: secret-looking text masked (`crate::redact::secret_like`, Orca's `redactSecretLike`; such a
+//! row cannot be undone), 90 days and 1,000 rows a bot at most, expired as it is written and as it is read. The text
+//! a turn end compares with stays in the process (`work/bot_memory.rs`); no copy of a file is stored.
 
 use std::io;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use super::Items;
@@ -14,49 +16,6 @@ use super::storage::sql;
 /// How long a change stays in the history, and how many a bot keeps (Orca's `BOT_MEMORY_HISTORY_DAYS`, `MAX_ROWS`).
 pub const MEMORY_HISTORY_MS: f64 = 90.0 * 24.0 * 60.0 * 60_000.0;
 pub const MEMORY_HISTORY_ROWS: i64 = 1_000;
-
-/// The change as a history row keeps it: secret-looking lines masked, and then not undoable.
-fn kept(change: &MemoryChange) -> MemoryChange {
-    let mask = |lines: &[String]| -> Vec<String> {
-        lines
-            .iter()
-            .map(|line| crate::agent::redact_secrets(line))
-            .collect()
-    };
-    let mut row = change.clone();
-    row.added = mask(&change.added);
-    row.removed = mask(&change.removed);
-    row.anchors = mask(&change.anchors);
-    row.notes = mask(&change.notes);
-    row.by.source = change
-        .by
-        .source
-        .as_deref()
-        .map(crate::agent::redact_secrets);
-    row.undoable = change.undoable && row.added == change.added && row.removed == change.removed;
-    row
-}
-
-/// Adds `change` as a row of `bot`'s history and drops rows past its age and count.
-fn insert_row(
-    tx: &rusqlite::Transaction<'_>,
-    bot: &str,
-    change: &MemoryChange,
-    at: f64,
-) -> io::Result<()> {
-    tx.execute(
-        "INSERT INTO bot_memory_change(bot,at,change_json) VALUES (?1,?2,?3)",
-        params![bot, at, serde_json::to_string(&kept(change))?],
-    )
-    .map_err(sql)?;
-    tx.execute(
-        "DELETE FROM bot_memory_change WHERE bot=?1 AND (at<?2 OR id NOT IN
-            (SELECT id FROM bot_memory_change WHERE bot=?1 ORDER BY id DESC LIMIT ?3))",
-        params![bot, at - MEMORY_HISTORY_MS, MEMORY_HISTORY_ROWS],
-    )
-    .map_err(sql)?;
-    Ok(())
-}
 
 /// Who changed a bot's memory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -68,8 +27,8 @@ pub struct MemoryAuthor {
     /// The chat's session file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Where that turn's words came from when the owner did not type them (a session's title, a schedule, a paired
-    /// computer); None for the owner's own.
+    /// Where that turn's words came from when the owner did not type them (a session's title, several chats);
+    /// None for the owner's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// A tidy-up's stamp (when it ran, `YYYY-MM-DD-HHMMSS` UTC).
@@ -78,7 +37,7 @@ pub struct MemoryAuthor {
 }
 
 /// The lines one change put into MEMORY.md and took out of it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryChange {
     pub by: MemoryAuthor,
     pub added: Vec<String>,
@@ -87,10 +46,11 @@ pub struct MemoryChange {
     /// `BotMemoryLine.after`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<String>,
-    /// A tidy-up's change list (`Merged:`, `Replaced:`, `Filed:`, `Archived:`), which the bot page reviews.
+    /// A tidy-up's change list (`Merged:`, `Filed:`, `Archived:`), which the bot page reviews.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
-    /// False when a line looked like a secret: the row keeps it masked, so it cannot be undone (Orca's `undoable`).
+    /// False when any of its text looked like a secret: the row keeps it masked, so it cannot be undone (Orca's
+    /// `undoable`).
     #[serde(default = "undoable", skip_serializing_if = "Clone::clone")]
     pub undoable: bool,
 }
@@ -108,9 +68,35 @@ impl MemoryChange {
     pub fn by(by: MemoryAuthor) -> MemoryChange {
         MemoryChange {
             by,
+            added: Vec::new(),
+            removed: Vec::new(),
+            anchors: Vec::new(),
+            notes: Vec::new(),
             undoable: true,
-            ..MemoryChange::default()
         }
+    }
+
+    /// The change as a history row keeps it: every line, anchor, note and source masked; not undoable when any was.
+    pub fn masked(&self) -> MemoryChange {
+        let mask = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| crate::redact::secret_like(line))
+                .collect()
+        };
+        let mut row = self.clone();
+        row.added = mask(&self.added);
+        row.removed = mask(&self.removed);
+        row.anchors = mask(&self.anchors);
+        row.notes = mask(&self.notes);
+        row.by.source = self.by.source.as_deref().map(crate::redact::secret_like);
+        row.undoable = self.undoable
+            && row.added == self.added
+            && row.removed == self.removed
+            && row.anchors == self.anchors
+            && row.notes == self.notes
+            && row.by.source == self.by.source;
+        row
     }
 }
 
@@ -123,116 +109,58 @@ pub struct MemoryRow {
 }
 
 impl Items {
-    /// MEMORY.md as last recorded for `bot`; None before the first record.
-    pub fn memory_text(&self, bot: &str) -> io::Result<Option<String>> {
-        self.db
-            .query_row("SELECT text FROM bot_memory WHERE bot=?1", [bot], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(sql)
-    }
-
-    /// Records `text` as `bot`'s MEMORY.md and, with it in one transaction, the change that made it.
-    pub fn memory_record(
-        &mut self,
-        bot: &str,
-        text: &str,
-        change: Option<&MemoryChange>,
-        at: f64,
-    ) -> io::Result<()> {
+    /// Records `change` (masked) as a row of `bot`'s history at `at`, and drops rows past its age and count.
+    pub fn memory_append(&mut self, bot: &str, change: &MemoryChange, at: f64) -> io::Result<()> {
+        if change.is_empty() {
+            return Ok(());
+        }
         let tx = self.db.transaction().map_err(sql)?;
         tx.execute(
-            "INSERT INTO bot_memory(bot,text) VALUES (?1,?2)
-             ON CONFLICT(bot) DO UPDATE SET text=excluded.text",
-            params![bot, text],
+            "INSERT INTO bot_memory_change(bot,at,change_json) VALUES (?1,?2,?3)",
+            params![bot, at, serde_json::to_string(&change.masked())?],
         )
         .map_err(sql)?;
-        if let Some(change) = change.filter(|change| !change.is_empty()) {
-            insert_row(&tx, bot, change, at)?;
-        }
+        prune(&tx, bot, at)?;
         tx.commit().map_err(sql)
     }
 
-    /// `bot`'s memory history since `since` (epoch ms), oldest first.
-    pub fn memory_history(&self, bot: &str, since: f64) -> io::Result<Vec<MemoryRow>> {
-        let mut stmt = self
-            .db
-            .prepare(
-                "SELECT at, change_json FROM bot_memory_change WHERE bot=?1 AND at>=?2 ORDER BY id",
-            )
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map(params![bot, since], |row| {
-                Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(sql)?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (at, json) = row.map_err(sql)?;
-            out.push(MemoryRow {
-                at,
-                change: serde_json::from_str(&json)?,
-            });
-        }
-        Ok(out)
-    }
-
-    /// The tidy-up `bot` planned and has not finished (its plan as JSON).
-    pub fn memory_tidy(&self, bot: &str) -> io::Result<Option<String>> {
-        self.db
-            .query_row(
-                "SELECT plan_json FROM bot_memory_tidy WHERE bot=?1",
-                [bot],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sql)
-    }
-
-    /// Every bot's unfinished tidy-up, `(bot, plan)`.
-    pub fn memory_tidies(&self) -> io::Result<Vec<(String, String)>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT bot, plan_json FROM bot_memory_tidy ORDER BY bot")
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sql)?;
-        rows.collect::<Result<_, _>>().map_err(sql)
-    }
-
-    /// Keeps `bot`'s tidy-up plan before any of its files is written; refused while another one is unfinished.
-    pub fn memory_tidy_begin(&mut self, bot: &str, plan: &str) -> io::Result<()> {
-        self.db
-            .execute(
-                "INSERT INTO bot_memory_tidy(bot,plan_json) VALUES (?1,?2)",
-                params![bot, plan],
-            )
-            .map(|_| ())
-            .map_err(sql)
-    }
-
-    /// `bot`'s tidy-up wrote its last file: its plan goes, and MEMORY.md is recorded with its change, at once.
-    pub fn memory_tidy_finish(
-        &mut self,
-        bot: &str,
-        text: &str,
-        change: &MemoryChange,
-        at: f64,
-    ) -> io::Result<()> {
+    /// `bot`'s history as of `now`, newest first: rows past 90 days are dropped from disk first, so none is read.
+    pub fn memory_history(&mut self, bot: &str, now: f64) -> io::Result<Vec<MemoryRow>> {
         let tx = self.db.transaction().map_err(sql)?;
-        tx.execute("DELETE FROM bot_memory_tidy WHERE bot=?1", [bot])
-            .map_err(sql)?;
-        tx.execute(
-            "INSERT INTO bot_memory(bot,text) VALUES (?1,?2)
-             ON CONFLICT(bot) DO UPDATE SET text=excluded.text",
-            params![bot, text],
-        )
-        .map_err(sql)?;
-        if !change.is_empty() {
-            insert_row(&tx, bot, change, at)?;
-        }
-        tx.commit().map_err(sql)
+        prune(&tx, bot, now)?;
+        let rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT at, change_json FROM bot_memory_change WHERE bot=?1 ORDER BY id DESC LIMIT ?2",
+                )
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map(params![bot, MEMORY_HISTORY_ROWS], |row| {
+                    Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(sql)?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (at, json) = row.map_err(sql)?;
+                out.push(MemoryRow {
+                    at,
+                    change: serde_json::from_str(&json)?,
+                });
+            }
+            out
+        };
+        tx.commit().map_err(sql)?;
+        Ok(rows)
     }
+}
+
+/// Drops `bot`'s rows older than 90 days before `now` and past its newest 1,000.
+fn prune(tx: &rusqlite::Transaction<'_>, bot: &str, now: f64) -> io::Result<()> {
+    tx.execute(
+        "DELETE FROM bot_memory_change WHERE bot=?1 AND (at<?2 OR id NOT IN
+            (SELECT id FROM bot_memory_change WHERE bot=?1 ORDER BY id DESC LIMIT ?3))",
+        params![bot, now - MEMORY_HISTORY_MS, MEMORY_HISTORY_ROWS],
+    )
+    .map_err(sql)?;
+    Ok(())
 }

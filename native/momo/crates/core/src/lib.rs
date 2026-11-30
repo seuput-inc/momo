@@ -41,6 +41,7 @@ pub mod ports;
 pub mod prefs;
 pub mod procs;
 mod proxy;
+pub mod redact;
 pub mod remote;
 pub mod remotebytes;
 pub mod repo_images;

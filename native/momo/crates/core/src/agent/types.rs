@@ -562,6 +562,12 @@ pub struct TurnInput {
     /// from an unspecified field (`None`, which inherits `SessionSpec.sub_provider`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider_override: Option<Option<String>>,
+    /// Standing instructions for this turn through the backend's own instruction channel (Claude Code's and
+    /// Antigravity's `--append-system-prompt`, a direct API's `system`), never part of the user's message or the
+    /// conversation the provider stores; in place of `SessionSpec.system_prompt` for this turn. A bot chat's
+    /// `<momo-bot>` section (`sidecar/bot_rules.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
 }
 
 impl TurnInput {
@@ -574,6 +580,7 @@ impl TurnInput {
             model_override: None,
             sub_provider: None,
             sub_provider_override: None,
+            system_prompt: None,
         }
     }
 }

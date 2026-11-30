@@ -187,6 +187,24 @@ function ownerTurns(branch: readonly unknown[]): number {
 /** The most of the owner's words `lastTurn` carries. */
 const TURN_TEXT_MAX = 8000;
 const AGENT_FROM = /^\s*<momo-agent-message[^>]*?\sfrom="([^"]*)"/;
+const PASTED = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g;
+const CUT = "\u2063";
+
+/**
+ * An owner message's own typed words (Orca's `ownerTypedSegments`): its physical lines with quoted lines (`>`) and
+ * pasted blocks left out, so a pasted old chat never reads as the owner asking. The core's lane reads a chat on
+ * another backend the same way (`sidecar/bot_rules.rs` `typed_words`).
+ */
+export function typedWords(text: string): string {
+	return text
+		.replace(PASTED, CUT)
+		.split(/\r?\n/)
+		.filter(line => !line.trimStart().startsWith(">"))
+		.flatMap(line => line.split(CUT))
+		.map(segment => segment.replace(/\s+/g, " ").trim())
+		.filter(segment => segment !== "")
+		.join("\n");
+}
 
 /**
  * What started the last answered turn on the branch (the core's memory journal names where a memory line came from,
@@ -210,7 +228,7 @@ export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 		if (role === "user") {
 			const said = text(field(message, "content"));
 			starter = ownerPrompt(said)
-				? { owner: true, text: said.slice(0, TURN_TEXT_MAX) }
+				? { owner: true, text: typedWords(said).slice(0, TURN_TEXT_MAX) }
 				: { owner: false, text: "", from: AGENT_FROM.exec(said)?.[1] || "Momo" };
 		} else if (role === "assistant" && starter) answered = starter;
 	}

@@ -137,6 +137,10 @@ pub struct ItemEvent {
     /// An owner comment's request id: the same request again changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// `worker`: the report's id (its mail id), so the same report counts once however often it is resent or
+    /// whatever the receiver remembers of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
     /// The original ask for an owner answer, withdrawal, or bot decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<u64>,

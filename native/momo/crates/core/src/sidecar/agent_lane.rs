@@ -1001,10 +1001,9 @@ pub(super) struct AgentBackend {
     pub start_in_flight: bool,
     /// R8 P1-6: Profile-neutral conversation turns captured across an account/backend switch.
     pub handoff_history: Vec<crate::agent::types::HistoryMessage>,
-    /// The bot this chat belongs to (`agent_control_bot`), whose section goes in front of a message (`bot_rules`).
+    /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
+    /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
-    /// The section key a turn carried, by its turn generation, until the provider starts that turn.
-    rules_owed: Option<(u64, String)>,
 }
 
 impl AgentBackend {
@@ -1033,39 +1032,7 @@ impl AgentBackend {
             start_in_flight: false,
             handoff_history: Vec::new(),
             bot: None,
-            rules_owed: None,
         }
-    }
-
-    /// `handle`, a resume handle the adapter reported for turn `turn_gen` (None: a start or a hibernation), with the
-    /// section receipt its conversation holds: the one the lane's handle had for the same conversation, or the key the
-    /// turn carried once the provider started it. Another conversation holds none.
-    pub(super) fn adopt_handle(
-        &mut self,
-        mut handle: ResumeHandle,
-        turn_gen: Option<u64>,
-    ) -> ResumeHandle {
-        let kept = self
-            .resume_handle
-            .as_ref()
-            .filter(|old| old.backend == handle.backend && old.native_id == handle.native_id)
-            .and_then(|old| super::bot_rules::held(Some(old)))
-            .map(str::to_owned);
-        if let Some(key) = kept {
-            handle
-                .metadata
-                .entry(super::bot_rules::RULES_KEY.to_owned())
-                .or_insert(key);
-        }
-        if let (Some(turn), Some((owed, _))) = (turn_gen, &self.rules_owed)
-            && turn == *owed
-            && let Some((_, key)) = self.rules_owed.take()
-        {
-            handle
-                .metadata
-                .insert(super::bot_rules::RULES_KEY.to_owned(), key);
-        }
-        handle
     }
 
     pub(super) fn current_start_epoch(&self) -> u64 {
@@ -1818,6 +1785,14 @@ impl AgentBackend {
                 },
             }))),
             "prompt" => {
+                // A bot's chat needs a backend that takes standing instructions per turn; one without (Codex) is
+                // refused rather than run without its rules or with them in the owner's words.
+                if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
+                    ));
+                }
                 // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
                 // initial adapter start is already in flight for this tab!
                 if self.start_in_flight {
@@ -1885,27 +1860,15 @@ impl AgentBackend {
                 if let Some((_, _, streaming)) = &active_triple {
                     streaming.store(true, Ordering::Relaxed);
                 }
-                // A bot's chat: its section goes first while the conversation may not hold this version of it.
-                let text = match &self.bot {
-                    Some(bot) => {
-                        let soul = bot.soul();
-                        let (key, update) = super::bot_rules::update(
-                            bot,
-                            soul.as_deref(),
-                            crate::agent::backend_display_name(self.backend),
-                        );
-                        if super::bot_rules::held(self.resume_handle.as_ref()) == Some(&key) {
-                            self.rules_owed = None;
-                            text
-                        } else {
-                            self.rules_owed = Some((turn_gen, key));
-                            format!("{update}\n\n{text}")
-                        }
-                    }
-                    None => text,
-                };
-
                 let mut input = TurnInput::text(text);
+                // A bot's chat: its section goes through the backend's instruction channel every turn, so the owner's
+                // words stay theirs and the provider's stored conversation never holds the rules as a user message.
+                input.system_prompt = self.bot.as_ref().map(|bot| {
+                    super::bot_rules::instructions(
+                        bot,
+                        crate::agent::backend_display_name(self.backend),
+                    )
+                });
                 input.turn_id = Some(turn_id.clone());
                 input.turn_gen = Some(turn_gen);
                 input.attachments = attachments;
@@ -2253,12 +2216,23 @@ impl AgentBackend {
                 };
                 let changed = self.bot.as_ref() != Some(&bot);
                 self.bot = Some(bot);
+                if !super::bot_rules::takes_instructions(self.backend) {
+                    return Err(Fault::new(
+                        "unsupported_backend_command",
+                        super::bot_rules::refusal(crate::agent::backend_display_name(self.backend)),
+                    ));
+                }
+                // What the chat says of itself for the core's first run and memory journal (the bridge's
+                // `BotChatFacts`): the owner's turns, whether one runs, what started the last answered one.
+                let said = self.transcript.extract_history_messages();
+                let mut data = super::bot_rules::chat_facts(&said, self.is_streaming());
+                data["changed"] = json!(changed);
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
                     "command": "agent_control_bot",
                     "success": true,
-                    "data": { "changed": changed },
+                    "data": data,
                 })))
             }
             other => Err(Fault::new(
@@ -2372,6 +2346,8 @@ mod tests {
     struct MockDirectAdapter {
         provider: DirectApiProvider,
         turns: Arc<StdMutex<Vec<String>>>,
+        /// Each turn's instruction channel (`TurnInput.system_prompt`).
+        systems: Arc<StdMutex<Vec<Option<String>>>>,
         resumed_ids: Arc<StdMutex<Vec<String>>>,
         emit_tx: Arc<StdMutex<Option<mpsc::Sender<AgentEvent>>>>,
     }
@@ -2381,6 +2357,7 @@ mod tests {
             Self {
                 provider,
                 turns: Arc::new(StdMutex::new(Vec::new())),
+                systems: Arc::new(StdMutex::new(Vec::new())),
                 resumed_ids: Arc::new(StdMutex::new(Vec::new())),
                 emit_tx: Arc::new(StdMutex::new(None)),
             }
@@ -2421,9 +2398,11 @@ mod tests {
         ) -> BoxFuture<'a, Result<(), AgentError>> {
             let id = self.id();
             let turns = Arc::clone(&self.turns);
+            let systems = Arc::clone(&self.systems);
             let emit_tx = Arc::clone(&self.emit_tx);
             Box::pin(async move {
                 turns.lock().unwrap().push(input.prompt.clone());
+                systems.lock().unwrap().push(input.system_prompt.clone());
                 let tx = emit_tx.lock().unwrap().clone();
                 if let Some(tx) = tx {
                     let handle = ResumeHandle::new(id, "direct:mock-1");
@@ -2705,8 +2684,7 @@ mod tests {
         };
         let started = result.expect("start succeeds");
         backend.start_in_flight = false;
-        let handle = started.session.resume_handle().cloned().unwrap();
-        backend.resume_handle = Some(backend.adopt_handle(handle, None));
+        backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             adapter: started.adapter,
             session: Arc::new(AsyncMutex::new(started.session)),
@@ -2717,15 +2695,14 @@ mod tests {
         (backend, inbox, rx)
     }
 
-    /// One owner message through the lane, its turn started by the provider as the lane sees it (the handle it
-    /// reports moves the receipt); what the model got.
+    /// One owner message through the lane: what the model got as the user's words and as its instructions.
     async fn owner_says(
         backend: &mut AgentBackend,
         adapter: &MockDirectAdapter,
         inbox: &mpsc::UnboundedSender<super::super::lane::Msg>,
         rx: &mut mpsc::UnboundedReceiver<super::super::lane::Msg>,
         text: &str,
-    ) -> String {
+    ) -> (String, Option<String>) {
         let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
         let mut reply = Some(reply_tx);
         let command = json!({ "type": "prompt", "message": text }).to_string();
@@ -2746,31 +2723,34 @@ mod tests {
             panic!("expected AgentCommandDone");
         };
         assert_eq!(result.unwrap()["success"], true);
-        let turn = backend.current_turn_gen();
-        let handle = ResumeHandle::new(backend.backend, "direct:mock-1");
-        backend.resume_handle = Some(backend.adopt_handle(handle, Some(turn)));
-        adapter.turns.lock().unwrap().last().cloned().unwrap()
+        (
+            adapter.turns.lock().unwrap().last().cloned().unwrap(),
+            adapter.systems.lock().unwrap().last().cloned().unwrap(),
+        )
     }
 
-    #[tokio::test]
-    async fn a_bot_chat_on_another_backend_gets_its_section_once_per_version_its_conversation_holds()
-     {
-        let folder = crate::fs::disk::make_temp_dir("momo-bot-rules-").unwrap();
-        std::fs::write(folder.join("SOUL.md"), "I keep the owner's CI green.\n").unwrap();
-        let context = json!({
+    fn bot_context(folder: &std::path::Path) -> String {
+        json!({
             "type": "agent_control_bot",
             "context": {
                 "bot": { "id": "b1", "name": "Ada", "folder": folder.to_string_lossy(), "paused": false, "firstRun": false },
                 "items": [], "needsYou": [], "live": [],
             },
         })
-        .to_string();
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn a_bot_chat_on_another_backend_gets_its_rules_through_the_instruction_channel_never_the_owners_words()
+     {
+        let folder = crate::fs::disk::make_temp_dir("momo-bot-rules-").unwrap();
+        std::fs::write(folder.join("SOUL.md"), "I keep the owner's CI green.\n").unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
         let (mut backend, inbox, mut rx) = started_lane(&adapter, None).await;
         let mut none = None;
         let DispatchOutcome::Immediate(told) = backend
             .dispatch_command(
-                &context,
+                &bot_context(&folder),
                 "tab-bot",
                 "/repo",
                 1,
@@ -2783,68 +2763,54 @@ mod tests {
         else {
             panic!("expected Immediate");
         };
-        assert_eq!(told["success"], true);
         assert_eq!(told["data"]["changed"], true);
+        assert_eq!(told["data"]["ownerTurns"], 0);
 
-        // A fresh conversation: the section first, with SOUL.md and what this backend lacks; the owner's words after.
-        let first = owner_says(&mut backend, &adapter, &inbox, &mut rx, "hello").await;
-        assert!(first.starts_with("[Momo rules update:"), "{first}");
-        assert!(first.contains("You are the bot \"Ada\""), "{first}");
-        assert!(first.contains("I keep the owner's CI green."), "{first}");
-        assert!(first.contains("This chat runs on Anthropic API"), "{first}");
-        assert!(first.ends_with("\n\nhello"), "{first}");
-        let receipt = backend.resume_handle.clone().unwrap();
-        assert!(receipt.metadata.contains_key("momoRules"));
-
-        // It holds that version now: the next message goes alone, and the transcript shows only what was typed.
-        assert_eq!(
-            owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await,
-            "again"
+        // The owner's words go as typed (a slash command keeps its slash); the rules ride the instruction channel.
+        let (said, system) =
+            owner_says(&mut backend, &adapter, &inbox, &mut rx, "/review hello").await;
+        assert_eq!(said, "/review hello");
+        let system = system.expect("the rules ride the instruction channel");
+        assert!(system.starts_with("<momo-bot>"), "{system}");
+        assert!(system.contains("I keep the owner's CI green."), "{system}");
+        assert!(
+            system.contains("This chat runs on Anthropic API"),
+            "{system}"
         );
-        let mut page = None;
-        let DispatchOutcome::Immediate(read) = backend
-            .dispatch_command(
-                r#"{"type":"get_transcript_page","fromEnd":true,"limit":10}"#,
-                "tab-bot",
-                "/repo",
-                2,
-                1,
-                0,
-                inbox.clone(),
-                &mut page,
-            )
-            .unwrap()
-        else {
-            panic!("expected Immediate");
-        };
-        let said: Vec<_> = read["data"]["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["role"] == "user")
-            .map(|message| message["content"][0]["text"].clone())
-            .collect();
-        assert_eq!(said, [json!("hello"), json!("again")]);
-
-        // The bot's soul changed: the next message carries the new version.
+        // Every turn carries the current SOUL.md, so an edit reaches the next turn and nothing is stored as the owner's.
         std::fs::write(
             folder.join("SOUL.md"),
             "I keep the owner's CI green and fast.\n",
         )
         .unwrap();
-        let changed = owner_says(&mut backend, &adapter, &inbox, &mut rx, "soul?").await;
-        assert!(changed.contains("green and fast"), "{changed}");
-        assert_eq!(
-            owner_says(&mut backend, &adapter, &inbox, &mut rx, "and now").await,
-            "and now"
-        );
-        let held = backend.resume_handle.clone().unwrap();
+        let (said, system) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "again").await;
+        assert_eq!(said, "again");
+        assert!(system.unwrap().contains("green and fast"));
+        let DispatchOutcome::Immediate(told) = backend
+            .dispatch_command(
+                &bot_context(&folder),
+                "tab-bot",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut none,
+            )
+            .unwrap()
+        else {
+            panic!("expected Immediate");
+        };
+        assert_eq!(told["data"]["ownerTurns"], 2);
+        // (What started the last answered turn is read from the transcript's answers: `bot_rules.rs`'s tests.)
 
-        // The app restarts and resumes that conversation: it holds the section, so nothing is sent again.
-        let (mut resumed, inbox, mut rx) = started_lane(&adapter, Some(held.clone())).await;
+        // A resumed conversation gets them the same way: the handle carries nothing of them.
+        let held = backend.resume_handle.clone().unwrap();
+        assert!(held.metadata.is_empty(), "{held:?}");
+        let (mut resumed, inbox, mut rx) = started_lane(&adapter, Some(held)).await;
         resumed
             .dispatch_command(
-                &context,
+                &bot_context(&folder),
                 "tab-bot",
                 "/repo",
                 1,
@@ -2854,16 +2820,28 @@ mod tests {
                 &mut none,
             )
             .unwrap();
-        assert_eq!(
-            owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await,
-            "after restart"
-        );
+        let (said, system) =
+            owner_says(&mut resumed, &adapter, &inbox, &mut rx, "after restart").await;
+        assert_eq!(said, "after restart");
+        assert!(system.unwrap().contains("green and fast"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
-        // A fresh or forked conversation (no handle) and another conversation's handle hold nothing.
-        let (mut fresh, inbox, mut rx) = started_lane(&adapter, None).await;
-        fresh
+    #[test]
+    fn a_bot_chat_is_refused_on_a_backend_without_an_instruction_channel() {
+        let folder = crate::fs::disk::make_temp_dir("momo-bot-codex-").unwrap();
+        let mut backend = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        backend.account_id = Some("acc".into());
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut none = None;
+        let refused = backend
             .dispatch_command(
-                &context,
+                &bot_context(&folder),
                 "tab-bot",
                 "/repo",
                 1,
@@ -2872,26 +2850,28 @@ mod tests {
                 inbox.clone(),
                 &mut none,
             )
-            .unwrap();
-        let forked = owner_says(&mut fresh, &adapter, &inbox, &mut rx, "forked").await;
-        assert!(forked.starts_with("[Momo rules update:"), "{forked}");
-        let mut other = ResumeHandle::new(held.backend, "direct:other");
-        other.metadata = held.metadata.clone();
-        let mut lane = AgentBackend::new(held.backend, None, None, Some(held));
+            .expect_err("refused");
         assert!(
-            super::super::bot_rules::held(Some(&lane.adopt_handle(other, None))).is_some(),
-            "a handle that already holds a receipt keeps it"
+            refused.message.contains("cannot run on Codex CLI"),
+            "{}",
+            refused.message
         );
+        let prompt = backend
+            .dispatch_command(
+                r#"{"type":"prompt","message":"hi"}"#,
+                "tab-bot",
+                "/repo",
+                2,
+                1,
+                0,
+                inbox,
+                &mut none,
+            )
+            .expect_err("refused");
         assert!(
-            super::super::bot_rules::held(Some(&lane.adopt_handle(
-                ResumeHandle::new(
-                    BackendId::DirectApi(DirectApiProvider::Anthropic),
-                    "direct:new"
-                ),
-                None
-            )))
-            .is_none(),
-            "another conversation inherits no receipt"
+            prompt.message.contains("cannot run on Codex CLI"),
+            "{}",
+            prompt.message
         );
         let _ = std::fs::remove_dir_all(folder);
     }

@@ -189,11 +189,17 @@ pub struct Mem {
     pub folder_unmoved: HashSet<String>,
     /// Bots whose memory upkeep routine was brought to this version's prompt this launch (`arm_tidies`).
     pub tidy_synced: HashSet<String>,
-    /// Each bot chat's last finished turn (`lastRun.id`) the memory pass has seen (`work/bot_memory.rs`).
+    /// Each bot chat's last finished turn (`lastRun.id`) whose memory changes were taken (`work/bot_memory.rs`).
     pub memory_runs: HashMap<String, Option<u64>>,
-    /// Test seam: a tidy-up stops before this many of its writes (`work/bot_memory.rs`), as a quit would.
+    /// Each bot's MEMORY.md as this launch last knew it, in the process only (Orca keeps its record text there; no
+    /// copy goes to disk), what a turn end compares with.
+    pub memory_known: HashMap<String, String>,
+    /// Test seam: a tidy-up stops before this many of its file writes (`work/bot_memory.rs`), as a quit would.
     #[cfg(test)]
     pub memory_tidy_cut: Option<usize>,
+    /// Test seam: MEMORY.md is written with this text once, right before a tidy-up writes it (an edit meanwhile).
+    #[cfg(test)]
+    pub memory_tidy_race: Option<(std::path::PathBuf, String)>,
     /// A bot pass runs; another asked meanwhile runs once more when it ends.
     pub bot_ticking: bool,
     pub bot_tick_again: bool,
@@ -232,6 +238,9 @@ pub struct Inner {
     bots: Mutex<Bots>,
     /// The owner's rename and a bot pass may try to move the same directory concurrently.
     bot_moves: tokio::sync::Mutex<()>,
+    /// One change of a bot's memory files at a time (Orca's per-bot queue): a tidy-up, a turn end's guard and the
+    /// owner's write never interleave. Taken before `items`; never held across an await.
+    pub(crate) memory_queue: Mutex<()>,
     items: Mutex<Items>,
     peer_receipts: Mutex<paired_item::Receipts>,
     items_feed: Mutex<work::items_feed::Views>,
@@ -408,6 +417,7 @@ impl AgentControl {
             mailbox,
             bots: Mutex::new(Bots::new(files.bots.clone())),
             bot_moves: Default::default(),
+            memory_queue: Mutex::new(()),
             items: Mutex::new(items),
             peer_receipts: Mutex::new(paired_item::Receipts::new(files.items.as_deref())),
             items_feed: Default::default(),

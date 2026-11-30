@@ -83,7 +83,15 @@ import { type LaunchStep, openBotChat, retryKickoff, useBotLaunch } from "./bot-
 import { botPageKey, openBotPage } from "./bot-page";
 import { botChatHome } from "./bot-view";
 import { showBotItem } from "./items/item-place";
-import { lastTidy, type MemoryLineChange, rowLineChanges, undoMemoryLine, undoMemoryRow } from "./memory-lines";
+import {
+	lastTidy,
+	legacyLineChanges,
+	legacyTidy,
+	type MemoryLineChange,
+	rowLineChanges,
+	undoMemoryLine,
+	undoMemoryRow,
+} from "./memory-lines";
 import { useBotFacts } from "./use-bot-facts";
 
 const ROWS = 5;
@@ -713,35 +721,72 @@ function Automations({ bot, inspector = false }: { bot: Bot; inspector?: boolean
 	);
 }
 
+/** What the review shows of the newest upkeep: its history row, or an older version's copy and change list. */
+interface TidyRun {
+	stamp: string;
+	lines: string[];
+	changes: MemoryLineChange[];
+	/** The history row and the rows after it; absent for an older version's upkeep. */
+	row?: BotMemoryRow;
+	later: BotMemoryRow[];
+	undoable: boolean;
+}
+
 function TidyUp({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
 	const [memory, setMemory] = useState<BotFile | null>(null);
-	const [run, setRun] = useState<BotMemoryRow | null>(null);
+	const [run, setRun] = useState<TidyRun | null>(null);
 	const [reviewing, setReviewing] = useState(false);
 	const [undone, setUndone] = useState(false);
 	const turnedOff = bot.tidy ? turnedOffAfterFailures(schedules, bot.tidy) : null;
 	useEffect(() => {
 		let live = true;
-		window.omp.bots
-			.file({ id: bot.id, file: "MEMORY.md" })
-			.then(read => {
-				if (live) setMemory(read);
-			})
-			.catch(() => {});
-		// What the newest upkeep changed is its row of the bot's memory history; no copy of MEMORY.md is kept.
-		window.omp.bots
-			.memoryHistory(bot.id)
-			.then(({ history }) => {
-				if (live) setRun(lastTidy(history));
-			})
-			.catch(() => {});
+		const load = async () => {
+			const read = await window.omp.bots.file({ id: bot.id, file: "MEMORY.md" });
+			if (!live) return;
+			setMemory(read);
+			// What the newest upkeep changed is its row of the bot's memory history; no copy of MEMORY.md is kept.
+			const { history } = await window.omp.bots.memoryHistory(bot.id);
+			const found = lastTidy(history);
+			if (found) {
+				if (live)
+					setRun({
+						stamp: found.row.by.stamp ?? "",
+						lines: found.row.notes ?? [],
+						changes: rowLineChanges(found.row),
+						row: found.row,
+						later: found.later,
+						undoable: found.row.undoable !== false,
+					});
+				return;
+			}
+			// An upkeep an older version ran left its copy and change list in memory/history/.
+			const legacy = legacyTidy(read.history);
+			if (!legacy) return;
+			const [changes, copy] = await Promise.all([
+				window.omp.bots.file({ id: bot.id, file: `memory/history/${legacy.changes}` }),
+				window.omp.bots.file({ id: bot.id, file: `memory/history/${legacy.copy}` }),
+			]);
+			if (live)
+				setRun({
+					stamp: legacy.stamp,
+					lines: changes.content
+						.split("\n")
+						.map(line => line.trim())
+						.filter(Boolean),
+					changes: copy.exists ? legacyLineChanges(copy.content, read.content) : [],
+					later: [],
+					undoable: copy.exists,
+				});
+		};
+		load().catch(() => {});
 		return () => {
 			live = false;
 		};
 	}, [bot.id]);
-	const lines = run?.notes ?? null;
-	const canUndo = run !== null && run.undoable !== false;
+	const lines = run?.lines ?? null;
+	const canUndo = run?.undoable === true;
 	const write = async (content: string) => {
 		if (!memory) return;
 		const written = await window.omp.bots.file({
@@ -756,18 +801,21 @@ function TidyUp({ bot }: { bot: Bot }) {
 	};
 	// One change undone: MEMORY.md as it is now, with that line put back or taken out; a file changed meanwhile is kept.
 	const undoLine = async (change: MemoryLineChange) => {
-		if (!memory) return;
+		if (!memory || !run) return;
 		try {
-			await write(undoMemoryLine(memory.content, change));
+			await write(undoMemoryLine(memory.content, change, run.row, run.later));
 		} catch (error) {
 			toastError({ title: t("bots.tidy.undoFailed"), error });
 		}
 	};
-	const lineChanges = run ? rowLineChanges(run) : [];
+	const lineChanges = run?.changes ?? [];
 	const undo = async () => {
 		if (!run || !memory) return;
 		try {
-			if (await write(undoMemoryRow(memory.content, run))) setUndone(true);
+			const next = run.row
+				? undoMemoryRow(memory.content, run.row, run.later)
+				: run.changes.reduce((text, change) => undoMemoryLine(text, change), memory.content);
+			if (await write(next)) setUndone(true);
 		} catch (error) {
 			toastError({ title: t("bots.tidy.undoFailed"), error });
 		}
@@ -810,7 +858,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 					description={t("bots.tidy.changes", { count: lines.length })}
 					onClick={() => setReviewing(true)}
 					size="sm"
-					title={t("bots.tidy.tidied", { stamp: run.by.stamp ?? "" })}
+					title={t("bots.tidy.tidied", { stamp: run.stamp })}
 				/>
 			) : (
 				<EmptyState size="row" title={bot.tidy ? t("bots.tidy.notYet") : t("bots.tidy.off")} />
@@ -839,7 +887,7 @@ function TidyUp({ bot }: { bot: Bot }) {
 				>
 					<div className="flex flex-col gap-3 text-sc-sm" data-bot-tidy-review>
 						<p className="text-sc-xs text-(--sc-text-muted)">
-							{run.by.stamp} · {t("bots.tidy.changes", { count: lines.length })}
+							{run.stamp} · {t("bots.tidy.changes", { count: lines.length })}
 						</p>
 						{groups.map(group => {
 							const of = lines.filter(line => line.replace(/^[-*]\s*/, "").startsWith(`${group}:`));

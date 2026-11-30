@@ -56,7 +56,7 @@ const SKILL_PROJECTS_MAX: usize = 20;
 /// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
-pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing ({\"op\":\"merge\",\"lines\":[...],\"into\":\"...\"}), replace a fact that changed with the newer one ({\"op\":\"replace\",\"line\":\"...\",\"with\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Momo writes every file and lists the changes for the owner; repeated lines merge by themselves. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
+pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing and keep one of them word for word ({\"op\":\"merge\",\"lines\":[...],\"keep\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Your owner's rules and undated lines stay as they are, and no change writes new words. Momo writes every file and lists the changes for your owner. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
@@ -1501,19 +1501,26 @@ impl AgentControl {
             return;
         };
         for (bot, schedule) in waiting {
-            self.mem().tidy_synced.insert(bot.clone());
             let stale = saved
                 .iter()
                 .any(|row| row.id == schedule && row.draft.prompt != TIDY_PROMPT);
-            if stale
-                && let Err(error) = source
+            let updated = if stale {
+                source
                     .update(&schedule, |mut draft| {
                         draft.prompt = TIDY_PROMPT.to_owned();
                         draft
                     })
                     .await
-            {
-                eprintln!("[bots] {bot}: memory upkeep not updated: {error:?}");
+                    .map(|_| ())
+            } else {
+                Ok(())
+            };
+            // Only a routine that asks this version's words counts as brought over: a failed update is tried again.
+            match updated {
+                Ok(()) => {
+                    self.mem().tidy_synced.insert(bot);
+                }
+                Err(error) => eprintln!("[bots] {bot}: memory upkeep not updated: {error:?}"),
             }
         }
     }
@@ -1897,7 +1904,9 @@ impl AgentControl {
     /// it is not this computer's.
     fn bots_owner(&self, request: &Value) -> Option<String> {
         let kind = match request.get("action").and_then(Value::as_str)? {
-            "update" | "deletePreview" | "delete" | "itemsOpened" | "file" => Kind::Bots,
+            "update" | "deletePreview" | "delete" | "itemsOpened" | "file" | "memoryHistory" => {
+                Kind::Bots
+            }
             "item" => Kind::Items,
             _ => return None,
         };
@@ -1932,7 +1941,7 @@ impl AgentControl {
         }
         let direct = matches!(
             request["action"].as_str(),
-            Some("file" | "deletePreview" | "createFolder")
+            Some("file" | "memoryHistory" | "deletePreview" | "createFolder")
         );
         let answer = self.host.bots_on(device, &request).await?;
         if direct {
@@ -2031,7 +2040,10 @@ impl AgentControl {
         if action == "createFolder" {
             answer["peerCreate"] = json!(true);
         }
-        if matches!(action.as_str(), "file" | "deletePreview" | "createFolder") {
+        if matches!(
+            action.as_str(),
+            "file" | "memoryHistory" | "deletePreview" | "createFolder"
+        ) {
             return Ok(answer);
         }
         Ok(with_command_outcome(self.bots_share(), answer))
@@ -2209,16 +2221,8 @@ impl AgentControl {
             // One of the bot's own files, read or written (`BotFileRequest`): its answer, not the state.
             "file" => {
                 let bot = self.bot_named(&id)?;
-                let answer = bot_files::file_request(Path::new(&bot.folder), &request)?;
                 // The owner's own write of MEMORY.md is theirs in the memory journal, never guarded.
-                if request["file"] == super::bot_memory::MEMORY_FILE
-                    && request.get("content").is_some()
-                    && answer.get("changed").is_none()
-                    && let Some(text) = answer["content"].as_str()
-                {
-                    self.memory_owner_wrote(&bot, text);
-                }
-                return Ok(answer);
+                return self.memory_owner_file(&bot, &request);
             }
             // The bot's memory journal: each change to MEMORY.md, who made it and where its words came from.
             "memoryHistory" => {
