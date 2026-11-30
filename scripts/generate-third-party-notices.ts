@@ -207,6 +207,11 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"the user turn's layout in src/renderer/styles/components.css (.omp-user-turn, .omp-message-actions)",
 		[`${ORCA_NC}/messages/rows/NativeChatUserMessageRow.tsx`],
 	],
+	[
+		"src/renderer/components/chat/disclosure-store.ts and disclosure-store.test.tsx",
+		[`${ORCA_NC}/messages/disclosure/native-chat-disclosure-store.ts`, "native-chat-expanded-keys.ts"],
+	],
+	["useToday in src/renderer/lib/now-tick.ts", [`${ORCA_NC}/messages/rows/NativeChatMessageTimestamp.tsx`]],
 ];
 
 const MIT_TEXT = [
