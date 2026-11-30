@@ -12,6 +12,8 @@
  * - A divider's limit says the same: the list may widen until the panel would be at its minimum, the panel until the
  *   sessions would be at theirs beside the list as drawn. Drag, keys, `aria-valuemax` and the drawn width all read it.
  * - Columns that never give way (the left rail, `leftFixed`) are counted before either side.
+ * - A split's panes each need `SESSION_MIN_WIDTH` too; where they cannot all have it, one pane shows with the switcher
+ *   (`splitMinWidth` in session-room.ts, hooks/use-shown-split.ts).
  */
 import { useEffect, useState } from "react";
 import { create } from "zustand";

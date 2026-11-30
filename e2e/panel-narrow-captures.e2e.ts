@@ -71,7 +71,15 @@ if (SHOTS) {
 							const other = tabs.tabs.find(tab => tab.id !== tabs.activeTabId);
 							if (tabs.activeTabId && other) await tabs.splitTab(other.id, "right", tabs.activeTabId);
 						});
-						await expect(page.locator(".omp-session-pane")).toHaveCount(2, { timeout: 15_000 });
+						// The split is made; a window too narrow for two 320 px panes shows one and the switcher.
+						await page.waitForFunction(
+							() => {
+								const tabs = window.__stores?.tabs?.getState() as unknown as { split: unknown } | undefined;
+								return tabs !== undefined && tabs.split !== null;
+							},
+							undefined,
+							{ timeout: 15_000 },
+						);
 					}
 					await page.evaluate(() => {
 						const ui = window.__stores?.ui?.getState() as unknown as

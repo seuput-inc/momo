@@ -1,11 +1,13 @@
 /**
  * The sides' one width rule (`side-widths.ts`): the left list, the right panel and the sessions fit the window together.
  * The sessions take a narrowing window first, down to 320 px; then the panel gives way, then the list; each keeps the
- * width the person chose for when the room comes back.
+ * width the person chose for when the room comes back. A split's panes each need 320 px or the window shows one.
  */
 
 import { describe, expect, it } from "vitest";
 import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
+import { splitForPlacement } from "../../../shared/split-layout";
+import { splitMinWidth } from "./session-room";
 import { expandedPanelWidth, fitSides, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH } from "./side-widths";
 
 /** Everything drawn across the window: the sides and the sessions. */
@@ -71,5 +73,20 @@ describe("fitSides", () => {
 		// Past the panel's 840 ceiling on a large screen with no list, as the expand always did.
 		const large = fitSides({ window: 2400, list: null, panel: 280 });
 		expect(expandedPanelWidth(280, 2400, 0.55, large.expandMax)).toBe(1320);
+	});
+});
+
+describe("splitMinWidth", () => {
+	it("needs 320 px a pane side by side and shares a width stacked", () => {
+		expect(splitMinWidth({ tabId: "a" })).toBe(320);
+		expect(splitMinWidth(splitForPlacement("a", "b", "right"))).toBe(640);
+		expect(splitMinWidth(splitForPlacement("a", "b", "bottom"))).toBe(320);
+		const three = {
+			axis: "columns" as const,
+			ratio: 0.5,
+			first: splitForPlacement("a", "b", "right"),
+			second: { tabId: "c" },
+		};
+		expect(splitMinWidth(three)).toBe(960);
 	});
 });

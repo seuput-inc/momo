@@ -3,10 +3,9 @@ import { type CSSProperties, type DragEvent, type ReactNode, useEffect, useMemo,
 import { createPortal } from "react-dom";
 import { worktreeLabel } from "../../../shared/project-origin";
 import { type SplitNode, splitTabIds } from "../../../shared/split-layout";
-import { isDrawerMode } from "../../hooks/shell-queries";
 import { useSessionList } from "../../hooks/use-session-list";
-import { maxSplitPanes, useShellMode } from "../../hooks/use-shell-mode";
-import { useShownSplit } from "../../hooks/use-shown-split";
+import { maxSplitPanes } from "../../hooks/use-shell-mode";
+import { useShownSplit, useSinglePane } from "../../hooks/use-shown-split";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useTabRun } from "../../hooks/use-tab-run";
 import { cx } from "../../lib/format";
@@ -26,6 +25,7 @@ import { RemoteTabBanner } from "../remote/RemoteTabBanner";
 import { InputArea } from "./composer/InputArea";
 import { useTabLive } from "./SessionLiveTitle";
 import { SidecarBanner } from "./SidecarBanner";
+import { setSessionRoom } from "./session-room";
 import { WorkBoardHost } from "./work-board/WorkBoard";
 
 const DIVIDER_SIZE = 5;
@@ -359,6 +359,14 @@ function SplitBranch({
 	);
 }
 
+/** The workspace's width is the sessions' room between the sides: whether a split's panes each get 320 px. */
+function measureSessionRoom(element: HTMLDivElement | null): (() => void) | undefined {
+	if (!element || typeof ResizeObserver === "undefined") return;
+	const observer = new ResizeObserver(() => setSessionRoom(element.getBoundingClientRect().width));
+	observer.observe(element);
+	return () => observer.disconnect();
+}
+
 export function SplitWorkspace() {
 	const t = useT();
 	const { sessions } = useSessionList("global");
@@ -368,7 +376,8 @@ export function SplitWorkspace() {
 	const split = useTabsStore(state => state.split);
 	// What the window shows of it (the focused tab alone in a drawer shell): the sidebar marks the same panes selected.
 	const shownSplit = useShownSplit();
-	const single = isDrawerMode(useShellMode());
+	// One pane and the switcher: a drawer shell, or a window too narrow for every pane's 320 px (side-widths.ts).
+	const single = useSinglePane();
 	const splitTab = useTabsStore(state => state.splitTab);
 	const switchTab = useTabsStore(state => state.switchTab);
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
@@ -413,7 +422,8 @@ export function SplitWorkspace() {
 
 	if (!activeTabId) return null;
 	const visible = split ? splitTabIds(split) : [activeTabId];
-	// A finger cannot drag a session onto a pane: no split is made on a phone or a portrait tablet.
+	// A finger cannot drag a session onto a pane, and a window with no room for another pane makes none: no split is
+	// made on a phone, a portrait tablet or a window showing one pane.
 	const canDrop = !single && dragTabId !== null && !visible.includes(dragTabId);
 	// Every grid around a pane has definite tracks: the pane is a size container
 	// (`omp-workspace`), and an auto track laid it out at an indefinite height to
@@ -469,7 +479,10 @@ export function SplitWorkspace() {
 	const dragParts = dragTabId ? labelFor(dragTabId) : null;
 	const dragLabel = dragSubagent ? dragSubagent.label : dragParts ? combinedTitle(dragParts) : null;
 	const workspace = (
-		<div className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+		<div
+			className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
+			ref={measureSessionRoom}
+		>
 			<SplitBranch node={shownSplit ?? { tabId: activeTabId }} path={[]} renderPane={renderPane} />
 			{dragLabel !== null && <DragChip title={dragLabel} />}
 		</div>
