@@ -6629,6 +6629,8 @@ export const ko: Record<string, string> = {
 	"diskCare.action.npm-cache": "npm 캐시 비움: {count}회 ({size})",
 	"diskCare.action.check-inputs": "쓰지 않는 검사 입력 캐시 정리 ({size})",
 	"diskCare.action.scratch": "닫힌 세션의 임시 파일 삭제: {count}개 ({size})",
+	"diskCare.action.terminal-history": "삭제된 세션의 터미널 기록 삭제: {count}개 ({size})",
+	"diskCare.action.app-temp": "Momo가 남긴 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.kept": "그대로 둔 항목: {count}개",
 	"diskCare.failed": "실패: {count}건",
 	"updates.upToDate": "최신 상태",

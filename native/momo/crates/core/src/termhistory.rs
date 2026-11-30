@@ -5,7 +5,9 @@
 //! 0700 folder, where `<session>` is the first 16 hex digits of the SHA-256 of the session file the terminal's tab is
 //! on, so a tab finds its terminals by one directory read. Scrollback can hold secrets: a closed terminal's file goes
 //! at once (`remove_kept`, with whatever still waited for disk space), and a file nobody saved for 30 days is removed
-//! the next time a tab looks.
+//! the next time a tab looks. Disk care's run sweeps the rest (`terminalHistory.sweep`, after Orca's terminal history
+//! GC, `src/main/pty/history/terminal-history-gc.ts` at d75eb51c, MIT; adapted): the files of a session that no longer
+//! exists, once 5 minutes old, and any file past 30 days. Nothing is kept of what goes.
 //!
 //! Request: `terminalHistory.list` `{userData, session}` → `[record]` of that session, oldest terminal first.
 
@@ -28,6 +30,8 @@ static TERMINAL_PORT: IpcPort =
 pub(crate) const FOLDER: &str = "terminal-history";
 /// A file not saved for this long belongs to a tab that never came back.
 const STALE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Orca's `GC_MIN_AGE_MS`: a file this young may belong to a session the caller's list has not seen yet.
+const SWEEP_MIN_AGE: Duration = Duration::from_secs(5 * 60);
 
 /// One terminal as it was last seen; `exited` ones come back exited, never as a running shell. The worker sends it
 /// without `history`, which the scrollback adds.
@@ -145,6 +149,54 @@ pub(crate) fn drop_ids(dir: &Path, ids: &[String]) -> Result<(), Fault> {
     Ok(())
 }
 
+/// What a sweep took: files and bytes.
+#[derive(Serialize, Debug, Default, PartialEq)]
+pub(crate) struct Swept {
+    pub(crate) removed: usize,
+    pub(crate) bytes: u64,
+}
+
+/// Removes the files of sessions not in `sessions` (each at least `SWEEP_MIN_AGE` old) and every file past `STALE`.
+/// `sessions` none: the session list could not be read, so only the age rule applies.
+pub(crate) fn sweep(dir: &Path, sessions: Option<&[String]>, now: SystemTime) -> Swept {
+    let keys: Option<std::collections::HashSet<String>> = sessions.map(|sessions| {
+        sessions
+            .iter()
+            .map(|session| session_key(session))
+            .collect()
+    });
+    let mut swept = Swept::default();
+    for (name, path) in files(dir) {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|saved| now.duration_since(saved).ok())
+            .unwrap_or_default();
+        let key = name.split('-').next().unwrap_or_default();
+        let orphan = keys.as_ref().is_some_and(|keys| !keys.contains(key)) && age >= SWEEP_MIN_AGE;
+        if (orphan || age > STALE) && remove_kept(&path).is_ok() {
+            swept.removed += 1;
+            swept.bytes += meta.len();
+        }
+    }
+    swept
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SweepParams {
+    user_data: PathBuf,
+    /// Every session file this computer still has; absent or null when that list could not be read.
+    #[serde(default)]
+    sessions: Option<Vec<String>>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListParams {
@@ -154,6 +206,17 @@ struct ListParams {
 
 pub fn register(registry: &mut Registry) {
     registry.add("terminal.ipcPort", |call| TERMINAL_PORT.open_call(call));
+    registry.add("terminalHistory.sweep", |call| {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let params: SweepParams = call.params()?;
+                let dir = params.user_data.join(FOLDER);
+                Reply::json(&sweep(&dir, params.sessions.as_deref(), SystemTime::now()))
+            })
+            .await
+            .map_err(|_| Fault::new("internal", "The terminal history sweep panicked"))?
+        })
+    });
     registry.add("terminalHistory.list", |call| {
         // Files of up to 256 K each are read on the blocking pool, as `fs.*` does, never holding the core's requests.
         Box::pin(async move {
@@ -287,6 +350,44 @@ mod tests {
             assert!(drop_ids(&dir, &[id.to_owned()]).is_err(), "{id}");
         }
         let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_sweep_removes_gone_sessions_files_and_stale_ones_and_keeps_live_and_young_ones() {
+        let dir = temp("sweep");
+        save(
+            &dir,
+            &[
+                record("/s/live.jsonl", "a1", 1.0, "live"),
+                record("/s/gone.jsonl", "b1", 1.0, "gone"),
+                record("/s/young.jsonl", "c1", 1.0, "young"),
+            ],
+        )
+        .unwrap();
+        let live = vec!["/s/live.jsonl".to_owned()];
+        // Ten minutes on: the deleted session's file goes, the one just written by a session the list missed is
+        // young only relative to the clock it was written by, so look at it from 1 minute on.
+        let later = SystemTime::now() + Duration::from_secs(10 * 60);
+        let young = dir.join(format!("{}-c1.json", session_key("/s/young.jsonl")));
+        let early = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(sweep(&dir, Some(&live), early).removed, 0);
+        assert!(young.exists());
+        let swept = sweep(
+            &dir,
+            Some(&[live[0].clone(), "/s/young.jsonl".to_owned()]),
+            later,
+        );
+        assert_eq!(swept.removed, 1);
+        assert!(swept.bytes > 0);
+        assert_eq!(list(&dir, "/s/gone.jsonl", later), Vec::new());
+        assert_eq!(list(&dir, "/s/live.jsonl", later).len(), 1);
+        assert!(young.exists());
+        // An unreadable session list keeps every session's files; past 30 days any file goes.
+        assert_eq!(sweep(&dir, None, later).removed, 0);
+        let month = SystemTime::now() + STALE + Duration::from_secs(60);
+        assert_eq!(sweep(&dir, None, month).removed, 2);
+        assert!(files(&dir).is_empty());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

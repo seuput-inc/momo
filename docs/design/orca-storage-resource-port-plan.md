@@ -524,3 +524,42 @@ active workspace; Momo blocks those and Momo's own four until they end.
 - Not done here: chat and transcript deletion (stays out, O2); an archive action; Orca's folder-workspace siblings
   (Momo has no multi-repository folder workspaces); search entries for the new settings rows (they need the agent
   catalog's rows first).
+
+### Screenshots (headless dev harness, Windows chrome, light and dark)
+
+- Before: `docs/design/resources-wave3-settings-before-*.png` (This computer with the Disk row only, at 92f6473);
+  the old Remove confirm is `resources-wave2-remove-*.png`.
+- After: `resources-wave3-settings-preview-*.png` (the first run after the update: nothing deleted, the list it would
+  delete), `resources-wave3-settings-after-*.png` (after a run: what it deleted and the next run),
+  `resources-wave3-delete-*.png` (Delete's confirm: deleted for good, the branch kept or deleted) and
+  `resources-wave3-delete-force-*.png` (the second confirm, "Delete anyway", naming the work lost).
+
+## 11. Wave 4 as built (retention hygiene, 1 Dec 2026)
+
+The owner's rule holds here too: what is thrown away is deleted for real; nothing is saved, archived or backed up on
+the way, and no step adds a copy.
+
+- **Terminal history GC (S19)**: Disk care's run removes saved terminal scrollback of sessions the session index no
+  longer lists (a deleted session's), each file at least 5 minutes old (Orca's `GC_MIN_AGE_MS`), and any file not
+  saved for 30 days (`terminalHistory.sweep`, `termhistory.rs`). The index's live list plus live tabs' sessions are
+  kept; an index that cannot be read keeps everything but the 30-day rule. Scrollback can hold secrets, so it goes
+  for good.
+- **Momo's temp leftovers (S22, with S15)**: `disk.sweepTemp` (`disk/temp_sweep.rs`) removes from the system's temp
+  folder only the names Momo makes: a session dump's private folder (`momo-archive-<32 hex>`, its durable receipt
+  inside; an hour old) and an isolated setup command's log (`momo-isolated-<uuid>.log`; a day without a write). Never
+  through a link, a file under a folder's name or the reverse is left alone. Momo has no share-record table like
+  Orca's S15; the dump receipts it does keep are these folders, now bounded by age.
+- **Not done, and why**:
+  - S20 (rotated backups of the app state): it adds copies, which the owner's rule turns against; prefs stay written
+    atomically with the core's one recovery copy for a file that no longer parses. An owner decision if wanted.
+  - S17 (unclaimed attachments): phone uploads already go 24 hours after arriving (`web/uploads.rs`); a composer
+    draft's pictures belong to drafts only the renderer's storage knows, so an age rule could delete a live draft's
+    picture. Left until the drafts' list reaches the core.
+  - S25 (uninstall cleanup): needs per-platform installer hooks and an owner decision on what of a person's data an
+    uninstall removes.
+  - P18 (a closed terminal's background jobs): the terminals worker is stock's; it needs its own wave (M).
+  - P20 (bounded live streams, perf plan B4–B6): kept on its own track (E7).
+- Tests: Rust `termhistory::tests::a_sweep_removes_gone_sessions_files_and_stale_ones_and_keeps_live_and_young_ones`,
+  `disk::temp_sweep::tests` (names, age floors, links and kinds); `disk-care.test.ts` "removes the terminal history of
+  a session that no longer exists, and keeps a live session's".
+

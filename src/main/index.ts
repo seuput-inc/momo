@@ -2814,6 +2814,15 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		},
 		checkInputs: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
+		// Terminal history of sessions that no longer exist (deleted ones leave the index); a live tab's session counts
+		// even before the index lists it. An index that cannot be read keeps every session's history.
+		sessionFiles: async () => {
+			const sessions = await sessionIndex.list("global").catch(() => null);
+			if (!sessions) return null;
+			const live = sessionProcesses.liveMeta().flatMap(meta => (meta.sessionPath ? [meta.sessionPath] : []));
+			return [...sessions.map(session => session.path), ...live];
+		},
+		tempSweep: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
 		automatic: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1",
 		worktrees:
 			(app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1") ||

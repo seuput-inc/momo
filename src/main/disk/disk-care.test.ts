@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -571,4 +572,29 @@ describe("disk care", () => {
 		expect(run).toHaveBeenCalledTimes(2);
 		care.stop();
 	});
+	it(
+		"removes the terminal history of a session that no longer exists, and keeps a live session's",
+		async () => {
+			const dir = path.join(w.userData, "terminal-history");
+			await fs.mkdir(dir, { recursive: true });
+			const key = (session: string) => createHash("sha256").update(session).digest("hex").slice(0, 16);
+			const record = (session: string) =>
+				JSON.stringify({ session, id: "t1", order: 1, cwd: w.repo, exited: false, history: "secret scrollback" });
+			const live = path.join(dir, `${key("/sessions/live.jsonl")}-t1.json`);
+			const gone = path.join(dir, `${key("/sessions/gone.jsonl")}-t1.json`);
+			await fs.writeFile(live, record("/sessions/live.jsonl"));
+			await fs.writeFile(gone, record("/sessions/gone.jsonl"));
+			// Ten minutes old: past the floor that protects a session the list has not seen yet.
+			const old = new Date(Date.now() - 10 * 60_000);
+			for (const file of [live, gone]) await fs.utimes(file, old, old);
+			// An unreadable session list keeps everything.
+			await w.care(undefined, { sessionFiles: async () => null }).run("user");
+			expect(await exists(gone)).toBe(true);
+			const state = await w.care(undefined, { sessionFiles: async () => ["/sessions/live.jsonl"] }).run("user");
+			expect(await exists(gone)).toBe(false);
+			expect(await exists(live)).toBe(true);
+			expect(state.lastRun?.actions.find(action => action.kind === "terminal-history")).toMatchObject({ count: 1 });
+		},
+		SLOW,
+	);
 });

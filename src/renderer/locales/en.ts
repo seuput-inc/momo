@@ -6649,6 +6649,8 @@ export const en: Record<string, string> = {
 	"diskCare.action.npm-cache": "npm cache cleared: {count} ({size})",
 	"diskCare.action.check-inputs": "Unused check input cache cleared ({size})",
 	"diskCare.action.scratch": "Closed sessions' scratch files removed: {count} ({size})",
+	"diskCare.action.terminal-history": "Terminal history of deleted sessions removed: {count} ({size})",
+	"diskCare.action.app-temp": "Momo's leftover temp files removed: {count} ({size})",
 	"diskCare.kept": "Left in place: {count}",
 	"diskCare.failed": "Failed: {count}",
 	"updates.upToDate": "Up to date",

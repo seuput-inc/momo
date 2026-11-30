@@ -45,7 +45,9 @@ export interface DiskUsage {
  * - `bun-transpiler-cache`: Bun's runtime transpiler cache cleared past its size bound;
  * - `npm-cache`: npm's cache cleared past its size bound while no npm ran;
  * - `check-inputs`: generated input lists and hash caches removed from idle checks;
- * - `scratch`: a closed session's scratch folder removed, or its files no reply shows.
+ * - `scratch`: a closed session's scratch folder removed, or its files no reply shows;
+ * - `terminal-history`: saved terminal scrollback of a session that no longer exists, or not saved for 30 days;
+ * - `app-temp`: what Momo left in the system's temp folder (an old session dump folder, an old setup log).
  */
 export type DiskCareActionKind =
 	| "artifacts"
@@ -56,7 +58,9 @@ export type DiskCareActionKind =
 	| "bun-transpiler-cache"
 	| "npm-cache"
 	| "check-inputs"
-	| "scratch";
+	| "scratch"
+	| "terminal-history"
+	| "app-temp";
 
 export type DiskCareTrigger = "launch" | "daily" | "user" | "agent";
 

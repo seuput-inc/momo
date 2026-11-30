@@ -15,6 +15,9 @@
  * 5. The tools' caches (`disk/cache_policy.rs`: Bun's install cache, Bun's runtime transpiler cache, npm's cache), each
  *    cleared past its own bound while no process that needs it runs.
  * 6. Generated input lists and hash caches of idle checks. Their verdicts and diagnostics stay.
+ * 7. Saved terminal scrollback (`termhistory.rs`) of a session that no longer exists, and any not saved for 30 days.
+ * 8. What Momo left in the system's temp folder (`disk/temp_sweep.rs`: a session dump folder an hour old, an isolated
+ *    setup command's log a day old), by the exact names Momo makes.
  *
  * Whole workspaces go only by the automatic cleanup rules (`cleanup-runner.ts`, the core's `disk/rules.rs`) or the
  * person's Delete, both a real deletion (`removeWorkspace`): nothing is saved or archived on the way (the owner's
@@ -99,6 +102,10 @@ export interface DiskCareDeps extends OrphanDeps {
 	 */
 	worktrees: boolean;
 	now?: () => number;
+	/** Every session file this computer has (the session index); null when it cannot be read. Absent: no step 7. */
+	sessionFiles?: () => Promise<string[] | null>;
+	/** Sweep the system's temp folder (step 8): the packaged app only, as a test must not touch the real one. */
+	tempSweep?: boolean;
 	/** Test seams. */
 	processFolders?: () => Promise<string[] | null>;
 }
@@ -110,9 +117,9 @@ class RunTally {
 	kept = 0;
 	failed = 0;
 
-	add(kind: DiskCareActionKind, bytes: number): void {
+	add(kind: DiskCareActionKind, bytes: number, count = 1): void {
 		const total = this.actions.get(kind) ?? { count: 0, bytes: 0 };
-		total.count++;
+		total.count += count;
 		total.bytes += bytes;
 		this.actions.set(kind, total);
 	}
@@ -309,6 +316,25 @@ export class DiskCare {
 			for (const bytes of swept.removed) tally.add("scratch", bytes);
 			tally.kept += swept.kept;
 			tally.failed += swept.failed;
+		});
+		await step("terminal-history", async () => {
+			if (!this.#deps.sessionFiles) return;
+			const sessions = await this.#deps.sessionFiles();
+			const swept = await coreHeld<{ removed: number; bytes: number }>(
+				"terminalHistory.sweep",
+				{ userData: this.#deps.userData, sessions },
+				60_000,
+			);
+			if (swept.removed === 0) return;
+			tally.add("terminal-history", swept.bytes, swept.removed);
+			this.#deps.log("terminal-history", { ...swept, sessionsKnown: sessions !== null });
+		});
+		await step("app-temp", async () => {
+			if (!this.#deps.tempSweep) return;
+			const swept = await coreHeld<{ removed: number; bytes: number }>("disk.sweepTemp", {}, 10 * 60_000);
+			if (swept.removed === 0) return;
+			tally.add("app-temp", swept.bytes, swept.removed);
+			this.#deps.log("app-temp", swept);
 		});
 		if (this.#deps.checkInputs) {
 			await step("check-inputs", async () => {

@@ -494,4 +494,22 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
             "a pet on the person's screen, and the picture it shows; the person's own choice",
         ),
     ),
+    (
+        "autoCleanup",
+        Decision::Never(
+            "its rules delete whole workspaces for good; only the person sets what they delete",
+        ),
+    ),
+    (
+        "idleStop",
+        Decision::Never(
+            "how soon a quiet agent stops is the person's trade of memory against restart time",
+        ),
+    ),
+    (
+        "previewMemorySaver",
+        Decision::Never(
+            "it frees Preview pages the person may come back to; the person's own choice",
+        ),
+    ),
 ];

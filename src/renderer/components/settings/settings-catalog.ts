@@ -207,6 +207,20 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 			"dev server preview open automatically localhost vite next npm run dev smart automation 개발 서버 미리보기 자동 열기 스마트 자동화",
 	},
 	{
+		id: "idleStop",
+		section: "agent",
+		labelKey: "settings.gui.idleStop",
+		aliases:
+			"stop idle agents after quiet hidden session sleep hibernate memory minutes never smart automation 유휴 에이전트 멈춤 숨긴 세션 메모리 분 안 함 스마트 자동화",
+	},
+	{
+		id: "previewMemorySaver",
+		section: "agent",
+		labelKey: "settings.gui.previewMemorySaver",
+		aliases:
+			"preview memory saver free hidden pages browser hours reload smart automation 미리보기 메모리 절약 숨긴 페이지 시간 다시 불러오기 스마트 자동화",
+	},
+	{
 		id: "autoOpenChanges",
 		section: "agent",
 		labelKey: "settings.gui.autoOpenChanges",
@@ -377,6 +391,14 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		section: "updates",
 		labelKey: "updates.appAuto",
 		aliases: "momo app update upgrade install restart automatically auto 자동 업데이트 설치 재시작 앱",
+	},
+	{
+		id: "autoCleanup",
+		section: "updates",
+		rowId: "setting-auto-cleanup",
+		labelKey: "autoCleanup.title",
+		aliases:
+			"automatic cleanup auto clean up workspaces worktrees delete merged unchanged inactive run rules now keep ignored files per project 자동 정리 워크스페이스 워크트리 삭제 병합 변경 없음 지금 규칙 실행",
 	},
 	{
 		id: "toolsAutoUpdate",

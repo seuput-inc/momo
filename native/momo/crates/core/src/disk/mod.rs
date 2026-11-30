@@ -27,6 +27,7 @@ pub(crate) mod saves;
 mod scratch;
 mod sizes;
 mod space;
+mod temp_sweep;
 pub(crate) mod tree;
 mod usage;
 
@@ -129,6 +130,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));
     removal::register(registry);
     rules::register(registry);
+    temp_sweep::register(registry);
     registry.add("disk.spaceSnapshot", |call| {
         Box::pin(space::read_snapshot(call))
     });
