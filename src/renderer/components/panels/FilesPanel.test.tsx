@@ -223,11 +223,14 @@ it("moves ⌘-clicked rows into a folder from its menu and undoes exactly what m
 	);
 	await act(async () => {});
 	const row = (id: string) => container.querySelector(`[data-tree-id="${id}"]`);
+	// A browser's ⌘-click: the press, then the click, both with ⌘ held.
 	const pick = async (id: string) =>
 		act(async () => {
-			const event = new Event("click", { bubbles: true });
-			Object.defineProperty(event, "metaKey", { value: true });
-			row(id)?.dispatchEvent(event);
+			for (const type of ["mousedown", "click"]) {
+				const event = new Event(type, { bubbles: true });
+				Object.defineProperty(event, "metaKey", { value: true });
+				row(id)?.dispatchEvent(event);
+			}
 		});
 	await pick("file:a.txt");
 	await pick("file:b.txt");

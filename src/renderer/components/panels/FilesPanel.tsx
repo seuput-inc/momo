@@ -63,7 +63,6 @@ import {
 	SkeletonRows,
 	Tabs,
 	Tooltip,
-	type TreeActivation,
 	type TreeNode,
 	TreeView,
 } from "../common";
@@ -944,12 +943,17 @@ export function FilesPanel() {
 		setSelectedId(ids[ids.length - 1]);
 	}, [revealPath, loading, cwd]);
 
+	/** ⌘/Ctrl and Shift as the tree's current click or key press holds them (`selectionMode`). */
+	const heldKeys = useRef<{ shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }>({});
+	const holdKeys = (event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+		heldKeys.current = { shiftKey: event.shiftKey, metaKey: event.metaKey, ctrlKey: event.ctrlKey };
+	};
 	/** Path a tree click just opened; FilePreview keeps it when that click turns out to be a double-click. */
 	const keepArm = useRef<string | null>(null);
 	// Wire file activation: clicking a file previews it, clicking a dir toggles.
 	const onNodeClick = useCallback(
-		(id: string, activation?: TreeActivation) => {
-			const mode = activation ? selectionMode(activation, PLATFORM === "mac") : "replace";
+		(id: string) => {
+			const mode = selectionMode(heldKeys.current, PLATFORM === "mac");
 			if (mode !== "replace") {
 				// Picking rows never opens or folds one; the first pick ranges from the row selected before.
 				setSelection(current =>
@@ -1043,7 +1047,7 @@ export function FilesPanel() {
 						</span>
 					</Tooltip>
 				) : undefined,
-				onClick: renaming ? undefined : activation => onNodeClick(id, activation),
+				onClick: renaming ? undefined : () => onNodeClick(id),
 				onMenu: anchor =>
 					setMenu({ anchor, entry: { kind: entry.kind === "dir" ? "dir" : "file", path: entry.path } }),
 				onDragStart: renaming
@@ -1217,6 +1221,10 @@ export function FilesPanel() {
 				<div
 					className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 [&_[data-tree-drop]]:outline-(length:--sc-focus-width) [&_[data-tree-drop]]:-outline-offset-1 [&_[data-tree-drop]]:outline-(--sc-focus-ring)"
 					data-files-tree
+					// The keys held for a row's click (its press comes first) or Enter, read by `onNodeClick`: the shared
+					// tree passes none.
+					onMouseDown={holdKeys}
+					onKeyDownCapture={holdKeys}
 					onDragOver={event => {
 						if (!Array.from(event.dataTransfer.types).includes(FILES_MOVE_DRAG_TYPE)) return;
 						event.preventDefault();

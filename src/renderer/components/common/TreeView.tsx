@@ -1,9 +1,8 @@
 /**
  * Recursive tree with expand/collapse, indent guides, and full keyboard
  * navigation (Up/Down move, Right expand/first-child, Left collapse/parent,
- * Enter/Space activate). Expansion is controlled by the caller. A caller that
- * lets several rows be picked passes `picked` (marked selected, the tree
- * `aria-multiselectable`) and reads the keys held from the activation.
+ * Enter/Space activate). Expansion is controlled by the caller. `picked`
+ * marks several rows selected at once (the tree is then multiselectable).
  */
 
 import { ChevronRight } from "lucide-react";
@@ -19,13 +18,6 @@ import {
 import { useT } from "../../lib/i18n";
 import { anchorFromEvent, type ContextMenuAnchor } from "./ContextMenu";
 
-/** The keys held when a row was activated: ⌘/Ctrl picks a row, Shift a range. */
-export interface TreeActivation {
-	shiftKey: boolean;
-	metaKey: boolean;
-	ctrlKey: boolean;
-}
-
 export interface TreeNode {
 	id: string;
 	label: ReactNode;
@@ -33,8 +25,8 @@ export interface TreeNode {
 	/** Small mark after the label (a status letter). */
 	trailing?: ReactNode;
 	children?: TreeNode[];
-	/** Called when the row is activated (click / Enter), with the keys held. */
-	onClick?: (activation: TreeActivation) => void;
+	/** Called when the row is activated (click / Enter). */
+	onClick?: () => void;
 	/** Row menu: right-click, the context-menu key or Shift+F10. */
 	onMenu?: (anchor: ContextMenuAnchor) => void;
 	/** Makes the row draggable; fill `event.dataTransfer` here. */
@@ -52,7 +44,7 @@ export interface TreeViewProps {
 	className?: string;
 	/** Row marked selected (aria-selected, tab stop) and scrolled into view whenever it changes. */
 	selectedId?: string | null;
-	/** Rows picked together (several selected rows); the tree is then `aria-multiselectable`. */
+	/** Rows picked together (the Files panel's selection). */
 	picked?: ReadonlySet<string>;
 }
 
@@ -91,8 +83,8 @@ export function TreeView({
 	};
 	// A row with no action of its own (a JSON key) opens and closes its children: the whole row is the target, so the
 	// chevron needs no reach of its own on touch.
-	const activate = (row: FlatRow, keys: TreeActivation) => {
-		if (row.node.onClick) row.node.onClick(keys);
+	const activate = (row: FlatRow) => {
+		if (row.node.onClick) row.node.onClick();
 		else if (row.hasChildren) toggle(row.node.id);
 	};
 
@@ -169,7 +161,7 @@ export function TreeView({
 			case "Enter":
 			case " ": {
 				event.preventDefault();
-				activate(row, event);
+				activate(row);
 				break;
 			}
 		}
@@ -185,15 +177,9 @@ export function TreeView({
 
 	const selectedVisible = rows.some(row => row.node.id === selectedId);
 	return (
-		<div
-			aria-multiselectable={picked ? true : undefined}
-			className={`py-1 ${className ?? ""}`.trim()}
-			ref={listRef}
-			role="tree"
-		>
+		<div aria-multiselectable={picked && true} className={`py-1 ${className ?? ""}`.trim()} ref={listRef} role="tree">
 			{rows.map((row, index) => {
-				const focused = row.node.id === selectedId;
-				const selected = focused || Boolean(picked?.has(row.node.id));
+				const selected = row.node.id === selectedId || !!picked?.has(row.node.id);
 				return (
 					<div
 						aria-expanded={row.hasChildren ? row.isExpanded : undefined}
@@ -201,7 +187,7 @@ export function TreeView({
 						className={`group flex min-h-(--sc-control-sm) cursor-default items-center gap-1 rounded-(--sc-radius-sm) pr-2 text-sc-sm transition-colors duration-(--sc-duration-fast) hover:bg-(--sc-hover) hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) motion-reduce:transition-none ${selected ? "bg-(--sc-selected) text-(--sc-text)" : "text-(--sc-text-muted)"} ${row.node.className ?? ""}`.trim()}
 						data-tree-id={row.node.id}
 						key={row.node.id}
-						onClick={event => activate(row, event)}
+						onClick={() => activate(row)}
 						onContextMenu={row.node.onMenu ? event => row.node.onMenu?.(anchorFromEvent(event)) : undefined}
 						draggable={row.node.onDragStart ? true : undefined}
 						onDragStart={row.node.onDragStart}
@@ -213,7 +199,7 @@ export function TreeView({
 								"--tree-depth": row.depth,
 							} as CSSProperties
 						}
-						tabIndex={(selectedVisible ? focused : index === 0) ? 0 : -1}
+						tabIndex={(selectedVisible ? selected : index === 0) ? 0 : -1}
 					>
 						{row.hasChildren ? (
 							<button
