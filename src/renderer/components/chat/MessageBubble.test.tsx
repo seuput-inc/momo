@@ -1058,7 +1058,7 @@ describe("MessageBubble attached images", () => {
 });
 
 describe("MessageBubble Wave C dividers and action toolbar", () => {
-	it("frames compaction and branch summaries with centered ChatDividerRow separators", () => {
+	it("frames compaction and branch summaries with centered DividerRow separators", () => {
 		const compactionHtml = renderToStaticMarkup(
 			<I18nProvider>
 				<MessageBubble

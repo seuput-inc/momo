@@ -1,7 +1,7 @@
 /**
  * Side panel › Jobs: running jobs (incl. pending cancellation) group above
  * recent ones, and an empty snapshot shows the empty state. Same linkedom +
- * react-dom harness as ThinkingBlock.test.tsx; `window.omp.rpc.getJobs` is
+ * react-dom harness as chat/reasoning/ReasoningRow.test.tsx; `window.omp.rpc.getJobs` is
  * stubbed.
  */
 

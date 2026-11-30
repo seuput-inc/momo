@@ -1459,20 +1459,35 @@ html[data-input="touch"] .omp-message-actions-tray {
 	white-space: nowrap;
 }
 
-/* Orca's message meta: the time and the buttons show on hover, on focus and, under a finger, on a tap (sticky
-   :hover), so a sent message's meta takes no attention and Find skips it. */
-.omp-transcript-editorial .omp-message-actions > * {
+/* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
+   and, under a finger, on a tap (sticky :hover); a new minute's clock always shows on a reply. */
+.omp-transcript-editorial .omp-message-actions > :not(time:not([data-clock-repeats])) {
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity var(--sc-duration-fast) var(--sc-ease-standard);
 }
 
-.omp-transcript-editorial .group:hover > .omp-message-actions > *,
-.omp-transcript-editorial .group:hover > * > .omp-message-actions > *,
-.omp-transcript-editorial .group:focus-within > .omp-message-actions > *,
-.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > * {
+.omp-transcript-editorial .group:hover > .omp-message-actions > :not(time:not([data-clock-repeats])),
+.omp-transcript-editorial .group:hover > * > .omp-message-actions > :not(time:not([data-clock-repeats])),
+.omp-transcript-editorial .group:focus-within > .omp-message-actions > :not(time:not([data-clock-repeats])),
+.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > :not(time:not([data-clock-repeats])) {
 	opacity: 1;
 	pointer-events: auto;
+}
+
+/* The person's own message (Orca's user row): where a pointer can hover, its time waits for hover or focus too, so a
+   sent prompt's meta takes no attention; a touch screen keeps it in view. */
+@media (hover: hover) {
+	.omp-transcript-editorial .omp-user-actions > time {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.omp-transcript-editorial .group:hover > .omp-user-actions > time,
+	.omp-transcript-editorial .group:focus-within > .omp-user-actions > time {
+		opacity: 1;
+		pointer-events: auto;
+	}
 }
 
 /* A toast and the update notice keep their touch padding on a touch screen; a mouse gets the tighter one (density

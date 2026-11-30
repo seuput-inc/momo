@@ -113,7 +113,6 @@ export function ReasoningRow({ text, live = false, startTime, endTime }: Reasoni
 			{/* controls-ok: Orca's reasoning row, a full-width headline whose chevron sits after its words and shows on hover */}
 			<button
 				aria-expanded={open}
-				aria-label={t(open ? "chat.thinking.hide" : "chat.thinking.show")}
 				className="omp-thinking-header group/reasoning flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-md) py-0.5 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring) focus-visible:ring-inset"
 				onClick={() => setOpen(value => !value)}
 				type="button"

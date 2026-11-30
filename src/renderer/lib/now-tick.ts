@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatTimeAgo } from "./format";
 import { useCurrentLang } from "./i18n";
 
@@ -118,4 +118,41 @@ export function useShortAge(iso: string | number | undefined | null): string {
 /** {@link useAgeLabels} with {@link formatTimeAgo}, for a list's ages (strings or epoch ms). */
 export function useTimeAgos(values: readonly AgeValue[]): readonly string[] {
 	return useAgeLabels(values, formatTimeAgo);
+}
+
+let today = new Date().toDateString();
+const dayListeners = new Set<() => void>();
+let dayTimer: ReturnType<typeof setInterval> | undefined;
+
+function checkDay(): void {
+	const now = new Date().toDateString();
+	if (now === today) return;
+	today = now;
+	for (const listener of dayListeners) listener();
+}
+
+function subscribeDay(listener: () => void): () => void {
+	checkDay();
+	dayListeners.add(listener);
+	dayTimer ??= setInterval(checkDay, 30_000);
+	return () => {
+		dayListeners.delete(listener);
+		if (dayListeners.size === 0 && dayTimer !== undefined) {
+			clearInterval(dayTimer);
+			dayTimer = undefined;
+		}
+	};
+}
+
+/**
+ * Today's date (`toDateString`), re-rendering its callers only when the day changes: one 30 s check shared by every
+ * caller, as Orca's message times read the day (`useNowSnapshot(30_000, getNativeChatMessageDay)`), so an idle
+ * transcript's "Yesterday" and "today" labels move on at midnight.
+ */
+export function useToday(): string {
+	return useSyncExternalStore(
+		subscribeDay,
+		() => today,
+		() => today,
+	);
 }

@@ -3638,8 +3638,6 @@ export const ko: Record<string, string> = {
 	"chat.work.surface": "현재 작업 미리보기",
 	"chat.work.steps": "작업 단계",
 	"chat.work.waiting": "백그라운드 작업을 기다리고 있어요",
-	"chat.thinking.show": "사고 과정 보기",
-	"chat.thinking.hide": "사고 과정 숨기기",
 	"chat.awaitingModel.announcement": "모델 응답을 기다리는 중…",
 	"chat.awaitingModel.wait": "모델 응답 기다리는 중 · {time}",
 	"chat.awaitingModel.together": "모델 응답 기다리는 중 · {time} · 세션 {count}개가 함께 기다리는 중",

@@ -359,8 +359,9 @@ const CHAT_ROW_TINT: Record<DiffLine["type"], string> = {
 };
 
 const CHAT_GUTTER_TINT: Record<DiffLine["type"], string> = {
-	add: "bg-[color-mix(in_srgb,var(--sc-success)_18%,transparent)]",
-	remove: "bg-[color-mix(in_srgb,var(--sc-danger)_18%,transparent)]",
+	// 8 % over the row's own tint, so the muted numbers keep 4.5:1 in both themes (measured against theme-light/-dark).
+	add: "bg-[color-mix(in_srgb,var(--sc-success)_8%,transparent)]",
+	remove: "bg-[color-mix(in_srgb,var(--sc-danger)_8%,transparent)]",
 	context: "bg-(--sc-code-bg)",
 };
 
@@ -501,7 +502,7 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 						const number = row.displayNew || row.displayOld;
 						return (
 							<div
-								className={cx("flex items-start whitespace-pre", CHAT_ROW_TINT[row.type])}
+								className={cx("flex items-start", CHAT_ROW_TINT[row.type])}
 								data-live-focus={i === focusRow ? "start" : undefined}
 								key={i}
 							>
@@ -509,7 +510,7 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 									<span
 										aria-hidden
 										className={cx(
-											"shrink-0 select-none pe-1.5 text-end tabular-nums text-(--sc-text-subtle)",
+											"shrink-0 select-none pe-1.5 text-end tabular-nums text-(--sc-text-muted)",
 											CHAT_GUTTER_TINT[row.type],
 										)}
 										style={{ width: `${gutterWidth + 1}ch` }}
@@ -523,7 +524,10 @@ export function DiffView({ diff, filePath, className, focusRow, variant = "panel
 								>
 									{LINE_PREFIXES[row.type]}
 								</span>
-								<span className="min-w-0 pe-2 text-(--sc-text)">{renderContent(i, row)}</span>
+								{/* A long line wraps and keeps its indentation, as Orca's diff card does; the panels scroll instead. */}
+								<span className="min-w-0 whitespace-pre-wrap break-words pe-2 text-(--sc-text) [overflow-wrap:anywhere]">
+									{renderContent(i, row)}
+								</span>
 							</div>
 						);
 					}

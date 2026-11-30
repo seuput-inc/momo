@@ -1011,7 +1011,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 
 		// Agent config edits (set_setting from any client, slash-command config
 		// changes) push config_update — re-read the thinking-display settings so
-		// ThinkingBlock re-renders with the live hide/prose-only policy. The frame
+		// ReasoningRow re-renders with the live hide/prose-only policy. The frame
 		// also carries the sidecar's live model, which is applied directly: unlike
 		// a get_state round trip it cannot lose a race with the event batch.
 		const handleConfig = (frame: ConfigUpdateFrame, tabId: string) => {

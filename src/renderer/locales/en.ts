@@ -3736,8 +3736,6 @@ export const en: Record<string, string> = {
 	"chat.work.parallel": "{count} running at once",
 	"chat.work.justDone": "Just finished",
 	"chat.work.interruptedCount": "{count} interrupted",
-	"chat.thinking.show": "Show reasoning",
-	"chat.thinking.hide": "Hide reasoning",
 	"chat.awaitingModel.announcement": "Waiting for model response…",
 	"chat.awaitingModel.wait": "Waiting for the model's response · {time}",
 	"chat.awaitingModel.together": "Waiting for the model's response · {time} · {count} sessions waiting together",

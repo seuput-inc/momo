@@ -2,7 +2,7 @@
  * Side panel › Work tree: one family per session with children (live rows listed, finished ones in a closed fold,
  * model, role and cost on every child row), following each session's summary as it changes; the unused worktrees
  * of the repository with removal only for the ones whose work landed, after a confirm. linkedom + react-dom harness
- * (ThinkingBlock.test.tsx); `window.omp.rpc.command` answers the two worktree commands.
+ * (chat/reasoning/ReasoningRow.test.tsx); `window.omp.rpc.command` answers the two worktree commands.
  */
 
 import { parseHTML } from "linkedom";

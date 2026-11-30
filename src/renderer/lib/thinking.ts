@@ -1,7 +1,7 @@
 /**
  * Thinking-display helpers, ported from the TUI
  * (packages/coding-agent/src/utils/thinking-display.ts +
- * modes/components/assistant-message.ts) so the GUI's ThinkingBlock matches
+ * modes/components/assistant-message.ts) so the GUI's ReasoningRow matches
  * the terminal rendering: prose-only fence elision, comment-noise filtering,
  * the hidden-thinking glyph pulse, and the windowed tok/s speed gauge.
  *

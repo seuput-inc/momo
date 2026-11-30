@@ -294,10 +294,47 @@ export function preloadFileChangeRenderers(): Promise<unknown> {
 }
 if (typeof window !== "undefined") whenIdle(() => void preloadFileChangeRenderers().catch(() => {}), 2000);
 
+/** The text a file change's body draws: its diff (one file's or every file's), else the written content. */
+function fileChangeText({ args, result, partialResult }: ToolRendererProps): string {
+	const details = resultDetails(result) ?? resultDetails(partialResult);
+	if (typeof details?.diff === "string" && details.diff) return details.diff;
+	const perFile = Array.isArray(details?.perFileResults)
+		? (details.perFileResults as unknown[])
+				.map(entry => (entry && typeof entry === "object" && "diff" in entry ? String(entry.diff ?? "") : ""))
+				.filter(Boolean)
+				.join("\n")
+		: "";
+	if (perFile) return perFile;
+	return typeof args.content === "string" ? args.content : "";
+}
+
+/**
+ * What a file change's body holds while its chunk loads: the same text in the same font, size, wrapping and height cap
+ * as the chat diff draws it, painted as a skeleton, so the rows under it do not move when the diff arrives
+ * (.omp-rules no-loading-screens: a placeholder keeps the content's shape).
+ */
+export function FileChangePlaceholder(props: ToolRendererProps) {
+	const text = fileChangeText(props);
+	return (
+		<div aria-hidden className="flex flex-col gap-2" data-file-change-placeholder="">
+			<span className="h-5" />
+			{text ? (
+				<div className="omp-skeleton max-h-72 overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border)">
+					<pre className="py-1 ps-[calc(5ch+0.75rem)] pe-2 font-mono text-sc-xs leading-(--sc-leading-normal) whitespace-pre-wrap break-words text-transparent [overflow-wrap:anywhere]">
+						{text}
+					</pre>
+				</div>
+			) : (
+				<Skeleton className="h-16 w-full" />
+			)}
+		</div>
+	);
+}
+
 function EditRenderer(props: ToolRendererProps) {
 	if (editModule) return <editModule.EditRenderer {...props} />;
 	return (
-		<Suspense fallback={<Skeleton className="h-16 w-full" />}>
+		<Suspense fallback={<FileChangePlaceholder {...props} />}>
 			<LazyEditRenderer {...props} />
 		</Suspense>
 	);
@@ -306,7 +343,7 @@ function EditRenderer(props: ToolRendererProps) {
 function WriteRenderer(props: ToolRendererProps) {
 	if (writeModule) return <writeModule.WriteRenderer {...props} />;
 	return (
-		<Suspense fallback={<Skeleton className="h-16 w-full" />}>
+		<Suspense fallback={<FileChangePlaceholder {...props} />}>
 			<LazyWriteRenderer {...props} />
 		</Suspense>
 	);
