@@ -73,7 +73,11 @@ function useStepThoughts(messages: readonly AgentMessage[] | undefined): StepTho
 					<div key={index}>
 						{(Array.isArray(message.content) ? message.content : []).map((block, blockIndex) =>
 							block.type === "thinking" && isRenderableMessageText(block.thinking) ? (
-								<ReasoningRow key={blockIndex} text={block.thinking} />
+								<ReasoningRow
+									disclosureKey={`reasoning:${message.timestamp}:step:${blockIndex}`}
+									key={blockIndex}
+									text={block.thinking}
+								/>
 							) : null,
 						)}
 						{message.usage ? <UsageRow message={message} /> : null}

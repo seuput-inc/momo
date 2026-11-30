@@ -803,7 +803,13 @@ export const MessageBubble = memo(function MessageBubble({
 			}
 			case "thinking": {
 				if (isRenderableMessageText(block.thinking)) {
-					blocks.push(<ReasoningRow key={blocks.length} text={block.thinking} />);
+					blocks.push(
+						<ReasoningRow
+							disclosureKey={`reasoning:${message.timestamp}:${blocks.length}`}
+							key={blocks.length}
+							text={block.thinking}
+						/>,
+					);
 				}
 				break;
 			}

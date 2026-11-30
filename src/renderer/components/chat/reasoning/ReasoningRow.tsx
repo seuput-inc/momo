@@ -30,6 +30,7 @@ import {
 import { useMessagesStore } from "../../../stores/messages";
 import { useUiStore } from "../../../stores/ui";
 import { Collapse, LiveText } from "../../common";
+import { useDisclosure } from "../disclosure-store";
 import { formatTokenRate } from "../TurnOutputMeter";
 
 export interface ReasoningRowProps {
@@ -37,12 +38,14 @@ export interface ReasoningRowProps {
 	text?: string;
 	/** Render the live streaming buffer instead of `text`. */
 	live?: boolean;
+	/** Names the block in its tab (its message and place), so its open state outlives a remount. */
+	disclosureKey?: string;
 	/** Start and end (epoch ms or ISO) of the block, for "Thought for …". */
 	startTime?: number | string;
 	endTime?: number | string;
 }
 
-export function ReasoningRow({ text, live = false, startTime, endTime }: ReasoningRowProps) {
+export function ReasoningRow({ text, live = false, disclosureKey, startTime, endTime }: ReasoningRowProps) {
 	const t = useT();
 	// Finalized rows must not subscribe to the live buffer: every delta would re-render every history row.
 	const streamingThinking = useMessagesStore(s => (live ? s.streamingThinking : ""));
@@ -51,9 +54,9 @@ export function ReasoningRow({ text, live = false, startTime, endTime }: Reasoni
 	const hideThinkingBlock = useDisplayPreference("hideThinkingBlock");
 	const proseOnly = useDisplayPreference("proseOnlyThinking");
 	const thinkingExpanded = useUiStore(s => s.thinkingExpanded);
-	const [open, setOpen] = useState(thinkingExpanded);
-	// The Settings toggle applies to rows already drawn; a click then overrides until the preference changes again.
-	useEffect(() => setOpen(thinkingExpanded), [thinkingExpanded]);
+	// Kept by the block's key (chat/disclosure-store.ts), so a row the virtual list remounts keeps the reader's choice;
+	// a Settings change of the preference applies to rows already drawn, and a click then overrides until the next one.
+	const { open, setOpen } = useDisclosure(disclosureKey, thinkingExpanded);
 
 	const content = live ? streamingThinking : (text ?? "");
 	const isLive = live && content.length > 0;
@@ -114,7 +117,7 @@ export function ReasoningRow({ text, live = false, startTime, endTime }: Reasoni
 			<button
 				aria-expanded={open}
 				className="omp-thinking-header group/reasoning flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-md) py-0.5 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring) focus-visible:ring-inset"
-				onClick={() => setOpen(value => !value)}
+				onClick={() => setOpen(!open)}
 				type="button"
 			>
 				{headline.kind === "reasoning" ? null : <span className="sr-only">{label}: </span>}

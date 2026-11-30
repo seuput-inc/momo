@@ -18,6 +18,7 @@ import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
+import { useDisclosure } from "../chat/disclosure-store";
 import { stepIntent } from "../chat/work/work-steps";
 import { Collapse, DisclosureButton, Spinner, StatusDot } from "../common";
 import { type DiffStats, toolDiffStats } from "./diff-stats";
@@ -274,18 +275,15 @@ export function ToolCard({
 	const slotPosition = useDesktopSlotStore(s =>
 		toolName === "eval" && entry?.status === "running" ? selectDesktopSlotPosition(s, tabId) : null,
 	);
-	const [expanded, setExpanded] = useState(expandAll.expanded);
+	// Kept by the call's id (chat/disclosure-store.ts), so a row the virtual list remounts comes back as the reader left it;
+	// a ⌃O expand/collapse-all is a new generation every row follows again.
+	const { open: expanded, setOpen: setExpanded } = useDisclosure(toolCallId, expandAll.expanded, expandAll);
 	// Whether the row shows its target whole, measured while the body is open (the row narrows with the window, a
 	// split or the side panel), so the body repeats only what the row cannot show.
 	const [targetShown, setTargetShown] = useState(false);
 	const rowRef = useRef<HTMLButtonElement>(null);
 	// Only an open body shows streaming output, so a collapsed card ignores it.
 	const partialResult = useToolsStore(s => (expanded ? s.partialResults.get(toolCallId) : undefined));
-
-	// ⌃O expand/collapse-all: every card snaps to the latest shared target.
-	useEffect(() => {
-		setExpanded(expandAll.expanded);
-	}, [expandAll]);
 
 	const entryStatus = entry?.status ?? "running";
 	// "pending" (args still streaming) is a live sub-state: spinner, not a check.
@@ -383,7 +381,7 @@ export function ToolCard({
 				chevron="end"
 				chevronClassName="omp-tool-chevron size-3.5 text-(--sc-text-subtle)"
 				className={TOOL_ROW_CLASS}
-				onToggle={() => setExpanded(value => !value)}
+				onToggle={() => setExpanded(!expanded)}
 				open={expanded}
 				ref={rowRef}
 			>
