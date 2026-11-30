@@ -45,12 +45,16 @@ export interface AccountsOpCtx {
 		selectionByTab: Record<string, AccountModelRef>,
 		accounts: readonly RegisteredAccount[],
 	) => Record<string, AccountModelRef>;
+	getCoreInstanceEpoch: () => number;
+	isRetiredCoreInstance: (id: string | null | undefined) => boolean;
 }
 
 export interface OrchestrationOpCtx {
 	set: OrchestrationSet;
 	get: () => OrchestrationStoreState;
 	ensureSync: () => void;
+	getCoreInstanceEpoch: () => number;
+	isRetiredCoreInstance: (id: string | null | undefined) => boolean;
 }
 
 const accountsApi = () => (typeof window !== "undefined" ? window.omp?.accounts : undefined);
@@ -117,11 +121,20 @@ export async function updateAccountAction(
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
+	const instanceBefore = ctx.get().coreInstanceId;
+	const epochBefore = ctx.getCoreInstanceEpoch();
 	const response = await api.update(request);
 	if (response.ok && response.account) {
 		const updated = response.account;
 		ctx.set(state => {
-			if (state.revision > revBefore) return state;
+			// R10 P2-9: Discard stale mutation result if Core restarted into a new instance while in flight!
+			if (
+				ctx.getCoreInstanceEpoch() !== epochBefore ||
+				state.coreInstanceId !== instanceBefore ||
+				state.revision > revBefore
+			) {
+				return state;
+			}
 			const nextAccounts = state.accounts.map(item => (item.id === updated.id ? updated : item));
 			return {
 				accounts: nextAccounts,
@@ -139,11 +152,19 @@ export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promi
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
+	const instanceBefore = ctx.get().coreInstanceId;
+	const epochBefore = ctx.getCoreInstanceEpoch();
 	const response = await api.verify({ id });
 	if (response.ok && response.account) {
 		const verified = response.account;
 		ctx.set(state => {
-			if (state.revision > revBefore) return state;
+			if (
+				ctx.getCoreInstanceEpoch() !== epochBefore ||
+				state.coreInstanceId !== instanceBefore ||
+				state.revision > revBefore
+			) {
+				return state;
+			}
 			return {
 				accounts: state.accounts.map(item => (item.id === verified.id ? verified : item)),
 				revision: state.revision + 1,
@@ -159,10 +180,18 @@ export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promi
 	if (!api) return { ok: false, error: "Accounts API unavailable" };
 	ctx.ensureSync();
 	const revBefore = ctx.get().revision;
+	const instanceBefore = ctx.get().coreInstanceId;
+	const epochBefore = ctx.getCoreInstanceEpoch();
 	const response = await api.remove({ id });
 	if (response.ok) {
 		ctx.set(state => {
-			if (state.revision > revBefore) return state;
+			if (
+				ctx.getCoreInstanceEpoch() !== epochBefore ||
+				state.coreInstanceId !== instanceBefore ||
+				state.revision > revBefore
+			) {
+				return state;
+			}
 			const nextAccounts = state.accounts.filter(item => item.id !== id);
 			return {
 				accounts: nextAccounts,
@@ -183,6 +212,7 @@ export async function saveOrchestrationAction(
 	if (!api) return { ok: false, error: "Orchestration API unavailable" };
 	ctx.ensureSync();
 	const expectedRevision = ctx.get().loaded ? ctx.get().revision : undefined;
+	const epochBefore = ctx.getCoreInstanceEpoch();
 	ctx.set({ saving: true, error: null });
 	try {
 		const res = await api.update({
@@ -191,28 +221,35 @@ export async function saveOrchestrationAction(
 		});
 		if (res.ok && res.config) {
 			const savedConfig = res.config;
-			ctx.set(state => {
-				const nextRev = res.revision ?? state.revision + 1;
-				const nextInstance = res.coreInstanceId ?? state.coreInstanceId;
-				const restarted = Boolean(
-					res.coreInstanceId && state.coreInstanceId && res.coreInstanceId !== state.coreInstanceId,
-				);
-				if (state.loaded && !restarted && nextRev < state.revision) return { saving: false, error: null };
-				return {
-					config: savedConfig,
-					revision: nextRev,
-					coreInstanceId: nextInstance,
-					loaded: true,
-					saving: false,
-					error: null,
-				};
-			});
-		} else if (res.error === "revision_conflict" && res.config) {
+			const current = ctx.get();
+			const resInstance = res.coreInstanceId ?? null;
+			// R10 P2-9: Discard stale mutation responses from a retired/previous Core instance!
+			if (
+				(resInstance && ctx.isRetiredCoreInstance(resInstance)) ||
+				(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
+			) {
+				ctx.set({ saving: false, error: null });
+				return res;
+			}
 			ctx.get().applySnapshot({
-				config: res.config,
-				revision: res.revision ?? ctx.get().revision,
-				...(res.coreInstanceId ? { coreInstanceId: res.coreInstanceId } : {}),
+				config: savedConfig,
+				revision: res.revision ?? current.revision + 1,
+				...(resInstance ? { coreInstanceId: resInstance } : {}),
 			});
+			ctx.set({ saving: false, error: null });
+		} else if (res.error === "revision_conflict" && res.config) {
+			const current = ctx.get();
+			const resInstance = res.coreInstanceId ?? null;
+			if (
+				!(resInstance && ctx.isRetiredCoreInstance(resInstance)) &&
+				!(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
+			) {
+				ctx.get().applySnapshot({
+					config: res.config,
+					revision: res.revision ?? current.revision,
+					...(resInstance ? { coreInstanceId: resInstance } : {}),
+				});
+			}
 			ctx.set({
 				saving: false,
 				error: "Orchestration settings changed in another window; refreshed latest configuration.",

@@ -276,6 +276,7 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
             | "OMP_AGENT_DIR"
             | "PI_CODING_AGENT_DIR"
             | "HOME"
+            | "USERPROFILE"
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"
             | "GOOGLE_APPLICATION_CREDENTIALS"
@@ -285,13 +286,25 @@ pub fn is_path_isolation_env_key(key: &str) -> bool {
     )
 }
 
-/// Scans an isolated AWS config/credentials file (if present) and rejects unisolatable AWS SSO
-/// directives (`sso_session`, `sso_start_url`, `sso_account_id`, `sso_role_name`, `[sso-session]`)
-/// because AWS SDKs resolve `~/.aws/sso/cache` via `HOME`/`USERPROFILE` even when `AWS_CONFIG_FILE`
-/// is pinned inside the account directory.
+/// Maximum byte size accepted when inspecting an isolated AWS config/credentials file synchronously.
+const MAX_ISOLATED_AWS_CONFIG_BYTES: u64 = 64 * 1024;
+
+/// Scans an isolated AWS config/credentials file (if present) using a non-blocking regular-file
+/// bounded read (at most 64 KiB, refusing FIFOs/sockets/devices/oversized files) and rejects
+/// unisolatable AWS SSO directives (`sso_session`, `sso_start_url`, `sso_account_id`,
+/// `sso_role_name`, `[sso-session]`).
 fn validate_isolated_aws_config_file(path: &Path) -> Result<(), String> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    use std::io::Read;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => {
             return Err(format!(
@@ -300,6 +313,42 @@ fn validate_isolated_aws_config_file(path: &Path) -> Result<(), String> {
             ));
         }
     };
+    let meta = file.metadata().map_err(|err| {
+        format!(
+            "failed to stat isolated AWS config `{}`: {err}",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "refusing to read non-regular isolated AWS config `{}`",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_ISOLATED_AWS_CONFIG_BYTES {
+        return Err(format!(
+            "isolated AWS config `{}` exceeds {} byte safety cap",
+            path.display(),
+            MAX_ISOLATED_AWS_CONFIG_BYTES
+        ));
+    }
+    let mut bytes =
+        Vec::with_capacity((meta.len() as usize).min(MAX_ISOLATED_AWS_CONFIG_BYTES as usize));
+    file.take(MAX_ISOLATED_AWS_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| {
+            format!(
+                "failed to read isolated AWS config `{}`: {err}",
+                path.display()
+            )
+        })?;
+    if bytes.len() as u64 > MAX_ISOLATED_AWS_CONFIG_BYTES {
+        return Err(format!(
+            "isolated AWS config `{}` exceeds {} byte safety cap",
+            path.display(),
+            MAX_ISOLATED_AWS_CONFIG_BYTES
+        ));
+    }
     let text = String::from_utf8_lossy(&bytes);
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -1175,9 +1224,11 @@ impl AccountRegistry {
                 let aws_creds_path = dir.join("aws-credentials");
                 let aws_cfg_path = dir.join("aws-config");
                 let aws_sso_cache_path = dir.join("aws-sso-cache");
+                let dot_aws_sso_cache = dir.join(".aws").join("sso").join("cache");
                 verify_no_symlink_escape(&self.user_data, &aws_creds_path)?;
                 verify_no_symlink_escape(&self.user_data, &aws_cfg_path)?;
                 verify_no_symlink_escape(&self.user_data, &aws_sso_cache_path)?;
+                verify_no_symlink_escape(&self.user_data, &dot_aws_sso_cache)?;
                 validate_isolated_aws_config_file(&aws_cfg_path)?;
                 validate_isolated_aws_config_file(&aws_creds_path)?;
                 let aws_creds = aws_creds_path.to_string_lossy().into_owned();
@@ -1226,8 +1277,15 @@ impl AccountRegistry {
                     let dir_str = dir.to_string_lossy().into_owned();
                     validate_isolated_env_entry("OMP_AGENT_DIR", &dir_str)?;
                     validate_isolated_env_entry("PI_CODING_AGENT_DIR", &dir_str)?;
+                    validate_isolated_env_entry("HOME", &dir_str)?;
+                    validate_isolated_env_entry("USERPROFILE", &dir_str)?;
                     isolated_env.insert("OMP_AGENT_DIR".to_owned(), dir_str.clone());
-                    isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str);
+                    isolated_env.insert("PI_CODING_AGENT_DIR".to_owned(), dir_str.clone());
+                    // R10 P1-8: Pin `HOME` + `USERPROFILE` inside the isolated OMP profile so
+                    // stock `omp`'s `os.homedir()/.aws/sso/cache` resolution is isolated for the
+                    // entire process lifetime (even if `aws-config` changes after launch!).
+                    isolated_env.insert("HOME".to_owned(), dir_str.clone());
+                    isolated_env.insert("USERPROFILE".to_owned(), dir_str);
                     pin_isolated_aws(&mut isolated_env, &dir)?;
                 }
             }

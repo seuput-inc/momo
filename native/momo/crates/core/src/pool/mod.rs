@@ -217,21 +217,34 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         "recordTabSelection" => later(async move {
             let win = p.i("win")?;
             let tab = p.s("tab")?;
-            let account_id = p.s("accountId")?;
-            let backend: crate::agent::BackendId = serde_json::from_value(p.v("backend"))
-                .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
-            let model_id = p.s("modelId")?;
-            let sub_provider = p.os("subProvider").filter(|s| !s.is_empty());
             let rollback = p.b("rollback");
+            let account_id = p.os("accountId").filter(|s| !s.is_empty());
+            let backend: Option<crate::agent::BackendId> =
+                if p.has("backend") && !p.v("backend").is_null() {
+                    Some(
+                        serde_json::from_value(p.v("backend"))
+                            .map_err(|err| Fault::new("invalid_params", err.to_string()))?,
+                    )
+                } else {
+                    None
+                };
+            let model_id = p.os("modelId").filter(|s| !s.is_empty());
+            if !rollback && (account_id.is_none() || backend.is_none() || model_id.is_none()) {
+                return Err(Fault::new(
+                    "invalid_params",
+                    "non-rollback recordTabSelection requires accountId, backend, and modelId",
+                ));
+            }
+            let sub_provider = p.os("subProvider").filter(|s| !s.is_empty());
             let failover = p.b("failover");
             let preserve_resume_handle = p.b("preserveResumeHandle");
             let ok = ctx
                 .record_tab_selection(
                     win,
                     &tab,
-                    &account_id,
+                    account_id.as_deref(),
                     backend,
-                    &model_id,
+                    model_id.as_deref(),
                     sub_provider.as_deref(),
                     rollback,
                     failover,

@@ -2089,7 +2089,10 @@ impl Lane {
                         return;
                     }
                 }
-                self.agent.handoff_history.clear();
+                // R10 P1-1: Take `handoff_history` before clearing so CLI adapters (which return
+                // empty `started.history` on a fresh thread) still seed the lane's shared
+                // transcript — preserving A's turns across multi-hop switches (A -> B -> C)!
+                let handoff_history = std::mem::take(&mut self.agent.handoff_history);
                 let pid = started.session.pid();
                 let capabilities = started.session.capabilities().clone();
                 let backend = started.session.backend();
@@ -2107,9 +2110,23 @@ impl Lane {
                     .as_ref()
                     .map_or(self.tab.as_str(), |h| h.native_id.as_str())
                     .to_owned();
+                let hydrate_messages = if !started.history.is_empty() {
+                    started.history
+                } else {
+                    handoff_history
+                        .into_iter()
+                        .filter(|m| !m.content.trim().is_empty())
+                        .map(|m| {
+                            json!({
+                                "role": m.role,
+                                "content": [{ "type": "text", "text": m.content }],
+                            })
+                        })
+                        .collect()
+                };
                 self.agent
                     .transcript
-                    .hydrate_history(&session_scope, started.history);
+                    .hydrate_history(&session_scope, hydrate_messages);
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));
@@ -2697,12 +2714,23 @@ impl Lane {
                                 .get("PI_CODING_AGENT_DIR")
                                 .or_else(|| iso_env.get("OMP_AGENT_DIR"))
                                 .cloned();
-                            if let Some(dir) = isolated_dir {
+                            if isolated_dir.is_some() {
                                 crate::agent::backends::detect::scrub_ambient_auth_map(
                                     &mut start.env,
                                 );
-                                start.env.insert("OMP_AGENT_DIR".into(), dir.clone());
-                                start.env.insert("PI_CODING_AGENT_DIR".into(), dir);
+                                // R10 P1-8: Strip host home env vars case-insensitively before
+                                // applying `iso_env` (`OMP_AGENT_DIR`, `PI_CODING_AGENT_DIR`,
+                                // `HOME`, `USERPROFILE`, `AWS_*`) so `omp`'s `os.homedir()` and
+                                // `~/.aws/sso/cache` stay isolated for the entire process lifetime!
+                                start.env.retain(|k, _| {
+                                    !matches!(
+                                        k.to_ascii_uppercase().as_str(),
+                                        "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
+                                    )
+                                });
+                                for (k, v) in iso_env {
+                                    start.env.insert(k, v);
+                                }
                             }
                         }
                         Ok(None) => {}
@@ -3066,6 +3094,34 @@ impl Lane {
             return;
         }
         if let Some(guest) = &self.wsl_active {
+            // R10 P1-2: Also prepend `handoff_history` onto the first prompt sent to a WSL stock OMP lane.
+            if !self.agent.handoff_history.is_empty()
+                && let Ok(mut map) = serde_json::from_str::<
+                    std::collections::BTreeMap<String, Box<RawValue>>,
+                >(command.get())
+                && map
+                    .get("type")
+                    .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+                    .as_deref()
+                    .is_some_and(|t| matches!(t, "prompt" | "abort_and_prompt"))
+                && let Some(msg) = map
+                    .get("message")
+                    .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+            {
+                let augmented = crate::agent::types::format_history_handoff_prompt(
+                    &self.agent.handoff_history,
+                    &msg,
+                );
+                if let Ok(raw_msg) = serde_json::value::to_raw_value(&augmented)
+                    && let Some(_) = map.insert("message".into(), raw_msg)
+                    && let Ok(serialized) = serde_json::to_string(&map)
+                    && let Ok(rewritten) = RawValue::from_string(serialized)
+                {
+                    self.agent.handoff_history.clear();
+                    guest.request(seq, &rewritten, reply);
+                    return;
+                }
+            }
             guest.request(seq, command, reply);
             return;
         }
@@ -3076,7 +3132,7 @@ impl Lane {
             let _ = reply.send(Err(disconnected()));
             return;
         }
-        let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, Box<RawValue>>>(
+        let Ok(mut map) = serde_json::from_str::<std::collections::BTreeMap<String, Box<RawValue>>>(
             command.get(),
         ) else {
             let _ = reply.send(Err(Fault::new(
@@ -3098,8 +3154,27 @@ impl Lane {
             name: text("name"),
             session_path: text("sessionPath"),
         };
+        // R10 P1-2: Prepend `handoff_history` (from `OpenParams.initial_history`) onto stock OMP's
+        // first `prompt` when switching from another account/backend into OMP!
+        let mut consumed_handoff: Option<Vec<crate::agent::types::HistoryMessage>> = None;
+        if matches!(info.ty.as_str(), "prompt" | "abort_and_prompt")
+            && !self.agent.handoff_history.is_empty()
+            && let Some(msg) = text("message")
+        {
+            let augmented = crate::agent::types::format_history_handoff_prompt(
+                &self.agent.handoff_history,
+                &msg,
+            );
+            if let Ok(raw_msg) = serde_json::value::to_raw_value(&augmented) {
+                map.insert("message".into(), raw_msg);
+                consumed_handoff = Some(std::mem::take(&mut self.agent.handoff_history));
+            }
+        }
         #[cfg(test)]
         if self.running.is_none() {
+            if let Some(prev) = consumed_handoff {
+                self.agent.handoff_history = prev;
+            }
             if info.ty == "get_state"
                 && matches!(self.guest_probe, Some(Probe::Offered(_)))
                 && let Some(Probe::Offered(offer)) = self.guest_probe.take()
@@ -3120,6 +3195,9 @@ impl Lane {
         if let Err(Waiter::Caller(_, reply)) =
             self.send_command(map, info, Waiter::Caller(seq, reply), timeout)
         {
+            if let Some(prev) = consumed_handoff {
+                self.agent.handoff_history = prev;
+            }
             let _ = reply.send(Err(disconnected()));
         }
     }
@@ -4423,5 +4501,192 @@ fn value_frame(value: &Value) -> Frame {
 pub async fn wait_all(exits: Vec<watch::Receiver<bool>>) {
     for mut exit in exits {
         let _ = exit.wait_for(|done| *done).await;
+    }
+}
+
+#[cfg(test)]
+mod codex_r10_lane_tests {
+    use super::*;
+    use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
+    use crate::agent::types::{
+        AgentCapabilities, AgentError, BackendId, HistoryMessage, InstalledBackend,
+        ProviderCliKind, SessionSpec, TurnInput,
+    };
+    use crate::sidecar::agent_lane::StartedAgent;
+
+    struct EmptyHistoryCliAdapter;
+
+    impl AgentAdapter for EmptyHistoryCliAdapter {
+        fn id(&self) -> BackendId {
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+        }
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::provider_cli(ProviderCliKind::ClaudeCode)
+        }
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async move {
+                InstalledBackend::available(
+                    self.id(),
+                    crate::agent::types::DiscoverySource::UserInstall,
+                )
+            })
+        }
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let backend = self.id();
+            let caps = self.capabilities();
+            Box::pin(async move {
+                let (_tx, rx) = tokio::sync::mpsc::channel(8);
+                Ok(AgentSession::new(spec.session_id, backend, caps, rx))
+            })
+        }
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_r10_cli_adapter_seeds_shared_transcript_for_multi_hop_switches() {
+        // R10 P1-1: When a CLI adapter (whose `started.history` is empty on a fresh thread)
+        // attaches after switch A -> B with `handoff_history`, `Lane::on_agent_started` MUST
+        // hydrate `handoff_history` into `self.agent.transcript` so a 2nd switch (B -> C)
+        // preserves A's earlier turns alongside B's turns!
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _frames_tx, _frames_rx) = Events::capture();
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let mut agent = AgentBackend::new(backend, Some("claude-sonnet-4-6".into()), None, None);
+        agent.handoff_history = vec![
+            HistoryMessage {
+                role: "user".into(),
+                content: "Turn A user: secret alpha".into(),
+            },
+            HistoryMessage {
+                role: "assistant".into(),
+                content: "Turn A assistant: acknowledged alpha".into(),
+            },
+        ];
+        agent.start_in_flight = true;
+
+        let mut lane = Lane {
+            tab: "tab-r10-multihop".into(),
+            inbox,
+            events,
+            open_reply: None,
+            applied: 1,
+            cwd: "/repo".into(),
+            bot_launch: None,
+            event_filter: Vec::new(),
+            bridge_enabled: false,
+            ledger_file: None,
+            item_worker_tab: None,
+            item_worker_peer: None,
+            items_file: None,
+            held_queue_file: None,
+            start_slow: Duration::from_secs(5),
+            entry_id_timeout: Duration::from_secs(5),
+            stderr_drain: Duration::from_millis(50),
+            tuning: Tuning::default(),
+            timing: Timing::default(),
+            status: "starting",
+            detail: Detail::default(),
+            session_path: None,
+            is_new: false,
+            restart_count: 0,
+            restart_epoch: 0,
+            generation: 1,
+            start_seq: 1,
+            spawn_counter: 0,
+            runtime_known: false,
+            disposed: false,
+            quit: false,
+            quiet: true,
+            booted: false,
+            boot_model_fallback: None,
+            no_model_boot: None,
+            host_tools: None,
+            session: None,
+            last_stderr: Vec::new(),
+            slow: false,
+            slow_log: Vec::new(),
+            slow_epoch: 0,
+            spawned_at_ms: 0,
+            release_slot: None,
+            exiting: Vec::new(),
+            start_gate: false,
+            held: None,
+            held_counter: 0,
+            run_messages: RunMessageBuffer::default(),
+            barriers: Vec::new(),
+            running: None,
+            guest_probe: None,
+            wsl_project: None,
+            wsl_active: None,
+            wsl_fresh: false,
+            wsl_reading: false,
+            wsl_exit: None,
+            ask_counter: 0,
+            asks: Vec::new(),
+            ready: None,
+            stream: Stream::default(),
+            omp_turn_active: false,
+            accounts_override: None,
+            agent,
+        };
+
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(EmptyHistoryCliAdapter);
+        let session = adapter
+            .start(SessionSpec::new("tab-r10-multihop", "/repo"))
+            .await
+            .unwrap();
+        let epoch = lane.agent.current_start_epoch();
+        lane.on_agent_started(
+            1,
+            epoch,
+            Ok(StartedAgent {
+                adapter,
+                session,
+                events: None,
+                history: Vec::new(), // CLI adapter returns empty history on fresh thread!
+                committed_switch: None,
+            }),
+            None,
+        );
+
+        // Shared transcript MUST now hold Turn A's messages even after `handoff_history` was consumed!
+        assert!(lane.agent.handoff_history.is_empty());
+        let after_hop_1 = lane.agent.transcript.extract_history_messages();
+        assert_eq!(after_hop_1.len(), 2);
+        assert_eq!(after_hop_1[0].content, "Turn A user: secret alpha");
+        assert_eq!(
+            after_hop_1[1].content,
+            "Turn A assistant: acknowledged alpha"
+        );
+
+        // Record Turn B on adapter B, then verify B -> C sees BOTH Turn A and Turn B!
+        lane.agent.transcript.record_user_message(
+            "tab-r10-multihop",
+            "Turn B user: follow-up beta",
+            &[],
+            1000,
+        );
+        let before_hop_2 = lane.agent.transcript.extract_history_messages();
+        assert_eq!(before_hop_2.len(), 3);
+        assert_eq!(before_hop_2[0].content, "Turn A user: secret alpha");
+        assert_eq!(before_hop_2[2].content, "Turn B user: follow-up beta");
     }
 }

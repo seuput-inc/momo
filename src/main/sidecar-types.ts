@@ -102,7 +102,11 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 		initialHistory?: Array<{ role: string; content: string }>;
 	}): boolean;
 	/** Local sidecars only: snapshot compact conversation history before a reopening switch. */
-	snapshotHistoryForSwitch?(timeoutMs?: number): Promise<Array<{ role: string; content: string }>>;
+	snapshotHistoryForSwitch?(
+		timeoutMs?: number,
+	): Promise<{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }>;
+	/** Local sidecars only: stage prior history for the next reopening switch (`setTabBackend`). */
+	setPendingInitialHistory?(history: Array<{ role: string; content: string }>): void;
 	/** Local sidecars only: await replacement lane readiness or startup failure after a reopening switch. */
 	waitForSwitchSettlement?(timeoutMs?: number): Promise<{ ok: boolean; error?: string }>;
 	/** Local sidecars only: detach & stop a tab whose bound account was disabled or removed. */

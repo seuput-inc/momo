@@ -163,6 +163,9 @@ export type OmpAccountSwitchHandler = (params: {
 	modelId: string;
 	subProvider?: string | null;
 	applyAccountSelection?: import("./types").LocalCommandContext["applyAccountSelection"];
+	snapshotHistoryForSwitch?: import("./types").LocalCommandContext["snapshotHistoryForSwitch"];
+	waitForSwitchSettlement?: import("./types").LocalCommandContext["waitForSwitchSettlement"];
+	invalidateAccount?: import("./types").LocalCommandContext["invalidateAccount"];
 }) => Promise<{ model: { id: string; provider: string; name?: string; accountId?: string }; accountId: string }>;
 
 let ompModelsCatalogObserver: OmpModelsCatalogObserver | undefined;
@@ -334,6 +337,9 @@ export const handlers: Record<string, LocalHandler> = {
 				modelId,
 				subProvider: typeof command.subProvider === "string" ? command.subProvider : null,
 				applyAccountSelection: ctx.applyAccountSelection,
+				snapshotHistoryForSwitch: ctx.snapshotHistoryForSwitch,
+				waitForSwitchSettlement: ctx.waitForSwitchSettlement,
+				invalidateAccount: ctx.invalidateAccount,
 			});
 		}
 		return ctx.send(command);

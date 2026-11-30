@@ -205,6 +205,7 @@ impl Ctx {
     ) -> R<bool> {
         struct BackendSwitchSnapshot {
             entry_seq: u64,
+            switch_gen: u64,
             prev_backend: Option<crate::agent::BackendId>,
             prev_account_id: Option<String>,
             prev_model: Option<String>,
@@ -331,12 +332,14 @@ impl Ctx {
             if current == backend && (!accounts_active || same_validated_account) {
                 return Some(Ok(None));
             }
-            // R7 P1-2: Reserve the backend switch under the pool lock BEFORE asking Main so
-            // no concurrent switch/selection can interleave and the lane is never disposed before
-            // busy/ownership/account validation.
+            // R7 P1-2 & R10 P1-6: Reserve the backend switch under the pool lock BEFORE asking Main
+            // with a fresh monotonic `switch_gen`, and hold the reservation across any rollback so
+            // no concurrent selection C can interleave or be overwritten by a late rollback!
             entry.switching_backend = true;
+            entry.switch_gen = entry.switch_gen.wrapping_add(1);
             Some(Ok(Some(BackendSwitchSnapshot {
                 entry_seq: entry.seq,
+                switch_gen: entry.switch_gen,
                 prev_backend: entry.backend,
                 prev_account_id: entry.account_id.clone(),
                 prev_model: entry.model_id.clone(),
@@ -353,10 +356,17 @@ impl Ctx {
             self.with(|pool| {
                 if let Some(entry) = pool.entry_mut(tab)
                     && entry.seq == snap.entry_seq
+                    && entry.switch_gen == snap.switch_gen
                 {
                     entry.switching_backend = false;
                 }
             });
+        };
+        let owns_reservation = || {
+            self.with(|pool| {
+                pool.entry(tab)
+                    .is_some_and(|e| e.seq == snap.entry_seq && e.switch_gen == snap.switch_gen)
+            })
         };
         let backend_value = match serde_json::to_value(backend) {
             Ok(v) => v,
@@ -404,22 +414,29 @@ impl Ctx {
             };
             let still_enabled = matches!(recheck, Ok(ref res) if res.backend == backend);
             if !still_enabled {
+                // R10 P1-6: Hold `switching_backend` reservation across Main's rollback AND check
+                // `switch_gen` ownership so a concurrent selection C can NEVER interleave or get
+                // reverted by a late rollback!
+                if owns_reservation() {
+                    let prev_backend_val =
+                        snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
+                    let _ = self
+                        .ask(
+                            "switchBackend",
+                            json!({
+                                "tab": tab,
+                                "rollback": true,
+                                "switchGen": snap.switch_gen,
+                                "invalidateAccountId": target.account_id,
+                                "backend": prev_backend_val,
+                                "accountId": snap.prev_account_id,
+                                "modelId": snap.prev_model,
+                                "subProvider": snap.prev_sub_provider,
+                            }),
+                        )
+                        .await;
+                }
                 clear_reservation();
-                let prev_backend_val = snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
-                let _ = self
-                    .ask(
-                        "switchBackend",
-                        json!({
-                            "tab": tab,
-                            "rollback": true,
-                            "invalidateAccountId": target.account_id,
-                            "backend": prev_backend_val,
-                            "accountId": snap.prev_account_id,
-                            "modelId": snap.prev_model,
-                            "subProvider": snap.prev_sub_provider,
-                        }),
-                    )
-                    .await;
                 return Err(super::state::fault(
                     "account_disabled",
                     format!(
@@ -431,13 +448,14 @@ impl Ctx {
         }
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
-            if entry.seq != snap.entry_seq {
+            if entry.seq != snap.entry_seq
+                || entry.switch_gen != snap.switch_gen
+                || !entry.shown_in(win)
+                || entry.busy()
+            {
                 return None;
             }
             entry.switching_backend = false;
-            if !entry.shown_in(win) || entry.busy() {
-                return None;
-            }
             // R8 P1-2: Commit backend + resolved target account atomically!
             entry.backend = Some(backend);
             if let Some(target) = &target_account {
@@ -453,21 +471,26 @@ impl Ctx {
             Some(entry.win_id)
         });
         let Some(owner_win) = owner_win else {
-            // Roll back Main's sidecar if pool ownership/busy changed concurrently while awaiting!
-            let prev_backend_val = snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
-            let _ = self
-                .ask(
-                    "switchBackend",
-                    json!({
-                        "tab": tab,
-                        "rollback": true,
-                        "backend": prev_backend_val,
-                        "accountId": snap.prev_account_id,
-                        "modelId": snap.prev_model,
-                        "subProvider": snap.prev_sub_provider,
-                    }),
-                )
-                .await;
+            // R10 P1-6: Roll back Main's sidecar ONLY while we still hold the matching `switch_gen`
+            // reservation, and release the reservation AFTER Main acknowledges rollback!
+            if owns_reservation() {
+                let prev_backend_val = snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
+                let _ = self
+                    .ask(
+                        "switchBackend",
+                        json!({
+                            "tab": tab,
+                            "rollback": true,
+                            "switchGen": snap.switch_gen,
+                            "backend": prev_backend_val,
+                            "accountId": snap.prev_account_id,
+                            "modelId": snap.prev_model,
+                            "subProvider": snap.prev_sub_provider,
+                        }),
+                    )
+                    .await;
+            }
+            clear_reservation();
             return Ok(false);
         };
         self.forward_status(tab).await?;
@@ -536,6 +559,7 @@ impl Ctx {
             },
             SwitchAccount {
                 entry_seq: u64,
+                switch_gen: u64,
                 prev_account_id: Option<String>,
                 prev_backend: Option<crate::agent::BackendId>,
                 prev_model: Option<String>,
@@ -544,7 +568,7 @@ impl Ctx {
         }
 
         let plan = self.with(|pool| {
-            let Some(entry) = pool.entry(tab).filter(|e| e.shown_in(win)) else {
+            let Some(entry) = pool.entry_mut(tab).filter(|e| e.shown_in(win)) else {
                 return Err(super::state::fault(
                     "tab_not_found",
                     format!("Tab `{tab}` not found."),
@@ -570,8 +594,13 @@ impl Ctx {
                     prev_sub_provider: entry.sub_provider.clone(),
                 });
             }
+            // R10 P1-6: Reserve `switching_backend` with a monotonic `switch_gen` across Main's
+            // switch & any rollback so concurrent switches cannot interleave or be overwritten!
+            entry.switching_backend = true;
+            entry.switch_gen = entry.switch_gen.wrapping_add(1);
             Ok(Plan::SwitchAccount {
                 entry_seq: entry.seq,
+                switch_gen: entry.switch_gen,
                 prev_account_id: entry.account_id.clone(),
                 prev_backend: entry.backend,
                 prev_model: entry.model_id.clone(),
@@ -643,22 +672,49 @@ impl Ctx {
             }
             Plan::SwitchAccount {
                 entry_seq,
+                switch_gen,
                 prev_account_id,
                 prev_backend,
                 prev_model,
                 prev_sub_provider,
             } => {
+                let clear_sel_reservation = || {
+                    self.with(|pool| {
+                        if let Some(entry) = pool.entry_mut(tab)
+                            && entry.seq == entry_seq
+                            && entry.switch_gen == switch_gen
+                        {
+                            entry.switching_backend = false;
+                        }
+                    });
+                };
+                let owns_sel_reservation = || {
+                    self.with(|pool| {
+                        pool.entry(tab)
+                            .is_some_and(|e| e.seq == entry_seq && e.switch_gen == switch_gen)
+                    })
+                };
                 // Re-verify pool entry ownership & idle state immediately before asking Main to switch.
                 let still_valid_before = self.with(|pool| {
-                    pool.entry(tab)
-                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                    pool.entry(tab).is_some_and(|e| {
+                        e.seq == entry_seq
+                            && e.switch_gen == switch_gen
+                            && e.shown_in(win)
+                            && !e.busy()
+                    })
                 });
                 if !still_valid_before {
+                    clear_sel_reservation();
                     return Ok(false);
                 }
-                let backend_value = serde_json::to_value(target_backend)
-                    .map_err(|err| super::state::fault("invalid_params", err.to_string()))?;
-                let answer = self
+                let backend_value = match serde_json::to_value(target_backend) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        clear_sel_reservation();
+                        return Err(super::state::fault("invalid_params", err.to_string()));
+                    }
+                };
+                let answer = match self
                     .ask(
                         "switchBackend",
                         json!({
@@ -669,12 +725,20 @@ impl Ctx {
                             "subProvider": sub_provider,
                         }),
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(ans) => ans,
+                    Err(err) => {
+                        clear_sel_reservation();
+                        return Err(err);
+                    }
+                };
                 let confirmed = answer
                     .as_bool()
                     .or_else(|| answer.get("switched").and_then(Value::as_bool))
                     .unwrap_or(false);
                 if !confirmed {
+                    clear_sel_reservation();
                     return Ok(false);
                 }
                 let rollback_main =
@@ -686,6 +750,7 @@ impl Ctx {
                         json!({
                             "tab": tab,
                             "rollback": true,
+                            "switchGen": switch_gen,
                             "invalidateAccountId": account_id,
                             "backend": prev_backend_val,
                             "accountId": prev_acct,
@@ -694,23 +759,31 @@ impl Ctx {
                         })
                     };
                 // Re-verify pool entry ownership & idle state BEFORE mutating the live lane!
-                // If ownership/busy changed while awaiting Main, roll back Main's sidecar too.
+                // If ownership/busy changed while awaiting Main, roll back Main's sidecar while
+                // holding the reservation!
                 let still_valid = self.with(|pool| {
-                    pool.entry(tab)
-                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                    pool.entry(tab).is_some_and(|e| {
+                        e.seq == entry_seq
+                            && e.switch_gen == switch_gen
+                            && e.shown_in(win)
+                            && !e.busy()
+                    })
                 });
                 if !still_valid {
-                    let _ = self
-                        .ask(
-                            "switchBackend",
-                            rollback_main(
-                                &prev_account_id,
-                                prev_backend,
-                                &prev_model,
-                                &prev_sub_provider,
-                            ),
-                        )
-                        .await;
+                    if owns_sel_reservation() {
+                        let _ = self
+                            .ask(
+                                "switchBackend",
+                                rollback_main(
+                                    &prev_account_id,
+                                    prev_backend,
+                                    &prev_model,
+                                    &prev_sub_provider,
+                                ),
+                            )
+                            .await;
+                    }
+                    clear_sel_reservation();
                     return Ok(false);
                 }
                 // R9 P1-4: Re-verify that `account_id` is STILL registered, enabled, and belongs
@@ -721,17 +794,20 @@ impl Ctx {
                     None => crate::accounts::resolve_session_isolation(account_id),
                 };
                 if !matches!(recheck, Ok(ref res) if res.backend == target_backend) {
-                    let _ = self
-                        .ask(
-                            "switchBackend",
-                            rollback_main(
-                                &prev_account_id,
-                                prev_backend,
-                                &prev_model,
-                                &prev_sub_provider,
-                            ),
-                        )
-                        .await;
+                    if owns_sel_reservation() {
+                        let _ = self
+                            .ask(
+                                "switchBackend",
+                                rollback_main(
+                                    &prev_account_id,
+                                    prev_backend,
+                                    &prev_model,
+                                    &prev_sub_provider,
+                                ),
+                            )
+                            .await;
+                    }
+                    clear_sel_reservation();
                     return Err(super::state::fault(
                         "account_disabled",
                         format!(
@@ -751,17 +827,20 @@ impl Ctx {
                     )
                     .await
                     {
-                        let _ = self
-                            .ask(
-                                "switchBackend",
-                                rollback_main(
-                                    &prev_account_id,
-                                    prev_backend,
-                                    &prev_model,
-                                    &prev_sub_provider,
-                                ),
-                            )
-                            .await;
+                        if owns_sel_reservation() {
+                            let _ = self
+                                .ask(
+                                    "switchBackend",
+                                    rollback_main(
+                                        &prev_account_id,
+                                        prev_backend,
+                                        &prev_model,
+                                        &prev_sub_provider,
+                                    ),
+                                )
+                                .await;
+                        }
+                        clear_sel_reservation();
                         return Err(err);
                     }
                     true
@@ -770,9 +849,14 @@ impl Ctx {
                 };
                 let owner_win = self.with(|pool| {
                     let entry = pool.entry_mut(tab)?;
-                    if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
+                    if entry.seq != entry_seq
+                        || entry.switch_gen != switch_gen
+                        || !entry.shown_in(win)
+                        || entry.busy()
+                    {
                         return None;
                     }
+                    entry.switching_backend = false;
                     entry.account_id = Some(account_id.to_owned());
                     entry.backend = Some(target_backend);
                     entry.model_id = Some(model_id.to_owned());
@@ -793,36 +877,39 @@ impl Ctx {
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
-                    // Roll back BOTH the live lane and Main's sidecar if ownership/busy changed concurrently!
-                    let _ = self
-                        .ask(
-                            "switchBackend",
-                            rollback_main(
-                                &prev_account_id,
-                                prev_backend,
-                                &prev_model,
-                                &prev_sub_provider,
-                            ),
-                        )
-                        .await;
-                    if lane_mutated
-                        && let (Some(old_acct), Some(old_backend), Some(old_model)) =
-                            (prev_account_id, prev_backend, prev_model)
-                        && crate::sidecar::has_live_lane(tab)
-                        && let Ok(old_resolved) =
-                            crate::accounts::resolve_session_isolation(&old_acct)
-                    {
-                        let _ = crate::sidecar::set_tab_selection(
-                            tab,
-                            old_acct,
-                            old_backend,
-                            old_model,
-                            prev_sub_provider,
-                            old_resolved.isolated_env,
-                            old_resolved.custom_base_url,
-                        )
-                        .await;
+                    // Roll back BOTH the live lane and Main's sidecar while holding reservation!
+                    if owns_sel_reservation() {
+                        let _ = self
+                            .ask(
+                                "switchBackend",
+                                rollback_main(
+                                    &prev_account_id,
+                                    prev_backend,
+                                    &prev_model,
+                                    &prev_sub_provider,
+                                ),
+                            )
+                            .await;
+                        if lane_mutated
+                            && let (Some(old_acct), Some(old_backend), Some(old_model)) =
+                                (prev_account_id, prev_backend, prev_model)
+                            && crate::sidecar::has_live_lane(tab)
+                            && let Ok(old_resolved) =
+                                crate::accounts::resolve_session_isolation(&old_acct)
+                        {
+                            let _ = crate::sidecar::set_tab_selection(
+                                tab,
+                                old_acct,
+                                old_backend,
+                                old_model,
+                                prev_sub_provider,
+                                old_resolved.isolated_env,
+                                old_resolved.custom_base_url,
+                            )
+                            .await;
+                        }
                     }
+                    clear_sel_reservation();
                     return Ok(false);
                 };
                 self.forward_status(tab).await?;
@@ -846,9 +933,9 @@ impl Ctx {
         &self,
         win: i64,
         tab: &str,
-        account_id: &str,
-        backend: crate::agent::BackendId,
-        model_id: &str,
+        account_id: Option<&str>,
+        backend: Option<crate::agent::BackendId>,
+        model_id: Option<&str>,
         sub_provider: Option<&str>,
         rollback: bool,
         failover: bool,
@@ -857,14 +944,17 @@ impl Ctx {
         // R8 P1-11: Re-validate that `account_id` is STILL registered and enabled before recording
         // it on the pool entry (e.g. if account B was disabled while a remote switch was in flight).
         if !rollback {
+            let (Some(acct_id), Some(bk), Some(_mdl)) = (account_id, backend, model_id) else {
+                return Ok(false);
+            };
             let accounts_override = self.with(|pool| pool.accounts_override.clone());
             if accounts_override.is_some() || crate::accounts::is_profile_configured() {
                 let resolved = match accounts_override {
-                    Some(reg) => reg.resolve_session(account_id),
-                    None => crate::accounts::resolve_session_isolation(account_id),
+                    Some(reg) => reg.resolve_session(acct_id),
+                    None => crate::accounts::resolve_session_isolation(acct_id),
                 };
                 match resolved {
-                    Ok(res) if res.backend == backend => {}
+                    Ok(res) if res.backend == bk => {}
                     _ => return Ok(false),
                 }
             }
@@ -877,17 +967,36 @@ impl Ctx {
             if !rollback && !failover && (entry.busy() || entry.switching_backend) {
                 return None;
             }
-            let same_backend = entry.backend == Some(backend);
-            let account_changed = entry.account_id.as_deref() != Some(account_id) || !same_backend;
-            entry.account_id = Some(account_id.to_owned());
-            entry.backend = Some(backend);
-            entry.model_id = Some(model_id.to_owned());
+            // R10 P1-5: When rolling back a failed initial launch on a previously-empty/unbound
+            // tab (`account_id: None`), restore the empty/unset state instead of leaving the
+            // failed target account bound in the pool!
+            if rollback && account_id.is_none() {
+                entry.account_id = None;
+                entry.backend = backend;
+                entry.model_id = None;
+                entry.sub_provider = None;
+                entry.resume_handle = None;
+                entry.status = "waiting".to_owned();
+                entry.failure = Some(json!({
+                    "code": "needs_account",
+                    "message": "Select or add an account to start this tab.",
+                }));
+                return Some(entry.win_id);
+            }
+            let (Some(acct_id), Some(bk), Some(mdl)) = (account_id, backend, model_id) else {
+                return None;
+            };
+            let same_backend = entry.backend == Some(bk);
+            let account_changed = entry.account_id.as_deref() != Some(acct_id) || !same_backend;
+            entry.account_id = Some(acct_id.to_owned());
+            entry.backend = Some(bk);
+            entry.model_id = Some(mdl.to_owned());
             entry.sub_provider = sub_provider.map(str::to_owned);
             // R7 P1-5: Provider CLI & isolated OMP resume handles are profile-local (e.g. Codex
             // `threadId` inside `CODEX_HOME`). Never carry them across different accounts!
             let can_preserve_handle = preserve_resume_handle
                 && same_backend
-                && backend.kind() == crate::agent::BackendKind::DirectApi;
+                && bk.kind() == crate::agent::BackendKind::DirectApi;
             if account_changed && !can_preserve_handle {
                 entry.resume_handle = None;
             }

@@ -68,7 +68,13 @@ const runOps = <T>(fn: (m: AccountOpsModule) => Promise<T>): Promise<T> =>
 			});
 
 export const useOrchestrationStore = create<OrchestrationStoreState>((set, get) => {
-	const ctx = () => ({ set, get, ensureSync: ensureOrchestrationSync });
+	const ctx = () => ({
+		set,
+		get,
+		ensureSync: ensureOrchestrationSync,
+		getCoreInstanceEpoch: () => coreInstanceEpoch,
+		isRetiredCoreInstance: (id: string | null | undefined) => Boolean(id && retiredCoreInstances.has(id)),
+	});
 	return {
 		config: emptyOrchestrationConfig(),
 		revision: 0,

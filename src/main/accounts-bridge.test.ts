@@ -962,7 +962,7 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			sidecarForTab: () => sidecarState as never,
 			setTabBackend: () => true,
 			recordTabSelection: (_w, _t, sel) => {
-				poolCommits.push({ modelId: sel.modelId, rollback: sel.rollback });
+				poolCommits.push({ modelId: sel.modelId ?? "", rollback: sel.rollback });
 				return true;
 			},
 			tabInventory: () => [{ tabId: "tab-race", inFlight: false } as never],
@@ -1350,7 +1350,10 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			subProvider: null,
 			status: "ready" as const,
 			needsAccount: false,
-			snapshotHistoryForSwitch: async () => [{ role: "user", content: "remember alpha" }],
+			snapshotHistoryForSwitch: async () => ({
+				ok: true as const,
+				history: [{ role: "user", content: "remember alpha" }],
+			}),
 			applyAccountSelection: (sel: Record<string, unknown>) => {
 				appliedSelections.push(sel);
 				return true;
@@ -1389,5 +1392,211 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(recordedCalls.at(-1)?.accountId).toBe("acc_a");
 		expect(appliedSelections.at(-1)?.accountId).toBe("acc_a");
 		expect(appliedSelections.at(-1)?.initialHistory).toEqual([{ role: "user", content: "remember alpha" }]);
+	});
+
+	it("codex R10: aborts switch on transcript snapshot failure, rejects false applyAccountSelection, rolls back empty initial launch, preserves committedSelectionVersion on busy rejection, and caps AWS config reads", async () => {
+		const { currentCommittedSelectionVersion } = await import("./tab-account-selection");
+		const { MAX_ISOLATED_AWS_CONFIG_BYTES, readIsolatedAwsConfigBounded } = await import("./sidecar");
+		const fakeWin = { id: 1 } as never;
+
+		// 1. P1-3: Transcript snapshot timeout/failure MUST abort the switch WITHOUT touching pool or sidecar!
+		const recordSpy = vi.fn(() => true);
+		const applySpy = vi.fn(() => true);
+		const snapFailSidecar = {
+			accountId: "acc_a",
+			backend: { kind: "direct_api" as const, provider: "anthropic" as const },
+			model: "claude-sonnet-4-6",
+			subProvider: null,
+			status: "ready" as const,
+			needsAccount: false,
+			snapshotHistoryForSwitch: async () => ({
+				ok: false as const,
+				error: "Timed out reading conversation history",
+			}),
+			applyAccountSelection: applySpy,
+		};
+		const snapFailRes = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: "tab-r10-snap-fail",
+				accountId: "acc_b",
+				backend: { kind: "direct_api", provider: "open_ai" },
+				modelId: "gpt-5.4",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => snapFailSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+					recordTabSelection: recordSpy,
+				},
+			},
+		);
+		expect(snapFailRes.ok).toBe(false);
+		expect(snapFailRes.error).toContain("Timed out reading conversation history");
+		expect(recordSpy).not.toHaveBeenCalled();
+		expect(applySpy).not.toHaveBeenCalled();
+
+		// 2. P1-4: Same-backend `accountChanged` switch where `applyAccountSelection` returns `false`
+		//    MUST return `{ ok: false }` AND roll back pool (NEVER `{ ok: true }`)!
+		const rejectCalls: Array<Record<string, unknown>> = [];
+		const rejectSidecar = {
+			accountId: "acc_a",
+			backend: { kind: "direct_api" as const, provider: "anthropic" as const },
+			model: "claude-sonnet-4-6",
+			subProvider: null,
+			status: "ready" as const,
+			needsAccount: false,
+			snapshotHistoryForSwitch: async () => ({ ok: true as const, history: [] }),
+			applyAccountSelection: () => false,
+		};
+		const rejectRes = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: "tab-r10-reject",
+				accountId: "acc_b",
+				backend: { kind: "direct_api", provider: "anthropic" },
+				modelId: "claude-opus-4-6",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => rejectSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+					recordTabSelection: (_w, _t, opts) => {
+						rejectCalls.push(opts as unknown as Record<string, unknown>);
+						return true;
+					},
+				},
+			},
+		);
+		expect(rejectRes.ok).toBe(false);
+		expect(rejectCalls.at(-1)?.rollback).toBe(true);
+		expect(rejectCalls.at(-1)?.accountId).toBe("acc_a");
+
+		// 3. P1-5: Failed initial launch on an originally empty (`needsAccount: true`, no prev account/model)
+		//    tab MUST roll back pool to `{ accountId: null, modelId: null, rollback: true }` AND invalidate sidecar!
+		const emptyRollbackCalls: Array<Record<string, unknown>> = [];
+		const invalidatedIds: string[] = [];
+		const emptyTabSidecar = {
+			accountId: undefined,
+			backend: undefined,
+			model: undefined,
+			subProvider: null,
+			status: "waiting" as const,
+			needsAccount: true,
+			applyAccountSelection: () => true,
+			waitForSwitchSettlement: async () => ({ ok: false, error: "initial launch failed" }),
+			invalidateAccount: (id: string) => {
+				invalidatedIds.push(id);
+				return true;
+			},
+		};
+		const emptyFailRes = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: "tab-r10-empty-rollback",
+				accountId: "acc_first",
+				backend: { kind: "direct_api", provider: "anthropic" },
+				modelId: "claude-sonnet-4-6",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => emptyTabSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+					recordTabSelection: (_w, _t, opts) => {
+						emptyRollbackCalls.push(opts as unknown as Record<string, unknown>);
+						return true;
+					},
+				},
+			},
+		);
+		expect(emptyFailRes.ok).toBe(false);
+		expect(emptyRollbackCalls.at(-1)).toMatchObject({
+			accountId: null,
+			modelId: null,
+			rollback: true,
+		});
+		expect(invalidatedIds).toEqual(["acc_first"]);
+
+		// 4. P1-7: Rejected `busy` manual selection attempt MUST NOT increment `committedSelectionVersion`
+		//    (so deferred failover for the same account is never wrongly cancelled!).
+		const tabBusy = "tab-r10-busy-version";
+		const versionBeforeBusy = currentCommittedSelectionVersion(tabBusy);
+		const busyRes = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: tabBusy,
+				accountId: "acc_b",
+				backend: { kind: "direct_api", provider: "anthropic" },
+				modelId: "claude-opus-4-6",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => rejectSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [{ tabId: tabBusy, inFlight: true } as never],
+					resumeFacts: () => [],
+					recordTabSelection: () => true,
+				},
+			},
+		);
+		expect(busyRes.ok).toBe(false);
+		expect(busyRes.error).toBe("busy");
+		expect(currentCommittedSelectionVersion(tabBusy)).toBe(versionBeforeBusy);
+
+		// A genuinely committed selection DOES increment `committedSelectionVersion`!
+		const okSidecar = {
+			...rejectSidecar,
+			applyAccountSelection: () => true,
+			waitForSwitchSettlement: async () => ({ ok: true }),
+		};
+		const committedRes = await applyTabAccountSelection(
+			{ win: fakeWin },
+			{
+				tabId: tabBusy,
+				accountId: "acc_b",
+				backend: { kind: "direct_api", provider: "anthropic" },
+				modelId: "claude-opus-4-6",
+				subProvider: null,
+			},
+			{
+				sidecarPool: {
+					sidecarForTab: () => okSidecar as never,
+					setTabBackend: () => true,
+					tabInventory: () => [],
+					resumeFacts: () => [],
+					recordTabSelection: () => true,
+				},
+			},
+		);
+		expect(committedRes.ok).toBe(true);
+		expect(currentCommittedSelectionVersion(tabBusy)).toBe(versionBeforeBusy + 1);
+
+		// 5. P2-10 TS: `readIsolatedAwsConfigBounded` rejects non-regular files (directories) and >64 KiB files!
+		const awsTmp = fs.mkdtempSync(path.join(os.tmpdir(), "momo-r10-aws-"));
+		try {
+			const missing = readIsolatedAwsConfigBounded(path.join(awsTmp, "missing"));
+			expect(missing).toBeNull();
+			const okPath = path.join(awsTmp, "aws-config");
+			fs.writeFileSync(okPath, "[default]\nregion = us-east-1\n", "utf8");
+			expect(readIsolatedAwsConfigBounded(okPath)).toContain("us-east-1");
+			const hugePath = path.join(awsTmp, "huge-aws-config");
+			fs.writeFileSync(hugePath, "a".repeat(MAX_ISOLATED_AWS_CONFIG_BYTES + 1024), "utf8");
+			expect(() => readIsolatedAwsConfigBounded(hugePath)).toThrow(/cap/i);
+			const dirPath = path.join(awsTmp, "dir-aws-config");
+			fs.mkdirSync(dirPath);
+			expect(() => readIsolatedAwsConfigBounded(dirPath)).toThrow();
+		} finally {
+			fs.rmSync(awsTmp, { recursive: true, force: true });
+		}
 	});
 });

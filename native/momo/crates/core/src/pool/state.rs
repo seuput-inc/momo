@@ -80,6 +80,8 @@ pub(super) struct Entry {
     pub resume_handle: Option<ResumeHandle>,
     /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
     pub switching_backend: bool,
+    /// Monotonic generation incremented on every backend/account switch reservation to fence late rollbacks.
+    pub switch_gen: u64,
     pub awaiting_connection: bool,
     pub session_held: bool,
     pub failure: Option<Value>,
@@ -157,6 +159,7 @@ impl Entry {
             sub_provider: None,
             resume_handle: None,
             switching_backend: false,
+            switch_gen: 0,
             awaiting_connection: false,
             session_held: false,
             failure: None,

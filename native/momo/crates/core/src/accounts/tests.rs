@@ -2882,4 +2882,40 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
         !ghost_dir.exists(),
         "R9 P2-14: residual profile dir MUST be deleted even after metadata was already removed"
     );
+
+    // 7. R10 P1-8: Isolated OMP session pins `HOME` and `USERPROFILE` inside the isolated account
+    //    directory so stock `omp`'s `os.homedir()/.aws/sso/cache` stays isolated for the entire
+    //    lifetime of the process (even if `aws-config` changes after startup!).
+    let expected_home = omp_dir.to_string_lossy().into_owned();
+    assert_eq!(
+        resolved.isolated_env.get("HOME").map(String::as_str),
+        Some(expected_home.as_str())
+    );
+    assert_eq!(
+        resolved.isolated_env.get("USERPROFILE").map(String::as_str),
+        Some(expected_home.as_str())
+    );
+
+    // 8. R10 P2-10: Oversized (>64 KiB) or non-regular (directory) `aws-config` is rejected fail-closed!
+    let huge_cfg = vec![b'a'; 65 * 1024];
+    fs::write(&aws_cfg, &huge_cfg).unwrap();
+    let huge_err = reg
+        .resolve_session(&omp_acct.id)
+        .expect_err("oversized >64 KiB aws-config must fail closed");
+    assert!(
+        huge_err.to_lowercase().contains("cap"),
+        "expected size cap refusal, got: {huge_err}"
+    );
+    fs::remove_file(&aws_cfg).unwrap();
+
+    fs::create_dir(&aws_cfg).unwrap();
+    let dir_err = reg
+        .resolve_session(&omp_acct.id)
+        .expect_err("directory at aws-config must fail closed as non-regular file");
+    assert!(
+        dir_err.to_lowercase().contains("non-regular")
+            || dir_err.to_lowercase().contains("failed to"),
+        "expected non-regular refusal, got: {dir_err}"
+    );
+    fs::remove_dir(&aws_cfg).unwrap();
 }

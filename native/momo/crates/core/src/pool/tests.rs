@@ -1839,6 +1839,44 @@ async fn codex_r8_set_tab_backend_validates_target_account_before_replacing_lane
         }),
         "must roll back Main sidecar when target account is disabled while switchBackend is in flight"
     );
+
+    // 6. R10 P1-6: During a rollback ask (`switchBackend` with `rollback: true`), `switching_backend`
+    //    MUST remain held so a concurrent selection cannot interleave before rollback completes!
+    //    Re-enable `anthropic_acct` and verify `switchGen` is stamped on the rollback payload.
+    assert!(
+        main.asked.iter().any(|(q, item)| {
+            q == "switchBackend"
+                && item.get("rollback").and_then(Value::as_bool) == Some(true)
+                && item.get("switchGen").and_then(Value::as_u64).is_some()
+        }),
+        "R10 P1-6: rollback payload must carry monotonic switchGen"
+    );
+
+    // 7. R10 P1-5: `recordTabSelection` with `rollback: true` and `accountId: null, modelId: null`
+    //    cleanly restores an empty/unbound `needs_account` pool state instead of leaving a failed
+    //    initial account bound in the pool!
+    let cleared = main
+        .call(
+            "recordTabSelection",
+            json!({
+                "win": 1,
+                "tab": "t-r8-backend",
+                "accountId": null,
+                "backend": null,
+                "modelId": null,
+                "subProvider": null,
+                "rollback": true,
+            }),
+        )
+        .await;
+    assert_eq!(cleared, true);
+    let empty_layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert!(
+        empty_layout["tabs"][0].get("accountId").is_none()
+            || empty_layout["tabs"][0]["accountId"].is_null(),
+        "R10 P1-5: empty rollback must clear accountId in pool, got: {}",
+        empty_layout["tabs"][0]
+    );
 }
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {

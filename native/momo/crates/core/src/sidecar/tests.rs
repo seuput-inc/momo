@@ -2399,3 +2399,65 @@ async fn unbound_omp_lane_refuses_host_launch_even_when_omp_account_exists() {
 
     finish(rig).await;
 }
+
+#[tokio::test]
+async fn codex_r10_stock_omp_prepends_initial_history_on_first_prompt_only() {
+    // R10 P1-2: Switching from another account/backend into stock OMP MUST preserve prior
+    // conversation history by prepending `OpenParams.initialHistory` onto OMP's first `prompt`
+    // (and MUST NOT repeat the preamble on subsequent prompts!).
+    let mut rig = Rig::new("r10-omp-handoff", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["initialHistory"] = json!([
+        { "role": "user", "content": "Remember codename ORION" },
+        { "role": "assistant", "content": "Stored codename ORION." }
+    ]);
+    let _open = rig.post("sidecar.open", params);
+
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+
+    let first = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["response"]["success"], true);
+
+    let second = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "Second follow-up" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second["response"]["success"], true);
+
+    let log = std::fs::read_to_string(rig.dir.join("omp.log")).unwrap();
+    let prompt_lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("\"type\":\"prompt\""))
+        .collect();
+    assert_eq!(
+        prompt_lines.len(),
+        2,
+        "expected 2 prompt commands logged, got: {prompt_lines:?}"
+    );
+    assert!(
+        prompt_lines[0].contains("Remember codename ORION")
+            && prompt_lines[0].contains("Stored codename ORION.")
+            && prompt_lines[0].contains("What is the codename?"),
+        "first OMP prompt must carry prior initialHistory preamble, got: {}",
+        prompt_lines[0]
+    );
+    assert!(
+        !prompt_lines[1].contains("Remember codename ORION")
+            && prompt_lines[1].contains("Second follow-up"),
+        "second OMP prompt must not repeat handoff preamble, got: {}",
+        prompt_lines[1]
+    );
+
+    finish(rig).await;
+}

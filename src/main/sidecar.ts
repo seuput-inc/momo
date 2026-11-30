@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gui-bridge/modes/auto-title-contracts";
@@ -63,6 +63,49 @@ import { TERMINAL_READ_DEFINITION } from "./terminal/agent-tool";
 
 /** `ctx.send` from GUI-side handlers: stock commands such as `get_entries` on a long session. */
 const LOCAL_SEND_TIMEOUT_MS = 120_000;
+/** R10 P2-10: Maximum byte size accepted when inspecting isolated AWS config/credentials synchronously. */
+export const MAX_ISOLATED_AWS_CONFIG_BYTES = 64 * 1024;
+
+/**
+ * R10 P2-10: Opens an isolated AWS config/credentials file non-blockingly (`O_NONBLOCK` + `O_NOFOLLOW`
+ * when supported), verifies `fstatSync(fd).isFile()` (refusing FIFOs/sockets/devices/directories),
+ * and reads at most `MAX_ISOLATED_AWS_CONFIG_BYTES` bytes. Returns `null` when the file does not exist.
+ */
+export function readIsolatedAwsConfigBounded(filePath: string): string | null {
+	const flags =
+		fsConstants.O_RDONLY |
+		(typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0) |
+		(typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+	let fd: number;
+	try {
+		fd = openSync(filePath, flags);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const st = fstatSync(fd);
+		if (!st.isFile()) {
+			throw new Error(`Refusing to read non-regular isolated AWS config: ${filePath}`);
+		}
+		if (st.size > MAX_ISOLATED_AWS_CONFIG_BYTES) {
+			throw new Error(`Isolated AWS config exceeds ${MAX_ISOLATED_AWS_CONFIG_BYTES} byte safety cap: ${filePath}`);
+		}
+		const buf = Buffer.allocUnsafe(MAX_ISOLATED_AWS_CONFIG_BYTES + 1);
+		let offset = 0;
+		while (offset < buf.length) {
+			const n = readSync(fd, buf, offset, buf.length - offset, null);
+			if (n === 0) break;
+			offset += n;
+		}
+		if (offset > MAX_ISOLATED_AWS_CONFIG_BYTES) {
+			throw new Error(`Isolated AWS config exceeds ${MAX_ISOLATED_AWS_CONFIG_BYTES} byte safety cap: ${filePath}`);
+		}
+		return buf.subarray(0, offset).toString("utf8");
+	} finally {
+		closeSync(fd);
+	}
+}
 const GUI_BRIDGE_COMMANDS: Record<string, true> = {
 	get_advisor_stats: true,
 	get_checkout_peers: true,
@@ -1033,18 +1076,37 @@ export class SidecarManager extends EventEmitter {
 	}
 
 	/**
-	 * R9 P1-3: Captures compact conversation history from a live ready lane before a reopening
+	 * R9/R10 P1-3: Captures compact conversation history from a live ready lane before a reopening
 	 * account/backend switch so the replacement lane receives prior context via `sidecar.open`.
+	 * Returns `{ ok: false, error }` on timeout, disposal, or RPC failure so callers abort the
+	 * switch instead of silently wiping conversation history!
 	 */
-	async snapshotHistoryForSwitch(timeoutMs = 1500): Promise<Array<{ role: string; content: string }>> {
-		if (this.#disposed || this.#status !== "ready" || !this.#rpcClient) return [];
+	async snapshotHistoryForSwitch(
+		timeoutMs = 5000,
+	): Promise<{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }> {
+		if (this.#disposed) {
+			return { ok: false, error: "Tab was closed before snapshotting conversation history" };
+		}
+		if (this.#status !== "ready" || !this.#rpcClient) {
+			return { ok: true, history: [] };
+		}
 		const client = this.#rpcClient;
+		const TIMEOUT = Symbol("snapshot_timeout");
 		try {
 			const response = await Promise.race([
 				client.command({ type: "get_transcript" }),
-				new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), timeoutMs)),
+				new Promise<typeof TIMEOUT>(resolve => setTimeout(() => resolve(TIMEOUT), timeoutMs)),
 			]);
-			const data = response?.data as { messages?: unknown; entries?: unknown } | undefined;
+			if (response === TIMEOUT) {
+				return { ok: false, error: "Timed out reading conversation history before switching account" };
+			}
+			if (response?.success !== true) {
+				return {
+					ok: false,
+					error: response?.error ?? "Failed to read conversation history before switching account",
+				};
+			}
+			const data = response.data as { messages?: unknown; entries?: unknown } | undefined;
 			const rawMessages = Array.isArray(data?.messages)
 				? data.messages
 				: Array.isArray(data?.entries)
@@ -1072,10 +1134,22 @@ export class SidecarManager extends EventEmitter {
 				}
 				if (text) history.push({ role, content: text });
 			}
-			return history.slice(-40);
-		} catch {
-			return [];
+			return { ok: true, history: history.slice(-40) };
+		} catch (err) {
+			return {
+				ok: false,
+				error: err instanceof Error ? err.message : String(err),
+			};
 		}
+	}
+
+	/** Stages prior conversation history to be delivered on the next `sidecar.open` call. */
+	setPendingInitialHistory(history: Array<{ role: string; content: string }>): void {
+		if (this.#disposed) return;
+		this.#options = {
+			...this.#options,
+			initialHistory: history.length > 0 ? [...history] : undefined,
+		};
 	}
 
 	/**
@@ -2325,18 +2399,37 @@ export class SidecarManager extends EventEmitter {
 					}
 				}
 			}
-			// R8 P1-7 & R9 P1-9/P1-10: Defense-in-depth AWS Bedrock credential isolation for isolated
-			// OMP profiles: refuse symlinked leaf files, reject unisolatable AWS SSO directives that
-			// would read host `~/.aws/sso/cache`, pin `AWS_SSO_CACHE_DIR` alongside
-			// `AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE`, and disable IMDS!
+			// R8 P1-7, R9 P1-9/P1-10, & R10 P1-8/P2-10: Defense-in-depth lifetime AWS credential & SSO
+			// cache isolation for isolated OMP profiles:
+			// - Pin `HOME` and `USERPROFILE` inside `isolatedHomeDir` (and scrub `HOMEDRIVE`/`HOMEPATH`)
+			//   so stock `omp`'s `os.homedir()/.aws/sso/cache` stays isolated for the entire process
+			//   lifetime even if `aws-config` changes after startup!
+			// - Refuse symlinked leaf files, and inspect AWS config/credentials via non-blocking regular-file
+			//   bounded reads (at most 64 KiB, never hanging on FIFOs or OOMing on huge files).
 			const isolatedHomeDir = this.#accountEnv?.OMP_AGENT_DIR || this.#accountEnv?.PI_CODING_AGENT_DIR || undefined;
 			const awsIsolationPin: Record<string, string> = {};
 			if (isolatedHomeDir) {
+				for (const key of Object.keys(inheritedEnv)) {
+					const upper = key.toUpperCase();
+					if (upper === "HOME" || upper === "USERPROFILE" || upper === "HOMEDRIVE" || upper === "HOMEPATH") {
+						delete inheritedEnv[key];
+					}
+				}
 				const awsCredsPath =
 					this.#accountEnv?.AWS_SHARED_CREDENTIALS_FILE ?? join(isolatedHomeDir, "aws-credentials");
 				const awsConfigPath = this.#accountEnv?.AWS_CONFIG_FILE ?? join(isolatedHomeDir, "aws-config");
 				const awsSsoCachePath = this.#accountEnv?.AWS_SSO_CACHE_DIR ?? join(isolatedHomeDir, "aws-sso-cache");
-				for (const leaf of [awsCredsPath, awsConfigPath, awsSsoCachePath]) {
+				const dotAwsDir = join(isolatedHomeDir, ".aws");
+				const dotAwsSsoDir = join(dotAwsDir, "sso");
+				const dotAwsSsoCacheDir = join(dotAwsSsoDir, "cache");
+				for (const leaf of [
+					awsCredsPath,
+					awsConfigPath,
+					awsSsoCachePath,
+					dotAwsDir,
+					dotAwsSsoDir,
+					dotAwsSsoCacheDir,
+				]) {
 					try {
 						if (lstatSync(leaf).isSymbolicLink()) {
 							throw new Error(`Refusing to follow symlink at isolated AWS path: ${leaf}`);
@@ -2346,34 +2439,33 @@ export class SidecarManager extends EventEmitter {
 					}
 				}
 				for (const cfgPath of [awsConfigPath, awsCredsPath]) {
-					try {
-						const content = readFileSync(cfgPath, "utf8");
-						for (const rawLine of content.split(/\r?\n/)) {
-							const line = rawLine.trim();
-							if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-							const lower = line.toLowerCase();
-							if (lower.startsWith("[sso-session")) {
-								throw new Error("Isolated AWS config contains unisolatable [sso-session] directive");
-							}
-							const eq = lower.indexOf("=");
-							if (eq > 0) {
-								const k = lower.slice(0, eq).trim();
-								if (
-									k === "sso_session" ||
-									k === "sso_start_url" ||
-									k === "sso_account_id" ||
-									k === "sso_role_name" ||
-									k === "sso_region" ||
-									k === "sso_registration_scopes"
-								) {
-									throw new Error(`Isolated AWS config contains unisolatable AWS SSO directive: ${k}`);
-								}
+					const content = readIsolatedAwsConfigBounded(cfgPath);
+					if (content === null) continue;
+					for (const rawLine of content.split(/\r?\n/)) {
+						const line = rawLine.trim();
+						if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+						const lower = line.toLowerCase();
+						if (lower.startsWith("[sso-session")) {
+							throw new Error("Isolated AWS config contains unisolatable [sso-session] directive");
+						}
+						const eq = lower.indexOf("=");
+						if (eq > 0) {
+							const k = lower.slice(0, eq).trim();
+							if (
+								k === "sso_session" ||
+								k === "sso_start_url" ||
+								k === "sso_account_id" ||
+								k === "sso_role_name" ||
+								k === "sso_region" ||
+								k === "sso_registration_scopes"
+							) {
+								throw new Error(`Isolated AWS config contains unisolatable AWS SSO directive: ${k}`);
 							}
 						}
-					} catch (err) {
-						if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
 					}
 				}
+				awsIsolationPin.HOME = isolatedHomeDir;
+				awsIsolationPin.USERPROFILE = isolatedHomeDir;
 				awsIsolationPin.AWS_SHARED_CREDENTIALS_FILE = awsCredsPath;
 				awsIsolationPin.AWS_CONFIG_FILE = awsConfigPath;
 				awsIsolationPin.AWS_SSO_CACHE_DIR = awsSsoCachePath;
@@ -2492,6 +2584,9 @@ export class SidecarManager extends EventEmitter {
 			...(this.#accountId ? { accountId: this.#accountId } : {}),
 			...(this.#options.itemWorkerTab ? { tabId: this.#options.itemWorkerTab } : {}),
 			applyAccountSelection: selection => this.applyAccountSelection(selection),
+			snapshotHistoryForSwitch: timeoutMs => this.snapshotHistoryForSwitch(timeoutMs),
+			waitForSwitchSettlement: timeoutMs => this.waitForSwitchSettlement(timeoutMs),
+			invalidateAccount: accountId => this.invalidateAccount(accountId),
 			sessionFile: this.#session?.sessionFile,
 			// A PR draft and the commit-message button run an omp beside the session, with no bridge: the Credit use
 			// switch goes with the first and is checked by this tab's omp before the second.

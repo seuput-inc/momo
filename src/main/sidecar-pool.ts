@@ -933,7 +933,8 @@ export class SidecarPool {
 						item.accountId &&
 						typeof handle.sidecar.applyAccountSelection === "function"
 					) {
-						handle.sidecar.applyAccountSelection({
+						// R10 P1-4: Check actual `applyAccountSelection` return value instead of returning `true` blindly!
+						const applied = handle.sidecar.applyAccountSelection({
 							accountId: item.accountId,
 							backend: targetBackend,
 							model: typeof item.modelId === "string" && item.modelId ? item.modelId : null,
@@ -942,8 +943,15 @@ export class SidecarPool {
 								? { env: item.isolatedEnv as Record<string, string> }
 								: {}),
 						});
-					} else {
-						handle.sidecar.switchBackend(targetBackend);
+						if (!applied) return false;
+						if (item.sync === false && typeof handle.sidecar.waitForSwitchSettlement === "function") {
+							return handle.sidecar.waitForSwitchSettlement().then(settled => settled.ok);
+						}
+						return true;
+					}
+					handle.sidecar.switchBackend(targetBackend);
+					if (item.sync === false && typeof handle.sidecar.waitForSwitchSettlement === "function") {
+						return handle.sidecar.waitForSwitchSettlement().then(settled => settled.ok);
 					}
 					return true;
 				}
@@ -1696,9 +1704,9 @@ export class SidecarPool {
 		win: ClientWindow,
 		tabId: string,
 		selection: {
-			accountId: string;
-			backend: IpcAgentBackendId;
-			modelId: string;
+			accountId: string | null;
+			backend: IpcAgentBackendId | null;
+			modelId: string | null;
 			subProvider: string | null;
 			rollback?: boolean;
 			failover?: boolean;

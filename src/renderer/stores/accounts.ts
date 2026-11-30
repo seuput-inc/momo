@@ -102,7 +102,14 @@ const runOps = <T>(fn: (m: AccountOpsModule) => Promise<T>): Promise<T> =>
 			});
 
 export const useAccountsStore = create<AccountsStoreState>((set, get) => {
-	const ctx = () => ({ set, get, ensureSync: ensureAccountsSync, pruneSelectionByTab });
+	const ctx = () => ({
+		set,
+		get,
+		ensureSync: ensureAccountsSync,
+		pruneSelectionByTab,
+		getCoreInstanceEpoch: () => coreInstanceEpoch,
+		isRetiredCoreInstance: (id: string | null | undefined) => Boolean(id && retiredCoreInstances.has(id)),
+	});
 	return {
 		accounts: [],
 		revision: 0,

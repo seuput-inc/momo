@@ -254,7 +254,8 @@ import { stockHelperRequest } from "./stock-helper";
 import { shellEngine } from "./system-version";
 import {
 	applyTabAccountSelection,
-	currentTabSelectionEpoch,
+	bumpCommittedSelectionVersion,
+	currentCommittedSelectionVersion,
 	runTabSelectionSerialized,
 	type TabPortSelectionPayload,
 } from "./tab-account-selection";
@@ -1622,21 +1623,22 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			) {
 				return;
 			}
-			// R9 P2-11: Capture `reqAccountId` and `reqEpoch` BEFORE calling `get_available_models`
-			// so a mid-flight account switch can NEVER save Account A's catalog onto Account B!
+			// R9 P2-11 & R10 P1-7: Capture `reqAccountId` and committed selection version BEFORE calling
+			// `get_available_models` so a mid-flight committed switch discards stale catalog reads, while
+			// rejected `busy` clicks never needlessly cancel catalog sync!
 			const reqAccountId = sidecar.accountId;
-			const reqEpoch = currentTabSelectionEpoch(tabId);
+			const reqVersion = currentCommittedSelectionVersion(tabId);
 			const syncKey = reqAccountId ?? "__default__";
 			if (syncedOmpAccountIds.has(syncKey) || syncingOmpAccountIds.has(syncKey)) return;
 			syncingOmpAccountIds.add(syncKey);
 			void sidecar.rpcClient
 				.command({ type: "get_available_models" })
 				.then(async response => {
-					// Discard stale catalog read if the tab switched account/backend while in flight!
+					// Discard stale catalog read if the tab committed an account/backend switch while in flight!
 					if (
 						sidecar.backend?.kind !== "omp" ||
 						sidecar.accountId !== reqAccountId ||
-						currentTabSelectionEpoch(tabId) !== reqEpoch
+						currentCommittedSelectionVersion(tabId) !== reqVersion
 					) {
 						return;
 					}
@@ -1682,7 +1684,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>;
 			key: string;
 			capturedAccountId: string | undefined;
-			capturedSelectionEpoch: number;
+			capturedCommittedVersion: number;
 		}
 		// R9 P1-6: Keep prompt-scoped pending failovers (from `promptResult` with `sessionSettled: false`)
 		// completely separate from turn-scoped failovers so intermediate `turn_start`/`turn_end` events
@@ -1695,16 +1697,20 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			afterTurnEnd: boolean,
 			dedupeKey: string,
 			capturedAccountId: string | undefined,
-			capturedSelectionEpoch: number,
+			capturedCommittedVersion: number,
 			isPromptScoped = false,
 		) => {
 			if (failoverInFlight || !sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
 			failoverInFlight = true;
-			void runTabSelectionSerialized(tabId, async (myEpoch, isCurrentEpoch) => {
+			void runTabSelectionSerialized(tabId, async (_myEpoch, isCurrentEpoch) => {
 				if (!sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
-				// R9 P1-7: Verify NO manual selection ran between when the error was captured and when
-				// this serialized failover entered, and that the bound account still matches!
-				if (myEpoch !== capturedSelectionEpoch + 1 || sidecar.accountId !== capturedAccountId) {
+				// R9/R10 P1-7: Compare against `currentCommittedSelectionVersion(tabId)` (incremented ONLY
+				// on committed selections, NEVER on rejected `busy` manual attempts!) and verify the bound
+				// account still matches!
+				if (
+					currentCommittedSelectionVersion(tabId) !== capturedCommittedVersion ||
+					sidecar.accountId !== capturedAccountId
+				) {
 					return;
 				}
 				if (sidecar.accountId) {
@@ -1733,12 +1739,24 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				// home. Only preserve `resumeHandle` across the same account or Direct API sessions!
 				const canPreserveSession = sameAccountAndBackend || (sameBackend && prevBackend?.kind === "direct_api");
 
-				const initialHistory =
+				let initialHistory: Array<{ role: string; content: string }> = [];
+				if (
 					!sameAccountAndBackend &&
 					sidecar.status === "ready" &&
 					typeof sidecar.snapshotHistoryForSwitch === "function"
-						? await sidecar.snapshotHistoryForSwitch()
-						: [];
+				) {
+					const snap = await sidecar.snapshotHistoryForSwitch();
+					// R10 P1-3: Abort failover instead of silently wiping live conversation history!
+					if (!snap.ok) {
+						writeRuntimeLog({
+							source: "sidecar-restart",
+							message: "aborted fallback switch: failed to snapshot conversation history",
+							details: { tabId, trigger, error: snap.error },
+						});
+						return;
+					}
+					initialHistory = snap.history;
+				}
 				if (!isCurrentEpoch()) return;
 
 				// R6/R7/R8 P1-1 & P1-4: Serialized on the same per-tab queue as manual selection!
@@ -1757,7 +1775,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 								trigger,
 								key: dedupeKey,
 								capturedAccountId,
-								capturedSelectionEpoch: myEpoch,
+								capturedCommittedVersion,
 							};
 							if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, deferred);
 							else pendingTurnFailover = deferred;
@@ -1774,15 +1792,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 				const rollbackPool = () => {
 					if (!isCurrentEpoch()) return;
-					if (!ownerWin || !prevAccountId || !prevBackend || !prevModel) return;
-					sidecarPool.recordTabSelection(ownerWin, tabId, {
-						accountId: prevAccountId,
-						backend: prevBackend,
-						modelId: prevModel,
-						subProvider: prevSubProvider,
-						rollback: true,
-						preserveResumeHandle: true,
-					});
+					if (!ownerWin) return;
+					if (prevAccountId && prevBackend && prevModel) {
+						sidecarPool.recordTabSelection(ownerWin, tabId, {
+							accountId: prevAccountId,
+							backend: prevBackend,
+							modelId: prevModel,
+							subProvider: prevSubProvider,
+							rollback: true,
+							preserveResumeHandle: true,
+						});
+					} else {
+						sidecarPool.recordTabSelection(ownerWin, tabId, {
+							accountId: null,
+							backend: prevBackend ?? null,
+							modelId: null,
+							subProvider: null,
+							rollback: true,
+						});
+					}
 				};
 
 				if (sameAccountAndBackend && sidecar.status === "ready" && sidecar.rpcClient) {
@@ -1808,6 +1836,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							env: next.env,
 							reopen: false,
 						});
+						bumpCommittedSelectionVersion(tabId);
 						writeRuntimeLog({
 							source: "sidecar-restart",
 							message: "switched live tab model to fallback candidate after provider error",
@@ -1854,6 +1883,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					}
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
+					bumpCommittedSelectionVersion(tabId);
 					writeRuntimeLog({
 						source: "sidecar-restart",
 						message: "switched tab to fallback candidate after provider error",
@@ -1906,19 +1936,19 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const trigger = classifyFallbackTrigger(code, message);
 			if (!trigger) return;
 			const capturedAccountId = sidecar.accountId;
-			const capturedSelectionEpoch = currentTabSelectionEpoch(tabId);
+			const capturedCommittedVersion = currentCommittedSelectionVersion(tabId);
 			const tabInFlight = !settled || sidecarPool.tabInventory().some(t => t.tabId === tabId && t.inFlight);
 			if (tabInFlight) {
 				const pending: PendingFailover = {
 					trigger,
 					key: dedupeKey,
 					capturedAccountId,
-					capturedSelectionEpoch,
+					capturedCommittedVersion,
 				};
 				if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, pending);
 				else pendingTurnFailover = pending;
 			} else {
-				executeFailover(trigger, true, dedupeKey, capturedAccountId, capturedSelectionEpoch, isPromptScoped);
+				executeFailover(trigger, true, dedupeKey, capturedAccountId, capturedCommittedVersion, isPromptScoped);
 			}
 		};
 
@@ -1932,7 +1962,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					true,
 					pending.key,
 					pending.capturedAccountId,
-					pending.capturedSelectionEpoch,
+					pending.capturedCommittedVersion,
 					false,
 				);
 			}
@@ -1949,7 +1979,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							true,
 							pending.key,
 							pending.capturedAccountId,
-							pending.capturedSelectionEpoch,
+							pending.capturedCommittedVersion,
 							true,
 						);
 						return;
@@ -2761,7 +2791,67 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const win = caller.win;
 			const backend = parseIpcAgentBackendId(payload?.backend);
 			if (!win || typeof payload?.tabId !== "string" || !backend) return false;
-			return deps.sidecarPool.setTabBackend(win, payload.tabId, backend);
+			const tabId = payload.tabId;
+			// R10 P1-3/P1-4: Serialize `tab:set-backend`, snapshot history (aborting on error),
+			// await replacement lane readiness, and roll back pool + sidecar on launch failure!
+			return runTabSelectionSerialized(tabId, async (_epoch, isCurrentEpoch) => {
+				const sidecar = deps.sidecarPool.sidecarForTab(win, tabId);
+				if (!sidecar) return false;
+				const prevAccountId = sidecar.accountId;
+				const prevBackend = sidecar.backend;
+				const prevModel = sidecar.model;
+				const prevSubProvider = sidecar.subProvider ?? null;
+				let initialHistory: Array<{ role: string; content: string }> = [];
+				if (sidecar.status === "ready" && typeof sidecar.snapshotHistoryForSwitch === "function") {
+					const snap = await sidecar.snapshotHistoryForSwitch();
+					if (!snap.ok || !isCurrentEpoch()) return false;
+					initialHistory = snap.history;
+					if (initialHistory.length > 0) {
+						sidecar.setPendingInitialHistory?.(initialHistory);
+					}
+				}
+				const switched = deps.sidecarPool.setTabBackend(win, tabId, backend);
+				if (!switched) {
+					sidecar.setPendingInitialHistory?.([]);
+					return false;
+				}
+				if (typeof sidecar.waitForSwitchSettlement === "function") {
+					const settled = await sidecar.waitForSwitchSettlement();
+					if (!settled.ok) {
+						if (isCurrentEpoch()) {
+							if (prevAccountId && prevBackend && prevModel) {
+								deps.sidecarPool.recordTabSelection(win, tabId, {
+									accountId: prevAccountId,
+									backend: prevBackend,
+									modelId: prevModel,
+									subProvider: prevSubProvider,
+									rollback: true,
+									preserveResumeHandle: true,
+								});
+								sidecar.applyAccountSelection?.({
+									accountId: prevAccountId,
+									backend: prevBackend,
+									model: prevModel,
+									subProvider: prevSubProvider,
+									...(initialHistory.length > 0 ? { initialHistory } : {}),
+								});
+							} else {
+								deps.sidecarPool.recordTabSelection(win, tabId, {
+									accountId: null,
+									backend: prevBackend ?? null,
+									modelId: null,
+									subProvider: null,
+									rollback: true,
+								});
+								if (sidecar.accountId) sidecar.invalidateAccount?.(sidecar.accountId);
+							}
+						}
+						return false;
+					}
+				}
+				bumpCommittedSelectionVersion(tabId);
+				return true;
+			});
 		},
 		setSelection: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

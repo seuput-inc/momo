@@ -44,12 +44,21 @@ export interface LocalCommandContext {
 	applyAccountSelection?: (selection: {
 		accountId: string;
 		backend: import("../../shared/ipc-types").IpcAgentBackendId;
-		model?: string;
+		model?: string | null;
 		subProvider?: string | null;
 		env?: Record<string, string>;
 		reopen?: boolean;
 		preserveSession?: boolean;
+		initialHistory?: Array<{ role: string; content: string }>;
 	}) => boolean;
+	/** Snapshots compact conversation history before a reopening account switch. */
+	snapshotHistoryForSwitch?: (
+		timeoutMs?: number,
+	) => Promise<{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }>;
+	/** Waits for replacement lane settlement (`ready` vs `error`/`waiting`/timeout). */
+	waitForSwitchSettlement?: (timeoutMs?: number) => Promise<{ ok: boolean; error?: string }>;
+	/** Detaches a bound account if an initial launch fails and rolls back to empty state. */
+	invalidateAccount?: (accountId: string) => boolean;
 	/** Live session file, when the session is persisted. */
 	sessionFile?: string;
 	omp: OmpRuntime;

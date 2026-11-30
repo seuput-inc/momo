@@ -49,9 +49,22 @@ function isTabRunning(sidecarPool: TabSelectionPool, tabId: string): boolean {
  * interleave or let a stale failure roll back a newer committed selection. */
 const tabSelectionQueues = new Map<string, Promise<unknown>>();
 const tabSelectionEpochs = new Map<string, number>();
+/** R10 P1-7: Increments ONLY when a selection actually commits (NEVER on rejected `busy`/failed attempts),
+ * so a rejected manual click never cancels an in-flight deferred failover for the same account! */
+const tabCommittedSelectionVersions = new Map<string, number>();
 
 export function currentTabSelectionEpoch(tabId: string): number {
 	return tabSelectionEpochs.get(tabId) ?? 0;
+}
+
+export function currentCommittedSelectionVersion(tabId: string): number {
+	return tabCommittedSelectionVersions.get(tabId) ?? 0;
+}
+
+export function bumpCommittedSelectionVersion(tabId: string): number {
+	const next = (tabCommittedSelectionVersions.get(tabId) ?? 0) + 1;
+	tabCommittedSelectionVersions.set(tabId, next);
+	return next;
 }
 
 /**
@@ -239,19 +252,31 @@ async function applyTabAccountSelectionInner(
 
 	const win = caller.win;
 	const rollbackPool = () => {
-		// R7/R8 P1-1: Never roll back if a newer selection epoch has already started/committed for this tab!
+		// R7/R8 P1-1 & R10 P1-5: Never roll back if a newer selection epoch has already started/committed!
+		// When the tab previously had NO account/model (`wasNeedsAccount` or empty initial state),
+		// explicitly roll back to the empty/unset state instead of leaving the failed target account in pool!
 		if (!isCurrentEpoch()) return;
-		if (!sidecarPool.recordTabSelection || !prevAccountId || !prevBackend || !prevModel) return;
-		const restoreModelId =
-			prevBackend.kind === "omp" ? normalizeOmpModelId(prevModel, prevSubProvider).modelId : prevModel;
-		sidecarPool.recordTabSelection(win, request.tabId, {
-			accountId: prevAccountId,
-			backend: prevBackend,
-			modelId: restoreModelId,
-			subProvider: prevSubProvider,
-			rollback: true,
-			preserveResumeHandle: true,
-		});
+		if (!sidecarPool.recordTabSelection) return;
+		if (prevAccountId && prevBackend && prevModel) {
+			const restoreModelId =
+				prevBackend.kind === "omp" ? normalizeOmpModelId(prevModel, prevSubProvider).modelId : prevModel;
+			sidecarPool.recordTabSelection(win, request.tabId, {
+				accountId: prevAccountId,
+				backend: prevBackend,
+				modelId: restoreModelId,
+				subProvider: prevSubProvider,
+				rollback: true,
+				preserveResumeHandle: true,
+			});
+		} else {
+			sidecarPool.recordTabSelection(win, request.tabId, {
+				accountId: null,
+				backend: prevBackend ?? null,
+				modelId: null,
+				subProvider: null,
+				rollback: true,
+			});
+		}
 	};
 	const rollbackSidecar = (history: Array<{ role: string; content: string }>) => {
 		if (!isCurrentEpoch()) return;
@@ -263,25 +288,29 @@ async function applyTabAccountSelectionInner(
 				subProvider: prevSubProvider,
 				...(history.length > 0 ? { initialHistory: history } : {}),
 			});
-		} else if (wasNeedsAccount) {
+		} else {
 			sidecar.invalidateAccount?.(resolved.accountId);
 		}
 	};
 
-	const maybeSnapshotHistory = async (): Promise<Array<{ role: string; content: string }> | null> => {
+	// R10 P1-3: Never proceed with a reopening switch if snapshotting the live transcript fails or times out!
+	const maybeSnapshotHistory = async (): Promise<
+		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
+	> => {
 		if (wasNeedsAccount || sidecar.status !== "ready" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
-			return [];
+			return { ok: true, history: [] };
 		}
-		const history = await sidecar.snapshotHistoryForSwitch();
-		if (!isCurrentEpoch()) return null;
-		return history;
+		const snap = await sidecar.snapshotHistoryForSwitch();
+		if (!isCurrentEpoch()) return { ok: false, error: "Tab selection superseded" };
+		return snap;
 	};
 
 	if (backendChanged) {
-		const initialHistory = await maybeSnapshotHistory();
-		if (initialHistory === null) {
-			return { ok: false, error: "Tab selection superseded" };
+		const snap = await maybeSnapshotHistory();
+		if (!snap.ok) {
+			return { ok: false, error: snap.error };
 		}
+		const initialHistory = snap.history;
 		// R5 P1-2: Validate & commit Rust pool busy/ownership FIRST via `recordTabSelection` BEFORE
 		// restarting Main's sidecar so a rejected switch NEVER tears down a live session!
 		if (sidecarPool.recordTabSelection) {
@@ -300,15 +329,20 @@ async function applyTabAccountSelectionInner(
 				return { ok: false, error: "Failed to switch tab backend" };
 			}
 		}
-		sidecar.applyAccountSelection?.({
-			accountId: resolved.accountId,
-			backend: resolved.backend,
-			model: resolved.modelSpec,
-			subProvider: resolved.subProvider,
-			env: resolved.env,
-			...(initialHistory.length > 0 ? { initialHistory } : {}),
-		});
-		// R9 P1-3: Wait for the replacement lane to settle into `ready` before reporting `{ ok: true }`;
+		const laneReopened =
+			sidecar.applyAccountSelection?.({
+				accountId: resolved.accountId,
+				backend: resolved.backend,
+				model: resolved.modelSpec,
+				subProvider: resolved.subProvider,
+				env: resolved.env,
+				...(initialHistory.length > 0 ? { initialHistory } : {}),
+			}) ?? false;
+		if (!laneReopened) {
+			rollbackPool();
+			return { ok: false, error: "Sidecar rejected backend switch" };
+		}
+		// R9 P1-3 & R10 P1-4: Wait for the replacement lane to settle into `ready` before reporting `{ ok: true }`;
 		// roll back pool + sidecar if the replacement lane fails to launch!
 		if (typeof sidecar.waitForSwitchSettlement === "function") {
 			const settled = await sidecar.waitForSwitchSettlement();
@@ -318,6 +352,7 @@ async function applyTabAccountSelectionInner(
 				return { ok: false, error: settled.error ?? "Replacement runtime failed to start" };
 			}
 		}
+		bumpCommittedSelectionVersion(request.tabId);
 		return { ok: true, error: null };
 	}
 
@@ -363,13 +398,15 @@ async function applyTabAccountSelectionInner(
 			env: resolved.env,
 			reopen: false,
 		});
+		bumpCommittedSelectionVersion(request.tabId);
 		return { ok: true, error: null };
 	}
 
-	const initialHistory = await maybeSnapshotHistory();
-	if (initialHistory === null) {
-		return { ok: false, error: "Tab selection superseded" };
+	const snap = await maybeSnapshotHistory();
+	if (!snap.ok) {
+		return { ok: false, error: snap.error };
 	}
+	const initialHistory = snap.history;
 
 	// Verify pool ownership/idle BEFORE reopening lane; roll back pool if sidecar refuses reopen.
 	if (sidecarPool.recordTabSelection) {
@@ -394,8 +431,9 @@ async function applyTabAccountSelectionInner(
 			...(initialHistory.length > 0 ? { initialHistory } : {}),
 		}) ?? false;
 
-	if (laneReopened || accountChanged) {
-		if (laneReopened && typeof sidecar.waitForSwitchSettlement === "function") {
+	// R10 P1-4: NEVER return success when `applyAccountSelection` returned `false` (even when `accountChanged` is true)!
+	if (laneReopened) {
+		if (typeof sidecar.waitForSwitchSettlement === "function") {
 			const settled = await sidecar.waitForSwitchSettlement();
 			if (!settled.ok) {
 				rollbackPool();
@@ -403,6 +441,7 @@ async function applyTabAccountSelectionInner(
 				return { ok: false, error: settled.error ?? "Replacement runtime failed to start" };
 			}
 		}
+		bumpCommittedSelectionVersion(request.tabId);
 		return { ok: true, error: null };
 	}
 

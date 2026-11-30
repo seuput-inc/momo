@@ -683,4 +683,98 @@ describe("AccountsSection", () => {
 		expect(useOrchestrationStore.getState().revision).toBe(0);
 		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_new_r9");
 	});
+
+	it("codex R10 P2-9: discards stale in-flight mutation responses from a retired coreInstanceId in account-ops", async () => {
+		const acctOld: RegisteredAccount = {
+			id: "acct_mut_old",
+			kind: "direct_api",
+			backend: { kind: "direct_api", provider: "anthropic" },
+			label: "Old Label",
+			enabled: true,
+			status: { state: "ready" },
+			storage: { kind: "encrypted_secret" },
+			cachedModels: [{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		const acctNew: RegisteredAccount = {
+			...acctOld,
+			id: "acct_mut_new",
+			label: "Fresh New Core Account",
+		};
+		let resolveStaleUpdate!: (val: { ok: boolean; account: RegisteredAccount }) => void;
+		let resolveStaleOrchSave!: (val: {
+			ok: boolean;
+			config: ReturnType<typeof useOrchestrationStore.getState>["config"];
+			revision: number;
+			coreInstanceId: string;
+		}) => void;
+		Reflect.set(window, "omp", {
+			accounts: {
+				update: () =>
+					new Promise(resolve => {
+						resolveStaleUpdate = resolve;
+					}),
+			},
+			orchestration: {
+				update: () =>
+					new Promise(resolve => {
+						resolveStaleOrchSave = resolve;
+					}),
+			},
+		});
+
+		useAccountsStore.getState().applySnapshot({ accounts: [acctOld], revision: 9, coreInstanceId: "core-old" });
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_mut_old", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 9,
+			coreInstanceId: "core-old",
+		});
+
+		// Launch in-flight mutations against `core-old` rev 9.
+		const pendingAcctUpdate = useAccountsStore
+			.getState()
+			.updateAccount({ id: "acct_mut_old", label: "Stale Rename" });
+		const pendingOrchSave = useOrchestrationStore.getState().save({
+			...useOrchestrationStore.getState().config,
+			defaultCoordinator: { accountId: "acct_mut_old", modelId: "claude-opus-4-6" },
+		});
+
+		// Core restarts into `core-new` rev 0 before the mutations resolve!
+		useAccountsStore.getState().applySnapshot({ accounts: [acctNew], revision: 0, coreInstanceId: "core-new" });
+		useOrchestrationStore.getState().applySnapshot({
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_mut_new", modelId: "claude-sonnet-4-6" },
+			},
+			revision: 0,
+			coreInstanceId: "core-new",
+		});
+
+		// Stale mutation responses arrive from `core-old` -> MUST NOT clobber `core-new` rev 0!
+		resolveStaleUpdate({ ok: true, account: { ...acctOld, label: "Stale Rename" } });
+		resolveStaleOrchSave({
+			ok: true,
+			config: {
+				...useOrchestrationStore.getState().config,
+				defaultCoordinator: { accountId: "acct_mut_old", modelId: "claude-opus-4-6" },
+			},
+			revision: 10,
+			coreInstanceId: "core-old",
+		});
+		await pendingAcctUpdate;
+		await pendingOrchSave;
+
+		expect(useAccountsStore.getState().coreInstanceId).toBe("core-new");
+		expect(useAccountsStore.getState().revision).toBe(0);
+		expect(useAccountsStore.getState().accounts.map(a => a.id)).toEqual(["acct_mut_new"]);
+
+		expect(useOrchestrationStore.getState().coreInstanceId).toBe("core-new");
+		expect(useOrchestrationStore.getState().revision).toBe(0);
+		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_mut_new");
+	});
 });
