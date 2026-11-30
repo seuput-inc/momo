@@ -136,8 +136,13 @@ function EditHeader({
 /** A file's diff: the newest changed region on the live surface (its newest hunk kept in view), the whole diff in the transcript. */
 function EditDiff({ diff, path, livePreview }: { diff: string; path: string; livePreview?: boolean }) {
 	return (
-		<div className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-md) border border-(--sc-code-border) bg-(--sc-surface-1)">
-			<DiffView {...(livePreview ? liveDiffProps(diff) : { diff })} filePath={path} className={PREVIEW_SCROLL_LG} />
+		<div className="omp-tool-diff-well overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg)">
+			<DiffView
+				{...(livePreview ? liveDiffProps(diff) : { diff })}
+				className={PREVIEW_SCROLL_LG}
+				filePath={path}
+				variant="chat"
+			/>
 		</div>
 	);
 }

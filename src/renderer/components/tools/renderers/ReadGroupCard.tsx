@@ -16,6 +16,7 @@ import { UsageRow } from "../../chat/UsageRow";
 import { Collapse, DisclosureButton } from "../../common";
 import {
 	AFTER_INTENT_CLASS,
+	ROW_VERB_CLASS,
 	type RunningIndicator,
 	type StepThoughts,
 	ThoughtCount,
@@ -86,7 +87,7 @@ export function ReadGroupCard({
 		<div className={cx("omp-read-group", pad)}>
 			<DisclosureButton
 				chevron="end"
-				chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
+				chevronClassName="size-3.5 text-(--sc-text-subtle)"
 				className={cx("omp-read-group-header", TOOL_ROW_CLASS)}
 				onToggle={() => setOpen(value => !value)}
 				open={open}
@@ -97,8 +98,7 @@ export function ReadGroupCard({
 				<span
 					className={cx(
 						intent ? "min-w-0 truncate" : "shrink-0",
-						"font-medium",
-						state === "error" ? "text-(--sc-danger)" : "text-(--sc-text-secondary)",
+						state === "error" ? "text-(--sc-danger)" : ROW_VERB_CLASS,
 					)}
 					title={intent}
 				>
@@ -112,10 +112,7 @@ export function ReadGroupCard({
 					/>
 				) : (
 					<span
-						className={cx(
-							"omp-tool-summary min-w-0 truncate",
-							intent ? AFTER_INTENT_CLASS : "text-(--sc-text-muted)",
-						)}
+						className={cx("omp-tool-summary min-w-0 truncate", intent ? AFTER_INTENT_CLASS : "text-(--sc-text)")}
 						title={rows.map(row => row.path).join("\n")}
 					>
 						{t("readGroup.files", { count: rows.length })}
@@ -124,7 +121,7 @@ export function ReadGroupCard({
 						</span>
 					</span>
 				)}
-				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-2">
+				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-1.5 ps-2">
 					{state === "error" ? (
 						<span className="shrink-0 rounded-(--sc-radius-xs) bg-(--sc-danger-soft) px-1.5 py-0.5 text-sc-2xs font-medium text-(--sc-danger-on-soft)">
 							{t("tools.status.failed")}

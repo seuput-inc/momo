@@ -9,7 +9,14 @@ import { useMessagesStore } from "../../../stores/messages";
 import { selectToolEntry, useToolsStore } from "../../../stores/tools";
 import { Collapse, DisclosureButton } from "../../common";
 import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
-import { type StepThoughts, ThoughtCount, TOOL_ROW_CLASS, ToolCard, ToolStatusIcon } from "../../tools/ToolCard";
+import {
+	ROW_VERB_CLASS,
+	type StepThoughts,
+	ThoughtCount,
+	TOOL_ROW_CLASS,
+	ToolCard,
+	ToolStatusIcon,
+} from "../../tools/ToolCard";
 import { useStageCall } from "../LiveStepPeek";
 import { MessageBubble } from "../MessageBubble";
 import { ReasoningRow } from "../reasoning/ReasoningRow";
@@ -191,10 +198,7 @@ const IntentGroup = memo(function IntentGroup({ group, hidden = null }: { group:
 			>
 				<ToolStatusIcon kindIcon={<ListChecks />} runningIndicator="dot" state={state} />
 				<span
-					className={cx(
-						"omp-step-group-label min-w-0 truncate font-medium",
-						failed ? "text-(--sc-danger)" : "text-(--sc-text-secondary)",
-					)}
+					className={cx("omp-step-group-label min-w-0 truncate", failed ? "text-(--sc-danger)" : ROW_VERB_CLASS)}
 					title={group.label}
 				>
 					{group.label}

@@ -4766,6 +4766,7 @@ export const ko: Record<string, string> = {
 	"diffPanel.activity": "편집 {edits}개 · +{adds} -{removes} · {start} – {end}",
 	"diffPanel.error": "오류",
 	"diff.copy": "diff 복사",
+	"diff.gap": "표시하지 않은 줄",
 	"diff.moreLines": "… {count}줄 더 …",
 	"diff.showMore": "{count}줄 더 보기",
 

@@ -3,9 +3,9 @@ import { cx } from "../../../lib/format";
 import { PREVIEW_SCROLL_SM } from "../../../lib/preview";
 
 /**
- * The bounded text frame tool renderers show their raw output or error in:
- * code background for output, error tint for a failed call, ANSI colours kept
- * when the text carries them.
+ * The bounded text frame tool renderers show their raw output or error in, Orca's tool output well
+ * (`NativeChatToolOutput.tsx`, MIT, see THIRD_PARTY_NOTICES.txt): a framed code surface, the error's words in the
+ * danger colour, ANSI colours kept when the text carries them.
  */
 export function ToolTextPreview({
 	text,
@@ -20,11 +20,9 @@ export function ToolTextPreview({
 	return (
 		<pre
 			className={cx(
-				"whitespace-pre-wrap rounded px-2 py-1.5 font-mono text-omp-sm leading-[1.45]",
+				"whitespace-pre-wrap break-words rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-2 font-mono text-sc-xs leading-[1.45]",
 				scrollClass,
-				isError
-					? "bg-[var(--omp-tool-error-bg)] text-[var(--omp-error)]"
-					: "bg-[var(--omp-code-bg)] text-[var(--omp-tool-output)]",
+				isError ? "text-(--sc-danger)" : "text-(--sc-text)",
 			)}
 		>
 			{hasAnsi(text) ? <AnsiText text={text} /> : text}

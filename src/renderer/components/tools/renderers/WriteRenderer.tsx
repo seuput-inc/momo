@@ -181,6 +181,7 @@ export function WriteRenderer({
 					{...(livePreview ? liveDiffProps(diff) : { diff })}
 					filePath={path}
 					className={cx("rounded", PREVIEW_SCROLL_LG)}
+					variant="chat"
 				/>
 			)
 		: content

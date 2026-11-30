@@ -343,14 +343,39 @@ interface DiffViewProps {
 	className?: string;
 	/** Painted row (see `newestHunkFocusRow`) tagged `data-live-focus` for a live surface to keep in view. */
 	focusRow?: number;
+	/**
+	 * `chat`: a tool row's diff in the transcript, drawn as Orca's diff card rows (`NativeChatDiffCard.tsx`, MIT, see
+	 * THIRD_PARTY_NOTICES.txt): one line-number gutter (the new number, else the old) with its own tint so it stays
+	 * legible on a tinted row, a coloured `+`/`-` column, and a `⋯` separator where lines are left out. The panels keep
+	 * the two-column gutter.
+	 */
+	variant?: "panel" | "chat";
 }
+
+const CHAT_ROW_TINT: Record<DiffLine["type"], string> = {
+	add: "bg-(--omp-diff-added-bg)",
+	remove: "bg-(--omp-diff-removed-bg)",
+	context: "",
+};
+
+const CHAT_GUTTER_TINT: Record<DiffLine["type"], string> = {
+	add: "bg-[color-mix(in_srgb,var(--sc-success)_18%,transparent)]",
+	remove: "bg-[color-mix(in_srgb,var(--sc-danger)_18%,transparent)]",
+	context: "bg-(--sc-code-bg)",
+};
+
+const CHAT_PREFIX_TONE: Record<DiffLine["type"], string> = {
+	add: "text-(--sc-success)",
+	remove: "text-(--sc-danger)",
+	context: "",
+};
 
 /**
  * Renders a unified diff at TUI parity: old/new line-number gutter, word-level
  * intra-line highlight on single-line replacements, leading-whitespace
  * visualization, syntax-highlighted context lines, and gap ellipsis rows.
  */
-export function DiffView({ diff, filePath, className, focusRow }: DiffViewProps) {
+export function DiffView({ diff, filePath, className, focusRow, variant = "panel" }: DiffViewProps) {
 	const t = useT();
 	const allRows = useMemo(() => parseDiffRows(diff), [diff]);
 	/**
@@ -389,6 +414,7 @@ export function DiffView({ diff, filePath, className, focusRow }: DiffViewProps)
 	/** Rows no budget paints — an ellipsis row reports them instead. */
 	const unreachableRows = Math.max(0, allRows.length - MAX_RENDER_ROWS);
 	const viewRows = useMemo(() => buildViewRows(rows, rows.length), [rows]);
+	const chat = variant === "chat";
 	const gutterWidth = useMemo(() => {
 		let width = 0;
 		for (const row of rows) {
@@ -452,9 +478,55 @@ export function DiffView({ diff, filePath, className, focusRow }: DiffViewProps)
 				text={diff}
 			/>
 			<div
-				className={cx("overflow-x-auto font-mono text-sc-sm leading-(--sc-leading-normal) [tab-size:4]", className)}
+				className={cx(
+					"overflow-x-auto font-mono leading-(--sc-leading-normal) [tab-size:4]",
+					chat ? "py-1 text-sc-xs" : "text-sc-sm",
+					className,
+				)}
 			>
 				{viewRows.map((row, i) => {
+					if (chat) {
+						if (row.type === "gap") {
+							return (
+								<div
+									aria-label={t("diff.gap")}
+									className="select-none border-y border-(--sc-code-border) py-0.5 text-center text-(--sc-text-subtle)"
+									key={i}
+									role="separator"
+								>
+									⋯
+								</div>
+							);
+						}
+						const number = row.displayNew || row.displayOld;
+						return (
+							<div
+								className={cx("flex items-start whitespace-pre", CHAT_ROW_TINT[row.type])}
+								data-live-focus={i === focusRow ? "start" : undefined}
+								key={i}
+							>
+								{gutterWidth > 0 && (
+									<span
+										aria-hidden
+										className={cx(
+											"shrink-0 select-none pe-1.5 text-end tabular-nums text-(--sc-text-subtle)",
+											CHAT_GUTTER_TINT[row.type],
+										)}
+										style={{ width: `${gutterWidth + 1}ch` }}
+									>
+										{number}
+									</span>
+								)}
+								<span
+									aria-hidden
+									className={cx("w-3 shrink-0 select-none text-center", CHAT_PREFIX_TONE[row.type])}
+								>
+									{LINE_PREFIXES[row.type]}
+								</span>
+								<span className="min-w-0 pe-2 text-(--sc-text)">{renderContent(i, row)}</span>
+							</div>
+						);
+					}
 					if (row.type === "gap") {
 						return (
 							<div key={i} className="whitespace-pre px-2 text-(--sc-text-muted)">

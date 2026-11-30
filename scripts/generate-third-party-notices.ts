@@ -181,6 +181,15 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 	],
 	["src/shared/chat/reasoning-headline.ts", [`${ORCA_SC}/transcript/row-content/native-chat-reasoning-row.ts`]],
 	["src/shared/chat/duration.ts", [`${ORCA_SC}/transcript/turns/native-chat-turn-status.ts`]],
+	[
+		"src/renderer/components/tools/ToolCard.tsx (the step row) and tools/renderers/ReadGroupCard.tsx",
+		[`${ORCA_NC}/tools/lines/NativeChatToolLine.tsx`],
+	],
+	["src/renderer/components/tools/renderers/ToolTextPreview.tsx", [`${ORCA_NC}/tools/lines/NativeChatToolOutput.tsx`]],
+	[
+		"src/renderer/lib/diff.tsx (the chat variant of DiffView)",
+		[`${ORCA_NC}/tools/diffs/NativeChatDiffCard.tsx`, "NativeChatDiffView.tsx"],
+	],
 ];
 
 const MIT_TEXT = [

@@ -4777,6 +4777,7 @@ export const en: Record<string, string> = {
 	"diffPanel.activity": "{edits} edit{plural} · +{adds} -{removes} · {start} – {end}",
 	"diffPanel.error": "error",
 	"diff.copy": "Copy diff",
+	"diff.gap": "Lines not shown",
 	"diff.moreLines": "… {count} more lines …",
 	"diff.showMore": "Show {count} more lines",
 

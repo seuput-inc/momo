@@ -71,16 +71,23 @@ const DIAGNOSTIC_TOOLS: Record<string, true> = { edit: true, write: true, apply_
 
 export type RunningIndicator = "spinner" | "dot";
 
-/** Row chrome shared by every work step (tool rows, grouped reads) so they read as one aligned list. */
+/**
+ * Row chrome shared by every work step (tool rows, grouped reads) so they read as one aligned list: Orca's tool line
+ * (`NativeChatToolLine.tsx`, MIT, see THIRD_PARTY_NOTICES.txt). No fill on hover; the faint words brighten instead.
+ */
 export const TOOL_ROW_CLASS =
-	"omp-tool-header flex min-h-7 w-full min-w-0 items-center gap-2 rounded-(--sc-radius-sm) px-2 text-left text-sc-sm transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover)";
+	"omp-tool-header group/tool-line flex min-h-6.5 w-full min-w-0 items-center gap-2 rounded-(--sc-radius-md) text-start text-sc-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--sc-focus-ring) focus-visible:ring-inset";
+
+/** A step row's own words (its intent or the tool's name): faint, brightening while the row is hovered. */
+export const ROW_VERB_CLASS =
+	"text-(--sc-text-subtle) transition-colors duration-(--sc-duration-fast) group-hover/tool-line:text-(--sc-text)";
 
 /**
  * Under an intent, the target is the row's muted second part: it starts from no width and takes only the room
  * the intent leaves, so a narrow row clips the target first and the intent last. A target squeezed to a sliver
  * ("g.", ":") is not drawn (`useSliverGuard`); it keeps its slot, so hiding it moves nothing, and stays read aloud.
  */
-export const AFTER_INTENT_CLASS = "basis-0 grow text-(--sc-text-muted) data-sliver:opacity-0";
+export const AFTER_INTENT_CLASS = "basis-0 grow text-(--sc-text) data-sliver:opacity-0";
 
 /** Below this a clipped target says nothing: about four characters of the row's monospace text. */
 const TARGET_MIN_PX = 32;
@@ -135,7 +142,7 @@ export function ToolStatusIcon({
 			aria-hidden
 			className={cx(
 				"omp-tool-status-icon flex size-(--sc-icon-sm) shrink-0 items-center justify-center [&>svg]:size-(--sc-icon-sm)",
-				state === "error" ? "text-(--sc-danger)" : "text-(--sc-text-muted)",
+				state === "error" ? "text-(--sc-danger)/70" : "text-(--sc-text-subtle)",
 			)}
 		>
 			{state === "running" ? (
@@ -374,7 +381,7 @@ export function ToolCard({
 		>
 			<DisclosureButton
 				chevron="end"
-				chevronClassName="omp-tool-chevron size-(--sc-icon-sm) text-(--sc-text-subtle)"
+				chevronClassName="omp-tool-chevron size-3.5 text-(--sc-text-subtle)"
 				className={TOOL_ROW_CLASS}
 				onToggle={() => setExpanded(value => !value)}
 				open={expanded}
@@ -389,8 +396,7 @@ export function ToolCard({
 				<span
 					className={cx(
 						intent ? "omp-tool-intent min-w-0 truncate" : "omp-tool-name shrink-0",
-						"font-medium",
-						failed ? "text-(--sc-danger)" : "text-(--sc-text-secondary)",
+						failed ? "text-(--sc-danger)" : ROW_VERB_CLASS,
 					)}
 					title={intent}
 				>
@@ -418,7 +424,7 @@ export function ToolCard({
 					<span
 						className={cx(
 							"omp-tool-summary min-w-0 truncate font-mono",
-							intent ? AFTER_INTENT_CLASS : "text-(--sc-text-muted)",
+							intent ? AFTER_INTENT_CLASS : "text-(--sc-text)",
 						)}
 						title={target}
 					>
@@ -434,7 +440,7 @@ export function ToolCard({
 						{label}
 					</span>
 				) : null}
-				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-2">
+				<span className="omp-tool-meta ms-auto flex shrink-0 items-center gap-1.5 ps-2">
 					{diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? <DiffStatChip stats={diffStats} /> : null}
 					<DiagnosticsChip files={diagnostics} />
 					{failed ? (
