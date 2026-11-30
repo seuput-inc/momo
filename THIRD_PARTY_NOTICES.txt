@@ -6647,6 +6647,8 @@ New task and worktree code adapted from the same Orca commit, with changes:
   src/renderer/src/components/worktree-creation/worktree-setup-steps.ts, worktree-creation-clock.ts and
   sidebar/worktree-list/rows/PendingWorktreeRow.tsx (a new task's steps on its row)
 
+Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
+
 MIT License
 
 Copyright (c) 2026 Lovecast Inc.
@@ -6702,6 +6704,8 @@ d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f (paths below are Orca's at that commit)
   NativeChatWebLinkPeek.tsx (the card's layout)
 - src/renderer/components/chat/FileLineChip.tsx, from
   src/renderer/src/components/native-chat/tools/lines/NativeChatToolFileTarget.tsx
+
+Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 
 MIT License
 
