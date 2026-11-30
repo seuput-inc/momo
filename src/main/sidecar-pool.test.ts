@@ -5204,7 +5204,8 @@ describe("SidecarPool and a lost core", () => {
 		core().abandon("a test ends the core to trigger reseed");
 
 		expect(pool.tabsForWindow(fw.win)[0]?.backend).toEqual(claude);
-		expect(pool.setTabBackend(fw.win, "tab-cli", claude)).toBe(true);
+		// R11 P2-9: a no-op says so ("unchanged"), so main neither commits nor stages anything.
+		expect(pool.setTabBackend(fw.win, "tab-cli", claude)).toBe("unchanged");
 		expect(switchSpy).not.toHaveBeenCalled();
 	});
 });
