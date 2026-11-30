@@ -3006,8 +3006,12 @@ impl Lane {
         command.insert("id".into(), id_raw);
         let mut line = serde_json::to_vec(&command).unwrap_or_default();
         line.push(b'\n');
-        // R11 P1-3: A line omp never receives is never answered: the caller hears it now.
-        if running.proc.stdin.try_send(StdinMsg::Line(line)).is_err() {
+        // R11 P1-3: A line omp never receives is never answered: a waiter whose sender handles the refusal (main's
+        // call restores its handoff, `set_model` its model) hears it now; the lane's own waiters stay pending and are
+        // failed with the child's exit, as before.
+        if running.proc.stdin.try_send(StdinMsg::Line(line)).is_err()
+            && matches!(waiter, Waiter::Caller(..) | Waiter::SetModel { .. })
+        {
             running.next_id -= 1;
             return Err(waiter);
         }

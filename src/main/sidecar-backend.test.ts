@@ -996,4 +996,55 @@ describe("SidecarManager multi-backend wiring", () => {
 
 		sidecar.dispose();
 	});
+	it("R11 P1-5: snapshotting an asleep tab wakes it on its session and reads it", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		const spawn = (cmd: number) => {
+			coreState.mockCore.emit("sidecar.spawned", {
+				tab,
+				cmd,
+				spawnId: cmd,
+				wrapped: false,
+				executionHost: "agent",
+				pid: null,
+			});
+			coreState.mockCore.emit("sidecar.status", { tab, cmd, payload: { status: "ready", cwd: "/repo" } });
+		};
+		spawn(startSeq);
+		await sidecar.sleep();
+		expect(sidecar.status).toBe("asleep");
+
+		const snapshot = sidecar.snapshotHistoryForSwitch(1_000);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const wake = coreState.calls.find(c => c.method === "sidecar.wake");
+		expect(wake).toBeDefined();
+		spawn(Number(wake?.params.seq));
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const command = coreState.calls.find(c => c.method === "sidecar.command");
+		expect((command?.params.command as { type?: string } | undefined)?.type).toBe("get_messages");
+		const response = {
+			type: "response",
+			command: "get_messages",
+			success: true,
+			data: { messages: [{ role: "assistant", content: "asleep context" }] },
+		};
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, seq: command?.params.seq },
+			new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+		);
+		await expect(snapshot).resolves.toEqual({
+			ok: true,
+			history: [{ role: "assistant", content: "asleep context" }],
+		});
+
+		sidecar.dispose();
+	});
 });
