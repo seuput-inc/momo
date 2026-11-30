@@ -2,11 +2,11 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider } from "../../lib/i18n";
-import { useMessagesStore } from "../../stores/messages";
-import { useSettingsStore } from "../../stores/settings";
-import { useUiStore } from "../../stores/ui";
-import { ThinkingBlock } from "./ThinkingBlock";
+import { I18nProvider } from "../../../lib/i18n";
+import { useMessagesStore } from "../../../stores/messages";
+import { useSettingsStore } from "../../../stores/settings";
+import { useUiStore } from "../../../stores/ui";
+import { ReasoningRow } from "./ReasoningRow";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 
@@ -45,7 +45,7 @@ async function mount(element: ReactElement): Promise<void> {
 
 async function mountExpandedThinking(text: string): Promise<void> {
 	useUiStore.getState().setThinkingExpanded(true);
-	await mount(<ThinkingBlock text={text} />);
+	await mount(<ReasoningRow text={text} />);
 }
 
 const originalMatchMedia = window.matchMedia;
@@ -62,7 +62,7 @@ afterEach(async () => {
 	vi.useRealTimers();
 });
 
-describe("ThinkingBlock", () => {
+describe("ReasoningRow", () => {
 	it("keeps hidden reasoning still when reduced motion is requested", async () => {
 		vi.useFakeTimers();
 		Reflect.set(window, "matchMedia", () => ({
@@ -72,7 +72,7 @@ describe("ThinkingBlock", () => {
 		}));
 		useSettingsStore.setState({ hideThinkingBlock: true });
 		useMessagesStore.setState({ streamingThinking: HEADLINED_THINKING });
-		await mount(<ThinkingBlock live />);
+		await mount(<ReasoningRow live />);
 		const before = container.querySelector(".omp-thinking-block--pulse")?.textContent;
 		await act(async () => vi.advanceTimersByTime(3000));
 		expect(container.querySelector(".omp-thinking-block--pulse")?.textContent).toBe(before);
@@ -82,7 +82,7 @@ describe("ThinkingBlock", () => {
 	it("renders the stock rate without treating reasoning characters as tokens", async () => {
 		useMessagesStore.getState().applyEvents([{ type: "token_rate", rate: 64 }]);
 		useMessagesStore.setState({ streamingThinking: HEADLINED_THINKING });
-		await mount(<ThinkingBlock live />);
+		await mount(<ReasoningRow live />);
 		expect(container.querySelector(".omp-thinking-gauge")?.textContent).toContain("64");
 		expect(container.querySelector(".omp-thinking-gauge")?.textContent).not.toContain("tokens");
 	});
@@ -111,18 +111,35 @@ describe("ThinkingBlock", () => {
 		expect(container.querySelector("code.language-ts")).toBeNull();
 	});
 
-	it("is the shared disclosure: it says it is open and turns the shared chevron", async () => {
+	it("is a disclosure: it says it is open and turns its chevron", async () => {
 		await mountExpandedThinking(HEADLINED_THINKING);
 		const header = container.querySelector(".omp-thinking-header") as unknown as Element;
 		expect(header.getAttribute("aria-expanded")).toBe("true");
 		expect(header.querySelector(".omp-thinking-icon")).not.toBeNull();
-		expect(header.querySelector(".omp-disclosure-chevron")?.getAttribute("style")).toContain("rotate(90deg)");
+		expect(header.querySelector("svg.rotate-90")).not.toBeNull();
+	});
+
+	it("heads the row Reasoning while it streams, then Thought, or Thought for its span (Orca's headline)", async () => {
+		useMessagesStore.setState({ streamingThinking: HEADLINED_THINKING });
+		await mount(<ReasoningRow live />);
+		expect(container.querySelector(".omp-thinking-state")?.textContent).toBe("Reasoning");
+		await act(async () => root.unmount());
+		container.remove();
+
+		await mount(<ReasoningRow text={HEADLINED_THINKING} />);
+		expect(container.querySelector(".omp-thinking-state")?.textContent).toBe("Thought");
+		expect(container.querySelector(".sr-only")?.textContent).toBe("Reasoning: ");
+		await act(async () => root.unmount());
+		container.remove();
+
+		await mount(<ReasoningRow endTime={13_500} startTime={1000} text={HEADLINED_THINKING} />);
+		expect(container.querySelector(".omp-thinking-state")?.textContent).toBe("Thought for 12s");
 	});
 
 	it("does not mount markdown while the live block is collapsed", async () => {
 		useUiStore.getState().setThinkingExpanded(false);
 		useMessagesStore.setState({ streamingThinking: HEADLINED_THINKING });
-		await mount(<ThinkingBlock live />);
+		await mount(<ReasoningRow live />);
 		expect(container.querySelector(".markdown-body")).toBeNull();
 		expect(container.querySelector(".omp-thinking-body")).toBeNull();
 	});
@@ -130,7 +147,7 @@ describe("ThinkingBlock", () => {
 	it("uses only the streaming caret as motion while visible reasoning grows", async () => {
 		useUiStore.getState().setThinkingExpanded(true);
 		useMessagesStore.setState({ streamingThinking: HEADLINED_THINKING });
-		await mount(<ThinkingBlock live />);
+		await mount(<ReasoningRow live />);
 
 		expect(container.querySelector(".omp-caret")).not.toBeNull();
 		expect(container.querySelector(".omp-thinking-pulse")).toBeNull();

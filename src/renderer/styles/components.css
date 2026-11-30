@@ -3532,19 +3532,19 @@ button.omp-children-at-work-row:hover {
 	max-width: 100%;
 }
 
-/* Thinking: one quiet row; the open trace is small, muted, scroll-capped,
-   hanging off the same hairline rule as tool detail. */
+/* Reasoning (chat/reasoning/ReasoningRow.tsx, Orca's reasoning row): one quiet row; the open trace is faint, bounded
+   at 20rem and indented under the headline's text, past the glyph. */
 .omp-transcript-editorial .omp-thinking-block {
 	margin: var(--sc-space-0-5) 0 var(--sc-space-1-5);
 }
 
 .omp-thinking-body {
-	max-height: min(16rem, 34vh);
+	max-height: 20rem;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	margin: var(--sc-space-0-5) 0 var(--sc-space-1) var(--omp-step-rule-inset, 13px);
-	border-left: var(--sc-hairline) solid var(--sc-code-border);
-	padding: var(--sc-space-1) var(--sc-space-1) var(--sc-space-1) var(--sc-space-3);
+	margin-top: var(--sc-space-1);
+	padding-inline-start: 1.375rem;
+	color: var(--sc-text-subtle);
 	line-height: var(--sc-leading-relaxed);
 }
 

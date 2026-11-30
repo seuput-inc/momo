@@ -170,9 +170,17 @@ const THIN = "-".repeat(78);
 /** The MIT License's terms, shared by the palettes credited above their copyright lines. */
 /** The Orca commit the chat port (docs/design/orca-chat-port-plan.md) reads, and the files each step adapted. */
 const ORCA_CHAT_PORT_COMMIT = "d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f";
+const ORCA_NC = "src/renderer/src/components/native-chat";
+const ORCA_SC = "src/shared/native-chat";
 const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
-	["src/renderer/components/chat/cards/CardFrame.tsx", ["native-chat/NativeChatCardFrame.tsx"]],
-	["src/renderer/components/chat/cards/DividerRow.tsx", ["native-chat/NativeChatDividerRow.tsx"]],
+	["src/renderer/components/chat/cards/CardFrame.tsx", [`${ORCA_NC}/NativeChatCardFrame.tsx`]],
+	["src/renderer/components/chat/cards/DividerRow.tsx", [`${ORCA_NC}/NativeChatDividerRow.tsx`]],
+	[
+		"src/renderer/components/chat/reasoning/ReasoningRow.tsx",
+		[`${ORCA_NC}/messages/reasoning/NativeChatReasoningRow.tsx`, "NativeChatReasoningDisclosure.tsx"],
+	],
+	["src/shared/chat/reasoning-headline.ts", [`${ORCA_SC}/transcript/row-content/native-chat-reasoning-row.ts`]],
+	["src/shared/chat/duration.ts", [`${ORCA_SC}/transcript/turns/native-chat-turn-status.ts`]],
 ];
 
 const MIT_TEXT = [
@@ -513,8 +521,8 @@ function vendoredSections(): string {
 		[
 			`Chat port from Orca (https://github.com/stablyai/orca, commit ${ORCA_CHAT_PORT_COMMIT}),`,
 			"Copyright (c) 2026 Lovecast Inc., with changes (Momo's tokens and components, Momo's stores in place of Orca's",
-			"session client, English and Korean strings). Orca paths are under src/renderer/src/components/ or",
-			"src/shared/:",
+			"session client, English and Korean strings). Momo file, from the Orca file (a bare name is in the folder",
+			"of the one before it):",
 			"",
 			...ORCA_CHAT_PORT_FILES.map(([momo, orca]) => `- ${momo}, from ${orca.join(", ")}`),
 			"",

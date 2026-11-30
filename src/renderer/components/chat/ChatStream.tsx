@@ -98,9 +98,9 @@ import { ExecutionGroup } from "./ExecutionGroup";
 import { createStageCall, StageCallContext, useStageCall, WorkCardPending } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { installPaneKeys } from "./pane-keys";
+import { ReasoningRow } from "./reasoning/ReasoningRow";
 import { StreamingText } from "./StreamingText";
 import { installSelectionDrag, selectionRowSpan } from "./selection-drag";
-import { ThinkingBlock } from "./ThinkingBlock";
 import { FoldedReminders } from "./TodoReminderNote";
 import { TranscriptFind } from "./TranscriptFind";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
@@ -1504,7 +1504,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 									<StepGroups appendOnly={live} messages={row.messages} />
 									{hasThinking || liveCards.length > 0 ? (
 										<div className="omp-process-group--live">
-											{hasThinking ? <ThinkingBlock live /> : null}
+											{hasThinking ? <ReasoningRow live /> : null}
 											<StreamingCards cards={liveCards} listed={row.messages.length > 0} />
 										</div>
 									) : null}
@@ -1625,8 +1625,8 @@ export function StreamingRows() {
 			<div className="omp-transcript-content min-w-0">
 				{/* streamingMessage.content only fills at message_end; mid-stream the
 				    thinking deltas accumulate in the streamingThinking buffer, which
-				    ThinkingBlock reads itself when live. */}
-				{hasThinking ? <ThinkingBlock live /> : null}
+				    ReasoningRow reads itself when live. */}
+				{hasThinking ? <ReasoningRow live /> : null}
 				{toolCards}
 				<StreamingText />
 			</div>

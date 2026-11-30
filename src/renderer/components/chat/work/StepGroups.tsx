@@ -12,7 +12,7 @@ import { ReadGroupCard } from "../../tools/renderers/ReadGroupCard";
 import { type StepThoughts, ThoughtCount, TOOL_ROW_CLASS, ToolCard, ToolStatusIcon } from "../../tools/ToolCard";
 import { useStageCall } from "../LiveStepPeek";
 import { MessageBubble } from "../MessageBubble";
-import { ThinkingBlock } from "../ThinkingBlock";
+import { ReasoningRow } from "../reasoning/ReasoningRow";
 import { UsageRow } from "../UsageRow";
 import { type StepReveal, StepRevealContext } from "./reveal-step";
 import { groupSteps, type StepGroup, type StepItem, type StepRow } from "./work-steps";
@@ -66,7 +66,7 @@ function useStepThoughts(messages: readonly AgentMessage[] | undefined): StepTho
 					<div key={index}>
 						{(Array.isArray(message.content) ? message.content : []).map((block, blockIndex) =>
 							block.type === "thinking" && isRenderableMessageText(block.thinking) ? (
-								<ThinkingBlock key={blockIndex} text={block.thinking} />
+								<ReasoningRow key={blockIndex} text={block.thinking} />
 							) : null,
 						)}
 						{message.usage ? <UsageRow message={message} /> : null}

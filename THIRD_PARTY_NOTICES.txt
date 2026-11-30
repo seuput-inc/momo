@@ -6782,11 +6782,14 @@ SOFTWARE.
 
 Chat port from Orca (https://github.com/stablyai/orca, commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f),
 Copyright (c) 2026 Lovecast Inc., with changes (Momo's tokens and components, Momo's stores in place of Orca's
-session client, English and Korean strings). Orca paths are under src/renderer/src/components/ or
-src/shared/:
+session client, English and Korean strings). Momo file, from the Orca file (a bare name is in the folder
+of the one before it):
 
-- src/renderer/components/chat/cards/CardFrame.tsx, from native-chat/NativeChatCardFrame.tsx
-- src/renderer/components/chat/cards/DividerRow.tsx, from native-chat/NativeChatDividerRow.tsx
+- src/renderer/components/chat/cards/CardFrame.tsx, from src/renderer/src/components/native-chat/NativeChatCardFrame.tsx
+- src/renderer/components/chat/cards/DividerRow.tsx, from src/renderer/src/components/native-chat/NativeChatDividerRow.tsx
+- src/renderer/components/chat/reasoning/ReasoningRow.tsx, from src/renderer/src/components/native-chat/messages/reasoning/NativeChatReasoningRow.tsx, NativeChatReasoningDisclosure.tsx
+- src/shared/chat/reasoning-headline.ts, from src/shared/native-chat/transcript/row-content/native-chat-reasoning-row.ts
+- src/shared/chat/duration.ts, from src/shared/native-chat/transcript/turns/native-chat-turn-status.ts
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes
 and associated documentation files (the "Software"), to deal in the Software without

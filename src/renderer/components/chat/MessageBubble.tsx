@@ -53,7 +53,7 @@ import { DividerRow } from "./cards/DividerRow";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
-import { ThinkingBlock } from "./ThinkingBlock";
+import { ReasoningRow } from "./reasoning/ReasoningRow";
 import { TodoReminderNote } from "./TodoReminderNote";
 import { TurnErrorNotice } from "./TurnErrorNotice";
 import { parseTodoReminder } from "./todo-reminder";
@@ -802,7 +802,7 @@ export const MessageBubble = memo(function MessageBubble({
 			}
 			case "thinking": {
 				if (isRenderableMessageText(block.thinking)) {
-					blocks.push(<ThinkingBlock key={blocks.length} text={block.thinking} />);
+					blocks.push(<ReasoningRow key={blocks.length} text={block.thinking} />);
 				}
 				break;
 			}
