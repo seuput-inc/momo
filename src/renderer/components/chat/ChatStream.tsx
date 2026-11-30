@@ -1052,16 +1052,17 @@ function SessionTranscript() {
 	const handleScrollKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLDivElement>) => {
 			if (!scrollKeyReachesTranscript(event)) return;
-			const up = ["ArrowUp", "PageUp", "Home"].includes(event.key);
+			// Space pages down and Shift+Space pages up, as the browser scrolls them.
+			const up = ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey);
+			const down = ["ArrowDown", "PageDown", "End"].includes(event.key) || (event.key === " " && !event.shiftKey);
+			if (!up && !down) return;
 			if (!gestureReachesTranscript(event.target, event.currentTarget, up ? -1 : 1)) return;
-			if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) {
+			if (down) {
 				gestureTowardTailRef.current = true;
 				return;
 			}
-			if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
-				beginGesture(false);
-				setPinned(false);
-			}
+			beginGesture(false);
+			setPinned(false);
 		},
 		[beginGesture],
 	);

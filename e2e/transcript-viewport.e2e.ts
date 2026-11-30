@@ -566,3 +566,21 @@ test("find counts what a reply shows: a phrase across bold steps to its mark, a 
 		await context.close();
 	}
 });
+
+test("Shift+Space pages up and leaves the tail; streaming never pulls the reader back", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await stream(page, 2);
+		await page.locator(".omp-transcript-scroll").focus();
+		await page.keyboard.press("Shift+Space");
+		await page.waitForTimeout(400);
+		const away = await fromEnd(page);
+		expect(away).toBeGreaterThan(200);
+		await stream(page, 4, 2);
+		// Not pulled back: the new lines land below the reader, so the end only moves further away.
+		expect(await fromEnd(page)).toBeGreaterThanOrEqual(away);
+	} finally {
+		await context.close();
+	}
+});
