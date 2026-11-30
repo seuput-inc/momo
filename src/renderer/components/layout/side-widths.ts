@@ -13,13 +13,19 @@
  *   sessions would be at theirs beside the list as drawn. Drag, keys, `aria-valuemax` and the drawn width all read it.
  * - Columns that never give way (the left rail, `leftFixed`) are counted before either side.
  * - A split's panes each need `SESSION_MIN_WIDTH` too; where they cannot all have it, one pane shows with the switcher
- *   (`splitMinWidth` in session-room.ts, hooks/use-shown-split.ts).
+ *   (`splitFits` in session-room.ts, hooks/use-shown-split.ts).
+ * - It is on the first screen: the docked column (PanelContainer) and the list draw their fitted widths from the first
+ *   frame, whatever chunk is still on its way. Only the dividers' handling waits for the panel views' chunk.
+ * - The panel counts while its column is on screen (`panelDocked`, set by the column itself), its exit included, so
+ *   the list never takes room the closing panel still holds.
  */
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
-import { useDrawerMode, useShellMode } from "../../hooks/use-shell-mode";
+import { useDrawerMode } from "../../hooks/use-shell-mode";
+import { readSidebarWidth } from "../../lib/sidebar-width";
 import { useUiStore } from "../../stores/ui";
+import { initialPanelWidth } from "./panel-dock-width";
 import { SESSION_MIN_WIDTH } from "./session-room";
 
 export { SESSION_MIN_WIDTH };
@@ -91,19 +97,27 @@ export function expandedPanelWidth(shown: number, windowWidth: number, share: nu
 interface ChosenWidths {
 	/** The list's chosen width (Sidebar.tsx reads and saves it). */
 	list: number;
-	/** The panel's chosen width (PanelContainer.tsx reads and saves it). */
-	panel: number;
-	setList: (width: number) => void;
-	setPanel: (width: number) => void;
+	/** The panel's chosen width (PanelContainer.tsx reads and saves it); null until its column first stands. */
+	panel: number | null;
+	/** The docked panel's column is on screen (mounted, its exit included): PanelContainer sets it. */
+	panelDocked: boolean;
 }
 
-/** The chosen widths, shared so each side's fit can count the other. Their prefs stay with their components. */
-export const useChosenWidths = create<ChosenWidths>(set => ({
-	list: SIDEBAR_WIDTH.default,
-	panel: 280,
-	setList: list => set({ list }),
-	setPanel: panel => set({ panel }),
+/**
+ * The chosen widths and whether the panel's column stands, shared so each side's fit counts the other. The list starts
+ * at its localStorage mirror; the panel at its last read once its column first draws (`usePanelChoice`), so the first
+ * frame is already fitted.
+ */
+export const useChosenWidths = create<ChosenWidths>(() => ({
+	list: readSidebarWidth(),
+	panel: null,
+	panelDocked: false,
 }));
+
+/** The panel's chosen width: the store's, else the width it last had (its last read) on its column's first frame. */
+export function usePanelChoice(): number {
+	return useChosenWidths(s => s.panel) ?? initialPanelWidth();
+}
 
 /** The window's width, live: the sides' limits follow it while the chosen widths stay as they are. */
 export function useWindowWidth(): number {
@@ -125,14 +139,11 @@ export function useSideFit(own: { list?: number; panel?: number } = {}): SideFit
 	const chosen = useChosenWidths();
 	const listShown = useUiStore(s => s.sidebarVisible);
 	const drawer = useDrawerMode();
-	const panelOpen = useUiStore(s => s.panelVisible && s.destination === "session");
-	const phone = useShellMode() === "phone";
 	const listDocked = listShown && !drawer;
-	const panelDocked = panelOpen && !phone;
 	return fitSides({
 		window: windowWidth,
 		list: listDocked ? (own.list ?? chosen.list) : null,
-		// The panel passing its own width is on screen (a closing one too, while it slides out): always counted.
-		panel: own.panel ?? (panelDocked ? chosen.panel : null),
+		// The panel passing its own width is its column; the list counts the column while it stands, exit included.
+		panel: own.panel ?? (chosen.panelDocked ? (chosen.panel ?? initialPanelWidth()) : null),
 	});
 }

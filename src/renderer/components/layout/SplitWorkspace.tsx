@@ -1,5 +1,14 @@
 import { ChevronRight, Columns2, Rocket, Rows2, X, XCircle } from "lucide-react";
-import { type CSSProperties, type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	type DragEvent,
+	type ReactNode,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { worktreeLabel } from "../../../shared/project-origin";
 import { type SplitNode, splitTabIds } from "../../../shared/split-layout";
@@ -25,10 +34,9 @@ import { RemoteTabBanner } from "../remote/RemoteTabBanner";
 import { InputArea } from "./composer/InputArea";
 import { useTabLive } from "./SessionLiveTitle";
 import { SidecarBanner } from "./SidecarBanner";
-import { setSessionRoom } from "./session-room";
+import { DIVIDER_SIZE, setSessionRoom } from "./session-room";
 import { WorkBoardHost } from "./work-board/WorkBoard";
 
-const DIVIDER_SIZE = 5;
 const RATIO_STEP = 0.05;
 
 /** `omp:subagent-drag` detail (SidebarSubagents rows); null when the drag ends. */
@@ -359,6 +367,52 @@ function SplitBranch({
 	);
 }
 
+interface KeptComposer {
+	tabId: string;
+	start: number;
+	end: number;
+	direction: "forward" | "backward" | "none";
+}
+
+/**
+ * Switching between the split and one pane lays the panes out anew, and the composer the person is typing in is drawn
+ * again: its draft is kept by its store, its focus and selection here. Read while the old field still holds them (the
+ * render that switches), given back to the same tab's new field once it is committed.
+ */
+export function useComposerKeptAcross(single: boolean): void {
+	const last = useRef(single);
+	const kept = useRef<KeptComposer | null>(null);
+	if (last.current !== single) {
+		last.current = single;
+		const field = typeof document === "undefined" ? null : document.activeElement;
+		const tabId =
+			field instanceof HTMLTextAreaElement && field.matches("textarea[data-composer-input]")
+				? field.closest<HTMLElement>(".omp-session-pane[data-tab-id]")?.dataset.tabId
+				: undefined;
+		kept.current =
+			field instanceof HTMLTextAreaElement && tabId
+				? {
+						tabId,
+						start: field.selectionStart,
+						end: field.selectionEnd,
+						direction: field.selectionDirection ?? "none",
+					}
+				: null;
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each switch's commit, the moment the new field exists.
+	useLayoutEffect(() => {
+		const keep = kept.current;
+		kept.current = null;
+		if (!keep) return;
+		const field = document.querySelector<HTMLTextAreaElement>(
+			`.omp-session-pane[data-tab-id="${CSS.escape(keep.tabId)}"] textarea[data-composer-input]`,
+		);
+		if (!field) return;
+		if (document.activeElement !== field) field.focus({ preventScroll: true });
+		field.setSelectionRange(keep.start, keep.end, keep.direction);
+	}, [single]);
+}
+
 /** The workspace's width is the sessions' room between the sides: whether a split's panes each get 320 px. */
 function measureSessionRoom(element: HTMLDivElement | null): (() => void) | undefined {
 	if (!element || typeof ResizeObserver === "undefined") return;
@@ -378,6 +432,7 @@ export function SplitWorkspace() {
 	const shownSplit = useShownSplit();
 	// One pane and the switcher: a drawer shell, or a window too narrow for every pane's 320 px (side-widths.ts).
 	const single = useSinglePane();
+	useComposerKeptAcross(single);
 	const splitTab = useTabsStore(state => state.splitTab);
 	const switchTab = useTabsStore(state => state.switchTab);
 	const [dragTabId, setDragTabId] = useState<string | null>(null);

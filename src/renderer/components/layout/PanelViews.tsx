@@ -11,7 +11,7 @@ import type { PanelSubagent, PanelView as PanelViewId } from "../../stores/ui";
 import { LiveAgents } from "../agents/LiveAgents";
 
 // The docked column travels with the views (PanelContainer loads both at once): a phone never docks the panel.
-export { PanelDock } from "./PanelDock";
+export { PanelDockControls } from "./PanelDock";
 
 import { BotInspectorHome } from "../bots/BotActivity";
 import { BotChats } from "../bots/BotChats";

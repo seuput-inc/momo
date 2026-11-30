@@ -1,6 +1,6 @@
 /**
  * One pane and the switcher where a split's panes cannot each have 320 px of the sessions' measured room
- * (`useSinglePane`, session-room.ts `splitMinWidth`); the split itself is kept and comes back with the room.
+ * (`useSinglePane`, session-room.ts `splitFits`, by the tracks drawn); the split itself is kept and comes back with the room.
  */
 
 import { parseHTML } from "linkedom";
@@ -54,10 +54,10 @@ afterEach(async () => {
 describe("useSinglePane", () => {
 	it("shows both panes while each has 320 px, one pane below that, and both again on the way back", async () => {
 		useTabsStore.setState({ split: splitForPlacement("a", "b", "right") });
-		// 640 = 2 × 320: the narrowest room that draws both panes.
-		await mountAt(640);
+		// 645 = 2 × 320 + the 5 px divider: the narrowest room that draws both panes.
+		await mountAt(645);
 		expect(seen).toEqual({ single: false, shown: ["a", "b"] });
-		await resizeTo(639);
+		await resizeTo(644);
 		expect(seen).toEqual({ single: true, shown: null });
 		// An 800 px window beside a 280 px list leaves 520: one pane and the switcher, the split kept.
 		await resizeTo(520);
@@ -78,9 +78,17 @@ describe("useSinglePane", () => {
 			second: { tabId: "c" },
 		};
 		await act(async () => useTabsStore.setState({ split: three }));
-		await resizeTo(959);
+		await resizeTo(1294);
 		expect(seen?.single).toBe(true);
-		await resizeTo(960);
+		await resizeTo(1295);
+		expect(seen?.single).toBe(false);
+	});
+
+	it("follows the split's ratio: a 20:80 split at 800 px shows one pane", async () => {
+		useTabsStore.setState({ split: { ...splitForPlacement("a", "b", "right"), ratio: 0.2 } });
+		await mountAt(800);
+		expect(seen?.single).toBe(true);
+		await act(async () => useTabsStore.setState({ split: splitForPlacement("a", "b", "right") }));
 		expect(seen?.single).toBe(false);
 	});
 

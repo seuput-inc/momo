@@ -9,16 +9,20 @@ import type { SplitNode } from "../../../shared/split-layout";
 /** What the sessions keep beside the sides (Orca's 320 px non-sidebar area), and what each pane of a split needs. */
 export const SESSION_MIN_WIDTH = 320;
 
+/** The split's divider track between two panes (SplitWorkspace `splitGrid`). */
+export const DIVIDER_SIZE = 5;
+
 /**
- * The narrowest a split can be drawn with every pane at `SESSION_MIN_WIDTH`: panes side by side add up, panes stacked
- * share a width. Where the sessions have less, the window shows one pane and the switcher (SplitWorkspace) rather than
- * panes too narrow to read; the split itself is kept for when the room comes back.
+ * Whether every pane of a split drawn `width` wide gets `SESSION_MIN_WIDTH`, by the tracks SplitWorkspace draws
+ * (`splitGrid`: side by side, the width less the divider shared by the split's ratio; stacked, the whole width each).
+ * Where one pane would have less, the window shows one pane and the switcher rather than a pane too narrow to read;
+ * the split itself is kept for when the room comes back.
  */
-export function splitMinWidth(node: SplitNode): number {
-	if ("tabId" in node) return SESSION_MIN_WIDTH;
-	const first = splitMinWidth(node.first);
-	const second = splitMinWidth(node.second);
-	return node.axis === "columns" ? first + second : Math.max(first, second);
+export function splitFits(node: SplitNode, width: number): boolean {
+	if ("tabId" in node) return width >= SESSION_MIN_WIDTH;
+	if (node.axis === "rows") return splitFits(node.first, width) && splitFits(node.second, width);
+	const shared = width - DIVIDER_SIZE;
+	return splitFits(node.first, shared * node.ratio) && splitFits(node.second, shared * (1 - node.ratio));
 }
 
 /** Unmeasured (no workspace laid out yet, a test): room for any split. */

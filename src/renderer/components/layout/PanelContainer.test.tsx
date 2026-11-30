@@ -18,11 +18,14 @@ import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui";
 import { usePanelClosedEnteringSheet } from "./AppShell";
+import { resetPanelDockForTests } from "./DockedPanel";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
 import { useChosenWidths } from "./side-widths";
+import { loadSidebar } from "./sidebar-chunk";
 
 // The views are a lazy chunk (PanelViews.tsx); the desktop has it before a panel mounts, and so do these tests.
-beforeAll(() => preloadPanelViews());
+// The views and the docked column (the session list's chunk) are loaded before a panel mounts, as on the desktop.
+beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar()]));
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.defineProperties(window, {
@@ -101,7 +104,7 @@ afterEach(async () => {
 		filePreviewExpanded: false,
 		terminalExpanded: false,
 	});
-	useChosenWidths.setState({ list: 280, panel: 280 });
+	useChosenWidths.setState({ list: 280, panel: null, panelDocked: false });
 	if (initialOmp === undefined) delete ompWindow.omp;
 	else ompWindow.omp = initialOmp;
 	Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -377,11 +380,12 @@ describe("PanelContainer", () => {
 			await act(async () => {
 				separator.dispatchEvent(end);
 			});
+			// Already at its limit, End changes nothing: no narrower panel, no save over the choice.
 			expect(aside()?.style.width).toBe("220px");
-			expect(set).toHaveBeenCalledWith("gui.panelWidth", 220);
-			// The list's choice is kept: wider again, both come back.
+			expect(set).not.toHaveBeenCalledWith("gui.panelWidth", expect.anything());
+			// Both choices are kept: wider again, the panel's 280 comes back.
 			await resizeTo(1440);
-			expect(aside()?.style.width).toBe("220px");
+			expect(aside()?.style.width).toBe("280px");
 			expect(separator.getAttribute("aria-valuemax")).toBe("620");
 		});
 
@@ -440,6 +444,85 @@ describe("PanelContainer", () => {
 			expect(focusToggle).toHaveBeenCalled();
 			Reflect.deleteProperty(document, "activeElement");
 			toggle.remove();
+		});
+
+		it("draws its first frame fitted, before the divider's chunk is here (the review's 800 px, 840 px case)", async () => {
+			// The divider's chunk held back: the column alone, as on a web page whose views' chunk is late.
+			resetPanelDockForTests();
+			useUiStore.setState({ sidebarVisible: true });
+			// The panel's last read is 840 (the person's widest, in a wide window), the list's 500.
+			rememberRead(undefined, "panel-width", 840, false);
+			useChosenWidths.setState({ list: 500 });
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			// 800 − 320 leaves 480 beside the sessions: the panel 220, the list 260 (its fit is side-widths.test.ts's).
+			expect(aside()?.style.width).toBe("220px");
+			await preloadPanelViews();
+		});
+
+		it("widening at an expanded viewer's width never narrows the panel (2000 px, a terminal expanded)", async () => {
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 2000 });
+			useUiStore.setState({ panelTab: "terminal", panelVisible: true, terminalExpanded: true });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			const separator = document.querySelector('[role="separator"]') as HTMLElement;
+			expect(aside()?.style.width).toBe("1100px");
+			for (const key of ["ArrowLeft", "End"]) {
+				const event = new Event("keydown", { bubbles: true, cancelable: true });
+				Object.defineProperty(event, "key", { value: key });
+				await act(async () => {
+					separator.dispatchEvent(event);
+				});
+				expect(aside()?.style.width, key).toBe("1100px");
+				expect(useUiStore.getState().terminalExpanded, key).toBe(true);
+			}
+			// Narrowing leaves the expanded width for the widest a chosen width may be.
+			const narrower = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(narrower, "key", { value: "ArrowRight" });
+			await act(async () => {
+				separator.dispatchEvent(narrower);
+			});
+			expect(useUiStore.getState().terminalExpanded).toBe(false);
+			expect(aside()?.style.width).toBe("840px");
+		});
+
+		it("tells the list it stands through its exit, so the list never takes the room it still holds", async () => {
+			useUiStore.setState({ sidebarVisible: true, panelVisible: true });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			expect(useChosenWidths.getState().panelDocked).toBe(true);
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<PanelContainer closing />
+					</I18nProvider>,
+				);
+			});
+			// Closing (sliding out): still counted.
+			expect(useChosenWidths.getState().panelDocked).toBe(true);
+			await act(async () => root.unmount());
+			expect(useChosenWidths.getState().panelDocked).toBe(false);
+			root = createRoot(container as unknown as Element);
+		});
+
+		it("gives the focus back when it is removed with no exit (reduced motion)", async () => {
+			seedActiveTab("agent");
+			const toggle = document.createElement("button");
+			toggle.setAttribute("data-tour", "panel");
+			Object.defineProperty(toggle, "getClientRects", { value: () => [{}] });
+			const focusToggle = vi.fn();
+			Object.defineProperty(toggle, "focus", { value: focusToggle });
+			document.body.appendChild(toggle as never);
+			await mount(<PanelContainer />);
+			const close = document.querySelector("[data-panel-close]");
+			Object.defineProperty(document, "activeElement", { configurable: true, get: () => close });
+			// No closing phase: the panel goes in one commit.
+			await act(async () => root.unmount());
+			expect(focusToggle).toHaveBeenCalled();
+			Reflect.deleteProperty(document, "activeElement");
+			toggle.remove();
+			root = createRoot(container as unknown as Element);
 		});
 
 		it("closes when the layout becomes the phone's sheet, and stays open through every wider layout", async () => {

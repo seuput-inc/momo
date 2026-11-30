@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
 import { splitForPlacement } from "../../../shared/split-layout";
-import { splitMinWidth } from "./session-room";
+import { splitFits } from "./session-room";
 import { expandedPanelWidth, fitSides, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH } from "./side-widths";
 
 /** Everything drawn across the window: the sides and the sessions. */
@@ -76,17 +76,23 @@ describe("fitSides", () => {
 	});
 });
 
-describe("splitMinWidth", () => {
-	it("needs 320 px a pane side by side and shares a width stacked", () => {
-		expect(splitMinWidth({ tabId: "a" })).toBe(320);
-		expect(splitMinWidth(splitForPlacement("a", "b", "right"))).toBe(640);
-		expect(splitMinWidth(splitForPlacement("a", "b", "bottom"))).toBe(320);
-		const three = {
-			axis: "columns" as const,
-			ratio: 0.5,
-			first: splitForPlacement("a", "b", "right"),
-			second: { tabId: "c" },
-		};
-		expect(splitMinWidth(three)).toBe(960);
+describe("splitFits", () => {
+	it("checks every pane against the tracks drawn: the 5 px divider and the split's own ratio", () => {
+		expect(splitFits({ tabId: "a" }, 320)).toBe(true);
+		expect(splitFits({ tabId: "a" }, 319)).toBe(false);
+		const half = splitForPlacement("a", "b", "right");
+		// 640 − 5 shared 50:50 is 317.5 a pane: too narrow (the review's case); 645 gives each its 320.
+		expect(splitFits(half, 640)).toBe(false);
+		expect(splitFits(half, 645)).toBe(true);
+		// A 20:80 split at 800 px draws 159 and 636: the narrow pane decides.
+		const uneven = { ...half, ratio: 0.2 };
+		expect(splitFits(uneven, 800)).toBe(false);
+		expect(splitFits(uneven, 1605)).toBe(true);
+		// Stacked panes share the whole width.
+		expect(splitFits(splitForPlacement("a", "b", "bottom"), 320)).toBe(true);
+		const three = { axis: "columns" as const, ratio: 0.5, first: half, second: { tabId: "c" } };
+		// The outer split gives the inner one (W − 5) / 2, which shares it again less its own divider.
+		expect(splitFits(three, 1294)).toBe(false);
+		expect(splitFits(three, 1295)).toBe(true);
 	});
 });

@@ -1,5 +1,5 @@
 import type { SplitNode } from "../../shared/split-layout";
-import { splitMinWidth, useSessionRoom } from "../components/layout/session-room";
+import { splitFits, useSessionRoom } from "../components/layout/session-room";
 import { useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 import { isDrawerMode } from "./shell-queries";
@@ -7,14 +7,14 @@ import { useShellMode } from "./use-shell-mode";
 
 /**
  * Whether the window shows one pane of its split with the switcher: a drawer shell (a phone, a portrait tablet), or a
- * window whose sessions have too little room between the sides for every pane's 320 px (`splitMinWidth`, measured by
- * SplitWorkspace).
+ * window whose sessions have too little room between the sides for every pane's 320 px (`splitFits` against the tracks drawn in the room
+ * SplitWorkspace measures).
  */
 export function useSinglePane(): boolean {
 	const split = useTabsStore(state => state.split);
 	const drawer = isDrawerMode(useShellMode());
 	const room = useSessionRoom();
-	return drawer || (split !== null && room < splitMinWidth(split));
+	return drawer || (split !== null && !splitFits(split, room));
 }
 
 /**

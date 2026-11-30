@@ -162,6 +162,10 @@ import { ForkParent } from "../ForkParent";
 import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
 import { useChosenWidths, useSideFit } from "../side-widths";
+
+// The docked panel's column travels with the list (sidebar-chunk.ts): never on a phone's first screen.
+export { DockedPanel } from "../DockedPanel";
+
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
 import { looseChildHeld, remoteOpenedTab, rowActivity, rowWorking, summaryRowState } from "./host-row-state";
@@ -479,7 +483,7 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 	// the side panel and the sessions (side-widths.ts); the panel reads the choice from `useChosenWidths`.
 	const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
 	const sidebarWidthRef = useRef(sidebarWidth);
-	useLayoutEffect(() => useChosenWidths.getState().setList(sidebarWidth), [sidebarWidth]);
+	useLayoutEffect(() => useChosenWidths.setState({ list: sidebarWidth }), [sidebarWidth]);
 	const sideFit = useSideFit({ list: sidebarWidth });
 	const listShown = sideFit.list ?? sidebarWidth;
 	const listMaxRef = useRef(sideFit.listMax);

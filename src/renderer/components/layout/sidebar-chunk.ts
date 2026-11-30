@@ -1,5 +1,5 @@
 /**
- * The session list (sidebar/Sidebar.tsx with its device sections, subagents, update card, the icons only it draws and
+ * The session list (sidebar/Sidebar.tsx with the docked side panel's column, its device sections, subagents, update card, the icons only it draws and
  * dnd-kit) is one chunk of its own (electron.vite.config.ts `session-list`; its stylesheet stays on the first screen,
  * AppShell): a phone keeps it in a closed drawer, so a phone's first screen never draws it, and it was 194 KB of that
  * screen's JavaScript (3 Nov 2026). Rendered from the loaded module, never through lazy() and its Suspense throttle.
@@ -14,7 +14,7 @@
 import { useSyncExternalStore } from "react";
 import { drawerModeNow } from "../../hooks/use-shell-mode";
 import { loadChunk } from "../../lib/chunk-load";
-import type { Sidebar as SidebarView } from "./sidebar/Sidebar";
+import type { DockedPanel as DockedPanelView, Sidebar as SidebarView } from "./sidebar/Sidebar";
 
 /** Whether the first render waits for the list (above); web-boot.ts preloads its files by the same rule. */
 export function sessionListBeforeFirstRender(): boolean {
@@ -22,8 +22,10 @@ export function sessionListBeforeFirstRender(): boolean {
 }
 
 type SidebarComponent = typeof SidebarView;
+type DockComponent = typeof DockedPanelView;
 
 let loaded: SidebarComponent | null = null;
+let loadedDock: DockComponent | null = null;
 let pending: Promise<SidebarComponent> | null = null;
 const listeners = new Set<() => void>();
 
@@ -33,6 +35,7 @@ export function loadSidebar(): Promise<SidebarComponent> {
 	pending ??= loadChunk(() => import("./sidebar/Sidebar")).then(
 		module => {
 			loaded = module.Sidebar;
+			loadedDock = module.DockedPanel;
 			for (const listener of listeners) listener();
 			return module.Sidebar;
 		},
@@ -54,4 +57,11 @@ const current = () => loaded;
 /** The list's component once its chunk is here, else null. */
 export function useSidebar(): SidebarComponent | null {
 	return useSyncExternalStore(subscribe, current, current);
+}
+
+const currentDock = () => loadedDock;
+
+/** The docked side panel's column (DockedPanel.tsx), from the same chunk, once it is here; else null. */
+export function useDockedPanel(): DockComponent | null {
+	return useSyncExternalStore(subscribe, currentDock, currentDock);
 }

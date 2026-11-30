@@ -26,18 +26,19 @@ import { useTabsStore } from "../../stores/tabs";
 import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
-import type { PanelDock as LoadedPanelDock, PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
-import { initialPanelWidth } from "./panel-dock-width";
+import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
+import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
 
-const LazyPanelView = lazyChunk(() => import("./PanelViews").then(module => ({ default: module.PanelView })));
+/** The views' chunk: one import site, so the bundle names its files once. */
+const loadPanelViews = () => import("./PanelViews");
+const LazyPanelView = lazyChunk(() => loadPanelViews().then(module => ({ default: module.PanelView })));
 /** The views once their chunk has loaded: rendered directly, never through lazy()'s suspend and its ~300 ms throttle. */
 let loadedPanelView: typeof LoadedPanelView | undefined;
 
 /** Load the views' chunk (PanelViews.tsx); the same specifier as the lazy() above, so one module record. */
 export function preloadPanelViews(): Promise<void> {
-	return import("./PanelViews").then(module => {
+	return loadPanelViews().then(module => {
 		loadedPanelView = module.PanelView;
-		loadedPanelDock = module.PanelDock;
 	});
 }
 
@@ -45,30 +46,18 @@ export function preloadPanelViews(): Promise<void> {
 // A paired web page loads them in an idle moment after its first screen (AppShell).
 if (typeof document === "undefined" || document.documentElement.dataset.platform !== "web") void preloadPanelViews();
 
-const LazyPanelDock = lazyChunk(() => import("./PanelViews").then(module => ({ default: module.PanelDock })));
-let loadedPanelDock: typeof LoadedPanelDock | undefined;
-
 /**
- * The docked column: the loaded dock when there is one. Until its chunk is here (a web page's first frame), a plain
- * column at the width the panel last had holds the header and views, with no divider: never a spinner, never empty.
+ * The docked column (layout/DockedPanel.tsx) rides in the session list's chunk, which every layout that docks the list
+ * has before its first frame (sidebar-chunk.ts), so the column is drawn fitted from the first frame; a phone, which
+ * never docks the panel, never loads it on its first screen. A drawer layout that opens the panel before that chunk
+ * is here asks for it and draws the panel once it comes.
  */
-function PanelDockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
-	const [Dock] = useState(() => loadedPanelDock ?? LazyPanelDock);
-	return (
-		<Suspense
-			fallback={
-				<aside
-					className="omp-inspector relative flex h-full shrink-0 flex-col border-l border-(--sc-border-subtle) bg-(--sc-surface-1)"
-					data-docked="docked"
-					style={{ width: initialPanelWidth() }}
-				>
-					{children}
-				</aside>
-			}
-		>
-			<Dock closing={closing}>{children}</Dock>
-		</Suspense>
-	);
+function DockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
+	const Dock = useDockedPanel();
+	useEffect(() => {
+		if (!Dock) loadSidebar().catch(() => {});
+	}, [Dock]);
+	return Dock ? <Dock closing={closing}>{children}</Dock> : null;
 }
 
 /** The panel's view: the loaded module when there is one, picked once per mount. */
@@ -308,9 +297,9 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	}
 
 	return (
-		<PanelDockSlot closing={closing}>
+		<DockSlot closing={closing}>
 			<PanelHeader />
 			{views}
-		</PanelDockSlot>
+		</DockSlot>
 	);
 }
