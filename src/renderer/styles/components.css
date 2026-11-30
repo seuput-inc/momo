@@ -1487,6 +1487,14 @@ html[data-input="touch"] .omp-message-actions-tray {
 	}
 }
 
+/* Under a finger the prompt's clock stays, a repeated minute's too (the rule above hides only a reply's repeat). */
+@media not (hover: hover) {
+	.omp-transcript-editorial .omp-message-actions.omp-user-actions > time {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+
 /* A toast and the update notice keep their touch padding on a touch screen; a mouse gets the tighter one (density
    audit C2, C3). The phone shell's toasts take theirs from mobile.css. */
 html[data-input="touch"]:not([data-shell="phone"]) .omp-toast-scroll > * {
