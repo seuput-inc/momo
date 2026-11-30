@@ -15,6 +15,8 @@ export interface ResourceRowProps {
 	bytes?: number;
 	/** Muted words before the size ("3 processes", "main", an error). */
 	detail?: ReactNode;
+	/** The detail on a line of its own under the name (a long one, as the protections that keep a workspace). */
+	detailBelow?: boolean;
 	/** Share of the list's largest row, 0..1: a thin bar under the name. */
 	share?: number;
 	/** Its last readings, oldest first: a small line before the size. */
@@ -72,6 +74,7 @@ export function ResourceRow({
 	name,
 	bytes,
 	detail,
+	detailBelow,
 	share,
 	history,
 	depth = 0,
@@ -105,7 +108,7 @@ export function ResourceRow({
 				) : (
 					<span className="flex min-w-0 flex-1 items-center">{label}</span>
 				)}
-				{detail !== undefined && (
+				{detail !== undefined && !detailBelow && (
 					<span className="min-w-0 shrink truncate text-sc-xs text-(--sc-text-muted)">{detail}</span>
 				)}
 				{history && <Sparkline values={history} />}
@@ -116,6 +119,14 @@ export function ResourceRow({
 				)}
 				{actions}
 			</div>
+			{detail !== undefined && detailBelow && (
+				<div
+					className="pb-0.5 text-sc-xs text-(--sc-text-muted)"
+					style={{ paddingLeft: depth * INDENT_PX + (onToggle ? INDENT_PX : 0) }}
+				>
+					{detail}
+				</div>
+			)}
 			{share !== undefined && (
 				<div
 					aria-hidden

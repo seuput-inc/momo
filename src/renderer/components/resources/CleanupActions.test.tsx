@@ -12,6 +12,7 @@ import { cleanupFixture, resourceUsageFixture, spaceStateFixture } from "../../d
 import { I18nProvider } from "../../lib/i18n";
 import { CleanupSection } from "./CleanupSection";
 import { MemoryPane } from "./MemoryPane";
+import ResourcesPopover from "./ResourcesPopover";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -142,5 +143,16 @@ describe("Sleep workspace and End (Memory tab)", () => {
 		await click(one("[data-resource-end-closed]"));
 		await click(buttonNamed("End processes"));
 		expect(act$.mock.calls[0]?.[0]).toEqual({ kind: "endAll" });
+	});
+});
+
+describe("a confirm over the popover", () => {
+	it("tells the popover to step aside while its confirm is open, and to come back after", async () => {
+		const confirming = vi.fn();
+		await mount(<ResourcesPopover onConfirming={confirming} />);
+		await click(one("[data-resource-sleep='/work/momo']"));
+		expect(confirming).toHaveBeenLastCalledWith(true);
+		await click(buttonNamed("Cancel"));
+		expect(confirming).toHaveBeenLastCalledWith(false);
 	});
 });

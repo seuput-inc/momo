@@ -19,6 +19,7 @@ import { useT } from "../../lib/i18n";
 import { pollWhileVisible } from "../../lib/visible-poll";
 import { toast } from "../../stores/toast";
 import { ConfirmDialog, EmptyState, IconButton, InlineNotice } from "../common";
+import { useConfirming } from "./confirming";
 import { ResourceRow, Sparkline } from "./ResourceRow";
 
 /** How often the popover reads again while it shows (Orca's `POLL_MS`). */
@@ -105,6 +106,7 @@ export function MemoryPane({ initial }: { initial?: ResourceUsage | null }) {
 	}, [read]);
 	const [pending, setPending] = useState<Pending | null>(null);
 	const [busy, setBusy] = useState(false);
+	useConfirming(pending !== null);
 	const run = async (action: ResourcesAction) => {
 		setBusy(true);
 		const result = await window.omp.sessions

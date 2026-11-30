@@ -7,15 +7,18 @@
 import { useState } from "react";
 import { useT } from "../../lib/i18n";
 import { Tabs } from "../common";
+import { ConfirmingContext } from "./confirming";
 import { MemoryPane } from "./MemoryPane";
 import { StoragePane } from "./StoragePane";
 
 export type ResourcesTab = "memory" | "storage";
 
+const noop = () => {};
+
 /** The tab the popover opened on last, for its next open in this window. */
 let lastTab: ResourcesTab = "memory";
 
-export default function ResourcesPopover() {
+export default function ResourcesPopover({ onConfirming }: { onConfirming?: (confirming: boolean) => void }) {
 	const t = useT();
 	const [tab, setTab] = useState<ResourcesTab>(lastTab);
 	return (
@@ -38,7 +41,9 @@ export default function ResourcesPopover() {
 				]}
 				variant="segmented"
 			/>
-			<div className="min-h-0 flex-1 overflow-y-auto">{tab === "memory" ? <MemoryPane /> : <StoragePane />}</div>
+			<ConfirmingContext.Provider value={onConfirming ?? noop}>
+				<div className="min-h-0 flex-1 overflow-y-auto">{tab === "memory" ? <MemoryPane /> : <StoragePane />}</div>
+			</ConfirmingContext.Provider>
 		</div>
 	);
 }

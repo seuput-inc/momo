@@ -401,3 +401,41 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
   `procs::workspaces::tests::the_collector_of_this_machine_finds_a_tagged_process_and_the_app`, which runs on every
   OS; macOS's footprint is pinned by `procs::workspaces::tests::macos_counts_the_footprint_of_the_apps_processes`
   (macOS CI only); the hard-link and symlink walk test runs on POSIX only.
+
+---
+
+## 9. Wave 2 as built (safe manual actions)
+
+- **E3 first** (`7b8f642`): `pool.memoryTabs` now names each tab's backend, whether it can hibernate
+  (`BackendId::capabilities().idle_hibernation`) and its resume handle, so the core engine sleeps a Direct API tab (no
+  process of its own) and never tries a generic terminal; `releaseIdle` of another backend's tab no longer asks omp's
+  `get_state` and goes through the lane's `AgentAdapter::hibernate`; Give back now takes a processless Direct API tab.
+  Sleep then wake is pinned for omp, Claude Code, Codex, Antigravity and a Direct API (`sidecar-pool.test.ts`).
+- **Core**: `disk.cleanupScan` (`disk/cleanup.rs`), `pool.sleepWorkspace` (one `try_sleep` shared with
+  `releaseIdle`), `procs.endSession` / `procs.endAll` (`procs/leftovers.rs`), the prune guard (`git/prune_guard.rs`,
+  around every `git worktree prune`: the two in `git/worktree.rs` and the land check's). Channel `resources:act`
+  (agent risk `never`); the scan rides `resources:read` with `{ cleanup: true }`.
+- **Main**: `DiskCare.removeWorkspace` (save then remove, protections read again under the repository lock and the
+  removal claim, and once more right before the folder goes), `ResourceUsageService.cleanup` / `act`, and the facts
+  only main has: live sessions and the tabs whose terminals run, open tabs of every device, sessions used in the last
+  hour (the session index), pins (pinned project folders and pinned sessions' folders). The window adds the tabs it
+  shows and the folder of an unsaved editor. Ignore / Suggest again is kept in `<userData>/disk-care/dismissed.json`.
+- **Not in this wave**: chat and transcript deletion; anything automatic; a phone surface (the actions are on the
+  desktop status bar; the channel itself needs a confirm in whichever page calls it).
+
+### Safety table as implemented
+
+| Action | Confirm says | What blocks it | Restore |
+|---|---|---|---|
+| Remove a workspace (Storage › Clean up › Remove…) | "Remove {name}? Momo saves this workspace first, then removes its folder {path} ({size}). Kept: the branch {branch} and a saved copy you can restore from the Work tree view." Windows adds "This computer can't tell which programs use this folder…" | Orca's 16: main checkout, not a git worktree, pinned, shown in a window, terminal running, terminals can't be read, unsaved editor changes, used in the last hour, agent running, its computer isn't reachable (a stopped WSL distribution), git status unknown, uncommitted changes, ignored files like .env (while keep-ignored is on, the default), unpushed commits (unless landed), base branch unknown, you asked not to suggest it; Momo's 4: a tab is open in it, a program works in it, rebase or merge in progress, locked in git. None can be forced. Read before the save and again right before the folder goes | Always saved first: the branch stays, `momo/saved/<folder>-<day>` and the private archive; the Work tree view restores it. A save whose outcome is unknown keeps its recovery copy beside the whole workspace |
+| Sleep workspace (Memory › workspace › Sleep…) | "Put {name} to sleep? Its quiet chats stop their agent and keep their conversation; each wakes when you open it. Chats that are working, shown or can't sleep stay awake. Terminals keep running." | Per tab, the idle release's checks: shown, working, asked, a draft, a retry, unsettled (omp), a backend that cannot sleep (generic terminal); each kept tab is named with its reason | Wakes on its session (omp) or resume handle (other backends) when opened or messaged |
+| End a chat's processes (Memory › chat › End processes…) | "End what {chat} started? Ends {name (pid), …}. The chat itself keeps running; nothing else is touched." | Only a live session the person picked; its omp (and its launcher's runtime and console host on Windows) is kept; processes by id and start | None (processes) |
+| End what closed sessions left (Memory › Closed sessions › End…) | "End what closed sessions left running? Ends {name (pid), …}. No open session holds them. Open chats, Momo itself and other programs are not touched." | Only tags no live session holds; never untagged processes, the app's own (a tag it runs under is refused as `own`), or another user's (their environment cannot be read) | None (processes) |
+| `git worktree prune` (wherever Momo runs it) | none (no person's action) | The other system's (Windows/WSL) admin entries are locked for the prune; a person's own lock is never touched | Nothing is lost |
+
+### Screenshots (headless harness, Windows chrome, light and dark)
+
+- Before: `docs/design/resources-wave1-after-storage-*.png` and `resources-wave1-after-memory-*.png` (no Clean up, no
+  actions).
+- After: `docs/design/resources-wave2-cleanup-*.png` (the list, with the blocked-by-protection rows),
+  `resources-wave2-remove-*.png` (Remove's confirm), `resources-wave2-sleep-*.png`, `resources-wave2-end-*.png`.

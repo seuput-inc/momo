@@ -11,6 +11,7 @@ import { ArrowUpCircle, Gauge, HardDrive, MemoryStick, MonitorSmartphone } from 
 import { type KeyboardEvent, type MouseEvent, Suspense, useMemo, useRef, useState } from "react";
 import { useUsageReports } from "../../../hooks/use-usage-reports";
 import { lazyChunk } from "../../../lib/chunk-load";
+import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { accountGauges } from "../../../lib/usage-windows";
 import { useModelStore } from "../../../stores/model";
@@ -106,6 +107,8 @@ function ResourcesItem() {
 	const t = useT();
 	const anchor = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
+	// A confirm of the popover's (Remove, Sleep, End) shows over everything: the popover hides meanwhile, staying mounted.
+	const [confirming, setConfirming] = useState(false);
 	return (
 		<>
 			<Button
@@ -127,12 +130,14 @@ function ResourcesItem() {
 				anchorRef={anchor}
 				ariaLabel={t("statusBar.resources")}
 				// A dense list reads on the opaque raised surface, not the floating glass (the page would show through).
-				className="bg-(--sc-elevated) p-2 backdrop-blur-none"
-				onClose={() => setOpen(false)}
+				className={cx("bg-(--sc-elevated) p-2 backdrop-blur-none", confirming && "invisible")}
+				onClose={() => {
+					if (!confirming) setOpen(false);
+				}}
 				open={open}
 				placement="top-end"
 			>
-				<Suspense fallback={null}>{open && <ResourcesPopover />}</Suspense>
+				<Suspense fallback={null}>{open && <ResourcesPopover onConfirming={setConfirming} />}</Suspense>
 			</Popover>
 		</>
 	);

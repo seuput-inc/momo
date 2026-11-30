@@ -13,6 +13,7 @@ import { useT } from "../../lib/i18n";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, ConfirmDialog, IconButton, InlineNotice } from "../common";
+import { useConfirming } from "./confirming";
 import { ResourceRow } from "./ResourceRow";
 import { windowFacts } from "./window-facts";
 
@@ -28,6 +29,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	const [state, setState] = useState<"idle" | "checking" | "failed">("idle");
 	const [confirm, setConfirm] = useState<CleanupCandidate | null>(null);
 	const [busy, setBusy] = useState(false);
+	useConfirming(confirm !== null);
 	const check = async () => {
 		setState("checking");
 		const next = await window.omp.sessions.use({ cleanup: true, ...windowFacts() }).catch(() => null);
@@ -123,6 +125,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 									"data-removable": candidate.removable,
 								}}
 								bytes={sizeOf(candidate.path)}
+								detailBelow
 								detail={
 									candidate.removable ? (
 										reasons
