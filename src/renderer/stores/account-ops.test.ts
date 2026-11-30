@@ -81,4 +81,53 @@ describe("saveOrchestrationAction", () => {
 		expect(useOrchestrationStore.getState().saving).toBe(false);
 		expect(useOrchestrationStore.getState().config.defaultCoordinator?.accountId).toBe("acct_b");
 	});
+
+	it("R12 P2-7: an older save's same-revision success never clears the latest save's conflict", async () => {
+		const pending = mockUpdates();
+		useOrchestrationStore
+			.getState()
+			.applySnapshot({ config: withCoordinator("acct_0"), revision: 4, coreInstanceId: "core-1" });
+
+		const saveA = useOrchestrationStore.getState().save(withCoordinator("acct_a"));
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		const saveB = useOrchestrationStore.getState().save(withCoordinator("acct_b"));
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		pending[1]?.({
+			ok: false,
+			error: "revision_conflict",
+			config: withCoordinator("acct_a"),
+			revision: 5,
+			coreInstanceId: "core-1",
+		});
+		await saveB;
+		const conflict = useOrchestrationStore.getState().error;
+		expect(conflict).toContain("changed in another window");
+
+		pending[0]?.({ ok: true, config: withCoordinator("acct_a"), revision: 5, coreInstanceId: "core-1" });
+		await saveA;
+		expect(useOrchestrationStore.getState().error).toBe(conflict);
+		expect(useOrchestrationStore.getState().saving).toBe(false);
+	});
+
+	it("R12 P2-8: a retired Core's refusal is not a failure for the caller", async () => {
+		const pending = mockUpdates();
+		useOrchestrationStore
+			.getState()
+			.applySnapshot({ config: withCoordinator("acct_0"), revision: 4, coreInstanceId: "core-old" });
+
+		const staleSave = useOrchestrationStore.getState().save(withCoordinator("acct_a"));
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		useOrchestrationStore
+			.getState()
+			.applySnapshot({ config: withCoordinator("acct_new"), revision: 0, coreInstanceId: "core-new" });
+		pending[0]?.({
+			ok: false,
+			error: "revision_conflict",
+			config: withCoordinator("acct_old"),
+			revision: 9,
+			coreInstanceId: "core-old",
+		});
+		await expect(staleSave).resolves.toMatchObject({ ok: true, revision: 0, coreInstanceId: "core-new" });
+		expect(useOrchestrationStore.getState().error).toBeNull();
+	});
 });

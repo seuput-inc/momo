@@ -479,7 +479,12 @@ export function applyTabBackend(
 		const prevModel = sidecar.model;
 		const prevSubProvider = sidecar.subProvider ?? null;
 		let initialHistory: Array<{ role: string; content: string }> = [];
-		if (sidecar.status === "ready" && typeof sidecar.snapshotHistoryForSwitch === "function") {
+		// R12 P1-5: As in `applyTabAccountSelection`, an asleep tab is woken and read (the snapshot wakes it), or the
+		// switch is refused: its session is never switched away unread.
+		if (
+			(sidecar.status === "ready" || sidecar.status === "asleep") &&
+			typeof sidecar.snapshotHistoryForSwitch === "function"
+		) {
 			const snap = await sidecar.snapshotHistoryForSwitch();
 			if (!snap.ok || !isCurrentEpoch()) return false;
 			initialHistory = snap.history;
@@ -487,7 +492,14 @@ export function applyTabBackend(
 				sidecar.setPendingInitialHistory?.(initialHistory);
 			}
 		}
-		const switched = sidecarPool.setTabBackend(win, tabId, backend);
+		let switched: boolean | "unchanged";
+		try {
+			switched = sidecarPool.setTabBackend(win, tabId, backend);
+		} catch (error) {
+			// R12 P2-6: A refusal thrown by the pool (e.g. `no_account_for_backend`) leaves nothing staged either.
+			sidecar.setPendingInitialHistory?.([]);
+			throw error;
+		}
 		if (switched !== true) {
 			sidecar.setPendingInitialHistory?.([]);
 			return switched === "unchanged";

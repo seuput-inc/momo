@@ -235,8 +235,19 @@ export async function saveOrchestrationAction(
 			(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
 		) {
 			settle({ saving: false, error: null });
-			return res;
+			// R12 P2-8: Not a failure of this screen: the store is the current Core's, and the save went to one that is
+			// gone. The caller reads the current state instead of the retired Core's refusal.
+			return {
+				ok: true,
+				config: current.config,
+				revision: current.revision,
+				...(current.coreInstanceId ? { coreInstanceId: current.coreInstanceId } : {}),
+				error: null,
+			};
 		}
+		// R12 P2-7: A newer save owns the store's state: an older save's answer (even a same-revision success, whose
+		// snapshot would clear the newer save's error) only goes back to its caller.
+		if (save !== latestOrchestrationSave) return res;
 		// R11 P2-10: Only a revisioned snapshot is applied (and `applySnapshot` drops one older than the latest
 		// observed): a response without a revision never outranks what the store already saw.
 		const apply = (config: OrchestrationConfig) => {

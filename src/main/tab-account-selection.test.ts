@@ -147,4 +147,49 @@ describe("tab account selection (Codex R11)", () => {
 		expect(staged.at(-1)).toEqual([]);
 		expect(currentCommittedSelectionVersion("tab-r11-noop")).toBe(before);
 	});
+
+	it("R12 P1-5: tab:set-backend wakes an asleep tab to read it, and refuses when that fails", async () => {
+		const setTabBackend = vi.fn(() => true as const);
+		const snapshot = vi.fn(async () => ({ ok: false as const, error: "Could not wake the tab" }));
+		const sidecar = {
+			accountId: "acc_a",
+			backend: ANTHROPIC,
+			model: "claude-sonnet-4-6",
+			subProvider: null,
+			status: "asleep" as const,
+			snapshotHistoryForSwitch: snapshot,
+			setPendingInitialHistory: () => {},
+		};
+		const ok = await applyTabBackend(win, "tab-r12-asleep", OPENAI, {
+			sidecarForTab: () => sidecar as never,
+			setTabBackend,
+			recordTabSelection: () => true,
+		});
+		expect(ok).toBe(false);
+		expect(snapshot).toHaveBeenCalledOnce();
+		expect(setTabBackend).not.toHaveBeenCalled();
+	});
+
+	it("R12 P2-6: a pool refusal thrown after staging leaves nothing staged for the next open", async () => {
+		const staged: Array<Array<{ role: string; content: string }>> = [];
+		const sidecar = {
+			accountId: "acc_a",
+			backend: ANTHROPIC,
+			model: "claude-sonnet-4-6",
+			subProvider: null,
+			status: "ready" as const,
+			snapshotHistoryForSwitch: async () => ({ ok: true as const, history: [{ role: "user", content: "old" }] }),
+			setPendingInitialHistory: (history: Array<{ role: string; content: string }>) => staged.push(history),
+		};
+		await expect(
+			applyTabBackend(win, "tab-r12-throw", OPENAI, {
+				sidecarForTab: () => sidecar as never,
+				setTabBackend: () => {
+					throw new Error("no_account_for_backend");
+				},
+				recordTabSelection: () => true,
+			}),
+		).rejects.toThrow("no_account_for_backend");
+		expect(staged.at(-1)).toEqual([]);
+	});
 });
