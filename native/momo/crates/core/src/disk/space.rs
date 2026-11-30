@@ -43,7 +43,9 @@ const ENTRY_OVERHEAD_BYTES: u64 = 512;
 /// `WORKSPACE_SPACE_MAX_TOP_LEVEL_ITEMS`).
 pub const MAX_TOP_LEVEL_ITEMS: usize = 48;
 /// Orca's `DU_TIMEOUT_MS` and `DU_MAX_BUFFER_BYTES` for a measurement inside WSL.
+#[cfg_attr(not(windows), allow(dead_code))]
 const DU_TIMEOUT_MS: u64 = 120_000;
+#[cfg_attr(not(windows), allow(dead_code))]
 const DU_MAX_BYTES: usize = 16 * 1024 * 1024;
 const SNAPSHOT_VERSION: u32 = 1;
 
@@ -114,6 +116,8 @@ pub enum Status {
     Ok,
     Missing,
     PermissionDenied,
+    /// A WSL distribution that is not running (Windows only).
+    #[cfg_attr(not(windows), allow(dead_code))]
     Unavailable,
     Error,
 }
@@ -220,7 +224,7 @@ fn group_digits(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, ch) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -515,6 +519,7 @@ pub fn compact(mut items: Vec<Item>) -> (Vec<Item>, usize, u64) {
 }
 
 /// A WSL worktree: the distribution and the path inside it.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub struct WslPath {
     pub distro: String,
@@ -522,6 +527,7 @@ pub struct WslPath {
 }
 
 /// `\\wsl$\<distro>\…` and `\\wsl.localhost\<distro>\…` (either slash, `\\?\UNC\` spelling too); None for any other.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn wsl_path(path: &str) -> Option<WslPath> {
     let unified = path.replace('/', "\\");
     let lower = unified.to_ascii_lowercase();
@@ -543,6 +549,7 @@ pub fn wsl_path(path: &str) -> Option<WslPath> {
 }
 
 /// `du -k -a -d 1 <root>` lines: the root's total and each top-level entry's (kind unknown to `du`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_du(output: &str, root: &str) -> Option<(u64, Vec<Item>)> {
     let root = root.trim_end_matches('/');
     let root = if root.is_empty() { "/" } else { root };
@@ -578,10 +585,13 @@ pub fn parse_du(output: &str, root: &str) -> Option<(u64, Vec<Item>)> {
 }
 
 /// The names `wsl.exe --list --running --quiet` prints (UTF-16LE, one per line).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn parse_running(bytes: &[u8]) -> Vec<String> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     String::from_utf16_lossy(&units)
         .lines()

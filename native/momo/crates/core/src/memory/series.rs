@@ -79,7 +79,8 @@ impl Series {
             .unwrap_or_default()
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.rings.len()
     }
 
