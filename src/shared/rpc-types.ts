@@ -1415,6 +1415,8 @@ export interface WorktreeSeedReport {
 export interface WorktreeSetupReport {
 	script: string;
 	ok: boolean;
+	/** The setup hook did not run (W01): its content is not the approved one, and the person was asked to allow it. */
+	held?: "ask";
 	exitCode: number | null;
 	timedOut: boolean;
 	durationMs: number;

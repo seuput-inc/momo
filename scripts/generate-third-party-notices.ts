@@ -740,6 +740,18 @@ function vendoredSections(): string {
 			orcaLicense,
 		].join("\n"),
 		[
+			"Worktree setup code adapted from Orca (https://github.com/stablyai/orca,",
+			"commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes",
+			"(license text: LICENSES/MIT-orca.txt):",
+			"",
+			"- the setup hook approval of native/momo/crates/core/src/git/seed.rs and",
+			"  src/main/local/git/worktree-seed.ts, from src/main/workspace-hooks/created-worktree-setup-trust.ts and",
+			"  src/renderer/src/components/sidebar/workspace-creation/hook-trust/OrcaYamlTrustDialog.tsx (a setup",
+			"  script runs only while its SHA-256 matches an approved one; a differing one asks first)",
+			"",
+			orcaLicense,
+		].join("\n"),
+		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",
 			"src/renderer/public/icons/)",
 			"Copyright 2026 SeuPut. Original work. The files are licensed under the Apache License 2.0",

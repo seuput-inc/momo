@@ -240,7 +240,14 @@ async function createWorktreeOnce(
 	const step = new SerialChain({ name: "worktree create", maxStepMs: PLAN_AND_ADD_MS });
 	const { primary, made, base } = await step.run(() => planAndAdd(sessionCwd, input, bridge), input.name);
 	const setup =
-		input.prepare === false ? null : await runWorktreeHook("setup", { primary, worktree: made.path, cwd: made.path });
+		input.prepare === false
+			? null
+			: // The stock helper has no session to show the `[Momo]` card in: the front window asks instead.
+				await runWorktreeHook(
+					"setup",
+					{ primary, worktree: made.path, cwd: made.path },
+					bridge === tablessWorktreeBridge ? undefined : bridge,
+				);
 	return { ...made, ...(base ? { base } : {}), ...(setup ? { setup } : {}) };
 }
 
@@ -252,11 +259,12 @@ export async function prepareCreatedWorktree(
 	baseCwd: string,
 	worktreePath: string,
 	waitId?: string,
+	bridge?: Pick<BridgeClient, "request">,
 ): Promise<Pick<RpcWorktreeCreateResult, "seed" | "setup">> {
 	const [primary, own] = await Promise.all([primaryRoot(baseCwd), primaryRoot(worktreePath)]);
 	if (own !== primary || path.resolve(worktreePath) === path.resolve(primary))
 		throw new LocalCommandError(`Not a worktree of ${primary}: ${worktreePath}`, "not_a_worktree");
-	return prepareWorktree(primary, worktreePath, true, waitId);
+	return prepareWorktree(primary, worktreePath, true, waitId, bridge);
 }
 
 async function planAndAdd(sessionCwd: string, input: CreateInput, bridge: Pick<BridgeClient, "request">) {

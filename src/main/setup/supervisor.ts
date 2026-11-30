@@ -219,6 +219,7 @@ interface HookSpec {
 	fromPrimary: boolean;
 	logDir: string;
 	deadlineMs: number;
+	sha256?: string;
 }
 
 function startSupervisor(spec: Launch["spec"] | { worktreeHook: HookSpec }, env: NodeJS.ProcessEnv, cwd?: string) {
@@ -234,7 +235,8 @@ function startSupervisor(spec: Launch["spec"] | { worktreeHook: HookSpec }, env:
 export async function superviseWorktreeHook(
 	kind: HookSpec["kind"],
 	where: { primary: string; worktree: string; cwd: string; timeoutMs: number },
-	found: { script: string; logPath: string },
+	/** `sha256`: the content the gate approved; the supervisor starts the script only while it still has it. */
+	found: { script: string; logPath: string; sha256?: string },
 	signal?: AbortSignal,
 ): Promise<WorktreeSetupReport> {
 	signal?.throwIfAborted();
@@ -250,6 +252,7 @@ export async function superviseWorktreeHook(
 		fromPrimary: relative(root, primary) === "",
 		logDir: dirname(logPath),
 		deadlineMs: started + (timeoutMs >= 1 && timeoutMs <= 2_147_483_647 ? Math.trunc(timeoutMs) : 1),
+		...(found.sha256 ? { sha256: found.sha256 } : {}),
 	};
 	const env = kind === "setup" ? { ...process.env, MOMO_SETUP_CLI: nativeBinPath("momo") } : process.env;
 	const child = startSupervisor({ worktreeHook: spec }, env, cwd);

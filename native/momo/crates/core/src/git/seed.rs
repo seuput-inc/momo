@@ -17,6 +17,14 @@
 //!
 //! `hook` finds the repository's script for a worktree hook and where its log goes; main runs the script itself
 //! (`runWorktreeHook`), under the supervisor that ends a script's whole process tree.
+//!
+//! The setup hook runs only as the person approved it (W01, Orca's created-worktree setup trust): `hook` with
+//! `trust` names the SHA-256 of the script's bytes and compares it with the approved ones of its repository, kept in
+//! `<userData>/worktree-hook-approvals.json` (`trust_verdict`). A repository Momo has no record of starts with the
+//! main checkout's own script approved, the one that has always run there; a branch whose script differs, or a main
+//! checkout whose script changed since, is `ask` and does not run until the person says yes (`git.worktreeHookApprove`).
+//! Only approvals are kept: a no leaves nothing behind, so the next create with that content asks again. The supervisor
+//! hashes the script again right before it starts it (`supervise/hook.rs`), so what runs is what was compared.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -25,7 +33,8 @@ use std::io;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::runtime::Handle;
 
 use super::orphans::inside;
@@ -709,12 +718,147 @@ impl Seed<'_> {
     }
 }
 
-/// A worktree hook's script and where its log goes.
+/// A worktree hook's script and where its log goes; with `trust`, the script's content id and the verdict on it.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Hook {
     script: String,
     log_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trust: Option<Verdict>,
+}
+
+/// Whether a setup hook's content may run.
+#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum Verdict {
+    /// The person approved this content (or it is the main checkout's own script of a repository first seen).
+    Run,
+    /// Content the person has not approved: it does not run, and they are asked.
+    Ask,
+}
+
+/// Where the approvals are kept (`<userData>/worktree-hook-approvals.json`); `None`: this process's memory only.
+#[derive(Deserialize, Default)]
+pub struct TrustParams {
+    pub file: Option<PathBuf>,
+}
+
+/// The most content ids kept per repository, and the most repositories: the oldest go first.
+const TRUST_KEEP: usize = 20;
+const TRUST_REPOS: usize = 500;
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+struct RepoTrust {
+    #[serde(default)]
+    approved: Vec<String>,
+}
+
+/// Repositories (their main checkout as main spells it) in the order they were last written, oldest first.
+type TrustFile = Vec<(String, RepoTrust)>;
+
+static TRUST: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<Option<PathBuf>, TrustFile>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn with_trust<T>(
+    file: &Option<PathBuf>,
+    work: impl FnOnce(&mut TrustFile) -> (T, bool),
+) -> Result<T, Fault> {
+    let mut all = TRUST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let record = all.entry(file.clone()).or_insert_with(|| {
+        // A missing or unreadable file is an empty record: every repository is then first seen again.
+        file.as_deref()
+            .and_then(|file| fs::read(file).ok())
+            .and_then(|bytes| {
+                serde_json::from_slice::<std::collections::BTreeMap<String, RepoTrust>>(&bytes).ok()
+            })
+            .map(|map| map.into_iter().collect())
+            .unwrap_or_default()
+    });
+    let (value, changed) = work(record);
+    if changed && let Some(file) = file {
+        let map: serde_json::Map<String, serde_json::Value> = record
+            .iter()
+            .map(|(repo, trust)| {
+                (
+                    repo.clone(),
+                    serde_json::to_value(trust).unwrap_or_default(),
+                )
+            })
+            .collect();
+        crate::disk::saves::write_kept(
+            file,
+            serde_json::Value::Object(map).to_string().as_bytes(),
+            Some(0o600),
+            0o700,
+        )?;
+    }
+    Ok(value)
+}
+
+/// The verdict on content `sha` of `primary`'s setup hook. A repository with no record starts with its main
+/// checkout's own script (`primary_sha`) approved: that one has always run there.
+fn trust_verdict(
+    record: &mut TrustFile,
+    primary: &str,
+    sha: &str,
+    primary_sha: Option<&str>,
+) -> (Verdict, bool) {
+    let mut changed = false;
+    if !record.iter().any(|(repo, _)| repo == primary)
+        && let Some(own) = primary_sha
+    {
+        record.push((
+            primary.to_owned(),
+            RepoTrust {
+                approved: vec![own.to_owned()],
+            },
+        ));
+        if record.len() > TRUST_REPOS {
+            record.remove(0);
+        }
+        changed = true;
+    }
+    let approved = record
+        .iter()
+        .find(|(repo, _)| repo == primary)
+        .is_some_and(|(_, trust)| trust.approved.iter().any(|known| known == sha));
+    let verdict = if approved { Verdict::Run } else { Verdict::Ask };
+    (verdict, changed)
+}
+
+/// Records the person's yes to content `sha` of `primary`'s setup hook.
+pub fn trust_approve(params: &TrustParams, primary: &str, sha: &str) -> Result<(), Fault> {
+    if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Fault::new("invalid_request", "Not a script's content id"));
+    }
+    with_trust(&params.file, |record| {
+        // The repository approved last moves to the end, so the oldest record is the one dropped.
+        let mut trust = match record.iter().position(|(repo, _)| repo == primary) {
+            Some(at) => record.remove(at).1,
+            None => RepoTrust::default(),
+        };
+        trust.approved.retain(|known| known != sha);
+        trust.approved.push(sha.to_owned());
+        if trust.approved.len() > TRUST_KEEP {
+            trust.approved.remove(0);
+        }
+        record.push((primary.to_owned(), trust));
+        if record.len() > TRUST_REPOS {
+            record.remove(0);
+        }
+        ((), true)
+    })
+}
+
+/// The SHA-256 of a script's bytes, as lowercase hex.
+pub fn content_sha(bytes: &[u8]) -> String {
+    crate::hex(&Sha256::digest(bytes))
 }
 
 /// The repository's script `script` (`.momo/worktree-setup`, relative) for the worktree at `worktree`: its own
@@ -726,13 +870,30 @@ pub async fn hook(
     worktree: &str,
     script: &str,
     log: &str,
+    trust: Option<&TrustParams>,
 ) -> Result<Option<Hook>, Fault> {
-    let found = [worktree, primary]
-        .into_iter()
-        .map(|dir| tree::under(&read::native(dir), script))
-        .find(|file| fs::metadata(file).is_ok_and(|meta| meta.is_file()));
+    let candidates = [worktree, primary].map(|dir| tree::under(&read::native(dir), script));
+    let found = candidates
+        .iter()
+        .find(|file| fs::metadata(file).is_ok_and(|meta| meta.is_file()))
+        .cloned();
     let Some(script) = found else {
         return Ok(None);
+    };
+    let (sha256, trust) = match trust {
+        None => (None, None),
+        Some(params) => {
+            let sha = content_sha(
+                &fs::read(&script).map_err(|error| Fault::new("io", error.to_string()))?,
+            );
+            let own = fs::read(&candidates[1])
+                .ok()
+                .map(|bytes| content_sha(&bytes));
+            let verdict = with_trust(&params.file, |record| {
+                trust_verdict(record, primary, &sha, own.as_deref())
+            })?;
+            (Some(sha), Some(verdict))
+        }
     };
     let git_dir = git
         .raw(worktree, &["rev-parse", "--absolute-git-dir"])
@@ -747,6 +908,8 @@ pub async fn hook(
     Ok(Some(Hook {
         script: script.to_string_lossy().into_owned(),
         log_path: log_path.to_string_lossy().into_owned(),
+        sha256,
+        trust,
     }))
 }
 
@@ -1192,11 +1355,11 @@ mod tests {
         let (primary, worktree) = (world.repo.to_string_lossy(), world.target.to_string_lossy());
         let script = ".momo/worktree-setup";
         let log = "momo-worktree-setup.log";
-        let none = hook(&git(), &primary, &worktree, script, log).await;
+        let none = hook(&git(), &primary, &worktree, script, log, None).await;
         assert_eq!(none.unwrap(), None);
         world.write(script, "echo primary\n");
 
-        let found = hook(&git(), &primary, &worktree, script, log)
+        let found = hook(&git(), &primary, &worktree, script, log, None)
             .await
             .unwrap()
             .unwrap();
@@ -1207,13 +1370,107 @@ mod tests {
         // The worktree's own script wins over the main checkout's.
         fs::create_dir_all(world.target.join(".momo")).unwrap();
         fs::write(world.target.join(script), "echo own\n").unwrap();
-        let own = hook(&git(), &primary, &worktree, script, log)
+        let own = hook(&git(), &primary, &worktree, script, log, None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(Path::new(&own.script), world.target.join(script));
-        let other = hook(&git(), &primary, &worktree, ".momo/worktree-pre-merge", log).await;
+        let other = hook(
+            &git(),
+            &primary,
+            &worktree,
+            ".momo/worktree-pre-merge",
+            log,
+            None,
+        )
+        .await;
         assert_eq!(other.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn runs_a_setup_hook_only_as_approved_and_remembers_the_answer() {
+        let world = World::new("trust");
+        world.worktree();
+        let (primary, worktree) = (world.repo.to_string_lossy(), world.target.to_string_lossy());
+        let script = ".momo/worktree-setup";
+        let log = "momo-worktree-setup.log";
+        let file = world.base.join("approvals.json");
+        let trust = TrustParams {
+            file: Some(file.clone()),
+        };
+        let verdict = |found: Option<Hook>| {
+            let found = found.unwrap();
+            (found.trust.unwrap(), found.sha256.unwrap())
+        };
+        // First seen: the main checkout's own script is the approved one and runs.
+        world.write(script, "echo primary\n");
+        let (first, primary_sha) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(first, Verdict::Run);
+        assert_eq!(primary_sha, content_sha(b"echo primary\n"));
+        // The branch's own script differs: asked, not run.
+        fs::create_dir_all(world.target.join(".momo")).unwrap();
+        fs::write(world.target.join(script), "echo branch\n").unwrap();
+        let (changed, branch_sha) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(changed, Verdict::Ask);
+        // Kept on disk: a new process (a forgotten cache) reads the same record.
+        TRUST.lock().unwrap().remove(&Some(file.clone()));
+        let (again, _) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(again, Verdict::Ask);
+        // Approved runs, and the main checkout's script still runs.
+        trust_approve(&trust, &primary, &branch_sha).unwrap();
+        let (approved, _) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(approved, Verdict::Run);
+        fs::remove_file(world.target.join(script)).unwrap();
+        let (own, _) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(own, Verdict::Run);
+        // A main checkout whose script changed after the record was made is asked about too.
+        world.write(script, "echo edited\n");
+        let (edited, _) = verdict(
+            hook(&git(), &primary, &worktree, script, log, Some(&trust))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(edited, Verdict::Ask);
+        assert!(trust_approve(&trust, &primary, "not-hex").is_err());
+    }
+
+    #[test]
+    fn a_repository_seen_without_a_script_of_its_own_approves_nothing() {
+        let mut record = TrustFile::new();
+        assert_eq!(
+            trust_verdict(&mut record, "/r", &"a".repeat(64), None),
+            (Verdict::Ask, false)
+        );
+        assert!(record.is_empty());
+        let mut many: TrustFile = (0..TRUST_REPOS)
+            .map(|n| (format!("/r{n}"), RepoTrust::default()))
+            .collect();
+        assert_eq!(
+            trust_verdict(&mut many, "/new", "x", Some("x")),
+            (Verdict::Run, true)
+        );
+        assert_eq!(many.len(), TRUST_REPOS);
+        assert_eq!(many[0].0, "/r1");
     }
 
     #[cfg(windows)]

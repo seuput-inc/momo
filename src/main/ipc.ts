@@ -188,7 +188,7 @@ import { openInExternalEditor } from "./editor";
 import { getMainLanguage, mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { ghRunner, resolveBin } from "./local/git/exec";
-import { WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
+import { setSetupApproval, WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
 import { removedModeRefusal } from "./local/modes";
 import { noteTypedPrompt } from "./local/prompt-origin";
 import { answerSessionLinks, onSessionLinksChanged, SessionLinksParams } from "./local/session-links";
@@ -612,6 +612,27 @@ const notificationBatcher = new NotificationBatcher({
 	clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
 });
 app.once("will-quit", () => notificationBatcher.dispose());
+
+/**
+ * A `[Momo]` card no session can show: a native question over `win` with Allow and Don't allow; no answer within
+ * `CARD_TIMEOUT_MS`, or a window that is gone, is a no.
+ */
+async function nativeCard(win: ClientWindow, title: string, detail: string): Promise<boolean> {
+	const native = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === win.webContents.id);
+	if (!native) return false;
+	const ko = getMainLanguage() === "ko";
+	const { response } = await dialog.showMessageBox(native, {
+		type: "question",
+		title,
+		message: title,
+		detail,
+		buttons: ko ? ["허용", "허용 안 함"] : ["Allow", "Don't allow"],
+		defaultId: 1,
+		cancelId: 1,
+		signal: AbortSignal.timeout(CARD_TIMEOUT_MS),
+	});
+	return response === 0;
+}
 
 export function registerIpcHandlers(deps: IpcDeps): void {
 	const { ipc } = deps;
@@ -2238,26 +2259,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// over it, since it has no session of its own to raise one in.
 		outsideWindow: () => windowManager.getTargetWindow(),
 		confirmOutside: async (win, caller, title, message) => {
-			const native = BrowserWindow.getAllWindows().find(
-				candidate => candidate.webContents.id === win.webContents.id,
-			);
-			if (!native) return false;
-			const ko = getMainLanguage() === "ko";
 			// The name is whatever the process called itself: the card says so instead of vouching for it.
-			const who = ko
-				? `외부 프로세스: ${caller.name} (자체 표기)`
-				: `Outside process: ${caller.name} (self-declared)`;
-			const { response } = await dialog.showMessageBox(native, {
-				type: "question",
-				title,
-				message: title,
-				detail: `${who}\n\n${message}`,
-				buttons: ko ? ["허용", "허용 안 함"] : ["Allow", "Don't allow"],
-				defaultId: 1,
-				cancelId: 1,
-				signal: AbortSignal.timeout(CARD_TIMEOUT_MS),
-			});
-			return response === 0;
+			const who =
+				getMainLanguage() === "ko"
+					? `외부 프로세스: ${caller.name} (자체 표기)`
+					: `Outside process: ${caller.name} (self-declared)`;
+			return nativeCard(win, title, `${who}\n\n${message}`);
+		},
+	});
+	// W01: a worktree setup script nobody approved, from a create no session asked for (a schedule, an agent's or a
+	// paired device's), asks over the front window with the same card.
+	setSetupApproval({
+		file: path.join(app.getPath("userData"), "worktree-hook-approvals.json"),
+		askOutside: async question => {
+			const win = windowManager.getTargetWindow();
+			return win ? nativeCard(win, question.title, question.message) : false;
 		},
 	});
 	sessionIndex.personClosedChildren = () => agentControl.control.personClosedChildren();

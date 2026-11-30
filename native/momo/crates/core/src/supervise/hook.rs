@@ -34,6 +34,10 @@ pub(super) struct Hook {
     from_primary: bool,
     log_dir: PathBuf,
     deadline_ms: u64,
+    /// The content the person approved (W01, `git/seed.rs` `trust_verdict`): the script is hashed again right before
+    /// it starts and does not run when it differs, so a change between the check and the start never runs unseen.
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 struct Captured {
@@ -106,6 +110,15 @@ impl Hook {
         };
         let ext = if cfg!(windows) { ".cmd" } else { "" };
         let script = root.join(".momo").join(format!("worktree-{name}{ext}"));
+        if let Some(approved) = &self.sha256 {
+            let bytes = fs::read(&script).map_err(|error| error.to_string())?;
+            if crate::git::seed::content_sha(&bytes) != *approved {
+                return Err(format!(
+                    "{} changed after it was checked; it was not run.",
+                    script.display()
+                ));
+            }
+        }
         #[cfg(unix)]
         let (mut command, program) = {
             let mut command = Command::new("/bin/sh");

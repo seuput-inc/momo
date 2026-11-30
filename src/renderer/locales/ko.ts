@@ -274,6 +274,8 @@ export const ko: Record<string, string> = {
 	"worktree.setupOk": "워크트리 준비 스크립트가 끝났어요",
 	"worktree.setupFailed": "워크트리 준비 스크립트가 실패했어요. 워크트리는 쓸 수 있어요",
 	"worktree.setupTimedOut": "워크트리 준비 스크립트가 시간 안에 끝나지 않았어요. 워크트리는 쓸 수 있어요",
+	"worktree.setupHeld":
+		"작업트리 setup을 실행하지 않았어요: 승인한 스크립트와 내용이 달라요. [Momo] 카드에서 허용하면 실행돼요",
 	"worktree.invalidName": "이름에는 영문자, 숫자, 대시만 사용하세요.",
 	"newTask.device": "컴퓨터",
 	"newTask.thisComputer": "이 컴퓨터",

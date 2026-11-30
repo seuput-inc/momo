@@ -31,7 +31,7 @@ pub(crate) mod project;
 pub(crate) mod read;
 pub(crate) mod run;
 mod scm;
-mod seed;
+pub(crate) mod seed;
 mod sparse;
 pub(crate) mod triggers;
 mod unlanded;
@@ -476,6 +476,17 @@ struct HookParams {
     worktree: String,
     script: String,
     log: String,
+    /// The setup hook's approval check (W01): present, the answer names the content and the verdict.
+    #[serde(default)]
+    trust: Option<seed::TrustParams>,
+}
+
+#[derive(Deserialize)]
+struct HookApproveParams {
+    #[serde(default)]
+    file: Option<std::path::PathBuf>,
+    primary: String,
+    sha256: String,
 }
 
 pub fn register(registry: &mut Registry) {
@@ -1188,9 +1199,23 @@ pub fn register(registry: &mut Registry) {
                 worktree,
                 script,
                 log,
+                trust,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&seed::hook(&git, &primary, &worktree, &script, &log).await?)
+            Reply::json(
+                &seed::hook(&git, &primary, &worktree, &script, &log, trust.as_ref()).await?,
+            )
+        })
+    });
+    registry.add("git.worktreeHookApprove", |call| {
+        Box::pin(async move {
+            let HookApproveParams {
+                file,
+                primary,
+                sha256,
+            } = call.params()?;
+            seed::trust_approve(&seed::TrustParams { file }, &primary, &sha256)?;
+            Reply::json(&serde_json::Value::Null)
         })
     });
 }
