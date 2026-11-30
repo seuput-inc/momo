@@ -6,7 +6,7 @@ import { renderableTail, segmentStreamingMarkdown } from "../../lib/streaming-ma
 import { useMessagesStore } from "../../stores/messages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
-import { useKeptMathSelection } from "./kept-math-selection";
+import { useKeptSelection } from "./kept-selection";
 
 /**
  * Live tail of the assistant's in-flight reply. The store accumulates
@@ -77,7 +77,7 @@ export function StreamingText() {
 	useEffect(() => fadeModule?.watchDocumentRange(), [fadeModule]);
 	// Words a selection reaches keep their elements, so the selection keeps its nodes as the window moves on.
 	const fadeHold = fades && fadeModule ? fadeModule.selectedFadingWords(tailRef.current) : undefined;
-	useKeptMathSelection(rootRef, Boolean(streamingText));
+	useKeptSelection(rootRef, Boolean(streamingText));
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
 	if (!streamingText) return null;

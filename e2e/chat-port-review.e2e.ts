@@ -264,3 +264,32 @@ test("an equation selected in the streaming paragraph stays selected when the pa
 		await context.close();
 	}
 });
+
+test("a word selected in the streaming paragraph stays selected when the paragraph completes", async () => {
+	test.setTimeout(180_000);
+	const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+	const page = await context.newPage();
+	try {
+		await openHarness(page);
+		await streamText(page, "The answer starts here and SELECTME in the open paragraph");
+		await page.evaluate(() => {
+			const tail = document.querySelector(".omp-streaming-tail");
+			const walker = document.createTreeWalker(tail as Node, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				const at = node.textContent?.indexOf("SELECTME") ?? -1;
+				if (at < 0) continue;
+				const range = document.createRange();
+				range.setStart(node, at);
+				range.setEnd(node, at + "SELECTME".length);
+				document.getSelection()?.removeAllRanges();
+				document.getSelection()?.addRange(range);
+				return;
+			}
+		});
+		await streamText(page, "The answer starts here and SELECTME in the open paragraph.\n\nThe next paragraph begins");
+		await page.waitForTimeout(400);
+		expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("SELECTME");
+	} finally {
+		await context.close();
+	}
+});

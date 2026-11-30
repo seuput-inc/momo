@@ -301,7 +301,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		],
 	],
 	[
-		"src/renderer/components/chat/kept-math-selection.ts (an equation selected while it streams stays selected)",
+		"src/renderer/components/chat/kept-selection.ts (a selection made while a reply streams stays selected)",
 		[`${ORCA_NC}/markdown/use-kept-math-selection.ts`],
 	],
 	[
