@@ -67,6 +67,9 @@ export interface StepThoughts {
 	body: ReactNode;
 }
 
+/** Tools whose results report a command's exit code (`details.exitCode`). */
+const COMMAND_TOOLS: Record<string, true> = { bash: true, eval: true, python: true };
+
 /** File-changing tools whose results carry stock's LSP `diagnostics`. */
 const DIAGNOSTIC_TOOLS: Record<string, true> = { edit: true, write: true, apply_patch: true };
 
@@ -350,6 +353,12 @@ export function ToolCard({
 		observer.observe(summary);
 		return () => observer.disconnect();
 	}, [expanded, targetText]);
+	// A shell call's exit code once it ended (stock bash and eval report it in their details).
+	const reportedExit = isPartial ? undefined : resultDetails(result)?.exitCode;
+	const exitCode =
+		COMMAND_TOOLS[toolName] && typeof reportedExit === "number" && Number.isSafeInteger(reportedExit)
+			? reportedExit
+			: undefined;
 	const diffStats = useMemo(
 		() => (isAborted ? null : toolDiffStats(toolName, args, result, failed)),
 		[toolName, args, result, failed, isAborted],
@@ -458,6 +467,18 @@ export function ToolCard({
 					) : (
 						<span className="sr-only">{t("tools.status.done")}</span>
 					)}
+					{exitCode !== undefined ? (
+						// Orca's command metadata (`NativeChatCommandMetadata`): the exit code beside the time, red when non-zero.
+						<span
+							className={cx(
+								"omp-tool-exit shrink-0 text-sc-xs tabular-nums",
+								exitCode === 0 ? "text-(--sc-text-subtle)" : "text-(--sc-danger)",
+							)}
+							data-exit-code={exitCode}
+						>
+							{t("tools.exitCode", { code: exitCode })}
+						</span>
+					) : null}
 					{thoughts ? <ThoughtCount count={thoughts.count} /> : null}
 					{duration && (
 						<span className="omp-tool-duration shrink-0 text-sc-xs tabular-nums text-(--sc-text-subtle)">

@@ -244,6 +244,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/messages/reasoning/NativeChatTurnActivityLine.tsx`,
 		],
 	],
+	[
+		"src/renderer/components/tools/ToolCard.tsx (the exit code and the MCP server / tool name on the row)",
+		[`${ORCA_NC}/tools/lines/NativeChatToolAnnotations.tsx`],
+	],
 ];
 
 const MIT_TEXT = [

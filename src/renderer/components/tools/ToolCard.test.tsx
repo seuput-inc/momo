@@ -247,10 +247,10 @@ describe("ToolCard rows by intent", () => {
 		);
 		const text = words(visible(row));
 		expect(text.startsWith("Finding the bug report")).toBe(true);
-		expect(text).toContain("github · search_issues");
-		if (target) expect(text.indexOf(target)).toBeGreaterThan(text.indexOf("github · search_issues"));
+		expect(text).toContain("github / search_issues");
+		if (target) expect(text.indexOf(target)).toBeGreaterThan(text.indexOf("github / search_issues"));
 		// Said once: the visible name is not repeated to a screen reader.
-		expect(words(accessibleName(row)).split("github · search_issues")).toHaveLength(2);
+		expect(words(accessibleName(row)).split("github / search_issues")).toHaveLength(2);
 		await act(async () => root.unmount());
 	});
 
