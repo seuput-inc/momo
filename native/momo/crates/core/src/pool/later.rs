@@ -414,6 +414,12 @@ impl Ctx {
     /// `releaseIdle`: give a quiet tab's omp back while memory is short: checked again, then stock's own settle
     /// predicate (`isSettled`), then once more after that answer. Settles whether it went asleep.
     pub(super) async fn release_idle(&self, token: u64, tab: &str) -> R<()> {
+        let backend = self.with(|pool| pool.entry(tab).and_then(|entry| entry.backend));
+        if let Some(backend) =
+            backend.filter(|backend| backend.kind() != crate::agent::BackendKind::Omp)
+        {
+            return self.release_idle_agent(token, tab, backend).await;
+        }
         let facts = self.facts(&[tab.to_string()]).await?;
         let seq = self.with(|pool| pool.entry(tab).map(|entry| entry.seq));
         let (Some(seq), true) = (seq, facts[tab]["rpc"].as_bool() == Some(true)) else {
@@ -447,6 +453,48 @@ impl Ctx {
                 if !settled {
                     return Ok(false);
                 }
+                let same = ctx.with(|pool| pool.entry(&tab).map(|entry| entry.seq)) == Some(seq);
+                if !same || !ctx.quiet(&tab).await? {
+                    return Ok(false);
+                }
+                ctx.ask("sleep", json!({"tab": tab})).await?;
+                Ok::<bool, crate::server::Fault>(true)
+            }
+            .await;
+            match result {
+                Ok(slept) => ctx.settle_ok(token, Value::from(slept)),
+                Err(error) => ctx.settle_err(token, Some(&error.code), &error.message),
+            }
+        });
+        Ok(())
+    }
+
+    /// `releaseIdle` of a tab another backend runs (a provider CLI or a Direct API, `sidecar/agent_lane.rs`): its lane
+    /// hibernates through `AgentAdapter::hibernate`, keeping the resume handle it wakes on. Only a backend that can
+    /// hibernate goes; omp's settle predicate (`get_state`) is omp's alone, so the pool's own quiet reading decides,
+    /// read again right before the sleep.
+    async fn release_idle_agent(
+        &self,
+        token: u64,
+        tab: &str,
+        backend: crate::agent::BackendId,
+    ) -> R<()> {
+        let facts = self.facts(&[tab.to_string()]).await?;
+        let seq = self.with(|pool| pool.entry(tab).map(|entry| entry.seq));
+        let sleepable = facts[tab]["sleep"].as_bool() == Some(true);
+        let (Some(seq), true, true) = (seq, sleepable, backend.capabilities().idle_hibernation)
+        else {
+            self.settle_ok(token, Value::from(false));
+            return Ok(());
+        };
+        if !self.quiet(tab).await? {
+            self.settle_ok(token, Value::from(false));
+            return Ok(());
+        }
+        let ctx = self.clone();
+        let tab = tab.to_string();
+        super::spawn(async move {
+            let result = async {
                 let same = ctx.with(|pool| pool.entry(&tab).map(|entry| entry.seq)) == Some(seq);
                 if !same || !ctx.quiet(&tab).await? {
                     return Ok(false);

@@ -1870,7 +1870,7 @@ impl Ctx {
         let facts = self.facts(&tabs).await?;
         for tab in &tabs {
             let sleepable = facts[tab.as_str()]["sleep"].as_bool() == Some(true);
-            let Some((quiet, label)) = self.with(|pool| {
+            let Some((quiet, label, backend, resume_handle)) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
                 let quiet = pool.is_quiet(tab, sleepable);
                 let label = entry
@@ -1886,7 +1886,7 @@ impl Ctx {
                             .filter(|title| !title.is_empty())
                     })
                     .unwrap_or_else(|| entry.tab_id.clone());
-                Some((quiet, label))
+                Some((quiet, label, entry.backend, entry.resume_handle.clone()))
             }) else {
                 continue;
             };
@@ -1897,6 +1897,29 @@ impl Ctx {
             }
             item.insert("label".into(), Value::from(label));
             item.insert("quiet".into(), Value::from(quiet));
+            // Which backend runs it and whether that backend can sleep and wake (`AgentAdapter::hibernate`): the
+            // hibernation engine reads them so a Direct API tab (no process) can sleep and a generic terminal never
+            // tries. No backend recorded is omp.
+            if let Some(backend) = backend {
+                item.insert(
+                    "backend".into(),
+                    serde_json::to_value(backend).unwrap_or(Value::Null),
+                );
+            }
+            let supports = backend.map_or(
+                crate::agent::AgentCapabilities::omp(),
+                crate::agent::BackendId::capabilities,
+            );
+            item.insert(
+                "supportsHibernation".into(),
+                Value::from(supports.idle_hibernation),
+            );
+            if let Some(handle) = resume_handle {
+                item.insert(
+                    "resumeHandle".into(),
+                    serde_json::to_value(handle).unwrap_or(Value::Null),
+                );
+            }
             list.push(Value::Object(item));
         }
         Ok(Value::Array(list))

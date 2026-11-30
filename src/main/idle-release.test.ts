@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IdleRelease, memoryShort } from "./idle-release";
+import { canGiveBack, IdleRelease, memoryShort } from "./idle-release";
 import type { MemoryReading, WatchProcesses } from "./memory-sampler";
 
 const GiB = 1024 ** 3;
@@ -105,5 +105,28 @@ describe("IdleRelease", () => {
 		expect(idle.pick(0, reading(1), gone, sample)).toEqual({ tab: gone[0], bytes: 0 });
 		expect(idle.pick(0, reading(1), gone, { ...sample, busyParents: [42] })).toBeNull();
 		expect(idle.pick(0, reading(1), gone, { ...sample, busyParents: null })).toBeNull();
+	});
+});
+
+describe("canGiveBack (Give back now, every backend)", () => {
+	const quietSample: WatchProcesses = { rows: [{ pid: 10, ppid: 1, bytes: 5 }], busyParents: [], quietTrees: [] };
+	it("gives back a quiet omp tab whose omp started nothing", () => {
+		expect(canGiveBack({ tabId: "a", pid: 10, quiet: true }, quietSample)).toBe(true);
+		expect(canGiveBack({ tabId: "a", pid: 10, quiet: false }, quietSample)).toBe(false);
+	});
+	it("gives back a quiet Direct API tab, which has no process of its own", () => {
+		const tab = { tabId: "d", quiet: true, backend: { kind: "direct_api", provider: "anthropic" } };
+		expect(canGiveBack(tab, null)).toBe(true);
+		expect(canGiveBack({ ...tab, quiet: false }, null)).toBe(false);
+	});
+	it("never gives back a tab whose backend cannot hibernate", () => {
+		const tab = {
+			tabId: "t",
+			pid: 10,
+			quiet: true,
+			backend: { kind: "provider_cli", provider: "generic_pty" },
+			supportsHibernation: false,
+		};
+		expect(canGiveBack(tab, quietSample)).toBe(false);
 	});
 });

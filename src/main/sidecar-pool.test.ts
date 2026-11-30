@@ -1834,6 +1834,73 @@ describe("SidecarPool releaseIdle (a quiet tab gives its omp back while memory i
 	});
 });
 
+describe("SidecarPool releaseIdle for every backend (AgentAdapter::hibernate, E3)", () => {
+	type Backend =
+		| { kind: "omp" }
+		| { kind: "provider_cli"; provider: string }
+		| { kind: "direct_api"; provider: string };
+	/** Two tabs of one window, the second hidden, settled and running `backend`. */
+	function tabs(backend: Backend) {
+		const pool = new SidecarPool(cwd => {
+			const sidecar = new FakeSidecar(cwd);
+			if (cwd === "/b" && backend.kind !== "omp") Object.assign(sidecar, { backend });
+			return sidecar as unknown as SidecarLike;
+		});
+		const fw = fakeWindow(1);
+		pool.acquire("/a", fw.win, "tab-a", "/sessions/a.jsonl");
+		pool.acquire("/b", fw.win, "tab-b", "/sessions/b.jsonl");
+		const a = pool.sidecarOf("tab-a") as unknown as FakeSidecar;
+		const b = pool.sidecarOf("tab-b") as unknown as FakeSidecar;
+		for (const sidecar of [a, b]) sidecar.emitStatus("ready");
+		pool.setActiveTab(fw.win, "tab-a");
+		return { pool, fw, b };
+	}
+	const SLEEPS: Array<[string, Backend]> = [
+		["omp", { kind: "omp" }],
+		["Claude Code", { kind: "provider_cli", provider: "claude_code" }],
+		["Codex", { kind: "provider_cli", provider: "codex" }],
+		["Antigravity", { kind: "provider_cli", provider: "antigravity" }],
+		["a Direct API", { kind: "direct_api", provider: "anthropic" }],
+	];
+
+	for (const [name, backend] of SLEEPS) {
+		it(`sleeps a quiet ${name} tab and wakes it on its own session when it is shown`, async () => {
+			const { pool, fw, b } = tabs(backend);
+			const listed = pool.memoryTabs().find(tab => tab.tabId === "tab-b");
+			expect(listed).toMatchObject({ quiet: true, supportsHibernation: true });
+			if (backend.kind !== "omp") expect(listed?.backend).toEqual(backend);
+			expect(await pool.releaseIdle("tab-b")).toBe(true);
+			expect(b.slept).toBe(1);
+			expect(pool.sidecarOf("tab-b")?.status).toBe("asleep");
+			const before = b.restartArgs.length;
+			pool.setActiveTab(fw.win, "tab-b");
+			expect(b.restartArgs.slice(before)).toEqual([{ cwd: undefined, sessionPath: "/sessions/b.jsonl" }]);
+		});
+	}
+
+	it("never asks omp's settle predicate of another backend's tab", async () => {
+		const { pool, b } = tabs({ kind: "provider_cli", provider: "codex" });
+		// Only omp answers `get_state`; another backend's lane refuses it, so it must not decide the release.
+		b.settled = false;
+		expect(await pool.releaseIdle("tab-b")).toBe(true);
+		expect(b.rpcCommands.some(command => command.type === "get_state")).toBe(false);
+	});
+
+	it("keeps a generic terminal tab, whose backend cannot hibernate", async () => {
+		const { pool, b } = tabs({ kind: "provider_cli", provider: "generic_pty" });
+		expect(pool.memoryTabs().find(tab => tab.tabId === "tab-b")).toMatchObject({ supportsHibernation: false });
+		expect(await pool.releaseIdle("tab-b")).toBe(false);
+		expect(b.slept).toBe(0);
+	});
+
+	it("keeps another backend's tab while it is live, as an omp tab", async () => {
+		const { pool, b } = tabs({ kind: "direct_api", provider: "anthropic" });
+		b.emitAgentEvents(["agent_start"]);
+		expect(await pool.releaseIdle("tab-b")).toBe(false);
+		expect(b.slept).toBe(0);
+	});
+});
+
 describe("SidecarPool applyExtensionUpdate (extensions updated on this computer)", () => {
 	const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 	const reloadPlan = { reload: true, restart: false, reconnect: [] as string[] };

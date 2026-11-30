@@ -2523,7 +2523,17 @@ export class SidecarPool {
 	}
 
 	/** The tabs whose omp runs on this computer, for idle release: pid, title, whether it is quiet. */
-	memoryTabs(): Array<{ tabId: string; pid?: number; label: string; quiet: boolean }> {
+	memoryTabs(): Array<{
+		tabId: string;
+		pid?: number;
+		label: string;
+		quiet: boolean;
+		/** The backend running it; absent: omp. */
+		backend?: IpcAgentBackendId;
+		/** Its backend can sleep and wake (`AgentAdapter::hibernate`). */
+		supportsHibernation: boolean;
+		resumeHandle?: unknown;
+	}> {
 		return this.#call("memoryTabs");
 	}
 

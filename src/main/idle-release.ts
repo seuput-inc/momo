@@ -29,6 +29,10 @@ export interface ReleaseTab {
 	pid?: number;
 	/** The pool's word that nothing in it is live (`SidecarPool.memoryTabs`). */
 	quiet?: boolean;
+	/** The backend running it; absent: omp. */
+	backend?: { kind: string; provider?: string };
+	/** Whether its backend can sleep and wake (`AgentAdapter::hibernate`); absent: it can (omp). */
+	supportsHibernation?: boolean;
 }
 
 /** Memory is short now: the OS's pressure, or less than the reserve available. Unknown is not short. */
@@ -57,7 +61,10 @@ export function idleFootprints(sample: WatchProcesses, tabs: readonly ReleaseTab
  * quiet. The pool checks again when it releases.
  */
 export function canGiveBack(tab: ReleaseTab | undefined, sample: WatchProcesses | null): boolean {
-	if (tab?.quiet !== true || tab.pid === undefined || !sample) return false;
+	if (tab?.quiet !== true || tab.supportsHibernation === false) return false;
+	// A Direct API session runs in the core itself: no process of its own to read, so the pool's word decides.
+	if (tab.backend?.kind === "direct_api" && tab.pid === undefined) return true;
+	if (tab.pid === undefined || !sample) return false;
 	return idleFootprints(sample, [tab]).has(tab.pid);
 }
 

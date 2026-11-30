@@ -80,6 +80,16 @@ pub enum BackendId {
 }
 
 impl BackendId {
+    /// The capability profile of this backend (what its adapter advertises), without building an adapter: what the
+    /// pool reads to tell whether a tab of it may sleep (`idle_hibernation`).
+    pub const fn capabilities(self) -> AgentCapabilities {
+        match self {
+            Self::ProviderCli(cli) => AgentCapabilities::provider_cli(cli),
+            Self::Omp => AgentCapabilities::omp(),
+            Self::DirectApi(_) => AgentCapabilities::direct_api(),
+        }
+    }
+
     /// Returns the coarse backend family.
     pub const fn kind(self) -> BackendKind {
         match self {
