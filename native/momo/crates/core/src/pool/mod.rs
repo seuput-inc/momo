@@ -190,6 +190,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                     .has("resumeHandle")
                     .then(|| p.v("resumeHandle"))
                     .and_then(|v| serde_json::from_value::<crate::agent::ResumeHandle>(v).ok()),
+                role: p.os("role").filter(|s| !s.is_empty()),
             };
             let (ok, added) = ctx.acquire(args, None).await?;
             Ok(json!({"ok": ok, "added": added}))

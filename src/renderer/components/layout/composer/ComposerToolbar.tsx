@@ -29,7 +29,6 @@ import {
 	Plus,
 	Sparkles,
 	Square,
-	UserPlus,
 } from "lucide-react";
 import {
 	type ChangeEvent,
@@ -299,7 +298,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	const chipIcon: ReactNode | null = accountsPending ? (
 		<Cpu aria-hidden className="size-(--sc-icon-md)" />
 	) : noRegisteredAccounts ? (
-		<UserPlus aria-hidden className="size-(--sc-icon-md)" />
+		<Plus aria-hidden className="size-(--sc-icon-md)" />
 	) : activeCoordinator?.account.backend.kind === "omp" ? (
 		<span className="omp-model-mark">
 			<BrandMark size={14} />

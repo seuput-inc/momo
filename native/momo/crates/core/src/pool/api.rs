@@ -211,20 +211,24 @@ impl Ctx {
             prev_sub_provider: Option<String>,
         }
         let check = self.with(|pool| {
-            let entry = pool.entry(tab)?;
+            let entry = pool.entry_mut(tab)?;
             if !entry.shown_in(win) {
                 return None;
             }
-            if entry.busy() {
+            if entry.busy() || entry.switching_backend {
                 return Some(Err(super::state::fault(
                     "busy",
-                    "Cannot switch backend while a turn is actively running.",
+                    "Cannot switch backend while a turn or switch is actively running.",
                 )));
             }
             let current = entry.backend.unwrap_or(crate::agent::BackendId::Omp);
             if current == backend {
                 return Some(Ok(None));
             }
+            // R7 P1-2: Reserve the backend switch under the pool lock BEFORE asking Main so
+            // no concurrent switch/selection can interleave and the lane is never disposed before
+            // busy/ownership validation.
+            entry.switching_backend = true;
             Some(Ok(Some(BackendSwitchSnapshot {
                 entry_seq: entry.seq,
                 prev_backend: entry.backend,
@@ -239,27 +243,58 @@ impl Ctx {
         let Some(snap) = check? else {
             return Ok(true);
         };
-        let backend_value = serde_json::to_value(backend)
-            .map_err(|err| super::state::fault("invalid_params", err.to_string()))?;
-        let answer = self
+        let clear_reservation = || {
+            self.with(|pool| {
+                if let Some(entry) = pool.entry_mut(tab)
+                    && entry.seq == snap.entry_seq
+                {
+                    entry.switching_backend = false;
+                }
+            });
+        };
+        let backend_value = match serde_json::to_value(backend) {
+            Ok(v) => v,
+            Err(err) => {
+                clear_reservation();
+                return Err(super::state::fault("invalid_params", err.to_string()));
+            }
+        };
+        let answer = match self
             .ask(
                 "switchBackend",
-                json!({ "tab": tab, "backend": backend_value }),
+                json!({ "tab": tab, "backend": backend_value, "clearAccount": true }),
             )
-            .await?;
+            .await
+        {
+            Ok(ans) => ans,
+            Err(err) => {
+                clear_reservation();
+                return Err(err);
+            }
+        };
         let confirmed = answer
             .as_bool()
             .or_else(|| answer.get("switched").and_then(Value::as_bool))
             .unwrap_or(false);
         if !confirmed {
+            clear_reservation();
             return Ok(false);
         }
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
-            if entry.seq != snap.entry_seq || !entry.shown_in(win) || entry.busy() {
+            if entry.seq != snap.entry_seq {
                 return None;
             }
+            entry.switching_backend = false;
+            if !entry.shown_in(win) || entry.busy() {
+                return None;
+            }
+            // R7 P1-2: Commit backend change atomically and clear stale account/model/sub_provider
+            // from the previous backend so an old backend's accountId can NEVER remain attached.
             entry.backend = Some(backend);
+            entry.account_id = None;
+            entry.model_id = None;
+            entry.sub_provider = None;
             entry.resume_handle = None;
             Some(entry.win_id)
         });
@@ -322,7 +357,7 @@ impl Ctx {
                     format!("Tab `{tab}` not found."),
                 ));
             };
-            if entry.busy() {
+            if entry.busy() || entry.switching_backend {
                 return Err(super::state::fault(
                     "busy",
                     "Cannot switch account or model while a turn is actively running.",
@@ -361,7 +396,7 @@ impl Ctx {
                     format!("Tab `{tab}` not found."),
                 ));
             };
-            if entry.busy() {
+            if entry.busy() || entry.switching_backend {
                 return Err(super::state::fault(
                     "busy",
                     "Cannot switch account or model while a turn is actively running.",
@@ -644,7 +679,7 @@ impl Ctx {
             if !entry.shown_in(win) {
                 return None;
             }
-            if !rollback && !failover && entry.busy() {
+            if !rollback && !failover && (entry.busy() || entry.switching_backend) {
                 return None;
             }
             let same_backend = entry.backend == Some(backend);
@@ -653,7 +688,12 @@ impl Ctx {
             entry.backend = Some(backend);
             entry.model_id = Some(model_id.to_owned());
             entry.sub_provider = sub_provider.map(str::to_owned);
-            if account_changed && !(preserve_resume_handle && same_backend) {
+            // R7 P1-5: Provider CLI & isolated OMP resume handles are profile-local (e.g. Codex
+            // `threadId` inside `CODEX_HOME`). Never carry them across different accounts!
+            let can_preserve_handle = preserve_resume_handle
+                && same_backend
+                && backend.kind() == crate::agent::BackendKind::DirectApi;
+            if account_changed && !can_preserve_handle {
                 entry.resume_handle = None;
             }
             if entry
@@ -2365,6 +2405,11 @@ impl Ctx {
                                     serde_json::from_value::<crate::agent::ResumeHandle>(v.clone())
                                         .ok()
                                 }),
+                            role: tab
+                                .get("role")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
                         },
                         Some(tab),
                     )

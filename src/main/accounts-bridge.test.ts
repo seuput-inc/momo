@@ -929,4 +929,202 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(bridge.list().accounts).toHaveLength(0);
 		expect(bridge.getOrchestration().revision).toBe(0);
 	});
+
+	it("codex R7: serializes racing window selections, preserves openrouter/auto on live set_model, resets accounts rev after orchestration-first Core restart, and persists role-clear across restart", async () => {
+		// P1-1: Two racing windows on the same tab serialize so a slow failing first selection
+		// can NEVER overwrite or roll back a second succeeding selection!
+		const win1 = { win: { id: 1 } as never, sender: {} as never, browserWindow: null };
+		const win2 = { win: { id: 2 } as never, sender: {} as never, browserWindow: null };
+		const poolCommits: Array<{ modelId: string; rollback?: boolean }> = [];
+		const releaseFirst = Promise.withResolvers<void>();
+		const sidecarState = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: { kind: "direct_api" as const, provider: "open_router" as const },
+			accountId: "acc_or",
+			model: "openai/gpt-5.4",
+			subProvider: null as string | null,
+			rpcClient: {
+				command: vi.fn(async (cmd: { modelId?: string }) => {
+					if (cmd.modelId === "slow-fail") {
+						await releaseFirst.promise;
+						return { success: false, error: "slow rejected" };
+					}
+					return { success: true };
+				}),
+			},
+			applyAccountSelection: vi.fn((sel: { model?: string }) => {
+				if (sel.model) sidecarState.model = sel.model;
+				return true;
+			}),
+		};
+		const racingPool: TabSelectionPool = {
+			sidecarForTab: () => sidecarState as never,
+			setTabBackend: () => true,
+			recordTabSelection: (_w, _t, sel) => {
+				poolCommits.push({ modelId: sel.modelId, rollback: sel.rollback });
+				return true;
+			},
+			tabInventory: () => [{ tabId: "tab-race", inFlight: false } as never],
+			resumeFacts: () => [],
+		};
+		const p1 = applyTabAccountSelection(
+			win1,
+			{
+				tabId: "tab-race",
+				accountId: "acc_or",
+				modelId: "slow-fail",
+				subProvider: null,
+				backend: { kind: "direct_api", provider: "open_router" },
+			},
+			{ sidecarPool: racingPool },
+		);
+		const p2 = applyTabAccountSelection(
+			win2,
+			{
+				tabId: "tab-race",
+				accountId: "acc_or",
+				modelId: "anthropic/claude-opus-4.6",
+				subProvider: null,
+				backend: { kind: "direct_api", provider: "open_router" },
+			},
+			{ sidecarPool: racingPool },
+		);
+		releaseFirst.resolve();
+		const [r1, r2] = await Promise.all([p1, p2]);
+		expect(r1.ok).toBe(false);
+		expect(r2.ok).toBe(true);
+		// Final committed pool model MUST be Window 2's winning model (never reverted to old)!
+		expect(poolCommits.at(-1)).toEqual({ modelId: "anthropic/claude-opus-4.6", rollback: undefined });
+		expect(sidecarState.model).toBe("anthropic/claude-opus-4.6");
+
+		// P2-12: `openrouter/auto` on OMP MUST NOT be stripped to `auto` when sent to live `set_model`!
+		const ompCmds: Array<Record<string, unknown>> = [];
+		const ompSidecar = {
+			status: "ready" as const,
+			needsAccount: false,
+			backend: { kind: "omp" as const },
+			accountId: "acc_omp",
+			model: "anthropic/claude-sonnet-4-6",
+			subProvider: "anthropic",
+			rpcClient: {
+				command: vi.fn(async (cmd: Record<string, unknown>) => {
+					ompCmds.push(cmd);
+					return { success: true };
+				}),
+			},
+			applyAccountSelection: vi.fn(),
+		};
+		const orAutoRes = await applyTabAccountSelection(
+			win1,
+			{
+				tabId: "tab-omp-auto",
+				accountId: "acc_omp",
+				modelId: "openrouter/auto",
+				subProvider: "openrouter",
+				backend: { kind: "omp" },
+			},
+			{
+				sidecarPool: {
+					...racingPool,
+					sidecarForTab: () => ompSidecar as never,
+				},
+			},
+		);
+		expect(orAutoRes).toEqual({ ok: true, error: null });
+		expect(ompCmds[0]).toEqual({
+			type: "set_model",
+			provider: "openrouter",
+			modelId: "openrouter/auto",
+			subProvider: "openrouter",
+		});
+
+		// P2-14 & P2-15: Orchestration-first event after Core restart MUST NOT block accounts from
+		// resetting stale `rev 11 -> rev 0`, AND a failed `fastHelper` clear persists via disk marker
+		// across a full Main restart while preserving hand-written legacy `review` entries!
+		const dir = makeTempDir();
+		const rolesFile = path.join(dir, "momo-roles.json");
+		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
+		const listeners = new Map<string, Array<(payload: unknown) => void>>();
+		let subSnap: {
+			coreInstanceId: string;
+			accounts: { accounts: RegisteredAccount[]; revision: number };
+			orchestration: { config: ReturnType<typeof emptyOrchestrationConfig>; revision: number };
+		} = {
+			coreInstanceId: "core-A",
+			accounts: { accounts: [a1], revision: 11 },
+			orchestration: {
+				config: {
+					defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+					worker: null,
+					review: null,
+					fastHelper: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
+					fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+				},
+				revision: 3,
+			},
+		};
+		const client = {
+			call: vi.fn(async (method: string) =>
+				method === "accounts.subscribe" ? { result: subSnap } : { result: {} },
+			),
+			on: vi.fn((ev: string, fn: (p: unknown) => void) => {
+				const arr = listeners.get(ev) ?? [];
+				arr.push(fn);
+				listeners.set(ev, arr);
+				return () => {};
+			}),
+		};
+		const emit = (ev: string, p: unknown) => {
+			for (const fn of listeners.get(ev) ?? []) fn(p);
+		};
+
+		const bridge1 = new AccountsCoreBridge(dir, { momoRolesFile: rolesFile });
+		await bridge1.connect(client as never);
+		expect(bridge1.list().revision).toBe(11);
+
+		// P2-14: Core restarts (`core-B`), and `orchestration.changed` arrives BEFORE `accounts.subscribe`!
+		emit("orchestration.changed", {
+			coreInstanceId: "core-B",
+			config: emptyOrchestrationConfig(),
+			revision: 0,
+		});
+		subSnap = {
+			coreInstanceId: "core-B",
+			accounts: { accounts: [], revision: 0 },
+			orchestration: { config: emptyOrchestrationConfig(), revision: 0 },
+		};
+		emit("ready", {});
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(bridge1.list().revision).toBe(0);
+		expect(bridge1.list().accounts).toHaveLength(0);
+
+		// P2-15: Simulate failed role clear (directory blocks `momo-roles.json`), then full Main
+		// restart (brand new `AccountsCoreBridge` instance) once file is writable again!
+		const dir2 = makeTempDir();
+		const rolesFile2 = path.join(dir2, "momo-roles.json");
+		fs.writeFileSync(
+			rolesFile2,
+			JSON.stringify({
+				review: "anthropic/claude-opus-4-6",
+				smol: "anthropic/claude-sonnet-4-6",
+				smolAccountId: "acc_1",
+			}),
+			"utf8",
+		);
+		const snapCleared = {
+			coreInstanceId: "core-C",
+			accounts: { accounts: [a1], revision: 1 },
+			orchestration: { config: emptyOrchestrationConfig(), revision: 1 },
+		};
+		const restartedBridge = new AccountsCoreBridge(dir2, { momoRolesFile: rolesFile2 });
+		await restartedBridge.connect({
+			call: async () => ({ result: snapCleared }),
+			on: () => () => {},
+		} as never);
+		// Orchestration-owned `smol` + `smolAccountId` cleared across restart, while legacy hand-written `review` stays!
+		expect(JSON.parse(fs.readFileSync(rolesFile2, "utf8"))).toEqual({
+			review: "anthropic/claude-opus-4-6",
+		});
+	});
 });

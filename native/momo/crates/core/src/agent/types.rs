@@ -392,6 +392,36 @@ impl ResumeHandle {
             metadata: BTreeMap::new(),
         }
     }
+
+    /// Account ID that owns this resume handle (stored in `metadata["accountId"]`), if recorded.
+    pub fn account_id(&self) -> Option<&str> {
+        self.metadata
+            .get("accountId")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Stamps the owning account ID onto this resume handle.
+    pub fn set_account_id(&mut self, account_id: impl Into<String>) {
+        let acct = account_id.into();
+        if !acct.is_empty() {
+            self.metadata.insert("accountId".to_owned(), acct);
+        }
+    }
+
+    /// Returns `false` when this is a profile-local Provider CLI handle whose recorded owning
+    /// account differs from `target_account_id` (prevents `no rollout found` across `CODEX_HOME`
+    /// or `CLAUDE_CONFIG_DIR` switches).
+    pub fn compatible_with_account(&self, target_account_id: Option<&str>) -> bool {
+        if self.backend.kind() != BackendKind::ProviderCli {
+            return true;
+        }
+        match (self.account_id(), target_account_id) {
+            (Some(owner), Some(target)) => owner == target,
+            (Some(_), None) => false,
+            _ => true,
+        }
+    }
 }
 
 /// Backend-neutral parameters required to launch or resume an agent session.

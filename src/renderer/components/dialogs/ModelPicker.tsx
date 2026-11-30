@@ -8,7 +8,9 @@
 
 import { Check, KeyRound, RefreshCw, Settings2, TriangleAlert } from "lucide-react";
 import {
+	lazy,
 	type KeyboardEvent as ReactKeyboardEvent,
+	Suspense,
 	useCallback,
 	useEffect,
 	useId,
@@ -59,7 +61,10 @@ import { ThinkingLevelField } from "../layout/composer/ThinkingControl";
 import { ProviderMark } from "../settings/providers/ProviderMark";
 import { MIN_SERVING_CONTEXT, modelDisplayName } from "../settings/providers/provider-catalog";
 import { compactModelLabels, groupModelsByProvider } from "../settings/providers/provider-marks";
-import { CoordinatorModelPicker } from "./CoordinatorModelPicker";
+
+const LazyCoordinatorModelPicker = lazy(() =>
+	import("./CoordinatorModelPicker").then(module => ({ default: module.CoordinatorModelPicker })),
+);
 
 /** Rows in the Recent group (stock's `/models` hub keeps 15; a dialog wants a glance). */
 const RECENT_LIMIT = 5;
@@ -90,7 +95,11 @@ export function ModelPicker() {
 	// the remote host — route cleanly to the remote tab's host model list/switch RPC.
 	const remoteDevice = useTabsStore(state => state.tabs.find(tab => tab.id === effectiveTabId)?.device);
 	if (hasAccountsApi() && !remoteDevice) {
-		return <CoordinatorModelPicker />;
+		return (
+			<Suspense fallback={null}>
+				<LazyCoordinatorModelPicker />
+			</Suspense>
+		);
 	}
 	return <LegacyOmpModelPicker remoteDevice={remoteDevice} />;
 }

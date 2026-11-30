@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ pub(super) struct StartedAgent {
     pub session: AgentSession,
     pub events: Option<AgentEventStream>,
     pub history: Vec<Value>,
+    /// Monotonic start epoch captured when the start was initiated (guards against stale completions).
+    pub start_epoch: u64,
 }
 
 /// Result of calling `AgentAdapter::hibernate` when a non-OMP lane enters `asleep`.
@@ -932,6 +934,12 @@ pub(super) struct AgentBackend {
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
+    /// R7 P1-8: Per-tab monotonic adapter start epoch + async gate serializing concurrent starts
+    /// so racing `set_model` / `prompt` / `spawn_start` calls can NEVER start two adapters
+    /// concurrently or let a late completion overwrite the winning account.
+    start_epoch: Arc<AtomicU64>,
+    start_gate: Arc<AsyncMutex<()>>,
+    pub start_in_flight: bool,
 }
 
 impl AgentBackend {
@@ -955,7 +963,24 @@ impl AgentBackend {
             approval_mode: ApprovalMode::Ask,
             approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
+            start_epoch: Arc::new(AtomicU64::new(0)),
+            start_gate: Arc::new(AsyncMutex::new(())),
+            start_in_flight: false,
         }
+    }
+
+    pub(super) fn current_start_epoch(&self) -> u64 {
+        self.start_epoch.load(Ordering::SeqCst)
+    }
+
+    fn begin_start(&mut self) -> (u64, Arc<AtomicU64>, Arc<AsyncMutex<()>>) {
+        let next = self.start_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.start_in_flight = true;
+        (
+            next,
+            Arc::clone(&self.start_epoch),
+            Arc::clone(&self.start_gate),
+        )
     }
 
     pub(super) fn with_account(
@@ -1277,7 +1302,10 @@ impl AgentBackend {
         spec.account_id = self.account_id.clone();
         spec.model = self.model.clone();
         spec.sub_provider = self.sub_provider.clone();
-        spec.resume = self.resume_handle.clone();
+        spec.resume = self
+            .resume_handle
+            .clone()
+            .filter(|h| h.compatible_with_account(self.account_id.as_deref()));
         spec.approval_mode = self.approval_mode;
         if !self.isolated_env.is_empty() {
             spec.isolated_env = self.isolated_env.clone();
@@ -1319,7 +1347,7 @@ impl AgentBackend {
 
     /// Launches or resumes the configured non-OMP adapter on a background tokio task.
     pub(super) fn spawn_start(
-        &self,
+        &mut self,
         tab: String,
         cwd: String,
         generation: u64,
@@ -1328,9 +1356,14 @@ impl AgentBackend {
         let registry = self.effective_registry();
         let backend = self.backend;
         let spec = self.build_spec(&tab, &cwd);
-        let resume_handle = self.resume_handle.clone();
+        let resume_handle = spec.resume.clone();
+        let (my_epoch, latest_epoch, start_gate) = self.begin_start();
 
         tokio::spawn(async move {
+            let _guard = start_gate.lock().await;
+            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                return;
+            }
             let result = async {
                 let Some(adapter) = registry.get(backend) else {
                     return Err(Fault::new(
@@ -1343,6 +1376,10 @@ impl AgentBackend {
                     _ => adapter.start(spec).await,
                 }
                 .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                    let _ = adapter.stop(&mut session).await;
+                    return Err(Fault::new("superseded", "Adapter start was superseded"));
+                }
                 let history = adapter.session_messages(&session).await;
                 let events = session.take_events();
                 Ok(StartedAgent {
@@ -1350,10 +1387,17 @@ impl AgentBackend {
                     session,
                     events,
                     history,
+                    start_epoch: my_epoch,
                 })
             }
             .await;
 
+            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                if let Ok(mut stale) = result {
+                    let _ = stale.adapter.stop(&mut stale.session).await;
+                }
+                return;
+            }
             let _ = inbox.send(super::lane::Msg::AgentStarted { generation, result });
         });
     }
@@ -1473,6 +1517,7 @@ impl AgentBackend {
                         let registry = self.effective_registry();
                         let backend = self.backend;
                         let spec = self.build_spec(tab, cwd);
+                        let (my_epoch, latest_epoch, start_gate) = self.begin_start();
                         let response_payload = json!({
                             "id": req_id,
                             "type": "response",
@@ -1485,6 +1530,19 @@ impl AgentBackend {
                         });
                         let reply = reply.take();
                         tokio::spawn(async move {
+                            let _guard = start_gate.lock().await;
+                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                                    generation,
+                                    seq,
+                                    reply,
+                                    result: Err(Fault::new(
+                                        "superseded",
+                                        "Model/account switch was superseded by a newer request",
+                                    )),
+                                });
+                                return;
+                            }
                             let started = async {
                                 let Some(adapter) = registry.get(backend) else {
                                     return Err(Fault::new(
@@ -1496,6 +1554,13 @@ impl AgentBackend {
                                     .start(spec)
                                     .await
                                     .map_err(|error| Fault::new(error.code(), error.to_string()))?;
+                                if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                    let _ = adapter.stop(&mut session).await;
+                                    return Err(Fault::new(
+                                        "superseded",
+                                        "Model/account switch was superseded by a newer request",
+                                    ));
+                                }
                                 let history = adapter.session_messages(&session).await;
                                 let events = session.take_events();
                                 Ok(StartedAgent {
@@ -1503,9 +1568,25 @@ impl AgentBackend {
                                     session,
                                     events,
                                     history,
+                                    start_epoch: my_epoch,
                                 })
                             }
                             .await;
+                            if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                if let Ok(mut stale) = started {
+                                    let _ = stale.adapter.stop(&mut stale.session).await;
+                                }
+                                let _ = inbox.send(super::lane::Msg::AgentCommandDone {
+                                    generation,
+                                    seq,
+                                    reply,
+                                    result: Err(Fault::new(
+                                        "superseded",
+                                        "Model/account switch was superseded by a newer request",
+                                    )),
+                                });
+                                return;
+                            }
                             let cmd_result = match started {
                                 Ok(agent) => {
                                     // FIFO inbox guarantees `Lane` attaches `self.active` BEFORE
@@ -1566,6 +1647,14 @@ impl AgentBackend {
                 },
             }))),
             "prompt" => {
+                // R7 P1-8: Never spawn a second concurrent adapter while an account switch or
+                // initial adapter start is already in flight for this tab!
+                if self.start_in_flight {
+                    return Err(Fault::new(
+                        "busy",
+                        "Account switch or backend startup is already in progress.",
+                    ));
+                }
                 let active_triple = self.active.as_ref().map(|active| {
                     (
                         Arc::clone(&active.adapter),
@@ -1581,7 +1670,9 @@ impl AgentBackend {
                             format!("Agent backend `{}` is not registered", self.backend),
                         ));
                     };
-                    Some((adapter, self.build_spec(tab, cwd)))
+                    let spec = self.build_spec(tab, cwd);
+                    let (my_epoch, latest_epoch, start_gate) = self.begin_start();
+                    Some((adapter, spec, my_epoch, latest_epoch, start_gate))
                 } else {
                     None
                 };
@@ -1650,24 +1741,44 @@ impl AgentBackend {
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
                         adapter.send_turn(&guard, input).await
-                    } else if let Some((adapter, spec)) = lazy_start {
-                        match adapter.start(spec).await {
-                            Ok(mut session) => {
-                                let res = adapter.send_turn(&session, input).await;
-                                let history = adapter.session_messages(&session).await;
-                                let events = session.take_events();
-                                let _ = inbox.send(super::lane::Msg::AgentStarted {
-                                    generation,
-                                    result: Ok(StartedAgent {
-                                        adapter,
-                                        session,
-                                        events,
-                                        history,
-                                    }),
-                                });
-                                res
+                    } else if let Some((adapter, spec, my_epoch, latest_epoch, start_gate)) =
+                        lazy_start
+                    {
+                        let _guard = start_gate.lock().await;
+                        if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                            Err(AgentError::Protocol {
+                                message: "Backend startup was superseded by a newer selection"
+                                    .to_owned(),
+                            })
+                        } else {
+                            match adapter.start(spec).await {
+                                Ok(mut session) => {
+                                    if latest_epoch.load(Ordering::SeqCst) != my_epoch {
+                                        let _ = adapter.stop(&mut session).await;
+                                        Err(AgentError::Protocol {
+                                            message:
+                                                "Backend startup was superseded by a newer selection"
+                                                    .to_owned(),
+                                        })
+                                    } else {
+                                        let res = adapter.send_turn(&session, input).await;
+                                        let history = adapter.session_messages(&session).await;
+                                        let events = session.take_events();
+                                        let _ = inbox.send(super::lane::Msg::AgentStarted {
+                                            generation,
+                                            result: Ok(StartedAgent {
+                                                adapter,
+                                                session,
+                                                events,
+                                                history,
+                                                start_epoch: my_epoch,
+                                            }),
+                                        });
+                                        res
+                                    }
+                                }
+                                Err(err) => Err(err),
                             }
-                            Err(err) => Err(err),
                         }
                     } else {
                         unreachable!()
@@ -1992,6 +2103,8 @@ impl AgentBackend {
     /// tab stops, restarts or quits, so nobody can answer them); returns their cards' `cancel`
     /// frames.
     pub(super) fn stop(&mut self) -> Vec<Value> {
+        self.start_epoch.fetch_add(1, Ordering::SeqCst);
+        self.start_in_flight = false;
         {
             let mut state = self
                 .turn_state
@@ -2188,6 +2301,7 @@ mod tests {
         assert_eq!(generation, 1);
         let started = result.expect("start succeeds");
         let mut events = started.events.expect("event receiver");
+        backend.start_in_flight = false;
         backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             session_id: String::new(),
@@ -3852,6 +3966,7 @@ mod tests {
             panic!("expected AgentStarted");
         };
         let started = result.unwrap();
+        backend.start_in_flight = false;
         backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             adapter: started.adapter,
@@ -4137,6 +4252,7 @@ mod tests {
             panic!("expected initial AgentStarted");
         };
         let started_a = result.unwrap();
+        backend.start_in_flight = false;
         backend.active = Some(ActiveAgent {
             session_id: String::new(),
             adapter: started_a.adapter,
@@ -4173,12 +4289,28 @@ mod tests {
             matches!(outcome, DispatchOutcome::Deferred),
             "account-changing set_model must defer until restarted adapter is attached"
         );
+        // R7 P1-8: While account-switching set_model start is in flight, a concurrent prompt
+        // is rejected with `"busy"` instead of spawning a second concurrent adapter!
+        let concurrent_prompt = backend
+            .dispatch_command(
+                r#"{"type":"prompt","id":"p-race","message":"race"}"#,
+                "tab-r6",
+                "/repo",
+                10,
+                1,
+                2000,
+                inbox.clone(),
+                &mut no_reply,
+            )
+            .unwrap_err();
+        assert_eq!(concurrent_prompt.code, "busy");
 
         let first = rx.recv().await.unwrap();
         let super::super::lane::Msg::AgentStarted { result, .. } = first else {
             panic!("expected Msg::AgentStarted before Msg::AgentCommandDone");
         };
         let started_b = result.unwrap();
+        backend.start_in_flight = false;
         backend.resume_handle = started_b.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
             session_id: String::new(),

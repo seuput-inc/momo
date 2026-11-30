@@ -111,7 +111,8 @@ export class AccountsCoreBridge {
 	#orchestrationError: string | null = null;
 	#synced = false;
 	#coreEpoch = 0;
-	#coreInstanceId?: string;
+	#accountsCoreInstanceId?: string;
+	#orchestrationCoreInstanceId?: string;
 	#lastLiveAccountsEpoch = -1;
 	#lastLiveOrchestrationEpoch = -1;
 	#migrationChecked = false;
@@ -127,6 +128,49 @@ export class AccountsCoreBridge {
 	constructor(userDataDir: string, options?: { momoRolesFile?: string }) {
 		this.#userDataDir = userDataDir;
 		this.#momoRolesFile = options?.momoRolesFile;
+		this.#loadPendingRoleClearMarker();
+	}
+
+	#pendingClearMarkerPath(): string | undefined {
+		return this.#momoRolesFile ? `${this.#momoRolesFile}.pending-clear.json` : undefined;
+	}
+
+	#loadPendingRoleClearMarker(): void {
+		const marker = this.#pendingClearMarkerPath();
+		if (!marker) return;
+		try {
+			if (!fs.existsSync(marker)) return;
+			const parsed = JSON.parse(fs.readFileSync(marker, "utf8")) as {
+				review?: unknown;
+				fastHelper?: unknown;
+			};
+			if (parsed?.review === true) this.#pendingClearReview = true;
+			if (parsed?.fastHelper === true) this.#pendingClearFastHelper = true;
+		} catch {
+			// Best-effort load.
+		}
+	}
+
+	#savePendingRoleClearMarker(): void {
+		const marker = this.#pendingClearMarkerPath();
+		if (!marker) return;
+		try {
+			if (!this.#pendingClearReview && !this.#pendingClearFastHelper) {
+				if (fs.existsSync(marker)) fs.unlinkSync(marker);
+				return;
+			}
+			fs.mkdirSync(path.dirname(marker), { recursive: true });
+			fs.writeFileSync(
+				marker,
+				JSON.stringify({
+					review: this.#pendingClearReview,
+					fastHelper: this.#pendingClearFastHelper,
+				}),
+				{ mode: 0o600 },
+			);
+		} catch {
+			// Best-effort persistence.
+		}
 	}
 
 	get synced(): boolean {
@@ -195,11 +239,44 @@ export class AccountsCoreBridge {
 
 		const reviewEntry = roleEntryFor(this.#orchestration.review);
 		const fastHelperEntry = roleEntryFor(this.#orchestration.fastHelper);
-		if (!reviewEntry && !fastHelperEntry && !clearReview && !clearFastHelper) {
+
+		// R7 P2-15: Also reconcile orchestration-owned entries (`reviewAccountId`/`smolAccountId`)
+		// across Main restarts so a role whose clear failed before restart NEVER revives, while
+		// still preserving hand-written legacy `momo-roles.json` entries (which have no `*AccountId`).
+		let fileHasOwnedReview = false;
+		let fileHasOwnedFastHelper = false;
+		if ((!hasReview && !clearReview) || (!hasFastHelper && !clearFastHelper)) {
+			try {
+				if (fs.existsSync(this.#momoRolesFile)) {
+					const existing = JSON.parse(fs.readFileSync(this.#momoRolesFile, "utf8")) as Record<string, unknown>;
+					if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+						fileHasOwnedReview =
+							typeof existing.reviewAccountId === "string" && existing.reviewAccountId.length > 0;
+						fileHasOwnedFastHelper =
+							typeof existing.smolAccountId === "string" && existing.smolAccountId.length > 0;
+					}
+				}
+			} catch {
+				// Best-effort probe; pending-clear marker on disk still covers restart durability.
+			}
+		}
+		if (!hasReview && fileHasOwnedReview) this.#pendingClearReview = true;
+		if (!hasFastHelper && fileHasOwnedFastHelper) this.#pendingClearFastHelper = true;
+		const effectiveClearReview = this.#pendingClearReview && !hasReview;
+		const effectiveClearFastHelper = this.#pendingClearFastHelper && !hasFastHelper;
+
+		if (!reviewEntry && !fastHelperEntry && !effectiveClearReview && !effectiveClearFastHelper) {
 			// R6 P2-13: Never wipe pending clear retry flags on an unrelated `accounts.changed` event!
 			if (!this.#pendingClearReview) this.#hadExplicitReview = hasReview;
 			if (!this.#pendingClearFastHelper) this.#hadExplicitFastHelper = hasFastHelper;
+			this.#savePendingRoleClearMarker();
 			return;
+		}
+
+		// Persist pending-clear marker BEFORE attempting `momo-roles.json` write so a crash/restart
+		// during a write failure still retries clearing on the next boot!
+		if (effectiveClearReview || effectiveClearFastHelper) {
+			this.#savePendingRoleClearMarker();
 		}
 
 		try {
@@ -217,7 +294,7 @@ export class AccountsCoreBridge {
 					current.reviewAccountId = reviewEntry.accountId;
 					dirty = true;
 				}
-			} else if (clearReview && ("review" in current || "reviewAccountId" in current)) {
+			} else if (effectiveClearReview && ("review" in current || "reviewAccountId" in current)) {
 				delete current.review;
 				delete current.reviewAccountId;
 				dirty = true;
@@ -228,7 +305,7 @@ export class AccountsCoreBridge {
 					current.smolAccountId = fastHelperEntry.accountId;
 					dirty = true;
 				}
-			} else if (clearFastHelper && ("smol" in current || "smolAccountId" in current)) {
+			} else if (effectiveClearFastHelper && ("smol" in current || "smolAccountId" in current)) {
 				delete current.smol;
 				delete current.smolAccountId;
 				dirty = true;
@@ -237,13 +314,14 @@ export class AccountsCoreBridge {
 				fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
 				fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
 			}
-			// R5/R6 P2-12 & P2-13: Clear retry flags ONLY AFTER writing `momo-roles.json` succeeds!
+			// R5/R6/R7 P2-12/P2-13/P2-15: Clear retry flags + disk marker ONLY AFTER writing `momo-roles.json` succeeds!
 			this.#hadExplicitReview = hasReview;
 			this.#hadExplicitFastHelper = hasFastHelper;
 			this.#pendingClearReview = false;
 			this.#pendingClearFastHelper = false;
+			this.#savePendingRoleClearMarker();
 		} catch {
-			// Best-effort sync; keep `#pendingClear*` / `#hadExplicit*` flags so the next sync retries.
+			// Best-effort sync; keep `#pendingClear*` flags and disk marker so the next sync or restart retries.
 		}
 	}
 
@@ -260,11 +338,13 @@ export class AccountsCoreBridge {
 				if (!Array.isArray(data?.accounts)) return;
 				const nextInstance =
 					typeof data.coreInstanceId === "string" && data.coreInstanceId ? data.coreInstanceId : undefined;
-				const isNewCoreInstance = Boolean(
-					nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+				// R7 P2-14: Track accounts vs orchestration coreInstanceId independently so an
+				// early orchestration event from a restarted core never blocks accounts from resetting!
+				const isNewAccountsInstance = Boolean(
+					nextInstance && this.#accountsCoreInstanceId && nextInstance !== this.#accountsCoreInstanceId,
 				);
 				const nextRev = typeof data.revision === "number" ? data.revision : this.#accountsRevision;
-				const isStale = this.#synced && !isNewCoreInstance && nextRev < this.#accountsRevision;
+				const isStale = this.#synced && !isNewAccountsInstance && nextRev < this.#accountsRevision;
 				// Item 10: Always invalidate active tabs for removed/disabled accounts EVEN IF an
 				// event arrives out-of-order so live sidecars never keep running on stale credentials!
 				if (typeof data.removedAccountId === "string" && data.removedAccountId) {
@@ -278,7 +358,7 @@ export class AccountsCoreBridge {
 				}
 				// Monotonic revision guard: ignore stale out-of-order snapshots for mirror state.
 				if (isStale) return;
-				if (nextInstance) this.#coreInstanceId = nextInstance;
+				if (nextInstance) this.#accountsCoreInstanceId = nextInstance;
 				this.#accounts = data.accounts;
 				this.#accountsRevision = nextRev;
 				this.#lastLiveAccountsEpoch = this.#coreEpoch;
@@ -292,13 +372,13 @@ export class AccountsCoreBridge {
 				if (!data?.config || typeof data.config !== "object") return;
 				const nextInstance =
 					typeof data.coreInstanceId === "string" && data.coreInstanceId ? data.coreInstanceId : undefined;
-				const isNewCoreInstance = Boolean(
-					nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+				const isNewOrchInstance = Boolean(
+					nextInstance && this.#orchestrationCoreInstanceId && nextInstance !== this.#orchestrationCoreInstanceId,
 				);
 				const nextRev = typeof data.revision === "number" ? data.revision : this.#orchestrationRevision;
 				// Monotonic revision guard: ignore stale out-of-order snapshots.
-				if (this.#synced && !isNewCoreInstance && nextRev < this.#orchestrationRevision) return;
-				if (nextInstance) this.#coreInstanceId = nextInstance;
+				if (this.#synced && !isNewOrchInstance && nextRev < this.#orchestrationRevision) return;
+				if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
 				this.#orchestration = data.config;
 				this.#orchestrationRevision = nextRev;
 				this.#lastLiveOrchestrationEpoch = this.#coreEpoch;
@@ -308,9 +388,9 @@ export class AccountsCoreBridge {
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
 			}),
 			coreClient.on("ready", () => {
-				// R5/R6 P1-10 & P2-12: Re-subscribe with a fresh epoch; if Rust Core respawned with
-				// a NEW `coreInstanceId`, `syncFromCore` resets stale high revisions cleanly (e.g.
-				// fresh `rev 0`), while same-instance delayed subscribe responses remain strictly monotonic!
+				// R5/R6/R7 P1-10 & P2-12/P2-14: Re-subscribe with a fresh epoch; if Rust Core respawned with
+				// a NEW `coreInstanceId`, `syncFromCore` resets stale high revisions independently for both
+				// accounts and orchestration while same-instance delayed subscribe responses remain monotonic!
 				const nextEpoch = ++this.#coreEpoch;
 				void this.syncFromCore(coreClient, false, nextEpoch);
 			}),
@@ -338,25 +418,29 @@ export class AccountsCoreBridge {
 			if (epoch < this.#coreEpoch) return;
 			const nextInstance =
 				typeof result?.coreInstanceId === "string" && result.coreInstanceId ? result.coreInstanceId : undefined;
-			const isNewCoreInstance = Boolean(
-				nextInstance && this.#coreInstanceId && nextInstance !== this.#coreInstanceId,
+			const isNewAccountsInstance = Boolean(
+				nextInstance && this.#accountsCoreInstanceId && nextInstance !== this.#accountsCoreInstanceId,
 			);
-			if (nextInstance) this.#coreInstanceId = nextInstance;
+			const isNewOrchInstance = Boolean(
+				nextInstance && this.#orchestrationCoreInstanceId && nextInstance !== this.#orchestrationCoreInstanceId,
+			);
 
 			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
 				const nextRev = result.accounts.revision ?? 0;
-				const canReset = (allowRevisionReset || isNewCoreInstance) && this.#lastLiveAccountsEpoch !== epoch;
+				const canReset = (allowRevisionReset || isNewAccountsInstance) && this.#lastLiveAccountsEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
 					this.#accountsRevision = nextRev;
+					if (nextInstance) this.#accountsCoreInstanceId = nextInstance;
 				}
 			}
 			if (result?.orchestration?.config) {
 				const nextRev = result.orchestration.revision ?? 0;
-				const canReset = (allowRevisionReset || isNewCoreInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
+				const canReset = (allowRevisionReset || isNewOrchInstance) && this.#lastLiveOrchestrationEpoch !== epoch;
 				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
 					this.#orchestrationRevision = nextRev;
+					if (nextInstance) this.#orchestrationCoreInstanceId = nextInstance;
 				}
 			}
 			this.#accountsError = result?.accountsError ?? null;

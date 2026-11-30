@@ -153,7 +153,12 @@ import {
 	tablessWorktreeBridge,
 } from "./local/git/worktree";
 import { renameStoredSession } from "./local/session-files";
-import { setOmpModelsCatalogAccountResolver, setOmpModelsCatalogObserver } from "./local/settings";
+import {
+	setOmpAccountSwitchHandler,
+	setOmpModelsCatalogAccountResolver,
+	setOmpModelsCatalogAllAccountsProvider,
+	setOmpModelsCatalogObserver,
+} from "./local/settings";
 import { LocalEngines, localEngineSettings } from "./local-engines";
 import { LogWatcher } from "./log-watcher";
 import { MacPermissions } from "./mac-permissions";
@@ -1132,14 +1137,55 @@ const appStartup = app.whenReady().then(async () => {
 	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
 	});
-	// Item 3 & R6 P1-9: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped
-	// to the originating `accountId`, and stamp host account metadata (`accountId`, `accountLabel`)
-	// onto served OMP catalog rows so remote pickers distinguish multi-account host models cleanly.
+	// Item 3 & R6/R7 P1-9: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped
+	// to the originating `accountId`, stamp host account metadata (`accountId`, `accountLabel`) onto
+	// served OMP catalog rows, merge all enabled host accounts into `get_providers`, and route remote
+	// cross-account `set_model` switches through the host's account switch path.
 	setOmpModelsCatalogAccountResolver(accountId => {
 		const acct = accountId
 			? accountsBridge.getAccount(accountId)
 			: accountsBridge.list().accounts.find(a => a.enabled && a.backend.kind === "omp");
 		return acct ? { id: acct.id, label: acct.label } : undefined;
+	});
+	setOmpModelsCatalogAllAccountsProvider(() => accountsBridge.list().accounts);
+	setOmpAccountSwitchHandler(async ({ tabId, accountId, provider, modelId, subProvider, applyAccountSelection }) => {
+		const resolved = accountsBridge.resolveAccountSelection({
+			accountId,
+			modelId,
+			subProvider: subProvider ?? provider ?? null,
+		});
+		if (!resolved) {
+			throw new Error(`Account '${accountId}' is not available or disabled`);
+		}
+		if (tabId) {
+			const ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId));
+			if (ownerWin) {
+				const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
+					accountId: resolved.accountId,
+					backend: resolved.backend,
+					modelId: resolved.modelId,
+					subProvider: resolved.subProvider,
+				});
+				if (!recorded) {
+					throw new Error("Tab is busy or unavailable for account switch");
+				}
+			}
+		}
+		applyAccountSelection?.({
+			accountId: resolved.accountId,
+			backend: resolved.backend,
+			model: resolved.modelSpec,
+			subProvider: resolved.subProvider,
+			env: resolved.env,
+		});
+		return {
+			model: {
+				id: resolved.modelId,
+				provider: resolved.provider,
+				accountId: resolved.accountId,
+			},
+			accountId: resolved.accountId,
+		};
 	});
 	setOmpModelsCatalogObserver((models, accountId) => {
 		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {

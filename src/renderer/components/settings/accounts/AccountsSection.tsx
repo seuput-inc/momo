@@ -17,8 +17,9 @@ import {
 	type RegisteredAccount,
 } from "../../../../shared/accounts";
 import { useT } from "../../../lib/i18n";
-import { hasAccountsApi, useAccountsStore } from "../../../stores/accounts";
-import { useOrchestrationStore } from "../../../stores/orchestration";
+import * as accountOps from "../../../stores/account-ops";
+import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
+import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
 import { toast, toastError } from "../../../stores/toast";
 import { Banner, Button, Card, EmptyState, SkeletonRows } from "../../common";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
@@ -26,6 +27,9 @@ import { ProvidersSection } from "../providers/ProvidersSection";
 import { SettingsSection } from "../SettingsLayout";
 import { AccountCard } from "./AccountCard";
 import { AddAccountModal } from "./AddAccountModal";
+
+registerAccountOps(accountOps);
+registerOrchestrationOps(accountOps);
 
 const KIND_TITLE_KEY = {
 	provider_cli: "accounts.kind.providerCli",

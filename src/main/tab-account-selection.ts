@@ -44,10 +44,42 @@ function isTabRunning(sidecarPool: TabSelectionPool, tabId: string): boolean {
 	return false;
 }
 
+/** R7 P1-1: Per-tab serialization queues + monotonic epochs prevent racing windows from interleaving or rolling back a newer selection. */
+const tabSelectionQueues = new Map<string, Promise<unknown>>();
+const tabSelectionEpochs = new Map<string, number>();
+
+/** R7 P2-12: Normalize OMP model IDs without ever stripping `openrouter/*` raw model IDs (e.g. `openrouter/auto`). */
+function normalizeOmpModelId(
+	rawModelId: string,
+	explicitSubProvider: string | null,
+): { modelId: string; subProvider: string | null; modelSpec: string } {
+	let modelId = rawModelId.trim();
+	let subProvider = explicitSubProvider;
+	if (modelId.includes("/")) {
+		const slashIdx = modelId.indexOf("/");
+		const prefix = modelId.slice(0, slashIdx).trim();
+		const rest = modelId.slice(slashIdx + 1).trim();
+		const lowerPrefix = prefix.toLowerCase();
+		const isOpenRouterPrefix = lowerPrefix === "openrouter" || lowerPrefix === "open_router";
+		if (prefix && rest) {
+			if (isOpenRouterPrefix) {
+				// Preserve `openrouter/auto` (and `openrouter/free`, etc.) intact as the raw modelId.
+				subProvider = subProvider ?? prefix;
+			} else if (!subProvider || subProvider.toLowerCase() === lowerPrefix) {
+				modelId = rest;
+				subProvider = subProvider ?? prefix;
+			}
+		}
+	}
+	const alreadyPrefixed = Boolean(subProvider) && modelId.toLowerCase().startsWith(`${subProvider?.toLowerCase()}/`);
+	const modelSpec = subProvider && modelId !== "@default" && !alreadyPrefixed ? `${subProvider}/${modelId}` : modelId;
+	return { modelId, subProvider, modelSpec };
+}
+
 /**
  * Applies a Rust-validated `(tabId, accountId, backend, modelId, subProvider, isolatedEnv)`
- * selection onto the target window's tab in `SidecarPool`, enforcing window ownership and
- * active-turn busy guards before mutating the sidecar.
+ * selection onto the target window's tab in `SidecarPool`, enforcing window ownership,
+ * per-tab serialization, and active-turn busy guards before mutating the sidecar.
  */
 export async function applyTabAccountSelection(
 	caller: Pick<IpcCaller, "win">,
@@ -72,9 +104,37 @@ export async function applyTabAccountSelection(
 	) {
 		return { ok: false, error: "Invalid tab selection request" };
 	}
+	const tabId = request.tabId;
+	const prev = tabSelectionQueues.get(tabId) ?? Promise.resolve();
+	const run = prev.catch(() => undefined).then(() => applyTabAccountSelectionInner(caller, request, deps));
+	tabSelectionQueues.set(tabId, run);
+	try {
+		return await run;
+	} finally {
+		if (tabSelectionQueues.get(tabId) === run) {
+			tabSelectionQueues.delete(tabId);
+		}
+	}
+}
+
+async function applyTabAccountSelectionInner(
+	caller: Pick<IpcCaller, "win">,
+	request: TabPortSelectionPayload,
+	deps: {
+		sidecarPool: TabSelectionPool;
+		resolveAccountSelection?: (ref: {
+			accountId: string;
+			modelId?: string;
+			subProvider?: string | null;
+		}) => ResolvedAccountSelection | undefined;
+	},
+): Promise<AccountsTabSelectionResponse> {
 	if (!caller.win) {
 		return { ok: false, error: "No active window for tab selection" };
 	}
+
+	const myEpoch = (tabSelectionEpochs.get(request.tabId) ?? 0) + 1;
+	tabSelectionEpochs.set(request.tabId, myEpoch);
 
 	const { sidecarPool } = deps;
 	const sidecar = sidecarPool.sidecarForTab(caller.win, request.tabId);
@@ -95,33 +155,24 @@ export async function applyTabAccountSelection(
 			(rawSub.toLowerCase() === "open_router" || rawSub.toLowerCase() === "openrouter");
 		let subProvider = rawSub && !isOpenRouterSelf ? rawSub : null;
 		let normalizedModelId = request.modelId.trim();
-		// R5 P1-4: Strip `<prefix>/` ONLY when `prefix` matches the explicit `subProvider` (or when
-		// `subProvider` was omitted). When `subProvider` is e.g. `"openrouter"` and `modelId` is
-		// `"anthropic/claude-sonnet-4-6"`, preserve BOTH `subProvider` AND the full `modelId`!
-		if (parsedBackend.kind === "omp" && normalizedModelId.includes("/")) {
-			const slashIdx = normalizedModelId.indexOf("/");
-			const prefix = normalizedModelId.slice(0, slashIdx).trim();
-			const rest = normalizedModelId.slice(slashIdx + 1).trim();
-			if (prefix && rest && (!subProvider || subProvider.toLowerCase() === prefix.toLowerCase())) {
-				normalizedModelId = rest;
-				subProvider = subProvider ?? prefix;
-			}
+		let modelSpec = normalizedModelId;
+		if (parsedBackend.kind === "omp") {
+			const norm = normalizeOmpModelId(normalizedModelId, subProvider);
+			normalizedModelId = norm.modelId;
+			subProvider = norm.subProvider;
+			modelSpec = norm.modelSpec;
 		}
 		// R5 P2-11: Resolve legacy `@default` to a concrete account model upfront when available.
 		if (parsedBackend.kind === "omp" && normalizedModelId === "@default" && deps.resolveAccountSelection) {
 			const fallback = deps.resolveAccountSelection({ accountId: request.accountId });
 			if (fallback && fallback.modelId !== "@default") {
-				normalizedModelId = fallback.modelId;
-				subProvider = fallback.subProvider;
+				const norm = normalizeOmpModelId(fallback.modelId, fallback.subProvider);
+				normalizedModelId = norm.modelId;
+				subProvider = norm.subProvider;
+				modelSpec = norm.modelSpec;
 			}
 		}
 		const provider = subProvider ?? (parsedBackend.kind === "omp" ? "omp" : parsedBackend.provider);
-		const alreadyPrefixed =
-			Boolean(subProvider) && normalizedModelId.toLowerCase().startsWith(`${subProvider?.toLowerCase()}/`);
-		const modelSpec =
-			parsedBackend.kind === "omp" && subProvider && normalizedModelId !== "@default" && !alreadyPrefixed
-				? `${subProvider}/${normalizedModelId}`
-				: normalizedModelId;
 		resolved = {
 			accountId: request.accountId,
 			backend: parsedBackend,
@@ -137,20 +188,15 @@ export async function applyTabAccountSelection(
 			modelId: request.modelId === "@default" ? undefined : request.modelId,
 			subProvider: request.subProvider ?? null,
 		});
-		if (resolved && resolved.backend.kind === "omp" && resolved.modelId.includes("/")) {
-			const slashIdx = resolved.modelId.indexOf("/");
-			const prefix = resolved.modelId.slice(0, slashIdx).trim();
-			const rest = resolved.modelId.slice(slashIdx + 1).trim();
-			if (prefix && rest && (!resolved.subProvider || resolved.subProvider.toLowerCase() === prefix.toLowerCase())) {
-				const subProvider = resolved.subProvider ?? prefix;
-				resolved = {
-					...resolved,
-					modelId: rest,
-					subProvider,
-					provider: subProvider,
-					modelSpec: `${subProvider}/${rest}`,
-				};
-			}
+		if (resolved && resolved.backend.kind === "omp") {
+			const norm = normalizeOmpModelId(resolved.modelId, resolved.subProvider);
+			resolved = {
+				...resolved,
+				modelId: norm.modelId,
+				subProvider: norm.subProvider,
+				provider: norm.subProvider ?? resolved.provider,
+				modelSpec: norm.modelSpec,
+			};
 		}
 	}
 
@@ -169,15 +215,11 @@ export async function applyTabAccountSelection(
 
 	const win = caller.win;
 	const rollbackPool = () => {
+		// R7 P1-1: Never roll back if a newer selection epoch has already started/committed for this tab!
+		if (tabSelectionEpochs.get(request.tabId) !== myEpoch) return;
 		if (!sidecarPool.recordTabSelection || !prevAccountId || !prevBackend || !prevModel) return;
-		let restoreModelId = prevModel;
-		if (
-			prevBackend.kind === "omp" &&
-			prevSubProvider &&
-			restoreModelId.toLowerCase().startsWith(`${prevSubProvider.toLowerCase()}/`)
-		) {
-			restoreModelId = restoreModelId.slice(prevSubProvider.length + 1);
-		}
+		const restoreModelId =
+			prevBackend.kind === "omp" ? normalizeOmpModelId(prevModel, prevSubProvider).modelId : prevModel;
 		sidecarPool.recordTabSelection(win, request.tabId, {
 			accountId: prevAccountId,
 			backend: prevBackend,

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
 	CommandOutputFrame,
 	PromptResultFrame,
@@ -11,11 +11,40 @@ import type {
 	SidecarStatusPayload,
 } from "../shared/rpc-types";
 import { AGENT_CONTROL_DEFINITIONS } from "./agent-control/tools";
+import { core } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { PrefsStore } from "./prefs-store";
-import { type SidecarFailureReport, SidecarManager, type SlowStartReport } from "./sidecar";
+import { type SidecarFailureReport, SidecarManager, type SidecarOptions, type SlowStartReport } from "./sidecar";
 import { ANSWERS_COMMANDS, ompRuns, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
 import type { TurnFixture, TurnPageRequest } from "./test-turn-edits-omp";
+
+/** Temporary isolated OMP account registered in Rust Core for live sidecar lifecycle tests. */
+let testAccountsDir = "";
+let testOmpAccountId = "";
+
+beforeAll(async () => {
+	testAccountsDir = await fs.mkdtemp(path.join(os.tmpdir(), "momo-sidecar-test-accounts-"));
+	await core().call("accounts.subscribe", { userData: testAccountsDir });
+	const added = await core().call<{ ok: boolean; account?: { id: string } }>("accounts.addOmp", {
+		label: "Sidecar Test OMP",
+		mode: "isolated",
+	});
+	if (!added.result?.ok || !added.result.account?.id) {
+		throw new Error("Failed to register temporary OMP account for sidecar.test.ts");
+	}
+	testOmpAccountId = added.result.account.id;
+});
+
+afterAll(async () => {
+	if (testAccountsDir) {
+		await fs.rm(testAccountsDir, RM_TEMP).catch(() => undefined);
+	}
+});
+
+/** Creates a SidecarManager bound to the temporary test OMP account (explicit-account-binding compliant). */
+function createSidecar(options: SidecarOptions): SidecarManager {
+	return new SidecarManager({ accountId: testOmpAccountId, ...options });
+}
 
 /** The stop's grace in the core (`tuning.stopGraceMs`): the core's clock cannot be moved, so a short one is waited out. */
 const STOP_GRACE_MS = 1_000;
@@ -63,7 +92,7 @@ describe("get_turn_edits through a live sidecar", () => {
 		const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-turn-")));
 		const source = new URL("./test-turn-edits-omp.ts", import.meta.url).href;
 		const bin = await writeFakeOmp(cwd, `import ${JSON.stringify(source)};`);
-		const sidecar = new SidecarManager({ cwd, omp: ompAt(bin), bridgeDir: cwd, fresh: true });
+		const sidecar = createSidecar({ cwd, omp: ompAt(bin), bridgeDir: cwd, fresh: true });
 		onTestFinished(async () => {
 			sidecar.dispose();
 			await sidecar.whenExited();
@@ -216,7 +245,7 @@ describe("SidecarManager", () => {
 		);
 		await fs.writeFile(sessionPath, "");
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 		try {
 			const firstReady = waitForReady(sidecar);
 			sidecar.start();
@@ -248,7 +277,7 @@ describe("SidecarManager", () => {
 			});
 			console.log(JSON.stringify({type: "ready", supportedProtocolVersions: [1]}));`,
 		);
-		const sc = new SidecarManager({ omp: ompAt(bin), cwd: dir });
+		const sc = createSidecar({ omp: ompAt(bin), cwd: dir });
 		try {
 			const ready = waitForReady(sc);
 			sc.start();
@@ -279,7 +308,7 @@ describe("SidecarManager", () => {
 				`import * as fs from "node:fs";\nimport { createInterface } from "node:readline";\nconst commands: unknown[] = [];\nconst rl = createInterface({ input: process.stdin });\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 2, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576, maxReassembledFrameBytes: 67108864 }) + "\\n");\nrl.on("line", line => {\n\tconst command = JSON.parse(line) as { id?: string; type: string; events?: string[] | null };\n\tcommands.push(command);\n\tfs.writeFileSync(${JSON.stringify(commandLog)}, JSON.stringify(commands));\n\tprocess.stdout.write(JSON.stringify({ type: "response", id: command.id, command: command.type, success: true, data: {} }) + "\\n");\n});\n`,
 			);
 
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, hostTools: () => hostTools });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, hostTools: () => hostTools });
 			try {
 				const ready = waitForReady(sidecar);
 				sidecar.start();
@@ -334,7 +363,7 @@ describe("SidecarManager", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, kind: "chat" });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, kind: "chat" });
 		try {
 			const ready = waitForReady(sidecar);
 			sidecar.start();
@@ -359,7 +388,7 @@ describe("SidecarManager", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, fresh: true, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, fresh: true, bridgeDir: tempDir });
 		try {
 			const ready = waitForReady(sidecar);
 			sidecar.start();
@@ -397,7 +426,7 @@ describe("SidecarManager", () => {
 		);
 
 		// Not `fresh`: a restored tab or an omp restart, whose session got its path before stock wrote the file.
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		try {
 			const ready = waitForReady(sidecar);
 			sidecar.restart(undefined, path.join(tempDir, "never-written.jsonl"));
@@ -433,7 +462,7 @@ describe("SidecarManager", () => {
 			letGo = resolve;
 		});
 		const waited: string[] = [];
-		const sidecar = new SidecarManager({
+		const sidecar = createSidecar({
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			sessionFree: async file => {
@@ -467,7 +496,7 @@ describe("SidecarManager", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		let held = true;
-		const sidecar = new SidecarManager({
+		const sidecar = createSidecar({
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			sessionFree: async () => {
@@ -508,7 +537,7 @@ describe("SidecarManager", () => {
 			`process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "prompt_result", id: "local-command", agentInvoked: false }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "session_settled" }) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "command_output", text: "Enabled models" }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 		const received = Promise.withResolvers<CommandOutputFrame>();
 		sidecar.once("commandOutput", frame => received.resolve(frame as CommandOutputFrame));
 		const promptResult = Promise.withResolvers<PromptResultFrame>();
@@ -576,7 +605,7 @@ describe("SidecarManager", () => {
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const frames: Array<{ type: string; messages?: Array<{ entryId?: string }> }> = [];
 		sidecar.on("frame", frame => frames.push(frame));
 		// What listeners hear: agent events leave in batches, the run's settle frames on their own. A tab's status follows
@@ -685,7 +714,7 @@ describe("SidecarManager", () => {
 			'process.stdin.on("end", () => process.exit(0));',
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const titles: unknown[] = [];
 		sidecar.on("sessionInfoUpdate", frame => titles.push(frame));
 		try {
@@ -731,7 +760,7 @@ describe("SidecarManager", () => {
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const order: string[] = [];
 		sidecar.on("events", (events: Array<{ type: string }>) => {
 			for (const event of events) order.push(event.type);
@@ -782,7 +811,7 @@ describe("SidecarManager", () => {
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const events: unknown[] = [];
 		sidecar.on("events", (batch: unknown[]) => events.push(...batch));
 		try {
@@ -836,7 +865,7 @@ describe("SidecarManager", () => {
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const order: string[] = [];
 		sidecar.on("events", (events: Array<{ type: string; messages?: Array<{ entryId?: string }> }>) => {
 			for (const event of events)
@@ -912,7 +941,7 @@ describe("SidecarManager", () => {
 		].join("\n");
 		const binaryPath = await writeFakeOmp(tempDir, script);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bridgeDir: tempDir });
 		const ends: Array<Array<{ entryId?: string }>> = [];
 		sidecar.on("frame", (frame: { type: string; messages?: Array<{ entryId?: string }> }) => {
 			if (frame.type === "agent_end") ends.push(frame.messages ?? []);
@@ -949,7 +978,7 @@ describe("SidecarManager", () => {
 		);
 		// The app's prefs store, kept in tempDir: never the developer's own prefs.json.
 		const prefs = new PrefsStore<Record<string, unknown>>(path.join(tempDir, "prefs", "prefs.json"));
-		const sidecar = new SidecarManager({
+		const sidecar = createSidecar({
 			omp: ompAt(binaryPath),
 			cwd: workspaceCwd,
 			launchFlags: cwd => prefs.launchFlags(cwd),
@@ -1001,7 +1030,7 @@ describe("SidecarManager", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(logPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 		try {
 			// Same-cwd adoption is a no-op; a new cwd moves the reported cwd.
 			expect(sidecar.adoptCwd(tempDir)).toBe(false);
@@ -1034,7 +1063,7 @@ describe("SidecarManager", () => {
 		);
 
 		const statuses: SidecarStatusPayload[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			sidecar.start();
@@ -1063,7 +1092,7 @@ describe("SidecarManager", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.appendFile(${JSON.stringify(pidPath)}, String(process.pid) + "\\n");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 
-		const sidecar = new SidecarManager({
+		const sidecar = createSidecar({
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			proxyEnv: async () => {
@@ -1099,7 +1128,7 @@ describe("SidecarManager", () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-noomp-"));
 		const statuses: SidecarStatusPayload[] = [];
 		const error = "omp 18.0.0 is too old; this GUI needs omp 18.6.0 or newer. Run `omp update`, then relaunch.";
-		const sidecar = new SidecarManager({ omp: async () => ({ ok: false, error }), cwd: tempDir });
+		const sidecar = createSidecar({ omp: async () => ({ ok: false, error }), cwd: tempDir });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			sidecar.start();
@@ -1134,7 +1163,7 @@ describe("SidecarManager", () => {
 
 		const reportFailure = vi.fn();
 		const statuses: SidecarStatusPayload[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			const firstReady = waitForReady(sidecar);
@@ -1166,7 +1195,7 @@ describe("SidecarManager", () => {
 		);
 
 		const statuses: SidecarStatusPayload[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			sidecar.start();
@@ -1215,7 +1244,7 @@ describe("SidecarManager", () => {
 			const reportFailure = vi.fn();
 			const bootModel = vi.fn(async () => "catalog/model-a");
 			const statuses: SidecarStatusPayload[] = [];
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure, bootModel });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure, bootModel });
 			sidecar.on("status", payload => statuses.push(payload));
 			const launches = async () =>
 				(await fs.readFile(logPath, "utf8"))
@@ -1273,7 +1302,7 @@ describe("SidecarManager", () => {
 
 			const bootModel = vi.fn(async () => "catalog/model-a");
 			const statuses: SidecarStatusPayload[] = [];
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bootModel });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bootModel });
 			sidecar.on("status", payload => statuses.push(payload));
 			try {
 				const ready = waitForReady(sidecar);
@@ -1298,7 +1327,7 @@ describe("SidecarManager", () => {
 
 		const bootModel = vi.fn(async () => "catalog/model-a");
 		const statuses: SidecarStatusPayload[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, bootModel });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, bootModel });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			sidecar.start();
@@ -1322,7 +1351,7 @@ describe("SidecarManager", () => {
 
 		const reportFailure = vi.fn();
 		const statuses: SidecarStatusPayload[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, reportFailure });
 		sidecar.on("status", payload => statuses.push(payload));
 		try {
 			sidecar.start();
@@ -1356,7 +1385,7 @@ describe("SidecarManager", () => {
 				tempDir,
 				`import * as fs from "node:fs";\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\nfs.closeSync(0);\nsetInterval(() => {}, 1000);\n`,
 			);
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 			const uncaught: unknown[] = [];
 			const onUncaught = (error: unknown) => uncaught.push(error);
 			process.on("uncaughtException", onUncaught);
@@ -1403,7 +1432,7 @@ describe("SidecarManager", () => {
 		const gateCalled = Promise.withResolvers<{ connected: boolean; cwd: string }>();
 		const gateCalls: string[] = [];
 		const statuses: SidecarStatus[] = [];
-		const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, fresh: true, bridgeDir: tempDir });
+		const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, fresh: true, bridgeDir: tempDir });
 		sidecar.on("status", ({ status }: SidecarStatusPayload) => statuses.push(status));
 		sidecar.setStartGate(async (bridge, cwd) => {
 			gateCalls.push(cwd);
@@ -1486,7 +1515,7 @@ describe("SidecarManager", () => {
 
 		it("closes stdin first and sends no SIGTERM to an omp that shuts down by itself", async () => {
 			const { tempDir, binaryPath, read } = await gracefulOmp(true);
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, gracefulStopMs: () => 60_000 });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, gracefulStopMs: () => 60_000 });
 			try {
 				const ready = waitForReady(sidecar);
 				sidecar.start();
@@ -1503,7 +1532,7 @@ describe("SidecarManager", () => {
 		it("stops an omp that ignores the closed stdin only after the grace period", async () => {
 			const { tempDir, binaryPath, read, stopped } = await gracefulOmp(false);
 			// A real, short grace period: the escalation is a timer in front of a real child's stop.
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, gracefulStopMs: () => 400 });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, gracefulStopMs: () => 400 });
 			try {
 				const ready = waitForReady(sidecar);
 				sidecar.start();
@@ -1523,7 +1552,7 @@ describe("SidecarManager", () => {
 			async () => {
 				for (const options of [{ gracefulStopMs: () => 0 }, {}]) {
 					const { tempDir, binaryPath, stopped } = await gracefulOmp(false);
-					const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, ...options });
+					const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, ...options });
 					try {
 						const ready = waitForReady(sidecar);
 						sidecar.start();
@@ -1544,7 +1573,7 @@ describe("SidecarManager", () => {
 			async () => {
 				for (const options of [{ gracefulStopMs: () => 0 }, {}]) {
 					const { tempDir, binaryPath, read, stopped, running } = await gracefulOmp(false);
-					const sidecar = new SidecarManager({
+					const sidecar = createSidecar({
 						omp: ompAt(binaryPath),
 						cwd: tempDir,
 						...options,
@@ -1581,7 +1610,7 @@ describe("SidecarManager", () => {
 				);
 				const realPath = process.env.PATH;
 				process.env.PATH = `${fakeBin}${path.delimiter}${realPath}`;
-				const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+				const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 				try {
 					const ready = waitForReady(sidecar);
 					sidecar.start();
@@ -1620,7 +1649,7 @@ describe("SidecarManager", () => {
 				);
 				const realPath = process.env.PATH;
 				process.env.PATH = `${fakeBin}${path.delimiter}${realPath}`;
-				const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+				const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 				try {
 					const ready = waitForReady(sidecar);
 					sidecar.start();
@@ -1728,7 +1757,7 @@ describe("SidecarManager", () => {
 			async () => {
 				for (const stuck of ["ignores SIGTERM", "stopped"] as const) {
 					const { tempDir, binaryPath, lines } = await loggedOmp({ onTerm: "ignore", answers: "always" });
-					const sidecar = new SidecarManager({
+					const sidecar = createSidecar({
 						omp: ompAt(binaryPath),
 						cwd: tempDir,
 						tuning: { stopGraceMs: STOP_GRACE_MS },
@@ -1763,7 +1792,7 @@ describe("SidecarManager", () => {
 
 		it("starts a replacement only once its predecessor has exited", async () => {
 			const { tempDir, binaryPath, lines } = await loggedOmp({ onTerm: "exit-late", answers: "always" });
-			const sidecar = new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir });
+			const sidecar = createSidecar({ omp: ompAt(binaryPath), cwd: tempDir });
 			try {
 				const ready = waitForReady(sidecar);
 				sidecar.start();
@@ -1787,8 +1816,8 @@ describe("SidecarManager", () => {
 			const gate = path.join(os.tmpdir(), `omp-gui-sidecar-gate-${process.pid}-${Date.now()}`);
 			const { tempDir, binaryPath, lines } = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const queue = { startsAtOnce: 2, startSlotCapMs: 60_000 };
-			const tabs = [0, 1, 2, 3].map(
-				() => new SidecarManager({ omp: ompAt(binaryPath), cwd: tempDir, startQueue: queue }),
+			const tabs = [0, 1, 2, 3].map(() =>
+				createSidecar({ omp: ompAt(binaryPath), cwd: tempDir, startQueue: queue }),
 			);
 			let starting = 0;
 			let most = 0;
@@ -1833,13 +1862,13 @@ describe("SidecarManager", () => {
 			const quick = await loggedOmp({ onTerm: "exit", answers: "always" });
 			// One start at a time, with no cap of the queue's own: only the slow bound lets the second tab start.
 			const queue = { startsAtOnce: 1, startSlotCapMs: 60_000 };
-			const late = new SidecarManager({
+			const late = createSidecar({
 				omp: ompAt(slow.binaryPath),
 				cwd: slow.tempDir,
 				startQueue: queue,
 				startSlowMs: 1_000,
 			});
-			const next = new SidecarManager({ omp: ompAt(quick.binaryPath), cwd: quick.tempDir, startQueue: queue });
+			const next = createSidecar({ omp: ompAt(quick.binaryPath), cwd: quick.tempDir, startQueue: queue });
 			const statuses: SidecarStatusPayload[] = [];
 			late.on("status", (payload: SidecarStatusPayload) => statuses.push(payload));
 			try {
@@ -1880,7 +1909,7 @@ describe("SidecarManager", () => {
 			const logLine = "14:15:30 warn model discovery failed for provider provider=llama.cpp";
 			const asked: number[] = [];
 			const reports: SlowStartReport[] = [];
-			const sidecar = new SidecarManager({
+			const sidecar = createSidecar({
 				omp: ompAt(slow.binaryPath),
 				cwd: slow.tempDir,
 				startSlowMs: 3_000,
@@ -1929,8 +1958,8 @@ describe("SidecarManager", () => {
 			const held = await loggedOmp({ onTerm: "exit", answers: { gate } });
 			const quick = await loggedOmp({ onTerm: "exit", answers: "always" });
 			const queue = { startsAtOnce: 1, startSlotCapMs: 60_000 };
-			const first = new SidecarManager({ omp: ompAt(held.binaryPath), cwd: held.tempDir, startQueue: queue });
-			const second = new SidecarManager({ omp: ompAt(quick.binaryPath), cwd: quick.tempDir, startQueue: queue });
+			const first = createSidecar({ omp: ompAt(held.binaryPath), cwd: held.tempDir, startQueue: queue });
+			const second = createSidecar({ omp: ompAt(quick.binaryPath), cwd: quick.tempDir, startQueue: queue });
 			const seen: SidecarStatusPayload[] = [];
 			second.on("status", (payload: SidecarStatusPayload) => seen.push(payload));
 			try {
@@ -1958,5 +1987,40 @@ describe("SidecarManager", () => {
 				await fs.rm(quick.tempDir, RM_TEMP);
 			}
 		}, 20_000);
+
+		it("fails closed with needs_account and spawns nothing when no accountId is bound", async () => {
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-gui-sidecar-unbound-"));
+			const omp = vi.fn(async () => ({
+				ok: true as const,
+				runtime: {
+					bin: "/never-spawned",
+					version: "18.6.1",
+					run: async () => ({ code: 0, stdout: "", stderr: "" }),
+				},
+			}));
+			const sidecar = new SidecarManager({ omp, cwd: tempDir });
+			try {
+				const errored = new Promise<SidecarStatusPayload>(resolve => {
+					const onStatus = (payload: SidecarStatusPayload) => {
+						if (payload.status === "error") {
+							sidecar.off("status", onStatus);
+							resolve(payload);
+						}
+					};
+					sidecar.on("status", onStatus);
+				});
+				sidecar.start();
+				expect(await errored).toMatchObject({
+					status: "error",
+					code: "needs_account",
+					needsAccount: true,
+				});
+				expect(omp).not.toHaveBeenCalled();
+			} finally {
+				sidecar.dispose();
+				await sidecar.whenExited();
+				await fs.rm(tempDir, RM_TEMP);
+			}
+		});
 	});
 });

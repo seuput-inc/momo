@@ -1,0 +1,262 @@
+/**
+ * Lazy-loaded Settings mutation actions for `useAccountsStore` and `useOrchestrationStore`.
+ * Consolidated into one dynamic chunk so neither store bloats the phone's first-screen JS bundle.
+ */
+
+import type {
+	AccountMutationResponse,
+	AccountsAddApiRequest,
+	AccountsAddCliCancelResponse,
+	AccountsAddCliStartRequest,
+	AccountsAddCliStartResponse,
+	AccountsAddOmpRequest,
+	AccountsCliLoginStatusResponse,
+	AccountsProbeHostResponse,
+	AccountsRemoveResponse,
+	AccountsUpdateRequest,
+	RegisteredAccount,
+} from "../../shared/accounts";
+import type {
+	AccountModelRef,
+	FallbackTrigger,
+	OrchestrationConfig,
+	OrchestrationRoleKey,
+	OrchestrationUpdateResponse,
+} from "../../shared/orchestration";
+import type { AccountsStoreState } from "./accounts";
+import type { OrchestrationStoreState } from "./orchestration";
+
+type AccountsSet = (
+	partial:
+		| Partial<AccountsStoreState>
+		| ((state: AccountsStoreState) => Partial<AccountsStoreState> | AccountsStoreState),
+) => void;
+type OrchestrationSet = (
+	partial:
+		| Partial<OrchestrationStoreState>
+		| ((state: OrchestrationStoreState) => Partial<OrchestrationStoreState> | OrchestrationStoreState),
+) => void;
+
+export interface AccountsOpCtx {
+	set: AccountsSet;
+	get: () => AccountsStoreState;
+	ensureSync: () => void;
+	pruneSelectionByTab: (
+		selectionByTab: Record<string, AccountModelRef>,
+		accounts: readonly RegisteredAccount[],
+	) => Record<string, AccountModelRef>;
+}
+
+export interface OrchestrationOpCtx {
+	set: OrchestrationSet;
+	get: () => OrchestrationStoreState;
+	ensureSync: () => void;
+}
+
+const accountsApi = () => (typeof window !== "undefined" ? window.omp?.accounts : undefined);
+const orchestrationApi = () => (typeof window !== "undefined" ? window.omp?.orchestration : undefined);
+
+export async function probeHostAction(): Promise<AccountsProbeHostResponse | null> {
+	const api = accountsApi();
+	return api ? api.probeHost() : null;
+}
+
+export async function addCliStartAction(
+	ctx: AccountsOpCtx,
+	request: AccountsAddCliStartRequest,
+): Promise<AccountsAddCliStartResponse> {
+	const api = accountsApi();
+	if (!api) return { loginId: "", status: "error", error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const response = await api.addCliStart(request);
+	if (response.account) await ctx.get().load(true);
+	return response;
+}
+
+export async function addCliCancelAction(loginId: string): Promise<AccountsAddCliCancelResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	return api.addCliCancel({ loginId });
+}
+
+export async function cliLoginStatusAction(loginId: string): Promise<AccountsCliLoginStatusResponse | null> {
+	const api = accountsApi();
+	if (!api || typeof api.cliLoginStatus !== "function") return null;
+	return api.cliLoginStatus({ loginId });
+}
+
+export async function addApiAction(
+	ctx: AccountsOpCtx,
+	request: AccountsAddApiRequest,
+): Promise<AccountMutationResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const response = await api.addApi(request);
+	if (response.ok) await ctx.get().load(true);
+	return response;
+}
+
+export async function addOmpAction(
+	ctx: AccountsOpCtx,
+	request: AccountsAddOmpRequest,
+): Promise<AccountMutationResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const response = await api.addOmp(request);
+	if (response.ok) await ctx.get().load(true);
+	return response;
+}
+
+export async function updateAccountAction(
+	ctx: AccountsOpCtx,
+	request: AccountsUpdateRequest,
+): Promise<AccountMutationResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const revBefore = ctx.get().revision;
+	const response = await api.update(request);
+	if (response.ok && response.account) {
+		const updated = response.account;
+		ctx.set(state => {
+			if (state.revision > revBefore) return state;
+			const nextAccounts = state.accounts.map(item => (item.id === updated.id ? updated : item));
+			return {
+				accounts: nextAccounts,
+				revision: state.revision + 1,
+				loaded: true,
+				selectionByTab: ctx.pruneSelectionByTab(state.selectionByTab, nextAccounts),
+			};
+		});
+	}
+	return response;
+}
+
+export async function verifyAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountMutationResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const revBefore = ctx.get().revision;
+	const response = await api.verify({ id });
+	if (response.ok && response.account) {
+		const verified = response.account;
+		ctx.set(state => {
+			if (state.revision > revBefore) return state;
+			return {
+				accounts: state.accounts.map(item => (item.id === verified.id ? verified : item)),
+				revision: state.revision + 1,
+				loaded: true,
+			};
+		});
+	}
+	return response;
+}
+
+export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promise<AccountsRemoveResponse> {
+	const api = accountsApi();
+	if (!api) return { ok: false, error: "Accounts API unavailable" };
+	ctx.ensureSync();
+	const revBefore = ctx.get().revision;
+	const response = await api.remove({ id });
+	if (response.ok) {
+		ctx.set(state => {
+			if (state.revision > revBefore) return state;
+			const nextAccounts = state.accounts.filter(item => item.id !== id);
+			return {
+				accounts: nextAccounts,
+				revision: state.revision + 1,
+				loaded: true,
+				selectionByTab: ctx.pruneSelectionByTab(state.selectionByTab, nextAccounts),
+			};
+		});
+	}
+	return response;
+}
+
+export async function saveOrchestrationAction(
+	ctx: OrchestrationOpCtx,
+	nextConfig: OrchestrationConfig,
+): Promise<OrchestrationUpdateResponse> {
+	const api = orchestrationApi();
+	if (!api) return { ok: false, error: "Orchestration API unavailable" };
+	ctx.ensureSync();
+	const expectedRevision = ctx.get().loaded ? ctx.get().revision : undefined;
+	ctx.set({ saving: true, error: null });
+	try {
+		const res = await api.update({
+			config: nextConfig,
+			...(expectedRevision !== undefined ? { expectedRevision } : {}),
+		});
+		if (res.ok && res.config) {
+			const savedConfig = res.config;
+			ctx.set(state => {
+				const nextRev = res.revision ?? state.revision + 1;
+				if (state.loaded && nextRev < state.revision) return { saving: false, error: null };
+				return { config: savedConfig, revision: nextRev, loaded: true, saving: false, error: null };
+			});
+		} else if (res.error === "revision_conflict" && res.config) {
+			ctx.get().applySnapshot({ config: res.config, revision: res.revision ?? ctx.get().revision });
+			ctx.set({
+				saving: false,
+				error: "Orchestration settings changed in another window; refreshed latest configuration.",
+			});
+		} else {
+			ctx.set({ saving: false, error: res.error ?? "Failed to update orchestration settings" });
+		}
+		return res;
+	} catch (cause) {
+		const message = cause instanceof Error ? cause.message : String(cause);
+		ctx.set({ saving: false, error: message });
+		return { ok: false, error: message };
+	}
+}
+
+export function setRoleAction(
+	ctx: OrchestrationOpCtx,
+	role: OrchestrationRoleKey,
+	ref: AccountModelRef | null,
+): Promise<OrchestrationUpdateResponse> {
+	return saveOrchestrationAction(ctx, { ...ctx.get().config, [role]: ref });
+}
+
+export function setFallbackEnabledAction(
+	ctx: OrchestrationOpCtx,
+	enabled: boolean,
+): Promise<OrchestrationUpdateResponse> {
+	const current = ctx.get().config;
+	return saveOrchestrationAction(ctx, { ...current, fallback: { ...current.fallback, enabled } });
+}
+
+export function toggleFallbackTriggerAction(
+	ctx: OrchestrationOpCtx,
+	trigger: FallbackTrigger,
+): Promise<OrchestrationUpdateResponse> {
+	const current = ctx.get().config;
+	const exists = current.fallback.triggers.includes(trigger);
+	const nextTriggers = exists
+		? current.fallback.triggers.filter(item => item !== trigger)
+		: [...current.fallback.triggers, trigger];
+	return saveOrchestrationAction(ctx, { ...current, fallback: { ...current.fallback, triggers: nextTriggers } });
+}
+
+export function setDefaultFallbackChainAction(
+	ctx: OrchestrationOpCtx,
+	chain: AccountModelRef[],
+): Promise<OrchestrationUpdateResponse> {
+	const current = ctx.get().config;
+	return saveOrchestrationAction(ctx, { ...current, fallback: { ...current.fallback, defaultChain: chain } });
+}
+
+export function setRoleFallbackChainAction(
+	ctx: OrchestrationOpCtx,
+	role: string,
+	chain: AccountModelRef[],
+): Promise<OrchestrationUpdateResponse> {
+	const current = ctx.get().config;
+	const nextRoleChains = { ...current.fallback.roleChains };
+	if (chain.length === 0) delete nextRoleChains[role];
+	else nextRoleChains[role] = chain;
+	return saveOrchestrationAction(ctx, { ...current, fallback: { ...current.fallback, roleChains: nextRoleChains } });
+}

@@ -1951,11 +1951,23 @@ impl Lane {
             return;
         }
         match result {
-            Ok(started) => {
+            Ok(mut started) => {
+                // R7 P1-8: Drop any late-completing adapter from a superseded start epoch so it
+                // can NEVER overwrite the winning active account!
+                if started.start_epoch != self.agent.current_start_epoch() {
+                    tokio::spawn(async move {
+                        let _ = started.adapter.stop(&mut started.session).await;
+                    });
+                    return;
+                }
+                self.agent.start_in_flight = false;
                 let pid = started.session.pid();
                 let capabilities = started.session.capabilities().clone();
                 let backend = started.session.backend();
-                if let Some(handle) = started.session.resume_handle().cloned() {
+                if let Some(mut handle) = started.session.resume_handle().cloned() {
+                    if let Some(acct) = &self.agent.account_id {
+                        handle.set_account_id(acct.clone());
+                    }
                     let native_id = handle.native_id.clone();
                     self.agent.resume_handle = Some(handle);
                     self.set_tab_session(Some(native_id), false);
@@ -2014,11 +2026,15 @@ impl Lane {
                         "kind": backend.kind(),
                         "pid": pid,
                         "capabilities": capabilities,
+                        "accountId": self.agent.account_id,
+                        "model": self.agent.model,
+                        "subProvider": self.agent.sub_provider,
                     }),
                 );
                 self.set_status("ready", Detail::default());
             }
             Err(fault) => {
+                self.agent.start_in_flight = false;
                 self.set_status("error", Detail::message(fault.message));
             }
         }

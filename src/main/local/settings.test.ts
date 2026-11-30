@@ -418,3 +418,73 @@ describe("history handlers", () => {
 		await expect(handlers.history_recent({ type: "history_recent", limit: "many" }, ctx)).rejects.toThrow();
 	});
 });
+
+describe("R7 P1-9: multi-account host get_providers merge and cross-account set_model", () => {
+	it("merges other enabled host accounts into get_providers and routes cross-account set_model via host switcher", async () => {
+		const { setOmpAccountSwitchHandler, setOmpModelsCatalogAccountResolver, setOmpModelsCatalogAllAccountsProvider } =
+			await import("./settings");
+		try {
+			setOmpModelsCatalogAccountResolver(id => (id === "acc_a" ? { id: "acc_a", label: "Account A" } : undefined));
+			setOmpModelsCatalogAllAccountsProvider(() => [
+				{
+					id: "acc_a",
+					label: "Account A",
+					enabled: true,
+					backend: { kind: "omp" },
+					cachedModels: [{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+				},
+				{
+					id: "acc_b",
+					label: "Account B",
+					enabled: true,
+					backend: { kind: "omp" },
+					cachedModels: [
+						{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic", subProvider: "anthropic" },
+					],
+				},
+			]);
+			const switchSpy = vi.fn(async ({ accountId, modelId }) => ({
+				model: { id: modelId, provider: "anthropic", accountId },
+				accountId,
+			}));
+			setOmpAccountSwitchHandler(switchSpy);
+
+			const send = vi.fn(async () => ({ model: { id: "claude-sonnet-4-6", provider: "anthropic" } }));
+			const request = vi.fn(async () => ({
+				providers: [{ id: "anthropic", name: "Anthropic", authenticated: true, disabled: false }],
+				models: [{ id: "claude-sonnet-4-6", name: "Sonnet", provider: "anthropic" }],
+				generation: 1,
+			}));
+			const ctx = { ...fakeCtx(send, request), accountId: "acc_a", tabId: "tab-remote-1" };
+
+			const providers = (await handlers.get_providers({ type: "get_providers" }, ctx)) as {
+				models: Array<{ id: string; accountId?: string; accountLabel?: string }>;
+			};
+			expect(providers.models).toHaveLength(2);
+			expect(providers.models[0]).toMatchObject({ accountId: "acc_a", accountLabel: "Account A" });
+			expect(providers.models[1]).toMatchObject({ accountId: "acc_b", accountLabel: "Account B" });
+
+			// Cross-account set_model routes through host switcher, NOT stock `ctx.send`!
+			const crossRes = await handlers.set_model(
+				{ type: "set_model", provider: "anthropic", modelId: "claude-sonnet-4-6", accountId: "acc_b" },
+				ctx,
+			);
+			expect(switchSpy).toHaveBeenCalledWith(
+				expect.objectContaining({ tabId: "tab-remote-1", accountId: "acc_b", modelId: "claude-sonnet-4-6" }),
+			);
+			expect(send).not.toHaveBeenCalled();
+			expect(crossRes).toMatchObject({ accountId: "acc_b" });
+
+			// Same-account set_model forwards directly to stock `ctx.send`!
+			await handlers.set_model(
+				{ type: "set_model", provider: "anthropic", modelId: "claude-sonnet-4-6", accountId: "acc_a" },
+				ctx,
+			);
+			expect(send).toHaveBeenCalledTimes(1);
+		} finally {
+			setOmpModelsCatalogAccountResolver(undefined);
+			setOmpModelsCatalogAllAccountsProvider(undefined);
+			setOmpAccountSwitchHandler(undefined);
+		}
+	});
+});

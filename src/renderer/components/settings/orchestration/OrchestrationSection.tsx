@@ -10,8 +10,9 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { hasAccountsApi, useAccountsStore } from "../../../stores/accounts";
-import { useOrchestrationStore } from "../../../stores/orchestration";
+import * as accountOps from "../../../stores/account-ops";
+import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
+import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Banner, Button, SkeletonRows } from "../../common";
@@ -23,6 +24,9 @@ import { SchemaSection } from "../SchemaField";
 import { SettingsAdvanced, SettingsSection } from "../SettingsLayout";
 import { OrchestrationFallbackCard } from "./OrchestrationFallbackCard";
 import { OrchestrationRolesCard } from "./OrchestrationRolesCard";
+
+registerAccountOps(accountOps);
+registerOrchestrationOps(accountOps);
 
 const DEFAULT_PATHS = ["defaultThinkingLevel"] as const;
 

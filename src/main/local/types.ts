@@ -38,6 +38,18 @@ export interface LocalCommandContext {
 	cwd: string;
 	/** Registered account id bound to this sidecar, when running under an isolated/registered account. */
 	accountId?: string;
+	/** Owning tab ID for this sidecar, when attached to a tab/hosted tab. */
+	tabId?: string;
+	/** Applies a resolved account/model switch onto this sidecar (used by cross-account `set_model`). */
+	applyAccountSelection?: (selection: {
+		accountId: string;
+		backend: import("../../shared/ipc-types").IpcAgentBackendId;
+		model?: string;
+		subProvider?: string | null;
+		env?: Record<string, string>;
+		reopen?: boolean;
+		preserveSession?: boolean;
+	}) => boolean;
 	/** Live session file, when the session is persisted. */
 	sessionFile?: string;
 	omp: OmpRuntime;

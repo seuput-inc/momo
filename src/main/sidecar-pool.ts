@@ -1151,6 +1151,40 @@ export class SidecarPool {
 				failure: failureOf(payload) ?? null,
 			});
 		});
+		// R7 P1-10: Keep Rust pool entry's `(accountId, backend, modelId, subProvider)` in sync
+		// when a remote native `set_model` switches accounts inside `agent_lane`!
+		sidecar.on(
+			"agentBackend",
+			(payload: {
+				backend?: IpcAgentBackendId;
+				accountId?: string | null;
+				model?: string | null;
+				subProvider?: string | null;
+			}) => {
+				const handle = this.#handles.get(tab);
+				if (
+					!handle ||
+					handle.gone ||
+					typeof payload?.accountId !== "string" ||
+					!payload.accountId ||
+					!payload.backend
+				) {
+					return;
+				}
+				try {
+					this.recordTabSelection(handle.win, tab, {
+						accountId: payload.accountId,
+						backend: payload.backend,
+						modelId: typeof payload.model === "string" && payload.model ? payload.model : "@default",
+						subProvider: typeof payload.subProvider === "string" ? payload.subProvider : null,
+						failover: true,
+						preserveResumeHandle: true,
+					});
+				} catch {
+					// Best-effort pool mirror sync.
+				}
+			},
+		);
 		// The host's reading of the turn on a re-attach (sent before its status): what the lost link hid of its start or end.
 		sidecar.on("hostRun", (reading: RunReading) => feed("hostRun", reading));
 		// A paired host deleted this session while the tab was away (`session_deleted`).
@@ -1465,7 +1499,7 @@ export class SidecarPool {
 		deferStart = false,
 		title?: string,
 		device?: string,
-		agent?: { task?: string; opener?: string },
+		agent?: { task?: string; opener?: string; role?: "defaultCoordinator" | "worker" | "review" | "fastHelper" },
 		formerIds?: string[],
 		backend?: IpcAgentBackendId,
 		resumeHandle?: unknown,
@@ -1482,6 +1516,7 @@ export class SidecarPool {
 			device,
 			task: agent?.task,
 			opener: agent?.opener,
+			...(agent?.role ? { role: agent.role } : {}),
 			formerIds,
 			...(backend ? { backend } : {}),
 			...(resumeHandle === undefined ? {} : { resumeHandle }),

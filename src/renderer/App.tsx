@@ -3,16 +3,13 @@ import type { MenuAction, RunProgressState } from "../shared/ipc-types";
 import type { WebPairingRequest } from "../shared/mobile-web";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
-import { ChangelogDialog, WhatsNewNotice } from "./components/dialogs/ChangelogDialog";
 import { ChildAsks } from "./components/dialogs/ChildAsks";
 import { ExtensionDialog } from "./components/dialogs/ExtensionDialog";
 import { TabSwitcher, useTabSwitcherStore } from "./components/dialogs/TabSwitcher";
 import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
-import { WorktreeLifecycleDialog } from "./components/dialogs/WorktreeLifecycleDialog";
 import { AppShell } from "./components/layout/AppShell";
 import { FirstRunGate } from "./components/onboarding/FirstRunGate";
 import { SetupTakeoverHost } from "./components/onboarding/SetupTakeoverHost";
-import { SshPromptDialog } from "./components/settings/SshPromptDialog";
 import { useExtensionUi } from "./hooks/use-extension-ui";
 import { useHostAppearance } from "./hooks/use-host-appearance";
 import { useIdleCompactionDraft } from "./hooks/use-idle-compaction-draft";
@@ -146,6 +143,18 @@ const QuickTerminal = lazyChunk(() =>
 // The `voice.dictate` key and dictation outside the composer: loaded once dictation is on, off the phone's first screen.
 const DictationHost = lazyChunk(() =>
 	import("./components/dictation/DictationHost").then(m => ({ default: m.DictationHost })),
+);
+const WorktreeLifecycleDialog = lazyChunk(() =>
+	import("./components/dialogs/WorktreeLifecycleDialog").then(m => ({ default: m.WorktreeLifecycleDialog })),
+);
+const SshPromptDialog = lazyChunk(() =>
+	import("./components/settings/SshPromptDialog").then(m => ({ default: m.SshPromptDialog })),
+);
+const ChangelogDialog = lazyChunk(() =>
+	import("./components/dialogs/ChangelogDialog").then(m => ({ default: m.ChangelogDialog })),
+);
+const WhatsNewNotice = lazyChunk(() =>
+	import("./components/dialogs/ChangelogDialog").then(m => ({ default: m.WhatsNewNotice })),
 );
 
 function FocusedSessionEffects() {
@@ -326,6 +335,7 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	const debugOpen = useUiStore(s => s.debugOpen);
 	const [debugMounted, setDebugMounted] = useState(false);
 	if (debugOpen && !debugMounted) setDebugMounted(true);
+	const changelogOpen = useUiStore(s => s.changelogOpen);
 	const modelSetupOpen = useUiStore(s => s.modelSetupOpen);
 	const modelRestoreOpen = useUiStore(s => s.modelRestorePrompt !== null);
 	const importDialogOpen = useUiStore(s => s.importDialogOpen);
@@ -1055,7 +1065,10 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<InlineNotice live title={t("btw.dialogLoadFailed")} tone="danger" />
 					</Modal>
 				)}
-				<WorktreeLifecycleDialog />
+				<Suspense fallback={null}>
+					<WorktreeLifecycleDialog />
+					<SshPromptDialog />
+				</Suspense>
 				<TabSwitcher />
 				{modelRestoreOpen && (
 					<Suspense fallback={null}>
@@ -1067,8 +1080,10 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<DebugConsoleDialog />
 					</Suspense>
 				) : null}
-				<ChangelogDialog />
-				<WhatsNewNotice />
+				<Suspense fallback={null}>
+					{changelogOpen && <ChangelogDialog />}
+					<WhatsNewNotice />
+				</Suspense>
 				{webRuntime() === null && (
 					<>
 						<DesktopMobileWebHost />
@@ -1091,7 +1106,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				)}
 				<WebHostUi />
 				<FileEditReporter />
-				<SshPromptDialog />
 				{benchmarkMounted ? (
 					<Suspense fallback={null}>
 						<BenchmarkDialog open={benchmarkOpen} onClose={closeBenchmark} />

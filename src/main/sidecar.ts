@@ -1000,8 +1000,14 @@ export class SidecarManager extends EventEmitter {
 			!this.#opened ||
 			((modelChanged || subProviderChanged) && this.#status !== "ready")
 		) {
+			// R7 P1-5: Never carry profile-private CLI/OMP resume handles across different accounts.
+			const canPreserveSession =
+				selection.preserveSession === true &&
+				!backendChanged &&
+				(!accountChanged || selection.backend.kind === "direct_api");
 			this.switchBackend(selection.backend, {
-				preserveSession: selection.preserveSession === true && !backendChanged,
+				preserveSession: canPreserveSession,
+				preserveAccount: true,
 			});
 			if (!this.#opened) this.start();
 			return true;
@@ -1033,8 +1039,19 @@ export class SidecarManager extends EventEmitter {
 		return true;
 	}
 
-	switchBackend(backend: IpcAgentBackendId, opts?: { preserveSession?: boolean }): void {
+	switchBackend(backend: IpcAgentBackendId, opts?: { preserveSession?: boolean; preserveAccount?: boolean }): void {
 		if (this.#disposed) return;
+		const prevBackend = this.#options.backend ?? { kind: "omp" as const };
+		const backendChanged =
+			prevBackend.kind !== backend.kind ||
+			(prevBackend.kind !== "omp" && backend.kind !== "omp" && prevBackend.provider !== backend.provider);
+		// R7 P1-2: Switching to a different backend without an explicit target account MUST clear
+		// the previous backend's accountId/subProvider/accountEnv so stale account identity never lingers.
+		if (backendChanged && !opts?.preserveAccount) {
+			this.#accountId = undefined;
+			this.#subProvider = null;
+			this.#accountEnv = undefined;
+		}
 		const wasDeferred = this.#deferUntilAccount;
 		this.#deferUntilAccount = false;
 		const wasResolving = this.#resolvingDefaultBackend;
@@ -1051,6 +1068,9 @@ export class SidecarManager extends EventEmitter {
 		this.#options = {
 			...this.#options,
 			backend,
+			...(backendChanged && !opts?.preserveAccount
+				? { accountId: undefined, subProvider: null, accountEnv: undefined, model: undefined }
+				: {}),
 			deferUntilAccount: false,
 			...(opts?.preserveSession ? {} : { resumeHandle: undefined }),
 			wslProject: hostOptions.wslProject,
@@ -1475,9 +1495,34 @@ export class SidecarManager extends EventEmitter {
 			case "agentEvent":
 				if (!this.#disposed && !this.#staleOmp(data.cmd)) this.emit("agentEvent", data);
 				return;
-			case "agentBackend":
-				if (!this.#disposed && !this.#staleOmp(data.cmd)) this.emit("agentBackend", data);
+			case "agentBackend": {
+				if (this.#disposed || this.#staleOmp(data.cmd)) return;
+				// R7 P1-10: Sync host Main's `#accountId`/`#subProvider`/`#options` whenever the
+				// Rust lane commits a backend/account switch (e.g. remote native `set_model`) so
+				// disabling or removing the new account invalidates this tab immediately!
+				const info = data as LaneEvent & {
+					backend?: IpcAgentBackendId;
+					accountId?: string | null;
+					model?: string | null;
+					subProvider?: string | null;
+				};
+				if (typeof info.accountId === "string" && info.accountId) {
+					this.#accountId = info.accountId;
+					this.#options = { ...this.#options, accountId: info.accountId };
+				}
+				if (info.backend) {
+					this.#options = { ...this.#options, backend: info.backend };
+				}
+				if (typeof info.model === "string" && info.model) {
+					this.#options = { ...this.#options, model: info.model };
+				}
+				if (info.subProvider !== undefined) {
+					this.#subProvider = info.subProvider;
+					this.#options = { ...this.#options, subProvider: info.subProvider };
+				}
+				this.emit("agentBackend", data);
 				return;
+			}
 			case "resumeHandle": {
 				if (this.#disposed || this.#staleOmp(data.cmd)) return;
 				const handle = (data as LaneEvent & { resumeHandle?: unknown }).resumeHandle;
@@ -1954,11 +1999,15 @@ export class SidecarManager extends EventEmitter {
 					"ANTHROPIC_API_KEY",
 					"ANTHROPIC_AUTH_TOKEN",
 					"ANTHROPIC_BASE_URL",
+					"ANTHROPIC_FOUNDRY_API_KEY",
+					"ANTHROPIC_OAUTH_TOKEN",
 					"OPENAI_API_KEY",
 					"OPENAI_BASE_URL",
 					"OPENAI_ORG_ID",
 					"OPENAI_PROJECT",
 					"OPENAI_API_TYPE",
+					"OPENAI_CODEX_OAUTH_TOKEN",
+					"OPEN_AI_API_KEY",
 					"AZURE_OPENAI_API_KEY",
 					"AZURE_OPENAI_ENDPOINT",
 					"AZURE_OPENAI_AD_TOKEN",
@@ -1967,54 +2016,153 @@ export class SidecarManager extends EventEmitter {
 					"GEMINI_API_KEY",
 					"GOOGLE_API_KEY",
 					"GOOGLE_APPLICATION_CREDENTIALS",
+					"GOOGLE_CLOUD_API_KEY",
 					"GOOGLE_CLOUD_PROJECT",
 					"GOOGLE_CLOUD_LOCATION",
+					"GOOGLE_VERTEX_LOCATION",
+					"GCLOUD_PROJECT",
+					"GCP_PROJECT",
+					"CLOUDSDK_AUTH_ACCESS_TOKEN",
 					"AWS_ACCESS_KEY_ID",
 					"AWS_SECRET_ACCESS_KEY",
 					"AWS_SESSION_TOKEN",
 					"AWS_PROFILE",
+					"AWS_ROLE_ARN",
+					"AWS_SDK_LOAD_CONFIG",
+					"AWS_WEB_IDENTITY_TOKEN_FILE",
+					"AWS_CONTAINER_AUTHORIZATION_TOKEN",
+					"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+					"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+					"AWS_EC2_METADATA_SERVICE_ENDPOINT",
 					"AWS_BEARER_TOKEN_BEDROCK",
 					"OPENROUTER_API_KEY",
-					"MISTRAL_API_KEY",
-					"GROQ_API_KEY",
-					"DEEPSEEK_API_KEY",
-					"XAI_API_KEY",
-					"CEREBRAS_API_KEY",
-					"TOGETHER_API_KEY",
-					"FIREWORKS_API_KEY",
-					"PERPLEXITY_API_KEY",
-					"COHERE_API_KEY",
-					"HF_TOKEN",
-					"HUGGINGFACE_API_KEY",
-					"HUGGING_FACE_HUB_TOKEN",
-					"MOONSHOT_API_KEY",
-					"ZAI_API_KEY",
-					"MINIMAX_API_KEY",
-					"DASHSCOPE_API_KEY",
-					"SILICONFLOW_API_KEY",
-					"NOVITA_API_KEY",
-					"NEBIUS_API_KEY",
-					"SAMBANOVA_API_KEY",
-					"DEEPINFRA_API_KEY",
-					"NVIDIA_API_KEY",
-					"CURSOR_ACCESS_TOKEN",
-					"CURSOR_API_KEY",
-					"OLLAMA_API_KEY",
-					"REPLICATE_API_TOKEN",
-					"VOYAGE_API_KEY",
-					"OPEN_AI_API_KEY",
-					"CLOUDFLARE_API_TOKEN",
+					"ABLITERATION_API_KEY",
+					"ABLIT_KEY",
+					"AIAND_API_KEY",
+					"AIMLAPI_API_KEY",
 					"AI_GATEWAY_API_KEY",
 					"VERCEL_AI_GATEWAY_API_KEY",
-					"CHUTES_API_KEY",
-					"VENICE_API_KEY",
-					"KIMI_API_KEY",
-					"GLM_API_KEY",
-					"BAILIAN_API_KEY",
-					"VOLCENGINE_API_KEY",
-					"ARK_API_KEY",
+					"ALIBABA_CODING_PLAN_API_KEY",
+					"ALIBABA_TOKEN_PLAN_API_KEY",
 					"ALIYUN_API_KEY",
+					"ARK_API_KEY",
+					"ARKANECLOUD_API_KEY",
+					"BAILIAN_API_KEY",
+					"BAILIAN_TOKEN_PLAN_API_KEY",
+					"BASETEN_API_KEY",
+					"BIFROST_API_KEY",
+					"BRAVE_API_KEY",
+					"CEREBRAS_API_KEY",
+					"CHARM_HYPER_API_KEY",
+					"CHUTES_API_KEY",
+					"CLINE_API_KEY",
+					"CLOUDFLARE_ACCOUNT_ID",
+					"CLOUDFLARE_AI_GATEWAY_API_KEY",
+					"CLOUDFLARE_API_TOKEN",
+					"CLOUDFLARE_AUTH_TOKEN",
+					"CLOUDFLARE_GATEWAY_ID",
+					"COHERE_API_KEY",
+					"COMMANDCODE_API_KEY",
+					"COMMAND_CODE_API_KEY",
 					"COPILOT_GITHUB_TOKEN",
+					"CORAL_API_KEY",
+					"CORALBRICKS_API_KEY",
+					"COREWEAVE_API_KEY",
+					"CURSOR_ACCESS_TOKEN",
+					"CURSOR_API_KEY",
+					"DASHSCOPE_API_KEY",
+					"DEEPINFRA_API_KEY",
+					"DEEPSEEK_API_KEY",
+					"DEVIN_API_KEY",
+					"EXA_API_KEY",
+					"FIRECRAWL_API_KEY",
+					"FIREPASS_API_KEY",
+					"FIREWORKS_API_KEY",
+					"FUGU_API_KEY",
+					"GITLAB_TOKEN",
+					"GITLAB_ACCESS_TOKEN",
+					"GLM_API_KEY",
+					"GMI_API_KEY",
+					"GROQ_API_KEY",
+					"HELMCODE_API_KEY",
+					"HF_TOKEN",
+					"HUGGINGFACE_API_KEY",
+					"HUGGINGFACE_HUB_TOKEN",
+					"HUGGING_FACE_HUB_TOKEN",
+					"HYPER_API_KEY",
+					"INCEPTION_API_KEY",
+					"JINA_API_KEY",
+					"KAGI_API_KEY",
+					"KEENABLE_API_KEY",
+					"KILO_API_KEY",
+					"KIMI_API_KEY",
+					"KIMI_CODE_GLOBAL_API_KEY",
+					"KIRO_API_KEY",
+					"LIQUID_API_KEY",
+					"LITELLM_API_KEY",
+					"LITELLM_BASE_URL",
+					"LM_STUDIO_API_KEY",
+					"META_API_KEY",
+					"MINIMAX_API_KEY",
+					"MINIMAX_CODE_API_KEY",
+					"MINIMAX_CODE_CN_API_KEY",
+					"MISTRAL_API_KEY",
+					"MODAL_PROXY_TOKEN",
+					"MODEL_API_KEY",
+					"MODULAR_API_KEY",
+					"MOONSHOT_API_KEY",
+					"NACE_API_KEY",
+					"NANO_GPT_API_KEY",
+					"NEBIUS_API_KEY",
+					"NOVITA_API_KEY",
+					"NVIDIA_API_KEY",
+					"OLLAMA_API_KEY",
+					"OLLAMA_CLOUD_API_KEY",
+					"OMP_AUTH_BROKER_TOKEN",
+					"OMP_AUTH_BROKER_URL",
+					"OPENCODE_API_KEY",
+					"OTARI_API_KEY",
+					"OTARI_BASE_URL",
+					"PERPLEXITY_API_KEY",
+					"QIANFAN_API_KEY",
+					"QWEN_OAUTH_TOKEN",
+					"QWEN_PORTAL_API_KEY",
+					"REFUSELESS_API_KEY",
+					"REPLICATE_API_TOKEN",
+					"SAKANA_API_KEY",
+					"SAMBANOVA_API_KEY",
+					"SCW_API_KEY",
+					"SCW_SECRET_KEY",
+					"SILICONFLOW_API_KEY",
+					"SILICONFLOW_CN_API_KEY",
+					"SINGULARITYAPI_DEV_API_KEY",
+					"SINGULARITYAPI_TECH_API_KEY",
+					"SNOWFLAKE_ACCOUNT",
+					"SNOWFLAKE_PAT",
+					"SOFYA_API_KEY",
+					"STEPFUN_API_KEY",
+					"SYNTHETIC_API_KEY",
+					"TAVILY_API_KEY",
+					"TINYFISH_API_KEY",
+					"TOGETHER_API_KEY",
+					"TYPESAFE_API_KEY",
+					"UMANS_AI_CODING_PLAN_API_KEY",
+					"VENICE_API_KEY",
+					"VLLM_API_KEY",
+					"VOLCENGINE_API_KEY",
+					"VOYAGE_API_KEY",
+					"WAFER_SERVERLESS_API_KEY",
+					"WANDB_API_KEY",
+					"XAI_API_KEY",
+					"XAI_OAUTH_TOKEN",
+					"XIAOMI_API_KEY",
+					"XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+					"XIAOMI_TOKEN_PLAN_CN_API_KEY",
+					"XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+					"YOLO_AUTO_API_KEY",
+					"ZAI_API_KEY",
+					"ZENMUX_API_KEY",
+					"ZHIPU_API_KEY",
 					"CLAUDE_CODE_OAUTH_TOKEN",
 					"CLAUDE_CONFIG_DIR",
 					"CODEX_HOME",
@@ -2034,10 +2182,14 @@ export class SidecarManager extends EventEmitter {
 					"GOOGLE_APPLICATION_",
 					"GOOGLE_CLOUD_",
 					"GOOGLE_GENAI_",
+					"GOOGLE_VERTEX_",
 					"OPENROUTER_",
 					"AWS_ACCESS_KEY_",
 					"AWS_SECRET_ACCESS_",
 					"AWS_BEARER_TOKEN_",
+					"AWS_CONTAINER_CREDENTIALS_",
+					"CLOUDFLARE_AI_GATEWAY_",
+					"OMP_AUTH_BROKER_",
 				];
 				for (const key of Object.keys(inheritedEnv)) {
 					const upper = key.toUpperCase();
@@ -2156,6 +2308,8 @@ export class SidecarManager extends EventEmitter {
 		return {
 			cwd: this.#options.cwd,
 			...(this.#accountId ? { accountId: this.#accountId } : {}),
+			...(this.#options.itemWorkerTab ? { tabId: this.#options.itemWorkerTab } : {}),
+			applyAccountSelection: selection => this.applyAccountSelection(selection),
 			sessionFile: this.#session?.sessionFile,
 			// A PR draft and the commit-message button run an omp beside the session, with no bridge: the Credit use
 			// switch goes with the first and is checked by this tab's omp before the second.

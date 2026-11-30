@@ -78,6 +78,8 @@ pub(super) struct Entry {
     pub sub_provider: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
+    /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
+    pub switching_backend: bool,
     pub awaiting_connection: bool,
     pub session_held: bool,
     pub failure: Option<Value>,
@@ -154,6 +156,7 @@ impl Entry {
             model_id: None,
             sub_provider: None,
             resume_handle: None,
+            switching_backend: false,
             awaiting_connection: false,
             session_held: false,
             failure: None,

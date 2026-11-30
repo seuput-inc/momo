@@ -141,8 +141,34 @@ export type OmpModelsCatalogObserver = (
 
 export type OmpModelsCatalogAccountResolver = (accountId?: string) => { id: string; label: string } | undefined;
 
+export interface HostCatalogAccountEntry {
+	id: string;
+	label: string;
+	enabled: boolean;
+	backend: { kind: string; provider?: string };
+	cachedModels: Array<{
+		id: string;
+		name: string;
+		provider: string;
+		subProvider?: string | null;
+		reasoning?: boolean;
+		contextWindow?: number | null;
+	}>;
+}
+
+export type OmpAccountSwitchHandler = (params: {
+	tabId?: string;
+	accountId: string;
+	provider?: string;
+	modelId: string;
+	subProvider?: string | null;
+	applyAccountSelection?: import("./types").LocalCommandContext["applyAccountSelection"];
+}) => Promise<{ model: { id: string; provider: string; name?: string; accountId?: string }; accountId: string }>;
+
 let ompModelsCatalogObserver: OmpModelsCatalogObserver | undefined;
 let ompModelsCatalogAccountResolver: OmpModelsCatalogAccountResolver | undefined;
+let ompModelsCatalogAllAccountsProvider: (() => HostCatalogAccountEntry[]) | undefined;
+let ompAccountSwitchHandler: OmpAccountSwitchHandler | undefined;
 
 /** Registers an observer notified whenever a live OMP tab fetches `models_catalog`. */
 export function setOmpModelsCatalogObserver(observer: OmpModelsCatalogObserver | undefined): void {
@@ -154,18 +180,74 @@ export function setOmpModelsCatalogAccountResolver(resolver: OmpModelsCatalogAcc
 	ompModelsCatalogAccountResolver = resolver;
 }
 
-function enrichCatalogModelsWithAccount(result: unknown, accountId?: string): void {
+/** Registers a host catalog provider returning all enabled accounts so `get_providers` exposes multi-account models to remote pickers. */
+export function setOmpModelsCatalogAllAccountsProvider(provider: (() => HostCatalogAccountEntry[]) | undefined): void {
+	ompModelsCatalogAllAccountsProvider = provider;
+}
+
+/** Registers a host account switch handler used when remote `set_model` targets a different registered account. */
+export function setOmpAccountSwitchHandler(handler: OmpAccountSwitchHandler | undefined): void {
+	ompAccountSwitchHandler = handler;
+}
+
+function enrichCatalogModelsWithAccount(result: unknown, accountId?: string, includeOtherHostAccounts = false): void {
 	if (!result || typeof result !== "object") return;
-	const rawModels = (result as { models?: unknown }).models;
-	if (!Array.isArray(rawModels) || rawModels.length === 0) return;
+	const container = result as { models?: unknown; providers?: unknown };
+	const rawModels = container.models;
+	if (!Array.isArray(rawModels)) return;
 	const acct = ompModelsCatalogAccountResolver?.(accountId);
 	const effectiveId = acct?.id ?? accountId;
-	if (!effectiveId && !acct?.label) return;
+	if (effectiveId || acct?.label) {
+		for (const entry of rawModels) {
+			if (!entry || typeof entry !== "object") continue;
+			const item = entry as Record<string, unknown>;
+			if (effectiveId && !item.accountId) item.accountId = effectiveId;
+			if (acct?.label && !item.accountLabel) item.accountLabel = acct.label;
+		}
+	}
+	// R7 P1-9: Merge cached catalogs from OTHER enabled host accounts into `get_providers` so
+	// remote pickers can see and select any registered host account exposing the same or other models!
+	if (!includeOtherHostAccounts || !ompModelsCatalogAllAccountsProvider) return;
+	const allAccounts = ompModelsCatalogAllAccountsProvider();
+	const seenKeys = new Set<string>();
 	for (const entry of rawModels) {
 		if (!entry || typeof entry !== "object") continue;
 		const item = entry as Record<string, unknown>;
-		if (effectiveId && !item.accountId) item.accountId = effectiveId;
-		if (acct?.label && !item.accountLabel) item.accountLabel = acct.label;
+		seenKeys.add(`${String(item.accountId ?? "")}|${String(item.provider ?? "")}|${String(item.id ?? "")}`);
+	}
+	const providersList = Array.isArray(container.providers)
+		? (container.providers as Array<Record<string, unknown>>)
+		: null;
+	const knownProviders = new Set<string>(
+		providersList ? providersList.map(p => String(p?.id ?? "")).filter(Boolean) : [],
+	);
+	for (const other of allAccounts) {
+		if (!other.enabled || (effectiveId && other.id === effectiveId)) continue;
+		for (const model of other.cachedModels) {
+			const providerId = model.subProvider?.trim() || model.provider || other.backend.provider || other.backend.kind;
+			const key = `${other.id}|${providerId}|${model.id}`;
+			if (seenKeys.has(key)) continue;
+			seenKeys.add(key);
+			rawModels.push({
+				id: model.id,
+				name: model.name || model.id,
+				provider: providerId,
+				...(model.subProvider ? { subProvider: model.subProvider } : {}),
+				reasoning: model.reasoning === true,
+				...(typeof model.contextWindow === "number" ? { contextWindow: model.contextWindow } : {}),
+				accountId: other.id,
+				accountLabel: other.label,
+			});
+			if (providersList && providerId && !knownProviders.has(providerId)) {
+				knownProviders.add(providerId);
+				providersList.push({
+					id: providerId,
+					name: providerId,
+					authenticated: true,
+					disabled: false,
+				});
+			}
+		}
 	}
 }
 
@@ -213,8 +295,8 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 			...(retryKey === undefined ? {} : { retryKey }),
 		});
 		if (!result?.claudeKeyAdditions) {
+			enrichCatalogModelsWithAccount(result, ctx.accountId, method === "providers");
 			if (method === "models_catalog") {
-				enrichCatalogModelsWithAccount(result, ctx.accountId);
 				notifyOmpModelsCatalog(result, ctx.accountId);
 			}
 			return result;
@@ -222,8 +304,8 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 		const { stamp } = result.claudeKeyAdditions;
 		const saved = await extendClaudeKeyModels(result.claudeKeyAdditions).catch(() => null);
 		const refreshed = await ctx.bridge.request(method, { previousKeyStamp: stamp, savedKeyStamp: saved });
+		enrichCatalogModelsWithAccount(refreshed, ctx.accountId, method === "providers");
 		if (method === "models_catalog") {
-			enrichCatalogModelsWithAccount(refreshed, ctx.accountId);
 			notifyOmpModelsCatalog(refreshed, ctx.accountId);
 		}
 		return refreshed;
@@ -237,6 +319,25 @@ export const handlers: Record<string, LocalHandler> = {
 	// The core fetches and keeps them (`crates/core/src/models/release_dates.rs`); never an error, unknown dates are absent.
 	get_model_release_dates: async () => (await core().call<ModelReleaseDatesResult>("models.releaseDates", {})).result,
 	get_providers: catalog("providers"),
+	// R7 P1-9: Route cross-account `set_model` (e.g. from a remote picker choosing another host
+	// account) through the host's account switch path; same-account switches forward straight to stock OMP.
+	set_model: async (command, ctx) => {
+		const targetAccountId =
+			typeof command.accountId === "string" && command.accountId.trim() ? command.accountId.trim() : undefined;
+		const modelId = typeof command.modelId === "string" ? command.modelId.trim() : "";
+		if (targetAccountId && targetAccountId !== ctx.accountId && ompAccountSwitchHandler) {
+			if (!modelId) throw new LocalCommandError("Model ID is required", "invalid_params");
+			return ompAccountSwitchHandler({
+				tabId: ctx.tabId,
+				accountId: targetAccountId,
+				provider: typeof command.provider === "string" ? command.provider : undefined,
+				modelId,
+				subProvider: typeof command.subProvider === "string" ? command.subProvider : null,
+				applyAccountSelection: ctx.applyAccountSelection,
+			});
+		}
+		return ctx.send(command);
+	},
 	login_cancel: async command => cancelBrowserLogin(z.string().url().parse(command.url)),
 	// One account goes through stock `logout`; the whole provider only when asked for explicitly.
 	logout: async (command, ctx) => {

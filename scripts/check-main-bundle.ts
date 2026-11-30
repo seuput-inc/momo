@@ -524,18 +524,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // 38,757 bytes), beside the paired page's host sheets and the composer's history and skill pickers. items-v2 now uses
 // `zod/mini`, and the sheets (`web/host-ui/HostPromptSheet.tsx`) and the pickers load on first open: 2,251,242
 // bytes, inside the budget, which stays.
-// Account-First multi-account & orchestration (30 Nov 2026, momo/58-ui-accounts-orchestration): `shared/account-channels.ts`
-// (zero-dep channel constants + backend helpers + cross-window push events), `omp-api.ts` `accounts`/`orchestration`/
-// `tabs.setSelection`, the first-screen `stores/accounts.ts` & `stores/orchestration.ts` (including cross-window sync
-// subscriptions, monotonic revision guards, stale-model flash guard, and non-OMP `get_state` `accountId` hydration) read
-// by `ComposerToolbar.tsx`, `FirstRunGate.tsx`, and `session-hydration.ts` (Settings › Accounts, Settings › Orchestration,
-// AddAccountModal, CoordinatorModelPicker, and zod/mini schemas all stay lazy): measured 2,269,294 bytes on local
-// production build, +76 bytes headroom.
-// Codex R3 security & correctness pass (30 Nov 2026, momo/58-integrated): `accounts:cli-login-status` local-desktop-only
-// polling channel in `account-channels.ts`/`omp-api.ts`/`stores/accounts.ts` (keeps OAuth URLs out of `accounts:list`),
-// `expectedRevision` conflict recovery in `stores/orchestration.ts`, preserving `pendingLogin` on cancel failure, and
-// remote-tab local-account isolation in `ComposerToolbar.tsx`: measured 2,269,982 bytes (+688 bytes), +80 bytes headroom.
-const WEB_FIRST_SCREEN_JS_BYTES = 2_270_062;
+// Account-First multi-account & orchestration (30 Nov 2026, momo/58-integrated): Settings › Accounts, Settings ›
+// Orchestration, CoordinatorModelPicker, account/orchestration mutation ops (`stores/account-ops.ts`), and non-first-screen
+// dialogs stay lazy so the phone's first screen remains within the v0.1.1 / dev budget (2,260,334 bytes) without weakening it.
+const WEB_FIRST_SCREEN_JS_BYTES = 2_260_334;
 
 // Bun's `builtinModules` also lists its own modules and stand-ins (`bun:*`, `ws`, `undici`), which the Node that
 // runs main (shipped beside the shell) does not have: a bundle importing `ws` at runtime must fail here, not pass

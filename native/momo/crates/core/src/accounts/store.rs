@@ -606,13 +606,19 @@ impl AccountRegistry {
     }
 
     /// Retries any deferred vault secret / isolated directory deletions recorded before/during
-    /// `remove()`. Runs under `cleanup_lock` and NEVER deletes any vault secret or profile dir
-    /// belonging to an account that still exists in `accounts.json`!
+    /// `remove()`. Acquires `state` BEFORE `cleanup_lock` (same lock order as `remove()` and
+    /// `ensure_accounts_loaded`) so concurrent deletes cannot race against a stale snapshot, and
+    /// defers cleanup whenever `accounts.json` cannot be read (NEVER treating a read error as an
+    /// empty active set!).
     pub fn sweep_pending_cleanups(&self) -> usize {
-        let active_accounts: Vec<StoredAccount> = read_accounts_doc(&self.accounts_file())
-            .map(|(doc, _)| doc.accounts)
-            .unwrap_or_default();
-        self.sweep_pending_cleanups_with_active(&active_accounts)
+        let _state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Ok((doc, _)) = read_accounts_doc(&self.accounts_file()) else {
+            return 0;
+        };
+        self.sweep_pending_cleanups_with_active(&doc.accounts)
     }
 
     fn sweep_pending_cleanups_with_active(&self, active_accounts: &[StoredAccount]) -> usize {
@@ -1630,8 +1636,19 @@ impl AccountRegistry {
                                 a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready
                             });
                         if should_cleanup {
-                            let _ = registry.remove(&bg_account_id);
-                            if verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok()
+                            // R7 P1-11: Check metadata removal result BEFORE touching the profile dir!
+                            // If `remove()` failed to update `accounts.json`, abort dir deletion so an
+                            // account still referenced by active metadata never loses its directory.
+                            let rm = registry.remove(&bg_account_id);
+                            if !rm.ok {
+                                eprintln!(
+                                    "[accounts] cancel cleanup deferred for `{bg_account_id}`: {}",
+                                    rm.error
+                                        .as_deref()
+                                        .unwrap_or("failed to remove account metadata")
+                                );
+                            } else if registry.get_account(&bg_account_id).is_none()
+                                && verify_no_symlink_escape(&registry.user_data, &bg_dir).is_ok()
                                 && bg_dir.exists()
                             {
                                 let _ = fs::remove_dir_all(&bg_dir);

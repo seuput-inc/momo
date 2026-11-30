@@ -1442,7 +1442,10 @@ impl CodexSessionRuntime {
             .clone()
     }
 
-    fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
+    fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
+        if let Some(acct) = &self.spec.account_id {
+            handle.set_account_id(acct.clone());
+        }
         *self
             .resume_handle
             .lock()
@@ -1918,6 +1921,12 @@ impl AgentAdapter for CodexCliAdapter {
             spec.env = resolve_effective_cli_env(backend, &spec)?;
             let cli_version = probe_codex_version(&binary, is_windows, &spec.env).await;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+            // R7 P1-5: Never pass a profile-private Codex `threadId` from another account's
+            // `CODEX_HOME` (which fails with `no rollout found`); start a fresh thread on the target profile.
+            spec.resume = spec
+                .resume
+                .take()
+                .filter(|h| h.compatible_with_account(spec.account_id.as_deref()));
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,

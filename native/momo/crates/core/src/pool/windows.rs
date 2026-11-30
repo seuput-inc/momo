@@ -48,6 +48,7 @@ pub(super) struct Acquire {
     pub model_id: Option<String>,
     pub sub_provider: Option<String>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
+    pub role: Option<String>,
 }
 
 enum AcquireSlot {
@@ -325,6 +326,10 @@ impl Ctx {
                             .and_then(|r| r["openedBy"].as_str())
                             .map(str::to_owned)
                     });
+                let effective_role = args
+                    .role
+                    .clone()
+                    .or_else(|| args.opener.as_ref().map(|_| "worker".to_owned()));
                 let Ok(spawned) = self
                     .ask(
                         "spawn",
@@ -341,6 +346,7 @@ impl Ctx {
                             "model": effective_model_id,
                             "subProvider": effective_sub_provider,
                             "resumeHandle": effective_resume_handle,
+                            "role": effective_role,
                         }),
                     )
                     .await

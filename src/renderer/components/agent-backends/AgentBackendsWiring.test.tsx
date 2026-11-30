@@ -294,10 +294,10 @@ describe("Stage 3B UI IPC wiring", () => {
 				</I18nProvider>,
 			);
 		});
-		await act(async () => {});
-
-		expect(listAccounts).toHaveBeenCalledTimes(1);
-		expect(document.body.querySelector("[data-coordinator-model-picker]")).not.toBeNull();
+		await vi.waitFor(() => {
+			expect(listAccounts).toHaveBeenCalledTimes(1);
+			expect(document.body.querySelector("[data-coordinator-model-picker]")).not.toBeNull();
+		});
 		expect(document.body.querySelectorAll("[data-model-option]").length).toBe(2);
 
 		// Pick the Anthropic Work API model option

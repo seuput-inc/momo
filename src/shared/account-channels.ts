@@ -53,36 +53,36 @@ export function ipcBackendKey(id: IpcAgentBackendId): string {
 	return `${id.kind}:${id.provider}`;
 }
 
+const PROVIDER_MARK_MAP: Record<string, string> = {
+	claude_code: "anthropic",
+	codex: "openai",
+	antigravity: "antigravity-cli",
+	anthropic: "anthropic",
+	open_ai: "openai",
+	google: "google",
+	open_router: "openrouter",
+};
+
+const DISPLAY_NAME_MAP: Record<string, string> = {
+	claude_code: "Claude Code",
+	codex: "Codex CLI",
+	antigravity: "Antigravity CLI",
+	generic_pty: "Generic PTY",
+	anthropic: "Anthropic API",
+	open_ai: "OpenAI API",
+	google: "Google Gemini API",
+	open_router: "OpenRouter API",
+	open_ai_compatible: "OpenAI-Compatible API",
+};
+
 /** Provider mark id recognized by `ProviderMark`, or null for non-vendor runtimes. */
 export function ipcBackendProviderMarkId(id: IpcAgentBackendId): string | null {
-	if (id.kind === "omp") return null;
-	if (id.kind === "provider_cli") {
-		if (id.provider === "claude_code") return "anthropic";
-		if (id.provider === "codex") return "openai";
-		if (id.provider === "antigravity") return "antigravity-cli";
-		return null;
-	}
-	if (id.provider === "anthropic") return "anthropic";
-	if (id.provider === "open_ai") return "openai";
-	if (id.provider === "google") return "google";
-	if (id.provider === "open_router") return "openrouter";
-	return null;
+	return id.kind === "omp" ? null : (PROVIDER_MARK_MAP[id.provider] ?? null);
 }
 
 /** Human-readable backend display name (zero-dependency mirror of `BACKEND_DISPLAY_META`). */
 export function ipcBackendDisplayName(id: IpcAgentBackendId): string {
-	if (id.kind === "omp") return "OMP";
-	if (id.kind === "provider_cli") {
-		if (id.provider === "claude_code") return "Claude Code";
-		if (id.provider === "codex") return "Codex CLI";
-		if (id.provider === "antigravity") return "Antigravity CLI";
-		return "Generic PTY";
-	}
-	if (id.provider === "anthropic") return "Anthropic API";
-	if (id.provider === "open_ai") return "OpenAI API";
-	if (id.provider === "google") return "Google Gemini API";
-	if (id.provider === "open_router") return "OpenRouter API";
-	return "OpenAI-Compatible API";
+	return id.kind === "omp" ? "OMP" : (DISPLAY_NAME_MAP[id.provider] ?? "OpenAI-Compatible API");
 }
 
 export function ipcBackendRuntimeKind(id: IpcAgentBackendId): AccountRuntimeKind {

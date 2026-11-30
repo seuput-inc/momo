@@ -84,6 +84,17 @@ export function readRolePicks(): Record<string, string> {
 	}
 }
 
+/** Optional account bindings (`reviewAccountId`, `smolAccountId`) stored beside picks in `momo-roles.json`. */
+export function readRoleAccountIds(): Record<string, string> {
+	const file = process.env[MOMO_ROLES_ENV];
+	if (!file) return {};
+	try {
+		return parseRoleAccountIds(JSON.parse(fs.readFileSync(file, "utf8")));
+	} catch {
+		return {};
+	}
+}
+
 /** Store (or clear) the pick for an Momo role; every omp of this computer takes it up at its next settle. */
 export function writeRolePick(id: string, pick: string | undefined): void {
 	const file = process.env[MOMO_ROLES_ENV];
@@ -139,6 +150,8 @@ export function withoutHeldRoles(scope: object, entry: unknown): unknown {
 
 function settleRoles(lookup: Lookup, settings: RoleSettings, mine: Map<string, string>): void {
 	const picks = readRolePicks();
+	const roleAccountIds = readRoleAccountIds();
+	const sessionAccountId = process.env.OMP_GUI_ACCOUNT_ID?.trim() || undefined;
 	const runtime = record(record(settings.overlayLayers().overrides).modelRoles);
 	for (const role of MOMO_ROLES) {
 		const key = `role:${role.id}`;
@@ -150,6 +163,14 @@ function settleRoles(lookup: Lookup, settings: RoleSettings, mine: Map<string, s
 			continue;
 		}
 		if (roleConfigured(settings, role.id)) {
+			if (ours !== undefined) dropRuntimeEntry(lookup, settings, "modelRoles", ["modelRoles"], role.id);
+			mine.delete(key);
+			continue;
+		}
+		// R7 P1-3: Never apply a role model bound to a DIFFERENT account inside this OMP session's
+		// runtime overrides, or stock would silently execute/bill that role under the wrong account!
+		const boundAccountId = roleAccountIds[`${role.id}AccountId`];
+		if (sessionAccountId && boundAccountId && boundAccountId !== sessionAccountId) {
 			if (ours !== undefined) dropRuntimeEntry(lookup, settings, "modelRoles", ["modelRoles"], role.id);
 			mine.delete(key);
 			continue;
@@ -168,8 +189,10 @@ function settleRoles(lookup: Lookup, settings: RoleSettings, mine: Map<string, s
 			mine.delete(key);
 			continue;
 		}
+		const boundAccountId = roleAccountIds[`${id}AccountId`];
+		const wrongAccount = Boolean(sessionAccountId && boundAccountId && boundAccountId !== sessionAccountId);
 		const want = picks[id];
-		if (!want || roleConfigured(settings, id)) {
+		if (!want || wrongAccount || roleConfigured(settings, id)) {
 			if (ours !== undefined) dropRuntimeEntry(lookup, settings, "modelRoles", ["modelRoles"], id);
 			mine.delete(key);
 			continue;

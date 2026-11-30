@@ -33,7 +33,7 @@ import {
 	Workflow,
 	Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SettingEntry, SidecarStatus } from "../../../shared/rpc-types";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { useBotsAvailable } from "../../lib/bots-source";
@@ -57,7 +57,6 @@ import { HostScoped, ThisDeviceTag } from "../remote/HostScope";
 import { AgentSection } from "./AgentSection";
 import { AgentWorktreesRows } from "./AgentWorktreesRow";
 import { AppearanceSection } from "./AppearanceSection";
-import { AccountsSection } from "./accounts/AccountsSection";
 import { BotsSection } from "./BotsSection";
 import { ExtensionsSection } from "./ExtensionsSection";
 import { GeneralSection } from "./GeneralSection";
@@ -68,7 +67,6 @@ import { MobileWebSection } from "./MobileWebSection";
 import { MemorySection } from "./memory/MemorySection";
 import { OtherExtensionIds } from "./OtherExtensionIds";
 import { AdvancedSchemaSettings, OwnedSchemaSettings, ownedSchemaGroups } from "./OwnedSchemaSettings";
-import { OrchestrationSection } from "./orchestration/OrchestrationSection";
 import { PermissionsSection } from "./PermissionsSection";
 import { RemoteSection } from "./RemoteSection";
 import { SchedulesSection } from "./SchedulesSection";
@@ -94,6 +92,13 @@ import { searchSettings } from "./settings-search";
 import { UpdatesSection } from "./UpdatesSection";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { WorktreeBranchPrefixRow } from "./WorktreeBranchPrefixRow";
+
+const LazyAccountsSection = lazy(() =>
+	import("./accounts/AccountsSection").then(module => ({ default: module.AccountsSection })),
+);
+const LazyOrchestrationSection = lazy(() =>
+	import("./orchestration/OrchestrationSection").then(module => ({ default: module.OrchestrationSection })),
+);
 
 const SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
 	general: SlidersHorizontal,
@@ -332,9 +337,17 @@ export function SettingsPage() {
 			case "keyboard":
 				return <KeyboardSection query={query} />;
 			case "accounts":
-				return <AccountsSection sub={sub} />;
+				return (
+					<Suspense fallback={null}>
+						<LazyAccountsSection sub={sub} />
+					</Suspense>
+				);
 			case "orchestration":
-				return <OrchestrationSection sub={sub} />;
+				return (
+					<Suspense fallback={null}>
+						<LazyOrchestrationSection sub={sub} />
+					</Suspense>
+				);
 			case "permissions":
 				return (
 					<>

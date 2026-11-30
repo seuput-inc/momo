@@ -2533,3 +2533,99 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
         "normal matching provider prefix should still be stripped, got: {ids:?}"
     );
 }
+
+#[test]
+fn codex_r7_sweep_defers_on_read_error_unified_omp_env_scrub_and_cli_resume_account_guard() {
+    use crate::agent::ResumeHandle;
+
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+
+    // P1-6: If `accounts.json` cannot be read (e.g. corrupt JSON), `sweep_pending_cleanups()`
+    // MUST defer (return 0) and NEVER treat a read error as an empty active set!
+    let api_acct = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
+            label: "Protected During Corrupt Read".to_owned(),
+            api_key: "sk-must-not-delete-on-read-err-12345".to_owned(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let raw_accounts: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(profile.path().join("accounts.json")).unwrap())
+            .unwrap();
+    let api_secret_ref =
+        raw_accounts["accounts"].as_array().unwrap()[0]["storageSpec"]["secret_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let tombstones = json!([
+        {
+            "accountId": api_acct.id,
+            "secretRef": api_secret_ref,
+            "relativeDir": null,
+            "recordedAtMs": 1
+        }
+    ]);
+    fs::write(
+        reg.pending_cleanup_file(),
+        serde_json::to_vec_pretty(&tombstones).unwrap(),
+    )
+    .unwrap();
+    // Corrupt accounts.json temporarily -> sweep MUST defer and leave vault secret + tombstone intact!
+    let saved_accounts = fs::read(profile.path().join("accounts.json")).unwrap();
+    fs::write(profile.path().join("accounts.json"), b"{corrupt json").unwrap();
+    assert_eq!(reg.sweep_pending_cleanups(), 0);
+    assert!(reg.pending_cleanup_file().exists());
+    // Restore valid accounts.json and confirm vault secret is STILL intact!
+    fs::write(profile.path().join("accounts.json"), &saved_accounts).unwrap();
+    assert_eq!(
+        reg.resolve_api_key_for(
+            &api_acct.id,
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            None,
+        )
+        .unwrap()
+        .as_deref(),
+        Some("sk-must-not-delete-on-read-err-12345")
+    );
+
+    // P1-7: Unified stock OMP catalog/registry credential env scrubbing catches LITELLM_API_KEY,
+    // HUGGINGFACE_HUB_TOKEN, VLLM_API_KEY, SNOWFLAKE_PAT, ZENMUX_API_KEY, ZHIPU_API_KEY,
+    // OMP_AUTH_BROKER_TOKEN, WANDB_API_KEY, CLOUDFLARE_AI_GATEWAY_API_KEY, etc. case-insensitively!
+    let mut env = BTreeMap::new();
+    for (k, v) in [
+        ("LITELLM_API_KEY", "l"),
+        ("litellm_api_key", "l2"),
+        ("HUGGINGFACE_HUB_TOKEN", "hf"),
+        ("VLLM_API_KEY", "v"),
+        ("SNOWFLAKE_PAT", "s"),
+        ("ZENMUX_API_KEY", "zm"),
+        ("ZHIPU_API_KEY", "zp"),
+        ("OMP_AUTH_BROKER_TOKEN", "ob"),
+        ("WANDB_API_KEY", "wb"),
+        ("CLOUDFLARE_AI_GATEWAY_API_KEY", "cf"),
+        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", "aws"),
+        ("SAFE_CUSTOM_VAR", "keep"),
+    ] {
+        env.insert(k.to_owned(), v.to_owned());
+    }
+    crate::agent::backends::detect::scrub_ambient_auth_map(&mut env);
+    assert_eq!(env.len(), 1);
+    assert_eq!(env.get("SAFE_CUSTOM_VAR").map(String::as_str), Some("keep"));
+
+    // P1-5: Profile-private Provider CLI resume handles (e.g. Codex `threadId` in `CODEX_HOME`)
+    // MUST NOT be reused across different accounts, whereas Direct API handles remain portable!
+    let mut codex_handle =
+        ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "thread_123");
+    codex_handle.set_account_id("acc_codex_a");
+    assert!(codex_handle.compatible_with_account(Some("acc_codex_a")));
+    assert!(!codex_handle.compatible_with_account(Some("acc_codex_b")));
+    assert!(!codex_handle.compatible_with_account(None));
+
+    let mut direct_handle =
+        ResumeHandle::new(BackendId::DirectApi(DirectApiProvider::OpenAi), "direct:j1");
+    direct_handle.set_account_id("acc_openai_a");
+    assert!(direct_handle.compatible_with_account(Some("acc_openai_b")));
+}

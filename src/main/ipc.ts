@@ -1597,9 +1597,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		autopilot.attachSidecar(tabId, sidecar);
 		desktopSlot.attachSidecar(tabId, sidecar);
 		const triedFallbacks = new Set<string>();
-		// R6 P2-11: Key OMP catalog refresh per `accountId` so switching to a second OMP account
-		// in the same tab triggers its own initial catalog sync!
+		// R6/R7 P2-11 & P2-13: Key OMP catalog refresh per `accountId` AND mark synced ONLY when
+		// `get_available_models` resolves with `success === true` and a valid `models` array so
+		// transient `{ success: false }` responses are retried instead of sticking forever!
 		const syncedOmpAccountIds = new Set<string>();
+		const syncingOmpAccountIds = new Set<string>();
 		const maybeSyncOmpCatalog = () => {
 			if (
 				sidecar.device ||
@@ -1611,15 +1613,25 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				return;
 			}
 			const syncKey = sidecar.accountId ?? "__default__";
-			if (syncedOmpAccountIds.has(syncKey)) return;
-			syncedOmpAccountIds.add(syncKey);
-			void sidecar.rpcClient.command({ type: "get_available_models" }).catch(() => {
-				syncedOmpAccountIds.delete(syncKey);
-			});
+			if (syncedOmpAccountIds.has(syncKey) || syncingOmpAccountIds.has(syncKey)) return;
+			syncingOmpAccountIds.add(syncKey);
+			void sidecar.rpcClient
+				.command({ type: "get_available_models" })
+				.then(response => {
+					const models = (response?.data as { models?: unknown } | undefined)?.models;
+					if (response?.success === true && Array.isArray(models)) {
+						syncedOmpAccountIds.add(syncKey);
+					}
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					syncingOmpAccountIds.delete(syncKey);
+				});
 		};
 		if (sidecar.status === "ready") maybeSyncOmpCatalog();
 		sidecar.on("status", () => maybeSyncOmpCatalog());
 		let failoverInFlight = false;
+		let failoverTriggeredForTurn = false;
 		let pendingFailoverTrigger: ReturnType<typeof classifyFallbackTrigger> | undefined;
 
 		const executeFailover = (
@@ -1647,10 +1659,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const prevSubProvider = sidecar.subProvider ?? null;
 			const sameAccountAndBackend = prevAccountId === next.accountId && ipcBackendsEqual(prevBackend, next.backend);
 			const sameBackend = ipcBackendsEqual(prevBackend, next.backend);
+			// R7 P1-5: Provider CLI and isolated OMP resume handles (e.g. Codex `threadId` in
+			// `CODEX_HOME`) are profile-private and fail (`no rollout found`) under another account's
+			// home. Only preserve `resumeHandle` across the same account or Direct API sessions!
+			const canPreserveSession = sameAccountAndBackend || (sameBackend && prevBackend?.kind === "direct_api");
 
-			// R6 P1-4 & P1-5: Pass `failover: true` and `preserveResumeHandle: sameBackend` so
-			// mid-turn provider errors are never dropped as `"busy"` and same-backend account
-			// fallback preserves the session's `resumeHandle` seamlessly!
+			// R6/R7 P1-4 & P1-5: Pass `failover: true` and `preserveResumeHandle: canPreserveSession`.
 			if (ownerWin) {
 				const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
 					accountId: next.accountId,
@@ -1658,7 +1672,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					modelId: next.modelId,
 					subProvider: next.subProvider,
 					failover: true,
-					preserveResumeHandle: sameBackend,
+					preserveResumeHandle: canPreserveSession,
 				});
 				if (!recorded) {
 					if (!afterTurnEnd) {
@@ -1688,6 +1702,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 
 			if (sameAccountAndBackend && sidecar.status === "ready" && sidecar.rpcClient) {
 				failoverInFlight = true;
+				failoverTriggeredForTurn = true;
 				void sidecar.rpcClient
 					.command({
 						type: "set_model",
@@ -1733,12 +1748,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					model: next.modelSpec,
 					subProvider: next.subProvider,
 					env: next.env,
-					preserveSession: sameBackend,
+					preserveSession: canPreserveSession,
 				});
 				if (!applied) {
 					rollbackPool();
 					return;
 				}
+				failoverTriggeredForTurn = true;
 				writeRuntimeLog({
 					source: "sidecar-restart",
 					message: "switched tab to fallback candidate after provider error",
@@ -1753,45 +1769,78 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 		};
 
+		const extractErrorFields = (raw: Record<string, unknown>): { code?: string; message?: string } => {
+			const nested = raw.error && typeof raw.error === "object" ? (raw.error as Record<string, unknown>) : undefined;
+			const rawCode =
+				typeof raw.code === "string"
+					? raw.code
+					: typeof nested?.code === "string"
+						? nested.code
+						: typeof nested?.status === "number" || typeof nested?.status === "string"
+							? String(nested.status)
+							: typeof raw.source === "string"
+								? raw.source
+								: undefined;
+			const rawMessage =
+				typeof raw.message === "string"
+					? raw.message
+					: typeof raw.error === "string"
+						? raw.error
+						: typeof nested?.message === "string"
+							? nested.message
+							: undefined;
+			return { code: rawCode, message: rawMessage };
+		};
+
+		const maybeScheduleFailover = (code: string | undefined, message: string | undefined, settled: boolean) => {
+			if (failoverInFlight || failoverTriggeredForTurn) return;
+			const trigger = classifyFallbackTrigger(code, message);
+			if (!trigger) return;
+			const tabInFlight = !settled && sidecarPool.tabInventory().some(t => t.tabId === tabId && t.inFlight);
+			if (tabInFlight) {
+				pendingFailoverTrigger = trigger;
+			} else {
+				executeFailover(trigger, settled);
+			}
+		};
+
+		// R7 P1-4: Stock `prompt_result` arrives on the dedicated `promptResult` event (not `events`)
+		// with structured `{ error: { message, code } }`. Classify and fail over cleanly once settled!
+		sidecar.on("promptResult", (frame: unknown) => {
+			if (!frame || typeof frame !== "object") return;
+			const raw = frame as Record<string, unknown>;
+			if (raw.error === undefined && raw.status !== "error") return;
+			const { code, message } = extractErrorFields(raw);
+			maybeScheduleFailover(code, message, true);
+		});
+
 		// A run a paired device started here (or one of its children) spends that device's quota with every reply.
 		sidecar.on("events", (events: AgentSessionEvent[]) => {
 			const root = autopilot.runRootOf(tabId);
 			if (root) deps.hostedTabs.runEvents(root, events);
 			for (const ev of events) {
+				if (ev.type === "agent_start" || ev.type === "turn_start") {
+					failoverTriggeredForTurn = false;
+					continue;
+				}
 				if (ev.type === "agent_end" || ev.type === "turn_end") {
 					if (pendingFailoverTrigger) {
 						const trigger = pendingFailoverTrigger;
 						pendingFailoverTrigger = undefined;
 						executeFailover(trigger, true);
-					} else {
+					} else if (!failoverTriggeredForTurn) {
 						triedFallbacks.clear();
 					}
 					continue;
 				}
-				const raw = ev as unknown as {
-					type?: string;
-					level?: string;
-					source?: string;
-					code?: string;
-					message?: string;
-					error?: string;
-					status?: string;
-				};
+				const raw = ev as unknown as Record<string, unknown>;
 				const isProviderError =
 					raw.type === "error" ||
-					(raw.type === "prompt_result" && raw.status === "error") ||
+					(raw.type === "prompt_result" && (raw.status === "error" || raw.error !== undefined)) ||
 					(raw.type === "notice" && raw.level === "error");
-				if (isProviderError && !failoverInFlight) {
-					const trigger = classifyFallbackTrigger(raw.code ?? raw.source, raw.message ?? raw.error);
-					if (!trigger) continue;
-					// R6 P1-4: If the turn is still in flight (provider error arrived BEFORE `turn_end`),
-					// defer failover until `turn_end` settles so the transition is clean and never busy-rejected!
-					const tabInFlight = sidecarPool.tabInventory().some(t => t.tabId === tabId && t.inFlight);
-					if (tabInFlight) {
-						pendingFailoverTrigger = trigger;
-					} else {
-						executeFailover(trigger, false);
-					}
+				if (isProviderError) {
+					const { code, message } = extractErrorFields(raw);
+					maybeScheduleFailover(code, message, false);
 				}
 			}
 		});

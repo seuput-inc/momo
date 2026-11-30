@@ -1358,7 +1358,10 @@ impl AntigravitySessionRuntime {
             .clone()
     }
 
-    fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
+    fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
+        if let Some(acct) = &self.spec.account_id {
+            handle.set_account_id(acct.clone());
+        }
         let previous = self
             .resume_handle
             .lock()
@@ -1715,7 +1718,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         Box::pin(async move { report })
     }
 
-    fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+    fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let resolved = self.resolve_binary();
         let backend = self.id();
         let caps = self.capabilities();
@@ -1739,7 +1742,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 is_windows,
             )?;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
-            let initial_resume = spec.resume.clone();
+            let initial_resume = spec
+                .resume
+                .clone()
+                .filter(|h| h.compatible_with_account(spec.account_id.as_deref()));
+            spec.resume = initial_resume.clone();
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,
