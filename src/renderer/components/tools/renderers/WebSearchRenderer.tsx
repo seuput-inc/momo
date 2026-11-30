@@ -138,53 +138,57 @@ export function WebSearchRenderer({ args, result, partialResult, isPartial, live
 			)}
 
 			{parsed.sources.length > 0 && (
-				<div className="flex flex-col gap-1">
+				// Orca's search results (`NativeChatSearchResults`): one framed mono list, each hit its title then its address,
+				// muted, then its snippet; the site and the age ride in the link's tooltip.
+				<ul
+					className="space-y-0.5 rounded-(--sc-radius-lg) border border-(--sc-code-border) bg-(--sc-code-bg) p-2 font-mono text-sc-xs text-(--sc-text)"
+					data-web-results=""
+				>
 					{parsed.sources.slice(0, 8).map((item, i) => {
 						const age = formatAge(item.ageSeconds) || item.publishedDate || "";
 						const domain = domainOf(item.url);
+						const label = item.title ?? item.url ?? t("tools.websearch.resultN", { index: i + 1 });
+						const openable = typeof item.url === "string" && /^https?:\/\//i.test(item.url);
+						const tooltip = [item.url, [domain, age].filter(Boolean).join(" · "), item.snippet]
+							.filter(Boolean)
+							.join("\n");
+						const words = (
+							<>
+								{label}
+								{item.url && label !== item.url ? (
+									<span className="ms-1.5 text-(--sc-text-subtle)">{item.url}</span>
+								) : null}
+							</>
+						);
 						return (
-							<div key={item.url ?? i} className="rounded bg-[var(--omp-code-bg)] px-2 py-1.5">
-								<div className="flex items-baseline gap-1.5">
-									{(() => {
-										const label = item.title ?? item.url ?? t("tools.websearch.resultN", { index: i + 1 });
-										const openable = typeof item.url === "string" && /^https?:\/\//i.test(item.url);
-										return openable ? (
-											<LinkButton
-												className="min-w-0 flex-1 truncate text-omp-sm font-medium"
-												onClick={() => openExternal(item.url as string)}
-												title={item.url}
-											>
-												{label}
-											</LinkButton>
-										) : (
-											<div className="min-w-0 flex-1 truncate text-omp-sm font-medium text-[var(--omp-link)]">
-												{label}
-											</div>
-										);
-									})()}
-									{(domain || age) && (
-										<div className="shrink-0 text-omp-xs text-[var(--omp-dim)]">
-											{domain && `(${domain})`}
-											{domain && age && " · "}
-											{age}
-										</div>
-									)}
-								</div>
-								{item.url && (
-									<div className="truncate font-mono text-omp-xs text-[var(--omp-dim)]">{item.url}</div>
+							<li className="min-w-0" key={item.url ?? i}>
+								{openable ? (
+									<LinkButton
+										className="block w-full min-w-0 truncate text-start underline underline-offset-2"
+										onClick={() => openExternal(item.url as string)}
+										title={tooltip}
+										tone="inherit"
+									>
+										{words}
+									</LinkButton>
+								) : (
+									<span className="block truncate" title={tooltip}>
+										{words}
+									</span>
 								)}
-								{item.snippet && (
-									<div className="mt-0.5 line-clamp-2 text-omp-xs text-[var(--omp-muted)]">{item.snippet}</div>
-								)}
-							</div>
+								{/* Momo keeps the hit's snippet under it, muted (the live surface reads it). */}
+								{item.snippet ? (
+									<span className="block truncate font-sans text-(--sc-text-subtle)">{item.snippet}</span>
+								) : null}
+							</li>
 						);
 					})}
 					{parsed.sources.length > 8 && (
-						<div className="text-center text-omp-xs text-[var(--omp-dim)]">
+						<li className="text-(--sc-text-subtle)">
 							{t("tools.websearch.more", { count: parsed.sources.length - 8 })}
-						</div>
+						</li>
 					)}
-				</div>
+				</ul>
 			)}
 
 			{!livePreview && (providerInfo || usageParts.length > 0) && !isPartial && (

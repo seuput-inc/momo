@@ -921,11 +921,14 @@ describe("MessageBubble noise filtering", () => {
 		expect(html).toContain("Can't connect");
 		expect(html).toContain("Try again");
 		expect(html).toContain("Open providers");
-		const detail = container.querySelector(".omp-message-error-detail button[aria-expanded]");
-		expect(detail?.getAttribute("aria-expanded")).toBe("false");
-		expect(container.textContent).not.toContain("Unable to connect. Is the computer able to access the url?");
-		await act(async () => detail?.dispatchEvent(new Event("click", { bubbles: true })));
-		expect(container.textContent).toContain("Unable to connect. Is the computer able to access the url?");
+		// Orca's details disclosure: a native <details>, closed until asked for, its summary the one control.
+		const detail = container.querySelector(".omp-message-error-detail");
+		expect(detail?.tagName.toLowerCase()).toBe("details");
+		expect(detail?.hasAttribute("open")).toBe(false);
+		expect(detail?.querySelector("summary")?.textContent).toContain("Details");
+		expect(detail?.querySelector("pre")?.textContent).toContain(
+			"Unable to connect. Is the computer able to access the url?",
+		);
 		await act(async () => root.unmount());
 		container.remove();
 	});

@@ -134,7 +134,7 @@ if (captureDir) {
 			await page.waitForTimeout(450);
 
 			// Expand raw error details on the error notice so both banner + details framing are visible.
-			const detailToggle = page.locator(".omp-message-error-detail button[aria-expanded]");
+			const detailToggle = page.locator(".omp-message-error-detail > summary");
 			if ((await detailToggle.count()) > 0) {
 				await detailToggle.first().click();
 				await page.waitForTimeout(250);

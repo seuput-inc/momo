@@ -18,7 +18,8 @@ import { sessionRuntime, useRuntimeTabId } from "../../stores/session-runtime-co
 import { useAwaitingConnection, useScheduledRetry } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { Banner, Button, Collapse, CopyButton, DisclosureButton, LinkButton } from "../common";
+import { Banner, Button, CopyButton, LinkButton } from "../common";
+import { DetailsDisclosure } from "./cards/DetailsDisclosure";
 
 const ACTION_LABEL_KEYS: Record<TurnErrorAction, string> = {
 	retry: "turnError.action.retry",
@@ -56,7 +57,6 @@ export function TurnErrorNotice({
 	const awaitingConnection = useAwaitingConnection();
 	const retrying = useSessionStore(state => state.retryInfo !== null);
 	const [pending, setPending] = useState<TurnErrorAction | null>(null);
-	const [detailOpen, setDetailOpen] = useState(false);
 	const description = describeTurnError(errorMessage, stopReason);
 	const keyName = useModelStore(state => state.providers.find(p => p.id === claudeRoute?.provider)?.name);
 	const refusal = claudeRoute?.refusal;
@@ -270,25 +270,14 @@ export function TurnErrorNotice({
 				</p>
 			) : null}
 			{description.detail ? (
-				<div className="omp-message-error-detail mt-2">
-					<DisclosureButton
-						chevronClassName="size-(--sc-icon-sm) text-(--sc-text-subtle)"
-						className="-ms-1 min-h-7 rounded-(--sc-radius-sm) px-1 text-sc-sm text-(--sc-text-muted) transition-colors duration-(--sc-duration-instant) hover:text-(--sc-text)"
-						inline
-						onToggle={() => setDetailOpen(open => !open)}
-						open={detailOpen}
-					>
-						{t("turnError.details")}
-					</DisclosureButton>
-					<Collapse className="flow-root" open={detailOpen}>
-						<div className="omp-error-detail-well mt-1.5">
-							<pre className="max-h-40 min-w-0 flex-1 overflow-auto font-mono text-sc-xs break-words whitespace-pre-wrap text-(--sc-text-secondary)">
-								{description.detail}
-							</pre>
-							<CopyButton className="shrink-0" label={t("common.copy")} text={description.detail} />
-						</div>
-					</Collapse>
-				</div>
+				// Orca's details disclosure: the raw text behind the failure, closed until asked for.
+				<DetailsDisclosure
+					aside={<CopyButton className="shrink-0" label={t("common.copy")} text={description.detail} />}
+					className="omp-message-error-detail mt-2"
+					summary={t("turnError.details")}
+				>
+					{description.detail}
+				</DetailsDisclosure>
 			) : null}
 		</Banner>
 	);

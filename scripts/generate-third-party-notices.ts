@@ -255,6 +255,14 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/messages/notices/agent-session-restart-note-text.ts`,
 		],
 	],
+	[
+		"src/renderer/components/chat/cards/DetailsDisclosure.tsx, used by chat/TurnErrorNotice.tsx",
+		[`${ORCA_NC}/messages/diagnostics/NativeChatProviderDetails.tsx`],
+	],
+	[
+		"src/renderer/components/tools/renderers/WebSearchRenderer.tsx (the results list)",
+		[`${ORCA_NC}/tools/lines/NativeChatToolAnnotations.tsx`],
+	],
 ];
 
 const MIT_TEXT = [
