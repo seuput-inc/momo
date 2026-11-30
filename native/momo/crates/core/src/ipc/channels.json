@@ -163,6 +163,8 @@
 		"resources:end-process",
 		"resources:give-back",
 		"resources:read",
+		"resources:space",
+		"resources:workspaces",
 		"resume:cancel-wait",
 		"resume:continue",
 		"resume:dismiss",

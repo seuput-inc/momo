@@ -211,7 +211,7 @@ fn windows_launcher_runtime_pid(rows: &[Row], omp_pid: u32, windows: bool) -> Op
 }
 
 #[allow(clippy::too_many_arguments)]
-fn aggregate(
+pub(super) fn aggregate(
     rows: &[Row],
     cpu_ms: &[Option<u64>],
     sessions_meta: &[SessionMeta],

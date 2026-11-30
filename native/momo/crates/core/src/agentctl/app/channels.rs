@@ -90,6 +90,8 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("resources:read", Risk::Never(DENY)),
     ("resources:end-process", Risk::Never(DENY)),
     ("resources:give-back", Risk::Never(DENY)),
+    ("resources:workspaces", Risk::Never(DENY)),
+    ("resources:space", Risk::Never(DENY)),
     ("tab:spawn", Risk::Never(SESSION_TOOLS)),
     ("tab:open-bot-chat", Risk::Never(SESSION_TOOLS)),
     ("tab:close", Risk::Never(SESSION_TOOLS)),

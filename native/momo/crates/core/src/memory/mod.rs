@@ -19,6 +19,7 @@
 
 pub mod hibernate;
 mod idle;
+pub mod series;
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,7 @@ pub fn register(registry: &mut Registry) {
         })
     });
     hibernate::register(registry);
+    series::register(registry);
 }
 
 /// A number as `sysctl`, `ps` and `/proc/meminfo` print one: decimal digits. `Number()` also read `1e3`, `0x10`,

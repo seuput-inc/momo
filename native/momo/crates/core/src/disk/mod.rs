@@ -11,6 +11,7 @@
 mod cache;
 mod cache_policy;
 mod facts;
+mod history_usage;
 pub(crate) mod local_files;
 mod low_space;
 mod regenerable;
@@ -20,6 +21,7 @@ mod saved_records;
 pub(crate) mod saves;
 mod scratch;
 mod sizes;
+mod space;
 pub(crate) mod tree;
 mod usage;
 
@@ -140,6 +142,13 @@ struct CheckoutParams {
 pub fn register(registry: &mut Registry) {
     run_state::register(registry);
     registry.add("disk.usage", |call| Box::pin(usage::handle(call)));
+    registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
+    registry.add("disk.spaceSnapshot", |call| {
+        Box::pin(space::read_snapshot(call))
+    });
+    registry.add("disk.historyUsage", |call| {
+        Box::pin(history_usage::handle(call))
+    });
     saved_records::register(registry);
     registry.add("disk.lowSpace", |call| Box::pin(low_space::handle(call)));
     registry.add("disk.sizesOpen", |call| {

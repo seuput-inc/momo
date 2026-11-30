@@ -29,6 +29,7 @@
 mod accounting;
 pub(crate) mod ipc;
 mod pressure_record;
+mod workspaces;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -208,6 +209,7 @@ pub fn register(registry: &mut Registry) {
     accounting::register(registry);
     ipc::register(registry);
     pressure_record::register(registry);
+    workspaces::register(registry);
     registry.add("procs.list", |call| {
         Box::pin(async move {
             let params: ListParams = call.params()?;

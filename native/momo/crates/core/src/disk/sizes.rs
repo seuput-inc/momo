@@ -168,7 +168,7 @@ static SLOTS: LazyLock<Slots> = LazyLock::new(|| Slots {
 });
 
 /// Runs `call` holding one of the process's slots.
-fn slot<T>(call: impl FnOnce() -> T) -> T {
+pub(super) fn slot<T>(call: impl FnOnce() -> T) -> T {
     let mut free = SLOTS.free.lock().unwrap_or_else(PoisonError::into_inner);
     while *free == 0 {
         free = SLOTS
@@ -185,18 +185,18 @@ fn slot<T>(call: impl FnOnce() -> T) -> T {
 }
 
 /// What `lstat` says of an entry, as the walk needs it.
-struct Entry {
-    dir: bool,
+pub(super) struct Entry {
+    pub(super) dir: bool,
     mtime: f64,
-    ino: u64,
-    dev: u64,
-    links: u64,
-    bytes: u64,
+    pub(super) ino: u64,
+    pub(super) dev: u64,
+    pub(super) links: u64,
+    pub(super) bytes: u64,
 }
 
 /// `lstat`: allocated blocks where the system reports them, as `du` counts.
 #[cfg(unix)]
-fn lstat(path: &Path) -> Option<Entry> {
+pub(super) fn lstat(path: &Path) -> Option<Entry> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path).ok()?;
     Some(Entry {
@@ -212,7 +212,7 @@ fn lstat(path: &Path) -> Option<Entry> {
 /// `lstat` as libuv does it on Windows: the entry itself opened (a reparse point never followed), its size, and the
 /// volume, index and links its handle reports.
 #[cfg(windows)]
-fn lstat(path: &Path) -> Option<Entry> {
+pub(super) fn lstat(path: &Path) -> Option<Entry> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
