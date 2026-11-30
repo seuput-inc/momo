@@ -59,18 +59,43 @@ function domainOf(url: string | undefined): string {
 	}
 }
 
+/** An http(s) address, normalized, or undefined: no other scheme opens from the list, and none with a login in it. */
+function webAddress(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	if (!/^https?:\/\//i.test(trimmed)) return undefined;
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.hostname && !parsed.username && !parsed.password ? parsed.href : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function parseSearch(result: unknown): SearchParsed {
 	const details = resultDetails(result);
 	const response = asRecord(details?.response);
+	// Cleaned before anything counts them (Orca's `toolWebSearchResults`): text trimmed, an address that is no web
+	// address dropped (its title and snippet kept), a hit with nothing left dropped, and a repeated address listed once.
 	const sources: SearchSource[] = [];
+	const seen = new Set<string>();
+	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 	for (const s of Array.isArray(response?.sources) ? response.sources : []) {
 		const sr = asRecord(s);
 		if (!sr) continue;
+		const url = webAddress(sr.url);
+		const title = text(sr.title);
+		const snippet = text(sr.snippet);
+		if (!url && !title && !snippet) continue;
+		if (url) {
+			if (seen.has(url)) continue;
+			seen.add(url);
+		}
 		sources.push({
-			title: typeof sr.title === "string" ? sr.title : undefined,
-			url: typeof sr.url === "string" ? sr.url : undefined,
-			snippet: typeof sr.snippet === "string" ? sr.snippet : undefined,
-			publishedDate: typeof sr.publishedDate === "string" ? sr.publishedDate : undefined,
+			title,
+			url,
+			snippet,
+			publishedDate: text(sr.publishedDate),
 			ageSeconds: typeof sr.ageSeconds === "number" ? sr.ageSeconds : undefined,
 		});
 	}
