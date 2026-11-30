@@ -111,6 +111,7 @@ import {
 	GIT_CHANGES,
 	GIT_DIFFS,
 	githubFixture,
+	LONG_TRANSCRIPT,
 	MODELS,
 	PR_DETAIL,
 	PR_LIST,
@@ -576,6 +577,21 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			}
 			case "get_transcript_page": {
 				const messages = FIRST_RUN ? [] : transcriptFor(tabId);
+				// `?long`: pages of `limit` from the end, each with the cursor of the one before it.
+				if (LONG_TRANSCRIPT > 0 && tabId === "tab-1") {
+					const limit = typeof command.limit === "number" ? command.limit : 200;
+					const end =
+						typeof command.cursor === "string" ? Number(command.cursor.replace("long:", "")) : messages.length;
+					const start = Math.max(0, end - limit);
+					return respond(command, {
+						messages: messages
+							.slice(start, end)
+							.map((message, i) => ({ ...message, entryId: `long-${start + i + 1}` })),
+						totalMessages: messages.length,
+						startIndex: start,
+						...(start > 0 ? { prevCursor: `long:${start}` } : {}),
+					});
+				}
 				return respond(command, { messages, totalMessages: messages.length });
 			}
 			case "get_transcript":

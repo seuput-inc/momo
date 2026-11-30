@@ -541,7 +541,60 @@ function mailMessages(base: number): Record<string, unknown>[] {
 }
 
 /** A second session's journal is short: enough for a pane that reads as a conversation. */
+/** `?long=N`: the first session holds N messages (alternating prompts and replies), read in pages of 200. */
+export const LONG_TRANSCRIPT =
+	typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("long") ?? 0) || 0 : 0;
+
+const LONG_WORDS =
+	"the row waits for its data before the assertion reads it and the suite passes ten times in a row".split(" ");
+
+function longText(seed: number, words: number): string {
+	return Array.from({ length: words }, (_, k) => LONG_WORDS[(seed * 7 + k) % LONG_WORDS.length]).join(" ");
+}
+
+/** The `?long` transcript: deterministic, so a measurement and a capture read the same rows every time. */
+function longEntries(count: number): Entry[] {
+	const start = NOW - count * 30_000;
+	return Array.from({ length: count }, (_, i) => {
+		const timestamp = start + i * 30_000;
+		const message =
+			i % 2 === 0
+				? {
+						role: "user",
+						content: [{ type: "text", text: `Turn ${i / 2}: ${longText(i, 12 + (i % 5) * 6)}` }],
+						timestamp,
+					}
+				: {
+						role: "assistant",
+						content: [
+							{
+								type: "text",
+								text:
+									Array.from({ length: (i % 3) + 1 }, (_, p) => longText(i + p, 30 + ((i + p) % 7) * 10)).join(
+										"\n\n",
+									) +
+									(i % 10 === 1
+										? `\n\n- one item\n- two item\n\n\`\`\`ts\nconst row${i} = await find(${i});\n\`\`\``
+										: ""),
+							},
+						],
+						stopReason: "stop",
+						model: MODEL.id,
+						provider: MODEL.provider,
+						timestamp,
+					};
+		return {
+			type: "message",
+			id: `long-${i + 1}`,
+			parentId: i === 0 ? null : `long-${i}`,
+			timestamp: new Date(timestamp).toISOString(),
+			message,
+		} as Entry;
+	});
+}
+
 export function entriesFor(tabId: string): Entry[] {
+	if (tabId === "tab-1" && LONG_TRANSCRIPT > 0) return longEntries(LONG_TRANSCRIPT);
 	if (tabId !== "tab-1") return entriesFixture(tabId).slice(0, 4);
 	const params = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
 	const card = params.get("card");

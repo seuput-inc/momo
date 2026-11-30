@@ -294,13 +294,11 @@ Left in 1b, with why:
 - 102 (task list): Momo's list is stock's todo model (phases, blocked and abandoned states, roman phase numerals,
   pinned to stock by `todo-stock.test.ts`); kept as it is (coordinator).
 - 98 (subagent run row): `chat/work/SubagentRunCard.tsx` is already adapted from `NativeChatSubagentRun` (credited).
-- 41 (fork name): **blocked by a recorded rule.** `.omp/rules/interrupted-work.md:163` ("A fork shows where it came
-  from") pins Momo's fork origin as the ⑂ mark (`data-sidebar-fork`) and a muted "← parent" line under the row
-  (`layout/ForkParent.tsx`, `data-fork-parent`) and in the title bar (`data-titlebar-fork`), tested by `Sidebar.test.tsx`
-  ("marks a fork") and `SessionChrome.test.tsx`. Orca's `fork/**` renames the row "Fork · name" and moves the source into
-  a tooltip ("Fork of X"), which would remove the visible parent the rule requires. Unblocks with the owner's call to
-  replace the visible parent with Orca's mark; the rule line and both tests then change in the same commit. The fork
-  capture (`13-fork-sidebar-*`) shows what the rule draws today.
+- 41 (fork name): **kept Momo's, by decision** (coordinator, 1 Dec 2026: absorb what Orca does better, keep what Momo
+  does at least as well). Momo shows a fork's parent visibly, as `.omp/rules/interrupted-work.md:163` pins (⑂
+  `data-sidebar-fork` and a muted "← parent" line, `layout/ForkParent.tsx`, the title bar's `data-titlebar-fork`;
+  `Sidebar.test.tsx` "marks a fork", `SessionChrome.test.tsx`); Orca's "Fork · name" with the parent in a tooltip is
+  not better than a parent always in view. Capture `13-fork-sidebar-*` shows it.
 - 61 (provider details): Orca's `NativeChatProviderDetails` opens a text block's `providerFrame.payload`; Momo's
   transcript carries no provider frame (stock's raw frames reach only the debug renderer), so there is no data for that
   instance. Its disclosure is ported and used where Momo has details (the turn error, 1b-9).
@@ -319,6 +317,30 @@ Left in 1b, with why:
 | 54 | `common/ZoomableImage.tsx` as Orca's chat gallery: a transcript picture opens every picture the transcript has drawn, in order; the viewer stops at its ends, moves focus to the other arrow when one turns off and says each step ("Image 2 of 5: name") | — |
 | 56 | Ported in Wave A (`chat/InlineVisualCard.tsx`, `inline-visual-shell.ts`, `inline-visual-directive.ts`: Orca's inline visual, frame, guest theme and directive syntax, credited) | — |
 | 48 | Ported in Wave A (`chat/LinkPeek.tsx`, `LinkPeekCard.tsx`, `lib/link-peek.ts`: GitHub and web peeks, the 10-minute cache, credited) | Orca's retry key acts on a failed GitHub lookup from inside the card; Momo's card falls back to the page's own peek instead of failing, and `common/HoverCard.tsx` holds no controls by its rule (WCAG 1.4.13, header). Orca's side choice is `HoverCard`'s own placement |
+
+### 3.2.2 Step 1d — what the transcript guarantees before it changes
+
+`chat/ChatStream.tsx` (`SessionTranscript`) is the message list (row 2): it projects the store's messages into rows
+(rows 36, 37: `buildHistoryRows`, `liveWorkTail`, `reuseTranscriptRows` in `chat-stream-utils.ts`) and draws them
+through one TanStack virtualizer. Each behaviour below is kept, or replaced by Orca's equivalent in the same change.
+
+| Behaviour | Where | Pinned by |
+| --- | --- | --- |
+| Tail following while streaming: a pinned view rides every append and every measured growth in the same frame; only a reader gesture up (wheel, touch, scrollbar press, Up/PageUp/Home, a selection drag) releases it; a gesture toward the tail that reaches the edge re-arms it; layout slack never strands a following view | `followsTail`, `handleVirtualizerChange`, the follow effect, the canvas/viewport `ResizeObserver`, `handleWheel` / `handleScroll` / `endScrollGesture`; `shouldRePinTranscript`, `isTranscriptAtLiveEdge` | `ChatStream.test.tsx` ("keeps tail following across layout slack…", "hands the tail back only to a gesture…", "never drags a reader who scrolled up back…"), `e2e/auto-follow.e2e.ts` (native) |
+| The virtualizer never anchors on its own (`anchorTo: "start"`, `followOnAppend: false`); rows above the view that re-measure are compensated in either direction (`compensateRowsAbove`); every scroll write updates its offset (`transcriptScrollTo`); a fling is never pulled back; iOS keeps stock's deferred rule | `chat-stream-utils.ts` | `chat-stream-utils.scroll-write.test.ts`, `.omp/rules/multi-viewer-web.md` › A fling through the transcript |
+| A send reclaims the live edge (`transcriptPinNonce`) and clears the New line | pin-nonce effect | `ChatStream.test.tsx`, `e2e/auto-follow.e2e.ts` |
+| Scroll position on tab switch and remount: the view, its anchor row and offset, the measurement cache, open cards, the pre-compaction fold and the last seen row are saved on unmount and restored on the next mount of the same session; a pinned view opens at the tail without laying out the top first | `saveTranscriptView` / `restoreView`, `tailStartPendingRef` | `e2e/session-views.e2e.ts`, `e2e/no-loading.e2e.ts` (tab switch), `ChatStream.test.tsx` ("keeps the transcript while a tab learns its first session id…") |
+| On wake or a re-attach (a resnapshot that replaces rows under a reader away from the edge): the topmost unchanged row in view holds until the changed rows are measured; a reader gesture lets go | `content-anchor.ts`, the content-hold loop | `content-anchor.test.ts`, `.omp/rules/remote-devices.md:173`, `e2e/remote-resume.e2e.ts`, `e2e/phone-reconnect.e2e.ts` (native) |
+| Older pages: asked for within 240 px of the top on any scroll of an unpinned view (a fling after the finger lifts too), never by a following view; the prepend keeps the reader's row in place (prepend anchor, read before the range); retried by itself when a failed page's session is ready again; the status note waits 0.7 s | `requestOlder`, `capturePrependAnchor`, `TranscriptHistoryStatus` | `ChatStream.older-history.test.tsx`, `e2e/lazy-transcript.e2e.ts`, `e2e/phone-older-history.e2e.ts` (native), `.omp/rules/no-loading-screens.md:31` |
+| Jump to unread: the floating pill appears off the edge with "+N New" for finalized rows that arrived since the reader left; the "New" line marks the first row that arrived while another session was shown, and goes on send | `ChatJumpPill`, `countUnseenRowsSince`, `firstUnseenRowKey` | `ChatJumpPill.test.tsx`, `chat-stream-utils.unseen.test.ts`, `.omp/rules/composer.md:82` |
+| Find across virtualized rows: every loaded prompt and reply is counted mounted or not; a step centres its row, then brings the match mid-view below the bar; mounted text is marked by CSS highlights, never by rewriting React's DOM | `transcript-find.ts`, `TranscriptFind*.tsx` | `transcript-find.test.ts`, `.omp/rules/composer.md:84`, parity `transcript-find` |
+| The turn rail: ticks from three turns, the newest 20 with an earlier item, the list and its filter, wheel over the rail scrolls the transcript | `ConversationNavigator*.tsx` | `ConversationNavigator.test.tsx`, `.omp/rules/composer.md:85`, parity `transcript-turn-rail*` |
+| Very long transcripts: rows build once per history change (not per token), unchanged rows keep their objects, overscan mounts at most 4 new rows a frame, estimates sit just under real sizes (a phone guesses from text and learns per kind), rows a selection covers and the live rows stay mounted, mounted rows are placed before paint | `reuseTranscriptRows`, `progressiveRange`, `transcript-row-estimate.ts`, `selection-drag.ts`, the placement microtask | `chat-stream-utils.row-reuse.test.ts`, `chat-stream-utils.progressive-range.test.ts`, `transcript-row-estimate.test.ts`, `selection-drag.test.ts`, `e2e/load-performance.e2e.ts`, `e2e/web-perf.e2e.ts` (native) |
+| The phone: the same `ChatStream` with touch gestures, the estimate learner, iOS's compensation rule and PageUp/PageDown from the composer | as above, `installPaneKeys` | `e2e/mobile-*.e2e.ts`, `e2e/phone-*.e2e.ts` (native) |
+
+The native e2e files above launch the app and cannot attach on this Mac (WKWebView has no CDP), so step 1d adds
+harness e2e for tail following, release and return, tab switch, a resnapshot under a reader, older pages, find and
+the phone (`e2e/transcript-viewport.e2e.ts`), and runs them before and after.
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
