@@ -126,7 +126,8 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { startInstall, useInstallOffered } from "../../../web/install-ui";
-import { openBotChat, openBotDialog } from "../../bots/bot-launch";
+import { webRuntime } from "../../../web/runtime";
+import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
 	botChatFolders,
@@ -1198,8 +1199,6 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		sessionRun(session).signal?.active ?? session.status === "pending";
 
 	const openSession = (session: SidebarSession) => {
-		useUiStore.getState().closeDestination();
-		if (isCurrentSession(session)) return;
 		// A session main closed after its work landed may have lost its worktree: it reopens in the checkout it came from.
 		const recordedCwd = closedCwdOf.get(session.path);
 		const reopened =
@@ -1207,20 +1206,33 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				? { ...session, cwd: recordedCwd }
 				: session;
 		const owner = tabForSession(session);
+		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
+		// (`asleep`), or shared/hosted — even if that shared tab is currently active — so Main adjudicates
+		// ownership and gives them a dedicated bot lane. Unregistered sessions fall through to ordinary tab open.
+		const localBot =
+			reopened.device === undefined && !webRuntime() ? botOfSession(localBots, reopened.path) : undefined;
+		if (localBot && !isOwnedLocalBotTab(owner)) {
+			logSelection(
+				{
+					list: "local",
+					how: owner ? "focus" : "open",
+					archived: archivedIds.has(session.id),
+					held: rows.held.has(session.path),
+				},
+				session,
+				owner,
+			);
+			void openBotChat(localBot, reopened.path).catch(() => {});
+			return;
+		}
+		useUiStore.getState().closeDestination();
+		if (isCurrentSession(session)) return;
 		const how = owner ? "focus" : activeTabUntouched() ? "reroot" : "open";
 		logSelection(
 			{ list: "local", how, archived: archivedIds.has(session.id), held: rows.held.has(session.path) },
 			session,
 			owner,
 		);
-		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
-		// (`asleep`), or shared/hosted so Main adjudicates ownership and gives them a dedicated bot lane.
-		// Unregistered sessions that only share the bot's folder fall through to ordinary tab open.
-		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && (!owner || owner.status === "asleep" || owner.shared)) {
-			void openBotChat(localBot, reopened.path).catch(() => {});
-			return;
-		}
 		if (owner) {
 			void useTabsStore.getState().switchTab(owner.id);
 			return;

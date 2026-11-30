@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Item } from "../../shared/bots";
 import type { Schedule } from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
-import { questionRows } from "./question-inbox";
-import { groupQuestions } from "./question-inbox-view";
+import { useTabsStore } from "../stores/tabs";
+import { useToastStore } from "../stores/toast";
+import { useUiStore } from "../stores/ui";
+import { type QuestionRow, questionRows } from "./question-inbox";
+import { groupQuestions, openQuestionInChat } from "./question-inbox-view";
 
 const t = (key: string) => key;
 const bot: Bot = {
@@ -196,5 +199,91 @@ describe("question inbox", () => {
 		expect(rows).toHaveLength(1);
 		expect(rows[0]).toMatchObject({ source: "access", scheduleId: "connector", person, askedAt: 1000 });
 		expect(JSON.stringify(rows)).not.toContain("private");
+	});
+});
+
+describe("openQuestionInChat", () => {
+	const previousWindow = globalThis.window;
+
+	afterEach(() => {
+		if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+		else (globalThis as Record<string, unknown>).window = previousWindow;
+		useTabsStore.setState({ tabs: [], activeTabId: null });
+		useUiStore.setState({ destination: "session" });
+		useToastStore.setState({ toasts: [] });
+		vi.restoreAllMocks();
+	});
+
+	it("routes shared local bot tabs through Main openBotChat for both item and ask rows, while focusing owned live bot tabs directly", async () => {
+		const openBotChatIpc = vi.fn(async () => ({ tabId: null, refusal: "bot-chat-occupied" as const }));
+		const setActiveIpc = vi.fn(async () => true);
+		const commandForTab = vi.fn(async () => ({
+			type: "response" as const,
+			command: "get_state",
+			success: true,
+			data: { sessionId: "s", isStreaming: false, todoPhases: [] },
+		}));
+		(globalThis as Record<string, unknown>).window = {
+			omp: {
+				tabs: { openBotChat: openBotChatIpc, setActive: setActiveIpc, spawn: vi.fn(async () => null) },
+				rpc: { commandForTab },
+			},
+		};
+
+		const rows = questionRows({ bots: [bot], items: [item] }, [{ summaries: [session] }], empty, 5000, t);
+		const itemRow = rows.find(row => row.source === "item");
+		const askRow = rows.find(
+			(row): row is Extract<QuestionRow, { source: "ask" | "approval" }> => row.source === "ask",
+		);
+		if (!itemRow || !askRow) throw new Error("expected item and ask rows");
+
+		// 1) Shared/hosted local bot tab: MUST invoke Main's openBotChat instead of focusing directly.
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t-shared",
+					cwd: bot.folder,
+					kind: "agent",
+					sessionPath: "/s/home",
+					status: "ready",
+					shared: true,
+					unreadDone: false,
+				},
+				{
+					id: "t-other",
+					cwd: "/other",
+					kind: "agent",
+					sessionPath: "/s/other",
+					status: "ready",
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-other",
+		});
+		useUiStore.setState({ destination: "questions" });
+
+		await openQuestionInChat(itemRow);
+		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
+		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home");
+		expect(useTabsStore.getState().activeTabId).toBe("t-other");
+		expect(useUiStore.getState().destination).toBe("questions");
+
+		await openQuestionInChat({ ...askRow, localTabId: "t-shared" });
+		expect(openBotChatIpc).toHaveBeenCalledTimes(2);
+		expect(openBotChatIpc).toHaveBeenLastCalledWith(bot.id, "/s/home");
+		expect(useTabsStore.getState().activeTabId).toBe("t-other");
+
+		// 2) Owned non-shared live local bot tab: exits Question Inbox and focuses directly without Main openBotChat.
+		openBotChatIpc.mockClear();
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => (tab.id === "t-shared" ? { ...tab, shared: undefined } : tab)),
+			activeTabId: "t-shared",
+		}));
+		useUiStore.setState({ destination: "questions" });
+
+		await openQuestionInChat(itemRow);
+		expect(openBotChatIpc).not.toHaveBeenCalled();
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-shared");
 	});
 });

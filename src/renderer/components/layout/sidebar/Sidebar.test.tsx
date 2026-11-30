@@ -4350,6 +4350,61 @@ describe("Sidebar device sections", () => {
 		});
 	});
 
+	it("routes an already-active shared local bot session row through openBotChat instead of returning early", async () => {
+		const home = session("/bots/ada/home.jsonl", "/bots/ada", { id: "ada-home", title: "Home" });
+		const second = session("/bots/ada/second.jsonl", "/bots/ada", { id: "ada-second", title: "Second" });
+		const bot = {
+			id: "ada",
+			name: "Ada",
+			folder: "/bots/ada",
+			home: home.path,
+			sessions: [home.path, second.path],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: 7,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: home.created,
+		};
+		const omp = installMockOmp([home, second]);
+		seedStores();
+		const { available } = useBotsFeature.getState();
+		onTestFinished(() => useBotsFeature.setState({ available }));
+		useBotsFeature.setState({ available: true });
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "t-shared-bot",
+					cwd: bot.folder,
+					status: "ready",
+					kind: "agent",
+					sessionPath: home.path,
+					sessionId: home.id,
+					shared: true,
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-shared-bot",
+		});
+		omp.tabs.openBotChat.mockResolvedValue({ tabId: null, refusal: "bot-chat-occupied" });
+		await mount(<Sidebar />);
+		await fire(container.querySelector('[data-bot-fold="ada"]'), "onClick");
+
+		const sessionButton = container.querySelector(`[data-bot-chats="ada"] [data-session-path="${home.path}"] button`);
+		expect(sessionButton).not.toBeNull();
+
+		act(() => useUiStore.getState().openSettings("general"));
+		omp.tabs.openBotChat.mockClear();
+		await fire(sessionButton, "onClick");
+
+		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("ada", home.path);
+		expect(useUiStore.getState().destination).toBe("settings");
+	});
+
 	const emptyLayout: SidebarLayout = {
 		pinnedSessions: [],
 		pinnedGroups: [],

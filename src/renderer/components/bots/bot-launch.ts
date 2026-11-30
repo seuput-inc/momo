@@ -14,7 +14,7 @@ import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { focusSessionTab, useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -229,6 +229,13 @@ export function openBotHome(bot: Bot): void {
 	void openBotChat(bot, botChatHome(bot)).catch(() => {});
 }
 
+/**
+ * Whether a local bot chat tab is live and owned by this window (`!asleep && !shared`): safe to focus directly
+ * without Main adjudication. Dormant (`asleep`) or shared/hosted views must go through Main's `openBotChat`.
+ */
+export const isOwnedLocalBotTab = (tab: Pick<SessionTab, "status" | "shared"> | undefined): boolean =>
+	tab !== undefined && tab.status !== "asleep" && !tab.shared;
+
 /** Resolves a path alias (case/separator/`/private` symlink) back to the exact registered path on `bot`. */
 function registeredBotSession(
 	bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
@@ -269,9 +276,7 @@ export async function openBotChat(
 	const tabs = useTabsStore.getState();
 	const localBot = !bot.device && !webRuntime();
 	const held = session ? findSessionTab(tabs.tabs, session, bot.device) : undefined;
-	// Only a live tab owned by this window (`!shared`) may focus directly; dormant (`asleep`) or
-	// shared/hosted views go through Main's `openBotChat` so cross-window / hosted ownership checks run.
-	let tabId: string | null = held && (!localBot || (held.status !== "asleep" && !held.shared)) ? held.id : null;
+	let tabId: string | null = held && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
 	if (tabId) {
 		await focusSessionTab(tabId);
 	} else {

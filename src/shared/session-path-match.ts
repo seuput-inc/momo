@@ -3,23 +3,45 @@ const WIN_DRIVE = /^[A-Za-z]:[\\/]/;
 const WIN_EXT_UNC = /^\\\\\?\\unc\\/i;
 const MAC_PRIVATE = /^\/private(\/(?:var|tmp|etc)(?:\/|$))/;
 
+export interface SessionPathMatchOptions {
+	/** Whether paths come from a Windows host (treats `//server/share` as a Windows UNC path). */
+	windows?: boolean;
+}
+
+function defaultWindowsHost(): boolean {
+	if (typeof document !== "undefined") {
+		const marked = document.documentElement?.dataset?.platform;
+		if (marked === "win32") return true;
+		if (marked === "darwin" || marked === "other") return false;
+		if (marked !== "web") {
+			const platform = typeof navigator !== "undefined" ? (navigator.platform ?? "").toLowerCase() : "";
+			if (platform.startsWith("win")) return true;
+		}
+	}
+	return typeof process !== "undefined" && process.platform === "win32";
+}
+
 /** Whether `path` starts with a Windows drive prefix (`C:\` or `C:/`). */
 export const isWindowsDrivePath = (path: string): boolean => WIN_DRIVE.test(path);
 
 /**
  * Lexical comparison key for a session path across platform spelling differences:
- * Windows drive/UNC paths normalize `\\?\`, separators, `.` segments and case;
- * POSIX paths normalize redundant separators (preserving an exact leading `//`), `.` segments and macOS
- * `/private/{var,tmp,etc}` aliases; `..` segments are never collapsed lexically because symlinks can redirect their
- * parent; URI refs (e.g. `wsl://...`) stay literal.
+ * Windows drive/UNC paths normalize `\\?\`, separators, `.` segments and case (and on Windows hosts, `//server/share`
+ * is treated as an equivalent UNC path);
+ * POSIX paths normalize redundant separators (preserving an exact leading `//`, distinct from `/` and Windows `\\`),
+ * `.` segments and macOS `/private/{var,tmp,etc}` aliases; `..` segments are never collapsed lexically because
+ * symlinks can redirect their parent; URI refs (e.g. `wsl://...`) stay literal.
  */
-export function normalizeSessionPathKey(path: string): string {
+export function normalizeSessionPathKey(path: string, options?: SessionPathMatchOptions): string {
 	if (!path || URI.test(path)) return path;
-	const p = WIN_EXT_UNC.test(path)
-		? `\\\\${path.slice(8)}`
-		: path.startsWith("\\\\?\\") && WIN_DRIVE.test(path.slice(4))
-			? path.slice(4)
-			: path;
+	const windowsHost = options?.windows ?? defaultWindowsHost();
+	const normalized =
+		windowsHost && path.startsWith("//") && !path.startsWith("///") ? path.replaceAll("/", "\\") : path;
+	const p = WIN_EXT_UNC.test(normalized)
+		? `\\\\${normalized.slice(8)}`
+		: normalized.startsWith("\\\\?\\") && WIN_DRIVE.test(normalized.slice(4))
+			? normalized.slice(4)
+			: normalized;
 	const win = WIN_DRIVE.test(p) || p.startsWith("\\\\");
 	if (!win && !p.startsWith("/")) return p;
 	const raw = win ? p.replaceAll("/", "\\").toLowerCase() : p;
@@ -51,15 +73,20 @@ export function normalizeSessionPathKey(path: string): string {
 }
 
 /** Whether two session file paths refer to the same session file across lexical/OS path aliases. */
-export const sameSessionPath = (a: string | undefined | null, b: string | undefined | null): boolean =>
-	Boolean(a && b && (a === b || normalizeSessionPathKey(a) === normalizeSessionPathKey(b)));
+export const sameSessionPath = (
+	a: string | undefined | null,
+	b: string | undefined | null,
+	options?: SessionPathMatchOptions,
+): boolean =>
+	Boolean(a && b && (a === b || normalizeSessionPathKey(a, options) === normalizeSessionPathKey(b, options)));
 
 /** Find a non-ghost open tab in this window holding `sessionPath` on `device` (undefined = local). */
 export const findSessionTab = <T extends { id: string; sessionPath?: string; device?: string; ghost?: boolean }>(
 	tabs: readonly T[],
 	sessionPath: string | undefined | null,
 	device?: string,
+	options?: SessionPathMatchOptions,
 ): T | undefined =>
 	sessionPath
-		? tabs.find(tab => !tab.ghost && tab.device === device && sameSessionPath(tab.sessionPath, sessionPath))
+		? tabs.find(tab => !tab.ghost && tab.device === device && sameSessionPath(tab.sessionPath, sessionPath, options))
 		: undefined;

@@ -1,6 +1,6 @@
 import { findSessionTab, sameSessionPath } from "../../shared/session-path-match";
 import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
-import { openBotChat } from "../components/bots/bot-launch";
+import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
 import { openBotPage } from "../components/bots/bot-page";
 import { botChatHome } from "../components/bots/bot-view";
 import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
@@ -43,13 +43,17 @@ export function groupQuestions(rows: readonly QuestionRow[]) {
 async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "approval" }>): Promise<void> {
 	const { session, device } = row;
 	const tabs = useTabsStore.getState();
+	const localBot = row.bot !== undefined && !device && !webRuntime();
 	if (row.localTabId && row.requestId) {
-		const store =
-			sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
-			(row.localTabId === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
-		store?.setState({ selectedRequestId: row.requestId });
-		await focusSessionTab(row.localTabId);
-		return;
+		const localTab = tabs.tabs.find(entry => !entry.ghost && entry.id === row.localTabId);
+		if (!localBot || isOwnedLocalBotTab(localTab)) {
+			const store =
+				sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
+				(row.localTabId === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
+			store?.setState({ selectedRequestId: row.requestId });
+			await focusSessionTab(row.localTabId);
+			return;
+		}
 	}
 	const tab = tabs.tabs.find(
 		entry =>
@@ -57,6 +61,12 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 			entry.device === device &&
 			sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath),
 	);
+	if (localBot && row.bot && !isOwnedLocalBotTab(tab) && !isUnsavedSession(session)) {
+		const tabId = await openBotChat(row.bot, session.sessionPath, undefined, session.cwd);
+		if (row.requestId && tabId)
+			sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.setState({ selectedRequestId: row.requestId });
+		return;
+	}
 	if (!tab && isUnsavedSession(session)) {
 		toast({ variant: "warning", message: translate("inbox.unsaved") });
 		return;
@@ -87,8 +97,8 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 				? botChatHome(row.bot)
 				: null;
 	const existing = findSessionTab(tabs.tabs, sessionPath, row.device);
-	const dormantLocalBot = existing?.status === "asleep" && row.bot !== undefined && !row.device && !webRuntime();
-	if (existing && !dormantLocalBot) {
+	const localBot = row.bot !== undefined && !row.device && !webRuntime();
+	if (existing && (!localBot || isOwnedLocalBotTab(existing))) {
 		selectInlineQuestion(existing.id, row.key, true);
 		await focusSessionTab(existing.id);
 		return;

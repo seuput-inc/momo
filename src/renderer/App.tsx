@@ -1,13 +1,4 @@
-import {
-	type ComponentType,
-	type ReactNode,
-	Suspense,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type ComponentType, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { MenuAction, RunProgressState } from "../shared/ipc-types";
 import type { WebPairingRequest } from "../shared/mobile-web";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/TranscriptFind";
@@ -20,6 +11,7 @@ import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
 import { WorktreeLifecycleDialog } from "./components/dialogs/WorktreeLifecycleDialog";
 import { AppShell } from "./components/layout/AppShell";
 import { FirstRunGate } from "./components/onboarding/FirstRunGate";
+import { SetupTakeoverHost } from "./components/onboarding/SetupTakeoverHost";
 import { SshPromptDialog } from "./components/settings/SshPromptDialog";
 import { useExtensionUi } from "./hooks/use-extension-ui";
 import { useHostAppearance } from "./hooks/use-host-appearance";
@@ -85,7 +77,7 @@ import { useExtensionUiStore } from "./stores/extension-ui";
 import { openHandoffDialog } from "./stores/fork-handoff";
 import { useHostedSessionsSync } from "./stores/hosted-sessions";
 import { setInlineQuestionsChunkFailed } from "./stores/inline-questions";
-import { useMachineSetupNeeded, useMachineSetupStore } from "./stores/machine-setup";
+import { useMachineSetupStore } from "./stores/machine-setup";
 import { useModelWaitTogetherSync } from "./stores/model-wait-together";
 import { usePreviewVisualEvents } from "./stores/preview-visuals";
 import { settleRemoteDirectory, useRemotePickerStore, useRemoteStateSync } from "./stores/remote";
@@ -128,9 +120,6 @@ const ModelRestoreDialog = lazyChunk(() =>
 );
 const DesktopSlotIndicator = lazyChunk(() =>
 	import("./components/layout/DesktopSlotIndicator").then(m => ({ default: m.DesktopSlotIndicator })),
-);
-const SetupTakeover = lazyChunk(() =>
-	import("./components/onboarding/SetupTakeover").then(m => ({ default: m.SetupTakeover })),
 );
 // Loaded when a getting-started step's tour or a surface's first-visit tour starts.
 const StarterTour = lazyChunk(() =>
@@ -279,29 +268,6 @@ function DesktopMobileWebHost() {
 				</Suspense>
 			)}
 		</>
-	);
-}
-
-/**
- * Publishes `useMachineSetupNeeded()` to `useMachineSetupStore.takeover` eagerly while code-splitting the full-window
- * setup UI (`SetupTakeover` + `MachineSetupView`) off the phone first screen until setup is actually needed.
- */
-function SetupTakeoverHost() {
-	const needed = useMachineSetupNeeded();
-	const [mounted, setMounted] = useState(needed);
-	if (needed && !mounted) setMounted(true);
-	useLayoutEffect(() => {
-		useMachineSetupStore.getState().setTakeover(needed);
-		if (!needed) return;
-		useUiStore.getState().closeCommandPalette();
-		useUiStore.setState({ destination: "session" });
-		return () => useMachineSetupStore.getState().setTakeover(false);
-	}, [needed]);
-	if (!mounted) return null;
-	return (
-		<Suspense fallback={null}>
-			<SetupTakeover open={needed} />
-		</Suspense>
 	);
 }
 

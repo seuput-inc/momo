@@ -833,12 +833,32 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		expect(sameSessionPath("/symlink/../other.jsonl", "/symlink/../other.jsonl")).toBe(true);
 	});
 
-	it("keeps POSIX //server/share paths distinct from both Windows UNC and single-slash POSIX paths", () => {
-		expect(sameSessionPath("//server/share/dir/s.jsonl", "\\\\server\\share\\dir\\s.jsonl")).toBe(false);
-		expect(sameSessionPath("//server/share/dir/s.jsonl", "/server/share/dir/s.jsonl")).toBe(false);
-		expect(sameSessionPath("//server/share/./dir//s.jsonl", "//server/share/dir/s.jsonl")).toBe(true);
+	it("keeps POSIX //server/share distinct from Windows UNC, while matching them on Windows hosts", () => {
+		// On POSIX hosts, `//server/share` is NOT a Windows UNC path and does NOT collapse to `/server/share`.
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "\\\\server\\share\\dir\\s.jsonl", { windows: false })).toBe(
+			false,
+		);
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "/server/share/dir/s.jsonl", { windows: false })).toBe(
+			false,
+		);
+		expect(sameSessionPath("//server/share/./dir//s.jsonl", "//server/share/dir/s.jsonl", { windows: false })).toBe(
+			true,
+		);
 		// POSIX 3+ leading slashes collapse to a single root slash.
-		expect(sameSessionPath("///server/share/s.jsonl", "/server/share/s.jsonl")).toBe(true);
+		expect(sameSessionPath("///server/share/s.jsonl", "/server/share/s.jsonl", { windows: false })).toBe(true);
+
+		// On Windows hosts, forward-slash UNC `//srv/Share/...` matches backslash UNC `\\srv\Share\...` and `\\?\UNC\...`.
+		expect(sameSessionPath("//srv/Share/dir/s.jsonl", "\\\\SRV\\share\\dir\\s.jsonl", { windows: true })).toBe(true);
+		expect(
+			sameSessionPath("//srv/Share/dir/s.jsonl", "\\\\?\\UNC\\srv\\share\\dir\\s.jsonl", { windows: true }),
+		).toBe(true);
+		expect(sameSessionPath("//?/UNC/srv/Share/dir/s.jsonl", "\\\\srv\\share\\dir\\s.jsonl", { windows: true })).toBe(
+			true,
+		);
+		// Even on Windows hosts, `..` is never lexically collapsed across symlinks.
+		expect(sameSessionPath("//srv/Share/link/../other.jsonl", "\\\\srv\\share\\other.jsonl", { windows: true })).toBe(
+			false,
+		);
 	});
 
 	it("matches Windows drive/path case, slash direction, verbatim prefixes and UNC paths", () => {
