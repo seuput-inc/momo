@@ -8,7 +8,7 @@
  * floats at the bottom at composer width.
  */
 
-import type { LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronUp, type LucideIcon } from "lucide-react";
 import {
 	createContext,
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -18,6 +18,7 @@ import {
 	useEffect,
 	useLayoutEffect,
 	useRef,
+	useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../../lib/format";
@@ -27,7 +28,7 @@ import { motionPlay } from "../../lib/motion";
 import { useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { CardFrame } from "../chat/cards/CardFrame";
-import { Badge, Kbd } from "../common";
+import { Badge, IconButton, Kbd } from "../common";
 import { ForeignPrompt, useAskDock } from "./ask-dock";
 
 /**
@@ -125,6 +126,14 @@ export function PromptCard({
 	};
 	const cardRef = useRef<HTMLDivElement>(null);
 	useCardFocus(cardRef, autoFocus);
+	// Orca's prompt collapse: the card folds to one line above the composer and back; folding tells the agent nothing,
+	// and the card stays mounted (hidden), so what was picked or typed waits as it was.
+	const [collapsed, setCollapsed] = useState(false);
+	const stripRef = useRef<HTMLButtonElement>(null);
+	const fold = (next: boolean) => {
+		setCollapsed(next);
+		requestAnimationFrame(() => (next ? stripRef.current : cardRef.current)?.focus());
+	};
 	// The agent's request is answered by unmounting the card: it leaves a copy that plays the exit where it stood.
 	useLayoutEffect(() => () => motionPlay()?.leaveGhost(cardRef.current), []);
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -152,7 +161,24 @@ export function PromptCard({
 	const showFooter = Boolean(footer) || showShortcutStrip;
 	return (
 		<PromptDock>
+			{collapsed ? (
+				<div
+					className="omp-prompt-strip mb-2 flex min-w-0 items-center gap-2 rounded-(--sc-radius-lg) border border-(--sc-border-subtle) bg-(--sc-elevated) py-1 ps-3 pe-1 shadow-(--sc-shadow-sm)"
+					data-prompt-strip
+				>
+					<Icon aria-hidden className={cx("size-(--sc-icon-sm) shrink-0 text-(--sc-accent)", iconClassName)} />
+					<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)">{label}</span>
+					<IconButton
+						icon={<ChevronUp />}
+						label={t("prompt.expand")}
+						onClick={() => fold(false)}
+						ref={stripRef}
+						size="sm"
+					/>
+				</div>
+			) : null}
 			<CardFrame
+				hidden={collapsed}
 				aria-label={regionLabel ?? label}
 				className="omp-pop-in omp-prompt-card mb-2 outline-none [--omp-pop-origin:bottom_center]"
 				data-prompt-card
@@ -170,24 +196,29 @@ export function PromptCard({
 				}
 				title={<span id={labelId}>{label}</span>}
 				trailing={
-					foreign || waiting > 0 || headerAside ? (
-						<>
-							{" "}
-							{foreign && (
-								<span className="inline-flex min-w-0" data-prompt-from-child>
-									<Badge className="max-w-48 truncate" variant="info">
-										{t("extDialog.fromChild", { title: foreign.from })}
-									</Badge>
-								</span>
-							)}
-							{waiting > 0 && (
-								<span className="inline-flex" data-prompt-waiting>
-									<Badge variant="muted">{t("extDialog.waiting", { count: waiting })}</Badge>
-								</span>
-							)}
-							{headerAside}
-						</>
-					) : undefined
+					<>
+						{" "}
+						{foreign && (
+							<span className="inline-flex min-w-0" data-prompt-from-child>
+								<Badge className="max-w-48 truncate" variant="info">
+									{t("extDialog.fromChild", { title: foreign.from })}
+								</Badge>
+							</span>
+						)}
+						{waiting > 0 && (
+							<span className="inline-flex" data-prompt-waiting>
+								<Badge variant="muted">{t("extDialog.waiting", { count: waiting })}</Badge>
+							</span>
+						)}
+						{headerAside}
+						<IconButton
+							data-prompt-collapse
+							icon={<ChevronDown />}
+							label={t("prompt.collapse")}
+							onClick={() => fold(true)}
+							size="sm"
+						/>
+					</>
 				}
 				footer={
 					showFooter && (

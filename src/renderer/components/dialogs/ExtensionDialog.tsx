@@ -23,7 +23,16 @@ import {
 	SquarePen,
 	TextCursorInput,
 } from "lucide-react";
-import { Fragment, type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	Fragment,
+	type KeyboardEvent as ReactKeyboardEvent,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { OAUTH_PASTE_PROMPT } from "../../../../resources/gui-bridge/extensions/oauth-contracts";
 import { a2uiMarkerToolCallId } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
@@ -402,6 +411,15 @@ function AskDialog({
 	const questions = request.questions;
 	const total = questions.length;
 	const [step, setStep] = useState(0);
+	const advanceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+	useEffect(() => () => clearTimeout(advanceRef.current), []);
+	// Each step opens at its top, though the card's body scrolled down the step before (Orca's step height).
+	const stepTopRef = useRef<HTMLDivElement>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step is what resets the body's scroll.
+	useLayoutEffect(() => {
+		const body = stepTopRef.current?.closest<HTMLElement>("[data-card-body]");
+		if (body) body.scrollTop = 0;
+	}, [step]);
 	const [answers, setAnswers] = useState<AskAnswerState[]>(() =>
 		questions.map(({ formField }) => ({
 			selected: new Set<string>(formField?.checked),
@@ -451,9 +469,14 @@ function AskDialog({
 			});
 			return;
 		}
-		// Single-select: picking an option replaces any custom answer, then moves on.
+		// Single-select: picking an option replaces any custom answer, then moves on once the row has shown as chosen
+		// (Orca's auto-advance: long enough to see the pick, short enough to read as one motion).
 		update(step, entry => ({ ...entry, selected: new Set([label]), custom: "" }));
-		if (!last) setStep(step + 1);
+		if (!last) {
+			clearTimeout(advanceRef.current);
+			const from = step;
+			advanceRef.current = setTimeout(() => setStep(current => (current === from ? from + 1 : current)), 200);
+		}
 	};
 
 	const setCustom = (custom: string) =>
@@ -560,6 +583,7 @@ function AskDialog({
 		>
 			<form
 				id={formId}
+				ref={stepTopRef as never}
 				onSubmit={event => {
 					event.preventDefault();
 					confirm();

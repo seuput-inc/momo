@@ -118,6 +118,13 @@ function buttonWithText(text: string): TestElement | undefined {
 	return buttons.find(button => button.textContent?.includes(text));
 }
 
+/** A single-select pick moves on after it showed as chosen (Orca's 200 ms auto-advance). */
+async function afterAutoAdvance(): Promise<void> {
+	await act(async () => {
+		await new Promise(resolve => setTimeout(resolve, 260));
+	});
+}
+
 async function click(element: TestElement): Promise<void> {
 	await act(async () => {
 		element.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
@@ -534,6 +541,8 @@ describe("ExtensionDialog ask", () => {
 		const production = buttonWithText("Production");
 		if (!production) throw new Error("missing Production option");
 		await click(production);
+		// The pick shows as chosen first, then the card moves on (Orca's auto-advance).
+		await afterAutoAdvance();
 		expect(card().textContent).toContain("Run the tests first?");
 		expect(card().querySelector('[data-ask-step="0"] svg')).not.toBeNull();
 		// The check mark is decorative: the chip's words say the step is answered.
@@ -606,6 +615,7 @@ describe("ExtensionDialog ask", () => {
 		);
 		expect(card().textContent?.match(/Where should this deploy\?/g)).toHaveLength(1);
 		await press("2");
+		await afterAutoAdvance();
 		expect(card().textContent).toContain("Which checks should run first?");
 		expect(card().getAttribute("aria-label")).toBe(
 			translate("extDialog.ask.region", { title: "Which checks should run first?" }),
@@ -1393,5 +1403,51 @@ describe("a child's question in its opener's dock", () => {
 		deleteSessionRuntime("child");
 		deleteSessionRuntime("opener");
 		useTabsStore.setState({ tabs: [], activeTabId: null });
+	});
+
+	describe("Orca's question card behaviours (#69 1e)", () => {
+		const twoQuestions = {
+			type: "extension_ui_request" as const,
+			id: "ask-two",
+			method: "ask" as const,
+			questions: [
+				{ id: "env", question: "Where?", options: [{ label: "Staging" }, { label: "Production" }] },
+				{ id: "when", question: "When?", options: [{ label: "Now" }, { label: "Later" }] },
+			],
+		};
+		const shownQuestion = () => dockedCard().textContent ?? "";
+
+		it("shows a single-select pick as chosen for a moment before the next question (Orca's auto-advance)", async () => {
+			await mount({ withComposerDock: true });
+			await push(twoQuestions);
+			const option = buttonWithText("Staging");
+			if (!option) throw new Error("missing Staging");
+			await click(option);
+			expect(shownQuestion()).toContain("Where?");
+			const chosen = option as unknown as Element;
+			expect(chosen.getAttribute("aria-checked") ?? chosen.getAttribute("aria-pressed")).toBe("true");
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 260));
+			});
+			expect(shownQuestion()).toContain("When?");
+		});
+
+		it("folds the card to a strip above the composer and back, sending nothing (Orca's prompt collapse)", async () => {
+			await mount({ withComposerDock: true });
+			await push(twoQuestions);
+			const collapse = (dockedCard() as unknown as Element).querySelector(
+				"[data-prompt-collapse]",
+			) as unknown as TestElement | null;
+			if (!collapse) throw new Error("missing collapse");
+			await click(collapse);
+			const strip = document.querySelector("[data-prompt-strip]") as unknown as TestElement | null;
+			expect(strip?.textContent).toContain("Where?");
+			expect((dockedCard() as unknown as Element).hasAttribute("hidden")).toBe(true);
+			const expand = (strip as unknown as Element | null)?.querySelector("button") as unknown as TestElement | null;
+			if (!expand) throw new Error("missing expand");
+			await click(expand);
+			expect(document.querySelector("[data-prompt-strip]")).toBeNull();
+			expect((dockedCard() as unknown as Element).hasAttribute("hidden")).toBe(false);
+		});
 	});
 });

@@ -334,6 +334,15 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/chat/viewport/find-query.ts and find-reveal.ts (folded rows open on a match; nested boxes scroll to it)",
 		[`${ORCA_NC}/viewport/find/native-chat-find-query.ts`, `${ORCA_NC}/viewport/find/native-chat-find-visibility.ts`],
 	],
+	[
+		"src/renderer/components/dialogs/PromptCard.tsx and ExtensionDialog.tsx (a prompt card folds to a strip; a pick shows before the next question; each step opens at its top)",
+		[
+			`${ORCA_NC}/prompts/NativeChatPromptCollapse.tsx`,
+			`${ORCA_NC}/prompts/use-native-chat-question-auto-advance.ts`,
+			`${ORCA_NC}/prompts/use-native-chat-question-step-height.ts`,
+			"src/shared/native-chat/input/questions/native-chat-question-auto-advance.ts",
+		],
+	],
 ];
 
 const MIT_TEXT = [
