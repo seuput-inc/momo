@@ -268,14 +268,7 @@ function SessionTranscript() {
 		return workTurnsRef.current;
 	}, [historyRows, isStreaming]);
 	const repeatedClocks = useMemo(() => repeatedClockRows(historyRows), [historyRows]);
-	// Orca's latest response keeps its controls in view; earlier replies show theirs on hover.
-	const latestResponseRow = useMemo(
-		() =>
-			historyRows.findLast(
-				row => row.kind === "message" && row.message.role === "assistant" && drawsMessageActions(row.message),
-			),
-		[historyRows],
-	);
+	const latestResponse = useMemo(() => latestResponseRow(historyRows, isStreaming), [historyRows, isStreaming]);
 
 	// The assistant message exists as an empty shell from message_start until
 	// the first delta — only real content swaps the status row for the
@@ -1277,7 +1270,7 @@ function SessionTranscript() {
 											<>
 												<MessageBubble
 													clockRepeats={repeatedClocks.has(row)}
-													latestResponse={row === latestResponseRow}
+													latestResponse={row === latestResponse}
 													message={row.message}
 													reaction={row.reaction}
 													runningIndicator="dot"
@@ -1925,6 +1918,18 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
  * A row that draws no clock (a tool-only reply, a card) is skipped, so the clock a reader last saw is the one compared.
  * The clock text carries the date off today, so the same minute on another day still shows.
  */
+/**
+ * The reply that keeps its controls in view (Orca's latest response); earlier replies show theirs on hover. While a turn
+ * works there is none: Orca hides the working turn's controls, so a reply finished before more work (or the previous
+ * turn's) never keeps them in view over the one being written.
+ */
+export function latestResponseRow(rows: readonly HistoryRow[], working: boolean): HistoryRow | undefined {
+	if (working) return undefined;
+	return rows.findLast(
+		row => row.kind === "message" && row.message.role === "assistant" && drawsMessageActions(row.message),
+	);
+}
+
 export function repeatedClockRows(rows: readonly HistoryRow[]): ReadonlySet<HistoryRow> {
 	const repeated = new Set<HistoryRow>();
 	let previous = "";
