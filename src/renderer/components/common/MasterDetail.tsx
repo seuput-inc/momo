@@ -100,9 +100,11 @@ export function MasterDetail({ label, list, detail, open, onBack, backLabel, cla
 	}
 	return (
 		<div className={cx("flex min-h-0 flex-1", className)} data-master-detail="split">
+			{/* Down to 11rem: at the 800 px window floor the rail and the list leave a page 480 px, and the detail keeps
+			    its 18rem (e2e/narrow-layout.e2e.ts). */}
 			<nav
 				aria-label={label}
-				className="flex w-[clamp(14rem,40%,24rem)] shrink-0 flex-col overflow-y-auto border-r border-(--sc-divider) p-2"
+				className="flex w-[clamp(11rem,40%,24rem)] shrink-0 flex-col overflow-y-auto border-r border-(--sc-divider) p-2"
 			>
 				{list}
 			</nav>

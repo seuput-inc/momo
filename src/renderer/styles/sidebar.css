@@ -617,12 +617,25 @@ html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
 	width: var(--omp-rail-w);
 	height: 100%;
 	min-height: 0;
-	/* Its edge is drawn inside its 40 px rather than as a border, so the toolbar and its buttons' touch reach have the
-	   whole width (a border took the last pixel from them). */
-	box-shadow: inset calc(-1 * var(--sc-hairline)) 0 var(--sc-divider);
+	/* Above the list beside it: a touch at a fraction of a pixel past the rail's last column (39.5, 39.75) is the
+	   rail's button, never the list's header the browser's hit test would otherwise prefer there. */
+	position: relative;
+	z-index: 1;
 	background: var(--sc-surface-1);
 	-webkit-user-select: none;
 	user-select: none;
+}
+
+/* Its edge, drawn inside its 40 px over the toolbar rather than as the rail's own border, so the toolbar and its
+   buttons' touch reach have the whole width (a border took the last pixel from them). A border, not a shadow, so the
+   OS's forced colours keep it; it takes no touches. */
+.omp-app-rail::after {
+	content: "";
+	position: absolute;
+	inset-block: 0;
+	right: 0;
+	border-right: var(--sc-hairline) solid var(--sc-divider);
+	pointer-events: none;
 }
 
 .omp-app-rail-toolbar {

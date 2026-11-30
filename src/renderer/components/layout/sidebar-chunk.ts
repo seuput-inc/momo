@@ -77,3 +77,10 @@ const currentRail = () => loaded?.SidebarRail ?? null;
 export function useSidebarRail(): ListChunk["SidebarRail"] | null {
 	return useSyncExternalStore(subscribe, currentRail, currentRail);
 }
+
+const currentCustomize = () => loaded?.SidebarCustomizeHost ?? null;
+
+/** Customize sidebar's sheet host (sidebar/sidebar-customize.tsx), from the same chunk, once it is here; else null. */
+export function useSidebarCustomizeHost(): ListChunk["SidebarCustomizeHost"] | null {
+	return useSyncExternalStore(subscribe, currentCustomize, currentCustomize);
+}

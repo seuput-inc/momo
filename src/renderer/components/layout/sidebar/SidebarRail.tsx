@@ -18,7 +18,6 @@ import { useUiStore } from "../../../stores/ui";
 import { anchorFromEvent, ContextMenu, type ContextMenuAnchor, IconButton, MenuButton } from "../../common";
 import { useListFocusHandoff } from "./list-focus-handoff";
 import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows } from "./SidebarNav";
-import { SidebarCustomizeHost } from "./sidebar-customize";
 import { useHelpItems } from "./sidebar-help";
 import { activateSessions, nextRailFocusIndex, type RailItemId, railActiveItem, SESSION_LIST_ID } from "./sidebar-rail";
 
@@ -182,7 +181,6 @@ export function SidebarRail() {
 					y={menu.anchor.y}
 				/>
 			)}
-			<SidebarCustomizeHost />
 		</nav>
 	);
 }

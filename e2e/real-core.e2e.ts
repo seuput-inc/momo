@@ -276,7 +276,9 @@ test("system omp persists settings and sessions and serves every stats route", a
 			await window.omp.prefs.set("language", "ko");
 		});
 		await page.reload();
-		await expect(page.locator('[data-sidebar-destinations] button[data-destination="settings"]')).toContainText(
+		// The rail's Settings is an icon, named for the language it now reads.
+		await expect(page.locator('[data-sidebar-destinations] button[data-destination="settings"]')).toHaveAttribute(
+			"aria-label",
 			"설정",
 		);
 		await dismissSetupIfPresent("Momo 시작하기", "나중에 설정");

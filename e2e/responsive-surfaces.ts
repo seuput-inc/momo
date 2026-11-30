@@ -479,7 +479,8 @@ const keyboardLook = (look: Look): boolean => (look.device ?? "touch") === "touc
  * held sideways (844×390) is wider than 800 px but still a phone (`use-shell-mode.ts`: shorter than 500 px), drawer and
  * all: read as docked, the audit waited for a list it never opened.
  */
-const sidebarDocked = (look: Look): boolean => look.width >= 800 && look.height >= 500;
+/** The list docks from 800 px, from 860 px under a finger (hooks/shell-queries.ts `TABLET_DRAWER_QUERY`). */
+const sidebarDocked = (look: Look): boolean => look.width >= (touchLook(look) ? 860 : 800) && look.height >= 500;
 
 async function openDrawer(page: Page, look: Look): Promise<void> {
 	if (sidebarDocked(look) || (await page.locator("[data-drawer]").isVisible())) return;
@@ -1875,7 +1876,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "sidebar",
 		area: "A",
-		title: "Session list: the drawer on a phone, docked beside the page from 800 px",
+		title: "Session list: the drawer on a phone and a narrow tablet, docked beside the page from 800 px (860 under a finger)",
 		open: openDrawer,
 		ready: "[data-tour='sessions'], [data-drawer]",
 		parity: { session: "work" },

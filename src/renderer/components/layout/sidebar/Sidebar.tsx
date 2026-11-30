@@ -158,6 +158,8 @@ import { useChosenWidths, useSideFit } from "../side-widths";
 // The docked panel's column and a split's divider travel with the list (sidebar-chunk.ts): never on a phone's first screen.
 export { DockedPanel } from "../DockedPanel";
 export { SplitDivider } from "../SplitDivider";
+// Customize sidebar's sheet, hosted by AppShell beside the list or drawer, so it outlives a switch between them.
+export { SidebarCustomizeHost } from "./sidebar-customize";
 
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
@@ -204,7 +206,7 @@ import {
 	SessionRowLine,
 	targetFromOrigin,
 } from "./session-row-target";
-import { openSidebarCustomize, SidebarCustomizeHost } from "./sidebar-customize";
+import { openSidebarCustomize } from "./sidebar-customize";
 import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey } from "./sidebar-family";
 import { useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
@@ -370,7 +372,6 @@ function SidebarFooter({ rail }: { rail: boolean }) {
 				</div>
 			)}
 			{pinMenu && <PinMenu menu={pinMenu} onClose={() => setPinMenu(null)} onCustomize={openSidebarCustomize} />}
-			{!rail && <SidebarCustomizeHost />}
 		</nav>
 	);
 }

@@ -271,18 +271,24 @@ async function openTouchTablet(width: number): Promise<Page> {
 test("under a finger each rail button takes the rail's whole 40 px across (an 860 px touch tablet)", async () => {
 	const page = await openTouchTablet(860);
 	await expect(page.locator("[data-app-rail]")).toBeVisible();
-	// Every CSS pixel across the rail at each button's middle row is that button (its touch reach), none the toolbar's
-	// gap or the rail's edge; the list's first pixel stays the list's.
+	// Every point across the rail at each button's middle row is that button (its touch reach), none the toolbar's
+	// gap, the rail's edge or the list beside it: each CSS pixel's start and centre, and the rail's last quarter pixel.
+	// Past the rail (40, 40.25) is the list's.
 	const misses = await page.locator("[data-app-rail] .omp-app-rail-slot > button").evaluateAll((buttons, railPx) => {
 		const left = document.querySelector("[data-app-rail]")?.getBoundingClientRect().left ?? 0;
+		const points = [
+			...Array.from({ length: railPx }, (_, x) => [x, x + 0.5]).flat(),
+			railPx - 0.25,
+			railPx,
+			railPx + 0.25,
+		];
 		return buttons.flatMap(button => {
 			const box = button.getBoundingClientRect();
 			const y = box.top + box.height / 2;
-			const missed: number[] = [];
-			for (let x = 0; x <= railPx; x++) {
+			const missed = points.filter(x => {
 				const hit = document.elementFromPoint(left + x, y);
-				if ((hit !== null && button.contains(hit)) !== x < railPx) missed.push(x);
-			}
+				return (hit !== null && button.contains(hit)) !== x < railPx;
+			});
 			return missed.length > 0 ? [{ id: button.getAttribute("data-app-rail-item") ?? "help", missed }] : [];
 		});
 	}, RAIL_PX);
@@ -319,5 +325,52 @@ test("the focus keeps its item across the 860 px switch between the docked list 
 	await drawerRow.focus();
 	await resize(860);
 	await expect.poll(() => focused(`.omp-session-sidebar [data-roving-item="${key}"]`)).toBe(true);
+	await page.context().close();
+});
+
+test("the rail's edge stays drawn under the OS's forced colours", async () => {
+	if (!browser) throw new Error("no browser");
+	const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, forcedColors: "active" });
+	const page = await context.newPage();
+	await page.goto(`${origin}/harness.html?theme=light&lang=en&platform=darwin&nav=all`);
+	await expect(page.locator("[data-app-rail]")).toBeVisible({ timeout: 30_000 });
+	expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
+	// A shadow is dropped under forced colours; the edge is a border, which they keep (in a system colour).
+	const edge = await page.locator("[data-app-rail]").evaluate(rail => {
+		const style = getComputedStyle(rail, "::after");
+		return { width: Number.parseFloat(style.borderRightWidth), line: style.borderRightStyle };
+	});
+	expect(edge.line).toBe("solid");
+	expect(edge.width).toBeGreaterThan(0);
+	await context.close();
+});
+
+test("an open Customize sidebar stays open with its focus across the 860 px switch, both ways", async () => {
+	const page = await openTouchTablet(860);
+	const resize = (width: number) => page.setViewportSize({ width, height: 1180 });
+	const sheet = page.locator("[data-sidebar-pins]");
+	await page.locator('[data-app-rail] [aria-label="Help"]').click();
+	await page.getByRole("menuitem", { name: "Customize sidebar…" }).click();
+	await expect(sheet).toBeVisible();
+	const focusInSheet = () =>
+		page.evaluate(
+			() =>
+				document
+					.querySelector("[data-sidebar-pins]")
+					?.closest('[role="dialog"]')
+					?.contains(document.activeElement) ?? false,
+		);
+	await expect.poll(focusInSheet).toBe(true);
+	// Into the drawer's layout: the rail goes, the sheet and its focus stay.
+	await resize(859);
+	await expect(page.locator("[data-app-rail]")).toHaveCount(0);
+	await expect(sheet).toHaveCount(1);
+	await expect(sheet).toBeVisible();
+	expect(await focusInSheet()).toBe(true);
+	// And back: the same sheet, still the one open, the focus still in it.
+	await resize(860);
+	await expect(page.locator("[data-app-rail]")).toBeVisible();
+	await expect(sheet).toHaveCount(1);
+	expect(await focusInSheet()).toBe(true);
 	await page.context().close();
 });

@@ -207,9 +207,13 @@ describe("controls close enough to take each other's taps", () => {
 		expect(28 + gapY).toBeGreaterThanOrEqual(36);
 		const rail = block(".omp-app-rail");
 		expect(rail).toMatch(/--omp-rail-w: 40px/);
-		// The rail's edge is drawn inside its width: a border would take the toolbar's, and so the reach's, last pixel.
+		// The rail's edge is drawn inside its width: a border on the rail would take the toolbar's, and so the reach's,
+		// last pixel. It is a border on a pseudo-element that takes no touches, which forced colours keep (a shadow they drop).
 		expect(rail).not.toMatch(/border(-right)?:/);
-		expect(rail).toMatch(/box-shadow: inset/);
+		expect(rail).toMatch(/z-index: 1/);
+		const edge = block(".omp-app-rail::after");
+		expect(edge).toMatch(/border-right: var\(--sc-hairline\) solid var\(--sc-divider\)/);
+		expect(edge).toMatch(/pointer-events: none/);
 	});
 
 	it("bounds a segmented tab bar to its 2 px gap, which Tabs marks", () => {

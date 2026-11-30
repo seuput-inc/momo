@@ -104,7 +104,8 @@ test("a window whose page paints late shows before it, and the late paint is mea
 			}
 			expect(at(mainX, middle), "the main pane's first column").toBe(colours.bg.toLowerCase());
 			expect(at(mainX + 24, middle), "the main pane").toBe(colours.bg.toLowerCase());
-			// The rail's column, then the list: each ends in its border, both in the one band (boot_paint.rs).
+			// The rail's column, then the list: each ends in its border, both in the one band (boot_paint.rs); under Mica the
+			// borders stay opaque over the tinted band, as the page draws them (`translucent_columns`).
 			expect(at(RAIL_PX - 1, middle), "the rail's border").toBe(colours.border.toLowerCase());
 			expect(at(mainX - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
 			// Under the Mica backdrop the band is its surface colour over the backdrop, as the page draws it.

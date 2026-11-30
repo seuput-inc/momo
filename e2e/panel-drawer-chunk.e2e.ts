@@ -3,7 +3,8 @@
  * sidebar-chunk.ts), on the dev harness (`vite.harness.config.ts`) as the web client, headless: the side panel opened
  * before the chunk is here follows the window as it narrows, and the chunk landing under it keeps the same column and
  * its focus (PanelContainer `DockSlot`); a saved split shown before the chunk waits for its divider as one pane, and
- * the divider it then draws is the real one (`useSinglePane`).
+ * the divider it then draws is the real one (`useSinglePane`); for a page widened out of the drawer before it,
+ * the rail's 40 px are held until the chunk lands, so the sessions never move over for it (AppShell).
  */
 import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
@@ -167,6 +168,30 @@ test("a saved split waits for its divider as one pane, and the divider it then d
 		await page.mouse.up();
 		const after = await panes();
 		expect(after[0] ?? 0).toBeGreaterThan((before[0] ?? 0) + 60);
+	} finally {
+		await page.context().close();
+	}
+});
+
+test("a page widened out of the drawer before the list's chunk holds the rail's 40 px for it", async () => {
+	const { page, release } = await openHeld(750);
+	try {
+		const measure = () =>
+			page.evaluate(() => ({
+				rail: Math.round(document.querySelector(".omp-app-rail")?.getBoundingClientRect().width ?? 0),
+				real: document.querySelector("[data-app-rail]") !== null,
+				main: Math.round(document.querySelector("main.omp-workspace-main")?.getBoundingClientRect().left ?? -1),
+				list: Math.round(document.querySelector("aside.omp-session-sidebar")?.getBoundingClientRect().width ?? 0),
+			}));
+		await page.setViewportSize({ width: 1400, height: 800 });
+		await expect.poll(measure).toEqual({ rail: 40, real: false, main: 40, list: 0 });
+		await release();
+		await expect(page.locator("[data-app-rail]")).toBeVisible({ timeout: 30_000 });
+		// The real rail took the held room (the review saw the sessions go 1400 → 1360 there); the list, docked as the
+		// person left it, comes beside it with its chunk.
+		const docked = await measure();
+		expect([docked.rail, docked.real]).toEqual([40, true]);
+		expect(docked.main).toBe(40 + docked.list);
 	} finally {
 		await page.context().close();
 	}

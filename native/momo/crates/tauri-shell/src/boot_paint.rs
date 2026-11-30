@@ -646,6 +646,42 @@ fn hold_as_a_cold_start() {
 /// Draws the shell over `hwnd`'s whole client area into `dc`: off screen first, then in one blit, so a resize never
 /// shows a half-drawn frame.
 ///
+/// The device-pixel columns of each row (from `top_row` down) the Mica tint makes translucent: the band's (the first
+/// `Surface`), less the columns its borders take, so the rail's and the list's `border-r` stay opaque as the page draws
+/// them over the tint. None where the scene has no band.
+fn translucent_columns(scene: &Scene, scale: f64) -> Option<(Vec<std::ops::Range<usize>>, usize)> {
+    let px = |v: f64| (v * scale).round().max(0.0) as usize;
+    let band = scene
+        .shapes
+        .iter()
+        .find(|shape| shape.fill == Fill::Surface)?;
+    let (start, end) = (px(band.x), px(band.x + band.w));
+    let mut cuts: Vec<(usize, usize)> = scene
+        .shapes
+        .iter()
+        .filter(|shape| {
+            shape.fill == Fill::Border
+                && shape.y >= band.y
+                && shape.x >= band.x
+                && shape.x < band.x + band.w
+        })
+        .map(|shape| (px(shape.x), px(shape.x + shape.w)))
+        .collect();
+    cuts.sort_unstable();
+    let mut spans = Vec::new();
+    let mut from = start;
+    for (cut_start, cut_end) in cuts {
+        if cut_start > from {
+            spans.push(from..cut_start.min(end));
+        }
+        from = from.max(cut_end);
+    }
+    if from < end {
+        spans.push(from..end);
+    }
+    Some((spans, px(band.y)))
+}
+
 /// # Safety
 /// `dc` is a live device context of `hwnd`, a window of this thread.
 unsafe fn render(
@@ -705,37 +741,27 @@ unsafe fn render(
             draw_polygon(memory, points, palette.mark, scale);
         }
         GdiFlush();
-        let band = scene
-            .shapes
-            .iter()
-            .find(|shape| shape.fill == Fill::Surface)
-            .map(|shape| {
-                let px = |v: f64| (v * scale).round() as usize;
-                (px(shape.x)..px(shape.x + shape.w - 1.0), px(shape.y))
-            });
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-        if palette.sidebar_alpha == 255 || band.is_none() {
-            for pixel in pixels.iter_mut() {
+        let stride = w as usize;
+        // Opaque everywhere but the band's surface under the Mica tint: its columns' borders stay opaque, as the page
+        // draws each `border-r` over the tinted background.
+        let tint = if palette.sidebar_alpha == 255 {
+            None
+        } else {
+            translucent_columns(&scene, scale)
+        };
+        for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+            for pixel in row.iter_mut() {
                 *pixel |= 0xff00_0000;
             }
-        } else if let Some((band_cols, top_row)) = band {
-            let stride = w as usize;
-            let start_col = band_cols.start.min(stride);
-            let end_col = band_cols.end.min(stride);
-            for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
-                if y < top_row || start_col >= end_col {
-                    for pixel in row.iter_mut() {
-                        *pixel |= 0xff00_0000;
-                    }
-                } else {
-                    for pixel in &mut row[..start_col] {
-                        *pixel |= 0xff00_0000;
-                    }
-                    for pixel in &mut row[start_col..end_col] {
+            if let Some((spans, top_row)) = &tint {
+                if y < *top_row {
+                    continue;
+                }
+                for span in spans {
+                    let (start, end) = (span.start.min(stride), span.end.min(stride));
+                    for pixel in &mut row[start..end] {
                         *pixel = premultiplied(*pixel, palette.sidebar_alpha);
-                    }
-                    for pixel in &mut row[end_col..] {
-                        *pixel |= 0xff00_0000;
                     }
                 }
             }
@@ -891,6 +917,29 @@ mod tests {
         let collapsed = layout(&g, 1400.0, 900.0, None);
         assert_eq!(find(&collapsed.shapes, Fill::Surface)[0].w, g.rail_px);
         assert_eq!(find(&collapsed.shapes, Fill::Border).len(), 2);
+    }
+
+    #[test]
+    fn the_mica_tint_leaves_each_columns_border_opaque() {
+        let g = geometry();
+        // window-before-paint.e2e.ts's window: the rail's border (x 39) and the list's (x 359) stay opaque, the
+        // surfaces either side of them take the tint, the title bar above the band none of it.
+        let scene = layout(&g, 1400.0, 900.0, Some(320.0));
+        assert_eq!(
+            translucent_columns(&scene, 1.0),
+            Some((vec![0..39, 40..359], 36))
+        );
+        // At 150 % the border columns are as GDI fills them: 39 DIP is 58.5 → 59, 40 is 60.
+        assert_eq!(
+            translucent_columns(&scene, 1.5),
+            Some((vec![0..59, 60..539], 54))
+        );
+        // A list left collapsed: the rail alone, its border opaque.
+        let collapsed = layout(&g, 1400.0, 900.0, None);
+        assert_eq!(
+            translucent_columns(&collapsed, 1.0),
+            Some((vec![0..39], 36))
+        );
     }
 
     #[test]

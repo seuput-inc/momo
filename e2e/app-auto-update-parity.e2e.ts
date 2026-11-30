@@ -36,7 +36,8 @@ async function openUpdates(page: Page, phone: boolean): Promise<void> {
 		await page.locator("header button:has(svg.lucide-menu)").click();
 		await page.locator('[data-drawer] [data-destination="settings"]').click();
 	} else {
-		await page.locator('.omp-session-sidebar [data-destination="settings"]').click();
+		// Where the list docks, Settings is on the rail beside it.
+		await page.locator('[data-app-rail] [data-destination="settings"]').click();
 	}
 	await page.locator('[data-settings-section="updates"]').click();
 }

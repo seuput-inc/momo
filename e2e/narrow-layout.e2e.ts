@@ -127,7 +127,8 @@ test("pull requests fit the smallest window", async () => {
 		await agents.getByRole("tab", { name: "Pull requests", exact: true }).click();
 		await agents.getByRole("button", { name: title }).click();
 		await expect(agents.getByRole("heading", { name: title })).toBeVisible();
-		// 18rem of detail holds this title in a few lines; the fixed 20rem list left about 14rem.
+		// 18rem of detail holds this title in a few lines; the fixed 20rem list left about 14rem. Beside the rail and the
+		// list the page is 480 px here, and the list gives way to 11rem for it (MasterDetail).
 		const detailWidth = await agents
 			.getByRole("navigation", { name: "Pull requests" })
 			.evaluate(list => list.nextElementSibling?.getBoundingClientRect().width ?? 0);

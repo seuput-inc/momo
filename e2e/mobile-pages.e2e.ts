@@ -119,7 +119,8 @@ const drawer = (page: Page): Locator => page.locator("[data-drawer]");
 async function openDestination(page: Page, id: "settings" | "agents" | "insights"): Promise<void> {
 	// A phone keeps the sidebar behind a menu button; from 800 px (a portrait tablet too) it is docked beside the page.
 	if ((await page.locator("button:visible:has(svg.lucide-menu)").count()) === 0) {
-		const docked = page.locator(`.omp-session-sidebar [data-destination="${id}"]`);
+		// Docked, the pages are the rail's icons beside the list.
+		const docked = page.locator(`[data-app-rail] [data-destination="${id}"]`);
 		await docked.click();
 		await expect(page.locator("[data-drawer]")).toHaveCount(0);
 		return;
