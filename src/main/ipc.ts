@@ -219,6 +219,7 @@ import type { LocalHostServices } from "./remote/host-services";
 import { uploadToHost } from "./remote/host-upload";
 import { hostedAutopilot } from "./remote/hosted-autopilot";
 import { RemoteImageReads } from "./remote/image-reads";
+import { readResources } from "./resource-usage";
 import { nextRpcRequestId, promptDidNotInvokeAgent, RpcTimeoutError } from "./rpc-client";
 import { writeRuntimeLog } from "./runtime-log";
 import { normalizeRuntimeErrorReport } from "./runtime-log-core";
@@ -2709,15 +2710,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// `resources:read` with a view answers the status bar's Resources popover: `"workspaces"` (memory per workspace
 	// and chat) or `{ space: true, scan }` (disk space per workspace). Read only.
 	bindCorePort("procs.resourcesIpcPort", {
-		read: async (call: CoreIpcPortCall) => {
-			const view = call.args?.[0];
-			if (view === "workspaces") return (await deps.resources?.workspaces()) ?? null;
-			if (typeof view === "object" && view !== null && (view as { space?: unknown }).space === true) {
-				const scan = (view as { scan?: unknown }).scan === true;
-				return (await deps.resources?.space(scan)) ?? { snapshot: null, scanning: false };
-			}
-			return (await deps.resources?.use()) ?? null;
-		},
+		read: (call: CoreIpcPortCall) => readResources(call.args?.[0], deps.resources),
 		endProcess: async (call: CoreIpcPortCall) => {
 			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;
 			if (!Number.isInteger(ompPid) || !Number.isInteger(pid) || typeof startedMs !== "number") return false;

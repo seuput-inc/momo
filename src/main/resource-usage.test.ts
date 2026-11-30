@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import type { SpaceSnapshot } from "../shared/ipc-types";
-import { ResourceUsageService } from "./resource-usage";
+import { ResourceUsageService, readResources } from "./resource-usage";
 
 function snapshot(paths: string[]): SpaceSnapshot {
 	return {
@@ -58,6 +58,26 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 	});
 	return { usage, log, targets };
 }
+
+describe("readResources", () => {
+	it("answers each view of resources:read and reads an unknown one as the sessions", async () => {
+		const reader = {
+			use: vi.fn(async () => []),
+			workspaces: vi.fn(async () => null),
+			space: vi.fn(async (scan: boolean) => ({ snapshot: null, scanning: scan })),
+		};
+		await readResources(undefined, reader);
+		await readResources("workspaces", reader);
+		expect(await readResources({ space: true, scan: true }, reader)).toEqual({ snapshot: null, scanning: true });
+		await readResources({ space: true }, reader);
+		await readResources({ space: "yes" }, reader);
+		expect(reader.use).toHaveBeenCalledTimes(2);
+		expect(reader.workspaces).toHaveBeenCalledTimes(1);
+		expect(reader.space.mock.calls).toEqual([[true], [false]]);
+		expect(await readResources({ space: true }, undefined)).toEqual({ snapshot: null, scanning: false });
+		expect(await readResources(undefined, undefined)).toBeNull();
+	});
+});
 
 describe("ResourceUsageService", () => {
 	it("names live sessions by their tab and passes the known workspaces and the app's pid", async () => {

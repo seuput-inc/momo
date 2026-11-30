@@ -12,13 +12,36 @@
  */
 import { join } from "node:path";
 import type { SpaceTarget } from "../shared/disk-care";
-import type { ResourceUsage, SpaceSnapshot, SpaceState } from "../shared/ipc-types";
+import type { ResourceUsage, SessionUse, SpaceSnapshot, SpaceState } from "../shared/ipc-types";
 import { core } from "./core/process";
 import type { SessionFootprintsMeta } from "./session-processes";
 
 /** A whole measurement may take this long (the walk's own deadline is an hour). */
 const SCAN_TIMEOUT_MS = 60 * 60_000;
 const READ_TIMEOUT_MS = 15_000;
+
+/** What `resources:read` reads from: each session (the board), and the status bar's two views. */
+export interface ResourcesReader {
+	use(): Promise<SessionUse[] | null>;
+	workspaces(): Promise<ResourceUsage | null>;
+	space(scan: boolean): Promise<SpaceState>;
+}
+
+/**
+ * `resources:read`'s answer for its view: none = each session (All sessions › Resources), `"workspaces"` = memory per
+ * workspace and chat, `{ space: true, scan }` = disk space per workspace. Anything else reads as none.
+ */
+export async function readResources(
+	view: unknown,
+	resources: ResourcesReader | undefined,
+): Promise<SessionUse[] | ResourceUsage | SpaceState | null> {
+	if (view === "workspaces") return (await resources?.workspaces()) ?? null;
+	if (typeof view === "object" && view !== null && (view as { space?: unknown }).space === true) {
+		const scan = (view as { scan?: unknown }).scan === true;
+		return (await resources?.space(scan)) ?? { snapshot: null, scanning: false };
+	}
+	return (await resources?.use()) ?? null;
+}
 
 export interface ResourceUsageDeps {
 	userData: string;
