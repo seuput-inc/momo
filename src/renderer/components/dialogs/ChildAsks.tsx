@@ -13,8 +13,8 @@ import type { ExtensionUiStore } from "../../stores/extension-ui";
 import { useExtensionUiStore } from "../../stores/extension-ui";
 import { onSessionRuntimesChange, sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore, visibleTabIds } from "../../stores/tabs";
-import { ForeignPrompt } from "./ask-dock";
 import { ChildAskCard, isDialogRequest } from "./ExtensionDialog";
+import { ForeignPrompt } from "./prompt/ask-dock";
 
 function asksFor(tabId: string): boolean {
 	const store = sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.getState();

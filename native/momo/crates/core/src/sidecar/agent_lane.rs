@@ -1245,7 +1245,7 @@ impl AgentBackend {
     }
 
     /// The approval card for one held request: the approval `select` stock omp raises for a tool
-    /// (`src/shared/tool-approval.ts`, pinned by `ApprovalDialog.test.tsx` against
+    /// (`src/shared/tool-approval.ts`, pinned by `ApprovalCard.test.tsx` against
     /// `sidecar/tests/agent-approval-card.json`), so the pool routes it and every window and
     /// paired device shows and answers it as it does omp's own.
     fn open_approval(

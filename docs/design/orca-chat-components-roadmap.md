@@ -80,7 +80,7 @@ Workstream `#10` (`4d046c604`, see `docs/design/orca-parity-overhaul.md`) establ
 
 #### B1. Unified Inline Approval / Question / Offer Cards
 - **`ChatCardFrame` primitive (`src/renderer/components/chat/ChatCardFrame.tsx`)**: Orca `NativeChatCardFrame` + `NativeChatOfferActions` rhythm on `--sc-*` tokens — leading glyph, eyebrow, wrapping title, status pill (`ChatCardStatus`), header aside, scrollable body and footer action bar (`ChatCardActions`). Renders a `<section>` that forwards ARIA/data props, so it also hosts focusable regions.
-- **Live prompts (`dialogs/PromptCard.tsx`, `ExtensionDialog.tsx`, `ApprovalDialog.tsx`, `common/ChoiceList.tsx`)**: the docked ask/approval card is a `ChatCardFrame`; options keep `1`–`9` digit picks and the Recommended badge, a freeform answer and note stay inline, and `⌘↵` submits from anywhere in the card (shown in the shortcut strip beside `1–N pick` and `Esc close`).
+- **Live prompts (`dialogs/prompt/PromptCard.tsx`, `QuestionCard.tsx`, `ApprovalCard.tsx`, `common/ChoiceList.tsx`)**: the docked ask/approval card is a `ChatCardFrame`; options keep `1`–`9` digit picks and the Recommended badge, a freeform answer and note stay inline, and `⌘↵` submits from anywhere in the card (shown in the shortcut strip beside `1–N pick` and `Esc close`).
 - **Settled history (`tools/renderers/AskRenderer.tsx`)**: each answered question collapses to one `Answered: …` line (`<details>`) inside a `question` card; the options, Recommended badge and note open on click.
 - **Offers (`chat/bots/BotCards.tsx`)**: bot offers and added tools/connectors share the frame, status pills (created, sign in, removed) and action bar. `bots/items/*` (`#72`) is untouched.
 

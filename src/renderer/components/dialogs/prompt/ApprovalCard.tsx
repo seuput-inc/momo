@@ -20,12 +20,12 @@ import {
 	type ApprovalGrantChoice,
 	approvalChoices,
 	sessionApprovalSubject,
-} from "../../../shared/tool-approval";
-import { cx, formatElapsed } from "../../lib/format";
-import { useT } from "../../lib/i18n";
-import { useNowTick } from "../../lib/now-tick";
-import type { ApprovalSelect } from "../../stores/extension-ui";
-import { Badge, type BadgeVariant, ChoiceList } from "../common";
+} from "../../../../shared/tool-approval";
+import { cx, formatElapsed } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { useNowTick } from "../../../lib/now-tick";
+import type { ApprovalSelect } from "../../../stores/extension-ui";
+import { Badge, type BadgeVariant, ChoiceList } from "../../common";
 import { PromptCard, TimeoutFooter } from "./PromptCard";
 
 export type ApprovalResponse = { value: string } | { confirmed: boolean } | { cancelled: true };
@@ -138,7 +138,7 @@ function ApprovalArgs({ body }: { body: string }) {
 	);
 }
 
-export function ApprovalDialog({
+export function ApprovalCard({
 	request,
 	onRespond,
 	remaining,

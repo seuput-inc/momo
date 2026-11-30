@@ -23,7 +23,7 @@ import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-ru
 import { useActiveTabKind, useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { Banner, Button } from "../../common";
-import { AskDockSlot, BelowEditorDockSlot } from "../../dialogs/ask-dock";
+import { AskDockSlot, BelowEditorDockSlot } from "../../dialogs/prompt/ask-dock";
 import { useFirstRunActive } from "../../onboarding/FirstRunSlot";
 import { CompletionList, CompletionStatus } from "./CompletionList";
 import { ComposerAttachments } from "./ComposerAttachments";

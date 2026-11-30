@@ -32,7 +32,7 @@ import { toast } from "../../../stores/toast";
 import { callIdOfEntryKey, selectToolEntry, useToolsStore } from "../../../stores/tools";
 import { requestRevealStep } from "../../chat/work/reveal-step";
 import { Button } from "../../common";
-import { PromptCard, TimeoutFooter } from "../../dialogs/PromptCard";
+import { PromptCard, TimeoutFooter } from "../../dialogs/prompt/PromptCard";
 
 /** The action as the bridge takes it back: the surface's whole data model rides along only when it asked. */
 function answerOf(session: A2uiSession, action: ActionPayload): A2uiAction {

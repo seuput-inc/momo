@@ -9,7 +9,7 @@
  */
 
 import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { useSessionRuntime } from "../../stores/session-runtime-context";
+import { useSessionRuntime } from "../../../stores/session-runtime-context";
 
 /**
  * A card drawn for another session than the one whose dock it sits in: a child's question in its opener's ask dock

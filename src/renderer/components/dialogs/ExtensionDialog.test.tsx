@@ -10,8 +10,8 @@ import { useAutopilotStore } from "../../stores/autopilot";
 import { awaitedInput, useExtensionUiStore } from "../../stores/extension-ui";
 import { type SessionRuntime, SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useToastStore } from "../../stores/toast";
-import { AskDockSlot, BelowEditorDockSlot } from "./ask-dock";
 import { ExtensionDialog } from "./ExtensionDialog";
+import { AskDockSlot, BelowEditorDockSlot } from "./prompt/ask-dock";
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node } =
 	parseHTML("<html><body></body></html>");

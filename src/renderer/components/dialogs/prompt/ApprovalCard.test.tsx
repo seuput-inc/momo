@@ -10,9 +10,9 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider, translate } from "../../lib/i18n";
-import { type ApprovalSelect, isApprovalRequest } from "../../stores/extension-ui";
-import { ApprovalDialog, type ApprovalResponse } from "./ApprovalDialog";
+import { I18nProvider, translate } from "../../../lib/i18n";
+import { type ApprovalSelect, isApprovalRequest } from "../../../stores/extension-ui";
+import { ApprovalCard, type ApprovalResponse } from "./ApprovalCard";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -57,7 +57,7 @@ async function mount(
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<ApprovalDialog
+				<ApprovalCard
 					arrivedAt={undefined}
 					onRespond={onRespond}
 					remaining={null}
@@ -77,7 +77,7 @@ function rows(): { option: string | null; text: string }[] {
 	}));
 }
 
-describe("ApprovalDialog under Ask and remember", () => {
+describe("ApprovalCard under Ask and remember", () => {
 	it("lists the folder and file to remember for this session, then for every session, then once, session and Deny", async () => {
 		const options = [
 			"Approve Directory: ~/project/src",
@@ -125,13 +125,13 @@ describe("ApprovalDialog under Ask and remember", () => {
 const CLI_CARD = JSON.parse(
 	readFileSync(
 		fileURLToPath(
-			new URL("../../../../native/momo/crates/core/src/sidecar/tests/agent-approval-card.json", import.meta.url),
+			new URL("../../../../../native/momo/crates/core/src/sidecar/tests/agent-approval-card.json", import.meta.url),
 		),
 		"utf8",
 	),
 ) as ApprovalSelect;
 
-describe("ApprovalDialog for a CLI tab's approval", () => {
+describe("ApprovalCard for a CLI tab's approval", () => {
 	it("is the approval card main routes as one and answers with the option the lane maps back", async () => {
 		expect(isApprovalRequest(CLI_CARD)).toBe(true);
 		const onRespond = await mount(CLI_CARD);
@@ -152,7 +152,7 @@ describe("ApprovalDialog for a CLI tab's approval", () => {
 	});
 });
 
-describe("ApprovalDialog as Orca's approval card", () => {
+describe("ApprovalCard as Orca's approval card", () => {
 	it("makes this call's approval the default answer, which the first Tab from the card reaches", async () => {
 		await mount([
 			"Approve Directory: ~/project/src",

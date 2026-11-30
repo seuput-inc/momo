@@ -21,14 +21,14 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { cx } from "../../lib/format";
-import { useT } from "../../lib/i18n";
-import { isImeKeyEvent } from "../../lib/ime";
-import { motionPlay } from "../../lib/motion";
-import { useSessionRuntime } from "../../stores/session-runtime-context";
-import { useTabsStore } from "../../stores/tabs";
-import { CardFrame } from "../chat/cards/CardFrame";
-import { Badge, IconButton, Kbd } from "../common";
+import { cx } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { isImeKeyEvent } from "../../../lib/ime";
+import { motionPlay } from "../../../lib/motion";
+import { useSessionRuntime } from "../../../stores/session-runtime-context";
+import { useTabsStore } from "../../../stores/tabs";
+import { CardFrame } from "../../chat/cards/CardFrame";
+import { Badge, IconButton, Kbd } from "../../common";
 import { ForeignPrompt, useAskDock } from "./ask-dock";
 
 /**

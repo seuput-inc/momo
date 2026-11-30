@@ -335,7 +335,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		[`${ORCA_NC}/viewport/find/native-chat-find-query.ts`, `${ORCA_NC}/viewport/find/native-chat-find-visibility.ts`],
 	],
 	[
-		"src/renderer/components/dialogs/PromptCard.tsx and ExtensionDialog.tsx (a prompt card folds to a strip; a pick shows before the next question; each step opens at its top)",
+		"src/renderer/components/dialogs/prompt/PromptCard.tsx and QuestionCard.tsx (a prompt card folds to a strip; a pick shows before the next question; each step opens at its top)",
 		[
 			`${ORCA_NC}/prompts/NativeChatPromptCollapse.tsx`,
 			`${ORCA_NC}/prompts/use-native-chat-question-auto-advance.ts`,
@@ -344,7 +344,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		],
 	],
 	[
-		"src/renderer/components/dialogs/ApprovalDialog.tsx, PromptCard.tsx and common/ChoiceList.tsx (the approval card's default answer reached by the first Tab; its arguments three lines with Details)",
+		"src/renderer/components/dialogs/prompt/ApprovalCard.tsx, PromptCard.tsx and common/ChoiceList.tsx (the approval card's default answer reached by the first Tab; its arguments three lines with Details)",
 		[
 			`${ORCA_NC}/prompts/NativeChatApprovalCard.tsx`,
 			`${ORCA_NC}/prompts/NativeChatApprovalOption.tsx`,
@@ -352,7 +352,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		],
 	],
 	[
-		"src/renderer/components/dialogs/ExtensionDialog.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions)",
+		"src/renderer/components/dialogs/prompt/QuestionCard.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions)",
 		[`${ORCA_NC}/prompts/use-native-chat-question-keys.ts`],
 	],
 ];
