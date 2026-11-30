@@ -526,3 +526,43 @@ test("find matches a character whose lower case is longer, and nothing in find c
 		await context.close();
 	}
 });
+
+test("find counts what a reply shows: a phrase across bold steps to its mark, a link's hidden address counts nothing", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.evaluate(() => {
+			const store = window.__stores?.messages;
+			const state = store?.getState() as { messages: unknown[] } | undefined;
+			store?.setState({
+				messages: [
+					...(state?.messages ?? []),
+					{
+						role: "assistant",
+						content: [
+							{ type: "text", text: "A **mixed** phrase and [the docs](https://only-in-destination.example/)." },
+						],
+						stopReason: "stop",
+						timestamp: Date.now(),
+					},
+				],
+			});
+		});
+		await frames(page, 6);
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const bar = page.locator("[data-transcript-find]");
+		const field = bar.locator("input").first();
+		await field.fill("mixed phrase");
+		await page.keyboard.press("Enter");
+		await page.waitForTimeout(500);
+		await expect(bar).toContainText("1/1");
+		expect(await activeMatchShown(page)).toBe("shown");
+		await field.fill("only-in-destination");
+		await page.waitForTimeout(400);
+		await expect(bar).not.toContainText("1/1");
+	} finally {
+		await context.close();
+	}
+});

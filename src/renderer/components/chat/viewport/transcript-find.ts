@@ -5,6 +5,7 @@
  * replies' text count (Orca's rule: message text, never timestamps, buttons or folded tool output).
  */
 import type { AgentMessage } from "../../../../shared/rpc-types";
+import { markdownPlainText } from "../../../lib/markdown-plain";
 import { promptDisplayText } from "../../../lib/prompt-text";
 import type { Row } from "../chat-stream-utils";
 
@@ -31,7 +32,13 @@ function messageFindText(message: AgentMessage): string {
 	const texts: string[] = [];
 	for (const block of content)
 		if (block.type === "text") texts.push(message.role === "user" ? promptDisplayText(block.text) : block.text);
-	return texts.join("\n");
+	// The words a row shows, as the marks find them in it: Markdown's syntax (emphasis, a link's address, list and
+	// heading markers) is not text a reader sees, so it is never counted.
+	return texts
+		.join("\n")
+		.split("\n")
+		.map(line => markdownPlainText(line))
+		.join("\n");
 }
 
 /**

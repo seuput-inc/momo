@@ -87,3 +87,25 @@ describe("matching any Unicode text (round 4 P1)", () => {
 		}
 	});
 });
+
+describe("counting what a row shows (round 4 P2-8)", () => {
+	const reply = (text: string) =>
+		({
+			kind: "message",
+			message: { role: "assistant", content: [{ type: "text", text }], timestamp: 1 },
+		}) as unknown as Row;
+
+	it("counts words across emphasis the way the reply draws them, and not a link's hidden address", () => {
+		const row = reply("A **mixed** phrase, and [the docs](https://only-in-destination.example/page).");
+		expect(countOccurrences(rowFindText(row), "mixed phrase")).toBe(1);
+		expect(countOccurrences(rowFindText(row), "only-in-destination")).toBe(0);
+		expect(countOccurrences(rowFindText(row), "the docs")).toBe(1);
+	});
+
+	it("drops each line's list and heading markers", () => {
+		const row = reply("## Steps\n- first step\n- second step");
+		expect(countOccurrences(rowFindText(row), "- second")).toBe(0);
+		expect(countOccurrences(rowFindText(row), "second step")).toBe(1);
+		expect(countOccurrences(rowFindText(row), "## ")).toBe(0);
+	});
+});
