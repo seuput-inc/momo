@@ -275,6 +275,13 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/chat/CodeBlock.tsx and FigureHeader.tsx (the code block's header and margins)",
 		[`${ORCA_NC}/markdown/code/NativeChatCodeBlock.tsx`],
 	],
+	[
+		"src/renderer/lib/remark-list-item-numbers.ts (typed list numbers)",
+		[
+			`${ORCA_NC}/markdown/native-chat-markdown-list-item-numbers.ts`,
+			"src/shared/markdown/chat-list-item-numbers.ts",
+		],
+	],
 ];
 
 const MIT_TEXT = [

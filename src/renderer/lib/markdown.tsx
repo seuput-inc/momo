@@ -59,6 +59,7 @@ import { remarkCjkAutolink, remarkCjkStrong } from "./remark-cjk";
 import { remarkDollarMath } from "./remark-dollar-math";
 import { remarkHtmlAsText } from "./remark-html-text";
 import { remarkLatexMath } from "./remark-latex-math";
+import { remarkListItemNumbers } from "./remark-list-item-numbers";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
 import { useTabRpc } from "./tab-rpc";
 
@@ -101,6 +102,7 @@ const REMARK_PLUGINS: Options["remarkPlugins"] = [
 	remarkLatexMath,
 	remarkCjkStrong,
 	remarkCjkAutolink,
+	remarkListItemNumbers,
 ];
 const REMARK_PLUGINS_USER_TEXT: Options["remarkPlugins"] = [
 	[remarkGfm, GFM_OPTIONS],
@@ -110,6 +112,7 @@ const REMARK_PLUGINS_USER_TEXT: Options["remarkPlugins"] = [
 	remarkCjkAutolink,
 	remarkHtmlAsText,
 	remarkSoftBreaks,
+	remarkListItemNumbers,
 ];
 
 type SanitizeSchema = NonNullable<Parameters<typeof rehypeSanitize>[0]>;
@@ -210,7 +213,7 @@ const SANITIZE_SCHEMA: SanitizeSchema = {
 		// Value-pinned: only type="checkbox" survives; any other type value is
 		// dropped with the attribute. checked/disabled carry the GFM state.
 		input: [["type", "checkbox"], "checked", "disabled"],
-		li: ["id", ["className", "task-list-item"]],
+		li: ["id", "value", ["className", "task-list-item"]],
 		ol: ["start", ["className", "contains-task-list"]],
 		section: ["dataFootnotes", ["className", "footnotes"]],
 		td: ["align"],

@@ -250,3 +250,28 @@ describe("mermaid and wrap controls", () => {
 		expect(view.querySelector('div[aria-hidden="true"]')).toBeNull();
 	});
 });
+
+describe("list item numbers", () => {
+	const values = (content: string) =>
+		[...doc(content).querySelectorAll("ol > li")].map(li => [li.getAttribute("value"), li.textContent?.trim()]);
+
+	it("keeps each typed number, as Orca's chat does, where CommonMark would count up from the first", () => {
+		expect(values("1. one\n3. three\n7. seven")).toEqual([
+			["1", "one"],
+			["3", "three"],
+			["7", "seven"],
+		]);
+	});
+
+	it("counts a list that repeats one number up from it", () => {
+		expect(values("1. a\n1. b\n1. c")).toEqual([
+			[null, "a"],
+			[null, "b"],
+			[null, "c"],
+		]);
+		expect(values("2. a\n3. b")).toEqual([
+			["2", "a"],
+			["3", "b"],
+		]);
+	});
+});
