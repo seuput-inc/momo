@@ -3537,6 +3537,8 @@ export const en: Record<string, string> = {
 	"chat.navigator.noMatch": "No messages match",
 	"chat.navigator.matchCount": "{count} of {total}",
 	"chat.empty.title": "What should we build?",
+	"chat.empty.subtitle": "Describe the change you want, or start from one below.",
+	"chat.empty.subtitle.chat": "Ask anything, or pick a starting point below.",
 	"chat.starter.understand.title": "Understand the project",
 	"chat.starter.understand.prompt": "Explain this codebase and its architecture.",
 	"chat.starter.fix.title": "Fix something",

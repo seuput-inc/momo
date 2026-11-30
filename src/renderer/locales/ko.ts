@@ -3527,6 +3527,8 @@ export const ko: Record<string, string> = {
 	"chat.navigator.noMatch": "맞는 메시지가 없어요",
 	"chat.navigator.matchCount": "{total}개 중 {count}개",
 	"chat.empty.title": "무엇을 만들어 볼까요?",
+	"chat.empty.subtitle": "원하는 변경을 설명하거나 아래에서 골라 시작해 보세요.",
+	"chat.empty.subtitle.chat": "무엇이든 물어보거나 아래에서 골라 시작해 보세요.",
 	"chat.starter.understand.title": "프로젝트 이해하기",
 	"chat.starter.understand.prompt": "이 코드베이스와 아키텍처를 설명해 줘.",
 	"chat.starter.fix.title": "문제 고치기",

@@ -1177,10 +1177,19 @@ function SessionTranscript() {
 						// `safe`: taller than a short pane, plain centring spilled
 						// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.
 						<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe pb-20">
-							<BrandMark size={32} className="omp-empty-logo mb-4 text-(--sc-text)" />
-							<h1 className="font-display text-sc-2xl font-semibold tracking-(--sc-tracking-tight) text-(--sc-text)">
-								{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
-							</h1>
+							{/* Orca's empty chat (`NativeChatEmptyState`): a mark in a circle, a small title and a quiet line under
+							    it, centred; Momo's own mark and words, and its starters below. */}
+							<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
+								<div className="omp-empty-logo flex size-12 items-center justify-center rounded-full bg-(--sc-surface-2) text-(--sc-text)">
+									<BrandMark size={24} />
+								</div>
+								<h1 className="text-sc-md font-medium text-(--sc-text)">
+									{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
+								</h1>
+								<p className="max-w-sm text-balance text-sc-xs text-(--sc-text-subtle)">
+									{isChat ? t("chat.empty.subtitle.chat") : t("chat.empty.subtitle")}
+								</p>
+							</div>
 							{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
 							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
 							<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">

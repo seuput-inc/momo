@@ -263,6 +263,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/tools/renderers/WebSearchRenderer.tsx (the results list)",
 		[`${ORCA_NC}/tools/lines/NativeChatToolAnnotations.tsx`],
 	],
+	[
+		"src/renderer/components/chat/ChatStream.tsx (the empty transcript's head)",
+		[`${ORCA_NC}/host-access/NativeChatEmptyState.tsx`, "native-chat-empty-state.css"],
+	],
 ];
 
 const MIT_TEXT = [

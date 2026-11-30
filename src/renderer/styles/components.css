@@ -1440,15 +1440,6 @@ html[data-input="touch"] .omp-message-actions-tray {
 	color: var(--sc-text-secondary);
 }
 
-.omp-error-detail-well {
-	display: flex;
-	align-items: flex-start;
-	gap: var(--sc-space-2);
-	padding: var(--sc-space-2) var(--sc-space-2);
-	border-radius: var(--sc-radius-md);
-	border: 1px solid var(--sc-code-border);
-	background: color-mix(in srgb, var(--sc-bg) 78%, var(--sc-code-bg));
-}
 
 .omp-message-actions time {
 	padding-inline: var(--sc-space-1);
