@@ -110,6 +110,7 @@ export function ReasoningRow({ text, live = false, startTime, endTime }: Reasoni
 
 	return (
 		<div className="omp-thinking-block min-w-0 text-sc-sm text-(--sc-text-subtle)">
+			{/* controls-ok: Orca's reasoning row, a full-width headline whose chevron sits after its words and shows on hover */}
 			<button
 				aria-expanded={open}
 				aria-label={t(open ? "chat.thinking.hide" : "chat.thinking.show")}
