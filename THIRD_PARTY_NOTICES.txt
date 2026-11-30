@@ -6805,6 +6805,7 @@ of the one before it):
 - src/renderer/components/chat/ExecutionGroup.tsx (the head: turn status and run header), from src/renderer/src/components/native-chat/conversation/turns/NativeChatWorkingStatus.tsx, src/renderer/src/components/native-chat/tools/runs/NativeChatToolRun.tsx, src/shared/native-chat/transcript/turns/native-chat-turn-status.ts
 - src/renderer/components/chat/LiveStepPeek.tsx (the run clock and the live line words), from src/renderer/src/components/native-chat/conversation/turns/NativeChatWorkingStatus.tsx, src/renderer/src/components/native-chat/messages/reasoning/NativeChatTurnActivityLine.tsx
 - src/renderer/components/tools/ToolCard.tsx (the exit code and the MCP server / tool name on the row), from src/renderer/src/components/native-chat/tools/lines/NativeChatToolAnnotations.tsx
+- src/renderer/components/chat/RestartNote.tsx (its line), from src/renderer/src/components/native-chat/messages/notices/NativeChatNoticeRow.tsx, src/renderer/src/components/native-chat/messages/notices/agent-session-restart-note-text.ts
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

@@ -8,7 +8,7 @@ import {
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { asRecord } from "../../lib/wire-value";
-import { DividerRow } from "./cards/DividerRow";
+import { EventRow } from "./cards/EventRow";
 
 /** The relaunch follow-ups the transcript shows as muted lines (restart-core.ts `restartFollowUp`). */
 export function isRestartNote(customType: string | undefined): boolean {
@@ -34,10 +34,12 @@ function NoteLine({
 	items,
 	label,
 	kind,
+	timestamp,
 }: {
 	items: RestartDetails["jobs"];
 	label: string;
 	kind: "jobs" | "subagents" | "turn";
+	timestamp?: number | string;
 }) {
 	const intents = items.flatMap(item => (item.intent ? [item.intent] : []));
 	return (
@@ -48,7 +50,10 @@ function NoteLine({
 			data-restart-turn={kind === "turn" ? "" : undefined}
 			title={intents.length > 0 ? intents.join("\n") : undefined}
 		>
-			<DividerRow className="omp-transcript-content" icon={<RotateCcw className="size-3.5" />} label={label} />
+			{/* Orca's notice line (its restart note is one): the mark, the words, the time on hover. */}
+			<EventRow className="omp-transcript-content" icon={<RotateCcw aria-hidden />} timestamp={timestamp}>
+				<span>{label}</span>
+			</EventRow>
 		</div>
 	);
 }
@@ -67,12 +72,18 @@ export function RestartNote({ message }: { message: AgentMessage }) {
 	const showJobs = jobs.length > 0 || (message.customType === RESTART_JOBS_MESSAGE && subagents.length === 0);
 	return (
 		<>
-			{turn && <NoteLine items={[]} kind="turn" label={t("chat.restartTurn")} />}
+			{turn && <NoteLine timestamp={message.timestamp} items={[]} kind="turn" label={t("chat.restartTurn")} />}
 			{showJobs && (
-				<NoteLine items={jobs} kind="jobs" label={t("chat.restartJobs", { count: Math.max(1, jobs.length) })} />
+				<NoteLine
+					timestamp={message.timestamp}
+					items={jobs}
+					kind="jobs"
+					label={t("chat.restartJobs", { count: Math.max(1, jobs.length) })}
+				/>
 			)}
 			{subagents.length > 0 && (
 				<NoteLine
+					timestamp={message.timestamp}
 					items={subagents}
 					kind="subagents"
 					label={t("chat.restartSubagents", { count: subagents.length })}
