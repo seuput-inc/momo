@@ -303,12 +303,9 @@ async function applyTabAccountSelectionInner(
 	const maybeSnapshotHistory = async (): Promise<
 		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
 	> => {
-		// R11 P1-5: An asleep tab still has a conversation (its session / resume handle): it is read, not skipped.
-		if (
-			wasNeedsAccount ||
-			(sidecar.status !== "ready" && sidecar.status !== "asleep") ||
-			typeof sidecar.snapshotHistoryForSwitch !== "function"
-		) {
+		// R11 P1-5 / R13: Every state but `waiting` is read or refused by `snapshotHistoryForSwitch` (asleep, error,
+		// starting, ...): a tab's conversation is never skipped.
+		if (wasNeedsAccount || sidecar.status === "waiting" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
 			return { ok: true, history: [] };
 		}
 		const snap = await sidecar.snapshotHistoryForSwitch();
@@ -481,10 +478,7 @@ export function applyTabBackend(
 		let initialHistory: Array<{ role: string; content: string }> = [];
 		// R12 P1-5: As in `applyTabAccountSelection`, an asleep tab is woken and read (the snapshot wakes it), or the
 		// switch is refused: its session is never switched away unread.
-		if (
-			(sidecar.status === "ready" || sidecar.status === "asleep") &&
-			typeof sidecar.snapshotHistoryForSwitch === "function"
-		) {
+		if (sidecar.status !== "waiting" && typeof sidecar.snapshotHistoryForSwitch === "function") {
 			const snap = await sidecar.snapshotHistoryForSwitch();
 			if (!snap.ok || !isCurrentEpoch()) return false;
 			initialHistory = snap.history;

@@ -7,6 +7,7 @@ import { emptyOrchestrationConfig, type OrchestrationConfig } from "../../../../
 import { I18nProvider } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
+import { useToastStore } from "../../../stores/toast";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { OrchestrationSection } from "./OrchestrationSection";
 
@@ -84,6 +85,33 @@ const SAMPLE_ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("OrchestrationSection", () => {
+	it("R13: a mounted save answered by a retired Core leaves the current save active, with no toast", async () => {
+		const config = emptyOrchestrationConfig();
+		config.fallback.enabled = true;
+		const pending: Array<(res: unknown) => void> = [];
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 }) },
+			orchestration: {
+				get: async () => ({ config, revision: 1, coreInstanceId: "old" }),
+				update: () => new Promise(resolve => pending.push(resolve)),
+			},
+		});
+		await mount(<OrchestrationSection />);
+		const button = container?.querySelector<HTMLButtonElement>('[data-fallback-trigger="overloaded"]');
+		await act(async () => button?.click());
+		expect(pending).toHaveLength(1);
+		await act(async () => {
+			useOrchestrationStore.getState().applySnapshot({ config, revision: 0, coreInstanceId: "new" });
+			void useOrchestrationStore.getState().save(config);
+		});
+		expect(pending).toHaveLength(2);
+		await act(async () =>
+			pending[0]?.({ ok: false, error: "revision_conflict", config, revision: 9, coreInstanceId: "old" }),
+		);
+		expect(useOrchestrationStore.getState().saving).toBe(true);
+		expect(useToastStore.getState().toasts).toHaveLength(0);
+		await act(async () => pending[1]?.({ ok: true, config, revision: 1, coreInstanceId: "new" }));
+	});
 	it("shows Connect account banner when 0 accounts exist and navigates to accounts", async () => {
 		const navigate = vi.fn();
 		Reflect.set(window, "omp", {

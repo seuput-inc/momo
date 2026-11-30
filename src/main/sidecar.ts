@@ -863,6 +863,8 @@ export class SidecarManager extends EventEmitter {
 	#noopWakeGen = 0;
 	/** `#lifecycleGen` observed when a superseded `sleep()` confirmed in the core. */
 	#sleptDuringGen = 0;
+	/** R13: This tab is known to hold a conversation (opened with a handoff, a completed message, a read history). */
+	#heldConversation = false;
 	/** R11 P1-1: Bumped only by a genuinely newer account/backend switch (or account invalidation), never by a normal spawn. */
 	#switchEpoch = 0;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
@@ -1089,18 +1091,30 @@ export class SidecarManager extends EventEmitter {
 		if (this.#disposed) {
 			return { ok: false, error: "Tab was closed before snapshotting conversation history" };
 		}
-		// R11 P1-5: An asleep tab's conversation lives in its session: wake it on that session and read it, or refuse
-		// the switch (keeping the session) instead of reporting an empty history the switch would then discard.
+		// R11 P1-5 / R13: A switch never discards a conversation it did not read. The one rule, by status:
+		// - asleep: wake it on its session, then read it (a failed wake refuses the switch);
+		// - starting / restarting: wait until it is ready, then read it;
+		// - error / exited: it cannot be read (Core wakes only an asleep lane), so a tab that holds a conversation
+		//   refuses the switch; one that never had any (e.g. its first launch failed) switches with no history;
+		// - waiting (needs an account): nothing ran, no history.
+		const unread = "Could not read the tab's conversation before switching; restart the tab and try again";
 		if (this.#status === "asleep") {
 			const woke = await this.wake();
-			if (!woke) return { ok: false, error: "Could not wake the tab to read its conversation before switching" };
+			if (!woke || this.#status === "asleep") return { ok: false, error: unread };
+		}
+		if (this.#status === "starting" || this.#status === "restarting") {
 			const ready = await this.waitForSwitchSettlement(timeoutMs * 3);
-			if (!ready.ok) {
-				return {
-					ok: false,
-					error: ready.error ?? "Could not wake the tab to read its conversation before switching",
-				};
-			}
+			if (!ready.ok) return { ok: false, error: ready.error ?? unread };
+		}
+		if (this.#status === "error" || this.#status === "exited") {
+			const holdsConversation =
+				!this.#isNew ||
+				this.#sessionPath !== null ||
+				this.#options.resumeHandle !== undefined ||
+				this.#heldConversation;
+			return holdsConversation
+				? { ok: false, error: this.#statusDetail.message ?? unread }
+				: { ok: true, history: [] };
 		}
 		if (this.#status !== "ready" || !this.#rpcClient) {
 			return { ok: true, history: [] };
@@ -1151,6 +1165,7 @@ export class SidecarManager extends EventEmitter {
 				}
 				if (text) history.push({ role, content: text });
 			}
+			if (history.length > 0) this.#heldConversation = true;
 			return { ok: true, history: history.slice(-40) };
 		} catch (err) {
 			return {
@@ -1286,6 +1301,7 @@ export class SidecarManager extends EventEmitter {
 			this.#sessionPath = null;
 			this.#isNew = true;
 			this.#session = null;
+			this.#heldConversation = false;
 		}
 		if (!this.#opened) {
 			this.#openGen += 1;
@@ -1426,6 +1442,7 @@ export class SidecarManager extends EventEmitter {
 		const openedTab = this.#tab;
 		const options = this.#options;
 		const initialHistory = options.initialHistory;
+		if ((initialHistory?.length ?? 0) > 0) this.#heldConversation = true;
 		if (initialHistory) {
 			this.#options = { ...this.#options, initialHistory: undefined };
 		}
@@ -1983,6 +2000,7 @@ export class SidecarManager extends EventEmitter {
 			const relay = this.#bridge;
 			if (!relay || relay.spawnId !== event.desktopSpawnId || relay.generation !== generation) return;
 		}
+		if (obj.type === "message_end") this.#heldConversation = true;
 		// Before anything in main reads it.
 		if (obj.type === "message_update")
 			[obj] = this.#rebuild.events([obj as unknown as AgentSessionEvent]) as unknown as Frame[];

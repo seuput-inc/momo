@@ -1047,4 +1047,86 @@ describe("SidecarManager multi-backend wiring", () => {
 
 		sidecar.dispose();
 	});
+
+	it("R13-6: a tab whose wake failed (error) is refused again, never switched with empty history", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: startSeq,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+		// The tab holds a conversation (read once while it was ready).
+		const read = sidecar.snapshotHistoryForSwitch(1_000);
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.command")).toBe(true));
+		const get = coreState.calls.find(c => c.method === "sidecar.command");
+		const messages = [{ role: "user", content: "context before sleep" }];
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, seq: get?.params.seq },
+			new Uint8Array(
+				Buffer.from(
+					JSON.stringify({ type: "response", command: "get_messages", success: true, data: { messages } }),
+				),
+			),
+		);
+		await expect(read).resolves.toEqual({ ok: true, history: messages });
+		await sidecar.sleep();
+		expect(sidecar.status).toBe("asleep");
+
+		const { applyTabBackend } = await import("./tab-account-selection");
+		const pool = {
+			sidecarForTab: () => sidecar as never,
+			recordTabSelection: () => true,
+			setTabBackend: vi.fn(() => true as const),
+		};
+		const run = () => applyTabBackend({ id: 1 } as never, tab, DIRECT_ANTHROPIC, pool);
+		const first = run();
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.wake")).toBe(true));
+		const wake = coreState.calls.find(c => c.method === "sidecar.wake");
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: wake?.params.seq,
+			payload: { status: "error", cwd: "/repo", message: "wake failed" },
+		});
+		await expect(first).resolves.toBe(false);
+		expect(sidecar.status).toBe("error");
+
+		const opensBefore = coreState.calls.filter(c => c.method === "sidecar.open").length;
+		await expect(run()).resolves.toBe(false);
+		expect(pool.setTabBackend).not.toHaveBeenCalled();
+		expect(coreState.calls.filter(c => c.method === "sidecar.open").length).toBe(opensBefore);
+		sidecar.dispose();
+	});
+
+	it("R13-6: an error tab that never held a conversation (first launch failed) may switch", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: startSeq,
+			payload: { status: "error", cwd: "/repo", message: "bad credentials" },
+		});
+		expect(sidecar.status).toBe("error");
+		await expect(sidecar.snapshotHistoryForSwitch(1_000)).resolves.toEqual({ ok: true, history: [] });
+		sidecar.dispose();
+	});
 });
