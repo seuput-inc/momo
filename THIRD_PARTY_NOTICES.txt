@@ -6816,6 +6816,7 @@ of the one before it):
 - src/renderer/components/common/ZoomableImage.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGalleryDialog.tsx, src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx, src/renderer/src/components/native-chat/media/images/gallery/native-chat-image-gallery-capture.ts
 - src/renderer/components/chat/kept-math-selection.ts (an equation selected while it streams stays selected), from src/renderer/src/components/native-chat/markdown/use-kept-math-selection.ts
 - src/renderer/components/common/gallery-rows.ts (an open gallery checks its pictures' rows), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx
+- src/renderer/components/chat/viewport/row-measurements.ts (kept estimates and a restored layout), from src/renderer/src/components/native-chat/viewport/virtualization/use-native-chat-retired-measurements.ts, src/renderer/src/components/native-chat/viewport/navigation/use-native-chat-reading-position.ts
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

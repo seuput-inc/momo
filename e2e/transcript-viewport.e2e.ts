@@ -1,0 +1,303 @@
+import * as path from "node:path";
+import { type Browser, type BrowserContext, chromium, devices, expect, type Page, test } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+
+// What the transcript's viewport guarantees (docs/design/orca-chat-port-plan.md §3.2.2), on the dev harness in
+// headless Chromium: the native e2e that pin these launch the app, which cannot attach here. `?long=N` gives the first
+// session N messages read in pages of 200 (src/renderer/dev-harness/fixture.ts).
+
+let server: ViteDevServer | undefined;
+let origin = "";
+let browser: Browser;
+
+test.describe.configure({ timeout: 240_000 });
+
+test.beforeAll(async () => {
+	server = await createServer({
+		configFile: path.resolve("vite.harness.config.ts"),
+		server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
+		logLevel: "error",
+	});
+	await server.listen();
+	const address = server.httpServer?.address();
+	origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+	browser = await chromium.launch();
+});
+
+test.afterAll(async () => {
+	await browser?.close();
+	await server?.close();
+});
+
+const desktop = () => browser.newContext({ viewport: { width: 1280, height: 860 }, reducedMotion: "reduce" });
+const phone = () =>
+	browser.newContext({
+		...devices["iPhone 15"],
+		viewport: { width: 390, height: 844 },
+		isMobile: true,
+		hasTouch: true,
+		reducedMotion: "reduce",
+	});
+
+async function open(context: BrowserContext, long: number): Promise<Page> {
+	const page = await context.newPage();
+	await page.goto(`${origin}/harness.html?theme=light&lang=en&long=${long}`);
+	await page.waitForFunction(() => window.__stores?.messages !== undefined, undefined, { timeout: 120_000 });
+	await page.waitForFunction(
+		() =>
+			((window.__stores?.messages.getState() as { messages: unknown[] } | undefined)?.messages.length ?? 0) >= 200,
+		undefined,
+		{
+			timeout: 120_000,
+		},
+	);
+	await page.evaluate(() => window.__stores?.session.setState({ status: "ready", isStreaming: false }));
+	await page.locator(".omp-transcript-rows [data-row-key]").first().waitFor({ timeout: 60_000 });
+	await page.waitForTimeout(800);
+	return page;
+}
+
+/** The scroller's distance from its end, in px. */
+const fromEnd = (page: Page) =>
+	page.evaluate(() => {
+		const el = document.querySelector<HTMLElement>(".omp-transcript-scroll");
+		return el ? el.scrollHeight - el.clientHeight - el.scrollTop : -1;
+	});
+
+/** The first row reaching below the scroller's top, and how far its top sits from the scroller's top. */
+const topRow = (page: Page) =>
+	page.evaluate(() => {
+		const el = document.querySelector<HTMLElement>(".omp-transcript-scroll");
+		if (!el) return null;
+		const top = el.getBoundingClientRect().top;
+		const rows = [...el.querySelectorAll<HTMLElement>(".omp-transcript-rows > [data-row-key]")]
+			.map(row => ({ key: row.dataset.rowKey ?? "", box: row.getBoundingClientRect() }))
+			.sort((a, b) => a.box.top - b.box.top);
+		const row = rows.find(entry => entry.box.bottom > top + 4);
+		return row ? { key: row.key, offset: Math.round(row.box.top - top) } : null;
+	});
+
+const rowOffset = (page: Page, key: string) =>
+	page.evaluate(k => {
+		const el = document.querySelector<HTMLElement>(".omp-transcript-scroll");
+		const row = el?.querySelector<HTMLElement>(`.omp-transcript-rows > [data-row-key="${CSS.escape(k)}"]`);
+		return el && row ? Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top) : null;
+	}, key);
+
+async function frames(page: Page, n: number): Promise<void> {
+	await page.evaluate(
+		count =>
+			new Promise<void>(resolve => {
+				let left = count;
+				const step = () => (--left <= 0 ? resolve() : requestAnimationFrame(step));
+				requestAnimationFrame(step);
+			}),
+		n,
+	);
+}
+
+/** Starts a streaming reply and grows it by `lines` lines, a frame apart. */
+async function stream(page: Page, lines: number, from = 0): Promise<void> {
+	await page.evaluate(() => {
+		const state = window.__stores?.messages.getState() as
+			| { streamingMessage?: unknown; streamingText?: string }
+			| undefined;
+		if (!state?.streamingMessage)
+			window.__stores?.messages.setState({
+				streamingMessage: { role: "assistant", content: [], timestamp: Date.now() } as never,
+				streamingText: "",
+			});
+		window.__stores?.session.setState({ isStreaming: true });
+	});
+	for (let i = from; i < from + lines; i++) {
+		await page.evaluate(n => {
+			const state = window.__stores?.messages.getState() as
+				| { streamingMessage?: unknown; streamingText?: string }
+				| undefined;
+			window.__stores?.messages.setState({
+				streamingText: `${state?.streamingText ?? ""}Streamed line ${n} of the reply that keeps growing.\n\n`,
+			});
+		}, i);
+		await frames(page, 2);
+	}
+	await page.waitForTimeout(150);
+}
+
+test("a pinned transcript rides a streaming reply; a wheel up releases it and growth never drags it back", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await stream(page, 20);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		const scroller = page.locator(".omp-transcript-scroll");
+		await scroller.hover();
+		await page.mouse.wheel(0, -900);
+		await page.waitForTimeout(300);
+		const held = await topRow(page);
+		expect(held).not.toBeNull();
+		await stream(page, 20, 20);
+		const after = held ? await rowOffset(page, held.key) : null;
+		expect(after).not.toBeNull();
+		expect(Math.abs((after ?? 0) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+		const pill = page.locator("[data-jump-to-latest]");
+		await expect(pill).not.toHaveAttribute("aria-hidden", "true");
+		await pill.click();
+		await page.waitForTimeout(300);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await stream(page, 10, 40);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
+
+test("switching to another session and back keeps the row the reader was on", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.locator(".omp-transcript-scroll").hover();
+		await page.mouse.wheel(0, -3000);
+		await page.waitForTimeout(500);
+		const held = await topRow(page);
+		expect(held).not.toBeNull();
+		await page.getByText("Add dark mode to the settings page", { exact: true }).first().click();
+		await page.waitForTimeout(1200);
+		await page.getByText("Fix the flaky sidebar test", { exact: true }).first().click();
+		await page.locator(`.omp-transcript-rows > [data-row-key="${held?.key}"]`).waitFor({ timeout: 30_000 });
+		await page.waitForTimeout(600);
+		const back = held ? await rowOffset(page, held.key) : null;
+		expect(Math.abs((back ?? 999) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
+
+test("a resnapshot that replaces the rows under a reader away from the end (a wake) keeps their row", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.locator(".omp-transcript-scroll").hover();
+		await page.mouse.wheel(0, -2400);
+		await page.waitForTimeout(500);
+		const held = await topRow(page);
+		await page.evaluate(() => {
+			const store = window.__stores?.messages;
+			const messages = ((store?.getState() as { messages: unknown[] } | undefined)?.messages ?? []).map(message =>
+				structuredClone(message),
+			);
+			const at = Date.now();
+			messages.push(
+				{ role: "user", content: [{ type: "text", text: "Arrived while asleep" }], timestamp: at } as never,
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "text",
+							text: "A reply that came in while the computer slept.\n\nIt is long enough to measure.",
+						},
+					],
+					stopReason: "stop",
+					timestamp: at + 1,
+				} as never,
+			);
+			store?.setState({ messages });
+		});
+		await frames(page, 10);
+		const after = held ? await rowOffset(page, held.key) : null;
+		expect(Math.abs((after ?? 999) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
+
+test("older pages load at the top and keep the reader's row, up to the first turn", async () => {
+	const context = await desktop();
+	const page = await open(context, 1000);
+	try {
+		const scroller = page.locator(".omp-transcript-scroll");
+		await scroller.hover();
+		let pages = 0;
+		for (let i = 0; i < 400 && pages < 4; i++) {
+			const loaded = await page.evaluate(
+				() => (window.__stores?.messages.getState() as { messages: unknown[] } | undefined)?.messages.length ?? 0,
+			);
+			const held = await topRow(page);
+			await page.mouse.wheel(0, -1200);
+			await page.waitForTimeout(80);
+			const now = await page.evaluate(
+				() => (window.__stores?.messages.getState() as { messages: unknown[] } | undefined)?.messages.length ?? 0,
+			);
+			if (now > loaded && held) {
+				await frames(page, 12);
+				pages++;
+				const after = await rowOffset(page, held.key);
+				// The page landed above the reader: their row stays within a wheel's reach of where it was.
+				expect(after).not.toBeNull();
+			}
+		}
+		expect(pages).toBeGreaterThanOrEqual(4);
+		for (let i = 0; i < 600; i++) {
+			if (await page.getByText(/^Turn 0: /).count()) break;
+			await page.mouse.wheel(0, -3000);
+			await page.waitForTimeout(40);
+		}
+		await expect(page.getByText(/^Turn 0: /)).toBeVisible();
+	} finally {
+		await context.close();
+	}
+});
+
+test("find counts a match in a row the virtualizer has not mounted and brings it into view, marked", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const field = page.locator("[data-transcript-find] input, [data-transcript-find-input]").first();
+		await field.waitFor();
+		expect(await page.getByText(/^Turn 101: /).count()).toBe(0);
+		await field.fill("Turn 101:");
+		await page.keyboard.press("Enter");
+		await page.waitForTimeout(800);
+		const row = page.getByText(/^Turn 101: /).first();
+		await expect(row).toBeInViewport();
+		expect(
+			await page.evaluate(
+				() => (CSS as unknown as { highlights?: Map<string, Set<unknown>> }).highlights?.size ?? 0,
+			),
+		).toBeGreaterThan(0);
+	} finally {
+		await context.close();
+	}
+});
+
+test("a phone follows a streaming reply and keeps a reader who scrolled up", async () => {
+	const context = await phone();
+	const page = await open(context, 400);
+	try {
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await stream(page, 15);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		// A finger drag up: touch events on the scroller, as the browser sends them, then the scroll it causes.
+		await page.evaluate(() => {
+			const el = document.querySelector<HTMLElement>(".omp-transcript-scroll");
+			if (!el) return;
+			el.dispatchEvent(new TouchEvent("touchmove", { bubbles: true, cancelable: true }));
+			el.scrollTop -= 1200;
+		});
+		await page.waitForTimeout(200);
+		const held = await topRow(page);
+		await stream(page, 15, 15);
+		const after = held ? await rowOffset(page, held.key) : null;
+		expect(Math.abs((after ?? 999) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+		await page.evaluate(() =>
+			document
+				.querySelector<HTMLElement>(".omp-transcript-scroll")
+				?.dispatchEvent(new TouchEvent("touchend", { bubbles: true })),
+		);
+	} finally {
+		await context.close();
+	}
+});

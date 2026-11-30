@@ -106,6 +106,7 @@ import { FoldedReminders } from "./TodoReminderNote";
 import { TranscriptFind } from "./TranscriptFind";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
 import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./transcript-row-estimate";
+import { FrozenEstimates, layoutSnapshot, restoredMeasurements } from "./viewport/row-measurements";
 import { ChildrenAtWork, useHasChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
 import { StepGroups } from "./work/StepGroups";
@@ -512,11 +513,27 @@ function SessionTranscript() {
 		},
 		[rowKeys, overscanRound, selectionPin, tailRowIndex, streamingRowIndex],
 	);
+	// A row's estimate holds until it is measured, and a remount starts from every row's last size laid end to end
+	// (viewport/row-measurements.ts): neither a re-layout nor a tab switch moves the reader's row.
+	const estimatesRef = useRef<FrozenEstimates | null>(null);
+	estimatesRef.current ??= new FrozenEstimates();
+	const estimate = (index: number) => {
+		const row = rows[index];
+		const guess = () => estimateRowSize(row, columnRef.current, key => rowSizesRef.current.mean(key));
+		const key = rowKeys[index];
+		return key === undefined ? guess() : (estimatesRef.current?.get(key, guess) ?? guess());
+	};
+	const [restoredLayout] = useState(() => {
+		if (!restoreView?.measurements.length) return undefined;
+		const layout = restoredMeasurements(restoreView.measurements, rowKeys, estimate);
+		estimatesRef.current?.seed(layout);
+		return layout;
+	});
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		paddingEnd: 8, // --sc-space-2; include the composer gap in tail-following and restored measurements.
 		initialOffset: restoreView?.scrollOffset ?? 0,
-		initialMeasurementsCache: restoreView?.measurements,
+		initialMeasurementsCache: restoredLayout,
 		getItemKey: index => rowKeys[index] ?? index,
 		// The reader's gesture is the only thing that may move the viewport away from
 		// the tail, so the virtualizer never anchors on its own: an end anchor
@@ -559,7 +576,7 @@ function SessionTranscript() {
 		// quarter of the size mounted four times the rows a screen needs. That is the page commit's own cost when an
 		// older page refolds the rows on screen into an earlier card. A phone or tablet page guesses from the text and
 		// what the transcript measured (transcript-row-estimate.ts): the desktop's guesses missed there by 164 px a turn.
-		estimateSize: i => estimateRowSize(rows[i], columnRef.current, key => rowSizesRef.current.mean(key)),
+		estimateSize: estimate,
 		overscan: 8,
 		rangeExtractor,
 		onChange: handleVirtualizerChange,
@@ -753,7 +770,7 @@ function SessionTranscript() {
 				scrollOffset,
 				anchorKey: typeof anchor?.key === "string" ? anchor.key : undefined,
 				anchorOffset: anchor ? scrollOffset - anchor.start : 0,
-				measurements: virtualizer.takeSnapshot(),
+				measurements: layoutSnapshot(virtualizer.measurementsCache),
 				seenKey: lastSeenRef.current,
 			});
 		},

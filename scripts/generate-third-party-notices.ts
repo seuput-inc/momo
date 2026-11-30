@@ -308,6 +308,13 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		"src/renderer/components/common/gallery-rows.ts (an open gallery checks its pictures' rows)",
 		[`${ORCA_NC}/media/images/gallery/NativeChatImageGallery.tsx`],
 	],
+	[
+		"src/renderer/components/chat/viewport/row-measurements.ts (kept estimates and a restored layout)",
+		[
+			`${ORCA_NC}/viewport/virtualization/use-native-chat-retired-measurements.ts`,
+			`${ORCA_NC}/viewport/navigation/use-native-chat-reading-position.ts`,
+		],
+	],
 ];
 
 const MIT_TEXT = [
