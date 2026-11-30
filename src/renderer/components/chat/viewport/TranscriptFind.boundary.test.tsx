@@ -36,6 +36,7 @@ describe("the Find bar's boundary", () => {
 					<TranscriptFind
 						firstRowInView={() => 0}
 						mountedKey=""
+						rowKeys={[]}
 						rows={[]}
 						scrollBy={() => {}}
 						scrollerRef={{ current: null }}

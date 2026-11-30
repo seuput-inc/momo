@@ -619,3 +619,58 @@ test("a reader who came back to nothing new sees a row that arrives afterwards a
 		await context.close();
 	}
 });
+
+test("find keeps the match it is on when older rows with the word arrive, and takes the first match that arrives", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		const add = (texts: string[], before = false) =>
+			page.evaluate(
+				({ texts, before }) => {
+					const store = window.__stores?.messages;
+					const state = store?.getState() as { messages: unknown[] } | undefined;
+					const at = before ? 1 : Date.now();
+					const added = texts.map((text, i) => ({
+						role: "user",
+						content: [{ type: "text", text }],
+						timestamp: at + i,
+					}));
+					store?.setState({
+						messages: before ? [...added, ...(state?.messages ?? [])] : [...(state?.messages ?? []), ...added],
+					});
+				},
+				{ texts, before },
+			);
+		await add(["Alpha needle", "Beta needle", "Gamma needle"]);
+		await frames(page, 6);
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const bar = page.locator("[data-transcript-find]");
+		const field = bar.locator("input").first();
+		await field.fill("needle");
+		await page.waitForTimeout(400);
+		for (let i = 0; i < 3 && !(await bar.textContent())?.includes("2/3"); i++) {
+			await page.keyboard.press("Enter");
+			await page.waitForTimeout(250);
+		}
+		await expect(bar).toContainText("2/3");
+		await add(["Older needle"], true);
+		await page.waitForTimeout(500);
+		await expect(bar).toContainText("3/4");
+		await field.fill("zzqqword");
+		await page.waitForTimeout(300);
+		await add(["A zzqqword arrives"]);
+		await page.waitForTimeout(500);
+		await expect(bar).toContainText("1/1");
+		expect(
+			await page.evaluate(
+				() =>
+					(CSS as unknown as { highlights?: Map<string, Set<unknown>> }).highlights?.get("omp-find-active")
+						?.size ?? 0,
+			),
+		).toBe(1);
+	} finally {
+		await context.close();
+	}
+});

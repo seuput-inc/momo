@@ -109,3 +109,29 @@ describe("counting what a row shows (round 4 P2-8)", () => {
 		expect(countOccurrences(rowFindText(row), "## ")).toBe(0);
 	});
 });
+
+describe("keeping the current match (round 4 P2-7)", () => {
+	it("finds the same match by its row's key after older rows came in front of it", async () => {
+		const { keptHitIndex } = await import("./transcript-find");
+		const before = {
+			keys: ["alpha", "beta", "gamma"],
+			hits: [
+				{ row: 0, nth: 0 },
+				{ row: 1, nth: 0 },
+				{ row: 2, nth: 0 },
+			],
+		};
+		const kept = { key: before.keys[1] ?? "", nth: 0 };
+		const after = {
+			keys: ["older", "alpha", "beta", "gamma"],
+			hits: [
+				{ row: 0, nth: 0 },
+				{ row: 1, nth: 0 },
+				{ row: 2, nth: 0 },
+				{ row: 3, nth: 0 },
+			],
+		};
+		expect(keptHitIndex(after.hits, after.keys, kept)).toBe(2);
+		expect(keptHitIndex(after.hits, after.keys, { key: "gone", nth: 0 })).toBe(-1);
+	});
+});

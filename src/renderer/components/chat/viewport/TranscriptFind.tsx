@@ -44,6 +44,8 @@ function eventTabId(event: Event): string | null | undefined {
 export interface TranscriptFindProps {
 	tabId: string | null;
 	rows: readonly Row[];
+	/** The rows' keys, so the current match stays the same match while rows arrive above it. */
+	rowKeys: readonly string[];
 	scrollerRef: RefObject<HTMLElement | null>;
 	/** The first row on screen: a new search starts there. */
 	firstRowInView: () => number;

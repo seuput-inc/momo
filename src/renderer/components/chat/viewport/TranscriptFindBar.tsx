@@ -10,11 +10,20 @@ import { clearBarMarks, setBarMarks } from "./find-marks";
 import { setFindQuery } from "./find-query";
 import { revealInNestedBoxes } from "./find-reveal";
 import type { TranscriptFindProps } from "./TranscriptFind";
-import { type FindHit, findHits, findScrollDelta, rowRanges, startingHit } from "./transcript-find";
+import {
+	type FindHit,
+	findHits,
+	findScrollDelta,
+	type KeptHit,
+	keptHitIndex,
+	rowRanges,
+	startingHit,
+} from "./transcript-find";
 
 export default function TranscriptFindBar({
 	tabId,
 	rows,
+	rowKeys,
 	scrollerRef,
 	firstRowInView,
 	showRow,
@@ -49,10 +58,15 @@ export default function TranscriptFindBar({
 		};
 	}, [focusField]);
 
+	// The current match as its row's key and place (Orca's kept match), so rows that arrive keep it the same match.
+	const keptRef = useRef<KeptHit | null>(null);
+	const rowKeysRef = useRef(rowKeys);
+	rowKeysRef.current = rowKeys;
 	const go = useCallback(
 		(index: number) => {
 			const hit = hitsRef.current[index];
 			setActive(index);
+			keptRef.current = hit ? { key: rowKeysRef.current[hit.row] ?? "", nth: hit.nth } : null;
 			if (!hit) return;
 			placeRef.current = true;
 			showRow(hit.row);
@@ -65,9 +79,27 @@ export default function TranscriptFindBar({
 	useEffect(() => {
 		go(startingHit(hitsRef.current, firstRowInView()));
 	}, [query]);
-	useEffect(() => {
-		if (active >= hits.length) setActive(hits.length - 1);
-	}, [active, hits.length]);
+	// Rows came or went: the kept match is found again by its key; a search that had none takes the first match that
+	// arrives as its current one (marked, not scrolled to).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new hit list is what moves the kept match
+	useLayoutEffect(() => {
+		const kept = keptRef.current;
+		if (kept) {
+			const index = keptHitIndex(hits, rowKeys, kept);
+			if (index >= 0) {
+				if (index !== active) setActive(index);
+				return;
+			}
+		}
+		if (hits.length === 0) {
+			if (active !== -1) setActive(-1);
+			return;
+		}
+		const next = active < 0 || active >= hits.length ? startingHit(hits, firstRowInView()) : active;
+		const hit = hits[next];
+		keptRef.current = hit ? { key: rowKeys[hit.row] ?? "", nth: hit.nth } : null;
+		if (next !== active) setActive(next);
+	}, [hits]);
 
 	const step = (direction: 1 | -1) => {
 		const count = hitsRef.current.length;

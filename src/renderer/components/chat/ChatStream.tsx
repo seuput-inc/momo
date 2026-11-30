@@ -1417,6 +1417,7 @@ function SessionTranscript() {
 					firstRowInView={firstRowInView}
 					mountedKey={`${rows.length}:${virtualItems[0]?.index ?? -1}:${virtualItems.at(-1)?.index ?? -1}`}
 					rows={rows}
+					rowKeys={rowKeys}
 					scrollBy={scrollFindBy}
 					scrollerRef={parentRef}
 					showRow={showFindRow}

@@ -93,6 +93,17 @@ export function findHits(rows: readonly Row[], query: string): FindHit[] {
 	return hits;
 }
 
+/** The current match by its row's key and its place in that row: indexes shift as rows arrive above, keys don't. */
+export interface KeptHit {
+	key: string;
+	nth: number;
+}
+
+/** Where the kept match is among `hits` now, or -1 when its row or that occurrence is gone. */
+export function keptHitIndex(hits: readonly FindHit[], rowKeys: readonly string[], kept: KeptHit): number {
+	return hits.findIndex(hit => rowKeys[hit.row] === kept.key && hit.nth === kept.nth);
+}
+
 /** The hit to start on: the first at or below the row the reader is on, else the last one above it. */
 export function startingHit(hits: readonly FindHit[], firstRowInView: number): number {
 	if (hits.length === 0) return -1;
