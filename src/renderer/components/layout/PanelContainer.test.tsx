@@ -10,12 +10,14 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { splitForPlacement } from "../../../shared/split-layout";
 import { I18nProvider } from "../../lib/i18n";
 import { rememberRead, resetLastReadForTest } from "../../lib/last-read";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui";
+import { usePanelClosedEnteringSheet } from "./AppShell";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
 
 // The views are a lazy chunk (PanelViews.tsx); the desktop has it before a panel mounts, and so do these tests.
@@ -25,6 +27,22 @@ const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></
 Object.defineProperties(window, {
 	innerWidth: { configurable: true, value: 1440 },
 	innerHeight: { configurable: true, value: 900 },
+});
+
+// Width queries answer from `innerWidth`, as a window's do (hooks/shell-queries.ts: the old sheet rule read
+// `(max-width: 999px)`), so a case at 999 px meets the same media answer a 999 px window gets.
+Object.defineProperty(window, "matchMedia", {
+	configurable: true,
+	value: (query: string) => {
+		const width = (window as unknown as { innerWidth: number }).innerWidth;
+		const max = /max-width:\s*(\d+)px/.exec(query);
+		const min = /min-width:\s*(\d+)px/.exec(query);
+		const matches =
+			(max === null || width <= Number(max[1])) &&
+			(min === null || width >= Number(min[1])) &&
+			!/pointer|height/.test(query);
+		return { matches, media: query, addEventListener: () => {}, removeEventListener: () => {} };
+	},
 });
 
 const globals = globalThis as Record<string, unknown>;
@@ -95,6 +113,12 @@ function dispatchPointer(element: Element, type: string, clientX: number): void 
 		pointerId: { value: 1 },
 	});
 	element.dispatchEvent(event);
+}
+
+/** Renders nothing; holds AppShell's rule for the panel when the layout becomes the phone's sheet. */
+function SheetEntryProbe({ sheet }: { sheet: boolean }) {
+	usePanelClosedEnteringSheet(sheet);
+	return null;
 }
 
 function FileLinkHarness({ content = "[report](docs/report.md)" }: { content?: string }) {
@@ -238,6 +262,105 @@ describe("PanelContainer", () => {
 		});
 		expect(aside.style.width).toBe("280px");
 		expect(useUiStore.getState().filePreviewExpanded).toBe(false);
+	});
+
+	describe("as the window narrows (Orca's right sidebar: docked, never over the sessions)", () => {
+		const resizeTo = async (width: number) => {
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+			await act(async () => {
+				window.dispatchEvent(new Event("resize"));
+			});
+		};
+		const aside = () => document.querySelector("aside") as HTMLElement | null;
+
+		for (const width of [999, 800])
+			it(`stays docked beside the sessions at ${width} px: no sheet, no scrim, no dialog`, async () => {
+				Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+				seedActiveTab("agent");
+				await mount(<PanelContainer />);
+				expect(aside()?.getAttribute("data-docked")).toBe("docked");
+				expect(aside()?.style.width).toBe("280px");
+				expect(document.querySelector("[data-sheet-panel]")).toBeNull();
+				expect(document.querySelector('[role="dialog"]')).toBeNull();
+			});
+
+		it("docks in the window's flow over a split too, never floating over its panes", async () => {
+			seedActiveTab("agent");
+			useTabsStore.setState({ split: splitForPlacement("t0", "t1", "right") });
+			await mount(<PanelContainer />);
+			expect(aside()?.getAttribute("data-docked")).toBe("docked");
+			expect(aside()?.className).not.toContain("absolute");
+			expect(aside()?.className).toContain("shrink-0");
+		});
+
+		it("gives up its own width across the threshold and takes it back on the way out, saving neither", async () => {
+			const set = vi.fn(async () => {});
+			ompWindow.omp = { prefs: { get: async () => 600, set } };
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			expect(aside()?.style.width).toBe("600px");
+			// 920 = 600 + the sessions' 320: the last width that draws it whole.
+			await resizeTo(920);
+			expect(aside()?.style.width).toBe("600px");
+			await resizeTo(919);
+			expect(aside()?.style.width).toBe("599px");
+			await resizeTo(800);
+			expect(aside()?.style.width).toBe("480px");
+			expect(aside()?.querySelector('[role="separator"]')?.getAttribute("aria-valuemax")).toBe("480");
+			await resizeTo(1440);
+			expect(aside()?.style.width).toBe("600px");
+			expect(set).not.toHaveBeenCalled();
+		});
+
+		it("saves a drag in a narrow window as drawn, inside the room the sessions keep", async () => {
+			const set = vi.fn(async () => {});
+			ompWindow.omp = { prefs: { get: () => new Promise(() => {}), set } };
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			const separator = document.querySelector('[role="separator"]') as HTMLElement & {
+				setPointerCapture: (pointerId: number) => void;
+			};
+			separator.setPointerCapture = vi.fn();
+			await act(async () => {
+				dispatchPointer(separator, "pointerdown", 520);
+				dispatchPointer(separator, "pointermove", 100);
+				dispatchPointer(separator, "pointerup", 100);
+			});
+			expect(aside()?.style.width).toBe("480px");
+			expect(set).toHaveBeenCalledWith("gui.panelWidth", 480);
+		});
+
+		it("closes from its own toggle only: Escape and a press beside it leave it open", async () => {
+			seedActiveTab("agent");
+			useUiStore.setState({ panelVisible: true });
+			await mount(<FileLinkHarness />);
+			const escapeKey = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(escapeKey, "key", { value: "Escape" });
+			await act(async () => {
+				document.body.dispatchEvent(escapeKey);
+				document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			});
+			expect(useUiStore.getState().panelVisible).toBe(true);
+			await act(async () => {
+				document.querySelector("[data-panel-close]")?.dispatchEvent(new Event("click", { bubbles: true }));
+			});
+			expect(useUiStore.getState().panelVisible).toBe(false);
+		});
+
+		it("closes when the layout becomes the phone's sheet, and stays open through every wider layout", async () => {
+			useUiStore.setState({ panelVisible: true });
+			await mount(<SheetEntryProbe sheet={false} />);
+			expect(useUiStore.getState().panelVisible).toBe(true);
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<SheetEntryProbe sheet />
+					</I18nProvider>,
+				);
+			});
+			expect(useUiStore.getState().panelVisible).toBe(false);
+		});
 	});
 
 	it("opens a local markdown link inside the Files drawer", async () => {

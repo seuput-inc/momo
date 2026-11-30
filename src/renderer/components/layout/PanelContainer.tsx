@@ -29,6 +29,7 @@ import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
+import { expandedPanelWidth, fitPanelWidth, maxPanelWidth, PANEL_MIN_WIDTH } from "./panel-width";
 
 const LazyPanelView = lazyChunk(() => import("./PanelViews").then(module => ({ default: module.PanelView })));
 /** The views once their chunk has loaded: rendered directly, never through lazy()'s suspend and its ~300 ms throttle. */
@@ -55,8 +56,6 @@ function PanelViewSlot(props: PanelViewProps) {
 	);
 }
 
-const MIN_WIDTH = 220;
-const MAX_WIDTH = 840;
 const DEFAULT_WIDTH = 280;
 const PANEL_WIDTH_PREF = "gui.panelWidth";
 /** `lib/last-read.ts` key of the width the pref last gave: the next mount paints it at its first frame. */
@@ -64,16 +63,22 @@ const PANEL_WIDTH_READ = "panel-width";
 /** Share of the window an expanded file viewer takes (never narrower than the dragged width). */
 const EXPANDED_VIEWPORT_SHARE = 0.55;
 
-/** The width a saved value gives in this window: never under the minimum, never wider than the window leaves room for. */
-function fitPanelWidth(saved: number): number {
-	const viewportLimit = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 56));
-	return Math.min(viewportLimit, Math.max(MIN_WIDTH, saved));
-}
-
 /** The panel opens at the width it last had, not at the default for a moment until the pref's read answers. */
 function initialPanelWidth(): number {
 	const known = lastRead<number>(undefined, PANEL_WIDTH_READ);
-	return fitPanelWidth(typeof known === "number" && Number.isFinite(known) ? Math.round(known) : DEFAULT_WIDTH);
+	return typeof known === "number" && Number.isFinite(known) ? Math.round(known) : DEFAULT_WIDTH;
+}
+
+/** The window's width, live: the panel's limits follow it while the width the person chose stays as it is (Orca's
+ *  `right-sidebar/layout/use-window-width.ts`, adapted; THIRD_PARTY_NOTICES.txt). */
+function useWindowWidth(): number {
+	const [width, setWidth] = useState(() => window.innerWidth);
+	useEffect(() => {
+		const update = () => setWidth(window.innerWidth);
+		window.addEventListener("resize", update);
+		return () => window.removeEventListener("resize", update);
+	}, []);
+	return width;
 }
 
 const PROJECT_VIEWS = [
@@ -260,23 +265,26 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 
 /**
  * Side panel: contextual session detail with primary views and secondary tools.
- * Docked (non-modal, resizable) at ≥ 1000px; below that it
- * is a right Sheet with a scrim. In a split view it
- * floats over the panes instead of squeezing both.
+ * Docked beside the sessions (non-modal, resizable) at every window width, a split view's included, as Orca keeps its
+ * right sidebar: it never covers a session. As the window narrows the panel gives up its own width first
+ * (`panel-width.ts`); the sessions shrink only once it is at its minimum. Only a phone (`data-shell="phone"`, under
+ * 600 px, a width Orca's desktop window never reaches) shows it as a full-screen sheet.
  *
  * `closing`: the panel was closed and only plays its exit (AppShell keeps it mounted for the exit token); a docked
- * panel slides out inert, a sheet closes on its own exit.
+ * panel slides out inert, the phone's sheet closes on its own exit.
  */
 export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	const t = useT();
 	const togglePanel = useUiStore(s => s.togglePanel);
-	const split = useTabsStore(s => s.split);
 	const panelSide = useUiStore(s => s.panelSide);
 	const routeReady = useActiveTabRouteReady();
-	const compact = useCompactShell();
 	const shellMode = useShellMode();
+	const windowWidth = useWindowWidth();
 
+	// The width the person chose (the pref, a drag, a key); what is drawn is that width fitted to this window.
 	const [width, setWidth] = useState(initialPanelWidth);
+	const shownWidth = fitPanelWidth(width, windowWidth);
+	const maxWidth = maxPanelWidth(windowWidth);
 	const viewerExpanded = useUiStore(
 		s =>
 			(s.filePreviewExpanded && s.filePreviewPath !== null && s.panelTab === "files") ||
@@ -297,7 +305,7 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 				const saved = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
 				if (saved !== null) {
 					rememberRead(undefined, PANEL_WIDTH_READ, saved);
-					setWidth(fitPanelWidth(saved));
+					setWidth(saved);
 				}
 			})
 			.catch(() => {});
@@ -309,15 +317,6 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	const saveWidth = useCallback((value: number) => {
 		rememberRead(undefined, PANEL_WIDTH_READ, value);
 		void window.omp?.prefs?.set?.(PANEL_WIDTH_PREF, value).catch(() => {});
-	}, []);
-
-	useEffect(() => {
-		const clampToViewport = () => {
-			const viewportLimit = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 56));
-			setWidth(current => Math.min(current, viewportLimit));
-		};
-		window.addEventListener("resize", clampToViewport);
-		return () => window.removeEventListener("resize", clampToViewport);
 	}, []);
 
 	const startDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
@@ -332,8 +331,7 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 		// A right-docked panel grows as the edge moves left; a left-docked one as it moves right.
 		const left = useUiStore.getState().panelSide === "left";
 		const anchor = left ? (e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0) : window.innerWidth;
-		const hostLimit = Math.min(MAX_WIDTH, Math.round(window.innerWidth * 0.55));
-		const next = Math.min(hostLimit, Math.max(MIN_WIDTH, left ? e.clientX - anchor : anchor - e.clientX));
+		const next = fitPanelWidth(left ? e.clientX - anchor : anchor - e.clientX, window.innerWidth);
 		resized.current = next;
 		setWidth(next);
 	}, []);
@@ -343,52 +341,31 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 		dragging.current = false;
 	}, [saveWidth]);
 
-	if (compact) {
-		const views = (
-			<div
-				className={cx("flex min-h-0 flex-1 flex-col", !routeReady && "pointer-events-none")}
-				aria-busy={!routeReady}
-			>
-				<PanelActionsContext.Provider value={actionsTarget}>
-					<SidePanelViews actionRef={setActionsTarget} />
-				</PanelActionsContext.Provider>
-			</div>
-		);
-		// A phone: the whole screen, views switched from a tab bar under the thumb. A portrait tablet: a wide right sheet.
-		if (shellMode === "phone") {
-			return (
-				<Sheet
-					bodyClassName="flex flex-col"
-					header={<PanelHeader bare />}
-					kind="panel"
-					onClose={togglePanel}
-					open={!closing}
-					placement="full"
-					title={t("panel.title")}
-				>
-					{views}
-					<PanelTabBar />
-				</Sheet>
-			);
-		}
+	// A phone: the whole screen, views switched from a tab bar under the thumb.
+	if (shellMode === "phone") {
 		return (
 			<Sheet
 				bodyClassName="flex flex-col"
+				header={<PanelHeader bare />}
+				kind="panel"
 				onClose={togglePanel}
 				open={!closing}
-				size={shellMode === null ? "md" : "lg"}
+				placement="full"
 				title={t("panel.title")}
-				header={<PanelHeader />}
-				kind="panel"
 			>
-				{views}
+				<div
+					className={cx("flex min-h-0 flex-1 flex-col", !routeReady && "pointer-events-none")}
+					aria-busy={!routeReady}
+				>
+					<PanelActionsContext.Provider value={actionsTarget}>
+						<SidePanelViews actionRef={setActionsTarget} />
+					</PanelActionsContext.Provider>
+				</div>
+				<PanelTabBar />
 			</Sheet>
 		);
 	}
 
-	// Docked at the left (Settings › General › Window), the panel never floats:
-	// over a split it would cover the session list.
-	const floating = split !== null && panelSide === "right";
 	return (
 		<aside
 			aria-busy={!routeReady}
@@ -396,22 +373,16 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 			aria-label={t("panel.title")}
 			inert={closing}
 			className={cx(
-				"omp-inspector relative flex h-full flex-col border-(--sc-border-subtle) bg-(--sc-surface-1)",
+				"omp-inspector relative flex h-full shrink-0 flex-col border-(--sc-border-subtle) bg-(--sc-surface-1)",
 				panelSide === "left" ? "border-r" : "border-l",
-				floating ? "absolute inset-y-0 right-0 z-(--sc-z-drawer) shadow-(--sc-shadow-lg)" : "shrink-0",
 				!routeReady && "pointer-events-none",
 			)}
 			data-closing={closing || undefined}
-			data-docked={floating ? "floating" : "docked"}
+			data-docked="docked"
 			data-side={panelSide}
 			data-expanded={viewerExpanded || undefined}
 			style={{
-				width: viewerExpanded
-					? Math.max(
-							width,
-							Math.min(window.innerWidth - 56, Math.round(window.innerWidth * EXPANDED_VIEWPORT_SHARE)),
-						)
-					: width,
+				width: viewerExpanded ? expandedPanelWidth(shownWidth, windowWidth, EXPANDED_VIEWPORT_SHARE) : shownWidth,
 			}}
 		>
 			<PanelHeader />
@@ -422,9 +393,9 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 				role="separator"
 				aria-label={t("panel.resize")}
 				aria-orientation="vertical"
-				aria-valuemin={MIN_WIDTH}
-				aria-valuemax={MAX_WIDTH}
-				aria-valuenow={Math.round(width)}
+				aria-valuemin={PANEL_MIN_WIDTH}
+				aria-valuemax={maxWidth}
+				aria-valuenow={Math.round(shownWidth)}
 				tabIndex={0}
 				onPointerDown={startDrag}
 				onPointerMove={onDrag}
@@ -432,19 +403,14 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 				onKeyDown={event => {
 					if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
 					event.preventDefault();
-					const viewportLimit = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 56));
-					const max = Math.min(MAX_WIDTH, viewportLimit);
 					const next =
 						event.key === "Home"
-							? MIN_WIDTH
+							? PANEL_MIN_WIDTH
 							: event.key === "End"
-								? max
-								: Math.min(
-										max,
-										Math.max(
-											MIN_WIDTH,
-											width + ((event.key === "ArrowLeft") === (panelSide === "right") ? 24 : -24),
-										),
+								? maxWidth
+								: fitPanelWidth(
+										shownWidth + ((event.key === "ArrowLeft") === (panelSide === "right") ? 24 : -24),
+										windowWidth,
 									);
 					resized.current = next;
 					setWidth(next);

@@ -6647,6 +6647,14 @@ New task and worktree code adapted from the same Orca commit, with changes:
   src/renderer/src/components/worktree-creation/worktree-setup-steps.ts, worktree-creation-clock.ts and
   sidebar/worktree-list/rows/PendingWorktreeRow.tsx (a new task's steps on its row)
 
+Side panel width code adapted from Orca (https://github.com/stablyai/orca, commit d75eb51c),
+Copyright (c) 2026 Lovecast Inc., with changes:
+
+- src/renderer/components/layout/panel-width.ts and `useWindowWidth` in
+  src/renderer/components/layout/PanelContainer.tsx, from
+  src/renderer/src/components/right-sidebar/layout/right-sidebar-width.ts and use-window-width.ts
+  (Momo's 840 px ceiling and the expanded viewer's share added; no activity bar width)
+
 Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes
 and associated documentation files (the "Software"), to deal in the Software without
 restriction, including without limitation the rights to use, copy, modify, merge, publish,

@@ -324,7 +324,7 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("the side panel is a full-screen sheet with a tab bar, a right sheet, or docked", async () => {
+		test("the side panel is a full-screen sheet with a tab bar on a phone, else docked beside the session", async () => {
 			const page = await openHarness(browser, device.name, { theme: "light", lang: "en" });
 			await panelButton(page).click();
 			if (device.shell === "phone") {
@@ -344,15 +344,14 @@ for (const { engine, device } of variants(
 				await page.mouse.move(grip.x + grip.width / 2, grip.y + 220, { steps: 6 });
 				await page.mouse.up();
 				await expect(page.locator("[data-sheet-placement]")).toHaveCount(0);
-			} else if (device.shell === "tablet-portrait") {
-				const sheet = page.locator('[data-sheet-placement="right"] [data-sheet-panel]');
-				await expect(sheet).toBeVisible();
-				const box = await settledBox(sheet);
-				expect(box?.width).toBeLessThanOrEqual(560);
-				expect(box?.width).toBeGreaterThan(400);
 			} else {
-				await expect(page.locator('aside[data-docked="docked"]')).toBeVisible();
+				// A portrait tablet too (Orca's right sidebar never covers the chat): the session keeps 320 px beside it.
+				const aside = page.locator('aside[data-docked="docked"]');
+				await expect(aside).toBeVisible();
 				await expect(page.locator("[data-sheet-placement]")).toHaveCount(0);
+				const box = await settledBox(aside);
+				const viewport = page.viewportSize();
+				expect(box?.width).toBeLessThanOrEqual((viewport?.width ?? 0) - 320);
 			}
 			await page.context().close();
 		});

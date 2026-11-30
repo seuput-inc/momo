@@ -368,6 +368,18 @@ function useDrawerSidebarSync(drawer: boolean): boolean {
 	return syncedFor === drawer;
 }
 
+/**
+ * Entering the phone's layout (`sheet`): an open side panel would turn into a full-screen sheet over the session the
+ * person never asked for, so it closes. Every wider layout keeps it docked and open as it was, whatever the width.
+ */
+export function usePanelClosedEnteringSheet(sheet: boolean): void {
+	useEffect(() => {
+		if (!sheet) return;
+		const ui = useUiStore.getState();
+		if (ui.panelVisible) ui.togglePanel();
+	}, [sheet]);
+}
+
 export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
@@ -375,7 +387,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const panelVisible = useUiStore(s => s.panelVisible);
 	const panelSide = useUiStore(s => s.panelSide);
 	// Keeps `html[data-shell]` and the keyboard, long-press and back-gesture listeners alive for the whole page.
-	useShellMode();
+	const shellMode = useShellMode();
 	const drawer = useDrawerMode();
 	const compact = useCompactShell();
 	useChatInspector(compact);
@@ -401,9 +413,11 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	// The shell's own tour: nav rows, search, sessions, status bar, side panel (on the session view).
 	useFirstVisitTour("shell", !onPage);
 	const panelOpen = !onPage && panelVisible;
-	const panelDocked = panelOpen && !compact;
+	// The side panel docks beside the sessions at every width (PanelContainer); only a phone shows it as a sheet.
+	const panelSheet = shellMode === "phone";
+	const panelDocked = panelOpen && !panelSheet;
 	// A closed panel stays mounted for its exit: a docked one slides out (`fast`), a sheet closes on its own (`med`).
-	const panel = useOverlayPresence(panelOpen, compact ? "med" : "fast");
+	const panel = useOverlayPresence(panelOpen, panelSheet ? "med" : "fast");
 
 	useLayoutEffect(() => {
 		markChromePlatform();
@@ -412,13 +426,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	const panelAtRight = panelDocked && panelSide === "right";
 	useEffect(() => syncWindowControls(panelAtRight ? "--sc-surface-1" : "--sc-bg"), [panelAtRight]);
 
-	// Entering compact width: a docked side panel would turn into a modal sheet
-	// the user never asked for, so close it.
-	useEffect(() => {
-		if (!compact) return;
-		const ui = useUiStore.getState();
-		if (ui.panelVisible) ui.togglePanel();
-	}, [compact]);
+	usePanelClosedEnteringSheet(panelSheet);
 
 	useEffect(leavePageOnSessionSelect, []);
 	const pageRef = useRef<HTMLElement>(null);

@@ -94,17 +94,18 @@ const VIEW_NAME: Record<View, Record<Look["lang"], string>> = {
 	files: { en: "Files", ko: "파일" },
 };
 
-/** Open the side panel on `view`: the phone's tab bar under the thumb, the tablet sheet's header buttons. */
+/** Open the side panel on `view`: the phone's tab bar under the thumb, the tablet's docked panel's header buttons. */
 async function openView(page: Page, phone: boolean, view: View, lang: Look["lang"] = "en"): Promise<Locator> {
-	const sheet = page.locator("[data-sheet-panel]");
-	if (!(await sheet.isVisible())) await page.locator('[data-tour="panel"]').click();
-	await expect(sheet).toBeVisible();
+	// A phone's panel is a full-screen sheet; a tablet's docks beside the session (PanelContainer), as a window's does.
+	const panel = page.locator(phone ? "[data-sheet-panel]" : "aside.omp-inspector");
+	if (!(await panel.isVisible())) await page.locator('[data-tour="panel"]').click();
+	await expect(panel).toBeVisible();
 	const name = VIEW_NAME[view][lang];
 	const button = phone
 		? page.locator("[data-panel-tabbar]").getByRole("button", { name, exact: true })
-		: sheet.getByRole("button", { name, exact: true });
+		: panel.getByRole("button", { name, exact: true });
 	await button.click();
-	return sheet;
+	return panel;
 }
 
 /** The frames of the harness page are on screen once the address is entered. */
