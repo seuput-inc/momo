@@ -5,7 +5,9 @@
  * follows the work, past tense once settled and present while live, only the first clause capitalized.
  *
  * Momo's change: it classifies stock omp's tool names (and Claude's, for imported transcripts) instead of Orca's
- * journal blocks; the words come from the caller, so the page translates them.
+ * journal blocks; the caller names each call (a device call by its device, not as the write that carried it) and the
+ * words come from the caller, so the page translates them. A settled lone call with a command reads as that command,
+ * as Orca's does (`toolInputCommand`, `summarizeToolInput`: whitespace collapsed, 160 characters).
  */
 
 export type ToolRunCategory =
@@ -94,13 +96,36 @@ export function joinToolRunClauses(clauses: readonly string[], words: Omit<ToolR
 	return words.list(continued.slice(0, -1), continued.at(-1) ?? "");
 }
 
+/** A call as the sentence reads it: its tool's name and, for a shell call, its command. */
+export interface ToolRunCall {
+	name: string;
+	command?: unknown;
+}
+
+const MAX_COMMAND_PREVIEW = 160;
+
+/** A command as one bounded line, or null when there is none worth showing. */
+export function commandPreview(command: unknown): string | null {
+	const text = Array.isArray(command) && command.every(part => typeof part === "string") ? command.join(" ") : command;
+	if (typeof text !== "string") return null;
+	const collapsed = text.replace(/\s+/g, " ").trim();
+	if (!collapsed) return null;
+	return collapsed.length <= MAX_COMMAND_PREVIEW ? collapsed : `${collapsed.slice(0, MAX_COMMAND_PREVIEW - 1)}…`;
+}
+
 /** The run's sentence, or null for a run of no tool calls. */
 export function toolRunSentence(
-	toolNames: readonly string[],
+	calls: readonly ToolRunCall[],
 	{ live = false }: { live?: boolean },
 	words: ToolRunSentenceWords,
 ): string | null {
-	const clauses = toolRunClauses(toolNames);
+	// A settled lone shell call shows its command; while live the header keeps its shape as calls arrive.
+	const [only] = calls;
+	if (calls.length === 1 && only && !live) {
+		const command = commandPreview(only.command);
+		if (command) return command;
+	}
+	const clauses = toolRunClauses(calls.map(call => call.name));
 	if (clauses.length === 0) return null;
 	return joinToolRunClauses(
 		clauses.map(({ category, count }) => words.clause(category, count, live)),

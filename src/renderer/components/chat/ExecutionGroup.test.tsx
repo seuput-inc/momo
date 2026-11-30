@@ -133,7 +133,8 @@ describe("ExecutionGroup", () => {
 		// The summary row rides in the work card's head; the card's own mark says it is running.
 		const header = container.querySelector(".omp-work-head .omp-execution-group-header");
 		expect(header?.querySelector(".omp-execution-group-summary")?.textContent).toBe("Running 1 command");
-		expect(header?.getAttribute("aria-label")).toBe("Steps: 1 running · 1 step");
+		// The name starts with the words the toggle shows, so a voice command can name it; every fact follows.
+		expect(header?.getAttribute("aria-label")).toBe("Running 1 command. Steps: 1 running · 1 step");
 	});
 
 	it("counts the command a user stop cut short as interrupted, and an earlier failure the work went on past as a note", async () => {
@@ -216,7 +217,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["write", "edit"]);
-		expect(headLabel()).toMatch(/^Steps: 1 file changed \+1 −0/);
+		expect(headLabel()).toMatch(/\. Steps: 1 file changed \+1 −0/);
 		// The head says what the run did (Orca's run header); the files are the chip's.
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Edited 2 files");
 		expect(container.querySelector('[data-work-finding="changes"]')?.textContent).toContain("1");
@@ -395,7 +396,9 @@ describe("ExecutionGroup", () => {
 		await mount(["read-1", "read-2", "edit-1", "bash-1"]);
 
 		// The same run model as the outcome: what changed and what ran, not one count per tool kind.
-		expect(headLabel()).toBe("Steps: 1 file changed · 1 command · 16s");
+		expect(headLabel()).toBe(
+			"Read 2 files, edited 1 file, and ran 1 command. Steps: 1 file changed · 1 command · 16s",
+		);
 		// The head draws Orca's turn status and run header; the file count is a chip's, the command count only the label's.
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
 			"Read 2 files, edited 1 file, and ran 1 command",
@@ -618,7 +621,7 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector(".omp-work-card-button")?.textContent).toContain("Reading source files");
 		expect(container.querySelector("[data-agent-work]")).toBeNull();
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toBe(
-			"Steps: 1 agent working",
+			"Running 1 agent. Steps: 1 agent working",
 		);
 	});
 
@@ -657,15 +660,15 @@ describe("ExecutionGroup", () => {
 		expect(work?.querySelector(".omp-work-narrative")?.textContent).toBe("Work interrupted");
 		// One name for a user stop: "Interrupted", never stock's "cancelled".
 		expect(work?.querySelector(".omp-work-head [role='img']")?.getAttribute("aria-label")).toBe("Interrupted");
-		expect(headLabel()).toMatch(/^Steps: 1 interrupted · /);
+		expect(headLabel()).toMatch(/^Ran 1 agent\. Steps: 1 interrupted · /);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Ran 1 agent");
 		expect(container.textContent).not.toContain("Work complete");
 	});
 
 	it.each([
 		// The card's head is Orca's turn status; the agent's own lane keeps how that agent ended.
-		["failed", "1 failed · ", "Failed after 1s", "failed", "Work failed"],
-		["cancelled", "1 interrupted · ", "Interrupted after 1s", "Interrupted", "Work interrupted"],
+		["failed", "1 failed · ", "Failed after 0s", "failed", "Work failed"],
+		["cancelled", "1 interrupted · ", "Interrupted after 0s", "Interrupted", "Work interrupted"],
 	])(
 		"ends a detached task by its agent's own %s end, never with a success check",
 		async (status, summary, head, label, lane) => {
@@ -691,7 +694,7 @@ describe("ExecutionGroup", () => {
 				},
 			]);
 			await mount(["task"]);
-			expect(headLabel()?.startsWith(`Steps: ${summary}`)).toBe(true);
+			expect(headLabel()).toContain(`. Steps: ${summary}`);
 			expect(container.querySelector(".omp-live-step .omp-work-narrative")?.textContent).toBe(head);
 			expect(container.querySelector(".omp-work-head [role='img']")?.getAttribute("aria-label")).toBe(label);
 			expect(container.querySelector(".omp-work-card-button")?.textContent).toContain(lane);

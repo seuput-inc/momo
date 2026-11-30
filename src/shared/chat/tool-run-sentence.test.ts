@@ -27,12 +27,22 @@ describe("tool run sentence (Orca's run header)", () => {
 		]);
 	});
 
+	const calls = (...names: string[]) => names.map(name => ({ name }));
+
 	it("joins one, two and three clauses, capitalizing only the first", () => {
-		expect(toolRunSentence(["read"], {}, words)).toBe("Did read 1");
-		expect(toolRunSentence(["read", "bash"], {}, words)).toBe("Did read 1 and did command 1");
-		expect(toolRunSentence(["read", "bash", "edit"], { live: true }, words)).toBe(
+		expect(toolRunSentence(calls("read"), {}, words)).toBe("Did read 1");
+		expect(toolRunSentence(calls("read", "bash"), {}, words)).toBe("Did read 1 and did command 1");
+		expect(toolRunSentence(calls("read", "bash", "edit"), { live: true }, words)).toBe(
 			"Doing read 1, doing command 1, and doing fileChange 1",
 		);
 		expect(toolRunSentence([], {}, words)).toBeNull();
+	});
+
+	it("reads a settled lone command as the command itself, one bounded line", () => {
+		expect(toolRunSentence([{ name: "bash", command: "git status\n  --short" }], {}, words)).toBe(
+			"git status --short",
+		);
+		expect(toolRunSentence([{ name: "bash", command: "bun test" }], { live: true }, words)).toBe("Doing command 1");
+		expect(toolRunSentence([{ name: "bash", command: "x".repeat(200) }], {}, words)).toHaveLength(160);
 	});
 });

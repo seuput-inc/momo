@@ -88,7 +88,7 @@ async function mount(entries: [string, ToolEntry][], onExpand: (next: boolean) =
 /** Every fact of the run, as the head button's accessible name lists them. */
 const facts = () =>
 	(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "")
-		.replace(/^Steps: /, "")
+		.replace(/^.*?Steps: /, "")
 		.split(" · ");
 
 const finding = (name: string) => container.querySelector(`[data-work-finding="${name}"]`) as unknown as HTMLElement;
@@ -239,9 +239,9 @@ describe("work card failures", () => {
 		const block = finding("error");
 		expect(block.querySelector(".omp-work-verdict-label")?.textContent).toBe("Command failed");
 		expect(block.querySelector(".omp-work-verdict-meta")?.textContent).toBe("exit 1");
-		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).not.toContain(
-			"git merge",
-		);
+		// The head reads the lone command as Orca's does; the facts never name its first step as the failure.
+		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(command);
+		expect(facts().join(" · ")).not.toContain("git merge");
 	});
 
 	it("names a failed pipeline after its last stage, whose exit code the block shows", async () => {
@@ -549,7 +549,11 @@ describe("work card without output", () => {
 			["r2", read("b.ts", 200)],
 			["s1", search],
 		]);
-		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("Read 2 files · 1 search");
+		// Orca's sentence, in first-use order; the facts keep the counts for the button's name and Copy summary.
+		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
+			"Read 2 files and searched 1 time",
+		);
+		expect(facts()).toEqual(["Read 2 files", "1 search", "1s"]);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).not.toContain("3 steps");
 	});
 

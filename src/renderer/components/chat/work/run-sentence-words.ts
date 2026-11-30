@@ -8,11 +8,17 @@ import { uiLocale } from "../../../lib/format";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
+/** Categories whose one-call clause is its own words in Orca's copy ("Used the browser", "Listed 1 directory"). */
+const OWN_SINGULAR = new Set<ToolRunCategory>(["listFiles", "browser", "plan"]);
+
 export function runSentenceWords(t: Translate): ToolRunSentenceWords {
 	const english = uiLocale().toLowerCase().startsWith("en");
 	return {
 		clause: (category: ToolRunCategory, count: number, live: boolean) =>
-			t(`chat.run.${category}.${live ? "live" : "done"}`, { count, plural: count === 1 ? "" : "s" }),
+			t(`chat.run.${category}.${live ? "live" : "done"}${count === 1 && OWN_SINGULAR.has(category) ? ".one" : ""}`, {
+				count,
+				plural: count === 1 ? "" : "s",
+			}),
 		pair: (first, second) => t("chat.run.pair", { first, second }),
 		list: (leading, last) => t("chat.run.list", { leading: leading.join(", "), last }),
 		continuation: english ? clause => `${clause.charAt(0).toLocaleLowerCase("en")}${clause.slice(1)}` : undefined,

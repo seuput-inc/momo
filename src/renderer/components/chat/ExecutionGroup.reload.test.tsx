@@ -438,7 +438,7 @@ describe("todo row after a reload", () => {
 
 	it.each([
 		["failed", "failed", "1초 만에 실패함"],
-		["interrupted", "stopped", "1초 만에 중단됨"],
+		["interrupted", "stopped", "0초 만에 중단됨"],
 		["complete", "pending", "할 일이 남았어요"],
 	])("does not call a %s run complete because a todo phase says 완료", async (ending, mark, title) => {
 		setLanguage("ko");
@@ -552,7 +552,7 @@ describe("agents after a relaunch", () => {
 		expect(lanes.map(lane => lane.querySelector(".omp-work-card-name")?.textContent)).toEqual(["Scout"]);
 		expect(lanes[0]?.querySelector(".omp-work-card-activity")?.textContent).toBe("Work interrupted");
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toMatch(
-			/^Steps: 2 interrupted · build OK · 1 command · 1 agent/,
+			/^Ran 2 commands and ran 1 agent\. Steps: 2 interrupted · build OK · 1 command · 1 agent/,
 		);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
 			"Ran 2 commands and ran 1 agent",
@@ -641,7 +641,7 @@ describe("background job that fails after its run", () => {
 		);
 		expect(container.querySelector(".omp-execution-group")?.getAttribute("data-state")).toBe("failed");
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toMatch(
-			/^Steps: 1 failed/,
+			/^exit 3\. Steps: 1 failed/,
 		);
 		await act(async () => root?.unmount());
 		container.remove();

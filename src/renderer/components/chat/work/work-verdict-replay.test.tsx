@@ -51,8 +51,9 @@ function cardLine(container: HTMLElement): string {
 	const card = container.querySelector(".omp-execution-group");
 	const state = card?.getAttribute("data-state") ?? "-";
 	const red = card?.getAttribute("data-verdict") === "failed" ? "RED" : "ok";
+	// The toggle's name is the words it shows, then every fact after "Steps: ": the facts are the verdict.
 	const head = (container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label") ?? "").replace(
-		/^Steps: /,
+		/^.*?Steps: /,
 		"",
 	);
 	const findings = [...container.querySelectorAll("[data-work-finding]")].map(

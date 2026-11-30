@@ -95,7 +95,7 @@ describe("summary row on a narrow card", () => {
 		);
 		expect(rule(".omp-summary-part")).toContain("white-space: nowrap");
 		expect(container.querySelector(".omp-execution-group-header")?.getAttribute("aria-label")).toBe(
-			"Steps: 1 file changed · 1 command · 16s",
+			"Edited 1 file and ran 1 command. Steps: 1 file changed · 1 command · 16s",
 		);
 	});
 });

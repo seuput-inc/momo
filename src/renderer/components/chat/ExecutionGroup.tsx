@@ -7,15 +7,16 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { githubItemLink } from "../../../shared/session-links";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { agentDesktopCall } from "../../lib/agent-desktop-name";
-import { cx, resultText } from "../../lib/format";
+import { cx, resultDetails, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
+import { xdevWriteTarget } from "../../lib/xdev";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
-import { callIdOfEntryKey, selectToolEntry, useToolsStore } from "../../stores/tools";
+import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { Collapse, CopyButton } from "../common";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
@@ -89,6 +90,32 @@ function settlesLanesOnly(message: AgentMessage, lanes: ReadonlySet<string>): bo
  * state is owned by ChatStream so streaming updates and live-to-final row
  * replacement cannot override the user's choice.
  */
+/** A read of `xd://<tool>` is the tool's own docs, read before its first use: no file was read. */
+function isToolDocsRead(entry: Pick<ToolEntry, "toolName" | "args">): boolean {
+	return entry.toolName === "read" && typeof entry.args.path === "string" && entry.args.path.startsWith("xd://");
+}
+
+/** Goals finished cards worked under, by tab and first call; the newest 512, as the disclosure store keeps its own. */
+const turnGoals = new Map<string, string>();
+
+function rememberTurnGoal(key: string, goal: string): void {
+	turnGoals.delete(key);
+	turnGoals.set(key, goal);
+	if (turnGoals.size > 512) turnGoals.delete(turnGoals.keys().next().value ?? "");
+}
+
+/** The goal a run's own goal call set, for a card read back from the transcript. */
+function goalOfCalls(entries: readonly (readonly [string, ToolEntry])[]): string | undefined {
+	for (const [, entry] of [...entries].reverse()) {
+		if (entry.toolName !== "goal") continue;
+		const set = resultDetails(entry.result)?.goal;
+		const fromResult = typeof set === "object" && set !== null && "objective" in set ? set.objective : undefined;
+		for (const objective of [fromResult, entry.args.objective])
+			if (typeof objective === "string" && objective.trim()) return objective;
+	}
+	return undefined;
+}
+
 export function ExecutionGroup({
 	children,
 	className,
@@ -120,11 +147,17 @@ export function ExecutionGroup({
 	}, [revealRequest]);
 	useEffect(() => (reveal && expanded ? revealStep(sectionRef.current, reveal.key) : undefined), [reveal, expanded]);
 	const setPanelTab = useUiStore(state => state.setPanelTab);
-	const goal = useSessionStore(state => (live ? state.goal?.objective : undefined));
+	const liveGoal = useSessionStore(state => (live ? state.goal?.objective : undefined));
 	const cwd = useSessionStore(state => state.cwd);
 	const checkoutPeers = useSessionStore(state => state.checkoutPeers);
 	const tabs = useTabsStore(state => state.tabs);
 	const runtimeTabId = useRuntimeTabId();
+	// The goal the turn worked under, kept by its first call once it finishes: the session's goal is only the latest
+	// one, and a finished card must never take a goal set after it.
+	const goalKey = toolCallIds[0] === undefined ? undefined : `${runtimeTabId ?? ""}\u0000${toolCallIds[0]}`;
+	useEffect(() => {
+		if (goalKey && liveGoal) rememberTurnGoal(goalKey, liveGoal);
+	}, [goalKey, liveGoal]);
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const device = tabs.find(tab => tab.id === (runtimeTabId ?? activeTabId))?.device;
 	const { tools, messages } = useRunStores();
@@ -152,9 +185,7 @@ export function ExecutionGroup({
 			else if (isInterruptedError(entry, stoppedAt)) interrupted++;
 			const { activity } = getToolActivity(entry.toolName, entry.args);
 			if (agentDesktopCall(entry.toolName, entry.args)) desktop++;
-			// A read of `xd://<tool>` is the tool's own docs, read before its first use: no file was read.
-			else if (activity === "read" && !(typeof entry.args.path === "string" && entry.args.path.startsWith("xd://")))
-				reads++;
+			else if (activity === "read" && !isToolDocsRead(entry)) reads++;
 			else if (activity === "search") searches++;
 			start = Math.min(start, entry.startTime);
 			end = Math.max(end, entry.endTime ?? 0);
@@ -188,6 +219,7 @@ export function ExecutionGroup({
 		const entry = selectToolEntry(tools.getState(), id);
 		return entry ? [[id, entry] as const] : [];
 	});
+	const goal = liveGoal ?? (goalKey ? turnGoals.get(goalKey) : undefined) ?? goalOfCalls(groupEntries);
 	const sharedScope = useTurnScope(turn);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `outcome` changes with every status of the entries read here.
 	const verdict = useMemo(() => {
@@ -282,16 +314,16 @@ export function ExecutionGroup({
 	).length;
 	if (otherCommands) say(t("chat.work.commandsRun", { count: otherCommands }));
 	if (agents.length) say(t("chat.work.agentsDone", { count: agents.length }));
-	const readFacts: string[] = [];
+	// agent-desktop's calls, looks and actions alike, are counted as desktop steps: Orca's sentence has no word for them.
+	const desktopFact = desktopSteps ? t("chat.work.desktopSteps", { count: desktopSteps }) : undefined;
+	// A card that produced nothing names what it read and searched among its facts (the button's name, Copy summary);
+	// its head says the same in Orca's sentence.
 	if (facts.length === produced) {
-		// agent-desktop's calls, looks and actions alike, head a card that changed nothing else: they are what it did.
-		if (desktopSteps) readFacts.push(t("chat.work.desktopSteps", { count: desktopSteps }));
-		if (reads) readFacts.push(t("chat.process.kind.read", { count: reads }));
-		if (searches)
-			readFacts.push(t("chat.process.kind.search", { count: searches, plural: searches === 1 ? "" : "es" }));
-		for (const fact of readFacts) say(fact);
+		if (desktopFact) say(desktopFact);
+		if (reads) say(t("chat.process.kind.read", { count: reads }));
+		if (searches) say(t("chat.process.kind.search", { count: searches, plural: searches === 1 ? "" : "es" }));
+		if (facts.length === produced) say(t("chat.work.stepCount", { total: totalSteps, plural }));
 	}
-	if (facts.length === produced) say(t("chat.work.stepCount", { total: totalSteps, plural }));
 	const summary =
 		state === "running" && running > 0
 			? t("chat.process.statusRunning", { running, total: totalSteps, plural })
@@ -303,8 +335,7 @@ export function ExecutionGroup({
 	const spanMs = clock.spanMs || toolSpanMs;
 	// Orca's turn status (`NativeChatWorkingStatus`): a settled run reads "Worked for 1m 3s", "Interrupted after …" or
 	// "Failed after …", in Orca's duration words.
-	const duration =
-		state !== "running" && spanMs > 0 ? formatChatDuration(Math.max(1, spanMs / 1000), durationUnits(t)) : null;
+	const duration = state !== "running" && spanMs > 0 ? formatChatDuration(spanMs / 1000, durationUnits(t)) : null;
 	const turnStatus = duration
 		? t(
 				state === "failed"
@@ -315,17 +346,26 @@ export function ExecutionGroup({
 				{ duration },
 			)
 		: undefined;
-	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count.
+	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count. A device
+	// call is named by its device (`write xd://lsp` is a lookup, not an edit); agent-desktop's calls are the desktop
+	// steps before it, and a read of `xd://<tool>` docs is no file read.
 	const runSentence = toolRunSentence(
-		groupEntries.flatMap(([, entry]) => (isSkippedWork(entry) ? [] : [entry.toolName])),
+		groupEntries.flatMap(([, entry]) =>
+			isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
+				? []
+				: [
+						{
+							name: (entry.toolName === "write" && xdevWriteTarget(entry.args)) || entry.toolName,
+							command: entry.args.command ?? entry.args.cmd,
+						},
+					],
+		),
 		{ live: state === "running" },
 		runSentenceWords(t),
 	);
-	// A running card says its step count; a finished one that produced nothing (only desktop steps, reads and searches)
-	// says what it did instead, so its head is not an empty "7 steps".
 	const shownParts =
-		state !== "running" && readFacts.length
-			? readFacts
+		state !== "running" && desktopFact
+			? [desktopFact, ...(runSentence ? [runSentence] : [])]
 			: [runSentence ?? t("chat.work.stepCount", { total: totalSteps, plural })];
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
 	const error = state === "running" ? undefined : verdict.error;
@@ -378,7 +418,8 @@ export function ExecutionGroup({
 			)}
 			onClick={() => onExpandedChange(!expanded)}
 			type="button"
-			aria-label={`${t("chat.process.title")}: ${summary}${duration ? ` · ${duration}` : ""}`}
+			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
+			aria-label={`${[toggleDuration, shownParts.join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration ? ` · ${duration}` : ""}`}
 		>
 			{/* One line of whole parts — the run's time first, where the live clock stood, then the
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
