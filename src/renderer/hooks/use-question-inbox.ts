@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 import { unsavedSessionKey } from "../../shared/session-summary";
-import { useSchedulesOf } from "../components/bots/bot-automations";
 import { botChatHome } from "../components/bots/bot-view";
 import { useT } from "../lib/i18n";
 import { useMinuteTick } from "../lib/now-tick";
@@ -11,6 +10,7 @@ import { summariesOf, useHostedSessionsStore } from "../stores/hosted-sessions";
 import { usePairedHosts } from "../stores/remote";
 import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
+import { useSchedulesOf } from "./use-schedules";
 
 export function useQuestionInbox(): QuestionRow[] {
 	const t = useT();

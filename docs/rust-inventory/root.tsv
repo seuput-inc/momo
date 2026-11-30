@@ -396,6 +396,7 @@ src/main/session-mutations.ts	port	3	deleteSession marks the path deleting befor
 src/main/session-pace-memory.test.ts	tooling	-	Vitest suite: reads a journal far larger than the memory it takes.
 src/main/session-pace.test.ts	tooling	-	Vitest suite: session-pace.
 src/main/session-pace.ts	mixed	1	sessions.pacePage reads bounded journal pages and projects only fold inputs. scripts/session-pace and session-checks consume pace() synchronously; the bridge and page share the check and poll classifiers. The single fold and its cache remain with those rules.
+src/main/session-path.test.ts	tooling	-	Vitest suite: canonical local session path normalization and symlink/alias containment checks.
 src/main/session-processes.test.ts	tooling	-	Vitest suite: a session's processes, on this computer.
 src/main/session-processes.ts	mixed	3	procs.list/end/sessionFootprints perform the OS work and per-session process-tree accounting in core. SidecarManager.#onLaunch takes the tag and scratch path from open immediately; index reads held/owners during disk care and quit. Each resample checks the current freeze state before surveying; keep the kill decision with the tag ledger.
 src/main/session-scratch.ts	port	2	SessionProcesses.open synchronously takes the tag and scratch folder for SidecarManager's spawn. SidebarProjects reconciliation consults sessionsOf against the same records before publishing. Disk care consumes that ownership for retention; do not split the folder from the tag or publish before opening it.

@@ -20,12 +20,9 @@ import {
 	type BotConnector,
 	type BotConnectorService,
 	type BotConnectorsState,
-	botHandle,
 	connectorOf,
-	GITHUB_ASK_EVENTS,
 	GMAIL_ACCOUNT,
 	isBotSchedule,
-	slackManifest,
 } from "../../../shared/bot-connectors";
 import type { Bot } from "../../../shared/bots";
 import type { ScheduleEvent } from "../../../shared/schedules";
@@ -53,6 +50,7 @@ import {
 	SwitchField,
 } from "../common";
 import { useSchedulesOf } from "./bot-automations";
+import { botHandle, GITHUB_ASK_EVENTS, slackManifest } from "./bot-connector-setup";
 
 const SLACK_APPS_URL = "https://api.slack.com/apps?new_app=1";
 const GOOGLE_CLOUD_URL = "https://console.cloud.google.com/apis/credentials";
