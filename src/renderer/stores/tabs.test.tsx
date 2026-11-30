@@ -646,6 +646,14 @@ describe("tabs store switch", () => {
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-woken", cwd: botWithRegistered.folder });
 		expect(await openBotChat(botWithRegistered, "/var/bots/ada/home.jsonl")).toBe("bot-woken");
 		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", "/private/var/bots/ada/home.jsonl");
+		// Ordinary legacy sessions returned by openBotChat MUST NOT be stamped speculatively with `botChatId`:
+		// `botChatId` comes solely from Main's authoritative tab info (`reconcileTabs` / `TAB_STATUS`).
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-woken")?.botChatId).toBeUndefined();
+		omp.tabs.list.mockResolvedValueOnce([
+			{ ...tabInfo("bot-woken", botWithRegistered.folder), botChatId: "bot", active: true },
+		]);
+		await useTabsStore.getState().reconcileTabs();
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-woken")?.botChatId).toBe("bot");
 	});
 
 	it("opens Work as an agent in the main-owned default workspace", async () => {

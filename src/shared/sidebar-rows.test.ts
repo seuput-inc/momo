@@ -947,5 +947,31 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 		// On a POSIX host (`windows: false`), `//srv/Share/...` MUST NOT match `\\SRV\share\...`.
 		const { rows: posixRows } = familyRows({ ...winFacts, pathOptions: { windows: false } }, []);
 		expect(posixRows.rootOf.get(childPath)).toBeUndefined();
+
+		// Manually assigned `chosenParents` with Windows UNC slash aliases resolves both child and parent,
+		// while an explicit empty parent (`""`) still lifts the aliased child out of automatic nesting.
+		const manualWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: { "//srv/Share/sessions/child.jsonl": "//srv/Share/sessions/parent.jsonl" },
+				},
+			},
+			[],
+		);
+		expect(manualWin.rows.rootOf.get(childPath)).toBe(parentPath);
+
+		const liftedWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: { "//srv/Share/sessions/child.jsonl": "" },
+				},
+			},
+			[],
+		);
+		expect(liftedWin.rows.rootOf.get(childPath)).toBeUndefined();
 	});
 });

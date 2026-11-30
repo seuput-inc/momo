@@ -408,6 +408,30 @@ describe("openQuestionInChat", () => {
 		expect(openBotChatIpc).not.toHaveBeenCalled();
 		expect(useTabsStore.getState().activeTabId).toBe("t-ordinary-unsaved");
 		expect(useUiStore.getState().destination).toBe("session");
+
+		// 3) Even when the bots list is empty/unloaded yet, a shared tab with Main's authoritative `botChatId`
+		//    MUST STILL invoke Main's `openBotChat` and NEVER fall through to direct `switchTab`.
+		openBotChatIpc.mockClear();
+		setActiveIpc.mockClear();
+		useBotsStore.setState({ state: { bots: [], items: [] } });
+		useTabsStore.setState({ activeTabId: "t-other" });
+		useUiStore.setState({ destination: "questions" });
+		const [unloadedBotRow] = questionRows(
+			{ bots: [], items: [] },
+			[{ summaries: [aliasedUnsavedSummary] }],
+			empty,
+			5000,
+			t,
+		);
+		if (unloadedBotRow?.source !== "ask") throw new Error("expected ask row with unloaded bots");
+		expect(unloadedBotRow.bot).toBeUndefined();
+
+		await openQuestionInChat({ ...unloadedBotRow, localTabId: "t-shared-bot-unsaved" });
+		expect(openBotChatIpc).toHaveBeenCalledTimes(1);
+		expect(openBotChatIpc).toHaveBeenCalledWith(tmpBot.id, null);
+		expect(setActiveIpc).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe("t-other");
+		expect(useUiStore.getState().destination).toBe("questions");
 	});
 
 	it("opens an unregistered ordinary session in a bot's folder via the ordinary opener, not openBotChat", async () => {

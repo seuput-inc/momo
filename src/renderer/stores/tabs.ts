@@ -1147,7 +1147,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						unreadDone: false,
 						sessionPath: args?.sessionPath,
 						pendingSessionPath: args?.localBot === undefined ? args?.sessionPath : undefined,
-						...(args?.localBot !== undefined ? { botChatId: args.localBot } : {}),
 					};
 					return { tabs: [...state.tabs, tab] };
 				});

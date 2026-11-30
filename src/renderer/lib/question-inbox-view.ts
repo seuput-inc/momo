@@ -58,19 +58,24 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 	const localDesktop = !device && !webRuntime();
 	const bots = useBotsStore.getState().state.bots;
 	// Authoritative bot identity:
-	// - Saved sessions: registered bot chat path (`home`, `chatHome`, `sessions`, matched via `sameSessionPath`).
-	// - Unsaved sessions (`tab:...`): ONLY Main's authoritative `tab.botChatId` (never guessing from raw folder string).
+	// - Saved sessions: registered bot chat path (`home`, `chatHome`, `sessions`, matched via `sameSessionPath`),
+	//   or Main's authoritative `tab.botChatId` if the bots list has not loaded yet.
+	// - Unsaved sessions (`tab:...`): ONLY Main's authoritative `tab.botChatId` (never guessing from raw folder string),
+	//   falling back to `{ id: botChatId, folder }` when the bots list is empty/unloaded so Main still adjudicates.
+	const authoritativeFallback = authoritativeTab?.botChatId
+		? { id: authoritativeTab.botChatId, folder: authoritativeTab.cwd || session.cwd }
+		: undefined;
 	const registeredLocalBot =
 		localDesktop && !unsaved
 			? row.bot && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
 				? row.bot
-				: botOfSession(bots, session.sessionPath, undefined, pathOptions)
+				: (botOfSession(bots, session.sessionPath, undefined, pathOptions) ?? authoritativeFallback)
 			: undefined;
 	const unsavedLocalBot =
 		localDesktop && unsaved && authoritativeTab?.botChatId
 			? row.bot?.id === authoritativeTab.botChatId
 				? row.bot
-				: bots.find(b => b.device === undefined && b.id === authoritativeTab.botChatId)
+				: (bots.find(b => b.device === undefined && b.id === authoritativeTab.botChatId) ?? authoritativeFallback)
 			: undefined;
 	if (row.localTabId && row.requestId) {
 		const unownedBotTab =

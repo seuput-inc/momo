@@ -296,12 +296,19 @@ export function openerOfSessions(
 		return byKey.get(normalizeSessionPathKey(target, options));
 	};
 	const direct = new Map<string, string>();
+	const chosen = new Set<string>();
 	const explicit = new Set<string>();
-	for (const [child, parent] of chosenParents)
-		if (known.has(child) && parent !== child && known.has(parent)) direct.set(child, parent);
+	for (const [rawChild, rawParent] of chosenParents) {
+		const child = resolveKnown(rawChild);
+		if (!child) continue;
+		chosen.add(child);
+		if (!rawParent) continue;
+		const parent = resolveKnown(rawParent);
+		if (parent && parent !== child) direct.set(child, parent);
+	}
 	for (const tab of tabs) {
 		const child = sessionOf.get(tab.id);
-		if (!child || chosenParents.has(child.path)) continue;
+		if (!child || chosen.has(child.path)) continue;
 		if (tab.openedBy || tab.openedBySession) explicit.add(child.path);
 		if (tab.openedByDevice && tab.openedByDevice !== tab.device) {
 			explicit.add(child.path);
@@ -317,7 +324,7 @@ export function openerOfSessions(
 		if (path && path !== child.path) direct.set(child.path, path);
 	}
 	for (const session of sessions) {
-		if (direct.has(session.path) || chosenParents.has(session.path) || explicit.has(session.path)) continue;
+		if (direct.has(session.path) || chosen.has(session.path) || explicit.has(session.path)) continue;
 		const opener = resolveKnown(recordedOpeners.get(session.path));
 		if (opener && opener !== session.path) direct.set(session.path, opener);
 	}
