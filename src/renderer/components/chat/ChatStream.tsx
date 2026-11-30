@@ -42,7 +42,7 @@ import { summarizeMessagesOutput } from "../../lib/turn-meter";
 import { useFirstRunStore } from "../../stores/first-run";
 import { useMessagesStore } from "../../stores/messages";
 import { useHostView } from "../../stores/remote";
-import { useSessionStore } from "../../stores/session";
+import { type TranscriptView, useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useActiveTabKind, useAwaitingConnection, useCutOff, useResuming, useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
@@ -88,6 +88,7 @@ import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
 import { ChatJumpPill } from "./viewport/ChatJumpPill";
 import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
 import { type ContentAnchor, contentAnchor } from "./viewport/content-anchor";
+import { liveView, registerLiveView } from "./viewport/live-view";
 import { countUnseenRowsSince, firstUnseenRowKey, lastFinalizedRowKey } from "./viewport/new-rows";
 import {
 	buildConversationAnchors,
@@ -227,7 +228,10 @@ function SessionTranscript() {
 	}, [shownEmpty, tabId]);
 	const savedView = useSessionStore(s => s.transcriptView);
 	const saveView = useSessionStore(s => s.saveTranscriptView);
-	const [restoreView] = useState(() => (savedView?.sessionId === sessionId ? savedView : null));
+	// A transcript of this tab still on screen (a split re-parents the pane) knows the view better than the save.
+	const [restoreView] = useState(
+		() => liveView(tabId, sessionId) ?? (savedView?.sessionId === sessionId ? savedView : null),
+	);
 	const [preCompactionOpen, setPreCompactionOpen] = useState(restoreView?.preCompactionOpen ?? false);
 	const [expandedProcessKeys, setExpandedProcessKeys] = useState<Set<string>>(
 		() => restoreView?.expandedProcessKeys ?? new Set(),
@@ -770,11 +774,11 @@ function SessionTranscript() {
 		contentHoldFrameRef.current = requestAnimationFrame(hold);
 	}, [rows, rowKeys, virtualizer]);
 	useEffect(() => () => cancelAnimationFrame(contentHoldFrameRef.current), []);
-	useLayoutEffect(
-		() => () => {
+	useLayoutEffect(() => {
+		const takeView = (): TranscriptView => {
 			const scrollOffset = virtualizer.scrollOffset ?? 0;
 			const anchor = virtualizer.getVirtualItemForOffset(scrollOffset);
-			saveView({
+			return {
 				sessionId,
 				...viewRef.current,
 				scrollOffset,
@@ -782,10 +786,14 @@ function SessionTranscript() {
 				anchorOffset: anchor ? scrollOffset - anchor.start : 0,
 				measurements: layoutSnapshot(virtualizer.measurementsCache),
 				seenKey: lastSeenRef.current,
-			});
-		},
-		[sessionId, saveView, virtualizer],
-	);
+			};
+		};
+		const release = registerLiveView(tabId, sessionId, takeView);
+		return () => {
+			saveView(takeView());
+			release();
+		};
+	}, [tabId, sessionId, saveView, virtualizer]);
 	const restoredAnchor = useRef(false);
 	useLayoutEffect(() => {
 		if (restoredAnchor.current || !restoreView || restoreView.pinned) return;

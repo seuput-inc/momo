@@ -674,3 +674,43 @@ test("find keeps the match it is on when older rows with the word arrive, and ta
 		await context.close();
 	}
 });
+
+test("opening another session in a split keeps the row the reader was on in the first", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.locator(".omp-transcript-scroll").first().hover();
+		await page.mouse.wheel(0, -3600);
+		await page.waitForTimeout(600);
+		const held = await topRow(page);
+		expect(held).not.toBeNull();
+		await page.getByText("Add dark mode to the settings page", { exact: true }).first().click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Split right" }).click();
+		await page.locator(".omp-transcript-scroll").nth(1).waitFor({ timeout: 30_000 });
+		await page.waitForTimeout(1200);
+		const heldAt = () =>
+			page.evaluate(key => {
+				for (const scroller of document.querySelectorAll<HTMLElement>(".omp-transcript-scroll")) {
+					const row = scroller.querySelector<HTMLElement>(
+						`.omp-transcript-rows > [data-row-key="${CSS.escape(key)}"]`,
+					);
+					if (row) return Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+				}
+				return null;
+			}, held?.key ?? "");
+		const split = await heldAt();
+		expect(split).not.toBeNull();
+		expect(Math.abs((split ?? 999) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+		// Back on the first tab after leaving the split: the row is where the reader left it, never an older saved place.
+		await page.getByText("Add dark mode to the settings page", { exact: true }).first().click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Exit split view" }).click();
+		await expect(page.locator(".omp-transcript-scroll")).toHaveCount(1);
+		await page.getByText("Fix the flaky sidebar test", { exact: true }).first().click();
+		await page.waitForTimeout(1200);
+		const joined = await heldAt();
+		expect(joined).not.toBeNull();
+		expect(Math.abs((joined ?? 999) - (held?.offset ?? 0))).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});
