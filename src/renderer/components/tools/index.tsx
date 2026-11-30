@@ -229,7 +229,7 @@ const editBody = idleChunk(
 );
 const writeBody = idleChunk(
 	() => import("./renderers/WriteRenderer").then(module => module.WriteRenderer),
-	(props: ToolRendererProps) => <FileChangePlaceholder {...props} />,
+	(props: ToolRendererProps) => <WritePlaceholder {...props} />,
 );
 const EditRenderer = editBody.Component;
 const WriteRenderer = writeBody.Component;
@@ -328,6 +328,20 @@ export function FileChangePlaceholder(props: ToolRendererProps) {
 			) : (
 				<Skeleton className="h-16 w-full" />
 			)}
+		</div>
+	);
+}
+
+/**
+ * A write's body while its chunk loads: a finished write starts with its content folded (WriteRenderer), so only its
+ * line stands in; a live write draws its content at once and keeps the content's shape.
+ */
+export function WritePlaceholder(props: ToolRendererProps) {
+	if (props.livePreview) return <FileChangePlaceholder {...props} />;
+	return (
+		// The line's own font and size, so it is as tall as the line it stands for.
+		<div aria-hidden className="flex flex-col gap-1.5" data-file-change-placeholder="">
+			<div className="flex items-center font-mono text-omp-sm">{"\u00a0"}</div>
 		</div>
 	);
 }

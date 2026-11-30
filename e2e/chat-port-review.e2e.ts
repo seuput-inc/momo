@@ -81,3 +81,73 @@ test("a phone keeps every prompt's clock in view, a repeated minute's too", asyn
 		await context.close();
 	}
 });
+
+test("a finished write row keeps its place while its renderer's chunk loads", async () => {
+	test.setTimeout(180_000);
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+	const page = await context.newPage();
+	// Hold the write renderer's module until the row's place has been measured with the placeholder in it.
+	const { promise: released, resolve: release } = Promise.withResolvers<void>();
+	await page.route(/renderers\/WriteRenderer\.tsx/, async route => {
+		await released;
+		await route.continue();
+	});
+	try {
+		await openHarness(page);
+		await page.evaluate(() => {
+			const at = Date.now() - 60_000;
+			const content = Array.from({ length: 4000 }, (_, i) => `export const line${i} = ${i};`).join("\n");
+			const messages = [
+				{ role: "user", content: [{ type: "text", text: "Write the table" }], timestamp: at },
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "w1", name: "write", arguments: { path: "src/table.ts", content } }],
+					stopReason: "toolUse",
+					timestamp: at + 1_000,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "w1",
+					toolName: "write",
+					content: [{ type: "text", text: "Wrote 4000 lines to src/table.ts" }],
+					details: { resolvedPath: "/repo/src/table.ts" },
+					isError: false,
+					timestamp: at + 2_000,
+				},
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "The table is written." }],
+					stopReason: "stop",
+					model: "claude-sonnet-5-5",
+					provider: "anthropic",
+					timestamp: at + 3_000,
+				},
+			];
+			const stores = window.__stores as unknown as Record<
+				string,
+				{ getState(): Record<string, (...args: unknown[]) => void>; setState(value: unknown): void }
+			>;
+			stores.tools?.getState().hydrateMessages?.(messages);
+			stores.messages?.setState({ messages });
+		});
+		const group = page.locator(".omp-execution-group-header[aria-expanded='false']").first();
+		if (await group.count()) await group.click();
+		const row = page.locator("[data-file-change-placeholder]").first();
+		const header = page.locator(".omp-tool-header", { hasText: /table\.ts/ }).first();
+		await header.waitFor();
+		if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
+		await row.waitFor();
+		const reply = page.getByText("The table is written.").first();
+		const offset = async () =>
+			(await reply.evaluate(el => el.getBoundingClientRect().top)) -
+			(await header.evaluate(el => el.getBoundingClientRect().top));
+		const before = await offset();
+		release();
+		await expect(row).toHaveCount(0);
+		await page.waitForTimeout(300);
+		expect(Math.abs((await offset()) - before)).toBeLessThanOrEqual(2);
+	} finally {
+		release();
+		await context.close();
+	}
+});

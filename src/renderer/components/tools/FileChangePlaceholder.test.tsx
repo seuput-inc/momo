@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { FileChangePlaceholder } from "./index";
+import { FileChangePlaceholder, WritePlaceholder } from "./index";
 
 /**
  * The window before the edit and write chunk arrives (tools/index.tsx): the other card tests preload it, so this one
@@ -34,5 +34,13 @@ describe("FileChangePlaceholder", () => {
 	it("keeps a short bar when there is nothing to measure", () => {
 		const html = renderToStaticMarkup(<FileChangePlaceholder args={{}} result={undefined} />);
 		expect(html).toContain("h-16");
+	});
+
+	it("holds only a finished write's line, since its content starts folded, and a live write's content", () => {
+		const args = { path: "a.ts", content: "one\ntwo\nthree" };
+		expect(renderToStaticMarkup(<WritePlaceholder args={args} result={undefined} />)).not.toContain("one");
+		expect(renderToStaticMarkup(<WritePlaceholder args={args} livePreview result={undefined} />)).toContain(
+			"one\ntwo\nthree",
+		);
 	});
 });
