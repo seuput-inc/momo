@@ -538,6 +538,7 @@ function watchMacDrag(): void {
 		second = undefined;
 		if (!blank(event)) return;
 		if (event.detail === 2) {
+			event.preventDefault();
 			second = { x: event.clientX, y: event.clientY };
 		} else if (event.detail === 1) {
 			event.preventDefault();
@@ -549,7 +550,13 @@ function watchMacDrag(): void {
 	document.addEventListener("mouseup", event => {
 		const down = second;
 		second = undefined;
-		if (down && event.detail === 2 && event.clientX === down.x && event.clientY === down.y && blank(event)) {
+		if (
+			down &&
+			event.detail === 2 &&
+			Math.abs(event.clientX - down.x) <= 4 &&
+			Math.abs(event.clientY - down.y) <= 4 &&
+			blank(event)
+		) {
 			void windowControl({ action: "doubleClick", x: event.clientX, y: event.clientY }).catch(error =>
 				note("title bar double-click", error),
 			);

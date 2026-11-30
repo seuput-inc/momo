@@ -143,13 +143,17 @@ pub(super) enum LayoutOutcome {
     Deferred,
 }
 
+fn is_in_size_move(parent: HWND) -> bool {
+    ROWS.with_borrow(|rows| rows.get(&parent).is_some_and(|row| row.in_size_move))
+}
+
 pub(super) fn layout(
     parent: HWND,
     identity: Identity,
     value: &Value,
     zoom: f64,
 ) -> Result<LayoutOutcome, String> {
-    if ROWS.with_borrow(|rows| rows.get(&parent).is_some_and(|row| row.in_size_move)) {
+    if is_in_size_move(parent) {
         // Defer region updates while the user is actively dragging a window border;
         // `exit_size_move` triggers a settled sync once WM_EXITSIZEMOVE completes.
         return Ok(LayoutOutcome::Deferred);
@@ -544,7 +548,7 @@ pub(super) fn hit(parent: HWND, packed: LPARAM) -> Option<LRESULT> {
     hit_point(parent, point.x, point.y)
 }
 
-fn button_at_client(target: HWND, parent: HWND, packed: LPARAM) -> Option<CaptionButton> {
+fn hit_at_client(target: HWND, parent: HWND, packed: LPARAM) -> Option<LRESULT> {
     let mut point = POINT {
         x: i32::from(packed as i16),
         y: i32::from((packed >> 16) as i16),
@@ -556,7 +560,11 @@ fn button_at_client(target: HWND, parent: HWND, packed: LPARAM) -> Option<Captio
     {
         return None;
     }
-    hit_point(parent, point.x, point.y).and_then(|code| CaptionButton::from_hit(code as WPARAM))
+    hit_point(parent, point.x, point.y)
+}
+
+fn button_at_client(target: HWND, parent: HWND, packed: LPARAM) -> Option<CaptionButton> {
+    hit_at_client(target, parent, packed).and_then(|code| CaptionButton::from_hit(code as WPARAM))
 }
 
 fn emit_hover(id: Identity, name: Option<&'static str>) {
@@ -621,7 +629,38 @@ fn dispatch_caption_action(parent: HWND, button: CaptionButton) {
     }
 }
 
-/// Handles left-click tracking for Minimize, Maximize/Restore, and Close on frameless windows.
+/// Toggles maximize/restore for a title-bar caption double-click via posted `WM_SYSCOMMAND`.
+///
+/// Posting avoids synchronous WndProc re-entrancy (where `DefWindowProcW` -> `WM_SIZE` hides
+/// `MomoTitleBarInput` while its own WndProc is still on the stack), releases any stale capture
+/// owned by the chrome child, and stays a no-op during an active modal drag (`in_size_move`),
+/// native fullscreen, or non-maximizable windows.
+fn toggle_caption_maximize(target: HWND, parent: HWND) {
+    if is_in_size_move(parent) {
+        return;
+    }
+    cancel_press(parent);
+    // SAFETY: target and parent are live windows on this UI thread.
+    unsafe {
+        let captured = GetCapture();
+        if !captured.is_null() && captured == target && target != parent {
+            ReleaseCapture();
+        }
+        let style = GetWindowLongPtrW(parent, GWL_STYLE) as u32;
+        let fullscreen = style & WS_SYSMENU == 0;
+        if !fullscreen && style & WS_MAXIMIZEBOX != 0 {
+            let command = if IsZoomed(parent) != 0 {
+                SC_RESTORE
+            } else {
+                SC_MAXIMIZE
+            };
+            PostMessageW(parent, WM_SYSCOMMAND, command as WPARAM, 0);
+        }
+    }
+}
+
+/// Handles left-click tracking for Minimize, Maximize/Restore, and Close, plus caption
+/// double-click maximize/restore on frameless windows.
 ///
 /// `DefWindowProcW` ignores `WM_NCLBUTTONDOWN(HTMINBUTTON | HTMAXBUTTON | HTCLOSE)` on a
 /// `decorations(false)` window whose `WM_NCCALCSIZE` returns 0 (its OS title bar rect is empty),
@@ -636,6 +675,17 @@ pub(super) fn handle_caption(
     lp: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        WM_NCLBUTTONDBLCLK if wp as u32 == HTCAPTION => {
+            toggle_caption_maximize(target, parent);
+            Some(0)
+        }
+        WM_LBUTTONDBLCLK
+            if target != parent
+                && hit_at_client(target, parent, lp) == Some(HTCAPTION as isize) =>
+        {
+            toggle_caption_maximize(target, parent);
+            Some(0)
+        }
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
             let button = CaptionButton::from_hit(wp)?;
             set_pressed(parent, Some((button, target)));
@@ -727,7 +777,11 @@ unsafe extern "system" fn input(child: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN
             | WM_NCRBUTTONUP => {
-                return SendMessageW(parent, msg, wp, lp);
+                // Post rather than Send so modal drag/resize/menu loops (SC_MOVE, SC_SIZE,
+                // TrackPopupMenu) and child hiding on WM_ENTERSIZEMOVE run from parent's message
+                // loop after `input` returns, never synchronously nested inside `child`'s WndProc.
+                let _ = PostMessageW(parent, msg, wp, lp);
+                return 0;
             }
             _ => {}
         }
@@ -1140,6 +1194,7 @@ mod tests {
             INTERCEPT_MOVE_SIZE.with_borrow_mut(|flag| *flag = true);
             SendMessageW(child, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, drag_screen);
             SendMessageW(child, WM_NCLBUTTONDOWN, HTTOP as WPARAM, drag_screen);
+            pump_messages();
             INTERCEPT_MOVE_SIZE.with_borrow_mut(|flag| *flag = false);
             assert_eq!(take_sys_commands(), vec![SC_MOVE, SC_SIZE]);
 
@@ -1454,6 +1509,158 @@ mod tests {
                 1,
                 "retry back to A must re-apply SetWindowPos"
             );
+
+            DestroyWindow(parent);
+            pump_messages();
+        }
+    }
+
+    #[test]
+    fn caption_double_click_posts_syscommand_releases_capture_and_guards_size_move() {
+        // SAFETY: creates and destroys a non-activating frameless test window on this thread.
+        unsafe {
+            let class = windows_sys::w!("MomoFramelessDblClickTest");
+            let instance = GetModuleHandleW(null());
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                RegisterClassW(&WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(frameless_parent_proc),
+                    hInstance: instance,
+                    lpszClassName: class,
+                    ..Default::default()
+                });
+            });
+            let style = WS_CAPTION
+                | WS_CLIPSIBLINGS
+                | WS_SYSMENU
+                | WS_SIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_MINIMIZEBOX;
+            let ex_style =
+                WS_EX_WINDOWEDGE | WS_EX_ACCEPTFILES | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
+            let parent = CreateWindowExW(
+                ex_style,
+                class,
+                windows_sys::w!("Momo Double Click Test"),
+                style,
+                140,
+                140,
+                820,
+                520,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            assert!(!parent.is_null(), "CreateWindowExW failed: {}", error());
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            pump_messages();
+
+            let (child, _, _, _, cy) = install_row_for_current_width(parent);
+            let drag_screen = screen_lparam(parent, 160, cy);
+            take_sys_commands();
+
+            // 1. WM_NCLBUTTONDBLCLK(HTCAPTION) posts WM_SYSCOMMAND asynchronously (no synchronous
+            //    re-entrancy inside `child`'s WndProc) and toggles cleanly across 6 consecutive cycles.
+            for cycle in 1..=6 {
+                let expect_zoomed = cycle % 2 == 1;
+                let was_zoomed = IsZoomed(parent) != 0;
+                assert_ne!(was_zoomed, expect_zoomed);
+                SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+                assert_eq!(
+                    IsZoomed(parent) != 0,
+                    was_zoomed,
+                    "cycle {cycle}: toggle must be posted asynchronously, not run re-entrantly"
+                );
+                pump_messages();
+                assert_eq!(
+                    IsZoomed(parent) != 0,
+                    expect_zoomed,
+                    "cycle {cycle}: IsZoomed must flip after pumping posted WM_SYSCOMMAND"
+                );
+                let _ = install_row_for_current_width(parent);
+            }
+            assert_eq!(
+                take_sys_commands(),
+                vec![
+                    SC_MAXIMIZE,
+                    SC_RESTORE,
+                    SC_MAXIMIZE,
+                    SC_RESTORE,
+                    SC_MAXIMIZE,
+                    SC_RESTORE
+                ]
+            );
+
+            // 2. WM_LBUTTONDBLCLK on child caption region toggles; WM_LBUTTONDBLCLK on parent client does not.
+            let (child, _, _, _, cy) = install_row_for_current_width(parent);
+            SendMessageW(child, WM_LBUTTONDBLCLK, 0, pack_point(160, cy));
+            pump_messages();
+            assert_ne!(
+                IsZoomed(parent),
+                0,
+                "WM_LBUTTONDBLCLK on child caption must maximize"
+            );
+            let _ = install_row_for_current_width(parent);
+            SendMessageW(parent, WM_LBUTTONDBLCLK, 0, pack_point(160, cy));
+            pump_messages();
+            assert_ne!(
+                IsZoomed(parent),
+                0,
+                "WM_LBUTTONDBLCLK on parent client area must never toggle maximize"
+            );
+            SendMessageW(parent, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            pump_messages();
+            assert_eq!(
+                IsZoomed(parent),
+                0,
+                "Direct parent WM_NCLBUTTONDBLCLK(HTCAPTION) must restore"
+            );
+
+            // 3. Stale child capture is released on caption double-click; unrelated parent capture stays intact.
+            let (child, _, _, _, _cy) = install_row_for_current_width(parent);
+            SetCapture(child);
+            assert_eq!(GetCapture(), child);
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            assert!(
+                GetCapture().is_null(),
+                "Stale child capture must be released before toggling maximize"
+            );
+            pump_messages();
+            assert_ne!(IsZoomed(parent), 0);
+
+            let _ = install_row_for_current_width(parent);
+            SetCapture(parent);
+            SendMessageW(parent, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            assert_eq!(
+                GetCapture(),
+                parent,
+                "Unrelated parent capture must not be released by caption double-click"
+            );
+            ReleaseCapture();
+            pump_messages();
+            assert_eq!(IsZoomed(parent), 0);
+
+            // 4. While in_size_move is active, caption double-click is ignored cleanly.
+            let (child, _, _, _, cy) = install_row_for_current_width(parent);
+            let drag_screen = screen_lparam(parent, 160, cy);
+            take_sys_commands();
+            SendMessageW(parent, WM_ENTERSIZEMOVE, 0, 0);
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            pump_messages();
+            assert!(
+                take_sys_commands().is_empty(),
+                "Caption double-click must be a no-op during active modal size/move"
+            );
+            assert_eq!(IsZoomed(parent), 0);
+            SendMessageW(parent, WM_EXITSIZEMOVE, 0, 0);
+            pump_messages();
+
+            // After WM_EXITSIZEMOVE, caption double-click works again.
+            SendMessageW(child, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, drag_screen);
+            pump_messages();
+            assert_ne!(IsZoomed(parent), 0);
 
             DestroyWindow(parent);
             pump_messages();

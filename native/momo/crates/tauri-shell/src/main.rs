@@ -21,7 +21,7 @@ mod js_date;
 mod labels;
 mod last_close;
 mod launch_protection;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod mac_drag;
 mod migrate_watch;
 mod native_chrome;
