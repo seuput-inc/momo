@@ -111,8 +111,16 @@ describe("the desktop status bar", () => {
 		const props = bar[propsKey] as { onContextMenu: (event: unknown) => void };
 		await act(async () => props.onContextMenu({ preventDefault: () => {}, clientX: 10, clientY: 10 }));
 		const items = [...document.body.querySelectorAll('[role="menuitemcheckbox"]')];
-		expect(items.map(item => item.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true"]);
-		await act(async () => (items[1] as unknown as { click: () => void }).click());
+		expect(items.map(item => item.textContent)).toEqual([
+			"Usage limits",
+			"Resources",
+			"Connected computers",
+			"App update",
+			"Session status",
+		]);
+		expect(items.map(item => item.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "true"]);
+		expect(container.querySelector("[data-status-resources]")).not.toBeNull();
+		await act(async () => (items[2] as unknown as { click: () => void }).click());
 		expect(useSidebarFolds.getState().statusHidden).toEqual({ link: true });
 		expect(container.querySelector("[data-status-link]")).toBeNull();
 	});
