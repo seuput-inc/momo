@@ -4121,7 +4121,7 @@ button.omp-children-at-work-row:hover {
 		font-size: var(--sc-font-lg);
 	}
 
-	.omp-empty-canvas > p {
+	.omp-empty-head > p {
 		font-size: var(--sc-font-sm);
 		line-height: var(--sc-leading-snug);
 	}

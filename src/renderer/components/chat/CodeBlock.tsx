@@ -58,6 +58,11 @@ export interface CodeBlockProps {
 	endActions?: ReactNode;
 	/** No border, radius or fill: the block sits inside a box that already has them. */
 	bare?: boolean;
+	/**
+	 * `reply`: a fence in a reply, which takes Orca's code-block head (no band or rule, the code right under it).
+	 * `tool` (the default): a tool body's code, which keeps its framed head.
+	 */
+	chrome?: "reply" | "tool";
 	className?: string;
 }
 
@@ -132,6 +137,7 @@ export function CodeBlock({
 	headerActions,
 	endActions,
 	bare = false,
+	chrome = "tool",
 	className,
 }: CodeBlockProps) {
 	const t = useT();
@@ -206,9 +212,14 @@ export function CodeBlock({
 	const hasHeader = Boolean(
 		showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions,
 	);
-	// Orca's code block: under its header the code starts close to it and keeps a wider side margin.
+	// Orca's code block (a reply's fence): under its header the code starts close to it and keeps a wider side margin;
+	// the line numbers start as close, so each stays on its line.
+	const replyHead = chrome === "reply" && hasHeader && !headerActions;
+	const vertical = replyHead ? "pt-0.5 pb-3" : "py-3";
 	const preClass = cx(
-		hasHeader && !headerActions ? "px-3.5 pt-0.5 pb-3 font-mono" : "px-3 py-3 font-mono",
+		replyHead ? "px-3.5" : "px-3",
+		vertical,
+		"font-mono",
 		codeType,
 		wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "overflow-x-auto",
 	);
@@ -221,9 +232,9 @@ export function CodeBlock({
 				className,
 			)}
 		>
-			{(showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions) && (
+			{hasHeader && (
 				<FigureHeader
-					variant={headerActions ? "figure" : "code"}
+					variant={replyHead ? "code" : "figure"}
 					title={
 						showLanguage
 							? (title ?? (lang === "plaintext" ? t("codeblock.plainText") : languageLabel(lang)))
@@ -295,7 +306,7 @@ export function CodeBlock({
 								lineCount={lineCount}
 								lineNumbers={lineNumbers}
 								startLine={startLine}
-								className={cx("px-2.5 py-3", codeType)}
+								className={cx("px-2.5", vertical, codeType)}
 							/>
 							<pre className={cx("min-w-0 flex-1", preClass)} ref={preRef} {...scrollStop(across.x)}>
 								{codeElement}

@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 
@@ -100,7 +100,7 @@ describe("CodeBlock keyboard scrolling", () => {
 		await act(async () =>
 			root?.render(
 				<I18nProvider>
-					<CodeBlock code={htmlDoc} language="html" showWrap />
+					<CodeBlock chrome="reply" code={htmlDoc} language="html" showWrap />
 				</I18nProvider>,
 			),
 		);
@@ -116,5 +116,33 @@ describe("CodeBlock keyboard scrolling", () => {
 		const iframe = host.querySelector("iframe");
 		expect(iframe).not.toBeNull();
 		expect(iframe?.getAttribute("sandbox")).toBe("");
+	});
+
+	const mountBlock = async (element: ReactElement) => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		root = createRoot(host);
+		await act(async () => root?.render(<I18nProvider>{element}</I18nProvider>));
+		return host;
+	};
+
+	it("keeps a tool body's framed head: only a reply's code takes Orca's code-block head", async () => {
+		const host = await mountBlock(<CodeBlock code={"const a = 1;"} language="ts" showCopy />);
+		expect(host.querySelector(".omp-code-header")).toBeNull();
+		expect(host.querySelector(".omp-figure-header")).not.toBeNull();
+	});
+
+	it("starts the line numbers as close under a reply's head as the code, one row to each line", async () => {
+		const host = await mountBlock(
+			<CodeBlock chrome="reply" code={"one\ntwo"} language="ts" showLanguage showLineNumbers />,
+		);
+		const pre = host.querySelector("pre");
+		const gutter = pre?.previousElementSibling;
+		const vertical = (el: Element | null | undefined) =>
+			(el?.getAttribute("class") ?? "")
+				.split(/\s+/)
+				.filter(name => /^(pt|pb|py)-/.test(name))
+				.sort();
+		expect(vertical(gutter)).toEqual(vertical(pre));
 	});
 });

@@ -703,6 +703,7 @@ function Pre({ children }: ComponentPropsWithoutRef<"pre">) {
 	}
 	return (
 		<SharedCodeBlock
+			chrome="reply"
 			code={code}
 			language={language}
 			showLineNumbers={showLineNumbers}

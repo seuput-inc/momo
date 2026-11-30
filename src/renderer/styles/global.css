@@ -887,19 +887,20 @@ html[data-gpu="software"] .omp-updating-hint {
 }
 
 /* Empty-state entrance — logo, title, subtitle and starter cards cascade in. */
-.omp-empty-canvas > * {
+.omp-empty-head > *,
+.omp-empty-canvas > .omp-starter-grid {
 	animation: omp-fade-up var(--sc-duration-med) var(--sc-ease-enter) both;
 }
 
-.omp-empty-canvas > *:nth-child(2) {
+.omp-empty-head > *:nth-child(2) {
 	animation-delay: calc(var(--sc-duration-fast) * 0.35);
 }
 
-.omp-empty-canvas > *:nth-child(3) {
+.omp-empty-head > *:nth-child(3) {
 	animation-delay: calc(var(--sc-duration-fast) * 0.7);
 }
 
-.omp-empty-canvas > *:nth-child(4) {
+.omp-empty-canvas > .omp-starter-grid {
 	animation-delay: calc(var(--sc-duration-fast) * 1.05);
 }
 
