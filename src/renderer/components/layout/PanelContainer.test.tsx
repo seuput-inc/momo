@@ -23,6 +23,19 @@ import { PanelContainer, preloadPanelViews } from "./PanelContainer";
 import { useChosenWidths } from "./side-widths";
 import { loadSidebar } from "./sidebar-chunk";
 
+/** The docked column's code held back, as on a drawer page whose list chunk has not come yet. */
+const dock = vi.hoisted(() => ({ held: false }));
+vi.mock("./sidebar-chunk", async importOriginal => {
+	const real = await importOriginal<typeof import("./sidebar-chunk")>();
+	return {
+		...real,
+		useDockedPanel: () => {
+			const Dock = real.useDockedPanel();
+			return dock.held ? null : Dock;
+		},
+	};
+});
+
 // The views are a lazy chunk (PanelViews.tsx); the desktop has it before a panel mounts, and so do these tests.
 // The views and the docked column (the session list's chunk) are loaded before a panel mounts, as on the desktop.
 beforeAll(() => Promise.all([preloadPanelViews(), loadSidebar()]));
@@ -459,6 +472,41 @@ describe("PanelContainer", () => {
 			// 800 − 320 leaves 480 beside the sessions: the panel 220, the list 260 (its fit is side-widths.test.ts's).
 			expect(aside()?.style.width).toBe("220px");
 			await preloadPanelViews();
+		});
+
+		it("draws its column and header in the tap's frame while the list's chunk is still coming (a drawer tablet)", async () => {
+			// The column's code rides in the list's chunk, which a drawer page loads late: hold it back.
+			dock.held = true;
+			try {
+				Object.defineProperty(window, "innerWidth", { configurable: true, value: 750 });
+				useUiStore.setState({ sidebarVisible: false, panelVisible: true });
+				seedActiveTab("agent");
+				await mount(<PanelContainer />);
+				const pending = document.querySelector("aside[data-dock-pending]") as HTMLElement | null;
+				// At its last width (280), inside the 750 − 320 the session leaves, with its header and close.
+				expect(pending?.style.width).toBe("280px");
+				expect(pending?.querySelector(".omp-panel-topbar [data-panel-close]")).not.toBeNull();
+				// Narrower than its width beside 320 px of session: the column gives way, never below 220.
+				await act(async () => root.unmount());
+				root = createRoot(container as unknown as Element);
+				Object.defineProperty(window, "innerWidth", { configurable: true, value: 560 });
+				await mount(<PanelContainer />);
+				expect((document.querySelector("aside[data-dock-pending]") as HTMLElement | null)?.style.width).toBe(
+					"240px",
+				);
+			} finally {
+				dock.held = false;
+			}
+			// The column takes over at the same width once the chunk is here (the next render reads it).
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<PanelContainer />
+					</I18nProvider>,
+				);
+			});
+			expect(document.querySelector("aside[data-dock-pending]")).toBeNull();
+			expect(aside()?.style.width).toBe("240px");
 		});
 
 		it("widening at an expanded viewer's width never narrows the panel (2000 px, a terminal expanded)", async () => {

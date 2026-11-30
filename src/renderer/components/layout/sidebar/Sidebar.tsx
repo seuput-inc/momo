@@ -163,8 +163,9 @@ import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
 import { useChosenWidths, useSideFit } from "../side-widths";
 
-// The docked panel's column travels with the list (sidebar-chunk.ts): never on a phone's first screen.
+// The docked panel's column and a split's divider travel with the list (sidebar-chunk.ts): never on a phone's first screen.
 export { DockedPanel } from "../DockedPanel";
+export { SplitDivider } from "../SplitDivider";
 
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";

@@ -25,14 +25,10 @@ import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
 import { useDrawerMode } from "../../hooks/use-shell-mode";
 import { readSidebarWidth } from "../../lib/sidebar-width";
 import { useUiStore } from "../../stores/ui";
-import { initialPanelWidth } from "./panel-dock-width";
+import { initialPanelWidth, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "./panel-dock-width";
 import { SESSION_MIN_WIDTH } from "./session-room";
 
-export { SESSION_MIN_WIDTH };
-
-export const PANEL_MIN_WIDTH = 220;
-/** Momo's own ceiling for the panel, beside the room rule: a wider panel reads no better on a large screen. */
-export const PANEL_MAX_WIDTH = 840;
+export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH };
 
 export interface SideInput {
 	/** The window's width: the shell spans it. */

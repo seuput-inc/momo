@@ -1,14 +1,5 @@
-import { ChevronRight, Columns2, Rocket, Rows2, X, XCircle } from "lucide-react";
-import {
-	type CSSProperties,
-	type DragEvent,
-	type ReactNode,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { ChevronRight, Rocket, X, XCircle } from "lucide-react";
+import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { worktreeLabel } from "../../../shared/project-origin";
 import { type SplitNode, splitTabIds } from "../../../shared/split-layout";
@@ -24,7 +15,7 @@ import { combinedTitle, type TitleParts } from "../../lib/session-title";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
-import { type SessionTab, type SplitAxis, type SplitPlacement, tabDisplayParts, useTabsStore } from "../../stores/tabs";
+import { type SessionTab, type SplitPlacement, tabDisplayParts, useTabsStore } from "../../stores/tabs";
 import { type PanelSubagent, useUiStore } from "../../stores/ui";
 import { ChatStream } from "../chat/ChatStream";
 import { WorkspaceDock } from "../chat/dock/WorkspaceDock";
@@ -34,10 +25,9 @@ import { RemoteTabBanner } from "../remote/RemoteTabBanner";
 import { InputArea } from "./composer/InputArea";
 import { useTabLive } from "./SessionLiveTitle";
 import { SidecarBanner } from "./SidecarBanner";
-import { DIVIDER_SIZE, setSessionRoom } from "./session-room";
+import { DIVIDER_SIZE, setSessionRoom, splitGrid, useSessionRoom } from "./session-room";
+import { useSplitDivider } from "./sidebar-chunk";
 import { WorkBoardHost } from "./work-board/WorkBoard";
-
-const RATIO_STEP = 0.05;
 
 /** `omp:subagent-drag` detail (SidebarSubagents rows); null when the drag ends. */
 type SubagentDrag = PanelSubagent & { label: string };
@@ -278,126 +268,78 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 	);
 }
 
-function splitGrid(axis: SplitAxis, ratio: number): CSSProperties {
-	return axis === "columns"
-		? {
-				gridTemplateColumns: `minmax(0, ${ratio}fr) ${DIVIDER_SIZE}px minmax(0, ${1 - ratio}fr)`,
-				gridTemplateRows: "minmax(0, 1fr)",
-			}
-		: {
-				gridTemplateColumns: "minmax(0, 1fr)",
-				gridTemplateRows: `minmax(0, ${ratio}fr) ${DIVIDER_SIZE}px minmax(0, ${1 - ratio}fr)`,
-			};
-}
-
-function SplitBranch({
+export function SplitBranch({
 	node,
 	path,
 	renderPane,
+	width,
 }: {
 	node: SplitNode;
 	path: ("first" | "second")[];
 	renderPane: (tabId: string) => ReactNode;
+	/** The width it is drawn at: the sessions' measured room for the whole split (unmeasured: any ratio fits). */
+	width: number;
 }) {
-	const t = useT();
-	const setRatio = useTabsStore(state => state.setSplitRatio);
 	const root = useRef<HTMLDivElement>(null);
-	const dragging = useRef(false);
-	const pending = useRef<number | null>(null);
+	const Divider = useSplitDivider();
 	if ("tabId" in node) return renderPane(node.tabId);
-	const finish = () => {
-		if (!dragging.current) return;
-		dragging.current = false;
-		setRatio(pending.current ?? node.ratio, path);
-		pending.current = null;
-	};
+	// Each side's width by the tracks `splitGrid` draws: side by side, the width less the divider at the ratio;
+	// stacked, the whole width.
+	const side = (share: number) => (node.axis === "columns" ? (width - DIVIDER_SIZE) * share : width);
 	return (
 		<div ref={root} className="grid min-h-0 min-w-0" style={splitGrid(node.axis, node.ratio)}>
-			<SplitBranch node={node.first} path={[...path, "first"]} renderPane={renderPane} />
-			<div
-				role="separator"
-				tabIndex={0}
-				aria-label={t("split.resize")}
-				aria-orientation={node.axis === "columns" ? "vertical" : "horizontal"}
-				aria-valuemin={20}
-				aria-valuemax={80}
-				aria-valuenow={Math.round(node.ratio * 100)}
-				onKeyDown={event => {
-					const decrease = node.axis === "columns" ? event.key === "ArrowLeft" : event.key === "ArrowUp";
-					const increase = node.axis === "columns" ? event.key === "ArrowRight" : event.key === "ArrowDown";
-					if (!decrease && !increase) return;
-					event.preventDefault();
-					setRatio(node.ratio + (increase ? RATIO_STEP : -RATIO_STEP), path);
-				}}
-				onPointerDown={event => {
-					dragging.current = true;
-					pending.current = node.ratio;
-					event.currentTarget.setPointerCapture(event.pointerId);
-				}}
-				onPointerMove={event => {
-					if (!dragging.current || !root.current) return;
-					const bounds = root.current.getBoundingClientRect();
-					const raw =
-						node.axis === "columns"
-							? (event.clientX - bounds.left) / bounds.width
-							: (event.clientY - bounds.top) / bounds.height;
-					pending.current = Math.min(0.8, Math.max(0.2, raw));
-					Object.assign(root.current.style, splitGrid(node.axis, pending.current));
-				}}
-				onPointerUp={event => {
-					finish();
-					event.currentTarget.releasePointerCapture(event.pointerId);
-				}}
-				onPointerCancel={finish}
-				className={cx(
-					"omp-split-divider group relative z-(--sc-z-raised) touch-none bg-(--sc-divider) focus-visible:bg-(--sc-accent)",
-					node.axis === "columns" ? "cursor-col-resize" : "cursor-row-resize",
-				)}
-			>
-				<span className="pointer-events-none absolute inset-0 m-auto flex size-5 items-center justify-center rounded-full bg-(--sc-elevated) text-(--sc-text-muted) opacity-0 shadow-(--sc-shadow-sm) transition-opacity duration-(--sc-duration-fast) ease-(--sc-ease-standard) group-hover:opacity-100 group-focus-visible:opacity-100">
-					{node.axis === "columns" ? (
-						<Columns2 className="size-3" aria-hidden />
-					) : (
-						<Rows2 className="size-3" aria-hidden />
-					)}
-				</span>
-			</div>
-			<SplitBranch node={node.second} path={[...path, "second"]} renderPane={renderPane} />
+			<SplitBranch node={node.first} path={[...path, "first"]} renderPane={renderPane} width={side(node.ratio)} />
+			{Divider ? (
+				<Divider grid={root} node={node} path={path} width={width} />
+			) : (
+				// The divider's track until the list's chunk brings the divider (SplitDivider.tsx).
+				<div className="bg-(--sc-divider)" />
+			)}
+			<SplitBranch
+				node={node.second}
+				path={[...path, "second"]}
+				renderPane={renderPane}
+				width={side(1 - node.ratio)}
+			/>
 		</div>
 	);
 }
 
 interface KeptComposer {
 	tabId: string;
-	start: number;
-	end: number;
-	direction: "forward" | "backward" | "none";
+	/** The composer's selection, where the focus was in it; else the focus was elsewhere in the workspace. */
+	selection: { start: number; end: number; direction: "forward" | "backward" | "none" } | null;
 }
 
 /**
- * Switching between the split and one pane lays the panes out anew, and the composer the person is typing in is drawn
- * again: its draft is kept by its store, its focus and selection here. Read while the old field still holds them (the
- * render that switches), given back to the same tab's new field once it is committed.
+ * Switching between the split and one pane lays the panes out anew, and what held the focus in the workspace is drawn
+ * again or gone (a divider, when the split folds). The composer the person was typing in gets its focus and selection
+ * back (its draft is kept by its store); a focus elsewhere in the workspace goes to its pane's composer, the shown
+ * tab's for a divider. Read while the old element still holds it (the render that switches), given back once committed.
  */
-export function useComposerKeptAcross(single: boolean): void {
+export function useComposerKeptAcross(single: boolean, activeTabId?: string | null): void {
 	const last = useRef(single);
 	const kept = useRef<KeptComposer | null>(null);
 	if (last.current !== single) {
 		last.current = single;
-		const field = typeof document === "undefined" ? null : document.activeElement;
-		const tabId =
-			field instanceof HTMLTextAreaElement && field.matches("textarea[data-composer-input]")
-				? field.closest<HTMLElement>(".omp-session-pane[data-tab-id]")?.dataset.tabId
-				: undefined;
-		kept.current =
-			field instanceof HTMLTextAreaElement && tabId
-				? {
-						tabId,
-						start: field.selectionStart,
-						end: field.selectionEnd,
-						direction: field.selectionDirection ?? "none",
-					}
-				: null;
+		const focused = typeof document === "undefined" ? null : document.activeElement;
+		const inWorkspace = focused instanceof HTMLElement && focused.closest(".omp-split-workspace") !== null;
+		const tabId = inWorkspace
+			? (focused.closest<HTMLElement>(".omp-session-pane[data-tab-id]")?.dataset.tabId ?? activeTabId)
+			: undefined;
+		kept.current = tabId
+			? {
+					tabId,
+					selection:
+						focused instanceof HTMLTextAreaElement && focused.matches("textarea[data-composer-input]")
+							? {
+									start: focused.selectionStart,
+									end: focused.selectionEnd,
+									direction: focused.selectionDirection ?? "none",
+								}
+							: null,
+				}
+			: null;
 	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each switch's commit, the moment the new field exists.
 	useLayoutEffect(() => {
@@ -408,8 +350,11 @@ export function useComposerKeptAcross(single: boolean): void {
 			`.omp-session-pane[data-tab-id="${CSS.escape(keep.tabId)}"] textarea[data-composer-input]`,
 		);
 		if (!field) return;
+		// What held the focus is still there (a field the switch did not redraw): leave it.
+		const holder = document.activeElement;
+		if (!keep.selection && holder && holder !== document.body && holder.isConnected) return;
 		if (document.activeElement !== field) field.focus({ preventScroll: true });
-		field.setSelectionRange(keep.start, keep.end, keep.direction);
+		if (keep.selection) field.setSelectionRange(keep.selection.start, keep.selection.end, keep.selection.direction);
 	}, [single]);
 }
 
@@ -432,7 +377,8 @@ export function SplitWorkspace() {
 	const shownSplit = useShownSplit();
 	// One pane and the switcher: a drawer shell, or a window too narrow for every pane's 320 px (side-widths.ts).
 	const single = useSinglePane();
-	useComposerKeptAcross(single);
+	const room = useSessionRoom();
+	useComposerKeptAcross(single, activeTabId);
 	const splitTab = useTabsStore(state => state.splitTab);
 	const switchTab = useTabsStore(state => state.switchTab);
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
@@ -538,7 +484,7 @@ export function SplitWorkspace() {
 			className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
 			ref={measureSessionRoom}
 		>
-			<SplitBranch node={shownSplit ?? { tabId: activeTabId }} path={[]} renderPane={renderPane} />
+			<SplitBranch node={shownSplit ?? { tabId: activeTabId }} path={[]} renderPane={renderPane} width={room} />
 			{dragLabel !== null && <DragChip title={dragLabel} />}
 		</div>
 	);

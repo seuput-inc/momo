@@ -101,11 +101,25 @@ if (SHOTS) {
 			await fs.mkdir(SHOTS, { recursive: true });
 			const write = async (name: string) => {
 				await page.screenshot({ path: path.join(SHOTS, `${LABEL}-${name}.png`) });
-				await fs.writeFile(path.join(SHOTS, `${LABEL}-${name}.json`), `${JSON.stringify(await measure(page))}\n`);
+				const measured = await measure(page);
+				await fs.writeFile(path.join(SHOTS, `${LABEL}-${name}.json`), `${JSON.stringify(measured)}\n`);
+				return measured;
 			};
-			await write("delayed");
-			await page.waitForTimeout(5_000);
-			await write("loaded");
+			/** Fitted at 800 px: the session keeps 320 and the panel, given way to 220, ends at the window's edge. */
+			const fitted = (measured: Awaited<ReturnType<typeof measure>>) => {
+				expect(measured.main?.width).toBe(320);
+				expect(measured.panel?.width).toBe(220);
+				expect((measured.panel?.left ?? 0) + (measured.panel?.width ?? 0)).toBe(800);
+			};
+			const delayed = await write("delayed");
+			// The chunk is still on its way: no divider yet, and the column already fitted.
+			expect(delayed.divider).toBe(false);
+			fitted(delayed);
+			// Loaded means the divider came (the views' chunk and its PanelDock module, each held 4 s).
+			await expect(page.locator('aside.omp-inspector [role="separator"]')).toBeVisible({ timeout: 30_000 });
+			const loaded = await write("loaded");
+			expect(loaded.divider).toBe(true);
+			fitted(loaded);
 		} finally {
 			await context.close();
 		}

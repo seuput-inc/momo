@@ -4,14 +4,31 @@
  * chunk loads) has the width the panel last had.
  */
 import { lastRead } from "../../lib/last-read";
+import { SESSION_MIN_WIDTH } from "./session-room";
 
 export const PANEL_WIDTH_PREF = "gui.panelWidth";
 /** `lib/last-read.ts` key of the width the pref last gave: the next mount paints it at its first frame. */
 export const PANEL_WIDTH_READ = "panel-width";
 const DEFAULT_WIDTH = 280;
 
+export const PANEL_MIN_WIDTH = 220;
+/** Momo's own ceiling for the panel, beside the room rule (side-widths.ts): a wider panel reads no better. */
+export const PANEL_MAX_WIDTH = 840;
+
 /** The panel opens at the width it last had, not at the default for a moment until the pref's read answers. */
 export function initialPanelWidth(): number {
 	const known = lastRead<number>(undefined, PANEL_WIDTH_READ);
 	return typeof known === "number" && Number.isFinite(known) ? Math.round(known) : DEFAULT_WIDTH;
+}
+
+/**
+ * The panel's width where no list docks beside it (a drawer layout), before the width rule's chunk is here: its last
+ * width fitted beside the session's 320 px, as side-widths.ts `fitSides` draws it with no list. PanelContainer draws
+ * the column at it in the frame of the tap that opens it; the docked column takes over at the same width.
+ */
+export function panelWidthBesideSession(windowWidth: number): number {
+	return Math.min(
+		PANEL_MAX_WIDTH,
+		Math.max(PANEL_MIN_WIDTH, Math.min(initialPanelWidth(), windowWidth - SESSION_MIN_WIDTH)),
+	);
 }

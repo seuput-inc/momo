@@ -28,20 +28,21 @@ Object.assign(HTMLTextAreaElement.prototype, { focus: focusSpy, setSelectionRang
 
 /** The split's panes as two columns, or one pane under a switcher: the field is drawn anew either way. */
 function Workspace({ single }: { single: boolean }) {
-	useComposerKeptAcross(single);
+	useComposerKeptAcross(single, "b");
 	const pane = (tabId: string) => (
 		<section className="omp-session-pane" data-tab-id={tabId} key={tabId}>
 			<textarea data-composer-input="" defaultValue="draft" />
 		</section>
 	);
 	return single ? (
-		<main data-one>
+		<main className="omp-split-workspace" data-one>
 			<nav />
 			{pane("b")}
 		</main>
 	) : (
-		<div data-split>
+		<div className="omp-split-workspace" data-split>
 			{pane("a")}
+			<div data-divider="" role="separator" tabIndex={0} />
 			{pane("b")}
 		</div>
 	);
@@ -83,6 +84,20 @@ describe("useComposerKeptAcross", () => {
 		await act(async () => root?.render(<Workspace single={false} />));
 		expect(focused).toBe(document.querySelector('[data-tab-id="b"] textarea'));
 		expect(selectSpy).toHaveBeenLastCalledWith(1, 1, "none");
+	});
+
+	it("gives the shown tab's composer the focus a divider had when the split folds (the review's 800 px drag)", async () => {
+		const host = document.createElement("div");
+		document.body.appendChild(host);
+		root = createRoot(host as unknown as Element);
+		await act(async () => root?.render(<Workspace single={false} />));
+		const divider = document.querySelector("[data-divider]");
+		focused = divider;
+		await act(async () => root?.render(<Workspace single />));
+		// The divider is gone with the split: the focus goes to the composer, never to the body.
+		expect(focusSpy).toHaveBeenCalled();
+		expect(focused).toBe(document.querySelector('[data-tab-id="b"] textarea'));
+		expect(selectSpy).not.toHaveBeenCalled();
 	});
 
 	it("moves no focus when the composer did not have it", async () => {

@@ -27,6 +27,7 @@ import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
+import { panelWidthBesideSession } from "./panel-dock-width";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
 
 /** The views' chunk: one import site, so the bundle names its files once. */
@@ -50,14 +51,28 @@ if (typeof document === "undefined" || document.documentElement.dataset.platform
  * The docked column (layout/DockedPanel.tsx) rides in the session list's chunk, which every layout that docks the list
  * has before its first frame (sidebar-chunk.ts), so the column is drawn fitted from the first frame; a phone, which
  * never docks the panel, never loads it on its first screen. A drawer layout that opens the panel before that chunk
- * is here asks for it and draws the panel once it comes.
+ * is here draws the column at its width (no list beside it) with its header in the frame of the tap, asks for the
+ * chunk and hands the column over when it comes.
  */
 function DockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
 	const Dock = useDockedPanel();
 	useEffect(() => {
 		if (!Dock) loadSidebar().catch(() => {});
 	}, [Dock]);
-	return Dock ? <Dock closing={closing}>{children}</Dock> : null;
+	return Dock ? (
+		<Dock closing={closing}>{children}</Dock>
+	) : (
+		// The frame of the tap: the column at its width with its header, its views as they come; no divider yet.
+		<aside
+			className="omp-inspector relative flex h-full shrink-0 flex-col border-l border-(--sc-border-subtle) bg-(--sc-surface-1)"
+			data-docked="docked"
+			data-dock-pending=""
+			inert={closing}
+			style={{ width: panelWidthBesideSession(window.innerWidth) }}
+		>
+			{children}
+		</aside>
+	);
 }
 
 /** The panel's view: the loaded module when there is one, picked once per mount. */

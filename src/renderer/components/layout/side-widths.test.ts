@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
 import { splitForPlacement } from "../../../shared/split-layout";
+import { ratioLimits, splitMinWidth } from "./SplitDivider";
 import { splitFits } from "./session-room";
 import { expandedPanelWidth, fitSides, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH } from "./side-widths";
 
@@ -81,18 +82,46 @@ describe("splitFits", () => {
 		expect(splitFits({ tabId: "a" }, 320)).toBe(true);
 		expect(splitFits({ tabId: "a" }, 319)).toBe(false);
 		const half = splitForPlacement("a", "b", "right");
-		// 640 − 5 shared 50:50 is 317.5 a pane: too narrow (the review's case); 645 gives each its 320.
+		// 640 − 5 shared 50:50 is 317.5 a pane: too narrow; 645 gives each its 320.
 		expect(splitFits(half, 640)).toBe(false);
 		expect(splitFits(half, 645)).toBe(true);
 		// A 20:80 split at 800 px draws 159 and 636: the narrow pane decides.
-		const uneven = { ...half, ratio: 0.2 };
-		expect(splitFits(uneven, 800)).toBe(false);
-		expect(splitFits(uneven, 1605)).toBe(true);
+		expect(splitFits({ ...half, ratio: 0.2 }, 800)).toBe(false);
 		// Stacked panes share the whole width.
 		expect(splitFits(splitForPlacement("a", "b", "bottom"), 320)).toBe(true);
 		const three = { axis: "columns" as const, ratio: 0.5, first: half, second: { tabId: "c" } };
-		// The outer split gives the inner one (W − 5) / 2, which shares it again less its own divider.
 		expect(splitFits(three, 1294)).toBe(false);
 		expect(splitFits(three, 1295)).toBe(true);
+	});
+
+	it("decides an exact boundary as the grid lays it out, whichever side the narrow pane is on (1605 px)", () => {
+		const half = splitForPlacement("a", "b", "right");
+		// 1600 × 0.2 is 320.00000000000006 and (1 − 0.8) × 1600 is 319.99999999999994: both are 320 px laid out.
+		expect(splitFits({ ...half, ratio: 0.2 }, 1605)).toBe(true);
+		expect(splitFits({ ...half, ratio: 0.8 }, 1605)).toBe(true);
+		expect(splitFits({ ...half, ratio: 0.8 }, 1604)).toBe(false);
+	});
+});
+
+describe("ratioLimits", () => {
+	it("keeps each side its 320 px while a divider is dragged or keyed, inside the store's 20–80 range", () => {
+		const half = splitForPlacement("a", "b", "right");
+		// 800 px: 795 shared, so a side may take 320/795 to 475/795 of it.
+		const [low, high] = ratioLimits(half, 800) ?? [0, 0];
+		expect(low).toBeCloseTo(320 / 795, 10);
+		expect(high).toBeCloseTo(475 / 795, 10);
+		expect(splitFits({ ...half, ratio: low }, 800)).toBe(true);
+		expect(splitFits({ ...half, ratio: high }, 800)).toBe(true);
+		// Wide: the store's own range.
+		expect(ratioLimits(half, 4000)).toEqual([0.2, 0.8]);
+		// No ratio leaves both their room: nothing to drag to.
+		expect(ratioLimits(half, 644)).toBeNull();
+		// Stacked: heights, no width minimum.
+		expect(ratioLimits(splitForPlacement("a", "b", "bottom"), 400)).toEqual([0.2, 0.8]);
+		// A nested side split needs its own panes' room: 645 for its two, at its 50:50.
+		const nested = { axis: "columns" as const, ratio: 0.5, first: half, second: { tabId: "c" } };
+		expect(splitMinWidth(half)).toBe(645);
+		const [nestedLow] = ratioLimits(nested, 1400) ?? [0, 0];
+		expect(nestedLow).toBeCloseTo(645 / 1395, 10);
 	});
 });
