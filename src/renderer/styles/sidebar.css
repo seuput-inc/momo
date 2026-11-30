@@ -639,8 +639,9 @@ html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
 	flex-direction: column;
 	align-items: center;
 	gap: 10px;
-	/* A 28 px button reaches 36 across the 10 px gap under a finger (settings-layout-look › 36 px through spacing). */
-	--hit-gap-x: 6px;
+	/* Under a finger a 28 px button reaches 38 down the 10 px gap and the rail's whole 40 px across (6 px each side,
+	   the room the rail leaves it): the tablet's 36 px target (settings-layout-look › 36 px through spacing). */
+	--hit-gap-x: 12px;
 	--hit-gap-y: 10px;
 }
 

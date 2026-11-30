@@ -78,6 +78,7 @@ struct Mark {
 struct Geometry {
     sidebar_width: SidebarWidth,
     rail_px: f64,
+    session_min_px: f64,
     composer_box_px: ComposerBox,
     topbar_px: f64,
     composer_gap_px: f64,
@@ -147,8 +148,12 @@ fn layout(g: &Geometry, width: f64, height: f64, sidebar: Option<f64>) -> Scene 
     shapes.push(Shape::rect(0.0, 0.0, width, top, Fill::TitleBar));
     shapes.push(Shape::rect(0.0, top - 1.0, width, 1.0, Fill::Border));
     let rail = g.rail_px.min(width);
+    // The list as the app fits it with the panel closed (layout/side-widths.ts): its chosen width in its range, no
+    // wider than leaves the session `sessionMinPx` beside the rail, never under its minimum, never past the window.
     let list = sidebar.map_or(0.0, |w| {
         w.clamp(g.sidebar_width.min, g.sidebar_width.max)
+            .min(width - rail - g.session_min_px)
+            .max(g.sidebar_width.min)
             .min(width - rail)
     });
     let main_x = rail + list;
@@ -861,6 +866,19 @@ mod tests {
             (g.rail_px + g.sidebar_width.max - 1.0, 36.0)
         );
         assert_eq!(find(&scene.shapes, Fill::TitleBar)[0].w, 1400.0);
+        // An 800 DIP window with a saved 500: the list leaves the session its 320 beside the rail, as the page does.
+        let fitted = layout(&g, 800.0, 900.0, Some(500.0));
+        assert_eq!(g.session_min_px, 320.0);
+        assert_eq!(
+            find(&fitted.shapes, Fill::Surface)[0].w,
+            800.0 - g.session_min_px
+        );
+        // Narrower than rail, list minimum and session: the list keeps its minimum.
+        let floor = layout(&g, 500.0, 900.0, Some(500.0));
+        assert_eq!(
+            find(&floor.shapes, Fill::Surface)[0].w,
+            g.rail_px + g.sidebar_width.min
+        );
         // A list left collapsed keeps the rail.
         let collapsed = layout(&g, 1400.0, 900.0, None);
         assert_eq!(find(&collapsed.shapes, Fill::Surface)[0].w, g.rail_px);

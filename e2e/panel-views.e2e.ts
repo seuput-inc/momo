@@ -160,7 +160,8 @@ for (const theme of variants(["light", "dark"] as const)) {
 			await page.locator('[data-lane-clear="steering"]').click();
 			await expect(lanes).toHaveCount(0);
 			await page.evaluate(() => window.omp.rpc.command({ type: "abort" }));
-			// The window's supported floor (800 px, the Tauri host's min_inner_size). The page's width is what the layout
+			// The window's supported floor (800 px, the Tauri host's min_inner_size): rail 40, list 220, panel 220, sessions
+			// 320. The page's width is what the layout
 			// answers to; `setSize` would be the window with the OS frame around it.
 			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 900));
 			try {

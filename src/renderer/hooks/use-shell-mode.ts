@@ -26,21 +26,21 @@ import {
 	SHELL_MODES,
 	type ShellMode,
 	shellModeFor,
-	TABLET_DOCK_QUERY,
+	TABLET_DRAWER_QUERY,
 	TABLET_PORTRAIT_QUERY,
 	TOUCH_QUERY,
 } from "./shell-queries";
 
 export type ShellInput = "touch" | "mouse";
 
-const QUERIES = [PHONE_QUERY, TABLET_PORTRAIT_QUERY, TOUCH_QUERY, TABLET_DOCK_QUERY] as const;
+const QUERIES = [PHONE_QUERY, TABLET_PORTRAIT_QUERY, TOUCH_QUERY, TABLET_DRAWER_QUERY] as const;
 
 const DEV_KEY = "omp.shell";
 
 interface Snapshot {
 	mode: ShellMode | null;
 	input: ShellInput | null;
-	/** A portrait tablet wide enough to dock the session list (`TABLET_DOCK_QUERY`). */
+	/** A portrait tablet wide enough to dock the session list (not `TABLET_DRAWER_QUERY`). */
 	listDocked: boolean;
 	/** The compact chrome (the panel's short view names, stacked terminal panes, the Preview's folded toolbar): an
 	 *  Electron window under 1000 px, or any web mode but tablet-landscape. The panel docks either way (side-widths.ts). */
@@ -83,7 +83,7 @@ function compute(): Snapshot {
 	return {
 		mode,
 		input: input === "touch" || input === "mouse" ? input : matches(TOUCH_QUERY) ? "touch" : "mouse",
-		listDocked: mode === "tablet-portrait" && matches(TABLET_DOCK_QUERY),
+		listDocked: mode === "tablet-portrait" && !matches(TABLET_DRAWER_QUERY),
 		compact: mode !== "tablet-landscape",
 	};
 }

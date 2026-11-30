@@ -196,6 +196,20 @@ describe("controls close enough to take each other's taps", () => {
 		);
 	});
 
+	it("gives each 28 px rail button a 36 px reach across, the rail's own 40 px, and down its 10 px gaps", () => {
+		const sidebar = read("./sidebar.css");
+		const group = sidebar.slice(
+			sidebar.indexOf(".omp-app-rail-group {"),
+			sidebar.indexOf("}", sidebar.indexOf(".omp-app-rail-group {")),
+		);
+		const gapX = Number(/--hit-gap-x:\s*(\d+)px/.exec(group)?.[1]);
+		const gapY = Number(/--hit-gap-y:\s*(\d+)px/.exec(group)?.[1]);
+		expect(28 + gapX).toBeGreaterThanOrEqual(36);
+		expect(28 + gapX).toBeLessThanOrEqual(40);
+		expect(28 + gapY).toBeGreaterThanOrEqual(36);
+		expect(sidebar).toMatch(/\.omp-app-rail \{[^}]*--omp-rail-w: 40px/);
+	});
+
 	it("bounds a segmented tab bar to its 2 px gap, which Tabs marks", () => {
 		expect(rule('html[data-input="touch"] [role="tablist"][data-segmented]')).toMatch(/--hit-gap-x:\s*2px/);
 		declares("../components/common/Tabs.tsx", "data-segmented={segmented || undefined}");

@@ -36,7 +36,9 @@ type Shell = "phone" | "tablet-portrait" | "tablet-landscape";
 const DEVICES: ReadonlyArray<{ name: string; shell: Shell; drawer: boolean; boardDocks: boolean }> = [
 	{ name: "iPhone 15", shell: "phone", drawer: true, boardDocks: false },
 	{ name: "Pixel 8", shell: "phone", drawer: true, boardDocks: false },
-	{ name: "iPad Pro 11", shell: "tablet-portrait", drawer: false, boardDocks: false },
+	// Upright, 834 px under a finger: under the 860 px both docked sides and the session's 320 need, so the list is a
+	// drawer (hooks/shell-queries.ts `TABLET_DRAWER_QUERY`).
+	{ name: "iPad Pro 11", shell: "tablet-portrait", drawer: true, boardDocks: false },
 	{ name: "iPad Pro 11 landscape", shell: "tablet-landscape", drawer: false, boardDocks: true },
 ];
 

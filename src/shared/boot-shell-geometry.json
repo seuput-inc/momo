@@ -1,6 +1,7 @@
 {
 	"sidebarWidth": { "min": 220, "max": 500, "default": 280 },
 	"railPx": 40,
+	"sessionMinPx": 320,
 	"composerBoxPx": { "desktop": 92, "phone": 84 },
 	"topbarPx": 36,
 	"composerGapPx": 8,
