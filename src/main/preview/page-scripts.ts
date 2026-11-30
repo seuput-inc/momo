@@ -6,7 +6,9 @@
  * (`PAGE_WORLD`), so the page's own scripts can neither read nor call them, and
  * they act only on trusted (real) input events; main adds the gesture and agent
  * checks on top (host.ts). Find and the link watch keep no state in the page:
- * main says which match to show and which link it last saw.
+ * main says which match to show and which link it last saw. Memory Saver's read
+ * (`memoryFacts`: a real edit or a changed field, child frames, picture-in-picture,
+ * a PDF, sound playing) is what its protections need of the page (memory-saver.ts).
  */
 
 /** Isolated world id for Momo's page tools (any id other than 0, the page's own world). */
@@ -96,7 +98,36 @@ if (!globalThis.__momo) {
 	const tweaked = new Set();
 	// The one pending choose() wait; a new wait or cancel() ends it with null.
 	let endChoice = null;
+	// Preview Memory Saver (memory-saver.ts): a real edit since the tools started on this document keeps the page.
+	let edited = false;
+	const markEdited = event => {
+		if (event.isTrusted) edited = true;
+	};
+	addEventListener("input", markEdited, true);
+	addEventListener("change", markEdited, true);
+	const FIELD_BUTTONS = ["hidden", "submit", "button", "reset", "image"];
+	const fieldChanged = field => {
+		if (field instanceof HTMLSelectElement) return [...field.options].some(option => option.selected !== option.defaultSelected);
+		if (!(field instanceof HTMLInputElement)) return field.value !== field.defaultValue;
+		if (field.type === "checkbox" || field.type === "radio") return field.checked !== field.defaultChecked;
+		if (field.type === "file") return (field.files?.length ?? 0) > 0;
+		return !FIELD_BUTTONS.includes(field.type) && field.value !== field.defaultValue;
+	};
 	globalThis.__momo = {
+		watchEdits() {
+			return true;
+		},
+		memoryFacts() {
+			return {
+				edited: edited || [...document.querySelectorAll("input, textarea, select")].some(fieldChanged),
+				frames: window.frames.length > 0,
+				pictureInPicture: Boolean(document.pictureInPictureElement || globalThis.documentPictureInPicture?.window),
+				pdf: document.contentType === "application/pdf",
+				audible: [...document.querySelectorAll("audio, video")].some(
+					media => !media.paused && !media.ended && !media.muted && media.volume > 0,
+				),
+			};
+		},
 		pick() {
 			finish(null);
 			mount();

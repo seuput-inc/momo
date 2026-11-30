@@ -127,7 +127,7 @@ describe("Clean up (Storage tab)", () => {
 		expect(one("[data-resources-remove-confirm]")?.textContent).toContain("Kept: the branch spike/env.");
 		await click(buttonNamed("Delete"));
 		expect(act$).not.toHaveBeenCalled();
-		expect(one("[data-resources-force-confirm]")?.textContent).toContain("ignored files like .env: .env");
+		expect(one("[data-resources-force-confirm]")?.textContent).toContain("files git ignores: .env");
 		await click(buttonNamed("Delete anyway"));
 		expect(act$.mock.calls[0]?.[0]).toMatchObject({
 			kind: "remove",

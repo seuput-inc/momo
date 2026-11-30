@@ -114,7 +114,7 @@ user turns it on. Rule: the plan's column is never weaker than Orca's in any cel
 
 | # | What is deleted or stopped | Default (Orca / Momo now / plan) | Protections that block it (plan = union of both) | User sees before / after | Reversible |
 |---|---|---|---|---|---|
-| D1 | A workspace (linked worktree folder) by an automatic rule | Orca: its code at the pin defaults every rule off; its Auto cleanup screen marks "delete merged workspaces" Recommended. Momo now: **on** in packaged builds, landed worktrees and ones idle 14 days, after saving. Plan (owner's final O1, 1 Dec 2026): automatic cleanup **on**; **merged**, **unchanged** (Orca's: nothing ahead of the base, no modifications, `afterDays: 1`), **finished automation runs** and **released orchestration workers** enabled; only **inactive 30 days** off; Momo's idle-14-days removal ends. The first run after the upgrade only previews (removes nothing), and every workspace's activity counts from no earlier than the upgrade. The action is always Momo's save-then-remove | Main worktree; folder repo; pinned; project rule off; 60 min grace since last activity; active/visible workspace; running agent; running terminal; terminal liveness unknown; unsaved editor buffer; uncommitted files; unpushed commits (proved against remotes); ignored files such as `.env` when `keepWhen = any-local-files` (default); unknown git state or base; host disconnected (SSH, WSL distro stopped, paired device offline); half-done rebase or merge; git lock; a process working inside (and on Windows, where that cannot be read, keep); open tab on any device; repo `archive` script present; folder workspace sibling held; re-evaluated right before removal; never forced | Before: the rule's waiting countdown in the storage panel ("deletes in N days"). After: a run summary (removed, kept with cause, failed) in the panel and a `disk-care` log line | Yes: Momo saves uncommitted and untracked work to `momo/saved/<folder>-<day>` and a private archive first; restore from the Work tree view. Orca's delete is not reversible beyond the kept branch, so the plan is safer than Orca |
+| D1 | A workspace (linked worktree folder) by an automatic rule | Orca: its code at the pin defaults every rule off; its Auto cleanup screen marks "delete merged workspaces" Recommended. Momo now: **on** in packaged builds, landed worktrees and ones idle 14 days, after saving. Plan (owner's final O1, 1 Dec 2026): automatic cleanup **on**; **merged**, **unchanged** (Orca's: nothing ahead of the base, no modifications, `afterDays: 1`), **finished automation runs** and **released orchestration workers** enabled; only **inactive 30 days** off; Momo's idle-14-days removal ends. The first run after the upgrade only previews (removes nothing), and every workspace's activity counts from no earlier than the upgrade. The action is a real deletion: nothing is saved first (owner, 1 Dec 2026) | Main worktree; folder repo; pinned; project rule off; 60 min grace since last activity; active/visible workspace; running agent; running terminal; terminal liveness unknown; unsaved editor buffer; uncommitted files; unpushed commits (proved against remotes); ignored files such as `.env` when `keepWhen = any-local-files` (default); unknown git state or base; host disconnected (SSH, WSL distro stopped, paired device offline); half-done rebase or merge; git lock; a process working inside (and on Windows, where that cannot be read, keep); open tab on any device; repo `archive` script present; folder workspace sibling held; re-evaluated right before removal; never forced | Before: the rule's waiting countdown in the storage panel ("deletes in N days"). After: a run summary (removed, kept with cause, failed) in the panel and a `disk-care` log line | No: a real deletion, as Orca's (owner, 1 Dec 2026: "if it can be restored, it is not deleting"); an unmerged branch stays, a merged one goes |
 | D2 | A workspace removed by hand (single or bulk) | Orca and plan: only on the user's click | All of D1's checks shown as the reason a row is kept; main, folder repo and disconnected host cannot be queued; dirty files, unpushed commits and unknown base need an explicit force consent; unreadable git status needs a one-shot consent for that attempt; a live agent asks to stop first | Before: a confirm naming what is at risk (files, commits, `.env`-style ignored files). After: the row leaves, "Saved to …" with Restore | Yes (save first, as D1), including the forced case |
 | D3 | A merged branch after its workspace goes | Orca: merged branches deleted with the workspace, unmerged kept. Momo now: branch kept. Plan (owner's O1): as Orca, a merged branch goes with its workspace, an unmerged one is always kept | Only merged as the merged rule proves it (a merged review containing HEAD, or HEAD in the base by ancestry or by content); every D1 protection first | Branch named in the run summary ("branch deleted: merged" / "branch kept") | The save-then-remove keeps `momo/saved/<folder>-<day>` and the archive, so the Work tree view restores the workspace even after its merged branch went |
 | D4 | Build output and dependencies inside an idle worktree (Momo only) | Momo now: automatic, 3 days idle. Plan: unchanged, shown as its own rule in the policy UI (decision O1b) | Only entries the regenerable rule table proves a tool makes again; never tracked or untracked source; main checkout never; a process inside, an open tab, or Windows' unknown process folders keep it | Before: listed as "reclaimable" in the storage panel. After: freed bytes in the run summary | Regenerated by the project's own install/build |
@@ -141,7 +141,7 @@ user turns it on. Rule: the plan's column is never weaker than Orca's in any cel
 
 | # | Area | Decision | Reason |
 |---|---|---|---|
-| C1 | Disk care's automatic worktree removal (`src/main/disk/care.ts`) vs Orca's rules | **Merge**: Orca's policy model, evaluator, runner and Auto cleanup screen (last run's result, next run time, Run rules now); Momo's save-then-remove as the action; the regenerable drop stays automatic as before; Momo's idle-14-days removal ends | Orca names each rule and its protections; Momo keeps every removal restorable. Defaults are the owner's final O1 (every rule on but inactive 30 days), with a preview-only first run after the upgrade |
+| C1 | Disk care's automatic worktree removal (`src/main/disk/care.ts`) vs Orca's rules | **Merge**: Orca's policy model, evaluator, runner and Auto cleanup screen (last run's result, next run time, Run rules now); a real deletion as the action (owner, 1 Dec 2026; nothing saved first); the regenerable drop stays automatic as before; Momo's idle-14-days removal ends | Orca names each rule and its protections; nothing is saved first. Defaults are the owner's final O1 (every rule on but inactive 30 days), with a preview-only first run after the upgrade |
 | C2 | `memory/hibernate.rs` + `idle-release.ts` vs Orca's chat idle stop | **Keep Momo's engine**, add Orca's setting (choices incl. Never) feeding `proactiveQuietMs`; retire `idle-release.ts`'s duplicate pick once the core method is always present | Momo's tiers and checks are stronger; Orca gives the user the control; today two pickers exist (core and TypeScript fallback) |
 | C3 | Memory pressure thresholds (Momo 10 % / 5 % of RAM vs Orca's Chromium MiB levels) | **Keep Momo's** | One reading for idle release, the record and urgent discard; avoids two "memory short" answers |
 | C4 | Collectors (`sys.rs` vs typeperf/CIM and the macOS helper) | **Keep Momo's** | Native, no PowerShell, measured 90 ms for 608 processes |
@@ -154,7 +154,7 @@ user turns it on. Rule: the plan's column is never weaker than Orca's in any cel
 | C11 | Landing check (`git/branches.rs`) vs Orca's merge evidence | **Merge**: Momo's ancestry + content landing, plus Orca's merged-review evidence and the `--remotes` unpushed proof | Each catches cases the other misses |
 | C12 | Process termination (`supervise.rs`, `procs.end`) vs `process-host` | **Keep Momo's** | Job objects beat taskkill on Windows |
 | C13 | Session deletion (`sessions/deleted.rs`) vs Orca's chat-history sweep | **Merge**: the sweep deletes through Momo's tombstones | One deletion path, nothing comes back half-deleted |
-| C14 | Saved worktrees vs `WORKSPACE_ARCHIVE_SUPPORTED = false` | **Keep Momo's** as the `archive` action | Momo has what Orca's flag waits for |
+| C14 | Saved worktrees vs `WORKSPACE_ARCHIVE_SUPPORTED = false` | **Keep Momo's restore only** (owner, 1 Dec 2026): what an earlier Momo saved stays restorable; nothing saves or archives as a step of a removal, so the inactive rule deletes as Orca's does while it cannot archive | A removal is a real deletion |
 | C15 | `docs/perf/orca-parity-optimization.md` B1–B6 vs P13, P20 | **Merge**: that document stays the plan for B1–B6; this plan links to it and adds no second list | One plan per work item |
 | C16 | Low-disk notice vs nothing in Orca | **Keep Momo's**; its notice links to the new storage panel | Momo better |
 
@@ -266,7 +266,7 @@ removal, `.omp/rules/native-rust.md`).
 - **Three runtimes.** Idle stop and sleep go through `AgentAdapter::hibernate` for CLI, Direct API and omp; wiring it
   for all of them is the open item of `docs/architecture/multi-agent-runtime.md` and a prerequisite of Wave 2's sleep.
 - **Data loss through a wrong evaluator.** All deleting rules are off by default except those Momo already runs, every
-  removal is re-checked right before it runs, and Momo's save-then-remove stays the action.
+  removal is re-checked right before it runs, and the removal is a real deletion (owner, 1 Dec 2026).
 
 ---
 
@@ -354,7 +354,7 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
     run's result, the next run time, **Run rules now**). A merged branch is deleted with its workspace; an unmerged
     branch is kept. Unchanged from before: every protection blocks a removal (running agent or terminal, unsaved editor
     changes, uncommitted or unpushed work, ignored files while keep-ignored is on, unknown git state, disconnected host,
-    pin, main worktree, the 60-minute grace), every removal is Momo's save-then-remove and can be restored, the
+    pin, main worktree, the 60-minute grace), every removal is a real deletion with nothing saved first (owner, 1 Dec 2026, replacing "save-then-remove"), the
     build-output drop stays automatic, chat and transcript deletion stays off, Momo's old idle-14-days removal ends.
   - Rule definitions, Orca's exactly (`src/shared/workspace-cleanup/workspace-cleanup.ts`,
     `workspace-cleanup-evaluation.ts` at d75eb51c): **merged** = a merged review contains HEAD, or HEAD is in the
@@ -457,3 +457,70 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
   actions).
 - After: `docs/design/resources-wave2-cleanup-*.png` (the list, with the blocked-by-protection rows),
   `resources-wave2-remove-*.png` (Remove's confirm), `resources-wave2-sleep-*.png`, `resources-wave2-end-*.png`.
+
+## 10. Real deletion and Wave 3 as built (1 Dec 2026)
+
+### The owner's decision
+
+A removal is a real deletion, like Orca's ("if it can be restored, it is not deleting"). Neither the automatic rules
+nor the person's Delete saves a copy, a `momo/saved/…` branch or a private archive first. A merged branch goes with its
+workspace; an unmerged branch stays. What stops a deletion is a protection, never a copy. Momo's save and restore stay
+only as the restore of what an earlier Momo saved; nothing on disk an earlier Momo saved (branches, archives, records)
+is deleted by a cleanup. This replaces section 9's "save then remove" and the D1/C1/C14 rows above.
+
+### Safety table as implemented
+
+| Deletes | Who starts it | Kept by | What is kept | Code |
+|---|---|---|---|---|
+| A workspace (linked worktree folder), automatic | The rules (2 min after start, hourly, 10 s after a settings change, Run rules now; never from a phone's page) | Main worktree, folder repo, project off, no rule on, pinned, no rule matched, `afterDays` waiting, 60 min grace since the last activity (floored at the upgrade), active workspace, live agent, running terminal, unknown terminal liveness, unsaved editor, uncommitted files, unpushed commits (against remotes), ignored files while `keepWhen` is `any-local-files` (Orca's default and Momo's), unknown base or git status, host down; Momo's open tab, process inside, half-done git operation, git lock. Re-read for that one workspace right before it goes; never forced; `git status` must be empty right before the rename | An unmerged branch; base branches, the main checkout's branch and `momo/saved/…`/`omp/saved/…` branches always | `disk/rules.rs`, `disk/removal.rs`, `src/main/disk/cleanup-runner.ts` |
+| A workspace, by hand (Resources › Storage › Clean up › Delete…) | The person, behind a confirm that says the folder is deleted for good, names it with its size and says which branch is kept | Never past `BLOCKS_MANUAL_REMOVAL` (main worktree, folder repo, host down, live agent, running terminal, unknown terminal liveness, active workspace, unsaved editor, open tab, process inside, half-done operation, git lock); past `NEEDS_FORCE_APPROVAL` (uncommitted files, unpushed commits, ignored files, unknown base, git status error) only after a second confirm naming that work ("Delete anyway"), then forced. Pinned, used in the last hour and dismissed do not keep it from the person | Same branch rule | `src/shared/cleanup-blocker-sets.ts`, `resource-usage.ts` `#remove`, `CleanupSection.tsx` |
+| A crash in the middle | — | The ledger (`<userData>/disk-care/removals.json`) and the atomic rename: at the next start and before every run, a removal that renamed is finished, one that did not is dropped | The workspace whole and listed, or gone and unlisted | `disk/removal.rs` `finish_removals` |
+| Build output of idle worktrees, caches, scratch | Disk care, as before | As before | As before | `src/main/disk/care.ts` |
+
+**Manual removal when a protection applies, matched to Orca** (`src/shared/workspace-cleanup/workspace-cleanup.ts`
+`canQueueWorkspaceCleanupCandidate` and `needsWorkspaceCleanupRemovalApproval`,
+`src/renderer/src/store/slices/workspace-cleanup/workspace-cleanup-removal-targets.ts` at d75eb51c): Orca refuses to
+queue the main worktree, a folder repo and a disconnected host, and asks a force approval for dirty files, unpushed
+commits, an unknown base and ignored files (and one-shot consent for an unreadable status). Momo does the same, and is
+stricter for what is running or open: Orca lets the person stop a live agent from its review and hands focus off an
+active workspace; Momo blocks those and Momo's own four until they end.
+
+### Wave 3 as built
+
+- **Rules and policy** (`crates/core/src/disk/rules.rs`, contract `src/shared/auto-cleanup.ts`): Orca's
+  `WorkspaceCleanupRules` and `evaluateWorkspaceCleanup` in Orca's order; defaults are the owner's O1 (merged,
+  unchanged with `afterDays` 1, finished automation runs and released orchestration workers on; inactive 30 days off;
+  `keepWhen: any-local-files`); days rounded and clamped to 1..3650; each field repaired on its own; a project is the
+  global rules, `off` or `custom`. Momo has no archive action: the inactive rule deletes (Orca picks delete too while
+  `WORKSPACE_ARCHIVE_SUPPORTED` is false). Momo's mapping of Orca's facts: merged and unchanged from git (landing by
+  ancestry or content); a finished automation run is a routine run that recorded its worktree and ended
+  (`ScheduleRun.worktree`, status not `running`); a released orchestration worker is the worktree of an agent child
+  this computer closed (`agentClosedChildren`) whose HEAD landed. Last activity is the newest of the HEAD commit, the
+  worktree's git dir (made with it), its HEAD, index and reflog, the folder, and the sessions in it, floored at the
+  upgrade.
+- **State** (`<userData>/disk-care/cleanup.json`, the core's): rules, overrides, `upgradeAt` (set when the file is
+  first made), the preview gate (`previewSeen`) and the newest 20 runs of at most 200 rows. An unreadable file is an
+  error, never a reset that would reopen the gate or forget the switches.
+- **Runner** (`src/main/disk/cleanup-runner.ts`): Orca's schedule; finishes pending removals, plans
+  (`disk.cleanupPlan` = the cleanup scan plus the rules), and removes each match through `DiskCare.removeWorkspace`
+  (repository lock, removal claim, the plan read again for that one workspace, never forced). The timer and the facts
+  only main has (open tabs, live sessions, pins, session activity, routine runs, closed children) stay in main; the
+  decisions, state and removal are the core's. Disk care's own landed sweep (archive first) and idle-14-days
+  save-then-remove are gone; Disk care keeps its regenerable drop, caches, scratch and HTTP cache.
+- **Upgrade**: until the person has seen the first preview (the Automatic cleanup section shows it and marks it seen),
+  every run lists `would-remove` rows and removes nothing; one notification per launch when that list is not empty.
+- **Settings › Updates & about › This computer › Automatic cleanup** (`AutoCleanupSection.tsx`, after Orca's
+  `workspace-cleanup-automatic-section.tsx` and `workspace-cleanup-rule-rows.tsx`): On/Off, the last run's result
+  and the next run, Run rules now, the preview list, switches for merged (Recommended), unchanged and inactive (with
+  its days), Advanced with finished automation runs, released workers, Keep workspaces with ignored files and each
+  project's override (these rules, off, its own rules), and "Merged branches are deleted with their workspace.
+  Unmerged branches are kept."
+- **O3 idle stop**: Settings › Agent behavior › Smart automation › Stop idle agents after (default 30 min, Orca's
+  choices 15/30/60/120/240/480/1440 min and Never), sent to the core's hibernation engine at start, on change and after
+  a core restart; the 6-tab cap stays.
+- **O4 Preview Memory Saver**: on, 4 awake hours (1..168), Orca's protections (`src/main/preview/memory-saver.ts`);
+  limits: only the current address comes back, WebAudio is not seen, capture and notification protections never fire
+  because Preview refuses those permissions.
+- Not done here: chat and transcript deletion (stays out, O2); an archive action; Orca's folder-workspace siblings
+  (Momo has no multi-repository folder workspaces); search entries for the new settings rows (they need the agent
+  catalog's rows first).

@@ -12,6 +12,7 @@
  */
 import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
+import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../shared/cleanup-blocker-sets";
 import type { SpaceTarget } from "../shared/disk-care";
 import type {
@@ -28,6 +29,7 @@ import type {
 } from "../shared/ipc-types";
 import { core } from "./core/process";
 import type { RemovedWorkspace } from "./disk/care";
+import type { CleanupRunner } from "./disk/cleanup-runner";
 import { KeepWorktree } from "./disk/saved-worktrees";
 import { coreGit } from "./local/git/exec";
 import type { SessionFootprintsMeta } from "./session-processes";
@@ -42,6 +44,7 @@ export interface ResourcesReader {
 	workspaces(): Promise<ResourceUsage | null>;
 	space(scan: boolean): Promise<SpaceState>;
 	cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
+	autoCleanup?(): Promise<AutoCleanupReport | null>;
 }
 
 /**
@@ -51,8 +54,10 @@ export interface ResourcesReader {
 export async function readResources(
 	view: unknown,
 	resources: ResourcesReader | undefined,
-): Promise<SessionUse[] | ResourceUsage | SpaceState | CleanupScan | null> {
+): Promise<SessionUse[] | ResourceUsage | SpaceState | CleanupScan | AutoCleanupReport | null> {
 	if (view === "workspaces") return (await resources?.workspaces()) ?? null;
+	if (typeof view === "object" && view !== null && (view as { autoCleanup?: unknown }).autoCleanup === true)
+		return (await resources?.autoCleanup?.()) ?? null;
 	if (typeof view === "object" && view !== null && (view as { cleanup?: unknown }).cleanup === true)
 		return (await resources?.cleanup(windowFacts(view))) ?? null;
 	if (typeof view === "object" && view !== null && (view as { space?: unknown }).space === true) {
@@ -109,6 +114,8 @@ export interface ResourceUsageDeps {
 	/** Every tag a live session holds now. */
 	liveTags(): string[];
 	log(message: string, details: Record<string, unknown>): void;
+	/** The automatic cleanup rules (`disk/cleanup-runner.ts`); absent: none on this computer. */
+	autoCleanup?: Pick<CleanupRunner, "report" | "setRules" | "setProject" | "run" | "previewSeen">;
 	/** Test seam. */
 	call?<T>(method: string, params: unknown, timeoutMs: number): Promise<T>;
 }
@@ -221,6 +228,35 @@ export class ResourceUsageService {
 			: coreGit<CleanupScan>("disk.cleanupScan", params, 1, SCAN_TIMEOUT_MS);
 	}
 
+	/** Automatic cleanup's rules and runs; null when this computer has none or the core cannot answer. */
+	async autoCleanup(): Promise<AutoCleanupReport | null> {
+		try {
+			return (await this.#deps.autoCleanup?.report()) ?? null;
+		} catch (error) {
+			this.#deps.log("auto-cleanup report failed", {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return null;
+		}
+	}
+
+	/** The cleanup scan's context with this computer's facts; the automatic runner knows no window's own facts. */
+	async cleanupContext(): Promise<Record<string, unknown>> {
+		return {
+			...(await this.#deps.cleanupFacts()),
+			terminalsKnown: true,
+			visible: [],
+			dirtyEditors: [],
+			dismissed: await this.#dismissed(),
+			keepIgnored: true,
+		};
+	}
+
+	/** The last measured size of each workspace folder. */
+	measuredSizes(): Map<string, number> {
+		return new Map((this.#snapshot?.analysis.worktrees ?? []).map(row => [row.path, row.sizeBytes]));
+	}
+
 	/** Which workspaces could go and what keeps each (reads only); null when the scan failed. */
 	async cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null> {
 		try {
@@ -238,10 +274,26 @@ export class ResourceUsageService {
 		return (await this.#scanCleanup([target], view)).candidates[0] ?? null;
 	}
 
-	/** One action the person confirmed in the page. Every refusal says why; nothing here acts without the person. */
-	async act(action: ResourcesAction): Promise<ResourcesActionResult> {
+	/**
+	 * One action the person confirmed in the page. Every refusal says why; nothing here acts without the person.
+	 * `from.page`: a paired phone's page asked; it never starts an automatic cleanup run (O5).
+	 */
+	async act(action: ResourcesAction, from: { page?: boolean } = {}): Promise<ResourcesActionResult> {
 		try {
 			switch (action.kind) {
+				case "cleanupRules":
+				case "cleanupProject":
+				case "cleanupRunNow":
+				case "cleanupPreviewSeen": {
+					const runner = this.#deps.autoCleanup;
+					if (!runner) return { kind: "failed", message: "Automatic cleanup is not on this computer." };
+					if (action.kind === "cleanupRules") await runner.setRules(action.rules);
+					else if (action.kind === "cleanupProject") await runner.setProject(action.repo, action.policy);
+					else if (action.kind === "cleanupPreviewSeen") await runner.previewSeen(action.run);
+					else if (from.page) return { kind: "failed", message: "Run rules now works on the computer itself." };
+					else await runner.run("run-now");
+					return { kind: "autoCleanup", report: await runner.report() };
+				}
 				case "remove":
 					return await this.#remove(action);
 				case "sleep":

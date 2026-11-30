@@ -1,4 +1,5 @@
 /** The status bar's Resources popover in the harness: memory per workspace and chat, disk per workspace. */
+import { type AutoCleanupReport, type AutoCleanupRun, defaultAutoCleanupRules } from "../../shared/auto-cleanup";
 import type {
 	CleanupScan,
 	ResourceProcess,
@@ -252,6 +253,75 @@ export function cleanupFixture(): CleanupScan {
 				atRiskFiles: [".env"],
 				atRiskCount: 1,
 			},
+		],
+	};
+}
+
+/** Automatic cleanup as the first run after the update left it: a preview nobody has seen yet. */
+export function autoCleanupFixture(previewSeen = false): AutoCleanupReport {
+	const now = Date.now();
+	const preview: AutoCleanupRun = {
+		id: "preview-1",
+		trigger: "startup",
+		startedAt: now - 3 * 60_000,
+		finishedAt: now - 3 * 60_000 + 4200,
+		preview: true,
+		counts: { "would-remove": 2, kept: 1 },
+		freedBytes: 0,
+		rows: [
+			{
+				path: "/Users/me/.omp/wt/momo-flaky-sidebar",
+				repoName: "momo",
+				branch: "fix/flaky-sidebar",
+				outcome: "would-remove",
+				reason: "merged",
+				sizeBytes: 1.2 * 1024 ** 3,
+			},
+			{
+				path: "/Users/me/.omp/wt/momo-nightly-routine",
+				repoName: "momo",
+				branch: "omp/agent/nightly",
+				outcome: "would-remove",
+				reason: "automation-run",
+				sizeBytes: 340 * 1024 ** 2,
+			},
+			{
+				path: "/Users/me/.omp/wt/momo-env-only",
+				repoName: "momo",
+				branch: "spike/env",
+				outcome: "kept",
+				reason: "unchanged",
+				keepCause: "ignored-files",
+			},
+		],
+	};
+	const removed: AutoCleanupRun = {
+		...preview,
+		id: "run-2",
+		trigger: "run-now",
+		startedAt: now - 60_000,
+		finishedAt: now - 55_000,
+		preview: false,
+		counts: { removed: 2, kept: 1 },
+		freedBytes: 1.2 * 1024 ** 3 + 340 * 1024 ** 2,
+		rows: preview.rows.map(row =>
+			row.outcome === "would-remove"
+				? { ...row, outcome: "removed", ...(row.reason === "merged" ? {} : { branchKept: row.branch }) }
+				: row,
+		),
+	};
+	return {
+		rules: defaultAutoCleanupRules(),
+		projects: {},
+		runs: previewSeen ? [removed, preview] : [preview],
+		running: false,
+		nextRunAt: now + 57 * 60_000,
+		automatic: true,
+		previewPending: previewSeen ? null : preview,
+		upgradeAt: now - 5 * 60_000,
+		knownProjects: [
+			{ path: "/work/momo", name: "momo" },
+			{ path: "/work/site", name: "site" },
 		],
 	};
 }

@@ -760,6 +760,10 @@ export function PreviewPanel() {
 							problem={state.notice.problem}
 							onDismiss={() => command({ action: "dismissNotice" })}
 						/>
+					) : state.notice.kind === "freed" ? (
+						<Banner live variant="info" data-preview-freed onDismiss={() => command({ action: "dismissNotice" })}>
+							{t("panel.preview.freed")}
+						</Banner>
 					) : (
 						<Banner
 							live

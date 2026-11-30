@@ -1,6 +1,7 @@
 //! Disk care's disk work and gits (was the logic of `src/main/disk/`): folder sizes and the reading kept between runs
-//! (`sizes`), which ignored paths a project makes again (`regenerable`), a worktree's facts (`facts`), saving,
-//! archiving, restoring and dropping (`saved`), clearing a tool's cache (`cache`) and a session's scratch folder
+//! (`sizes`), which ignored paths a project makes again (`regenerable`), a worktree's facts (`facts`), restoring
+//! what an earlier Momo saved and dropping build output (`saved`), a workspace's real removal (`removal`), the
+//! automatic cleanup rules (`rules`), clearing a tool's cache (`cache`) and a session's scratch folder
 //! (`scratch`), each step one request main sends (`disk.*`). Main keeps the order of the steps, the saved
 //! records and last run, open tabs and removal claims, the secret check (the central redactor is TypeScript),
 //! the repository lock around each step, and the profile and session paths. The core locates tool caches
@@ -18,6 +19,7 @@ pub(crate) mod local_files;
 mod low_space;
 mod regenerable;
 mod removal;
+mod rules;
 mod run_state;
 mod saved;
 mod saved_records;
@@ -88,22 +90,6 @@ struct DropParams {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CheckParams {
-    git: Runner,
-    worktree: String,
-    untracked_files: Vec<String>,
-    exclude: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct BlobParams {
-    git: Runner,
-    worktree: String,
-    path: String,
-}
-
-#[derive(Deserialize)]
 struct ScratchRoot {
     root: std::path::PathBuf,
 }
@@ -129,12 +115,6 @@ struct ScratchParams {
     sessions: Vec<String>,
 }
 
-#[derive(Serialize)]
-struct Complete {
-    bytes: usize,
-    complete: bool,
-}
-
 #[derive(Deserialize)]
 struct CheckoutParams {
     git: Runner,
@@ -148,6 +128,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));
     removal::register(registry);
+    rules::register(registry);
     registry.add("disk.spaceSnapshot", |call| {
         Box::pin(space::read_snapshot(call))
     });
@@ -290,35 +271,6 @@ pub fn register(registry: &mut Registry) {
             scratch::check_processes(running)?;
             let scope = call.scope;
             Reply::json(&blocking(move || scratch::sweep(&dir, &sessions, &scope)).await??)
-        })
-    });
-    registry.add("disk.saveCheck", |call| {
-        Box::pin(async move {
-            let CheckParams {
-                git,
-                worktree,
-                untracked_files,
-                exclude,
-            } = call.params()?;
-            let scope = call.scope.clone();
-            let git = Git::new(git, call.scope);
-            Reply::json(&saved::check(&git, &worktree, untracked_files, exclude, &scope).await?)
-        })
-    });
-    registry.add("disk.stagedBlob", |call| {
-        Box::pin(async move {
-            let BlobParams {
-                git,
-                worktree,
-                path,
-            } = call.params()?;
-            let git = Git::new(git, call.scope);
-            let (complete, bytes) = saved::staged_blob(&git, &worktree, &path).await?;
-            Ok(Reply::json(&Complete {
-                complete,
-                bytes: bytes.len(),
-            })?
-            .with_bin(bytes))
         })
     });
     registry.add("disk.restoreCheckout", |call| {

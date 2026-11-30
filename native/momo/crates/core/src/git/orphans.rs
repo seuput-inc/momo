@@ -2,8 +2,8 @@
 //! (`<worktree root>/gui-<name>-<hash7>`) that no open session uses, each with what git says about its work, and the
 //! removal of one that holds nothing the user could lose. Main keeps what is its own and passes it in: where the
 //! worktree root is (omp's `git.worktree_location`) and its real path, read on main's fenced files under the
-//! repository lock; the folders open sessions use (`realFolder` of each); the removal claim, the `prepare` that
-//! archives first, which states are removable and the refusals' words.
+//! repository lock; the folders open sessions use (`realFolder` of each); the removal claim, which states are
+//! removable and the refusals' words. Nothing is saved before a removal: ignored files no other copy holds keep it.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -383,6 +383,12 @@ pub async fn remove(
     branch: Option<String>,
     keep_branch: bool,
 ) -> Result<Option<SafeRemoval>, Fault> {
+    if crate::git::worktree::removal_risk(git, path, primary)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
     match branch {
         None => Ok(branches::remove_linked(git, primary, path)
             .await?
@@ -396,7 +402,6 @@ pub async fn remove(
                 branch,
                 base_cwd: primary.to_owned(),
             };
-            // Its callers archive the worktree's ignored data first (`archiveBeforeRemove`).
             branches::remove_safe(git, &worktree, keep_branch, false).await
         }
     }

@@ -34,7 +34,7 @@ function workList(t: Translate, candidate: CleanupCandidate, risky: readonly Cle
 			if (blocker === "unpushed-commits" && candidate.unpushedCount)
 				return `${t("resources.blocker.unpushed-commits")} (${candidate.unpushedCount})`;
 			if (blocker === "ignored-files" && candidate.atRiskFiles.length > 0)
-				return `${t("resources.blocker.ignored-files")}: ${candidate.atRiskFiles.join(", ")}`;
+				return t("resources.cleanup.force.ignoredFiles", { files: candidate.atRiskFiles.join(", ") });
 			return t(`resources.blocker.${blocker}`);
 		})
 		.join("; ");

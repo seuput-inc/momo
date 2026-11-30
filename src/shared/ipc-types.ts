@@ -51,6 +51,7 @@ import type {
 	AiMemorySweep,
 	AiMemoryWriteInput,
 } from "./ai-memory";
+import type { AutoCleanupAction, AutoCleanupReport } from "./auto-cleanup";
 import type { BotConnectorsApi } from "./bot-connectors";
 import type { BotsApi } from "./bots";
 import type { CliToolId, CliUpdateState } from "./cli-update";
@@ -2605,11 +2606,14 @@ export type ResourcesAction =
 	| { kind: "sleep"; path: string }
 	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
 	| { kind: "endAll" }
-	| { kind: "dismiss"; path: string; dismissed: boolean };
+	| { kind: "dismiss"; path: string; dismissed: boolean }
+	| AutoCleanupAction;
 
 /** What an action did. */
 export type ResourcesActionResult =
 	| { kind: "removed"; path: string; branch: string | null; branchDeleted: boolean }
+	/** A cleanup setting changed or Run rules now ran: the report after it. */
+	| { kind: "autoCleanup"; report: AutoCleanupReport }
 	| {
 			kind: "kept";
 			path: string;
@@ -3207,6 +3211,8 @@ export interface OmpApi {
 		use(view: ResourcesSpaceView): Promise<SpaceState>;
 		/** Which workspaces could go and what keeps each (reads only). */
 		use(view: ResourcesCleanupView): Promise<CleanupScan | null>;
+		/** Automatic cleanup: its rules, overrides and runs (Settings › This computer). */
+		use(view: { autoCleanup: true }): Promise<AutoCleanupReport | null>;
 		/** One manual action the person confirmed. */
 		act(action: ResourcesAction): Promise<ResourcesActionResult>;
 		/** End one process a session started (never its omp); true when it ended. */

@@ -1130,19 +1130,23 @@ describe("LocalHostServices", () => {
 
 		const store = new SavedWorktreeStore(join(workDir, "disk-care"));
 		setSavedWorktreeStore(store);
-		await store.settle(
-			{
-				id: "sv1",
-				path: worktree,
-				repo,
-				branch: "omp/agent/saved",
-				head,
-				savedBranch: null,
-				removedAt: 5,
-				archivedFiles: 0,
-				archivedBytes: 0,
-			},
-			true,
+		// The record an earlier Momo's disk care wrote (nothing saves a worktree now).
+		mkdirSync(store.dir, { recursive: true });
+		writeFileSync(
+			join(store.dir, "saved.json"),
+			JSON.stringify([
+				{
+					id: "sv1",
+					path: worktree,
+					repo,
+					branch: "omp/agent/saved",
+					head,
+					savedBranch: null,
+					removedAt: 5,
+					archivedFiles: 0,
+					archivedBytes: 0,
+				},
+			]),
 		);
 		expect(await ask(false)).toEqual({
 			folder: worktree,

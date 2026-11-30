@@ -5,8 +5,8 @@ use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
 use super::entry::{Entry, Kind};
-use super::{ARCHIVE_MAX_BYTES, Manifest, keep, mode_of};
-use crate::disk::tree::{fault, live, relative_entries, remove};
+use super::{ARCHIVE_MAX_BYTES, Manifest, keep};
+use crate::disk::tree::{fault, live, relative_entries};
 use crate::server::{Fault, Scope};
 
 type Buffers = ([u8; 16 * 1024], [u8; 16 * 1024]);
@@ -69,99 +69,6 @@ fn same_bytes(
         && a.still_names(left)?
         && b.still_names(right)?
         && !scope.cancelled())
-}
-
-pub(in crate::disk) fn sources_present(
-    worktree: &str,
-    archive: &Path,
-    counts: (usize, u64),
-    scope: &Scope,
-) -> Result<bool, Fault> {
-    let Ok(m) = manifest(worktree, archive, counts) else {
-        return Ok(false);
-    };
-    for f in m.files {
-        live(scope)?;
-        let kind = Entry::at(Path::new(worktree), Path::new(&f.path), false).and_then(|e| e.kind());
-        if !kind.is_ok_and(|k| k == if f.link { Kind::Link } else { Kind::File }) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The current source and its archive agree, including every private ignored file that git now sees.
-pub(in crate::disk) fn matches(
-    worktree: &str,
-    archive: &Path,
-    counts: (usize, u64),
-    required: &[u8],
-    scope: &Scope,
-) -> Result<bool, Fault> {
-    live(scope)?;
-    let Ok(manifest) = manifest(worktree, archive, counts) else {
-        return Ok(false);
-    };
-    if !required.is_empty() {
-        let mut missing: std::collections::HashSet<_> = required
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .collect();
-        for f in &manifest.files {
-            missing.remove(f.path.as_bytes());
-        }
-        if !missing.is_empty() {
-            return Ok(false);
-        }
-    }
-    let mut buffers: Buffers = ([0; 16 * 1024], [0; 16 * 1024]);
-    for f in manifest.files {
-        live(scope)?;
-        let relative = Path::new(&f.path);
-        let copy = Path::new("files").join(relative);
-        let same = (|| -> io::Result<bool> {
-            let original = Entry::at(Path::new(worktree), relative, false)?;
-            let archived = Entry::at(archive, &copy, false)?;
-            if f.link {
-                if original.kind()? != Kind::Link || archived.kind()? != Kind::Link {
-                    return Ok(false);
-                }
-                let text = original.read_link()?;
-                return Ok(text.as_os_str() == archived.read_link()?.as_os_str()
-                    && text.as_os_str() == original.read_link()?.as_os_str());
-            }
-            let a = original.file(false)?;
-            let b = archived.file(false)?;
-            Ok(mode_of(&a.metadata()?) == f.mode
-                && same_bytes(
-                    (&original, &a),
-                    (&archived, &b),
-                    f.size,
-                    &mut buffers,
-                    scope,
-                )?)
-        })();
-        if !same.unwrap_or(false) {
-            return Ok(false);
-        }
-    }
-    live(scope)?;
-    Ok(true)
-}
-
-/// After a refused or partial removal, only a demonstrably intact original may give up its recovery copy.
-pub(in crate::disk) fn settle(
-    worktree: &str,
-    archive: &str,
-    counts: (usize, u64),
-    scope: &Scope,
-) -> Result<bool, Fault> {
-    let archive = Path::new(archive);
-    if !matches(worktree, archive, counts, &[], scope)? {
-        return Ok(false);
-    }
-    remove(archive, false, scope)?;
-    Ok(true)
 }
 
 pub(in crate::disk) fn restore(
@@ -293,27 +200,6 @@ pub(in crate::disk) fn restore(
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn a_changed_file_of_the_same_length_or_an_unproven_manifest_keeps_the_archive() {
-        let root = crate::fs::disk::make_temp_dir("momo-saved-proof-").unwrap();
-        let worktree = root.join("work");
-        let archive = root.join("archive");
-        fs::create_dir(&worktree).unwrap();
-        fs::write(worktree.join("mine"), b"first").unwrap();
-        let (wt, dir) = (worktree.to_str().unwrap(), archive.to_str().unwrap());
-        let scope = Scope::detached();
-        let counts = super::super::write_archive(wt, &["mine".into()], dir, &[], &scope).unwrap();
-        fs::write(worktree.join("mine"), b"later").unwrap();
-        assert!(!settle(wt, dir, counts, &scope).unwrap());
-        assert_eq!(fs::read(archive.join("files/mine")).unwrap(), b"first");
-        fs::write(worktree.join("mine"), b"first").unwrap();
-        assert!(!matches(wt, &archive, counts, b"mine\0new-private\0", &scope).unwrap());
-        assert!(!settle(wt, dir, (counts.0 + 1, counts.1), &scope).unwrap());
-        assert!(settle(wt, dir, counts, &scope).unwrap());
-        assert!(!archive.exists());
-        fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn a_hook_directory_link_skips_the_entry_and_preserves_both_copies() {

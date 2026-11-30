@@ -39,6 +39,7 @@ import {
 	privacyPaneUrl,
 	reviewFromDevice,
 } from "../shared/agent-control";
+import type { AutoCleanupReport } from "../shared/auto-cleanup";
 import { BOTS_FOLDER, type BotsCall, ITEMS_V2_CHANGED } from "../shared/bots";
 import { COMPUTER_USE_PREF, isComputerUseEngine } from "../shared/computer-use";
 import { CREDIT_SPEND_PREF } from "../shared/credit-spend";
@@ -391,8 +392,10 @@ export interface IpcDeps {
 		space(scan: boolean): Promise<SpaceState>;
 		/** Which workspaces could go and what keeps each (reads only). */
 		cleanup(view: ResourcesCleanupView): Promise<CleanupScan | null>;
-		/** One manual action the person confirmed. */
-		act(action: ResourcesAction): Promise<ResourcesActionResult>;
+		/** Automatic cleanup's rules and runs (Settings › This computer). */
+		autoCleanup(): Promise<AutoCleanupReport | null>;
+		/** One manual action the person confirmed; `page`: a paired phone's page asked. */
+		act(action: ResourcesAction, from?: { page?: boolean }): Promise<ResourcesActionResult>;
 	};
 	/** A preference was written through PREFS_SET (main-side effects such as keep-awake). */
 	onPrefChanged?: (key: string) => void;
@@ -2724,7 +2727,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const action = call.args?.[0];
 			if (!deps.resources || typeof action !== "object" || action === null)
 				return { kind: "failed", message: "Nothing to do." };
-			return deps.resources.act(action as ResourcesAction);
+			// A paired phone's page (a connection) never starts an automatic cleanup run.
+			return deps.resources.act(action as ResourcesAction, { page: Boolean(call.caller?.connId) });
 		},
 		endProcess: async (call: CoreIpcPortCall) => {
 			const { ompPid, pid, startedMs } = (call.args?.[0] ?? {}) as Record<string, unknown>;

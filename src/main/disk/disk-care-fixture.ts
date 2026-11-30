@@ -8,6 +8,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach } from "vitest";
+import type { SavedWorktree } from "../../shared/disk-care";
 import { gitSync, initRepo } from "../local/git/test-repos";
 import { setOpenFoldersSource } from "../worktree-orphans";
 import { realFolder } from "../worktree-removals";
@@ -24,6 +25,7 @@ export interface DiskCareWorld {
 	root: string;
 	repo: string;
 	userData: string;
+	/** Where an earlier Momo kept the worktrees it saved (`<userData>/disk-care`); nothing adds to it now. */
 	saved: SavedWorktreeStore;
 	/** Folders open in a tab. */
 	open: string[];
@@ -40,6 +42,13 @@ export interface DiskCareWorld {
 	/** The worktrees git lists for the repository, as real paths. */
 	listed(): string[];
 	savedRefs(): string[];
+	/**
+	 * What an earlier Momo's disk care left of `dir` (nothing saves a worktree now): what was staged and the rest of
+	 * the uncommitted work as commits on a `momo/saved/…` branch, `archived` (files git does not keep) in the private
+	 * archive with its manifest (and `overwrite`, tracked files whose edit it kept out of the commit, archived to be
+	 * written over HEAD's copy), the record first in `saved.json`; then the folder removed, its own branch kept.
+	 */
+	savedByEarlierMomo(dir: string, archived: string[], overwrite?: string[]): Promise<SavedWorktree>;
 }
 
 const noTools = (): CacheTools => ({
@@ -72,7 +81,6 @@ export function diskCareWorld(): DiskCareWorld {
 				bridge,
 				openFolders: () => world.open,
 				userData: world.userData,
-				saved: world.saved,
 				clearHttpCache: async () => {},
 				httpCachePath: () => path.join(world.userData, "Cache"),
 				cacheTools: world.tools,
@@ -112,6 +120,50 @@ export function diskCareWorld(): DiskCareWorld {
 			gitSync(world.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/momo/saved")
 				.split("\n")
 				.filter(Boolean),
+		savedByEarlierMomo: async (dir, archived, overwrite = []) => {
+			const id = `${path.basename(dir)}-earlier`;
+			const head = gitSync(dir, "rev-parse", "HEAD");
+			const branch = gitSync(dir, "branch", "--show-current") || null;
+			const index = gitSync(dir, "write-tree");
+			const staged =
+				index === gitSync(dir, "rev-parse", "HEAD^{tree}")
+					? undefined
+					: gitSync(dir, "commit-tree", index, "-p", head, "-m", "staged");
+			// Secrets never enter git: the archived files git does not already ignore are left out of the commit.
+			const untracked = gitSync(dir, "ls-files", "--others", "--exclude-standard").split("\n");
+			// A tracked file's edit kept out of it too (`overwrite`) is archived to be written over HEAD's copy on restore.
+			const secrets = [...archived.filter(file => untracked.includes(file)), ...overwrite];
+			gitSync(dir, "add", "-A", "--", ".", ...secrets.map(file => `:(exclude,literal)${file}`));
+			const work = gitSync(dir, "commit-tree", gitSync(dir, "write-tree"), "-p", staged ?? head, "-m", "saved");
+			const savedBranch = `momo/saved/${id}`;
+			gitSync(dir, "branch", savedBranch, work);
+			const archive = path.join(world.saved.dir, "saved", id);
+			const files: { path: string; mode: number; size: number; overwrite?: boolean }[] = [];
+			for (const file of [...archived, ...overwrite]) {
+				const bytes = await fs.readFile(path.join(dir, file));
+				await fs.mkdir(path.dirname(path.join(archive, "files", file)), { recursive: true });
+				await fs.writeFile(path.join(archive, "files", file), bytes);
+				files.push({ path: file, mode: 0o600, size: bytes.length, ...(overwrite.includes(file) ? { overwrite: true } : {}) });
+			}
+			await fs.writeFile(path.join(archive, "manifest.json"), JSON.stringify({ worktree: dir, files }));
+			gitSync(world.repo, "worktree", "remove", "--force", dir);
+			const record: SavedWorktree = {
+				id,
+				path: dir,
+				repo: world.repo,
+				branch,
+				head,
+				savedBranch,
+				...(staged ? { staged } : {}),
+				removedAt: Date.now(),
+				archivedFiles: files.length,
+				archivedBytes: files.reduce((sum, file) => sum + file.size, 0),
+			};
+			const list = path.join(world.saved.dir, "saved.json");
+			const rows: unknown[] = JSON.parse(await fs.readFile(list, "utf8").catch(() => "[]"));
+			await fs.writeFile(list, JSON.stringify([record, ...rows], null, 2));
+			return record;
+		},
 	};
 
 	beforeEach(async () => {
@@ -137,9 +189,8 @@ export function diskCareWorld(): DiskCareWorld {
 		world.logs = [];
 		world.tools = noTools();
 		await initRepo(world.repo);
-		// Disk care keeps any worktree whose repo converts line endings (Git for Windows' default core.autocrlf=true), so
-		// the tests that save and remove one need plain bytes: `initRepo` sets core.autocrlf=false; the eol tests turn
-		// conversion on. A project whose dependencies come from a lockfile and whose build writes `out/`.
+		// `initRepo` sets core.autocrlf=false: the seeded saved worktrees come back byte for byte. A project whose
+		// dependencies come from a lockfile and whose build writes `out/`.
 		await write(
 			world.repo,
 			"package.json",

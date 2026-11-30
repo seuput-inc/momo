@@ -46,6 +46,7 @@ import { streamProfile } from "../web/preview-pacer";
 import { type OsrPage, PageStream, type PaintImage, POLL_MAX_WAIT_MS } from "../web/preview-stream";
 import { PreviewRelayExtension, relayExtensionUrl } from "./agent-relay";
 import { applyPreviewLayout, fitPreviewFrame, MIN_FRAME_SCALE } from "./layout";
+import { type PageFacts, pageProtection, previewMemorySaver } from "./memory-saver";
 import { PAGE_WORLD, pageCall } from "./page-scripts";
 import { judgeImage, PREVIEW_CHECK_IMAGE_MAX, PREVIEW_CHECK_SETTLE_MS, withDeadline } from "./preview-check";
 import { localRelaySocket, type RelaySocket } from "./relay-socket";
@@ -111,6 +112,34 @@ function devServerUrl(url: string): boolean {
 function pageCdp(contents: WebContents, method: string, params: unknown): Promise<unknown> {
 	const own = (contents as WebContents & { cdp?: (method: string, params?: unknown) => Promise<unknown> }).cdp;
 	return own ? own.call(contents, method, params) : Promise.reject(new Error("No DevTools access to this page"));
+}
+
+/** Preview commands that do not act on the shown tab's page, so a freed one stays freed (Memory Saver). */
+const LEAVES_FREED: ReadonlySet<PreviewRequest["action"]> = new Set([
+	"selectTab",
+	"closeTab",
+	"newTab",
+	"layout",
+	"agentStop",
+	"showVisual",
+	"openVisual",
+	"restoreVisuals",
+	"authAnswer",
+]);
+
+/** The page tools' `memoryFacts` answer, or null for anything else (a page that navigated, a missing field). */
+function memoryRead(value: unknown): PageFacts["page"] {
+	if (!value || typeof value !== "object") return null;
+	const read = value as Record<string, unknown>;
+	const fields = ["edited", "frames", "pictureInPicture", "pdf", "audible"] as const;
+	if (!fields.every(field => typeof read[field] === "boolean")) return null;
+	return {
+		edited: read.edited === true,
+		frames: read.frames === true,
+		pictureInPicture: read.pictureInPicture === true,
+		pdf: read.pdf === true,
+		audible: read.audible === true,
+	};
 }
 
 const pollRequestSchema = z.object({
@@ -204,6 +233,13 @@ interface PreviewPage {
 	watchHover: () => void;
 	/** Answers the server sign-in `state.auth` waits on: a name and password once, or nothing to cancel. */
 	answerAuth: ((username?: string, password?: string) => void) | null;
+	/**
+	 * Memory Saver freed the page while it was hidden (memory-saver.ts): its view, window and stream are gone and the
+	 * tab keeps only its state; shown again, a new page of the same id loads `url` (`wake`).
+	 */
+	freed: { url: string } | null;
+	/** Its title changed while it was hidden and not loading, since its last commit (Memory Saver's background activity). */
+	backgroundActivity: boolean;
 }
 
 interface AgentLink {
@@ -459,6 +495,8 @@ export function registerPreviewHost(
 	};
 	/** Size the shown page to the panel and its frame, zoom it, and hide every other tab. */
 	const place = (host: PreviewHost) => {
+		if (host.active.freed && host.layout?.visible) wake(host, host.active);
+		reportShown(host);
 		if (!host.layout) return;
 		if (!host.win) {
 			placeStreamed(host, host.layout);
@@ -531,13 +569,19 @@ export function registerPreviewHost(
 		if (safe && Date.now() - page.lastInput <= GESTURE_WINDOW_MS)
 			publish(host, page, { notice: { kind: "link", url: safe } });
 	};
-	const closePage = (host: PreviewHost, page: PreviewPage) => {
-		if (host.agent?.page === page || host.redial === page) stopAgent(host);
+	/** Ends the page's view or offscreen window and its stream; a freed page has none left. */
+	const releasePage = (host: PreviewHost, page: PreviewPage) => {
+		if (page.freed) return;
 		page.stream?.dispose();
 		if (page.view && host.win && !host.win.isDestroyed()) host.win.contentView.removeChildView(page.view);
 		if (page.osr) {
 			if (!page.osr.isDestroyed()) page.osr.destroy();
 		} else if (!page.contents.isDestroyed()) page.contents.close();
+	};
+	const closePage = (host: PreviewHost, page: PreviewPage) => {
+		if (host.agent?.page === page || host.redial === page) stopAgent(host);
+		releasePage(host, page);
+		previewMemorySaver().closed(page.id);
 	};
 	const disposeHost = (host: PreviewHost) => {
 		host.win?.off("closed", host.onClosed);
@@ -560,6 +604,95 @@ export function registerPreviewHost(
 		// loadURL resolves after navigation; do not hold the toolbar behind that promise.
 		void page.contents.loadURL(url).catch(() => {});
 	};
+	/** Whether the person sees `page` now: its window's shown tab while the panel is open (a minimized window still counts). */
+	const shownNow = (host: PreviewHost, page: PreviewPage) => host.active === page && Boolean(host.layout?.visible);
+	/** Tell Memory Saver which of the host's tabs are seen; it ignores a report that changes nothing. */
+	const reportShown = (host: PreviewHost) => {
+		const saver = previewMemorySaver();
+		for (const page of host.pages) {
+			const { id } = page;
+			saver.shown(id, shownNow(host, page), urgent => freeHidden(host, id, urgent));
+		}
+	};
+	/** What Memory Saver's protections need of `page`, read now (memory-saver.ts `pageProtection`). */
+	const pageFacts = async (host: PreviewHost, page: PreviewPage): Promise<PageFacts> => {
+		const { contents } = page;
+		const gone = contents.isDestroyed() || page.state.crashed;
+		const facts: PageFacts = {
+			gone,
+			loading: !gone && contents.isLoading(),
+			url: gone ? "" : contents.getURL(),
+			held: host.agent?.page === page || host.redial === page || page.visual !== null || page.answerAuth !== null,
+			debugger: false,
+			devtools: false,
+			page: null,
+			post: null,
+			// The preview's sessions refuse every permission request and check (`sessionsOf`): no page can hold the
+			// camera, microphone or screen, or show notifications. Were one granted, these would say so.
+			capturing: false,
+			notifications: false,
+			backgroundActivity: page.backgroundActivity,
+		};
+		if (gone) return facts;
+		try {
+			facts.debugger = contents.debugger.isAttached();
+			facts.devtools = contents.isDevToolsOpened();
+		} catch {
+			return facts;
+		}
+		const [read, history] = await Promise.all([
+			runOnPage(page, pageCall("memoryFacts")).catch(() => null),
+			pageCdp(contents, "Page.getNavigationHistory", {}).catch(() => null),
+		]);
+		facts.page = memoryRead(read);
+		// Chromium marks an entry a form made (GET or POST) `form_submit`; loading its address again would not show it.
+		const entries = (history as { currentIndex?: unknown; entries?: { transitionType?: unknown }[] } | null)?.entries;
+		const index = (history as { currentIndex?: unknown } | null)?.currentIndex;
+		const shown = Array.isArray(entries) && typeof index === "number" ? entries[index] : undefined;
+		facts.post = shown ? shown.transitionType === "form_submit" : null;
+		return facts;
+	};
+	/** Memory Saver's free of the hidden tab `pageId`: false when the tab is gone, shown, or a protection keeps it. */
+	const freeHidden = async (host: PreviewHost, pageId: string, urgent: boolean): Promise<boolean> => {
+		const target = () => {
+			const page = host.pages.find(candidate => candidate.id === pageId);
+			return page && !page.freed && !shownNow(host, page) && hosts.get(host.sender.id) === host ? page : null;
+		};
+		const page = target();
+		if (!page || pageProtection(await pageFacts(host, page), !urgent)) return false;
+		// Shown, closed or changed while it was read: it stays.
+		if (target() !== page || page.contents.isLoading()) return false;
+		page.stopRetry();
+		const url = page.contents.getURL() || page.state.url;
+		releasePage(host, page);
+		page.view = null;
+		page.osr = null;
+		page.stream = null;
+		page.find = null;
+		page.freed = { url };
+		page.state = { ...page.state, url, loading: false, hoverUrl: "", notice: null };
+		send(host);
+		return true;
+	};
+	/**
+	 * Show a freed tab again: a new page under the same tab id, with its zoom, frame and colour scheme, loads the address
+	 * it was on (its back and forward history is not kept) and says it was freed.
+	 */
+	const wake = (host: PreviewHost, freed: PreviewPage): PreviewPage => {
+		const index = host.pages.indexOf(freed);
+		if (index < 0) return freed;
+		const page = createPage(host.win, host.sessions, freed.state.session, () => host, host.nextSeq, freed.id);
+		const { zoom, viewport, colorScheme } = freed.state;
+		page.state = { ...page.state, zoom, viewport, colorScheme, notice: { kind: "freed" } };
+		host.pages.splice(index, 1, page);
+		if (host.active === freed) host.active = page;
+		if (colorScheme !== "system")
+			void pageCdp(page.contents, "Emulation.setEmulatedMedia", {
+				features: [{ name: "prefers-color-scheme", value: colorScheme }],
+			}).catch(() => {});
+		loadInto(host, page, freed.freed?.url ?? freed.state.url);
+		return page;
+	};
 	/** Show version `version` (default latest) of `visualId` in `page`, which must be of the visual's session. */
 	const loadVisual = (host: PreviewHost, page: PreviewPage, visualId: string, version?: number) => {
 		const view = visuals.view(visualId, version);
@@ -581,6 +714,7 @@ export function registerPreviewHost(
 		kind: PreviewPageState["session"],
 		owner: () => PreviewHost,
 		nextSeq: (() => number) | null,
+		id: string = randomUUID(),
 	): PreviewPage => {
 		const webPreferences = {
 			session: sessions[kind],
@@ -606,7 +740,6 @@ export function registerPreviewHost(
 			view.setVisible(false);
 			win.contentView.addChildView(view);
 		}
-		const id = randomUUID();
 		const stream =
 			osr && nextSeq
 				? new PageStream({ page: osrPage(contents), tab: id, geometry: DEFAULT_STREAM_GEOMETRY, nextSeq })
@@ -628,6 +761,8 @@ export function registerPreviewHost(
 			find: null,
 			watchHover: () => {},
 			answerAuth: null,
+			freed: null,
+			backgroundActivity: false,
 		};
 		if (stream) {
 			// The page's dialogs wait for the viewer (preview-dialog.ts); leaving a page is never a question.
@@ -798,12 +933,15 @@ export function registerPreviewHost(
 			endStall();
 			update();
 			if (owner().active === page) page.watchHover();
+			// Memory Saver's edit watch starts with the page tools on each web document (page-scripts `memoryFacts`).
+			else if (kind === "web") void runOnPage(page, pageCall("watchEdits"));
 			const committed = visit;
 			visit = null;
 			if (committed && history && !page.state.error)
 				void history.add(committed, contents.getTitle()).catch(() => undefined);
 		});
 		contents.on("did-navigate", (_event, url) => {
+			page.backgroundActivity = false;
 			if (kind === "web" && previewUrl(url)) visit = url;
 			// The retried server answered: the page it committed replaces the failure. Chromium's own error page is no answer.
 			if (retry && !url.startsWith("chrome-error:")) {
@@ -830,7 +968,15 @@ export function registerPreviewHost(
 			update();
 			pageUpdated();
 		});
+		// A title that changes while nobody sees the page and it is not loading (a chat's unread count, a build's state)
+		// is background activity: Memory Saver leaves the page until its next commit. The first title is no change.
+		let lastTitle: string | null = null;
 		contents.on("page-title-updated", () => {
+			const title = contents.getTitle();
+			const host = owner();
+			if (lastTitle !== null && title !== lastTitle && !contents.isLoading() && !shownNow(host, page))
+				page.backgroundActivity = true;
+			lastTitle = title;
 			update();
 			pageUpdated();
 		});
@@ -859,10 +1005,14 @@ export function registerPreviewHost(
 		const page = createPage(host.win, host.sessions, kind, () => host, host.nextSeq);
 		host.pages.push(page);
 		if (show) select(host, page);
-		else send(host);
+		else {
+			reportShown(host);
+			send(host);
+		}
 		return page;
 	}
-	function select(host: PreviewHost, page: PreviewPage): void {
+	function select(host: PreviewHost, shown: PreviewPage): void {
+		const page = shown.freed ? wake(host, shown) : shown;
 		if ((host.agent && host.agent.page !== page) || (host.redial && host.redial !== page)) stopAgent(host);
 		// A viewer's poll held on the page it leaves must not keep the next one waiting.
 		if (host.active !== page) host.active.stream?.release();
@@ -1052,6 +1202,9 @@ export function registerPreviewHost(
 			owner.viewer?.once("closed", created.onClosed);
 		}
 		const current = host;
+		// A freed tab comes back for anything done to it; what picks, opens or closes tabs, a hidden layout (`place` wakes
+		// it once shown) and a sign-in answer (a page waiting on one is never freed) leave it freed.
+		if (current.active.freed && !LEAVES_FREED.has(request.action)) wake(current, current.active);
 		const page = current.active;
 		if (request.action === "agentStart") {
 			// The agent's browser drives web pages only; a visual's page has no network and its own rules.
@@ -1232,7 +1385,7 @@ export function registerPreviewHost(
 		const win = caller.browserWindow;
 		const host = hosts.get(caller.sender.id);
 		if (!win || win.webContents !== caller.sender) throw new Error("Invalid preview owner");
-		const page = host?.active;
+		const page = host?.active.freed ? wake(host, host.active) : host?.active;
 		if (!page?.state.url || page.state.crashed) throw new Error("No page to save");
 		const { contents } = page;
 		const name = pdfName(contents.getTitle());
@@ -1248,7 +1401,8 @@ export function registerPreviewHost(
 	// directly from tauri-shell to momo-core.
 	const page = async (caller: IpcCaller, raw: unknown): Promise<unknown> => {
 		const request = pageRequestSchema.parse(raw);
-		const page = hosts.get(caller.sender.id)?.active;
+		const host = hosts.get(caller.sender.id);
+		const page = host?.active.freed ? wake(host, host.active) : host?.active;
 		if (!page?.state.url || page.state.crashed) throw new Error("No page to work on");
 		if (request.action === "find" || request.action === "findStop") {
 			if (request.action === "findStop" || !request.query) {

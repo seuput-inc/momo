@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { RpcPrListFilter, WorktreeWaitFrame } from "../../shared/rpc-types";
 import { core } from "../core/process";
 import {
-	archiveBeforeRemove,
+	guardBeforeRemove,
 	listSavedWorktrees,
 	restoreSavedWorktree,
 	savedWorktreeStore,
@@ -155,13 +155,14 @@ export const handlers: Record<string, LocalHandler> = {
 	// Orphaned worktrees (src/main/worktree-orphans.ts): which folders sessions hold is the whole app's, not this tab's.
 	get_orphan_worktrees: (_command, ctx) =>
 		listOrphanWorktrees(ctx.cwd, { bridge: ctx.bridge, openFolders: sessionOpenFolders }),
-	// The person asked for this removal: no process check, but what no tool makes again is archived first.
+	// The person asked for this removal: no process check, and nothing is saved first (ignored files no other copy
+	// holds keep it, in the core).
 	remove_orphan_worktree: (command, ctx) =>
 		removeOrphanWorktree(
 			ctx.cwd,
 			str(command.path) ?? "",
 			{ bridge: ctx.bridge, openFolders: sessionOpenFolders },
-			{ prepare: archiveBeforeRemove(savedWorktreeStore(), null) },
+			{ prepare: guardBeforeRemove(null) },
 		),
 	// Worktrees disk care saved and removed (src/main/disk/saved-worktrees.ts), for this tab's repository.
 	get_saved_worktrees: async (_command, ctx) => ({

@@ -1,36 +1,34 @@
 /**
- * Disk care: Momo keeps the disk it fills in check by itself, losing nothing. One run, at launch (2 minutes in,
- * unless a run ended within the last 20 hours) and then daily, or when the person presses Clean up / an agent asks:
+ * Disk care: Momo keeps the disk it fills in check by itself. One run, at launch (2 minutes in, unless a run ended
+ * within the last 20 hours) and then daily, or when the person presses Clean up / an agent asks:
  *
  * 1. Build output and dependencies of idle worktrees: a linked worktree (no open tab on any device) that no one
  *    changed for `DISK_CARE_ARTIFACT_IDLE_DAYS` and no running process works in loses every ignored entry its project
  *    makes again (the core's rule table, `crates/core/src/disk/regenerable.rs`). This is most of `~/.omp/wt`, and of
  *    the worktrees agents make with a plain `git worktree add` anywhere else: every linked worktree git lists for a
  *    repository this computer knows (the sidebar's projects, the repositories of the `gui-` folders) is read, wherever
- *    its folder is. The main checkout is never touched, and steps 2 and 3 remove only Momo's own `gui-` worktrees:
- *    a folder a person made by hand is never removed.
- * 2. Landed worktrees: the Work tree view's rule (`sweepLandedWorktrees`), branch kept, now with the private archive
- *    of what no tool makes again first (git's removal deletes ignored files).
- * 3. Idle worktrees with unlanded work: untouched for `DISK_CARE_REMOVE_IDLE_DAYS`, no process inside, no half-done
- *    rebase or merge, not locked: saved to a branch and the private archive, then the folder goes
- *    (`saveAndRemoveWorktree`); the Work tree view restores it.
- * 4. The app's HTTP cache past `HTTP_CACHE_MAX_BYTES` (update downloads filled it) is cleared through Electron.
- * 5. Closed sessions' scratch folders (`scratch.ts`): whole once their sessions are gone, else what no reply shows
+ *    its folder is. The main checkout is never touched.
+ * 2. Folders an omp left behind (`sweepLeftBehind`): an empty `gui-` folder stock wrote down, while still empty.
+ * 3. The app's HTTP cache past `HTTP_CACHE_MAX_BYTES` (update downloads filled it) is cleared through Electron.
+ * 4. Closed sessions' scratch folders (`scratch.ts`): whole once their sessions are gone, else what no reply shows
  *    once idle `DISK_CARE_ARTIFACT_IDLE_DAYS` with no tab on their tag and no process carrying it.
- * 6. The tools' caches (`disk/cache_policy.rs`: Bun's install cache, Bun's runtime transpiler cache, npm's cache), each
+ * 5. The tools' caches (`disk/cache_policy.rs`: Bun's install cache, Bun's runtime transpiler cache, npm's cache), each
  *    cleared past its own bound while no process that needs it runs.
- * 7. Generated input lists and hash caches of idle checks. Their verdicts and diagnostics stay.
+ * 6. Generated input lists and hash caches of idle checks. Their verdicts and diagnostics stay.
  *
- * Left to stock or alone, by measurement (AGENTS.md › Disk care): omp logs (stock prunes to one per process and day
- * over five days), sessions (never deleted, stock has no compressed form), the stats database (stock has no
- * retention). Where this platform cannot tell which processes work in a folder (Windows), steps 1 and 3 keep
- * everything. Every action is one `disk-care` line in gui-runtime.jsonl.
+ * Whole workspaces go only by the automatic cleanup rules (`cleanup-runner.ts`, the core's `disk/rules.rs`) or the
+ * person's Delete, both a real deletion (`removeWorkspace`): nothing is saved or archived on the way (the owner's
+ * rule, 1 Dec 2026). Worktrees an earlier Momo saved stay restorable from the Work tree view.
+ *
+ * Left to stock or alone, by measurement: omp logs (stock prunes to one per process and day over five days), sessions
+ * (never deleted, stock has no compressed form), the stats database (stock has no retention). Where this platform
+ * cannot tell which processes work in a folder (Windows), step 1 keeps everything. Every action is one `disk-care`
+ * line in gui-runtime.jsonl.
  */
 
 import * as path from "node:path";
 import {
 	DISK_CARE_ARTIFACT_IDLE_DAYS,
-	DISK_CARE_REMOVE_IDLE_DAYS,
 	type DiskCareActionKind,
 	type DiskCareRunSummary,
 	type DiskCareState,
@@ -38,7 +36,6 @@ import {
 	type DiskUsage,
 	type SpaceTarget,
 } from "../../shared/disk-care";
-import type { RpcOrphanWorktree } from "../../shared/rpc-types";
 import { CorePort } from "../core/ports";
 import { CoreError, core } from "../core/process";
 import { primaryRoot } from "../local/git/changes";
@@ -46,22 +43,13 @@ import { coreGit, coreHeld, withRepoLock } from "../local/git/exec";
 import {
 	linkedWorktreePaths,
 	linkedWorktrees,
-	listAllOrphans,
 	type OrphanDeps,
-	type OrphanListing,
 	orphanRepositories,
-	sweepLandedWorktrees,
 	sweepLeftBehind,
 } from "../worktree-orphans";
 import { withRemovalClaim } from "../worktree-removals";
 import { type CacheHolds, type CacheTools, cacheHolds, clearCache, type LocatedCache, locateCaches } from "./caches";
-import {
-	archiveBeforeRemove,
-	dropArtifacts,
-	KeepWorktree,
-	type SavedWorktreeStore,
-	saveAndRemoveWorktree,
-} from "./saved-worktrees";
+import { dropArtifacts, KeepWorktree } from "./saved-worktrees";
 import type { ScratchCare } from "./scratch";
 import { diskBytes, TreeSizes } from "./tree-sizes";
 import {
@@ -71,7 +59,6 @@ import {
 	processWorkingFolders,
 	readWorktreeFiles,
 	type WorktreeFiles,
-	worktreeHead,
 } from "./worktree-facts";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -92,7 +79,6 @@ export interface RemovedWorkspace {
 
 export interface DiskCareDeps extends OrphanDeps {
 	userData: string;
-	saved: SavedWorktreeStore;
 	clearHttpCache(): Promise<void>;
 	/** The folder holding the HTTP cache `clearHttpCache` clears (`session.getCachePath()`), read when the step runs. */
 	httpCachePath(): string;
@@ -115,13 +101,6 @@ export interface DiskCareDeps extends OrphanDeps {
 	now?: () => number;
 	/** Test seams. */
 	processFolders?: () => Promise<string[] | null>;
-}
-
-/** What the artifacts step read of a worktree before any claim. */
-interface PreRead {
-	files: WorktreeFiles;
-	/** Days idle, when read and nothing was dropped since. */
-	idleDays?: number;
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -311,16 +290,10 @@ export class DiskCare {
 		const folders = await (this.#deps.processFolders ?? processWorkingFolders)();
 		let worktreeRoot: string | null = null;
 		await step("worktrees", async () => {
-			const { root, repos, known } = await orphanRepositories(this.#deps);
+			const { root, known } = await orphanRepositories(this.#deps);
 			worktreeRoot = root;
 			if (!this.#deps.worktrees) return;
-			const preRead = await this.#artifacts(known, folders, tally);
-			// One reading of every orphan's state for both steps after the artifacts went (dropping them can leave a
-			// worktree clean): it only picks candidates, each removal reads its worktree again under its locks.
-			const listed = await listAllOrphans(this.#deps, { root, repos });
-			const removed = await this.#landed(listed, folders, tally);
-			const left = listed.repos.flatMap(entry => entry.worktrees).filter(orphan => !removed.has(orphan.path));
-			await this.#saveIdle(left, preRead, folders, tally);
+			await this.#artifacts(known, folders, tally);
 		});
 		await step("worktree-left-behind", async () => {
 			if (!this.#deps.worktrees) return;
@@ -405,28 +378,17 @@ export class DiskCare {
 		return (this.#now() - (await lastActivity(worktree, files))) / DAY_MS;
 	}
 
-	/**
-	 * Drops the regenerable output of idle linked worktrees of `repos`, Momo's or not. Returns what it read of each worktree before any claim, for the save step's
-	 * pre-filter: the files, and the idle days when nothing was dropped (a drop writes the worktree's folder).
-	 */
-	async #artifacts(
-		repos: readonly string[],
-		folders: string[] | null,
-		tally: RunTally,
-	): Promise<Map<string, PreRead>> {
-		const preRead = new Map<string, PreRead>();
+	/** Drops the regenerable output of idle linked worktrees of `repos`, Momo's or not. */
+	async #artifacts(repos: readonly string[], folders: string[] | null, tally: RunTally): Promise<void> {
 		const paths: string[] = [];
 		for (const repo of repos) paths.push(...((await linkedWorktreePaths(repo, this.#deps).catch(() => null)) ?? []));
 		for (const worktree of paths) {
 			// A worktree git cannot read (a broken checkout) is left alone, as the orphan listing leaves it out.
 			const files = await readWorktreeFiles(worktree).catch(() => null);
 			if (!files) continue;
-			const read: PreRead = { files };
-			preRead.set(worktree, read);
 			try {
 				if (![...files.ignored, ...files.untracked].some(entry => entry.regenerable)) continue;
-				read.idleDays = await this.#idleDays(worktree, files);
-				if (read.idleDays < DISK_CARE_ARTIFACT_IDLE_DAYS) continue;
+				if ((await this.#idleDays(worktree, files)) < DISK_CARE_ARTIFACT_IDLE_DAYS) continue;
 				if (processInside(worktree, folders)) {
 					this.#kept(tally, worktree, folders === null ? "process check unavailable" : "a process works in it");
 					continue;
@@ -440,7 +402,6 @@ export class DiskCare {
 					return dropArtifacts(worktree, fresh);
 				});
 				if (dropped.length === 0) continue;
-				read.idleDays = undefined;
 				const bytes = dropped.reduce((sum, entry) => sum + entry.bytes, 0);
 				tally.add("artifacts", bytes);
 				this.#deps.log("artifacts", {
@@ -449,110 +410,12 @@ export class DiskCare {
 					entries: dropped.map(entry => `${entry.path} (${entry.reason})`).join(", "),
 				});
 			} catch (error) {
-				read.idleDays = undefined;
 				if (error instanceof KeepWorktree) {
 					this.#kept(tally, worktree, error.message);
 					continue;
 				}
 				tally.failed++;
 				this.#deps.log("failed", { step: "artifacts", path: worktree, error: errorText(error) });
-			}
-		}
-		return preRead;
-	}
-
-	/** The landed sweep over `listed`; returns the paths it removed. */
-	async #landed(listed: OrphanListing, folders: string[] | null, tally: RunTally): Promise<Set<string>> {
-		const bytesByPath = new Map<string, number>();
-		// The landed sweep keeps its shipped rule where processes cannot be told (Windows); git never forces it.
-		const prepare = archiveBeforeRemove(this.#deps.saved, folders, bytesByPath);
-		const report = await sweepLandedWorktrees(this.#deps, { prepare, listed });
-		for (const worktree of report.removed) {
-			const bytes = bytesByPath.get(worktree.path) ?? 0;
-			tally.add("worktree-landed", bytes);
-			this.#deps.log("worktree-landed", { ...worktree, bytes, branchKept: true });
-		}
-		for (const worktree of report.kept) if (worktree.reason) this.#kept(tally, worktree.path, worktree.reason);
-		for (const failure of report.failed) {
-			tally.failed++;
-			this.#deps.log("failed", { step: "worktree-landed", ...failure });
-		}
-		return new Set(report.removed.map(worktree => worktree.path));
-	}
-
-	async #saveIdle(
-		orphans: readonly RpcOrphanWorktree[],
-		preRead: ReadonlyMap<string, PreRead>,
-		folders: string[] | null,
-		tally: RunTally,
-	): Promise<void> {
-		for (const orphan of orphans) {
-			if (orphan.state !== "unlanded" && orphan.state !== "dirty") continue;
-			try {
-				// A pre-filter only: the claimed read below judges again.
-				const read = preRead.get(orphan.path);
-				const idleDays =
-					read?.idleDays ??
-					(await this.#idleDays(orphan.path, read?.files ?? (await readWorktreeFiles(orphan.path))));
-				if (idleDays < DISK_CARE_REMOVE_IDLE_DAYS) continue;
-				if (processInside(orphan.path, folders)) {
-					this.#kept(tally, orphan.path, folders === null ? "process check unavailable" : "a process works in it");
-					continue;
-				}
-				const operation = await inProgressOperation(orphan.path);
-				if (operation) {
-					this.#kept(tally, orphan.path, `a git operation is half done (${operation})`);
-					continue;
-				}
-				const bytes = await diskBytes(orphan.path);
-				const record = await withRepoLock(orphan.repo, () =>
-					withRemovalClaim(orphan.path, this.#deps.openFolders, async () => {
-						const fresh = await readWorktreeFiles(orphan.path);
-						const stamp = await lastActivity(orphan.path, fresh);
-						if ((this.#now() - stamp) / DAY_MS < DISK_CARE_REMOVE_IDLE_DAYS)
-							throw new KeepWorktree("it changed since it was judged idle");
-						const head = await worktreeHead(orphan.path);
-						// Right before the folder goes: the same status, HEAD and operation state, no process inside, and
-						// no file (tracked, untracked or an archived ignored one), index, reflog or session written since
-						// the save read it. The status alone misses a second edit of an already modified file.
-						// The slow process read first, the file stamps last, closest to the removal.
-						const stillSame = async (): Promise<boolean> => {
-							if (processInside(orphan.path, await (this.#deps.processFolders ?? processWorkingFolders)()))
-								return false;
-							if ((await inProgressOperation(orphan.path)) !== null) return false;
-							if ((await worktreeHead(orphan.path)) !== head) return false;
-							const now = await readWorktreeFiles(orphan.path);
-							return now.fingerprint === fresh.fingerprint && (await lastActivity(orphan.path, now)) <= stamp;
-						};
-						return saveAndRemoveWorktree(
-							{
-								path: orphan.path,
-								primary: orphan.repo,
-								branch: orphan.branch,
-								unlanded: orphan.commitsAhead > 0 || orphan.state === "unlanded",
-							},
-							fresh,
-							this.#deps.saved,
-							stillSame,
-						);
-					}),
-				);
-				tally.add("worktree-saved", bytes);
-				this.#deps.log("worktree-saved", {
-					path: record.path,
-					branch: record.branch,
-					savedBranch: record.savedBranch,
-					head: record.head,
-					archivedFiles: record.archivedFiles,
-					bytes,
-					restore: `git worktree add ${record.path} ${record.savedBranch ?? record.branch ?? record.head}`,
-				});
-			} catch (error) {
-				if (error instanceof KeepWorktree) this.#kept(tally, orphan.path, error.message);
-				else {
-					tally.failed++;
-					this.#deps.log("failed", { step: "worktree-saved", path: orphan.path, error: errorText(error) });
-				}
 			}
 		}
 	}

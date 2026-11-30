@@ -1,5 +1,6 @@
-//! The recovery record, its private archive, and the destructive step it guards. Main supplies the live
-//! same-worktree proof between preparation and removal, and runs the repository hook before finishing a restore.
+//! The records of worktrees an earlier Momo saved, with their private archives: listed, found and restored (the record
+//! and archive go once every archived file came back). Nothing adds a record any more. Main runs the repository hook
+//! before finishing a restore.
 
 use std::fs;
 use std::io::{self, Read};
@@ -12,9 +13,7 @@ use serde_json::Value;
 use super::{saved, tree};
 use crate::fs::disk::{linked, spelled};
 use crate::git::read::{blocking, resolve};
-use crate::git::run::Git;
-use crate::run::Runner;
-use crate::server::{Call, Fault, Registry, Reply, Scope};
+use crate::server::{Fault, Registry, Reply, Scope};
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,30 +61,6 @@ fn archive_path(dir: &Path, id: &str) -> Result<PathBuf, Fault> {
     Ok(path)
 }
 
-fn new_archive(dir: &Path, now: u64) -> Result<(String, String), Fault> {
-    let mut digits = [0; 13]; // A u64 in base 36.
-    let mut start = digits.len();
-    let mut n = now;
-    loop {
-        start -= 1;
-        digits[start] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize];
-        n /= 36;
-        if n == 0 {
-            break;
-        }
-    }
-    let stamp = std::str::from_utf8(&digits[start..]).unwrap();
-    let mut nonce = [0; 4];
-    crate::sys::random(&mut nonce).map_err(|e| Fault::new("io", e.to_string()))?;
-    let id = format!("{stamp}-{:08x}", u32::from_be_bytes(nonce));
-    let archive = archive_path(dir, &id)?;
-    match fs::symlink_metadata(&archive) {
-        Ok(_) => Err(saved::keep("the saved archive name is already taken")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((id, spelled(&archive))),
-        Err(e) => Err(tree::fault(&e, "lstat", &archive)),
-    }
-}
-
 fn records(file: &Path) -> Result<Vec<Value>, Fault> {
     unlinked(file)?;
     match fs::read(file) {
@@ -101,6 +76,8 @@ fn records(file: &Path) -> Result<Vec<Value>, Fault> {
 static WRITER: Mutex<()> = Mutex::new(());
 
 enum Change<'a> {
+    /// Tests seed a record; nothing in the app adds one any more (a removal saves nothing).
+    #[cfg(test)]
     Add(&'a Record),
     Remove(&'a str),
 }
@@ -113,6 +90,7 @@ fn change(dir: &Path, edit: Change<'_>, scope: &Scope) -> Result<(), Fault> {
     let mut rows = records(&file)?;
     tree::live(scope)?;
     match edit {
+        #[cfg(test)]
         Change::Add(record) => rows.insert(
             0,
             serde_json::to_value(record).map_err(|e| Fault::new("saved_records", e.to_string()))?,
@@ -200,319 +178,6 @@ fn find(p: Find, scope: &Scope) -> Result<Option<Value>, Fault> {
             Ok(None)
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Target {
-    path: String,
-    primary: String,
-    branch: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SaveTarget {
-    #[serde(flatten)]
-    location: Target,
-    unlanded: bool,
-}
-
-#[derive(Deserialize)]
-struct Work {
-    git: Runner,
-    dir: PathBuf,
-    target: SaveTarget,
-    head: String,
-    staged: bool,
-    exclude: Vec<String>,
-    archive: Vec<String>,
-    overwrite: Vec<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Prepared {
-    record: Record,
-    saved_sha: Option<String>,
-}
-
-async fn prepare(call: Call) -> Result<Reply, Fault> {
-    let Work {
-        git,
-        dir,
-        target,
-        head,
-        staged,
-        exclude,
-        archive,
-        overwrite,
-    } = call.params()?;
-    let Target {
-        path,
-        primary,
-        branch,
-    } = target.location;
-    let scope = call.scope;
-    let git = Git::new(git, scope.clone());
-    let now = crate::clock::now_ms();
-    let (id, archive_dir) = blocking(move || new_archive(&dir, now)).await??;
-    let name = Path::new(&path)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let mut day = crate::aimemory::value::iso(now);
-    day.truncate(10);
-    let work = saved::work(
-        &git,
-        saved::Save {
-            worktree: path,
-            primary,
-            branch,
-            unlanded: target.unlanded,
-            head,
-            staged,
-            exclude,
-            archive,
-            overwrite,
-            archive_dir,
-            name,
-            day,
-        },
-        &scope,
-    )
-    .await?;
-    Reply::json(&Prepared {
-        record: Record {
-            id,
-            path: work.path,
-            repo: work.repo,
-            branch: work.branch,
-            head: work.head,
-            saved_branch: work.saved_branch,
-            staged: work.staged,
-            removed_at: now,
-            archived_files: work.archived_files,
-            archived_bytes: work.archived_bytes,
-        },
-        saved_sha: work.saved_sha,
-    })
-}
-
-#[derive(Deserialize)]
-struct Finish {
-    git: Runner,
-    dir: PathBuf,
-    prepared: Prepared,
-    unchanged: Option<bool>,
-    #[serde(default)]
-    exclude: Vec<String>,
-    #[serde(default)]
-    regenerable: Vec<String>,
-}
-
-async fn finish_save(call: Call) -> Result<Reply, Fault> {
-    let Finish {
-        git,
-        dir,
-        prepared: Prepared {
-            mut record,
-            saved_sha,
-        },
-        unchanged,
-        exclude,
-        regenerable,
-    } = call.params()?;
-    let scope = call.scope;
-    let git = Git::new(git, scope.clone());
-    let present = unchanged == Some(false)
-        && saved::sources_present(
-            &git,
-            &record.path,
-            saved_sha.as_deref().unwrap_or(&record.head),
-            &scope,
-        )
-        .await
-        .unwrap_or(false);
-    let held = scope.clone();
-    let (record, archive, rollback, written) = blocking(move || {
-        tree::live(&held)?;
-        let archive = archive_path(&dir, &record.id)?;
-        record.removed_at = crate::clock::now_ms();
-        // A known change with a still-present checkout aborts the save. On an unreadable or missing source retain recovery.
-        let rollback = present
-            && (record.archived_files == 0
-                || saved::recovery::sources_present(
-                    &record.path,
-                    &archive,
-                    (record.archived_files, record.archived_bytes),
-                    &held,
-                )?);
-        let written = if rollback {
-            Ok(())
-        } else {
-            change(&dir, Change::Add(&record), &held)
-        };
-        Ok::<_, Fault>((record, archive, rollback, written))
-    })
-    .await??;
-    if rollback {
-        saved::rollback(
-            &git,
-            &record.repo,
-            record.saved_branch.as_deref(),
-            saved_sha.as_deref(),
-            &archive.to_string_lossy(),
-            &scope,
-        )
-        .await;
-        written?;
-        return Reply::json(&());
-    }
-    if unchanged != Some(true) {
-        written?;
-        return Reply::json(&());
-    }
-    // Publication can wait for another repository's write. Verify against the recovery copies after that wait.
-    let tip = if let (Some(branch), Some(sha)) = (&record.saved_branch, &saved_sha) {
-        let resolved = git
-            .raw(
-                &record.repo,
-                &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-            )
-            .await?;
-        resolved.code == 0 && crate::fs::order::js_trim(&resolved.text()) == sha
-    } else {
-        record.saved_branch.is_none() && saved_sha.is_none()
-    };
-    let git_intact = tip
-        && saved::holds_work(
-            &git,
-            &record.path,
-            record.branch.as_deref(),
-            &record.head,
-            record.staged.as_deref(),
-            saved_sha.as_deref().unwrap_or(&record.head),
-            &exclude,
-        )
-        .await?;
-    let required = if git_intact {
-        saved::private_files(&git, &record.path, &regenerable).await?
-    } else {
-        None
-    };
-    let held = scope.clone();
-    let (record, archive, intact) = blocking(move || {
-        let intact = match required {
-            None => false,
-            Some(names) if record.archived_files == 0 => {
-                names.is_empty() && record.archived_bytes == 0
-            }
-            Some(names) => saved::recovery::matches(
-                &record.path,
-                &archive,
-                (record.archived_files, record.archived_bytes),
-                &names,
-                &held,
-            )?,
-        };
-        Ok::<_, Fault>((record, archive, intact))
-    })
-    .await??;
-    if let Err(error) = written {
-        if intact {
-            saved::rollback(
-                &git,
-                &record.repo,
-                record.saved_branch.as_deref(),
-                saved_sha.as_deref(),
-                &archive.to_string_lossy(),
-                &scope,
-            )
-            .await;
-        }
-        return Err(error);
-    }
-    if !intact {
-        return Err(saved::keep(
-            "it changed while it was being saved; the recovery copies were kept",
-        ));
-    }
-    // From the first attempt to remove, even a failure can have taken files. Never roll back the recovery copies.
-    if let Some(reason) = saved::force_remove(&git, &record.repo, &record.path).await? {
-        let reference = record
-            .saved_branch
-            .as_ref()
-            .or(record.branch.as_ref())
-            .unwrap_or(&record.head);
-        return Err(Fault::new(
-            "git_exit",
-            format!(
-                "git worktree remove failed for {} ({reason}); its work stays saved on {reference} and in archive {}",
-                record.path, record.id
-            ),
-        ));
-    }
-    Reply::json(&record)
-}
-
-#[derive(Deserialize)]
-struct Archive {
-    git: Runner,
-    dir: PathBuf,
-    target: Target,
-    entries: Vec<String>,
-}
-
-async fn archive(call: Call) -> Result<Reply, Fault> {
-    let Archive {
-        git,
-        dir,
-        target: Target {
-            path,
-            primary,
-            branch,
-        },
-        entries,
-    } = call.params()?;
-    let scope = call.scope;
-    let git = Git::new(git, scope.clone());
-    let (id, archive) = blocking(move || new_archive(&dir, crate::clock::now_ms())).await??;
-    let value = saved::archive(&git, &path, entries, archive, &scope).await?;
-    Reply::json(&value.map(|(archived_files, archived_bytes, head)| Record {
-        id,
-        path,
-        repo: primary,
-        branch,
-        head,
-        saved_branch: None,
-        staged: None,
-        removed_at: crate::clock::now_ms(),
-        archived_files,
-        archived_bytes,
-    }))
-}
-
-#[derive(Deserialize)]
-struct Settle {
-    dir: PathBuf,
-    record: Record,
-    removed: bool,
-}
-
-fn settle(p: Settle, scope: &Scope) -> Result<(), Fault> {
-    tree::live(scope)?;
-    let archive = archive_path(&p.dir, &p.record.id)?;
-    if !p.removed
-        && saved::recovery::settle(
-            &p.record.path,
-            &archive.to_string_lossy(),
-            (p.record.archived_files, p.record.archived_bytes),
-            scope,
-        )?
-    {
-        return Ok(());
-    }
-    change(&p.dir, Change::Add(&p.record), scope)
 }
 
 #[derive(Deserialize)]
@@ -627,15 +292,6 @@ pub(super) fn register(registry: &mut Registry) {
         Box::pin(async move {
             let p = call.params()?;
             blocking(move || worktree_blob(p, &call.scope)).await?
-        })
-    });
-    registry.add("disk.saveWork", |call| Box::pin(prepare(call)));
-    registry.add("disk.finishSave", |call| Box::pin(finish_save(call)));
-    registry.add("disk.archive", |call| Box::pin(archive(call)));
-    registry.add("disk.settleArchive", |call| {
-        Box::pin(async move {
-            let p = call.params()?;
-            blocking(move || Reply::json(&settle(p, &call.scope)?)).await?
         })
     });
     registry.add("disk.finishRestore", |call| {

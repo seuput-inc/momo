@@ -67,6 +67,7 @@ import {
 	TOOLS_AUTO_UPDATE_PREF,
 } from "../shared/desktop-prefs";
 import { ECC_PREF } from "../shared/ecc";
+import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
 import { IPC_EVENTS, type IpcRemoveFromComputerResult, type SessionKind } from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { LAUNCH_INCIDENT_PREF, launchIncidentOf } from "../shared/launch-incident";
@@ -75,10 +76,16 @@ import { MOBILE_WEB_PORT, MOBILE_WEB_STATE } from "../shared/mobile-web";
 import { MODEL_SETUP_RESEARCH_PICK_PREF } from "../shared/model-setup";
 import type { OmpUpdateState } from "../shared/omp-update";
 import { VISUAL_SCHEME } from "../shared/preview";
+import {
+	PREVIEW_MEMORY_SAVER_HOURS_PREF,
+	PREVIEW_MEMORY_SAVER_PREF,
+	previewMemorySaverPolicy,
+} from "../shared/preview-memory-saver";
 import { PSTACK_PREF } from "../shared/pstack";
 import { REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import { SCHEDULES_STATE } from "../shared/schedule-channels";
 import { scheduleResultNote } from "../shared/schedule-result-note";
+import type { ScheduleRun } from "../shared/schedules";
 import type { SetupState } from "../shared/setup";
 import { isMutedFolder, readSidebarPrefs, SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import {
@@ -129,6 +136,7 @@ import { poolTabFor, registerDiagnosticBundleIpc } from "./diagnostic-bundle";
 import { currentDiagnosticsReport, type DiagnosticsDeps, registerDiagnosticsIpc } from "./diagnostics";
 import { systemCacheTools } from "./disk/caches";
 import { DiskCare, registerDiskCareIpc } from "./disk/care";
+import { CleanupRunner } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
 import { diskFull } from "./disk-full";
@@ -144,7 +152,7 @@ import { canGiveBack } from "./idle-release";
 import { startupCwd } from "./initial-cwd";
 import { spawnDetachedOffThread } from "./installer-spawn";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
-import { shellRunner } from "./local/git/exec";
+import { coreGit, coreHeld, shellRunner } from "./local/git/exec";
 import {
 	createWorktree,
 	setBranchRenamedListener,
@@ -183,6 +191,7 @@ import type { LidAwake } from "./power/lid-awake";
 import { createLidAwake } from "./power/lid-awake-runtime";
 import { type PrefsStore, prefsFile, takeRecoveredPrefs } from "./prefs-store";
 import { DesktopPresence, PRESENCE_REPORT_MS } from "./presence";
+import { previewMemorySaver } from "./preview/memory-saver";
 import { decodeBinaryRead, HOST_FS_READ_BINARY_TIMEOUT_MS, SidebarProjectsStateSchema } from "./remote/app-protocol";
 import { RemoteDevices } from "./remote/devices";
 import { HOST_TAB_GRACE_MS, LocalHostServices } from "./remote/host-services";
@@ -544,6 +553,9 @@ let workAwakePolicy: KeepAwakePolicy | null = null;
 let lidAwake: LidAwake | null = null;
 /** Disk care at launch and daily (src/main/disk/care.ts). */
 let diskCare: DiskCare | null = null;
+let cleanupRunner: CleanupRunner | null = null;
+/** The newest runs of routines (`SchedulesState.runs`), for the cleanup rule of finished automation runs. */
+let lastScheduleRuns: ScheduleRun[] = [];
 /** The link-state monitor (src/main/connectivity.ts): stopped at the quit, before the core it runs in ends. */
 let connectivityMonitor: ConnectivityMonitor | null = null;
 /** The 3 s link sampling of `connectivityMonitor`. */
@@ -1519,17 +1531,34 @@ const appStartup = app.whenReady().then(async () => {
 	// releases its sessions.
 	const testMemory = !app.isPackaged ? process.env.OMP_GUI_TEST_MEMORY : undefined;
 	const ampleTestMemory = !app.isPackaged && !testMemory && process.env.OMP_GUI_TEST_LAUNCHER_PID !== undefined;
-	startMemoryWatch({
+	// Preview Memory Saver (preview/memory-saver.ts): the person's setting now and at each change (`onPrefChanged`), its
+	// hidden clock stops while the computer sleeps, and a critical memory sample frees one long-hidden page early.
+	const applyPreviewMemorySaver = () =>
+		previewMemorySaver().configure(
+			previewMemorySaverPolicy(
+				prefsStore().get(PREVIEW_MEMORY_SAVER_PREF),
+				prefsStore().get(PREVIEW_MEMORY_SAVER_HOURS_PREF),
+			),
+		);
+	applyPreviewMemorySaver();
+	powerMonitor.on("suspend", () => previewMemorySaver().suspend());
+	powerMonitor.on("resume", () => previewMemorySaver().resume());
+	const memoryWatch = startMemoryWatch({
 		tabs: () => [...sidecarPool.memoryTabs(), ...hostServices.memoryTabs()],
 		owners: () => sessionProcesses.owners(),
 		log: (message, details) => writeRuntimeLog({ source: "memory", message, details }),
-		sampled: (reading, rows, tabs, readAt) =>
+		sampled: (reading, rows, tabs, readAt) => {
 			void machineState.sample(
 				reading,
 				rows,
 				tabs.flatMap(tab => (tab.pid === undefined ? [] : [tab.pid])),
 				readAt,
-			),
+			);
+			previewMemorySaver().sample(reading?.pressure);
+		},
+		// A quiet hidden session sleeps after the person's idle stop window (Settings › Agent behavior), sent at the
+		// first sample and again when it changes (`onPrefChanged`); Never leaves only the resident cap and memory pressure.
+		proactiveQuietMs: () => idleStopQuietMs(prefsStore().get(IDLE_STOP_PREF)),
 		...(testMemory ? { testReading: () => testMemoryReading(testMemory) } : {}),
 		...(ampleTestMemory
 			? {
@@ -1561,6 +1590,8 @@ const appStartup = app.whenReady().then(async () => {
 			? { releaseQuietMs: Number(process.env.OMP_GUI_TEST_IDLE_RELEASE_MS) }
 			: {}),
 	});
+	// A restarted core starts from its own idle-stop default: send the person's choice again.
+	core().on("ready", () => memoryWatch.policyChanged());
 	// The one builder of what every row shows of this computer's sessions, its windows' tabs and the ones it runs for
 	// paired devices alike: this computer's windows and phone pages, every paired computer and `momo_sessions` read it.
 	const sessionSummaries: SessionSummaries = new SessionSummaries((): SummarySource[] => [
@@ -2362,6 +2393,7 @@ const appStartup = app.whenReady().then(async () => {
 		logDir: join(app.getPath("userData"), "schedule-runs"),
 		launch: launchScheduledRun,
 		onState: state => {
+			lastScheduleRuns = state.runs;
 			// A paired phone's page shows this computer's Settings › Schedules too: without the push a run it started read
 			// "Running" until a reload (parity schedule-runs, run 45730681219).
 			for (const win of [...BrowserWindow.getAllWindows(), ...(webHost?.windows.all() ?? [])]) {
@@ -2771,7 +2803,6 @@ const appStartup = app.whenReady().then(async () => {
 			return [...projects.map(project => project.path), ...removed];
 		},
 		userData: app.getPath("userData"),
-		saved: savedWorktrees,
 		clearHttpCache: () => session.defaultSession.clearCache(),
 		httpCachePath: () => defaultSessionCachePath() ?? join(app.getPath("userData"), "Cache"),
 		cacheTools: systemCacheTools(),
@@ -2831,8 +2862,54 @@ const appStartup = app.whenReady().then(async () => {
 		removeWorkspace: (target, blocked) => care.removeWorkspace(target, blocked),
 		sleepWorkspace: path => sidecarPool.sleepWorkspace(path),
 		liveTags: () => sessionProcesses.liveMeta().map(session => session.tag),
+		autoCleanup: {
+			report: () => runner.report(),
+			setRules: rules => runner.setRules(rules),
+			setProject: (repo, policy) => runner.setProject(repo, policy),
+			run: trigger => runner.run(trigger),
+			previewSeen: run => runner.previewSeen(run),
+		},
 	});
-	void care.start();
+	// Automatic workspace cleanup (Orca's rules; a real deletion, nothing saved): same switch as disk care's own runs.
+	const runner = new CleanupRunner({
+		file: join(app.getPath("userData"), "disk-care", "cleanup.json"),
+		git: (method, params, timeoutMs) => coreGit(method, params, 1, timeoutMs),
+		held: (method, params, timeoutMs) => coreHeld(method, params, timeoutMs),
+		targets: () => care.spaceTargets(),
+		context: () => resourceUsage.cleanupContext(),
+		facts: async () => {
+			const activity: Record<string, number> = {};
+			for (const session of await sessionIndex.list("global").catch(() => [])) {
+				const at = Date.parse(session.modified);
+				if (session.cwd && Number.isFinite(at)) activity[session.cwd] = Math.max(activity[session.cwd] ?? 0, at);
+			}
+			return {
+				activity,
+				automationRuns: lastScheduleRuns
+					.filter(run => run.worktree && run.status !== "running")
+					.map(run => run.worktree as string),
+				releasedWorkers: parseClosedChildren(prefsStore().get(AGENT_CLOSED_CHILDREN_PREF))
+					.filter(child => child.device === undefined)
+					.map(child => child.cwd),
+			};
+		},
+		sizes: () => resourceUsage.measuredSizes(),
+		remove: (target, blocked) => care.removeWorkspace(target, blocked),
+		finishRemovals: () => care.finishRemovals(),
+		knownProjects: () =>
+			sidebarProjects.state().projects.map(project => ({ path: project.path, name: basename(project.path) })),
+		log: diskCareLog,
+		changed: () => {},
+		previewReady: run => {
+			new Notification({
+				title: mainT("autoCleanup.preview.title"),
+				body: mainT("autoCleanup.preview.body", undefined, { count: String(run.counts["would-remove"] ?? 0) }),
+			}).show();
+		},
+		automatic: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1",
+	});
+	cleanupRunner = runner;
+	void care.start().then(() => runner.start());
 
 	// A composer draft's pictures, per device, until the draft drops them (draft-pictures.ts; IPC runs directly in momo-core).
 	const draftPictures = new DraftPictures(join(app.getPath("userData"), "draft-pictures"));
@@ -2906,7 +2983,8 @@ const appStartup = app.whenReady().then(async () => {
 			workspaces: () => resourceUsage.workspaces(),
 			space: scan => resourceUsage.space(scan),
 			cleanup: view => resourceUsage.cleanup(view),
-			act: action => resourceUsage.act(action),
+			autoCleanup: () => resourceUsage.autoCleanup(),
+			act: (action, from) => resourceUsage.act(action, from),
 		},
 		schedules: () => scheduleService,
 		mailAccounts: () => mailAccounts,
@@ -2925,6 +3003,8 @@ const appStartup = app.whenReady().then(async () => {
 				devices.keepAwakeChanged();
 			}
 			if (key === RESUME_INTERRUPTED_PREF) turnResume.sync();
+			if (key === IDLE_STOP_PREF) memoryWatch.policyChanged();
+			if (key === PREVIEW_MEMORY_SAVER_PREF || key === PREVIEW_MEMORY_SAVER_HOURS_PREF) applyPreviewMemorySaver();
 			if (key === APP_AUTO_UPDATE_PREF) void appAutoUpdatePrefChanged();
 			if (key === TOOLS_AUTO_UPDATE_PREF || key === OMP_FOLLOW_VERIFIED_PREF) toolsClient.ompPrefChanged();
 			if (key === TOOLS_AUTO_UPDATE_PREF) {
@@ -3260,6 +3340,7 @@ installQuitGuard(
 			["work-awake", () => workAwakePolicy?.dispose()],
 			["lid-awake", () => lidAwake?.dispose()],
 			["disk-care", () => diskCare?.stop()],
+			["auto-cleanup", () => cleanupRunner?.stop()],
 			// Before the tabs go: their terminals' disposal then keeps every history for the next launch.
 			[
 				"terminals",

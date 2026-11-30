@@ -7,10 +7,12 @@ import { ComputerUseRow } from "./ComputerUseRow";
 import { DefaultBrowserRow } from "./DefaultBrowserRow";
 import { DictationRows } from "./DictationRows";
 import { EccRow } from "./EccRow";
+import { IdleStopRow } from "./IdleStopRow";
 import { JudgeAssistRow } from "./JudgeAssistRow";
 import { MacPermissionRows } from "./MacPermissionRows";
 import { NextPromptRow } from "./NextPromptRow";
 import { OwnedSchemaSettings, useOwnedSchemaGroups } from "./OwnedSchemaSettings";
+import { PreviewMemorySaverRows } from "./PreviewMemorySaverRows";
 import { PstackRow } from "./PstackRow";
 import { SchemaField } from "./SchemaField";
 import { SettingsAdvanced, SettingsSection } from "./SettingsLayout";
@@ -68,6 +70,7 @@ export function AgentSection() {
 				<DefaultBrowserRow />
 				<ComputerUseRow />
 				<MacPermissionRows />
+				<IdleStopRow />
 			</SettingsSection>
 			<SettingsSection id="settings-agent-modes" title={t("settings.agent.modes")}>
 				<AgentModes />
@@ -84,6 +87,7 @@ export function AgentSection() {
 			<SettingsAdvanced>
 				<SettingsSection id="settings-agent-automation-more" scope="app" title={t("settings.agent.automation")}>
 					<AutoPreviewRow />
+					<PreviewMemorySaverRows />
 					<AutoChangesRow />
 				</SettingsSection>
 				{AGENT_GROUPS.filter(({ group }) => stockGroups[group]).map(({ group, titleKey }) => (

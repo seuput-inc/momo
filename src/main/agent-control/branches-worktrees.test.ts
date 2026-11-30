@@ -1,12 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-	archiveBeforeRemove,
-	discardOpenedWorktree,
-	restoreSavedWorktree,
-	SavedWorktreeStore,
-} from "../disk/saved-worktrees";
+import { discardOpenedWorktree, guardBeforeRemove } from "../disk/saved-worktrees";
 import { gitSync } from "../local/git/test-repos";
 import { noteOmpExit } from "../omp-exits";
 import type { BeforeRemove } from "../worktree-orphans";
@@ -33,7 +28,7 @@ import {
 installBranchesRig();
 
 describe("discardNewWorktree", () => {
-	const archive = () => archiveBeforeRemove(new SavedWorktreeStore(path.join(root, "care")), null);
+	const guard = () => guardBeforeRemove(null);
 
 	it("takes back a worktree and branch nobody used, even when the parent's main is behind the branch's base", async () => {
 		await staleParentMain();
@@ -43,7 +38,7 @@ describe("discardNewWorktree", () => {
 		gitSync(repo, "branch", "--no-track", branch, "origin/main");
 		gitSync(repo, "worktree", "add", "-q", target, branch);
 		const wt = { path: target, branch, baseCwd: repo };
-		expect(await discardNewWorktree(wt, archive())).toBe("removed");
+		expect(await discardNewWorktree(wt, guard())).toBe("removed");
 		await expect(fs.stat(target)).rejects.toThrow();
 		expect(gitSync(repo, "branch", "--list", branch)).toBe("");
 	});
@@ -51,32 +46,26 @@ describe("discardNewWorktree", () => {
 	it("keeps a worktree with files in it and a branch that moved since it was made", async () => {
 		const dirty = await agentWorktree("busy");
 		await fs.writeFile(path.join(dirty.path, "scratch.txt"), "unsaved");
-		expect(await discardNewWorktree(dirty, archive())).toBeNull();
+		expect(await discardNewWorktree(dirty, guard())).toBeNull();
 		expect(await fs.readFile(path.join(dirty.path, "scratch.txt"), "utf8")).toBe("unsaved");
 
 		const moved = await agentWorktree("moved");
 		await commitIn(moved.path, "a.ts", "a\n");
-		expect(await discardNewWorktree(moved, archive())).toBeNull();
+		expect(await discardNewWorktree(moved, guard())).toBeNull();
 		await fs.stat(moved.path);
 		expect(gitSync(repo, "branch", "--list", moved.branch)).toContain(moved.branch);
 
-		expect(await discardNewWorktree({ path: repo, branch: "main", baseCwd: repo }, archive())).toBeNull();
+		expect(await discardNewWorktree({ path: repo, branch: "main", baseCwd: repo }, guard())).toBeNull();
 	});
 
-	it("archives ignored data git would delete before it removes the worktree, and keeps it when the archive refuses", async () => {
+	it("keeps a worktree holding an ignored file no other copy has, saving nothing, and keeps it when the guard refuses", async () => {
 		const wt = await agentWorktree("seeded");
 		// A seeded `.env` the setup edited: ignored, so `git worktree remove` would delete it without asking.
 		await fs.writeFile(path.join(wt.path, ".env"), "TOKEN=edited\n");
-		const store = new SavedWorktreeStore(path.join(root, "care"));
-		expect(await discardNewWorktree(wt, archiveBeforeRemove(store, null))).toBe("removed");
-		await expect(fs.stat(wt.path)).rejects.toThrow();
-		const [record] = await store.list(repo);
-		expect(record).toMatchObject({
-			path: await fs.realpath(path.dirname(wt.path)).then(dir => path.join(dir, "wt-seeded")),
-			archivedFiles: 1,
-		});
-		const restored = await restoreSavedWorktree(record?.id ?? "", store);
-		expect(await fs.readFile(path.join(restored.path, ".env"), "utf8")).toBe("TOKEN=edited\n");
+		expect(await discardNewWorktree(wt, guard())).toBeNull();
+		expect(await fs.readFile(path.join(wt.path, ".env"), "utf8")).toBe("TOKEN=edited\n");
+		expect(gitSync(repo, "branch", "--list", wt.branch)).toContain(wt.branch);
+		expect(gitSync(repo, "for-each-ref", "refs/heads/momo/saved")).toBe("");
 
 		const kept = await agentWorktree("kept");
 		const refusing: BeforeRemove = async () => {
@@ -87,8 +76,7 @@ describe("discardNewWorktree", () => {
 		expect(gitSync(repo, "branch", "--list", kept.branch)).toContain(kept.branch);
 	});
 
-	it("holds the removal claim while it archives, so no session starts there, and keeps a worktree something uses", async () => {
-		const store = new SavedWorktreeStore(path.join(root, "care"));
+	it("holds the removal claim while it removes, so no session starts there, and keeps a worktree something uses", async () => {
 		const wt = await agentWorktree("claimed");
 		const asked = Promise.withResolvers<void>();
 		const listing = Promise.withResolvers<string[]>();
@@ -98,7 +86,6 @@ describe("discardNewWorktree", () => {
 				asked.resolve();
 				return listing.promise;
 			},
-			store: () => store,
 		});
 		await asked.promise;
 		// Mid-discard a tab cannot open there (SidecarPool.acquire and a device's tab.open ask this).
@@ -110,7 +97,7 @@ describe("discardNewWorktree", () => {
 		// A session of this computer still has it open: refused, nothing removed.
 		const open = await agentWorktree("open");
 		await expect(
-			discardOpenedWorktree(open, { openFolders: () => [open.path], processes: async () => [], store: () => store }),
+			discardOpenedWorktree(open, { openFolders: () => [open.path], processes: async () => [] }),
 		).rejects.toThrow("in use");
 		await fs.stat(open.path);
 
@@ -121,7 +108,6 @@ describe("discardNewWorktree", () => {
 		const kept = await discardOpenedWorktree(busy, {
 			openFolders: () => [],
 			processes: async () => [real],
-			store: () => store,
 			pause: async ms => {
 				pauses.push(ms);
 			},
@@ -132,8 +118,7 @@ describe("discardNewWorktree", () => {
 	});
 
 	it("on Windows, where no process folder can be read, removes it once the closed omp's exit is confirmed, else keeps it", async () => {
-		const store = new SavedWorktreeStore(path.join(root, "care"));
-		const windows = { openFolders: () => [], processes: async () => null, store: () => store };
+		const windows = { openFolders: () => [], processes: async () => null };
 
 		// The closed tab's omp is still running there: kept.
 		const running = await agentWorktree("win-running");

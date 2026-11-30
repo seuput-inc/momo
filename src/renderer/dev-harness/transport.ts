@@ -142,7 +142,8 @@ import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
 import { quietBots } from "./fixture-quiet-bot";
-import { cleanupFixture, resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
+import { autoCleanupFixture, cleanupFixture, resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
+
 import {
 	ACTIVE_TOOLS,
 	DIRECTORIES,
@@ -171,6 +172,9 @@ import { diskCareState, orphanWorktrees, savedWorktreeRestore, savedWorktrees } 
 import { createHarnessSummaries, type HarnessSummaries } from "./summaries";
 
 type Listener = (data: unknown) => void;
+
+/** The harness's Automatic cleanup: its preview until Run rules now. */
+let autoCleanupRan = false;
 
 /** The Commits view's history: a side branch merged back, and another branch still open beside it. */
 function harnessLog(): RpcGitLog {
@@ -1243,10 +1247,27 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			// The status bar's Resources views; the board's per-session read keeps its default answer.
 			case IPC_COMMANDS.RESOURCES_READ:
 				if (payload === "workspaces") return resourceUsageFixture();
-				if (typeof payload === "object" && payload !== null)
+				if (typeof payload === "object" && payload !== null) {
+					if ("autoCleanup" in payload) return autoCleanupFixture(autoCleanupRan);
 					return "cleanup" in payload ? cleanupFixture() : spaceStateFixture();
+				}
 				return [];
 			case IPC_COMMANDS.RESOURCES_ACT:
+				// Run rules now in the harness: the preview was seen, so the run deleted what it listed.
+				if (
+					typeof payload === "object" &&
+					payload !== null &&
+					(payload as { kind?: string }).kind === "cleanupRunNow"
+				) {
+					autoCleanupRan = true;
+					return { kind: "autoCleanup", report: autoCleanupFixture(true) };
+				}
+				if (
+					typeof payload === "object" &&
+					payload !== null &&
+					(payload as { kind?: string }).kind === "cleanupPreviewSeen"
+				)
+					return { kind: "autoCleanup", report: autoCleanupFixture(autoCleanupRan) };
 				return { kind: "failed", message: "The harness changes nothing." };
 			case IPC_COMMANDS.DISK_CARE_GET_STATE:
 			case IPC_COMMANDS.DISK_CARE_RUN:

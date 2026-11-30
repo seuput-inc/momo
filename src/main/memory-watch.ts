@@ -48,6 +48,11 @@ export interface MemoryWatchDeps {
 	release?(tabId: string): void;
 	/** How long a tab stays quiet before it may be released (`IDLE_RELEASE_QUIET_MS`). */
 	releaseQuietMs?: number;
+	/**
+	 * The person's idle stop window (`idle-stop.ts`): a quiet hidden tab sleeps after it even while memory is fine; null
+	 * never. Read when the policy is sent, at the first sample and on `policyChanged`; absent leaves the core's default.
+	 */
+	proactiveQuietMs?: () => number | null;
 	/** Every sample as the core read it, null for what it did not answer, with the tabs a listing was read for and
 	 * when it was asked for, the moment its processor times stand for (machine-state.ts keeps the last ones). */
 	sampled?(reading: MemoryReading | null, rows: ProcessRow[] | null, tabs: readonly MemoryTab[], readAt: number): void;
@@ -86,10 +91,27 @@ async function recordShort(
 	});
 }
 
+export interface MemoryWatch {
+	/** The idle stop window changed: the core gets the whole policy again now (not at the next sample). */
+	policyChanged(): void;
+}
+
 /** Start reading memory; while it is short a quiet tab is released and who uses it is written down. */
-export function startMemoryWatch(deps: MemoryWatchDeps): void {
+export function startMemoryWatch(deps: MemoryWatchDeps): MemoryWatch {
 	let sampling = false;
-	let hibernateConfigured = deps.releaseQuietMs === undefined;
+	// The core takes a whole policy (a field left out is its default), so every send carries both windows. A policy the
+	// core did not take (no answer) is sent again at the next sample.
+	let policyVersion = 0;
+	let configuredVersion = deps.releaseQuietMs === undefined && deps.proactiveQuietMs === undefined ? 0 : -1;
+	const configure = async (): Promise<void> => {
+		if (typeof hibernateConfigure !== "function") return;
+		const version = policyVersion;
+		const applied = await hibernateConfigure({
+			...(deps.releaseQuietMs !== undefined ? { pressureQuietMs: deps.releaseQuietMs } : {}),
+			...(deps.proactiveQuietMs ? { proactiveQuietMs: deps.proactiveQuietMs() } : {}),
+		});
+		if (applied && configuredVersion < version) configuredVersion = version;
+	};
 	const idle = new IdleRelease(deps.releaseQuietMs);
 	const clock = new RecordClock();
 	const mainRise = new MainRiseClock(Date.now());
@@ -117,14 +139,7 @@ export function startMemoryWatch(deps: MemoryWatchDeps): void {
 				const nowMs = Date.now();
 				let handledByCore = false;
 				if (typeof hibernateEvaluate === "function") {
-					if (
-						!hibernateConfigured &&
-						deps.releaseQuietMs !== undefined &&
-						typeof hibernateConfigure === "function"
-					) {
-						await hibernateConfigure({ pressureQuietMs: deps.releaseQuietMs });
-						hibernateConfigured = true;
-					}
+					if (configuredVersion !== policyVersion) await configure();
 					const pass = await hibernateEvaluate({
 						tabs,
 						nowMs,
@@ -176,4 +191,10 @@ export function startMemoryWatch(deps: MemoryWatchDeps): void {
 	};
 	void sample();
 	setInterval(() => void sample(), deps.sampleMs ?? SAMPLE_MS).unref();
+	return {
+		policyChanged() {
+			policyVersion += 1;
+			void configure();
+		},
+	};
 }

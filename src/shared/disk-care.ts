@@ -7,8 +7,6 @@
 
 /** A worktree no one changed for this long loses the build output and dependencies its project can make again. */
 export const DISK_CARE_ARTIFACT_IDLE_DAYS = 3;
-/** A worktree no one changed for this long is saved (branch, private archive) and its folder removed. */
-export const DISK_CARE_REMOVE_IDLE_DAYS = 14;
 
 /** Where Momo's disk goes, measured in allocated blocks (a copy-on-write clone counts in full). */
 export type DiskPartId =
@@ -40,8 +38,8 @@ export interface DiskUsage {
 /**
  * What a run did, one kind per row:
  * - `artifacts`: build output and dependencies dropped from an idle worktree (the project makes them again);
- * - `worktree-landed`: a worktree whose work is landed (or never begun) removed, branch kept;
- * - `worktree-saved`: an idle worktree with unlanded work saved to a branch and a private archive, then removed;
+ * - `worktree-landed`, `worktree-saved`: runs of an earlier Momo only (removed landed worktrees; saved then removed
+ *   idle ones). No run makes them now: whole workspaces go by the cleanup rules, saving nothing;
  * - `http-cache`: the app's own HTTP cache cleared past its size bound;
  * - `bun-cache`: Bun's install cache cleared past its size bound while no install ran;
  * - `bun-transpiler-cache`: Bun's runtime transpiler cache cleared past its size bound;
@@ -93,7 +91,7 @@ export interface DiskCareState {
 	automatic: boolean;
 }
 
-/** A worktree disk care saved and removed: `git worktree add` brings it back, the Work tree view's Restore puts the archive back too. */
+/** A worktree an earlier Momo's disk care saved and removed: the Work tree view's Restore puts it and its archive back. */
 export interface SavedWorktree {
 	id: string;
 	/** Where the worktree was (real path); a restore puts it there again. */

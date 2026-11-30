@@ -1,12 +1,13 @@
 //! Which workspaces could go and what keeps each one (Orca's workspace cleanup scan and evaluator,
 //! `src/shared/workspace-cleanup/workspace-cleanup{,-evaluation}.ts` and `src/main/ipc/workspace-cleanup/*` at
 //! d75eb51c, MIT; adapted): every worktree main names is read, and the answer says why it qualifies (its work landed,
-//! it holds no work of its own) and every protection that blocks its removal. Reads only; the removal itself is main's
-//! save-then-remove (`disk/saves.rs`, restorable from the Work tree view), asked once per workspace, by the person.
+//! it holds no work of its own) and every protection that blocks its removal. Reads only; the removal itself is
+//! `removal.rs` (a real deletion: nothing is saved), by the person or by the rules (`rules.rs`).
 //!
 //! Orca's sixteen protections, by their own names, plus Momo's (`OpenTab`, `ProcessInside`, `OperationInProgress`,
-//! `Locked`). Unlike Orca, nothing here can be forced: uncommitted files, unpushed commits and an unknown base block a
-//! removal outright, as Momo's owner asked for this wave. What git says is read here; what only main and the windows
+//! `Locked`). As in Orca, the person may delete past uncommitted files, unpushed commits, ignored files or an unknown
+//! base only after a second confirm that names that work (`shared/cleanup-blocker-sets.ts`); the rules never do. What
+//! git says is read here; what only main and the windows
 //! know (live sessions, open and shown tabs, pins, unsaved editors, dismissals) comes in the request. Where this
 //! system cannot tell which processes work in a folder (Windows), the answer says so (`processesKnown: false`) and the
 //! person's confirm names it; Momo's own sessions are still known through their tags.
@@ -168,7 +169,7 @@ pub struct Candidate {
     pub target: Target,
     pub reasons: Vec<Reason>,
     pub blockers: Vec<Blocker>,
-    /// No blocker: the person may remove it (main saves it first).
+    /// No blocker at all.
     pub removable: bool,
     pub dirty_file_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -24,8 +24,8 @@ use super::{Pressure, ProcessRow, Reading};
 use crate::agent::{BackendId, BackendKind, ResumeHandle};
 use crate::server::{Call, Fault, Registry, Reply};
 
-/// Default proactive idle hibernation window (15 minutes).
-pub const DEFAULT_PROACTIVE_QUIET_MS: u64 = 15 * 60_000;
+/// Default proactive idle hibernation window (30 minutes, Orca's default idle stop; main sends the person's choice).
+pub const DEFAULT_PROACTIVE_QUIET_MS: u64 = 30 * 60_000;
 /// Default quiet window under memory pressure (`warn` or < `reserve_fraction` available).
 pub const DEFAULT_PRESSURE_QUIET_MS: u64 = 5 * 60_000;
 /// Default quiet window under `critical` OS memory pressure (1 minute).

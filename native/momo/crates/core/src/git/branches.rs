@@ -2,8 +2,8 @@
 //! the git logic of `src/main/agent-control/branches.ts`): where its work lands and whether it landed (by ancestry,
 //! or by content: a squash merge, a rebase, a cherry-pick), its facts and diff, a merge's prediction by `merge-tree
 //! --write-tree` in a scratch object store, the merge's git steps, and the removals that lose nothing. Main keeps what
-//! is its own: the merge hooks (`worktree-seed.ts`), the `prepare` that archives before a removal, the removal claim
-//! and the repository lock (`worktree-orphans.ts`), and `mergeProblem`, a rule over facts that `service.ts` reads too.
+//! is its own: the merge hooks (`worktree-seed.ts`), the removal claim and the repository lock
+//! (`worktree-orphans.ts`), and `mergeProblem`, a rule over facts that `service.ts` reads too.
 //! A `BranchError` of the TypeScript is the fault `branch_error`, with its message.
 
 use std::collections::{HashMap, VecDeque};
@@ -1226,7 +1226,8 @@ async fn remote_copy(git: &Git, cwd: &str, branch: &str) -> Result<Option<Remote
 /// one judge of landed; the branch goes with `update-ref -d` against the tip it judged, never `branch -d`. Its copy on
 /// `origin` goes too once it landed in `origin/<base>` (`drop_landed_remote`), also when `keep_branch` keeps the local
 /// one. `unsaved_stays`: a worktree holding files git ignores that no other copy has, or a submodule checkout, stays
-/// (`worktree::removal_risk`); off for a caller that archived its ignored data first (disk care, the orphan list).
+/// (`worktree::removal_risk`). Nothing is saved before a removal, so a caller that turns it off (the orphan list)
+/// reads the same risk itself first.
 pub async fn remove_safe(
     git: &Git,
     worktree: &WorktreeRef,
@@ -1320,6 +1321,13 @@ pub async fn discard_remove(
     worktree: &WorktreeRef,
     tip: &str,
 ) -> Result<Option<Removal>, Fault> {
+    // Nothing is saved before it goes: ignored files no other copy holds (an edited seeded `.env`) keep it.
+    if super::worktree::removal_risk(git, &worktree.path, &worktree.base_cwd)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
     let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path).await? else {
         return Ok(None);
     };

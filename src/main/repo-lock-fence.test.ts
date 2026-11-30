@@ -15,7 +15,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { timeoutForCommand } from "../shared/rpc-client";
-import { SavedWorktreeStore } from "./disk/saved-worktrees";
 import { fs } from "./fenced-fs";
 import { primaryRoot, repoRoot } from "./local/git/changes";
 import { gh, REPO_LOCK_HOLD_MS, withRepoLock } from "./local/git/exec";
@@ -384,76 +383,6 @@ describe("every caller of withRepoLock that touches the disk", () => {
 			} finally {
 				if (alive(hookPid)) process.kill(hookPid, "SIGKILL");
 			}
-		},
-		SLOW,
-	);
-
-	const savedRecord = () => ({
-		id: "test-save",
-		path: path.join(root, "closed"),
-		repo,
-		branch: null,
-		head: "abc",
-		savedBranch: null,
-		removedAt: 1,
-		archivedFiles: 0,
-		archivedBytes: 0,
-	});
-
-	it("a late removal proof cannot publish a saved record under the next holder", async () => {
-		const store = new SavedWorktreeStore(path.join(root, "saved"));
-		const key = "/repo/fence-saved";
-		const proof = Promise.withResolvers<void>();
-		const started = Promise.withResolvers<void>();
-		const attempted = Promise.withResolvers<void>();
-		const old = caught(
-			withRepoLock(key, async () => {
-				started.resolve();
-				await proof.promise;
-				try {
-					await store.settle(savedRecord(), true);
-				} finally {
-					attempted.resolve();
-				}
-			}),
-		);
-		await started.promise;
-		const next = withRepoLock(key, () => store.settle({ ...savedRecord(), id: "next" }, true));
-		await vi.advanceTimersByTimeAsync(REPO_LOCK_HOLD_MS);
-		expect(await old).toBeInstanceOf(StepStalledError);
-		await next;
-		proof.resolve();
-		await attempted.promise;
-		expect((await store.list(repo)).map(row => row.id)).toEqual(["next"]);
-	});
-
-	it.skipIf(process.platform === "win32")(
-		"a cancelled native saved-record read drains before handover and never renames",
-		async () => {
-			const store = new SavedWorktreeStore(path.join(root, "saved"));
-			await promises.mkdir(store.dir);
-			const file = path.join(store.dir, "saved.json");
-			execFileSync("mkfifo", [file]);
-			const key = "/repo/fence-saved-read";
-			const caller = new SerialChain({ name: "caller", maxStepMs: 1_000, log: () => {} });
-			const old = caught(caller.run(() => withRepoLock(key, () => store.settle(savedRecord(), true))));
-			const writer = await promises.open(file, "w"); // The real Rust reader has opened its end.
-			let handedOver = false;
-			const next = withRepoLock(key, async () => {
-				handedOver = true;
-			});
-			try {
-				await vi.advanceTimersByTimeAsync(1_000);
-				expect(await old).toBeInstanceOf(StepStalledError);
-				// A later frame answered: the core has read the cancel but is still waiting on its OS read.
-				await new SavedWorktreeStore(path.join(root, "empty")).find({ id: "absent" });
-				expect(handedOver).toBe(false);
-				await writer.writeFile("[]");
-			} finally {
-				await writer.close();
-			}
-			await next;
-			expect((await promises.lstat(file)).isFIFO()).toBe(true);
 		},
 		SLOW,
 	);

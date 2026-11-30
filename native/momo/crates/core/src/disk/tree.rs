@@ -204,7 +204,9 @@ pub fn make_dirs(path: &Path, mode: u32) -> Result<(), Fault> {
 }
 
 /// `symlink(target, path)` with no type: a link's text as it was read; on Windows a folder link when the text names
-/// a folder (node looks it up from the link's folder), else a file link.
+/// a folder (node looks it up from the link's folder), else a file link. Windows' seeding makes a junction instead,
+/// so there only tests use it.
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub fn symlink(text: &Path, path: &Path) -> Result<(), Fault> {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(text, path);

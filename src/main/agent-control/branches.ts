@@ -202,9 +202,10 @@ export async function removeSafeWorktree(
  * entry that created it, deleted with `update-ref -d` against that very commit, so a branch something moved meanwhile
  * stays. Unlike `removeSafeWorktree` it does not ask whether the tip landed: nobody did any work on it.
  *
- * `git worktree remove` deletes ignored files without asking (a seeded `.env` someone edited, a setup hook's
- * database), so `prepare` runs first, as before every removal (disk care's `archiveBeforeRemove`): what no tool makes
- * again is archived and listed under Saved worktrees; a `prepare` that throws keeps the worktree.
+ * `git worktree remove` deletes ignored files without asking, so one holding ignored files no other copy has (a seeded
+ * `.env` someone edited, a setup hook's database) stays (the core's `removal_risk`); nothing is saved first.
+ * `prepare` (`guardBeforeRemove`) runs first and keeps it when a process works in it, a git operation is half done or
+ * the repository's archive hook refuses.
  */
 export async function discardNewWorktree(worktree: WorktreeRef, prepare: BeforeRemove): Promise<WorktreeRemoval> {
 	const found = await branchGit<{ path: string; repo: string; tip: string } | null>(

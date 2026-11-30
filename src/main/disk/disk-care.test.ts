@@ -89,31 +89,57 @@ describe("disk care", () => {
 	);
 
 	it(
-		"saves an idle unlanded worktree to a branch and a private archive, removes it, and restores it whole",
+		"an idle worktree with unlanded work stays after a run: nothing saved, nothing removed",
 		async () => {
 			const dir = await w.busyWorktree("idle");
 			const tip = gitSync(w.repo, "rev-parse", "omp/agent/idle");
-			await w.care().run("user");
+			// Landed: merged into main. Removing a whole workspace is the cleanup rules' job, not disk care's.
+			const landed = await w.worktree("landed");
+			await write(landed, "landed.ts", "x\n");
+			gitSync(landed, "add", "landed.ts");
+			gitSync(landed, "commit", "-q", "-m", "landed");
+			gitSync(w.repo, "merge", "--ff-only", "-q", "omp/agent/landed");
+			await write(landed, ".env", "TOKEN=only-here\n");
 
-			expect(await exists(dir)).toBe(false);
-			expect(w.listed()).not.toContain(dir);
-			// The worktree's own branch is untouched; the uncommitted work sits on a new saved branch.
-			expect(gitSync(w.repo, "rev-parse", "omp/agent/idle")).toBe(tip);
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
-			expect(record?.savedBranch).toMatch(/^momo\/saved\//);
-			const savedFiles = gitSync(w.repo, "show", "--name-only", "--format=", record?.savedBranch ?? "");
-			expect(savedFiles.split("\n").sort()).toEqual(["README.md", "notes/todo.md"]);
-			// Secrets never entered git, not even the saved branch: neither the ignored `.env` nor the untracked one.
-			expect(gitSync(w.repo, "log", "--all", "--format=%H", "--", ".env", "config/.env.local")).toBe("");
-			const archive = path.join(w.userData, "disk-care", "saved", record?.id ?? "");
-			if (process.platform !== "win32") {
-				expect((await fs.stat(archive)).mode & 0o777).toBe(0o700);
-				expect((await fs.stat(path.join(archive, "files", ".env"))).mode & 0o777).toBe(0o600);
+			// A month on: every worktree idle well past any rule an earlier Momo had.
+			await w.care(Date.now() + 30 * DAY_MS).run("user");
+
+			for (const kept of [dir, landed]) {
+				expect(await exists(kept), kept).toBe(true);
+				expect(w.listed(), kept).toContain(kept);
 			}
-			expect(w.logs.find(([message]) => message === "worktree-saved")?.[1].restore).toContain("git worktree add");
+			expect(gitSync(w.repo, "rev-parse", "omp/agent/idle")).toBe(tip);
+			expect(await fs.readFile(path.join(dir, "feature.ts"), "utf8")).toBe("export const done = 1;\n");
+			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("hello, edited\n");
+			expect(await fs.readFile(path.join(dir, "notes/todo.md"), "utf8")).toBe("next: tests\n");
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("API_KEY=edited-in-worktree\n");
+			expect(await fs.readFile(path.join(dir, "dist/handmade.html"), "utf8")).toBe("<p>my page</p>\n");
+			expect(await fs.readFile(path.join(landed, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+			expect(gitSync(dir, "status", "--porcelain", "--untracked-files=all", "--", "README.md", "notes")).toBe(
+				"M README.md\n?? notes/todo.md",
+			);
+			expect(w.savedRefs()).toEqual([]);
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+			expect(await exists(path.join(w.saved.dir, "saved.json"))).toBe(false);
+			expect(await fs.readdir(path.join(w.saved.dir, "saved")).catch(() => [])).toEqual([]);
+			const removals = w.logs.filter(([message]) => message === "worktree-saved" || message === "worktree-landed");
+			expect(removals).toEqual([]);
+		},
+		SLOW,
+	);
 
-			const restored = await restoreSavedWorktree(record?.id ?? "", w.saved);
-			expect(restored).toMatchObject({ path: dir, branch: "omp/agent/idle" });
+	it(
+		"restores a worktree an earlier Momo saved, whole: its branch, its uncommitted work and its archive",
+		async () => {
+			const dir = await w.busyWorktree("idle");
+			const tip = gitSync(w.repo, "rev-parse", "omp/agent/idle");
+			const record = await w.savedByEarlierMomo(dir, [".env", "config/.env.local", "dist/handmade.html"]);
+			expect(await exists(dir)).toBe(false);
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([record]);
+
+			const restored = await restoreSavedWorktree(record.id, w.saved);
+			expect(restored).toMatchObject({ path: dir, branch: "omp/agent/idle", archive: { restored: 3, skipped: 0 } });
+			expect(gitSync(w.repo, "rev-parse", "omp/agent/idle")).toBe(tip);
 			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("hello, edited\n");
 			expect(await fs.readFile(path.join(dir, "notes/todo.md"), "utf8")).toBe("next: tests\n");
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("API_KEY=edited-in-worktree\n");
@@ -124,6 +150,7 @@ describe("disk care", () => {
 			expect(gitSync(dir, "diff", "--name-only")).toBe("README.md");
 			expect(gitSync(dir, "diff", "--cached", "--name-only")).toBe("");
 			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+			expect(await exists(path.join(w.saved.dir, "saved", record.id))).toBe(false);
 		},
 		SLOW,
 	);
@@ -168,35 +195,14 @@ describe("disk care", () => {
 	);
 
 	it(
-		"archives a landed worktree's edited .env before removing it, so it can come back",
-		async () => {
-			const dir = await w.worktree("landed");
-			await write(dir, "landed.ts", "x\n");
-			gitSync(dir, "add", "landed.ts");
-			gitSync(dir, "commit", "-q", "-m", "landed");
-			gitSync(w.repo, "merge", "--ff-only", "-q", "omp/agent/landed");
-			await write(dir, ".env", "TOKEN=only-here\n");
-			// Not idle: the landed rule does not wait.
-			await w.care(Date.now()).run("user");
-			expect(await exists(dir)).toBe(false);
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
-			expect(record).toMatchObject({ path: dir, savedBranch: null, archivedFiles: 1 });
-			await restoreSavedWorktree(record?.id ?? "", w.saved);
-			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
-		},
-		SLOW,
-	);
-
-	it(
 		"restores the archive over what a setup script allowed after the restore wrote, and keeps it until then",
 		async () => {
 			// The W01 review's blocker 1: the restore put the archive back and dropped it at once while the setup script
 			// waited for the person's Allow, and the script that ran after the Allow wrote its default over the `.env`.
 			const dir = await w.worktree("restore-then-allow");
 			await write(dir, ".env", "TOKEN=only-here\n");
-			await w.care(Date.now()).run("user");
+			const record = await w.savedByEarlierMomo(dir, [".env"]);
 			expect(await exists(dir)).toBe(false);
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
 			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
 			await write(
 				w.repo,
@@ -213,7 +219,7 @@ describe("disk care", () => {
 				},
 			});
 			try {
-				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved);
+				const restoring = restoreSavedWorktree(record.id, w.saved);
 				const allow = await asked.promise;
 				// The dialog is open: the archive is still saved, whatever the restore does meanwhile.
 				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record?.id]);
@@ -239,10 +245,9 @@ describe("disk care", () => {
 			// content's Allow then wrote its default over the person's `.env`.
 			const dir = await w.worktree("restore-ask-twice");
 			await write(dir, ".env", "TOKEN=only-here\n");
-			await w.care(Date.now()).run("user");
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			const record = await w.savedByEarlierMomo(dir, [".env"]);
 			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
-			const archived = path.join(w.saved.dir, "saved", record?.id ?? "", "files", ".env");
+			const archived = path.join(w.saved.dir, "saved", record.id, "files", ".env");
 			expect(await fs.readFile(archived, "utf8")).toBe("TOKEN=only-here\n");
 			const hook = (value: string) =>
 				process.platform === "win32" ? `@echo TOKEN=${value}> .env\r\n` : `printf 'TOKEN=${value}\\n' > .env\n`;
@@ -265,7 +270,7 @@ describe("disk care", () => {
 			});
 			try {
 				let restored = false;
-				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved).then(result => {
+				const restoring = restoreSavedWorktree(record.id, w.saved).then(result => {
 					restored = true;
 					return result;
 				});
@@ -298,10 +303,8 @@ describe("disk care", () => {
 			// every later Restore stopped at `path_exists` with the archive still saved.
 			const dir = await w.worktree("restore-after-quit");
 			await write(dir, ".env", "TOKEN=only-here\n");
-			await w.care(Date.now()).run("user");
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			const record = await w.savedByEarlierMomo(dir, [".env"]);
 			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
-			if (!record) return;
 			const refused = () =>
 				restoreSavedWorktree(record.id, w.saved).then(
 					() => "restored",
@@ -357,10 +360,9 @@ describe("disk care", () => {
 			await write(dir, "saved-new.txt", "saved-untracked\n");
 			await write(dir, "credentials.json", "CRED=saved-version\n");
 			await write(dir, ".env", "TOKEN=saved-env\n");
-			await w.care().run("user");
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			// The tracked secret an earlier Momo kept out of the saved commit, archived to overwrite on restore.
+			const record = await w.savedByEarlierMomo(dir, [".env"], ["credentials.json"]);
 			expect(record).toMatchObject({ path: dir, archivedFiles: 2 });
-			if (!record) return;
 			expect(record.savedBranch).toMatch(/^momo\/saved\//);
 			const archive = path.join(w.saved.dir, "saved", record.id);
 			const restore = () =>
@@ -437,8 +439,7 @@ describe("disk care", () => {
 			// the two waits to each other, so the restore never ended.
 			const dir = await w.worktree("restore-chain");
 			await write(dir, ".env", "TOKEN=only-here\n");
-			await w.care(Date.now()).run("user");
-			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			const record = await w.savedByEarlierMomo(dir, [".env"]);
 			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
 			const win = process.platform === "win32";
 			const hook = (value: string, slow = false) =>
@@ -471,7 +472,7 @@ describe("disk care", () => {
 			});
 			let outcome: string;
 			try {
-				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved).then(() => "restored");
+				const restoring = restoreSavedWorktree(record.id, w.saved).then(() => "restored");
 				await vi.waitFor(() => expect(asked.length).toBe(3), { timeout: 20_000, interval: 50 });
 				await setupQuestionsSettled();
 				outcome = await Promise.race([

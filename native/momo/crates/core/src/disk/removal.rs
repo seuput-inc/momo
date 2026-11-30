@@ -27,6 +27,8 @@ use crate::server::{Call, Fault, Registry, Reply, Scope};
 const DELETING: &str = ".momo-deleting-";
 /// Branch names never deleted with a workspace, whatever proved them merged.
 const BASE_NAMES: [&str; 5] = ["main", "master", "dev", "develop", "trunk"];
+/// Branches an earlier Momo's disk care saved work to: the person's to restore or delete, never a cleanup's.
+const SAVED_PREFIXES: [&str; 2] = ["momo/saved/", "omp/saved/"];
 
 /// One removal in flight, as the ledger keeps it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -70,21 +72,39 @@ pub struct Removed {
 /// The worktree's admin folder (`<common>/worktrees/<name>`); a main checkout has none.
 async fn admin_of(git: &Git, path: &str) -> Result<PathBuf, Fault> {
     let text = git
-        .text(path, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+        .text(
+            path,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+        )
         .await?;
     let mut lines = text.lines().map(str::trim);
     let (Some(dir), Some(common)) = (lines.next(), lines.next()) else {
-        return Err(Fault::new("not_worktree", format!("{path} is not a git worktree")));
+        return Err(Fault::new(
+            "not_worktree",
+            format!("{path} is not a git worktree"),
+        ));
     };
     if Path::new(dir) == Path::new(common) {
-        return Err(Fault::new("main_worktree", format!("{path} is a main checkout")));
+        return Err(Fault::new(
+            "main_worktree",
+            format!("{path} is a main checkout"),
+        ));
     }
     Ok(PathBuf::from(dir))
 }
 
 /// Deletes the branch when asked and it is no base branch and not the main checkout's own.
 async fn drop_branch(git: &Git, primary: &str, branch: &str) -> bool {
-    if BASE_NAMES.contains(&branch) {
+    if BASE_NAMES.contains(&branch)
+        || SAVED_PREFIXES
+            .iter()
+            .any(|prefix| branch.starts_with(prefix))
+    {
         return false;
     }
     let head = git
@@ -105,20 +125,27 @@ fn take_away(pending: &Pending, scope: &Scope) -> Result<(), Fault> {
     std::fs::rename(&pending.path, &pending.trash).map_err(|error| {
         Fault::new(
             "busy",
-            format!("{} could not be moved aside (a program may hold it): {error}", pending.path),
+            format!(
+                "{} could not be moved aside (a program may hold it): {error}",
+                pending.path
+            ),
         )
     })?;
-    if let Err(error) = std::fs::remove_dir_all(&pending.admin) {
-        if Path::new(&pending.admin).exists() {
-            // Put it back whole rather than leave a folder git still lists under another name.
-            let _ = std::fs::rename(&pending.trash, &pending.path);
-            return Err(Fault::new("io", format!("git's entry could not be removed: {error}")));
-        }
+    if let Err(error) = std::fs::remove_dir_all(&pending.admin)
+        && Path::new(&pending.admin).exists()
+    {
+        // Put it back whole rather than leave a folder git still lists under another name.
+        let _ = std::fs::rename(&pending.trash, &pending.path);
+        return Err(Fault::new(
+            "io",
+            format!("git's entry could not be removed: {error}"),
+        ));
     }
     Ok(())
 }
 
 /// Removes one workspace; see the module's documentation for the order.
+#[allow(clippy::too_many_arguments)]
 pub async fn remove_workspace(
     git: &Git,
     ledger: &Path,
@@ -296,7 +323,11 @@ pub(crate) mod tests {
             .env("GIT_COMMITTER_EMAIL", "t@t")
             .output()
             .unwrap();
-        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
@@ -319,7 +350,18 @@ pub(crate) mod tests {
             run(&repo, &["commit", "-q", "-m", "base"]);
         }
         let path = root.join(name);
-        run(&repo, &["worktree", "add", "-q", "-b", branch, path.to_str().unwrap(), "main"]);
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+                "main",
+            ],
+        );
         (real(&repo), real(&path))
     }
 
@@ -368,14 +410,18 @@ pub(crate) mod tests {
         assert!(!listed(&repo).contains(&s(&wt).replace('\\', "/")));
         assert!(!removed.branch_deleted);
         assert!(run(&repo, &["branch", "--list", "feature"]).contains("feature"));
-        assert!(run(&repo, &["for-each-ref", "refs/heads/momo/saved"]).trim().is_empty());
+        assert!(
+            run(&repo, &["for-each-ref", "refs/heads/momo/saved"])
+                .trim()
+                .is_empty()
+        );
         assert!(leftovers(&root).is_empty());
         assert!(read_ledger(&ledger).pending.is_empty());
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
-    async fn deletes_a_merged_branch_when_asked_but_never_a_base_branch() {
+    async fn deletes_a_merged_branch_when_asked_but_never_a_base_or_saved_branch() {
         let root = temp("merged");
         let (repo, wt) = repo_with(&root, "wt", "done");
         let ledger = root.join("removals.json");
@@ -394,6 +440,14 @@ pub(crate) mod tests {
         assert!(removed.branch_deleted);
         assert!(run(&repo, &["branch", "--list", "done"]).trim().is_empty());
         assert!(!drop_branch(&git(), &s(&repo), "main").await);
+        // A branch an earlier Momo saved work to is never a cleanup's to delete.
+        run(&repo, &["branch", "momo/saved/wt-2026-11-30"]);
+        assert!(!drop_branch(&git(), &s(&repo), "momo/saved/wt-2026-11-30").await);
+        assert!(
+            !run(&repo, &["branch", "--list", "momo/saved/*"])
+                .trim()
+                .is_empty()
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -403,20 +457,47 @@ pub(crate) mod tests {
         let (repo, wt) = repo_with(&root, "wt", "busy");
         std::fs::write(wt.join("new.txt"), "untracked\n").unwrap();
         let ledger = root.join("removals.json");
-        let fault = remove_workspace(&git(), &ledger, &s(&wt), &s(&repo), None, false, false, &Scope::detached())
-            .await
-            .unwrap_err();
+        let fault = remove_workspace(
+            &git(),
+            &ledger,
+            &s(&wt),
+            &s(&repo),
+            None,
+            false,
+            false,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(fault.code, "dirty");
         assert!(wt.join("new.txt").exists());
-        let main = remove_workspace(&git(), &ledger, &s(&repo), &s(&repo), None, false, true, &Scope::detached())
-            .await
-            .unwrap_err();
+        let main = remove_workspace(
+            &git(),
+            &ledger,
+            &s(&repo),
+            &s(&repo),
+            None,
+            false,
+            true,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(main.code, "main_worktree");
         assert!(repo.join("a.txt").exists());
         // The person approved it: forced, it goes.
-        remove_workspace(&git(), &ledger, &s(&wt), &s(&repo), None, false, true, &Scope::detached())
-            .await
-            .unwrap();
+        remove_workspace(
+            &git(),
+            &ledger,
+            &s(&wt),
+            &s(&repo),
+            None,
+            false,
+            true,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap();
         assert!(!wt.exists());
         std::fs::remove_dir_all(&root).ok();
     }
@@ -428,9 +509,7 @@ pub(crate) mod tests {
         let (_, untouched) = repo_with(&root, "untouched", "b");
         let ledger = root.join("removals.json");
         let admin = |path: &Path| {
-            PathBuf::from(
-                run(path, &["rev-parse", "--path-format=absolute", "--git-dir"]).trim(),
-            )
+            PathBuf::from(run(path, &["rev-parse", "--path-format=absolute", "--git-dir"]).trim())
         };
         // Ended right after the rename: the folder moved aside, git's entry still there.
         let moved_entry = Pending {

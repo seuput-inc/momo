@@ -6,11 +6,7 @@
  */
 import { HardDrive } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-	DISK_CARE_ARTIFACT_IDLE_DAYS,
-	DISK_CARE_REMOVE_IDLE_DAYS,
-	type DiskCareState,
-} from "../../../shared/disk-care";
+import { DISK_CARE_ARTIFACT_IDLE_DAYS, type DiskCareState } from "../../../shared/disk-care";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { lastRead, rememberRead } from "../../lib/last-read";
@@ -34,9 +30,7 @@ function valueLine(t: Translate, state: DiskCareState | null, ago: string): stri
 }
 
 function tooltip(t: Translate, state: DiskCareState | null): string {
-	const lines = [
-		t("diskCare.info", { artifactDays: DISK_CARE_ARTIFACT_IDLE_DAYS, removeDays: DISK_CARE_REMOVE_IDLE_DAYS }),
-	];
+	const lines = [t("diskCare.info", { artifactDays: DISK_CARE_ARTIFACT_IDLE_DAYS })];
 	if (state && !state.automatic) lines.push(t("diskCare.manualOnly"));
 	if (state?.usage)
 		for (const part of state.usage.parts) {

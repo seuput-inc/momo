@@ -22,6 +22,12 @@ export const MAIN_TEXT = {
 		ko: "디스크가 가득 차서 {what} 저장에 실패했어요. 자동으로 다시 시도할게요.",
 	},
 	// A preference file that no longer parsed, moved aside by the core (crates/core/src/prefs `recover`).
+	// The first automatic cleanup run after the update only previews (disk/cleanup-runner.ts): said once per launch.
+	"autoCleanup.preview.title": { en: "Automatic cleanup is waiting for you", ko: "자동 정리가 확인을 기다려요" },
+	"autoCleanup.preview.body": {
+		en: "Its rules would delete {count} workspaces. Nothing was deleted: check the list in Settings › This computer first.",
+		ko: "규칙에 맞는 워크스페이스 {count}개를 삭제할 수 있어요. 아직 아무것도 지우지 않았어요. 먼저 설정 › 이 컴퓨터에서 목록을 확인해 주세요.",
+	},
 	"storeRecovered.title": { en: "Settings file was damaged", ko: "설정 파일이 손상됐어요" },
 	"storeRecovered.restored": {
 		en: "Momo couldn't read {file}, so it put back the last good copy. Changes from the last hour may be missing.",

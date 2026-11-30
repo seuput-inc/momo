@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_TAB_LIMIT, type PreviewRequest, VISUAL_SCHEME } from "../../shared/preview";
 import { type PreviewHostHandlers, type PreviewRelayTunnel, registerPreviewHost } from "./host";
+import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";
 import type { VisualPages } from "./visuals";
@@ -111,7 +112,9 @@ class FakeContents extends EventEmitter {
 	}
 	readonly capturePage = vi.fn(async () => pngCapture());
 	/** Momo's page tools (`page-scripts.ts`), run in their own world. */
-	readonly executeJavaScriptInIsolatedWorld = vi.fn(async (_world: number, _scripts: { code: string }[]) => null);
+	readonly executeJavaScriptInIsolatedWorld = vi.fn(
+		async (_world: number, _scripts: { code: string }[]): Promise<unknown> => null,
+	);
 	/** The page-tool calls made so far, as `method(args)` with the prelude cut off. */
 	pageCalls(): string[] {
 		return this.executeJavaScriptInIsolatedWorld.mock.calls.map(
@@ -1032,5 +1035,152 @@ describe("agent browsing on a paired host's tab", () => {
 		// Disposing removes the resize listener cleanly.
 		await ask({ action: "dispose" });
 		expect(win.listenerCount("resize")).toBe(0);
+	});
+});
+
+describe("Preview Memory Saver in the host", () => {
+	const BOUNDS = { x: 0, y: 0, width: 600, height: 400 };
+	const HOUR = 60 * 60_000;
+	const QUIET = { edited: false, frames: false, pictureInPicture: false, pdf: false, audible: false };
+
+	/** The app's saver on a clock and timer the test moves. */
+	function saverRig() {
+		let wall = 0;
+		let timer: { at: number; fn: () => void } | null = null;
+		const saver = new PreviewMemorySaver(new AwakeClock(() => wall), {
+			set: (fn, ms) => {
+				timer = { at: wall + ms, fn };
+				return timer;
+			},
+			clear: handle => {
+				if (timer === handle) timer = null;
+			},
+		});
+		setPreviewMemorySaver(saver);
+		const advance = (ms: number) => {
+			wall += ms;
+			const due = timer;
+			if (due && due.at <= wall) {
+				timer = null;
+				due.fn();
+			}
+		};
+		return { saver, advance };
+	}
+
+	/** Memory Saver can read the page: its page tools answer `facts`, its own DevTools session its history. */
+	function readable(contents: FakeContents, facts: Partial<typeof QUIET> = {}, transitionType = "typed") {
+		contents.executeJavaScriptInIsolatedWorld.mockImplementation(async (_world, [script]) =>
+			script?.code.includes('__momo["memoryFacts"]') ? { ...QUIET, ...facts } : null,
+		);
+		Object.assign(contents, {
+			isDevToolsOpened: () => false,
+			cdp: vi.fn(async (method: string) =>
+				method === "Page.getNavigationHistory"
+					? { currentIndex: 0, entries: [{ url: contents.getURL(), transitionType }] }
+					: {},
+			),
+		});
+	}
+
+	/** A window whose first tab browsed `url` and then went behind a new tab. */
+	async function hiddenPage(url = "https://a.test/") {
+		register();
+		const window = openWindow();
+		await window.ask({ action: "layout", bounds: BOUNDS, visible: true });
+		await window.ask({ action: "load", url });
+		const [first] = window.pages();
+		if (!first) throw new Error("no page");
+		const opened = await window.ask({ action: "newTab" });
+		const tab = opened.tabs[0]?.id;
+		if (!tab) throw new Error("no tab");
+		return { ...window, first, tab };
+	}
+
+	afterEach(() => setPreviewMemorySaver(null));
+
+	it("frees a page hidden for 4 awake hours and loads it again with a note when it is shown", async () => {
+		const { advance } = saverRig();
+		const { ask, pages, first, tab } = await hiddenPage();
+		readable(first);
+		advance(4 * HOUR - 1);
+		await Promise.resolve();
+		expect(first.closed).toBe(false);
+		advance(1);
+		await vi.waitFor(() => expect(first.closed).toBe(true));
+		// The tab stays in the strip with its address; nothing else changed.
+		const kept = await ask({ action: "clearProblems" });
+		expect(kept.tabs.map(entry => entry.id)).toContain(tab);
+		expect(kept.tabs.find(entry => entry.id === tab)?.url).toBe("https://a.test/");
+		const shown = await ask({ action: "selectTab", id: tab });
+		expect(shown.activeTab).toBe(tab);
+		expect(shown.notice).toEqual({ kind: "freed" });
+		const remade = pages().find(contents => contents !== first && contents.loaded.includes("https://a.test/"));
+		expect(remade).toBeDefined();
+	});
+
+	it("wakes a freed page that was shown when the panel opens again", async () => {
+		const { advance } = saverRig();
+		register();
+		const { ask, pages } = openWindow();
+		await ask({ action: "layout", bounds: BOUNDS, visible: true });
+		await ask({ action: "load", url: "https://a.test/" });
+		const [page] = pages();
+		if (!page) throw new Error("no page");
+		readable(page);
+		await ask({ action: "layout", bounds: BOUNDS, visible: false });
+		advance(4 * HOUR);
+		await vi.waitFor(() => expect(page.closed).toBe(true));
+		const shown = await ask({ action: "layout", bounds: BOUNDS, visible: true });
+		expect(shown.notice).toEqual({ kind: "freed" });
+		expect(pages().some(contents => contents !== page && contents.loaded.includes("https://a.test/"))).toBe(true);
+	});
+
+	it.each([
+		["an edit", { edited: true }, "typed"],
+		["child frames", { frames: true }, "typed"],
+		["picture-in-picture", { pictureInPicture: true }, "typed"],
+		["a PDF", { pdf: true }, "typed"],
+		["sound", { audible: true }, "typed"],
+		["a form's result", {}, "form_submit"],
+	])("keeps a hidden page with %s", async (_what, facts, transition) => {
+		const { advance } = saverRig();
+		const { first } = await hiddenPage();
+		readable(first, facts, transition);
+		advance(4 * HOUR);
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(first.closed).toBe(false);
+	});
+
+	it("keeps a page its tools cannot read, one with DevTools or a debugger, and one with a new title", async () => {
+		const unread = saverRig();
+		const quiet = await hiddenPage();
+		unread.advance(4 * HOUR);
+		const devtools = saverRig();
+		const inspected = await hiddenPage();
+		readable(inspected.first);
+		Object.assign(inspected.first, { isDevToolsOpened: () => true });
+		devtools.advance(4 * HOUR);
+		const debugged = saverRig();
+		const attached = await hiddenPage();
+		readable(attached.first);
+		attached.first.debugger.attached = true;
+		debugged.advance(4 * HOUR);
+		const titled = saverRig();
+		const active = await hiddenPage();
+		readable(active.first);
+		// The first title is no change; a later one while it is hidden is the page working in the background.
+		for (const title of ["Inbox", "Inbox (1)"]) {
+			Object.assign(active.first, { getTitle: () => title });
+			active.first.emit("page-title-updated", {}, title);
+		}
+		titled.advance(4 * HOUR);
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect([quiet, inspected, attached, active].map(window => window.first.closed)).toEqual([
+			false,
+			false,
+			false,
+			false,
+		]);
 	});
 });

@@ -74,7 +74,9 @@ export type PreviewNotice =
 	 * The judge model (main/preview/preview-check.ts, only while a native judge answers) looked at the page an agent
 	 * visual just loaded and saw an error message or nothing. A quiet line; the page shows as usual.
 	 */
-	| { kind: "check"; problem: "error" | "blank" };
+	| { kind: "check"; problem: "error" | "blank" }
+	/** Memory Saver freed this tab's page while it was hidden (main/preview/memory-saver.ts); shown again, it loaded again. */
+	| { kind: "freed" };
 /** A main-frame load that has not committed after this long gets the `slow` notice (Orca's stall watchdog: 5 s). */
 export const PREVIEW_LOAD_STALL_MS = 5000;
 /** Responsive frame sizes (CSS px); `fill` uses the whole panel. */

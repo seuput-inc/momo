@@ -28,6 +28,7 @@ import {
 	setupPresencePath,
 	useMachineSetupState,
 } from "../onboarding/MachineSetupView";
+import { AutoCleanupSection } from "./AutoCleanupSection";
 import {
 	CliFailureNotice,
 	CliMethodBadge,
@@ -237,6 +238,7 @@ export function MachineSetupSection() {
 		>
 			{state && <OmpUpdateRows />}
 			<DiskCareRow />
+			<AutoCleanupSection />
 			{state ? (
 				state.items.map(item => <SetupItemRow item={item} key={item.id} windows={state.platform === "win32"} />)
 			) : loadError ? (

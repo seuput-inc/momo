@@ -179,3 +179,70 @@ it("delegates hibernation policy to Rust hibernateEvaluate and marks each evicte
 		reason: "proactiveIdle",
 	});
 });
+
+it("sends the person's idle stop window with the pressure window, null for Never, and again when it changes", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	vi.setSystemTime(0);
+	const GiB = 1024 ** 3;
+	const reading: MemoryReading = { totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" };
+	vi.mocked(readMemory).mockResolvedValue(reading);
+	vi.mocked(watchProcesses).mockResolvedValue({ rows: [], busyParents: [1], quietTrees: [] });
+	vi.mocked(hibernateConfigure).mockImplementation(async policy => ({
+		proactiveQuietMs: policy.proactiveQuietMs ?? null,
+		pressureQuietMs: policy.pressureQuietMs ?? 0,
+		criticalQuietMs: 0,
+		reserveFraction: 0.15,
+		maxResidentTabs: 6,
+		capQuietMs: 0,
+		maxEvictionsNormal: 1,
+		maxEvictionsCritical: 3,
+		cooldownMs: 0,
+	}));
+	const evaluated = Promise.withResolvers<void>();
+	vi.mocked(hibernateEvaluate).mockImplementation(async () => {
+		evaluated.resolve();
+		return { memoryShort: false, residentCount: 0, evict: [], evaluations: [] };
+	});
+	let proactive: number | null = 30 * 60_000;
+	const watch = startMemoryWatch({
+		tabs: () => [],
+		log: vi.fn(),
+		release: vi.fn(),
+		releaseQuietMs: 30_000,
+		proactiveQuietMs: () => proactive,
+	});
+	await evaluated.promise;
+	expect(vi.mocked(hibernateConfigure).mock.calls).toEqual([
+		[{ pressureQuietMs: 30_000, proactiveQuietMs: 30 * 60_000 }],
+	]);
+	// Configured once: the next sample does not send it again.
+	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
+	expect(hibernateConfigure).toHaveBeenCalledTimes(1);
+	// Never: proactive stop off, sent at once (not at the next sample), the pressure window kept.
+	proactive = null;
+	watch.policyChanged();
+	await vi.waitFor(() => expect(hibernateConfigure).toHaveBeenCalledTimes(2));
+	expect(hibernateConfigure).toHaveBeenLastCalledWith({ pressureQuietMs: 30_000, proactiveQuietMs: null });
+	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
+	expect(hibernateConfigure).toHaveBeenCalledTimes(2);
+});
+
+it("asks the core again at the next sample when it did not take the policy", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	vi.setSystemTime(0);
+	const GiB = 1024 ** 3;
+	vi.mocked(readMemory).mockResolvedValue({ totalBytes: 16 * GiB, availableBytes: 8 * GiB, pressure: "normal" });
+	vi.mocked(watchProcesses).mockResolvedValue({ rows: [], busyParents: [1], quietTrees: [] });
+	vi.mocked(hibernateConfigure).mockResolvedValue(null);
+	const evaluated = Promise.withResolvers<void>();
+	vi.mocked(hibernateEvaluate).mockImplementation(async () => {
+		evaluated.resolve();
+		return { memoryShort: false, residentCount: 0, evict: [], evaluations: [] };
+	});
+	startMemoryWatch({ tabs: () => [], log: vi.fn(), release: vi.fn(), proactiveQuietMs: () => 15 * 60_000 });
+	await evaluated.promise;
+	expect(hibernateConfigure).toHaveBeenCalledTimes(1);
+	expect(hibernateConfigure).toHaveBeenLastCalledWith({ proactiveQuietMs: 15 * 60_000 });
+	await vi.advanceTimersByTimeAsync(SAMPLE_MS);
+	expect(hibernateConfigure).toHaveBeenCalledTimes(2);
+});

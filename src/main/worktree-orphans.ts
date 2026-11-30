@@ -6,8 +6,8 @@
  * handlers run where the tab's omp runs). The listing and the removal read the repository again each time; the
  * caller's word is never taken for a state. Nothing here forces: `worktree remove` without `--force`, and the branch
  * with `update-ref -d` against the tip judged landed.
- * `git worktree remove` deletes ignored files without asking, so every removal first runs the caller's `prepare`
- * (disk care's private archive of what no tool makes again, `src/main/disk/`), which may keep the worktree.
+ * `git worktree remove` deletes ignored files without asking, so one holding ignored files no other copy has stays
+ * (the core's `removal_risk`); nothing is saved first. The caller's `prepare` (`guardBeforeRemove`) may keep it too.
  *
  * The core (`native/momo/crates/core/src/git/orphans.rs`) discovers repositories under stock's roots, selects
  * candidates, reads their state and runs the removal's git steps. Main asks stock for its root, resolves that root
@@ -20,13 +20,7 @@
 
 import * as os from "node:os";
 import * as path from "node:path";
-import type {
-	OrphanWorktreeState,
-	RpcOrphanWorktree,
-	RpcOrphanWorktrees,
-	RpcRemoteCopy,
-	RpcSafeRemoval,
-} from "../shared/rpc-types";
+import type { OrphanWorktreeState, RpcOrphanWorktree, RpcOrphanWorktrees, RpcSafeRemoval } from "../shared/rpc-types";
 import { REMOTE_COPY_MS, REMOTE_COPY_ROUNDS } from "./agent-control/branches";
 import { CoreError } from "./core/process";
 import { KeepWorktree } from "./disk/saved-worktrees";
@@ -226,27 +220,6 @@ export async function removeOrphanWorktree(
 	});
 }
 
-/** One worktree the sweep removed (or, in a dry run, would remove), or kept. */
-export interface SweptWorktree {
-	path: string;
-	repo: string;
-	branch: string | null;
-	state: OrphanWorktreeState;
-	squashed?: true;
-	/** Why a removable one was kept after all (its `prepare` or git refused). */
-	reason?: string;
-	/** A removed one's branch copy on origin: deleted once it landed there, or kept and why (disk care logs it). */
-	remote?: RpcRemoteCopy;
-}
-
-export interface SweepReport {
-	root: string;
-	removed: SweptWorktree[];
-	/** Orphans the rule keeps: uncommitted or untracked files, commits nothing else holds, or a `prepare` refusal. */
-	kept: SweptWorktree[];
-	failed: { path: string; error: string }[];
-}
-
 /**
  * Stock's global worktree root (`worktree.base`) and the primary checkouts its `gui-` folders belong to, plus each
  * known project whose own `worktree.base` puts its worktrees in another folder holding `gui-` folders. A folder git
@@ -345,56 +318,4 @@ export async function sweepLeftBehind(
 		}
 	}
 	return swept;
-}
-
-/**
- * Remove every orphaned worktree under stock's worktree root whose work is landed (or never begun), keeping its
- * branch: each repository of `orphanRepositories` listed and removed by `listOrphanWorktrees` / `removeOrphanWorktree`,
- * so in use, dirty, unlanded, locked, the primary checkout and anything outside the repository's own root stay.
- * `prepare` runs before each removal (disk care's archive). `dryRun` removes nothing and reports what would go.
- * `listed`: a listing the caller already read (`listAllOrphans`); it only picks candidates, since each removal reads
- * its worktree again under the repository lock and the removal claim.
- */
-export async function sweepLandedWorktrees(
-	deps: OrphanDeps,
-	options: { dryRun?: boolean; prepare?: BeforeRemove; listed?: OrphanListing } = {},
-): Promise<SweepReport> {
-	const { root, repos } = options.listed ?? (await listAllOrphans(deps));
-	const report: SweepReport = { root, removed: [], kept: [], failed: [] };
-	for (const { repo, worktrees, error: listError } of repos) {
-		if (listError !== undefined) report.failed.push({ path: repo, error: listError });
-		for (const worktree of worktrees) {
-			const swept: SweptWorktree = {
-				path: worktree.path,
-				repo: worktree.repo,
-				branch: worktree.branch,
-				state: worktree.state,
-				...(worktree.squashed ? { squashed: true as const } : {}),
-			};
-			if (!REMOVABLE.includes(worktree.state)) {
-				report.kept.push(swept);
-				continue;
-			}
-			if (options.dryRun) {
-				report.removed.push(swept);
-				continue;
-			}
-			try {
-				const { remote } = await removeOrphanWorktree(repo, worktree.path, deps, {
-					keepBranch: true,
-					prepare: options.prepare,
-				});
-				report.removed.push(remote ? { ...swept, remote } : swept);
-			} catch (error) {
-				if (error instanceof LocalCommandError && error.code === "not_removable")
-					report.kept.push({ ...swept, reason: error.message });
-				else
-					report.failed.push({
-						path: worktree.path,
-						error: error instanceof Error ? error.message : String(error),
-					});
-			}
-		}
-	}
-	return report;
 }

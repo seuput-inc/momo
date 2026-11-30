@@ -1,0 +1,1253 @@
+//! Automatic workspace cleanup: the rules and what they decide (Orca's policy, evaluator and run history,
+//! `src/shared/workspace-cleanup/workspace-cleanup-{policy,evaluation,run}.ts` and
+//! `src/main/workspaces/cleanup/workspace-cleanup-run-history.ts` at d75eb51c, MIT; adapted).
+//!
+//! The rules (Orca's definitions): **merged** (its work is in the base), **unchanged** (no commit of its own, once
+//! `afterDays` passed since its last activity), **inactive** (no activity for `afterDays`), **finished automation run**
+//! (a routine's run made it and ended) and **released orchestration worker** (an agent child that made it was closed
+//! and its work landed). Each project uses the global rules, none (`off`) or its own (`custom`). A match still waits
+//! out `GRACE_MS` since the last activity and every protection; a pinned workspace, the main checkout and a folder
+//! that is no repository are never touched. The decision is always delete or keep: nothing is saved or archived on the
+//! way (the owner's rule, 1 Dec 2026); the removal itself is `removal.rs`, never forced.
+//!
+//! Momo's owner added two points for the upgrade: the first run after it only previews (removes nothing) until the
+//! person has seen what it would remove, and every workspace's last activity counts from no earlier than the upgrade.
+//!
+//! State lives in one file (`<userData>/disk-care/cleanup.json`): the rules, the projects' overrides, the upgrade
+//! time, the preview gate and the newest `RUN_LIMIT` runs.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::cleanup::{self, Blocker, Candidate, Context, Reason, Target};
+use super::tree::write_atomic;
+use crate::git::read::blocking;
+use crate::git::run::Git;
+use crate::run::Runner;
+use crate::server::{Fault, Registry, Reply, Scope};
+
+/// Orca's `WORKSPACE_CLEANUP_RULE_GRACE_MS`: a workspace used within this long stays.
+pub const GRACE_MS: f64 = 60.0 * 60.0 * 1000.0;
+const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
+const MIN_DAYS: u32 = 1;
+const MAX_DAYS: u32 = 3650;
+/// Orca's `WORKSPACE_CLEANUP_REPORT_RUN_LIMIT` and `_ROW_LIMIT`.
+pub const RUN_LIMIT: usize = 20;
+pub const ROW_LIMIT: usize = 200;
+const STATE_VERSION: u32 = 1;
+
+/// Orca's `keepWhen`: `uncommitted` keeps uncommitted and unpushed work; `any-local-files` also keeps ignored files
+/// such as `.env` (Orca's default, and Momo's).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepWhen {
+    Uncommitted,
+    #[default]
+    AnyLocalFiles,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Switch {
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Timed {
+    pub enabled: bool,
+    pub after_days: u32,
+}
+
+/// Orca's `WorkspaceCleanupRules` without the inactive rule's archive action: Momo never archives as part of a
+/// cleanup, so the inactive rule deletes (Orca picks delete too while it cannot archive).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rules {
+    pub merged: Switch,
+    pub unchanged: Timed,
+    pub inactive: Timed,
+    pub automation_runs: Switch,
+    pub orchestration_workers: Switch,
+    pub keep_when: KeepWhen,
+}
+
+impl Default for Rules {
+    /// The owner's defaults (O1, 1 Dec 2026): every rule on but inactive; Orca's thresholds and `keepWhen`.
+    fn default() -> Self {
+        Rules {
+            merged: Switch { enabled: true },
+            unchanged: Timed {
+                enabled: true,
+                after_days: 1,
+            },
+            inactive: Timed {
+                enabled: false,
+                after_days: 30,
+            },
+            automation_runs: Switch { enabled: true },
+            orchestration_workers: Switch { enabled: true },
+            keep_when: KeepWhen::AnyLocalFiles,
+        }
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap_or(&Value::Null)
+}
+
+fn enabled(rule: &Value, fallback: bool) -> bool {
+    field(rule, "enabled").as_bool().unwrap_or(fallback)
+}
+
+fn days(rule: &Value, fallback: u32) -> u32 {
+    match field(rule, "afterDays").as_f64() {
+        Some(days) if days.is_finite() => {
+            // Clamped and rounded as Orca's `normalizeDays`.
+            let clamped = days.round().clamp(f64::from(MIN_DAYS), f64::from(MAX_DAYS));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let whole = clamped as u32;
+            whole
+        }
+        _ => fallback,
+    }
+}
+
+impl Rules {
+    /// Orca's `normalizeWorkspaceCleanupRules`: each field repaired on its own; a missing or invalid one takes its
+    /// default.
+    pub fn normalize(value: &Value) -> Rules {
+        let base = Rules::default();
+        let unchanged = field(value, "unchanged");
+        let inactive = field(value, "inactive");
+        Rules {
+            merged: Switch {
+                enabled: enabled(field(value, "merged"), base.merged.enabled),
+            },
+            unchanged: Timed {
+                enabled: enabled(unchanged, base.unchanged.enabled),
+                after_days: days(unchanged, base.unchanged.after_days),
+            },
+            inactive: Timed {
+                enabled: enabled(inactive, base.inactive.enabled),
+                after_days: days(inactive, base.inactive.after_days),
+            },
+            automation_runs: Switch {
+                enabled: enabled(field(value, "automationRuns"), base.automation_runs.enabled),
+            },
+            orchestration_workers: Switch {
+                enabled: enabled(
+                    field(value, "orchestrationWorkers"),
+                    base.orchestration_workers.enabled,
+                ),
+            },
+            keep_when: serde_json::from_value(field(value, "keepWhen").clone())
+                .unwrap_or(base.keep_when),
+        }
+    }
+
+    fn any_on(&self) -> bool {
+        self.merged.enabled
+            || self.unchanged.enabled
+            || self.inactive.enabled
+            || self.automation_runs.enabled
+            || self.orchestration_workers.enabled
+    }
+}
+
+/// A project's override (Orca's `RepoWorkspaceCleanupPolicy`); absent: the global rules.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ProjectPolicy {
+    Off,
+    Custom { rules: Rules },
+}
+
+/// The rules one workspace runs under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub project_off: bool,
+    pub rules: Rules,
+}
+
+/// Why a workspace goes (Orca's `WorkspaceCleanupRuleReason`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleReason {
+    Merged,
+    Unchanged,
+    Inactive,
+    AutomationRun,
+    OrchestrationWorker,
+}
+
+/// Why it stays (Orca's `WorkspaceCleanupKeepCause`, without the archive causes, plus Momo's four protections).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepCause {
+    NotRemovable,
+    ProjectOff,
+    RulesOff,
+    Pinned,
+    NoRuleMatched,
+    Waiting,
+    RecentlyActive,
+    ActiveWorkspace,
+    AgentRunning,
+    TerminalRunning,
+    TerminalUnknown,
+    UnsavedEditorChanges,
+    UncommittedChanges,
+    UnpushedCommits,
+    IgnoredFiles,
+    GitUnknown,
+    OpenTab,
+    ProcessInside,
+    OperationInProgress,
+    Locked,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub elapsed_days: u32,
+    pub after_days: u32,
+}
+
+/// What the runner does with one workspace now (Orca's `WorkspaceCleanupEvaluation`; Momo has no archive action).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum Verdict {
+    Delete {
+        reason: RuleReason,
+    },
+    #[serde(rename_all = "camelCase")]
+    Keep {
+        cause: KeepCause,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<RuleReason>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        waiting: Option<Waiting>,
+    },
+}
+
+fn keep(cause: KeepCause) -> Verdict {
+    Verdict::Keep {
+        cause,
+        reason: None,
+        waiting: None,
+    }
+}
+
+/// Orca's `PROTECTIONS` in its order, then Momo's four. `ssh-disconnected` is Momo's `host-disconnected`.
+const PROTECTIONS: [(Blocker, KeepCause); 15] = [
+    (Blocker::ActiveWorkspace, KeepCause::ActiveWorkspace),
+    (Blocker::LiveAgent, KeepCause::AgentRunning),
+    (Blocker::RunningTerminal, KeepCause::TerminalRunning),
+    (Blocker::TerminalLivenessUnknown, KeepCause::TerminalUnknown),
+    (Blocker::DirtyEditorBuffer, KeepCause::UnsavedEditorChanges),
+    (Blocker::DirtyFiles, KeepCause::UncommittedChanges),
+    (Blocker::UnpushedCommits, KeepCause::UnpushedCommits),
+    (Blocker::IgnoredFiles, KeepCause::IgnoredFiles),
+    (Blocker::UnknownBase, KeepCause::GitUnknown),
+    (Blocker::GitStatusError, KeepCause::GitUnknown),
+    (Blocker::HostDisconnected, KeepCause::GitUnknown),
+    (Blocker::OpenTab, KeepCause::OpenTab),
+    (Blocker::ProcessInside, KeepCause::ProcessInside),
+    (Blocker::OperationInProgress, KeepCause::OperationInProgress),
+    (Blocker::Locked, KeepCause::Locked),
+];
+
+/// One workspace as the rules see it.
+pub struct Input<'a> {
+    pub reasons: &'a [RuleReason],
+    pub blockers: &'a [Blocker],
+    /// Epoch ms; already floored at the upgrade time.
+    pub last_activity: f64,
+}
+
+enum Match {
+    Reason(RuleReason),
+    Waiting(Waiting),
+}
+
+fn timed(reason: RuleReason, after_days: u32, elapsed: f64) -> Match {
+    if elapsed >= f64::from(after_days) * DAY_MS {
+        Match::Reason(reason)
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let elapsed_days = (elapsed.max(0.0) / DAY_MS).floor() as u32;
+        Match::Waiting(Waiting {
+            elapsed_days,
+            after_days,
+        })
+    }
+}
+
+/// Orca's `evaluateWorkspaceCleanup`, in its order.
+pub fn evaluate(input: &Input, policy: &Resolved, now: f64) -> Verdict {
+    if input
+        .blockers
+        .iter()
+        .any(|blocker| matches!(blocker, Blocker::MainWorktree | Blocker::FolderRepo))
+    {
+        return keep(KeepCause::NotRemovable);
+    }
+    if policy.project_off {
+        return keep(KeepCause::ProjectOff);
+    }
+    let rules = &policy.rules;
+    if !rules.any_on() {
+        return keep(KeepCause::RulesOff);
+    }
+    if input.blockers.contains(&Blocker::Pinned) {
+        return keep(KeepCause::Pinned);
+    }
+    let elapsed = now - input.last_activity;
+    let has = |reason| input.reasons.contains(&reason);
+    let mut matches = Vec::new();
+    if rules.merged.enabled && has(RuleReason::Merged) {
+        matches.push(Match::Reason(RuleReason::Merged));
+    }
+    if rules.automation_runs.enabled && has(RuleReason::AutomationRun) {
+        matches.push(Match::Reason(RuleReason::AutomationRun));
+    }
+    if rules.orchestration_workers.enabled && has(RuleReason::OrchestrationWorker) {
+        matches.push(Match::Reason(RuleReason::OrchestrationWorker));
+    }
+    if rules.unchanged.enabled && has(RuleReason::Unchanged) {
+        matches.push(timed(
+            RuleReason::Unchanged,
+            rules.unchanged.after_days,
+            elapsed,
+        ));
+    }
+    if rules.inactive.enabled {
+        matches.push(timed(
+            RuleReason::Inactive,
+            rules.inactive.after_days,
+            elapsed,
+        ));
+    }
+    let Some(reason) = matches.iter().find_map(|found| match found {
+        Match::Reason(reason) => Some(*reason),
+        Match::Waiting(_) => None,
+    }) else {
+        let closest = matches
+            .iter()
+            .filter_map(|found| match found {
+                Match::Waiting(waiting) => Some(*waiting),
+                Match::Reason(_) => None,
+            })
+            .min_by_key(|waiting| waiting.after_days.saturating_sub(waiting.elapsed_days));
+        return match closest {
+            Some(waiting) => Verdict::Keep {
+                cause: KeepCause::Waiting,
+                reason: None,
+                waiting: Some(waiting),
+            },
+            None => keep(KeepCause::NoRuleMatched),
+        };
+    };
+    if elapsed < GRACE_MS {
+        return Verdict::Keep {
+            cause: KeepCause::RecentlyActive,
+            reason: Some(reason),
+            waiting: None,
+        };
+    }
+    for (blocker, cause) in PROTECTIONS {
+        if blocker == Blocker::IgnoredFiles && rules.keep_when != KeepWhen::AnyLocalFiles {
+            continue;
+        }
+        if input.blockers.contains(&blocker) {
+            return Verdict::Keep {
+                cause,
+                reason: Some(reason),
+                waiting: None,
+            };
+        }
+    }
+    Verdict::Delete { reason }
+}
+
+/// The rule reasons of a scanned workspace: git's (merged, unchanged) and main's (which routine run or closed agent
+/// child made it). A released worker counts once its work landed: its HEAD is in the base, with or without commits.
+pub fn reasons(
+    candidate: &Candidate,
+    automation_run: bool,
+    released_worker: bool,
+) -> Vec<RuleReason> {
+    let mut found = Vec::new();
+    let merged = candidate.reasons.contains(&Reason::Merged);
+    if merged {
+        found.push(RuleReason::Merged);
+    }
+    if candidate.reasons.contains(&Reason::Unchanged) {
+        found.push(RuleReason::Unchanged);
+    }
+    if automation_run {
+        found.push(RuleReason::AutomationRun);
+    }
+    if released_worker && !candidate.reasons.is_empty() {
+        found.push(RuleReason::OrchestrationWorker);
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// State: rules, overrides, the upgrade floor, the preview gate and the run history.
+
+/// One workspace in a run (Orca's `WorkspaceCleanupRunRow`, the fields Momo has).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRow {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// `removed`, `kept`, `failed`, or `would-remove` in a preview.
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RuleReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_cause: Option<KeepCause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_on_recheck: Option<bool>,
+    /// The unmerged branch git kept after the folder went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_kept: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: String,
+    /// `startup`, `hourly`, `settings`, `run-now`.
+    pub trigger: String,
+    pub started_at: u64,
+    pub finished_at: u64,
+    /// Removed nothing on purpose: the first run after the upgrade.
+    #[serde(default)]
+    pub preview: bool,
+    pub counts: BTreeMap<String, u32>,
+    pub freed_bytes: u64,
+    pub rows: Vec<RunRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub version: u32,
+    /// When this Momo first ran with the rules: no workspace's last activity counts from earlier.
+    pub upgrade_at: u64,
+    /// The preview run the person was shown; removal waits until it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_seen: Option<String>,
+    pub rules: Rules,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectPolicy>,
+    /// Newest first, at most `RUN_LIMIT`.
+    #[serde(default)]
+    pub runs: Vec<Run>,
+}
+
+impl State {
+    fn fresh(now: u64) -> State {
+        State {
+            version: STATE_VERSION,
+            upgrade_at: now,
+            preview_seen: None,
+            rules: Rules::default(),
+            projects: BTreeMap::new(),
+            runs: Vec::new(),
+        }
+    }
+
+    /// The rules for a workspace of the repository at `repo`.
+    pub fn resolve(&self, repo: Option<&str>) -> Resolved {
+        match repo.and_then(|repo| self.projects.get(repo)) {
+            Some(ProjectPolicy::Off) => Resolved {
+                project_off: true,
+                rules: self.rules,
+            },
+            Some(ProjectPolicy::Custom { rules }) => Resolved {
+                project_off: false,
+                rules: *rules,
+            },
+            None => Resolved {
+                project_off: false,
+                rules: self.rules,
+            },
+        }
+    }
+
+    /// Removal is allowed: the person saw the first run's preview.
+    pub fn may_remove(&self) -> bool {
+        self.preview_seen.is_some()
+    }
+
+    /// The person saw the preview run `run`: removal may start. Only a preview run the state holds opens the gate.
+    fn seen(&mut self, run: &str) {
+        if self.runs.iter().any(|kept| kept.preview && kept.id == run) {
+            self.preview_seen = Some(run.to_owned());
+        }
+    }
+
+    fn record(&mut self, mut run: Run) {
+        run.rows.truncate(ROW_LIMIT);
+        self.runs.insert(0, run);
+        self.runs.truncate(RUN_LIMIT);
+    }
+}
+
+/// Reads the state; a missing file starts it now (the upgrade). A file that cannot be read is an error, never a reset:
+/// a reset would forget the person's switches and reopen the preview gate.
+pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
+    match std::fs::read(file) {
+        Ok(bytes) => {
+            let value: Value = serde_json::from_slice(&bytes)
+                .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
+            let mut state: State = serde_json::from_value(value.clone())
+                .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
+            state.rules = Rules::normalize(field(&value, "rules"));
+            Ok(state)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let state = State::fresh(now);
+            write_state(file, &state)?;
+            Ok(state)
+        }
+        Err(error) => Err(super::tree::fault(&error, "open", file)),
+    }
+}
+
+fn write_state(file: &Path, state: &State) -> Result<(), Fault> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| super::tree::fault(&error, "mkdir", parent))?;
+    }
+    let bytes =
+        serde_json::to_vec_pretty(state).map_err(|error| Fault::new("io", error.to_string()))?;
+    write_atomic(file, &bytes, 0o600, 0o700, &Scope::detached()).map(|_| ())
+}
+
+/// Read, change and write the state under one lock (the runner and the settings write it).
+fn update<T>(
+    file: &Path,
+    now: u64,
+    change: impl FnOnce(&mut State) -> T,
+) -> Result<(State, T), Fault> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = read_state(file, now)?;
+    let answer = change(&mut state);
+    write_state(file, &state)?;
+    Ok((state, answer))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The plan: every workspace scanned and judged.
+
+/// What main knows that git does not.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Facts {
+    /// Latest session activity per folder (epoch ms).
+    #[serde(default)]
+    pub activity: BTreeMap<String, f64>,
+    /// Worktrees a routine's run made, of runs that ended.
+    #[serde(default)]
+    pub automation_runs: Vec<String>,
+    /// Worktrees of agent children that were closed (released).
+    #[serde(default)]
+    pub released_workers: Vec<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRow {
+    #[serde(flatten)]
+    pub candidate: Candidate,
+    pub rule_reasons: Vec<RuleReason>,
+    pub last_activity_at: f64,
+    pub verdict: Verdict,
+    /// Delete the branch with the folder: only one proved merged.
+    pub delete_branch: bool,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub evaluated_at: u64,
+    /// The first run after the upgrade: show, remove nothing.
+    pub preview: bool,
+    pub rows: Vec<PlanRow>,
+}
+
+fn same(a: &str, b: &str) -> bool {
+    cleanup::holds(a, b) && cleanup::holds(b, a)
+}
+
+/// Epoch ms of the newest of: the HEAD commit, the worktree's git dir (made with it), its HEAD, index and reflog,
+/// and the folder itself. A workspace just made reads as just active.
+async fn git_activity(git: &Git, path: &str) -> f64 {
+    let commit = git
+        .text(path, &["log", "-1", "--format=%ct", "HEAD"])
+        .await
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .map_or(0.0, |seconds| seconds * 1000.0);
+    let dir = super::facts::git_dir(git, path).await.ok();
+    let folder = path.to_owned();
+    let stamps = blocking(move || {
+        let mut newest = 0.0_f64;
+        let mut look = |file: PathBuf| {
+            if let Ok(modified) = std::fs::metadata(&file).and_then(|meta| meta.modified())
+                && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                newest = newest.max(since.as_secs_f64() * 1000.0);
+            }
+        };
+        look(PathBuf::from(&folder));
+        if let Some(dir) = dir {
+            let dir = PathBuf::from(dir);
+            for name in ["", "HEAD", "index", "logs/HEAD"] {
+                look(if name.is_empty() {
+                    dir.clone()
+                } else {
+                    dir.join(name)
+                });
+            }
+        }
+        newest
+    })
+    .await
+    .unwrap_or(0.0);
+    commit.max(stamps)
+}
+
+/// Scans `targets` with `context` and judges each under `state`'s rules at `now`.
+pub async fn plan(
+    git: &Git,
+    state: &State,
+    targets: Vec<Target>,
+    context: &Context,
+    facts: &Facts,
+    now: u64,
+    scope: &Scope,
+) -> Result<Plan, Fault> {
+    let scan = cleanup::scan(git, targets, context, scope).await?;
+    #[allow(clippy::cast_precision_loss)]
+    let (now_ms, floor) = (now as f64, state.upgrade_at as f64);
+    let mut rows = Vec::with_capacity(scan.candidates.len());
+    for candidate in scan.candidates {
+        let path = candidate.target.path.clone();
+        let automation = facts.automation_runs.iter().any(|run| same(run, &path));
+        let worker = facts
+            .released_workers
+            .iter()
+            .any(|worker| same(worker, &path));
+        let rule_reasons = reasons(&candidate, automation, worker);
+        let sessions = facts
+            .activity
+            .iter()
+            .filter(|(folder, _)| same(folder, &path))
+            .map(|(_, at)| *at)
+            .fold(0.0_f64, f64::max);
+        let last_activity_at = if candidate.target.main || candidate.target.repo.is_none() {
+            now_ms
+        } else {
+            git_activity(git, &path).await.max(sessions).max(floor)
+        };
+        let resolved = state.resolve(candidate.target.repo.as_deref());
+        let verdict = evaluate(
+            &Input {
+                reasons: &rule_reasons,
+                blockers: &candidate.blockers,
+                last_activity: last_activity_at,
+            },
+            &resolved,
+            now_ms,
+        );
+        rows.push(PlanRow {
+            delete_branch: candidate.reasons.contains(&Reason::Merged),
+            candidate,
+            rule_reasons,
+            last_activity_at,
+            verdict,
+        });
+    }
+    Ok(Plan {
+        evaluated_at: now,
+        preview: !state.may_remove(),
+        rows,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Requests.
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileParams {
+    file: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyParams {
+    file: String,
+    /// The global rules, as the settings sent them (normalized here).
+    #[serde(default)]
+    rules: Option<Value>,
+    /// One project's override; `policy: null` returns it to the global rules.
+    #[serde(default)]
+    project: Option<ProjectChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectChange {
+    repo: String,
+    #[serde(default)]
+    policy: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanParams {
+    git: Runner,
+    file: String,
+    worktrees: Vec<Target>,
+    #[serde(default)]
+    context: Context,
+    #[serde(default)]
+    facts: Facts,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordParams {
+    file: String,
+    run: Run,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeenParams {
+    file: String,
+    run: String,
+}
+
+fn project_policy(value: &Value) -> Option<ProjectPolicy> {
+    match field(value, "mode").as_str()? {
+        "off" => Some(ProjectPolicy::Off),
+        "custom" => Some(ProjectPolicy::Custom {
+            rules: Rules::normalize(field(value, "rules")),
+        }),
+        _ => None,
+    }
+}
+
+pub(super) fn register(registry: &mut Registry) {
+    registry.add("disk.cleanupState", |call| {
+        Box::pin(async move {
+            let params: FileParams = call.params()?;
+            let now = crate::clock::now_ms();
+            blocking(move || Reply::json(&read_state(Path::new(&params.file), now)?)).await?
+        })
+    });
+    registry.add("disk.cleanupPolicy", |call| {
+        Box::pin(async move {
+            let params: PolicyParams = call.params()?;
+            let now = crate::clock::now_ms();
+            blocking(move || {
+                let (state, ()) = update(Path::new(&params.file), now, |state| {
+                    if let Some(rules) = &params.rules {
+                        state.rules = Rules::normalize(rules);
+                    }
+                    if let Some(change) = &params.project {
+                        match change.policy.as_ref().and_then(project_policy) {
+                            Some(policy) => {
+                                state.projects.insert(change.repo.clone(), policy);
+                            }
+                            None => {
+                                state.projects.remove(&change.repo);
+                            }
+                        }
+                    }
+                })?;
+                Reply::json(&state)
+            })
+            .await?
+        })
+    });
+    registry.add("disk.cleanupPlan", |call| {
+        Box::pin(async move {
+            let params: PlanParams = call.params()?;
+            let git = Git::new(params.git, call.scope.clone());
+            let now = crate::clock::now_ms();
+            let file = PathBuf::from(&params.file);
+            let state = blocking(move || read_state(&file, now)).await??;
+            Reply::json(
+                &plan(
+                    &git,
+                    &state,
+                    params.worktrees,
+                    &params.context,
+                    &params.facts,
+                    now,
+                    &call.scope,
+                )
+                .await?,
+            )
+        })
+    });
+    registry.add("disk.cleanupRecord", |call| {
+        Box::pin(async move {
+            let params: RecordParams = call.params()?;
+            let now = crate::clock::now_ms();
+            blocking(move || {
+                let (state, ()) = update(Path::new(&params.file), now, |state| {
+                    state.record(params.run)
+                })?;
+                Reply::json(&state)
+            })
+            .await?
+        })
+    });
+    registry.add("disk.cleanupPreviewSeen", |call| {
+        Box::pin(async move {
+            let params: SeenParams = call.params()?;
+            let now = crate::clock::now_ms();
+            blocking(move || {
+                let (state, ()) = update(Path::new(&params.file), now, |state| {
+                    state.seen(&params.run)
+                })?;
+                Reply::json(&state)
+            })
+            .await?
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const HOUR: f64 = 60.0 * 60.0 * 1000.0;
+    const NOW: f64 = 1_000.0 * DAY_MS;
+
+    fn global() -> Resolved {
+        Resolved {
+            project_off: false,
+            rules: Rules::default(),
+        }
+    }
+
+    fn judge(
+        reasons: &[RuleReason],
+        blockers: &[Blocker],
+        idle: f64,
+        policy: &Resolved,
+    ) -> Verdict {
+        evaluate(
+            &Input {
+                reasons,
+                blockers,
+                last_activity: NOW - idle,
+            },
+            policy,
+            NOW,
+        )
+    }
+
+    fn kept_for(verdict: Verdict) -> KeepCause {
+        match verdict {
+            Verdict::Keep { cause, .. } => cause,
+            Verdict::Delete { reason } => panic!("deleted for {reason:?}"),
+        }
+    }
+
+    #[test]
+    fn the_owners_defaults_are_every_rule_but_inactive_with_orcas_thresholds() {
+        let rules = Rules::default();
+        assert!(rules.merged.enabled && rules.unchanged.enabled);
+        assert!(rules.automation_runs.enabled && rules.orchestration_workers.enabled);
+        assert!(!rules.inactive.enabled);
+        assert_eq!(
+            (rules.unchanged.after_days, rules.inactive.after_days),
+            (1, 30)
+        );
+        assert_eq!(rules.keep_when, KeepWhen::AnyLocalFiles);
+        // Each field is repaired on its own; days are rounded and clamped to 1..=3650.
+        let repaired = Rules::normalize(&json!({
+            "merged": { "enabled": false },
+            "unchanged": { "enabled": "yes", "afterDays": 0.2 },
+            "inactive": { "enabled": true, "afterDays": 99999 },
+            "keepWhen": "uncommitted",
+        }));
+        assert!(!repaired.merged.enabled);
+        assert!(repaired.unchanged.enabled);
+        assert_eq!(repaired.unchanged.after_days, 1);
+        assert_eq!(repaired.inactive.after_days, 3650);
+        assert_eq!(repaired.keep_when, KeepWhen::Uncommitted);
+        assert!(repaired.automation_runs.enabled);
+    }
+
+    #[test]
+    fn each_rule_matches_by_its_own_definition() {
+        for reason in [
+            RuleReason::Merged,
+            RuleReason::AutomationRun,
+            RuleReason::OrchestrationWorker,
+        ] {
+            assert_eq!(
+                judge(&[reason], &[], 2.0 * HOUR, &global()),
+                Verdict::Delete { reason }
+            );
+        }
+        // Unchanged waits out `afterDays` (1) since the last activity: made 23 hours ago, it stays.
+        assert_eq!(
+            judge(&[RuleReason::Unchanged], &[], 23.0 * HOUR, &global()),
+            Verdict::Keep {
+                cause: KeepCause::Waiting,
+                reason: None,
+                waiting: Some(Waiting {
+                    elapsed_days: 0,
+                    after_days: 1
+                }),
+            }
+        );
+        assert_eq!(
+            judge(&[RuleReason::Unchanged], &[], DAY_MS + 1.0, &global()),
+            Verdict::Delete {
+                reason: RuleReason::Unchanged
+            }
+        );
+        // Inactive is off by default; on, it matches any workspace idle past its days.
+        assert_eq!(
+            kept_for(judge(&[], &[], 40.0 * DAY_MS, &global())),
+            KeepCause::NoRuleMatched
+        );
+        let mut on = global();
+        on.rules.inactive.enabled = true;
+        assert_eq!(
+            judge(&[], &[], 31.0 * DAY_MS, &on),
+            Verdict::Delete {
+                reason: RuleReason::Inactive
+            }
+        );
+        // A rule switched off matches nothing.
+        let mut off = global();
+        off.rules.merged.enabled = false;
+        assert_eq!(
+            kept_for(judge(&[RuleReason::Merged], &[], DAY_MS, &off)),
+            KeepCause::NoRuleMatched
+        );
+    }
+
+    #[test]
+    fn a_workspace_used_or_made_within_the_hour_stays_whatever_matched() {
+        assert_eq!(
+            judge(&[RuleReason::Merged], &[], 60.0 * 1000.0, &global()),
+            Verdict::Keep {
+                cause: KeepCause::RecentlyActive,
+                reason: Some(RuleReason::Merged),
+                waiting: None
+            }
+        );
+    }
+
+    #[test]
+    fn each_protection_keeps_a_matched_workspace_by_its_own_cause() {
+        for (blocker, cause) in PROTECTIONS {
+            assert_eq!(
+                judge(&[RuleReason::Merged], &[blocker], DAY_MS, &global()),
+                Verdict::Keep {
+                    cause,
+                    reason: Some(RuleReason::Merged),
+                    waiting: None
+                },
+                "{blocker:?}"
+            );
+        }
+        for blocker in [Blocker::MainWorktree, Blocker::FolderRepo] {
+            assert_eq!(
+                kept_for(judge(&[RuleReason::Merged], &[blocker], DAY_MS, &global())),
+                KeepCause::NotRemovable
+            );
+        }
+        assert_eq!(
+            kept_for(judge(
+                &[RuleReason::Merged],
+                &[Blocker::Pinned],
+                DAY_MS,
+                &global()
+            )),
+            KeepCause::Pinned
+        );
+        // `keepWhen: uncommitted` lets ignored files go; uncommitted work still keeps it.
+        let mut lenient = global();
+        lenient.rules.keep_when = KeepWhen::Uncommitted;
+        assert_eq!(
+            judge(
+                &[RuleReason::Merged],
+                &[Blocker::IgnoredFiles],
+                DAY_MS,
+                &lenient
+            ),
+            Verdict::Delete {
+                reason: RuleReason::Merged
+            }
+        );
+        assert_eq!(
+            kept_for(judge(
+                &[RuleReason::Merged],
+                &[Blocker::DirtyFiles],
+                DAY_MS,
+                &lenient
+            )),
+            KeepCause::UncommittedChanges
+        );
+    }
+
+    #[test]
+    fn a_project_overrides_the_global_rules_off_or_with_its_own() {
+        let mut state = State::fresh(0);
+        let mut custom = Rules::default();
+        custom.merged.enabled = false;
+        state.projects.insert("/r/off".into(), ProjectPolicy::Off);
+        state
+            .projects
+            .insert("/r/custom".into(), ProjectPolicy::Custom { rules: custom });
+        let merged = [RuleReason::Merged];
+        assert_eq!(
+            kept_for(judge(&merged, &[], DAY_MS, &state.resolve(Some("/r/off")))),
+            KeepCause::ProjectOff
+        );
+        assert_eq!(
+            kept_for(judge(
+                &merged,
+                &[],
+                DAY_MS,
+                &state.resolve(Some("/r/custom"))
+            )),
+            KeepCause::NoRuleMatched
+        );
+        assert_eq!(
+            judge(&merged, &[], DAY_MS, &state.resolve(Some("/r/other"))),
+            Verdict::Delete {
+                reason: RuleReason::Merged
+            }
+        );
+        let mut none = Rules::default();
+        none.merged.enabled = false;
+        none.unchanged.enabled = false;
+        none.automation_runs.enabled = false;
+        none.orchestration_workers.enabled = false;
+        let rules_off = Resolved {
+            project_off: false,
+            rules: none,
+        };
+        assert_eq!(
+            kept_for(judge(&merged, &[], DAY_MS, &rules_off)),
+            KeepCause::RulesOff
+        );
+        assert_eq!(
+            project_policy(
+                &json!({ "mode": "custom", "rules": { "merged": { "enabled": false } } })
+            ),
+            Some(ProjectPolicy::Custom { rules: custom })
+        );
+        assert_eq!(project_policy(&json!({ "mode": "nonsense" })), None);
+    }
+
+    #[test]
+    fn a_released_worker_counts_once_its_work_landed() {
+        let candidate = |reasons: Vec<Reason>| Candidate {
+            target: Target {
+                path: "/wt".into(),
+                repo: Some("/r".into()),
+                repo_name: None,
+                branch: Some("omp/agent/x".into()),
+                main: false,
+            },
+            reasons,
+            blockers: Vec::new(),
+            removable: true,
+            dirty_file_count: 0,
+            unpushed_count: None,
+            at_risk_files: Vec::new(),
+            at_risk_count: 0,
+            processes_known: true,
+        };
+        assert_eq!(
+            reasons(&candidate(Vec::new()), false, true),
+            Vec::<RuleReason>::new()
+        );
+        assert_eq!(
+            reasons(&candidate(vec![Reason::Unchanged]), true, true),
+            vec![
+                RuleReason::Unchanged,
+                RuleReason::AutomationRun,
+                RuleReason::OrchestrationWorker
+            ]
+        );
+    }
+
+    fn run(id: &str, preview: bool) -> Run {
+        Run {
+            id: id.into(),
+            trigger: "startup".into(),
+            started_at: 1,
+            finished_at: 2,
+            preview,
+            counts: BTreeMap::new(),
+            freed_bytes: 0,
+            rows: Vec::new(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn the_state_starts_at_the_upgrade_previews_first_and_keeps_twenty_runs() {
+        let dir = temp("state");
+        let file = dir.join("disk-care").join("cleanup.json");
+        let first = read_state(&file, 5_000).unwrap();
+        assert_eq!(first.upgrade_at, 5_000);
+        assert!(!first.may_remove());
+        // Read again later: the upgrade time does not move.
+        assert_eq!(read_state(&file, 9_000).unwrap().upgrade_at, 5_000);
+        update(&file, 9_000, |state| state.record(run("p1", true))).unwrap();
+        // Only a preview the state holds opens the gate.
+        let (state, ()) = update(&file, 9_000, |state| state.seen("nope")).unwrap();
+        assert!(!state.may_remove());
+        let (state, ()) = update(&file, 9_000, |state| {
+            state.seen("p1");
+            for n in 0..25 {
+                state.record(run(&format!("r{n}"), false));
+            }
+        })
+        .unwrap();
+        assert!(state.may_remove());
+        assert_eq!(state.runs.len(), RUN_LIMIT);
+        assert_eq!(state.runs[0].id, "r24");
+        // A file that cannot be read is an error, never a silent reset of the switches and the gate.
+        std::fs::write(&file, b"{").unwrap();
+        assert!(read_state(&file, 9_000).is_err());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("momo-rules-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        super::super::removal::tests::real(&root)
+    }
+
+    fn git_run(dir: &Path, args: &[&str]) {
+        super::super::removal::tests::run(dir, args);
+    }
+
+    #[tokio::test]
+    async fn plans_a_real_repository_preview_first_and_floors_activity_at_the_upgrade() {
+        let root = temp("plan");
+        let (repo, merged) =
+            super::super::removal::tests::repo_with(&root, "merged", "omp/agent/merged");
+        std::fs::write(merged.join("done.txt"), "done\n").unwrap();
+        git_run(&merged, &["add", "done.txt"]);
+        git_run(&merged, &["commit", "-q", "-m", "done"]);
+        git_run(&repo, &["merge", "-q", "--ff-only", "omp/agent/merged"]);
+        let file = root.join("cleanup.json");
+        let git = crate::git::run::tests::git();
+        let targets = vec![
+            Target {
+                path: repo.to_string_lossy().into_owned(),
+                repo: Some(repo.to_string_lossy().into_owned()),
+                repo_name: None,
+                branch: Some("main".into()),
+                main: true,
+            },
+            Target {
+                path: merged.to_string_lossy().into_owned(),
+                repo: Some(repo.to_string_lossy().into_owned()),
+                repo_name: None,
+                branch: Some("omp/agent/merged".into()),
+                main: false,
+            },
+        ];
+        let context = Context {
+            terminals_known: true,
+            ..Context::default()
+        };
+        // Upgraded two days ago, the workspace made just now: the upgrade floor is older, its own activity wins.
+        let now = crate::clock::now_ms();
+        let upgraded = now - 2 * 86_400_000;
+        let state = read_state(&file, upgraded).unwrap();
+        let plan_now = plan(
+            &git,
+            &state,
+            targets.clone(),
+            &context,
+            &Facts::default(),
+            now,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert!(plan_now.preview);
+        assert_eq!(
+            plan_now.rows[0].verdict,
+            Verdict::Keep {
+                cause: KeepCause::NotRemovable,
+                reason: None,
+                waiting: None
+            }
+        );
+        assert_eq!(
+            plan_now.rows[1].verdict,
+            Verdict::Keep {
+                cause: KeepCause::RecentlyActive,
+                reason: Some(RuleReason::Merged),
+                waiting: None
+            }
+        );
+        assert!(plan_now.rows[1].delete_branch);
+        // Three hours on, it matches; activity never counts from before the upgrade.
+        let later = now + 3 * 3_600_000;
+        let plan_later = plan(
+            &git,
+            &state,
+            targets,
+            &context,
+            &Facts::default(),
+            later,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            plan_later.rows[1].verdict,
+            Verdict::Delete {
+                reason: RuleReason::Merged
+            }
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let floor = upgraded as f64;
+        assert!(plan_later.rows[1].last_activity_at >= floor);
+    }
+}
