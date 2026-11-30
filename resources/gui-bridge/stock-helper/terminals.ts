@@ -114,13 +114,18 @@ export const methods: HelperMethods = {
 			/** The tab's session file ("" for none), which keeps its terminals across a restart. */
 			session?: string;
 		};
+		const service = await terminals();
+		// A split starts where the shell it was split from is now (T01); else in the tab's folder.
+		const folder =
+			operation.action === "create" && operation.from
+				? await service.splitFolder(owner, operation.from, existsSync)
+				: null;
 		// A program main chose (a saved SSH host's `ssh`) runs in the PTY in place of a shell.
 		const options = ptyOptions(
-			cwd,
+			folder ?? cwd,
 			env,
 			operation.action === "create" && operation.program ? operation.program : shell,
 		);
-		const service = await terminals();
 		// A web viewer's long poll holds here, in the worker, until the PTY writes (never a timer loop in main).
 		if (operation.action === "list" && operation.waitMs) await service.wait(owner, operation);
 		const busy = operation.action === "busy" ? await service.busy(owner, operation.id) : null;

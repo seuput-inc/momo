@@ -83,6 +83,12 @@ export type TerminalOperation =
 			ssh?: SshTarget;
 			title?: string;
 			program?: { path: string; args: string[] };
+			/**
+			 * A split: the terminal it was split from (T01). The worker that owns that PTY starts the new shell in the
+			 * folder that shell is in now; an ended shell, another owner's terminal, a folder that is gone or an OS that
+			 * cannot say leave the tab's folder.
+			 */
+			from?: string;
 	  }
 	| { action: "write"; id: string; data: string }
 	| { action: "resize"; id: string; cols: number; rows: number }

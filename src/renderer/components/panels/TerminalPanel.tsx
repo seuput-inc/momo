@@ -942,7 +942,13 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	const add = async (
 		shell?: string,
 		split?: SplitDirection,
-		extra: { ssh?: SshTarget; title?: string; input?: string | ((row: TerminalSnapshot) => string) } = {},
+		extra: {
+			ssh?: SshTarget;
+			title?: string;
+			input?: string | ((row: TerminalSnapshot) => string);
+			/** The terminal a split comes from: the new shell starts in that shell's folder (T01). */
+			from?: string;
+		} = {},
 	) => {
 		const preferred =
 			extra.ssh || shell ? shell : await window.omp.prefs.get(TERMINAL_SHELL_PREF).catch(() => undefined);
@@ -953,6 +959,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 			...(typeof preferred === "string" && preferred ? { shell: preferred } : {}),
 			...(extra.ssh ? { ssh: extra.ssh, title: extra.ssh.name } : {}),
 			...(extra.title ? { title: extra.title } : {}),
+			...(extra.from ? { from: extra.from } : {}),
 		});
 		const row = result?.at(-1);
 		const created = row?.id;
@@ -1155,13 +1162,13 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 								id: "split-right",
 								label: t("panel.terminal.splitRight"),
 								icon: Columns2,
-								onSelect: () => void add(undefined, "right"),
+								onSelect: () => void add(undefined, "right", { from: id }),
 							},
 							{
 								id: "split-down",
 								label: t("panel.terminal.splitDown"),
 								icon: Rows2,
-								onSelect: () => void add(undefined, "down"),
+								onSelect: () => void add(undefined, "down", { from: id }),
 							},
 						]),
 			],

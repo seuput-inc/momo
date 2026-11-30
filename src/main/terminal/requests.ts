@@ -29,8 +29,9 @@ export function validTerminalOperation(value: TerminalOperation): boolean {
 	}
 	if (value.action !== "create" && typeof value.id !== "string") return false;
 	if (value.action === "create") {
-		const { shell, title, ssh, program } = value;
+		const { shell, title, ssh, program, from } = value;
 		if (shell !== undefined && typeof shell !== "string") return false;
+		if (from !== undefined && (typeof from !== "string" || from.length === 0 || from.length > 200)) return false;
 		if (title !== undefined && (typeof title !== "string" || title.length > 200)) return false;
 		if (ssh !== undefined && (typeof ssh !== "object" || ssh === null)) return false;
 		if (

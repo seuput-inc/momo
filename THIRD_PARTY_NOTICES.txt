@@ -6664,6 +6664,39 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 
 ------------------------------------------------------------------------------
 
+Terminal code adapted from Orca (https://github.com/stablyai/orca,
+commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
+(license text: LICENSES/MIT-orca.txt):
+
+- the split folder of resources/gui-bridge/stock-helper/terminal-service.ts (`splitFolder`) and
+  src/main/terminal/split-cwd.test.ts, from src/renderer/src/components/terminal-pane/layout/split/
+  resolve-split-cwd.ts and terminal-pane-split-with-inherited-cwd.ts (a split starts in the folder
+  the shell it came from is in, read where that shell runs, else the tab's folder)
+
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
 Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,
 src/renderer/public/icons/)
 Copyright 2026 SeuPut. Original work. The files are licensed under the Apache License 2.0
