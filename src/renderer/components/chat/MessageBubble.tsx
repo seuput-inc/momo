@@ -14,7 +14,7 @@ import { useShellInput } from "../../hooks/use-shell-mode";
 import { AnsiText, hasAnsi } from "../../lib/ansi";
 import { compactionDoneKey, compactionTook } from "../../lib/compaction-action";
 import { handToComposer } from "../../lib/composer-handoff";
-import { basename, cx, extractResultImage, formatClock, formatDuration, uiLocale } from "../../lib/format";
+import { basename, cx, extractResultImage, formatDuration, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { forkSessionFromMessageInNewTab, isRenderableMessageText } from "../../lib/messages";
@@ -54,6 +54,7 @@ import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles, ReplyFiles } from "./ReplyFiles";
 import { isRestartNote, RestartNote } from "./RestartNote";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
+import { MessageTimestamp } from "./rows/MessageTimestamp";
 import { TodoReminderNote } from "./TodoReminderNote";
 import { TurnErrorNotice } from "./TurnErrorNotice";
 import { parseTodoReminder } from "./todo-reminder";
@@ -448,7 +449,7 @@ function MessageActions({
 	onQuote?: () => void;
 	onBranch?: () => void;
 	branchDisabled: boolean;
-	timestamp: string;
+	timestamp: number | string | undefined;
 	clockRepeats: boolean;
 }) {
 	const t = useT();
@@ -496,7 +497,7 @@ function MessageActions({
 	return (
 		// select-none: a selection through the turn copies the message, never its clock.
 		<div className={cx("omp-message-actions", className)}>
-			{timestamp && <time data-clock-repeats={clockRepeats || undefined}>{timestamp}</time>}
+			<MessageTimestamp repeats={clockRepeats} value={timestamp} />
 			<div
 				aria-label={t("chat.transcript.label")}
 				className="omp-message-actions-tray"
@@ -654,7 +655,7 @@ export const MessageBubble = memo(function MessageBubble({
 	// no "Stopped", no error.
 	const silentAbort = isAssistant && isSilentAbort(message);
 	const stopped = isAssistant && !silentAbort && message.stopReason === "aborted";
-	const timestamp = formatClock(message.timestamp);
+	const timestamp = message.timestamp;
 	// User delegations (`^provider/model`, persisted as <model …/> tags) render
 	// as atomic chips; the raw tags/selectors are stripped from the body text.
 	// Computed inline (no hook) because this component early-returns above.

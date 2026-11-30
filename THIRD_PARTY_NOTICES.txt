@@ -6793,6 +6793,9 @@ of the one before it):
 - src/renderer/components/tools/ToolCard.tsx (the step row) and tools/renderers/ReadGroupCard.tsx, from src/renderer/src/components/native-chat/tools/lines/NativeChatToolLine.tsx
 - src/renderer/components/tools/renderers/ToolTextPreview.tsx, from src/renderer/src/components/native-chat/tools/lines/NativeChatToolOutput.tsx
 - src/renderer/lib/diff.tsx (the chat variant of DiffView), from src/renderer/src/components/native-chat/tools/diffs/NativeChatDiffCard.tsx, NativeChatDiffView.tsx
+- src/renderer/components/chat/rows/MessageTimestamp.tsx, from src/renderer/src/components/native-chat/messages/rows/NativeChatMessageTimestamp.tsx
+- src/shared/chat/message-time.ts and message-time.test.ts, from src/shared/native-chat/transcript/messages/native-chat-message-time.ts, native-chat-message-time.test.ts
+- the user turn's layout in src/renderer/styles/components.css (.omp-user-turn, .omp-message-actions), from src/renderer/src/components/native-chat/messages/rows/NativeChatUserMessageRow.tsx
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes
 and associated documentation files (the "Software"), to deal in the Software without

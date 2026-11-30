@@ -1198,11 +1198,10 @@
    as tall as the reserve the turn used to keep (its buttons overhang into the bottom padding), so a wide bubble costs
    what it did and a short one gives the reserve back. Its top padding is the turn boundary. */
 .omp-transcript-editorial .omp-user-turn {
-	flex-direction: row-reverse;
-	flex-wrap: wrap;
-	justify-content: flex-start;
+	/* Orca's user row (NativeChatUserMessageRow): the bubble, then its copy, time and actions on a line under it. */
+	flex-direction: column;
 	align-items: flex-end;
-	gap: var(--sc-space-0-5) var(--sc-space-1);
+	gap: var(--sc-space-0-5);
 	padding: var(--omp-turn-gap) var(--omp-editorial-edge) var(--omp-prompt-gap) var(--omp-editorial-inset) !important;
 }
 
@@ -1291,14 +1290,6 @@
 	max-width: min(80%, 40rem);
 }
 
-/* A turn under a mouse lifts by a faint wash (Orca's transcript row hover), so the eye keeps its place while a reply
-   streams; a finger has no hover and sees none. */
-@media (hover: hover) {
-	.omp-transcript-editorial :is(.omp-assistant-turn, .omp-user-turn):hover {
-		background: color-mix(in srgb, var(--sc-text) 2%, transparent);
-	}
-}
-
 .omp-transcript-editorial .omp-user-bubble .markdown-body {
 	font-size: var(--omp-chat-font-size, inherit);
 	line-height: var(--sc-leading-normal);
@@ -1311,11 +1302,7 @@
 
 .omp-transcript-editorial .omp-user-actions {
 	flex-shrink: 0;
-	align-items: flex-start;
-	height: max(
-		0px,
-		calc(max(var(--omp-prompt-gap), var(--omp-actions-reserve)) - var(--omp-prompt-gap) - var(--sc-space-0-5))
-	);
+	justify-content: flex-end;
 }
 
 .omp-message-actions {
@@ -1463,34 +1450,27 @@ html[data-input="touch"] .omp-message-actions-tray {
 	background: color-mix(in srgb, var(--sc-bg) 78%, var(--sc-code-bg));
 }
 
-.omp-message-actions > time {
+.omp-message-actions time {
 	padding-inline: var(--sc-space-1);
+	border-radius: var(--sc-radius-md);
 	color: var(--sc-text-subtle);
 	font-size: var(--sc-font-xs);
 	font-variant-numeric: tabular-nums;
-	opacity: 0.78;
-	transition: opacity var(--sc-duration-fast) var(--sc-ease-standard);
+	white-space: nowrap;
 }
 
-.omp-transcript-editorial .group:hover > .omp-message-actions > time,
-.omp-transcript-editorial .group:hover > * > .omp-message-actions > time,
-.omp-transcript-editorial .group:focus-within > .omp-message-actions > time,
-.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > time {
-	opacity: 1;
-}
-
-/* The buttons, and a clock that repeats the message before it (MessageBubble `clockRepeats`), show on hover, on focus
-   and, under a finger, on a tap (sticky :hover); a new minute's clock always shows. */
-.omp-transcript-editorial .omp-message-actions > :not(time:not([data-clock-repeats])) {
+/* Orca's message meta: the time and the buttons show on hover, on focus and, under a finger, on a tap (sticky
+   :hover), so a sent message's meta takes no attention and Find skips it. */
+.omp-transcript-editorial .omp-message-actions > * {
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity var(--sc-duration-fast) var(--sc-ease-standard);
 }
 
-.omp-transcript-editorial .group:hover > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:hover > * > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:focus-within > .omp-message-actions > :not(time:not([data-clock-repeats])),
-.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > :not(time:not([data-clock-repeats])) {
+.omp-transcript-editorial .group:hover > .omp-message-actions > *,
+.omp-transcript-editorial .group:hover > * > .omp-message-actions > *,
+.omp-transcript-editorial .group:focus-within > .omp-message-actions > *,
+.omp-transcript-editorial .group:focus-within > * > .omp-message-actions > * {
 	opacity: 1;
 	pointer-events: auto;
 }
