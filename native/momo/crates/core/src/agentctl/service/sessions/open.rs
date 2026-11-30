@@ -507,6 +507,10 @@ impl AgentControl {
                     .ok_or_else(|| {
                         Fail::Tool("No open item with that address on this board.".into())
                     })?;
+                // A predecessor not done holds the start (Orca's task-store `pending` until every dep completed).
+                if let Some(why) = crate::agentctl::service::work::waits_for(&store, item) {
+                    return fail(why);
+                }
                 let current = item.work.as_ref();
                 if let Some((incoming, _)) = &request
                     && current.is_some_and(|w| {

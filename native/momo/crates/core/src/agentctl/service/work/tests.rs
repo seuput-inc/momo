@@ -5,6 +5,7 @@
 
 mod bot_flow;
 mod bot_memory;
+mod wave2;
 mod bot_provenance;
 #[cfg(target_os = "linux")]
 mod item_cost;

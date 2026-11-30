@@ -39,6 +39,7 @@ mod tests;
 mod watch;
 
 pub use app::{ServicePorts, command_timeout};
+pub(crate) use items::waits_for;
 
 use serde_json::json;
 

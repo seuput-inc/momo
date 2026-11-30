@@ -862,7 +862,7 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 		label: "Bot item",
 		description:
 			"Manage a bot's items in its chat. A worker can only confirm its own board-issued assignment with claim {item: immutable id, generation}.\n" +
-			"Items are what a bot works on for its owner and what it needs from them, numbered per bot; the owner sees them on the Bots page. add {title, description?, done_means?, status?} (status planned by default); set {item, …}: status (planned, working, waiting, needs_you, done, canceled), title, description, ask with options and recommended (a question only the owner can answer: the item waits on them, and their answer arrives here as a message that starts a turn), or asks (up to 5 questions at once, each with its options; ask is then the words around them), wait and until (what it waits on outside you and the owner), snooze_until (hidden until then; \"\" wakes it); comment {item, text}; done {item, note?} and cancel {item, note?} close it (a line goes into memory/journal/YYYY-MM.md in the bot's folder); link {item, url | file | session | pr}; list {status?} (open ones by default); show {item}. item is its number or id. The owner's changes reach you as notes, once each. See skill://momo/references/bots.md.",
+			'Items are what a bot works on for its owner and what it needs from them, numbered per bot; the owner sees them on the Bots page. add {title, description?, done_means?, status?} (status planned by default); set {item, …}: status (planned, working, waiting, needs_you, done, canceled), title, description, ask with options and recommended (a question only the owner can answer: the item waits on them, and their answer arrives here as a message that starts a turn), or asks (up to 5 questions at once, each with its options; ask is then the words around them), wait and until (what it waits on outside you and the owner), snooze_until (hidden until then; "" wakes it), after (another item of this bot that must be done before this one\'s session starts; "" clears it; add takes it too); comment {item, text}; done {item, note?} and cancel {item, note?} close it (a line goes into memory/journal/YYYY-MM.md in the bot\'s folder); link {item, url | file | session | pr}; list {status?} (open ones by default); show {item}. item is its number or id. The owner\'s changes reach you as notes, once each. See skill://momo/references/bots.md.',
 		parameters: {
 			type: "object",
 			properties: {
@@ -919,6 +919,11 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 				},
 				until: { type: "string", description: "set, with wait: until when (ISO 8601), if known." },
 				snooze_until: { type: "string", description: 'set: hide it until then (ISO 8601); "" wakes it.' },
+				after: {
+					type: "string",
+					description:
+						'add, set: the item (number or id) of this bot that must be done first; momo_session_open for this one is refused until it is, and its chat hears when it can start. "" clears it.',
+				},
 				text: { type: "string", maxLength: ITEM_TEXT_MAX, description: "comment: what to add." },
 				note: {
 					type: "string",
@@ -1431,6 +1436,7 @@ export const ARGS = {
 			wait: z.string().trim().min(1).max(ITEM_TEXT_MAX).optional(),
 			until: isoTime.optional(),
 			snooze_until: z.union([z.literal(""), isoTime]).optional(),
+			after: z.string().trim().max(200).optional(),
 			text: z.string().trim().min(1).max(ITEM_TEXT_MAX).optional(),
 			note: z.string().max(ITEM_TEXT_MAX).optional(),
 			url: z.string().trim().min(1).max(4096).optional(),

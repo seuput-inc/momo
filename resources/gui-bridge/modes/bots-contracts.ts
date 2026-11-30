@@ -52,6 +52,8 @@ export const BOT_NOTE_TYPE = "momo.bot-note";
 export const BOT_SECTION_ID = "momo-bot";
 /** Who the bot is, written by the bot itself in its folder on its first run. */
 export const SOUL_FILE = "SOUL.md";
+/** What the bot keeps as facts, one per line; its first lines come with its turns (`botNote`). */
+export const MEMORY_FILE = "MEMORY.md";
 /** The most of `SOUL.md` the section carries (UTF-16 units; the core's renderer reads the same number). */
 export const SOUL_MAX: number = SECTION.soulMax;
 /** Every this many turns the owner typed, the note reminds the bot to put open questions on items (Orca's every 5th). */

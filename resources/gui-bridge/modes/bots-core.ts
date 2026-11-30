@@ -158,18 +158,82 @@ export function ownerPrompt(prompt: string): boolean {
 	);
 }
 
-/** The digest of the newest note this branch holds since its last compaction (the model no longer sees older ones). */
-function latestDigest(branch: readonly unknown[]): string | undefined {
-	let digest: string | undefined;
+/** The newest note's details this branch holds since its last compaction (the model no longer sees older ones). */
+function latestNote(branch: readonly unknown[]): { digest?: string; memory?: string } {
+	let note: { digest?: string; memory?: string } = {};
 	for (const entry of branch) {
 		const type = field(entry, "type");
-		if (type === "compaction") digest = undefined;
+		if (type === "compaction") note = {};
 		else if (type === "custom_message" && field(entry, "customType") === BOT_NOTE_TYPE) {
-			const kept = field(field(entry, "details"), "digest");
-			digest = typeof kept === "string" ? kept : undefined;
+			const details = field(entry, "details");
+			const digest = field(details, "digest");
+			const memory = field(details, "memory");
+			note = {
+				...(typeof digest === "string" ? { digest } : {}),
+				...(typeof memory === "string"
+					? { memory }
+					: typeof note.memory === "string"
+						? { memory: note.memory }
+						: {}),
+			};
 		}
 	}
-	return digest;
+	return note;
+}
+
+/** Text between markers it cannot close: one `<`/`>` longer than its longest run of `>` (Orca's `fenceQuotedText`). */
+export function fenceQuoted(text: string): string {
+	let longest = 0;
+	let run = 0;
+	for (const char of text) {
+		run = char === ">" ? run + 1 : 0;
+		longest = Math.max(longest, run);
+	}
+	const length = Math.max(3, longest + 1);
+	return ["<".repeat(length), text, ">".repeat(length)].join("\n");
+}
+
+/** MEMORY.md as a chat loads it: its first `memoryCap` lines, and how many more stay on disk (Orca's index cap). */
+export function loadedMemory(memory: string | null): string {
+	const lines = (memory ?? "").trimEnd().split(/\r?\n/);
+	if (lines.length === 1 && lines[0] === "") return "";
+	const omitted = lines.length - SECTION.memoryCap;
+	return omitted > 0
+		? [...lines.slice(0, SECTION.memoryCap), fillSection(SECTION.memoryMore, { count: String(omitted) })].join("\n")
+		: lines.join("\n");
+}
+
+/** The loaded MEMORY.md under Momo's label, fenced (Orca's `quotedBotMemory`). */
+export function quotedMemory(loaded: string): string {
+	return `${SECTION.memoryLabel}\n${fenceQuoted(loaded || "(empty)")}`;
+}
+
+const listLine = (line: string): boolean => /^\s*[-*+]\s+\S/.test(line);
+
+/**
+ * What the bot is told of MEMORY.md this turn (Orca's `botMemoryUpdateText`): the whole loaded file first (a fresh
+ * branch, after a compaction), then only when it changed since the branch last told it: its added and removed list
+ * lines when only those changed and they are fewer than the file's, else the file again. Null when nothing changed.
+ */
+export function memoryUpdate(held: string | undefined, loaded: string): string | null {
+	if (held === loaded) return null;
+	if (held === undefined) return quotedMemory(loaded);
+	const before = held.split("\n");
+	const after = loaded.split("\n");
+	const left = new Map<string, number>();
+	for (const line of before) left.set(line, (left.get(line) ?? 0) + 1);
+	const added: string[] = [];
+	for (const line of after) {
+		const count = left.get(line) ?? 0;
+		if (count > 0) left.set(line, count - 1);
+		else added.push(line);
+	}
+	const removed = [...left].flatMap(([line, count]) => Array.from({ length: count }, () => line));
+	const facts = [...added, ...removed].every(line => listLine(line) || line.trim() === "");
+	if (!facts || added.length + removed.length > after.length)
+		return `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
+	const block = (label: string, lines: string[]) => (lines.length ? [`${label}:`, fenceQuoted(lines.join("\n"))] : []);
+	return [SECTION.memoryChange, ...block("Added", added), ...block("Removed", removed)].join("\n");
 }
 
 /** How many turns the owner typed on this branch before this one. */
@@ -293,18 +357,29 @@ export function chatFacts(branch: readonly unknown[], kickoff: string | undefine
 export const OWNER_REMINDER = "Put any question still waiting for the owner on an item (momo_item set with ask).";
 
 /**
- * The note this turn starts with, or null: the digest when it differs from the newest one the model holds, and on
- * every `OWNER_REMINDER_EVERY`th turn the owner typed the reminder to put open questions on items.
+ * The note this turn starts with, or null: the digest when it differs from the newest one the model holds, MEMORY.md
+ * (`memory`, the file now; undefined when not read) when the branch does not hold this text of it (Orca's memory in
+ * the launch preamble, then its turn update), and on every `OWNER_REMINDER_EVERY`th turn the owner typed the reminder
+ * to put open questions on items. `memory` in the details is the loaded text the branch now holds.
  */
 export function botNote(
 	context: BotContext,
 	branch: readonly unknown[],
 	prompt: string,
-): { content: string; digest: string } | null {
+	memory?: string | null,
+): { content: string; digest: string; memory?: string } | null {
 	const digest = botDigest(context);
-	const changed = digest !== latestDigest(branch);
+	const held = latestNote(branch);
+	const changed = digest !== held.digest;
+	const loaded = memory === undefined ? undefined : loadedMemory(memory);
+	const told = loaded === undefined ? null : memoryUpdate(held.memory, loaded);
 	const remind = ownerPrompt(prompt) && (ownerTurns(branch) + 1) % OWNER_REMINDER_EVERY === 0;
-	if (!changed && !remind) return null;
-	const content = [changed ? digest : "", remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
-	return { content: `<momo-bot-note>\n${content}\n</momo-bot-note>`, digest };
+	if (!changed && !remind && !told) return null;
+	const content = [changed ? digest : "", told ?? "", remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
+	const kept = loaded ?? held.memory;
+	return {
+		content: `<momo-bot-note>\n${content}\n</momo-bot-note>`,
+		digest,
+		...(kept === undefined ? {} : { memory: kept }),
+	};
 }

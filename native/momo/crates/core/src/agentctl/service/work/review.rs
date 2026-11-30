@@ -15,7 +15,7 @@ use super::super::host::Deadline;
 use super::super::js::{one_line, trim};
 use super::super::state::SessionState;
 use super::super::text::{ask_title, current_step, transcript_page, waits};
-use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession};
+use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession, TabStatus};
 use super::super::util::{Flight, join};
 use super::super::wrap::AGENT_CARD_PREFIX;
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
@@ -314,7 +314,8 @@ impl AgentControl {
             );
         }
         let items: Vec<Value> = rows.into_iter().filter_map(|(item, _, _)| item).collect();
-        Ok(json!({ "items": items, "usage": usage }))
+        let delegation = delegation(&self.host.state(), caller_tab_id);
+        Ok(json!({ "items": items, "usage": usage, "delegation": delegation }))
     }
 
     /// `familyEdits`: what each session `caller_tab_id` opened changed, for its work board's "Changed" row: its
@@ -691,4 +692,52 @@ impl AgentControl {
         );
         Some(split)
     }
+}
+
+/// How deep `tab_id` sits in the sessions that opened one another (its root, opened by nobody, is 0; the sessions it
+/// opened are 1; Orca's `ROOT_DISPATCH_DEPTH` and worker depth), the deepest depth below it, and how many sessions
+/// below it are live now. Shown on its work board only: nothing is limited by it (the owner's choice: agent work is
+/// never capped). After Orca's `src/shared/orchestration/workers/nested-worker-depth.ts`, the computation only.
+pub(crate) fn delegation(state: &super::super::host::HostState, tab_id: &str) -> Value {
+    use std::collections::{HashMap, HashSet};
+    let mut seen: HashSet<&str> = HashSet::from([tab_id]);
+    let mut depth = 0u32;
+    let mut at = tab_id;
+    while let Some(parent) = state.parent_of(at) {
+        if !seen.insert(parent) {
+            break;
+        }
+        depth += 1;
+        at = parent;
+    }
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (child, parent) in &state.parents {
+        children
+            .entry(parent.caller_tab_id.as_str())
+            .or_default()
+            .push(child.as_str());
+    }
+    let live = |id: &str| {
+        state
+            .tabs
+            .iter()
+            .any(|tab| tab.tab_id == id && !matches!(tab.status, TabStatus::Exited))
+    };
+    let mut deepest = depth;
+    let mut count = 0u32;
+    let mut below: HashSet<&str> = HashSet::from([tab_id]);
+    let mut queue = vec![(tab_id, depth)];
+    while let Some((id, level)) = queue.pop() {
+        for &child in children.get(id).map(Vec::as_slice).unwrap_or_default() {
+            if !below.insert(child) {
+                continue;
+            }
+            if live(child) {
+                count += 1;
+                deepest = deepest.max(level + 1);
+            }
+            queue.push((child, level + 1));
+        }
+    }
+    json!({ "depth": depth, "deepest": deepest, "live": count })
 }

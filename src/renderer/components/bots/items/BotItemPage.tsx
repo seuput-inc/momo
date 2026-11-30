@@ -302,6 +302,23 @@ export function BotItemPage({
 							</Button>
 						</div>
 					)}
+					{item.after && (
+						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-after>
+							<span className="flex-1">
+								{item.afterNumber !== undefined
+									? t("bots.items.after", { number: item.afterNumber })
+									: t("bots.items.afterGone")}
+							</span>
+						</div>
+					)}
+					{item.limitUntil && (
+						<div className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)" data-bot-item-limit>
+							<AlarmClock aria-hidden className="size-3.5" />
+							<span className="flex-1">
+								{t("bots.items.limitUntil", { when: formatSnooze(Date.parse(item.limitUntil), now) })}
+							</span>
+						</div>
+					)}
 					{"description" in item && item.description && (
 						<div className="text-sc-sm" data-bot-item-description>
 							<MarkdownRenderer content={item.description} />

@@ -22,6 +22,7 @@ import {
 	BOT_SECTION_ID,
 	type BotHomeManager,
 	botHomeOf,
+	MEMORY_FILE,
 	requireBotHome,
 	SOUL_FILE,
 } from "./bots-contracts";
@@ -49,14 +50,23 @@ export function install(pi: BotHost): void {
 		if (ctx.agent.kind !== "main") return undefined;
 		const branch = ctx.sessionManager.getBranch();
 		const context = latestBot(branch);
-		const note = context ? botNote(context, branch, typeof event.prompt === "string" ? event.prompt : "") : null;
+		const note = context
+			? botNote(
+					context,
+					branch,
+					typeof event.prompt === "string" ? event.prompt : "",
+					readBotFile(context.bot.folder, MEMORY_FILE),
+				)
+			: null;
 		const clock = turnClock();
 		return {
 			message: {
 				customType: note ? BOT_NOTE_TYPE : "momo.turn-clock",
 				content: note ? `${clock}\n${note.content}` : clock,
 				display: false,
-				details: note ? { digest: note.digest } : undefined,
+				details: note
+					? { digest: note.digest, ...(note.memory === undefined ? {} : { memory: note.memory }) }
+					: undefined,
 				attribution: "agent",
 			},
 		};

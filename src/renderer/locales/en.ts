@@ -6044,6 +6044,9 @@ export const en: Record<string, string> = {
 	"workBoard.step.compacting": "Tidying up the conversation…",
 	"workBoard.review.untitled": "Untitled session",
 	"workBoard.review.branch": "{branch} → {base}",
+	"workBoard.delegation": "Depth {depth} → {deepest} · {live} live below",
+	"workBoard.delegation.title":
+		"How deep this work goes: this session's depth, the deepest session below it, and how many below it are working. Nothing limits it.",
 	"workBoard.opened": "Child sessions",
 	"workBoard.opened.workTree": "Open the work tree",
 	"workBoard.opened.status.running": "Working",

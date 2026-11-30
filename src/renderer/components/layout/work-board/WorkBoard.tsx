@@ -283,6 +283,7 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 	const agents = useMemo(() => liveSubagents(subagents), [subagents]);
 	const jobs = useBackgroundJobs();
 	const opened = useOpenedChildren(tabId);
+	const delegation = useAgentReviewStore(state => (tabId ? state.delegation[tabId] : undefined));
 
 	const phases = useTodoStore(state => state.phases);
 	const planVisible = useTodoStore(selectTodoCardVisible);
@@ -642,6 +643,19 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 								);
 							})
 						))}
+					{delegation && delegation.live > 0 && (
+						<BoardRow
+							data={{ "data-board-delegation": `${delegation.depth}:${delegation.deepest}:${delegation.live}` }}
+							flipKey="delegation"
+							label={t("workBoard.delegation", {
+								depth: delegation.depth,
+								deepest: delegation.deepest,
+								live: delegation.live,
+							})}
+							lead={<StatusDot decorative tone="info" />}
+							title={t("workBoard.delegation.title")}
+						/>
+					)}
 					<CappedRows
 						cap={SECTION_CAP.running}
 						items={[

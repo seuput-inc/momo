@@ -33,7 +33,8 @@ fn others_last(item: &ItemRecord) -> u64 {
         .unwrap_or(0)
 }
 
-fn summary(item: &ItemRecord) -> Value {
+/// `after_number`: the number of the item it waits for (`ItemRecord::after`), read from the same board.
+fn summary(item: &ItemRecord, after_number: Option<u32>) -> Value {
     let asked_at = item.question.as_ref().and_then(|q| {
         let ask = item
             .events
@@ -62,6 +63,12 @@ fn summary(item: &ItemRecord) -> Value {
     }
     if let Some(until) = &item.snoozed_until {
         row["snoozedUntil"] = json!(until);
+    }
+    if let Some(after) = &item.after {
+        row["after"] = json!(after);
+        if let Some(number) = after_number {
+            row["afterNumber"] = json!(number);
+        }
     }
     if let Some(at) = &item.closed_at {
         row["closedAt"] = json!(at);
@@ -366,7 +373,7 @@ impl Items {
                 .items
                 .iter()
                 .filter(|i| i.is_open())
-                .map(summary)
+                .map(|item| summary(item, self.after_number(item)))
                 .collect();
             let counts: Map<_, _> = feed
                 .bots
@@ -403,7 +410,11 @@ impl Items {
         }
         set.sort_unstable();
         let mut delta = json!({});
-        delta["set"] = Value::Array(set.into_iter().map(|i| summary(&self.items[i])).collect());
+        delta["set"] = Value::Array(
+            set.into_iter()
+                .map(|i| summary(&self.items[i], self.after_number(&self.items[i])))
+                .collect(),
+        );
         delta["remove"] = Value::Array(remove);
         delta["counts"] = Value::Object(counts);
         delta
@@ -478,7 +489,8 @@ impl Items {
                 if i + 1 == PAGE && more {
                     page["next"] = json!({"at":at,"number":n});
                 }
-                summary(&self.items[self.by_id[&index.closed[&n].id]])
+                let item = &self.items[self.by_id[&index.closed[&n].id]];
+                summary(item, self.after_number(item))
             })
             .collect();
         page["closed"] = Value::Array(closed);
@@ -505,6 +517,11 @@ impl Items {
     }
 
     /// Bot tools resolve a number (`3`, `#3`) first and then a literal item id.
+    /// The number of the item `item` waits for, when that item is on its board.
+    fn after_number(&self, item: &ItemRecord) -> Option<u32> {
+        self.get(item.after.as_deref()?).map(|first| first.number)
+    }
+
     pub fn find(&self, bot: &str, key: &str) -> io::Result<Option<&ItemRecord>> {
         let key = key.trim();
         if let Ok(number) = key.trim_start_matches('#').parse::<u32>()

@@ -430,12 +430,25 @@ export interface AgentReviewEvent {
 	items: AgentReviewItem[];
 	/** Session file (else tab id) → what it runs on and has cost. */
 	usage?: Record<string, AgentChildUsage>;
+	delegation?: AgentDelegation;
 }
 
 /** What the `agent_control_review` command answers: the opened sessions' list and what each runs on and cost. */
+/**
+ * How deep a session sits in the sessions that opened one another (its root is 0, the sessions it opened 1), the
+ * deepest depth below it and how many sessions below it are live (the core's `review.rs` `delegation`). Shown, never
+ * limited: agent work is not capped.
+ */
+export interface AgentDelegation {
+	depth: number;
+	deepest: number;
+	live: number;
+}
+
 export interface AgentReviewResult {
 	items: AgentReviewItem[];
 	usage?: Record<string, AgentChildUsage>;
+	delegation?: AgentDelegation;
 }
 
 /**

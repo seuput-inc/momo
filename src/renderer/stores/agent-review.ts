@@ -6,13 +6,21 @@
  * With the list comes what every session it opened runs on and has cost (`usage`), the landed ones included.
  */
 import { create } from "zustand";
-import type { AgentChildUsage, AgentReviewEvent, AgentReviewItem, AgentReviewResult } from "../../shared/agent-control";
+import type {
+	AgentChildUsage,
+	AgentDelegation,
+	AgentReviewEvent,
+	AgentReviewItem,
+	AgentReviewResult,
+} from "../../shared/agent-control";
 
 interface AgentReviewStore {
 	/** Parent tab → the sessions it opened that still wait or run. */
 	byTab: Readonly<Record<string, readonly AgentReviewItem[]>>;
 	/** Child session file → what it runs on and has cost (from whichever parent's push named it last). */
 	usage: Readonly<Record<string, AgentChildUsage>>;
+	/** Parent tab → its depth among the sessions that opened one another and how many below it are live. */
+	delegation: Readonly<Record<string, AgentDelegation>>;
 	apply: (event: AgentReviewEvent) => void;
 	refresh: (tabId: string) => Promise<boolean>;
 	reset: () => void;
@@ -23,10 +31,12 @@ const NONE: readonly AgentReviewItem[] = [];
 export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 	byTab: {},
 	usage: {},
+	delegation: {},
 	apply: event =>
 		set(state => ({
 			byTab: { ...state.byTab, [event.tabId]: event.items },
 			usage: { ...state.usage, ...event.usage },
+			delegation: event.delegation ? { ...state.delegation, [event.tabId]: event.delegation } : state.delegation,
 		})),
 	refresh: async tabId => {
 		const before = get().byTab[tabId];
@@ -45,7 +55,7 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 		if (get().byTab[tabId] === before) get().apply({ tabId, ...(response.data as AgentReviewResult) });
 		return true;
 	},
-	reset: () => set({ byTab: {}, usage: {} }),
+	reset: () => set({ byTab: {}, usage: {}, delegation: {} }),
 }));
 
 let subscribed = false;

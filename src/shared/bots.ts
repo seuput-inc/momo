@@ -266,6 +266,10 @@ export interface Item {
 	links: ItemLink[];
 	/** Hidden from the board until then. */
 	snoozedUntil?: string;
+	/** The item of the same bot this one waits for (its id): its worker starts once that one is done. */
+	after?: string;
+	/** That item's number, when it is on the board. */
+	afterNumber?: number;
 	createdAt: string;
 	updatedAt: string;
 	closedAt?: string;

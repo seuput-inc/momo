@@ -6029,6 +6029,9 @@ export const ko: Record<string, string> = {
 	"workBoard.step.compacting": "대화를 정리하는 중…",
 	"workBoard.review.untitled": "제목 없는 세션",
 	"workBoard.review.branch": "{branch} → {base}",
+	"workBoard.delegation": "깊이 {depth} → {deepest} · 아래에서 {live}개 진행 중",
+	"workBoard.delegation.title":
+		"이 작업이 얼마나 깊이 이어지는지: 이 세션의 깊이, 그 아래 가장 깊은 세션, 아래에서 일하는 세션 수예요. 제한하지 않아요.",
 	"workBoard.opened": "하위 세션",
 	"workBoard.opened.workTree": "작업 트리 열기",
 	"workBoard.opened.status.running": "작업 중",

@@ -117,6 +117,9 @@ const fields = {
 	closedAt: optionalText,
 	closed: z.optional(z.number()),
 	snoozedUntil: optionalText,
+	/** The item of the same bot this one waits for (its id) and its number: its worker starts once that one is done. */
+	after: optionalText,
+	afterNumber: z.optional(number),
 	stale: z.optional(z.boolean()),
 	limitUntil: optionalText,
 };

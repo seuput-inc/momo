@@ -672,7 +672,9 @@ function ItemRow({
 						)}
 						{snoozed && item.snoozedUntil
 							? t("bots.items.snooze.rowUntil", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })
-							: formatTimeAgo(activityAt(item, now))}
+							: item.limitUntil && !closed
+								? t("bots.items.limitRow", { when: formatSnooze(Date.parse(item.limitUntil), now) })
+								: formatTimeAgo(activityAt(item, now))}
 					</span>
 				}
 				onClick={() => onOpen(item)}

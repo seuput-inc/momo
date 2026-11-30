@@ -229,6 +229,9 @@ pub struct ItemRecord {
     pub links: Vec<ItemLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<String>,
+    /// The item of the same bot that must be done before this one's worker starts (its id; Orca's task `deps`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -293,6 +296,7 @@ impl ItemRecord {
             wait: self.wait.clone(),
             links: self.links.clone(),
             snoozed_until: self.snoozed_until.clone(),
+            after: self.after.clone(),
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
             touched: self.touched,

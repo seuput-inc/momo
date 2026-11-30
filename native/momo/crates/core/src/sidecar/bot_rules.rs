@@ -33,6 +33,8 @@ const SECTION_JSON: &str =
 const SOUL_FILE: &str = "SOUL.md";
 /// The largest SOUL.md read (the Bots page's own limit, `bot_files.rs`).
 const SOUL_BYTES_MAX: u64 = 200_000;
+/// The largest MEMORY.md a chat loads (the bot's file tools write at most this much, `work/bot_files.rs`).
+const MEMORY_BYTES_MAX: u64 = 200_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,9 @@ struct Section {
     soul_max: usize,
     first_run: Vec<String>,
     other_backend: String,
+    memory_cap: usize,
+    memory_label: String,
+    memory_more: String,
 }
 
 fn section_text() -> &'static Section {
@@ -88,6 +93,17 @@ impl BotRules {
         let path = Path::new(&self.folder).join(SOUL_FILE);
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if !meta.file_type().is_file() || meta.len() > SOUL_BYTES_MAX {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// `MEMORY.md` in the bot's folder as it is now, held to the same bounds as `SOUL.md` (a regular file in the
+    /// folder itself, at most `MEMORY_BYTES_MAX`); None when missing, a link, too big or unreadable.
+    pub fn memory(&self) -> Option<String> {
+        let path = Path::new(&self.folder).join("MEMORY.md");
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > MEMORY_BYTES_MAX {
             return None;
         }
         std::fs::read_to_string(path).ok()
@@ -154,6 +170,42 @@ pub(super) fn section(bot: &BotRules, soul: Option<&str>) -> String {
     lines.join("\n")
 }
 
+/// MEMORY.md as a chat loads it, under Momo's label and fenced: its first `memoryCap` lines and how many more stay on
+/// disk (the bridge's `loadedMemory` and `quotedMemory`, Orca's `quotedBotMemory`).
+pub(super) fn quoted_memory(memory: Option<&str>) -> String {
+    let words = section_text();
+    let text = memory.unwrap_or("").trim_end();
+    let lines: Vec<&str> = if text.is_empty() {
+        Vec::new()
+    } else {
+        text.lines().collect()
+    };
+    let mut loaded: Vec<String> = lines
+        .iter()
+        .take(words.memory_cap)
+        .map(|line| (*line).to_owned())
+        .collect();
+    if lines.len() > words.memory_cap {
+        let count = (lines.len() - words.memory_cap).to_string();
+        loaded.push(fill(&words.memory_more, &[("count", &count)]));
+    }
+    let loaded = loaded.join("\n");
+    let body = if loaded.is_empty() { "(empty)" } else { loaded.as_str() };
+    let mut longest = 0;
+    let mut run = 0;
+    for c in body.chars() {
+        run = if c == '>' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = (longest + 1).max(3);
+    format!(
+        "{}\n{}\n{body}\n{}",
+        words.memory_label,
+        "<".repeat(fence),
+        ">".repeat(fence)
+    )
+}
+
 /// Whether `backend` takes standing instructions per turn apart from the user's message.
 pub(super) fn takes_instructions(backend: BackendId) -> bool {
     match backend {
@@ -171,14 +223,16 @@ pub(super) fn refusal(backend: &str) -> String {
     )
 }
 
-/// The instructions a turn of this chat gets through its backend's instruction channel: the section and what this
-/// backend lacks.
+/// The instructions a turn of this chat gets through its backend's instruction channel: the section, what this
+/// backend lacks and the loaded MEMORY.md (Orca's memory index in the bot preamble). Read as they are at each turn, so
+/// a direct API's next request carries a changed MEMORY.md; Claude Code keeps its conversation's first ones.
 pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     let words = section_text();
     format!(
-        "{}\n{}",
+        "{}\n{}\n\n{}",
         section(bot, bot.soul().as_deref()),
-        fill(&words.other_backend, &[("backend", backend)])
+        fill(&words.other_backend, &[("backend", backend)]),
+        quoted_memory(bot.memory().as_deref())
     )
 }
 
@@ -304,6 +358,9 @@ mod tests {
         assert!(!takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::Antigravity
         )));
+        let long: String = (0..205).map(|n| format!("- fact {n}\n")).collect();
+        let quoted = quoted_memory(Some(&long));
+        assert!(quoted.contains("- fact 199\n(5 more lines in MEMORY.md not loaded)\n>>>"), "{quoted}");
         assert_eq!(js_slice("a😀b", 2), "a");
         assert_eq!(
             fill(
@@ -315,19 +372,34 @@ mod tests {
     }
 
     #[test]
-    fn a_soul_behind_a_link_never_reaches_the_provider() {
+    fn a_soul_or_memory_behind_a_link_never_reaches_the_provider() {
         let dir = crate::fs::disk::make_temp_dir("momo-bot-soul-").unwrap();
         let outside = dir.join("outside.md");
         std::fs::write(&outside, "secret plans").unwrap();
         let folder = dir.join("ada");
         std::fs::create_dir(&folder).unwrap();
+        let linked = ["SOUL.md", "MEMORY.md"]
+            .iter()
+            .all(|file| crate::fs::disk::test_symlink(&outside, &folder.join(file)));
         let bot = ada(&folder.to_string_lossy(), false);
-        if crate::fs::disk::test_symlink(&outside, &folder.join("SOUL.md")) {
+        if linked {
             assert_eq!(bot.soul(), None);
+            assert_eq!(bot.memory(), None);
+            let text = instructions(&bot, "Claude Code");
+            assert!(!text.contains("secret plans"), "{text}");
+            assert!(text.ends_with("<<<
+(empty)
+>>>"), "{text}");
         }
-        std::fs::remove_file(folder.join("SOUL.md")).ok();
+        for file in ["SOUL.md", "MEMORY.md"] {
+            std::fs::remove_file(folder.join(file)).ok();
+        }
         std::fs::write(folder.join("SOUL.md"), "I build.").unwrap();
+        std::fs::write(folder.join("MEMORY.md"), "- 2026-11-01 tea at 3\n").unwrap();
         assert_eq!(bot.soul().as_deref(), Some("I build."));
+        // The loaded MEMORY.md rides in the instructions, read as it is at each turn.
+        let text = instructions(&bot, "Claude Code");
+        assert!(text.ends_with("<<<\n- 2026-11-01 tea at 3\n>>>"), "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

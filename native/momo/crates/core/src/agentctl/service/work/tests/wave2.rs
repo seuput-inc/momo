@@ -1,0 +1,368 @@
+//! Wave 2 of the harness port (wait for a review, and carry on after an interruption): a predecessor on an item, the
+//! owner's answers reaching the bot's chat once, a late result after the owner stopped the work, and a usage-limit
+//! wait across a restart.
+
+use super::*;
+
+type Receiver = Arc<Mutex<Option<AgentControl>>>;
+
+/// A fake main whose `spawn` opens `work1` for an item open (accepting the reserved open as main does) and whose
+/// worker bridge fences item work; `fail_mail` turns the bridge's mail answers into a dropped link while set.
+fn opener(
+    receiver: Receiver,
+    fail_mail: Arc<std::sync::atomic::AtomicBool>,
+) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'static {
+    move |method, args| match method {
+        "spawn" => {
+            let service = receiver.lock().unwrap().clone().unwrap();
+            let effect: super::super::super::types::ItemOpen =
+                serde_json::from_value(args["request"]["itemOpen"].clone()).unwrap();
+            service
+                .accept_item_open("bot1", &effect, "work1")
+                .unwrap()
+                .then(|| json!({ "tabId": "work1" }))
+                .or(Some(json!({ "tabId": "work1" })))
+        }
+        "command" if args["command"]["type"] == "agent_control_worker" => {
+            Some(json!({ "success": true, "data": { "itemFence": 1 } }))
+        }
+        "mail" if fail_mail.load(Ordering::SeqCst) => Some(Value::Null),
+        _ => None,
+    }
+}
+
+/// Drops `control` once no background pass still holds it (a bot pass it started may be mid-await), as a quit does.
+async fn quit(control: AgentControl) {
+    for _ in 0..10_000 {
+        if Arc::strong_count(&control.0) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(control);
+}
+
+fn count(asked: &Asked, method: &str, command: Option<&str>) -> usize {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, args)| m == method && command.is_none_or(|c| args["command"]["type"] == c))
+        .count()
+}
+
+async fn add(control: &AgentControl, title: &str, after: Option<&str>) -> String {
+    let mut args = json!({ "action": "add", "title": title });
+    if let Some(after) = after {
+        args["after"] = json!(after);
+    }
+    let out = control.run("bot1", "momo_item", args, None).await;
+    assert!(!out.is_error, "{}", out.text);
+    let bot = control.bot_named("Ada").unwrap().id;
+    let store = control.items();
+    store
+        .visible(control.now())
+        .filter(|item| item.bot == bot && item.title == title)
+        .map(|item| item.id.clone())
+        .next()
+        .unwrap()
+}
+
+fn open(id: &str, call: &str) -> (Value, Option<crate::agentctl::service::CallId>) {
+    (
+        json!({ "item": id, "worktree": false, "message": "Do it." }),
+        Some(crate::agentctl::service::CallId {
+            id: call.into(),
+            resent: false,
+            local_session: None,
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
+    let root = Scratch::new();
+    let mails = Mails::default();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        mails.clone(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let review = add(&control, "Review the change", None).await;
+    let deploy = add(&control, "Deploy it", Some("1")).await;
+    assert_eq!(
+        control.items().get(&deploy).unwrap().after.as_deref(),
+        Some(review.as_str())
+    );
+    // Items can't wait on each other.
+    let cycle = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "set", "item": "1", "after": "2" }),
+            None,
+        )
+        .await;
+    assert!(cycle.is_error && cycle.text.contains("wait on each other"), "{}", cycle.text);
+
+    // Refused while the predecessor is not done: no tab, no message.
+    let (args, call) = open(&deploy, "early");
+    let early = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(
+        early.is_error && early.text.contains("waits for #1"),
+        "{}",
+        early.text
+    );
+    assert_eq!(count(&asked, "spawn", None), 0);
+    assert!(control.items().get(&deploy).unwrap().work.is_none());
+
+    // The predecessor is done: the later item's chat hears so once, and two starts at once make one worker.
+    let done = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "done", "item": "1", "note": "approved" }),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    assert_eq!(delivered(&mails, &format!("item-ready-{deploy}-{review}")), 1);
+    let (a_args, a_call) = open(&deploy, "start-a");
+    let (b_args, b_call) = open(&deploy, "start-b");
+    let (a, b) = tokio::join!(
+        control.run("bot1", "momo_session_open", a_args, a_call),
+        control.run("bot1", "momo_session_open", b_args, b_call)
+    );
+    // The second start finds the first one's worker and answers its receipt.
+    for started in [&a, &b] {
+        assert!(started.text.contains("generation 1"), "{}", started.text);
+    }
+    assert_eq!(count(&asked, "spawn", None), 1);
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    let work = control.items().get(&deploy).unwrap().work.clone().unwrap();
+    assert_eq!(work.generation, 1);
+    // A repeated done of the predecessor is no second notice.
+    control
+        .bots_command(json!({ "action": "item", "id": review, "status": "done" }))
+        .await
+        .unwrap();
+    assert_eq!(delivered(&mails, &format!("item-ready-{deploy}-{review}")), 1);
+}
+
+/// An item of Ada's with an open question, and the question's id.
+async fn asking(control: &AgentControl) -> (String, u64) {
+    let id = add(control, "Ship it?", None).await;
+    let out = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({ "action": "set", "item": id, "ask": "Approve the release?", "options": ["Approve", "Reject"] }),
+            None,
+        )
+        .await;
+    assert!(!out.is_error, "{}", out.text);
+    let question = control.items().get(&id).unwrap().question.clone().unwrap().id;
+    (id, question)
+}
+
+fn answer(id: &str, question: u64, choice: u64, request: &str) -> Value {
+    json!({ "action": "item", "id": id, "answer": { "question": question, "choice": choice }, "requestId": request })
+}
+
+#[tokio::test]
+async fn two_answers_at_once_settle_one_and_a_restart_before_delivery_hands_it_over_once() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let mails = Mails::default();
+    let fail_mail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let receiver = Receiver::default();
+    let (control, _, _) = ada_in(
+        &root,
+        &files,
+        mails.clone(),
+        opener(receiver.clone(), fail_mail.clone()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let (id, question) = asking(&control).await;
+
+    // Approve and Reject arrive together (two windows, the phone): one answers, the other is refused.
+    fail_mail.store(true, Ordering::SeqCst);
+    let (approve, reject) = tokio::join!(
+        control.bots_command(answer(&id, question, 0, "approve")),
+        control.bots_command(answer(&id, question, 1, "reject"))
+    );
+    let refused: Vec<bool> = [approve.unwrap(), reject.unwrap()]
+        .iter()
+        .map(|state| state["refused"] == json!("question_changed"))
+        .collect();
+    assert_eq!(refused.iter().filter(|r| **r).count(), 1, "{refused:?}");
+    let item = control.items().get(&id).cloned().unwrap();
+    let answers: Vec<_> = item
+        .events
+        .iter()
+        .filter(|event| event.kind == "answered")
+        .collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(item.status, "working");
+    let key = format!("item-{id}-v{}", item.version);
+    // The bot's chat dropped the link: nothing was delivered, the answer waits in the store.
+    assert_eq!(delivered(&mails, &key), 0);
+    receiver.lock().unwrap().take();
+    quit(control).await;
+
+    // The app restarts between the answer and its delivery: the next pass hands it over once.
+    fail_mail.store(false, Ordering::SeqCst);
+    let (control, _) = rig_files(
+        bot_world(&root.0.join("ada").to_string_lossy()),
+        Caps::default(),
+        &files,
+        bots_main(mails.clone(), opener(receiver.clone(), fail_mail.clone())),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.bots_tick().await;
+    control.bots_tick().await;
+    assert_eq!(delivered(&mails, &key), 1);
+    // A resend of either request reads its outcome and answers nothing again.
+    let again = control
+        .bots_command(answer(&id, question, 1, "reject"))
+        .await
+        .unwrap();
+    let after = control.items().get(&id).cloned().unwrap();
+    assert_eq!(after.version, item.version, "{again}");
+    assert_eq!(delivered(&mails, &key), 1);
+}
+
+#[tokio::test]
+async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, _, _) = ada(
+        &root,
+        Mails::default(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let id = add(&control, "Long job", None).await;
+    let (args, call) = open(&id, "go");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({ "work1": { "callerTabId": "bot1" } });
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    // The owner stops it.
+    control
+        .bots_command(json!({ "action": "item", "id": id, "status": "canceled", "note": "not needed" }))
+        .await
+        .unwrap();
+    // The worker's turn still ends with a result.
+    let late = control
+        .run(
+            "work1",
+            "momo_report",
+            json!({ "kind": "done", "text": "Finished the long job." }),
+            None,
+        )
+        .await;
+    assert!(!late.is_error, "{}", late.text);
+    let item = control.items().get(&id).cloned().unwrap();
+    assert_eq!(item.status, "canceled");
+    assert!(
+        !item.events.iter().any(|event| event.kind == "worker"),
+        "{:?}",
+        item.events
+    );
+}
+
+#[tokio::test]
+async fn a_usage_limit_wait_survives_a_restart_without_a_second_start() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let receiver = Receiver::default();
+    let (control, asked, bot) = ada_in(
+        &root,
+        &files,
+        Mails::default(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let id = add(&control, "Translate the docs", None).await;
+    let (args, call) = open(&id, "go");
+    assert!(!control.run("bot1", "momo_session_open", args, call).await.is_error);
+    assert_eq!(count(&asked, "spawn", None), 1);
+    // The worker waits for its account's usage limit (main's scheduled retry), across the app's restart.
+    let reset = 1_900_000_000_000.0_f64;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let waiting = || {
+        let mut world = bot_world(&folder);
+        world["parents"] = json!({ "work1": { "callerTabId": "bot1" } });
+        let tabs = world["tabs"].as_array_mut().unwrap();
+        let work = tabs.iter_mut().find(|tab| tab["tabId"] == "work1").unwrap();
+        work["status"] = json!("waiting");
+        work["scheduledRetry"] = json!({ "at": reset, "attempt": 1, "limit": true });
+        world
+    };
+    crate::ports::apply_state(control.host.port(), 1, &waiting().to_string()).unwrap();
+    control.observe_bots();
+    let read = |control: &AgentControl| {
+        let state = control.host.state();
+        let store = control.items();
+        let item = store.get(&id).unwrap();
+        control.read_item(&state, control.bots().find(&bot), item, control.now())
+    };
+    let before = read(&control);
+    assert_eq!(before.status, "working");
+    assert_eq!(
+        before.limit_until.as_deref(),
+        Some(crate::aimemory::value::iso(reset as u64).as_str())
+    );
+    receiver.lock().unwrap().take();
+    quit(control).await;
+
+    let (control, asked) = rig_files(
+        waiting(),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), opener(receiver.clone(), Arc::default())),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.bots_tick().await;
+    let after = read(&control);
+    assert_eq!(after.status, "working");
+    assert_eq!(after.limit_until, before.limit_until, "the waiting reason stays");
+    // The bot tries to start it again while it waits: the held worker answers, no second one starts.
+    let (args, call) = open(&id, "again");
+    let again = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(again.text.contains("generation 1 held"), "{}", again.text);
+    assert_eq!(count(&asked, "spawn", None), 0);
+}
+
+#[test]
+fn a_run_reads_its_depth_and_how_many_sessions_below_it_are_live_with_no_limit() {
+    // boss opened a and b; a opened a1, which opened a2; b has exited.
+    let state: HostState = serde_json::from_value(json!({
+        "tabs": [
+            tab("boss", json!({})),
+            tab("a", json!({})),
+            tab("b", json!({ "status": "exited" })),
+            tab("a1", json!({ "status": "running" })),
+            tab("a2", json!({ "status": "waiting" })),
+        ],
+        "parents": {
+            "a": { "callerTabId": "boss" },
+            "b": { "callerTabId": "boss" },
+            "a1": { "callerTabId": "a" },
+            "a2": { "callerTabId": "a1" },
+        },
+    }))
+    .unwrap();
+    let of = |tab: &str| super::super::review::delegation(&state, tab);
+    assert_eq!(of("boss"), json!({ "depth": 0, "deepest": 3, "live": 3 }));
+    assert_eq!(of("a1"), json!({ "depth": 2, "deepest": 3, "live": 1 }));
+    assert_eq!(of("a2"), json!({ "depth": 3, "deepest": 3, "live": 0 }));
+}

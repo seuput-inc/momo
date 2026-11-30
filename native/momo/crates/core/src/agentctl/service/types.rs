@@ -1769,6 +1769,9 @@ pub struct ItemArgs {
     pub until: Option<String>,
     #[serde(default)]
     pub snooze_until: Option<String>,
+    /// `add`, `set`: the item of this bot that must be done first ("" clears it).
+    #[serde(default)]
+    pub after: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]

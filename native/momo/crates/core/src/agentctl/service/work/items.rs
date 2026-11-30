@@ -129,6 +129,9 @@ fn item_line(item: &ItemRecord) -> String {
     if let Some(until) = &item.snoozed_until {
         line.push_str(&format!(" (snoozed until {until})"));
     }
+    if let Some(first) = &item.after {
+        line.push_str(&format!(" (after {first})"));
+    }
     if item.stale == Some(true) {
         line.push_str(" (stale)");
     }
@@ -142,6 +145,55 @@ fn item_line(item: &ItemRecord) -> String {
 
 pub(super) fn item_store_error(error: std::io::Error) -> Fail {
     Fail::other(format!("Could not access bot items: {error}"))
+}
+
+/// The predecessor `key` names for item `of` of `bot` (Orca's task `deps`, one per item, the same bot's): its id, or
+/// None for "" (no predecessor). Refused when it names no item of the bot, the item itself, or one that waits on it.
+pub(crate) fn predecessor(
+    store: &crate::agentctl::journal::items::Items,
+    bot: &str,
+    of: Option<&str>,
+    key: &str,
+) -> R<Option<String>> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let Some(first) = store.find(bot, key).map_err(item_store_error)? else {
+        return fail(format!("after names no item \"{key}\" of this bot."));
+    };
+    let mut seen = HashSet::new();
+    let mut at = Some(first.id.clone());
+    while let Some(id) = at {
+        if Some(id.as_str()) == of {
+            return fail("after would make the items wait on each other; pick an item that does not wait on this one.");
+        }
+        if !seen.insert(id.clone()) {
+            break;
+        }
+        at = store.get(&id).and_then(|item| item.after.clone());
+    }
+    Ok(Some(first.id.clone()))
+}
+
+/// Why `item`'s worker may not start yet: its predecessor is not done (Orca's `pending` until every dep is
+/// `completed`). None when it may.
+pub(crate) fn waits_for(
+    store: &crate::agentctl::journal::items::Items,
+    item: &ItemRecord,
+) -> Option<String> {
+    let id = item.after.as_deref()?;
+    match store.get(id) {
+        Some(first) if first.status == "done" => None,
+        Some(first) => Some(format!(
+            "Item #{} waits for #{} “{}” to be done first (it is {}). Its worker starts once that item is done; to start it anyway, clear its after link (momo_item set after \"\").",
+            item.number, first.number, first.title, first.status
+        )),
+        None => Some(format!(
+            "Item #{} waits for an item that is gone. Clear its after link (momo_item set after \"\") to start it.",
+            item.number
+        )),
+    }
 }
 
 fn closing_line(item: &ItemRecord, at: &str) -> String {
@@ -442,7 +494,12 @@ impl AgentControl {
                 return fail(format!("status is one of {}.", STATUSES.join(", ")));
             }
             let mut store = self.items();
+            let after = match args.after.as_deref() {
+                Some(key) => predecessor(&store, &bot.id, None, key)?,
+                None => None,
+            };
             let mut item = ItemRecord {
+                after,
                 id: new_id("item"),
                 bot: bot.id.clone(),
                 session,
@@ -677,180 +734,246 @@ impl AgentControl {
             }
             _ => None,
         };
-        let mut store = self.items();
-        if matches!(action, "withdraw" | "self_decide")
-            && store
-                .get(&found.id)
-                .and_then(|i| i.question.as_ref())
-                .map(|q| q.id)
-                != args.question
-        {
-            return fail(QUESTION_CHANGED);
-        }
-        let changed = store.change(&found.id, |item| {
-            let before = item.status.clone();
-            let mut note: Option<String> = None;
-            match action {
-                "set" => {
-                    if let Some(title) = args
-                        .title
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|t| !t.is_empty() && *t != item.title)
-                    {
-                        let was = std::mem::replace(&mut item.title, title.to_owned());
-                        edited(item, &at, "title", Some(was), Some(title.to_owned()));
-                    }
-                    if let Some(description) = &args.description {
-                        let next = Some(description.clone()).filter(|d| !d.is_empty());
-                        if next != item.description {
-                            let was = std::mem::replace(&mut item.description, next.clone());
-                            edited(item, &at, "description", was, next);
+        let changed = {
+            let mut store = self.items();
+            let after = match (action, args.after.as_deref()) {
+                ("set", Some(key)) => Some(predecessor(&store, &bot.id, Some(&found.id), key)?),
+                _ => None,
+            };
+            let after_words = after.as_ref().map(|next| {
+                let number_of = |id: &Option<String>| {
+                    id.as_deref()
+                        .and_then(|id| store.get(id))
+                        .map(|item| format!("#{}", item.number))
+                };
+                (number_of(&found.after), number_of(next))
+            });
+            if matches!(action, "withdraw" | "self_decide")
+                && store
+                    .get(&found.id)
+                    .and_then(|i| i.question.as_ref())
+                    .map(|q| q.id)
+                    != args.question
+            {
+                return fail(QUESTION_CHANGED);
+            }
+            let changed = store.change(&found.id, |item| {
+                let before = item.status.clone();
+                let mut note: Option<String> = None;
+                match action {
+                    "set" => {
+                        if let Some(title) = args
+                            .title
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty() && *t != item.title)
+                        {
+                            let was = std::mem::replace(&mut item.title, title.to_owned());
+                            edited(item, &at, "title", Some(was), Some(title.to_owned()));
                         }
-                    }
-                    if let Some(done) = &args.done_means {
-                        let next = Some(done.clone()).filter(|d| !d.is_empty());
-                        if next != item.done_means {
-                            let was = std::mem::replace(&mut item.done_means, next.clone());
-                            edited(item, &at, "doneMeans", was, next);
+                        if let Some(description) = &args.description {
+                            let next = Some(description.clone()).filter(|d| !d.is_empty());
+                            if next != item.description {
+                                let was = std::mem::replace(&mut item.description, next.clone());
+                                edited(item, &at, "description", was, next);
+                            }
                         }
-                    }
-                    let decisions: Vec<ItemDecision> = args
-                        .asks
-                        .iter()
-                        .flatten()
-                        .map(|ask| ItemDecision {
-                            question: ask.question.trim().to_owned(),
-                            options: ask.options.clone(),
-                            recommended: ask.recommended,
-                            multi: ask.multi,
-                        })
-                        .collect();
-                    let context = args
-                        .ask
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|ask| !ask.is_empty());
-                    if context.is_some() || !decisions.is_empty() {
-                        let text = context.unwrap_or("").to_owned();
-                        let words = if decisions.is_empty() {
-                            text.clone()
-                        } else {
-                            ask_words(&text, &decisions)
-                        };
-                        item.event(&at, "bot", "asked", Some(&words));
-                        let single = decisions.is_empty();
-                        // A new ask gets the id of its event as the store saves it.
-                        item.question = Some(ItemQuestion {
-                            text,
-                            options: if single {
-                                args.options.clone().unwrap_or_default()
+                        if let Some(done) = &args.done_means {
+                            let next = Some(done.clone()).filter(|d| !d.is_empty());
+                            if next != item.done_means {
+                                let was = std::mem::replace(&mut item.done_means, next.clone());
+                                edited(item, &at, "doneMeans", was, next);
+                            }
+                        }
+                        let decisions: Vec<ItemDecision> = args
+                            .asks
+                            .iter()
+                            .flatten()
+                            .map(|ask| ItemDecision {
+                                question: ask.question.trim().to_owned(),
+                                options: ask.options.clone(),
+                                recommended: ask.recommended,
+                                multi: ask.multi,
+                            })
+                            .collect();
+                        let context = args
+                            .ask
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|ask| !ask.is_empty());
+                        if context.is_some() || !decisions.is_empty() {
+                            let text = context.unwrap_or("").to_owned();
+                            let words = if decisions.is_empty() {
+                                text.clone()
                             } else {
-                                Vec::new()
-                            },
-                            recommended: if single { args.recommended } else { None },
-                            id: 0,
-                            decisions,
-                        });
-                        item.status = "needs_you".to_owned();
-                    } else if let Some(question) = item.question.as_mut() {
-                        if let Some(options) = &args.options {
-                            question.options = options.clone();
+                                ask_words(&text, &decisions)
+                            };
+                            item.event(&at, "bot", "asked", Some(&words));
+                            let single = decisions.is_empty();
+                            // A new ask gets the id of its event as the store saves it.
+                            item.question = Some(ItemQuestion {
+                                text,
+                                options: if single {
+                                    args.options.clone().unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                },
+                                recommended: if single { args.recommended } else { None },
+                                id: 0,
+                                decisions,
+                            });
+                            item.status = "needs_you".to_owned();
+                        } else if let Some(question) = item.question.as_mut() {
+                            if let Some(options) = &args.options {
+                                question.options = options.clone();
+                            }
+                            if args.recommended.is_some() {
+                                question.recommended = args.recommended;
+                            }
                         }
-                        if args.recommended.is_some() {
-                            question.recommended = args.recommended;
+                        if let Some(wait) = args.wait.as_deref().filter(|wait| !wait.trim().is_empty())
+                        {
+                            item.wait = Some(ItemWait {
+                                text: wait.to_owned(),
+                                until: args.until.clone().filter(|until| !until.is_empty()),
+                                at: Some(at.clone()),
+                            });
+                            note = Some(wait.to_owned());
+                            if args.status.is_none() {
+                                item.status = "waiting".to_owned();
+                            }
                         }
-                    }
-                    if let Some(wait) = args.wait.as_deref().filter(|wait| !wait.trim().is_empty())
-                    {
-                        item.wait = Some(ItemWait {
-                            text: wait.to_owned(),
-                            until: args.until.clone().filter(|until| !until.is_empty()),
-                            at: Some(at.clone()),
-                        });
-                        note = Some(wait.to_owned());
-                        if args.status.is_none() {
-                            item.status = "waiting".to_owned();
+                        if let Some(status) = &args.status {
+                            item.status = status.clone();
                         }
-                    }
-                    if let Some(status) = &args.status {
-                        item.status = status.clone();
-                    }
-                    if let Some(snooze) = &args.snooze_until {
-                        let until = Some(snooze.clone()).filter(|s| !s.is_empty());
-                        if until != item.snoozed_until {
-                            item.snoozed_until = until.clone();
-                            match until {
-                                Some(until) => {
-                                    item.event(&at, "bot", "snoozed", Some(&until));
-                                }
-                                None => {
-                                    item.event(&at, "bot", "unsnoozed", None);
+                        if let Some(next) = &after
+                            && *next != item.after
+                        {
+                            item.after = next.clone();
+                            let (was, now_words) = after_words.clone().unwrap_or_default();
+                            edited(item, &at, "after", was, now_words);
+                        }
+                        if let Some(snooze) = &args.snooze_until {
+                            let until = Some(snooze.clone()).filter(|s| !s.is_empty());
+                            if until != item.snoozed_until {
+                                item.snoozed_until = until.clone();
+                                match until {
+                                    Some(until) => {
+                                        item.event(&at, "bot", "snoozed", Some(&until));
+                                    }
+                                    None => {
+                                        item.event(&at, "bot", "unsnoozed", None);
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                "withdraw" | "self_decide" => {
-                    let kind = if action == "withdraw" {
-                        "withdrawn"
-                    } else {
-                        "self_decided"
-                    };
-                    item.event(&at, "bot", kind, args.note.as_deref().map(str::trim))
-                        .question = args.question;
-                    item.status = "working".to_owned();
-                }
-                "comment" => {
-                    item.event(&at, "bot", "commented", args.text.as_deref());
-                }
-                "done" | "cancel" => {
-                    item.status = if action == "done" { "done" } else { "canceled" }.to_owned();
-                    item.close_note = args.note.clone().filter(|note| !note.is_empty());
-                    note = item.close_note.clone();
-                }
-                "link" => {
-                    let (kind, target) = if let Some(session) = &session_link {
-                        ("session", session.clone())
-                    } else if let Some(url) = args.url.clone().filter(|v| !v.is_empty()) {
-                        ("url", url)
-                    } else if let Some(file) = args.file.clone().filter(|v| !v.is_empty()) {
-                        ("file", file)
-                    } else {
-                        ("pr", args.pr.clone().unwrap_or_default())
-                    };
-                    if !item
-                        .links
-                        .iter()
-                        .any(|link| link.kind == kind && link.target == target)
-                    {
-                        item.links.push(ItemLink {
-                            kind: kind.to_owned(),
-                            target: target.clone(),
-                            ..ItemLink::default()
-                        });
+                    "withdraw" | "self_decide" => {
+                        let kind = if action == "withdraw" {
+                            "withdrawn"
+                        } else {
+                            "self_decided"
+                        };
+                        item.event(&at, "bot", kind, args.note.as_deref().map(str::trim))
+                            .question = args.question;
+                        item.status = "working".to_owned();
                     }
-                    item.event(&at, "bot", "linked", Some(&target));
+                    "comment" => {
+                        item.event(&at, "bot", "commented", args.text.as_deref());
+                    }
+                    "done" | "cancel" => {
+                        item.status = if action == "done" { "done" } else { "canceled" }.to_owned();
+                        item.close_note = args.note.clone().filter(|note| !note.is_empty());
+                        note = item.close_note.clone();
+                    }
+                    "link" => {
+                        let (kind, target) = if let Some(session) = &session_link {
+                            ("session", session.clone())
+                        } else if let Some(url) = args.url.clone().filter(|v| !v.is_empty()) {
+                            ("url", url)
+                        } else if let Some(file) = args.file.clone().filter(|v| !v.is_empty()) {
+                            ("file", file)
+                        } else {
+                            ("pr", args.pr.clone().unwrap_or_default())
+                        };
+                        if !item
+                            .links
+                            .iter()
+                            .any(|link| link.kind == kind && link.target == target)
+                        {
+                            item.links.push(ItemLink {
+                                kind: kind.to_owned(),
+                                target: target.clone(),
+                                ..ItemLink::default()
+                            });
+                        }
+                        item.event(&at, "bot", "linked", Some(&target));
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            settle_status(item, &before, &at, now, "bot", note.as_deref());
-            item.version += 1;
-            item.updated_at = at.clone();
-            item.touched = now;
-        });
-        let Some(changed) = changed.map_err(item_store_error)? else {
-            return fail("That item is gone.");
+                settle_status(item, &before, &at, now, "bot", note.as_deref());
+                item.version += 1;
+                item.updated_at = at.clone();
+                item.touched = now;
+            });
+            let Some(changed) = changed.map_err(item_store_error)? else {
+                return fail("That item is gone.");
+            };
+            changed
         };
-        drop(store);
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
+        }
+        if changed.status == "done" && found.status != "done" {
+            self.successors_ready(&[changed.id.clone()]).await;
         }
         self.items_changed(context_changed(&found, &changed, now));
         Ok(format!(
             "Item {}",
             item_line(&changed).trim_start_matches("- ")
         ))
+    }
+
+    /// Items `done` just finished: each open item that waits for one of them hears in its chat that it can start now
+    /// (a turn, as a routine's wake-up starts one; the mail id is the pair, so a repeat is one mail).
+    pub(crate) async fn successors_ready(&self, done: &[String]) {
+        if done.is_empty() {
+            return;
+        }
+        let ready: Vec<(String, Mail)> = {
+            let store = self.items();
+            let now = self.now();
+            store
+                .visible(now)
+                .filter(|item| item.is_open())
+                .filter_map(|item| {
+                    let first = store.get(item.after.as_deref()?)?;
+                    if !done.contains(&first.id) || waits_for(&store, item).is_some() {
+                        return None;
+                    }
+                    let text = format!(
+                        "Item #{} “{}” can start now: #{} “{}” is done.",
+                        item.number, item.title, first.number, first.title
+                    );
+                    let mut mail = Mail::new(
+                        &format!("item-ready-{}-{}", item.id, first.id),
+                        "momo",
+                        "Momo",
+                        "",
+                        MailKind::Note,
+                        &text,
+                        now,
+                    );
+                    mail.instruction = Some(
+                        "Start its work now if nothing else holds it (momo_session_open with its item).".to_owned(),
+                    );
+                    Some((item.session.clone(), mail))
+                })
+                .collect()
+        };
+        for (session, mail) in ready {
+            self.mail_session(&session, mail, true).await;
+        }
     }
 
     fn items_changed(&self, context: bool) {
@@ -897,7 +1020,23 @@ impl AgentControl {
         }
         let now = self.now();
         let mut store = self.items();
-        let ids = store.linking(&targets, now);
+        // A late result is not the item's: one closed meanwhile (the owner stopped it), or one whose work moved on
+        // from this worker (released, or a newer generation holds it) keeps its state (Orca's stale-result rule).
+        let ids: Vec<String> = store
+            .linking(&targets, now)
+            .into_iter()
+            .filter(|id| {
+                store.get(id).is_some_and(|item| {
+                    item.is_open()
+                        && item.work.as_ref().is_none_or(|work| {
+                            !work.released
+                                && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
+                                    || path.is_some()
+                                        && work.session.as_deref() == path.as_deref())
+                        })
+                })
+            })
+            .collect();
         if ids.is_empty() {
             return Ok(());
         }
@@ -951,10 +1090,11 @@ impl AgentControl {
     /// The owner's change to one item (`id`) or several (`ids`), `BotsRequest` `item`: mailed once to each item's
     /// chat, an answer as a turn. Answers `question_changed` when an answer names a question the bot replaced.
     pub(super) async fn owner_item(&self, request: &Value, archived: bool) -> R<Value> {
-        let (refused, sessions) = self.commit_owner_item(request, archived)?;
+        let (refused, sessions, finished) = self.commit_owner_item(request, archived)?;
         for session in &sessions {
             self.deliver_item_mail(session).await;
         }
+        self.successors_ready(&finished).await;
         let mut outcome = json!({});
         if let Some(code) = refused {
             outcome["refused"] = json!(code);
@@ -973,7 +1113,7 @@ impl AgentControl {
         &self,
         request: &Value,
         archived: bool,
-    ) -> R<(Option<&'static str>, Vec<String>)> {
+    ) -> R<(Option<&'static str>, Vec<String>, Vec<String>)> {
         let ids: Vec<&str> = match request.get("ids").and_then(Value::as_array) {
             Some(ids) => ids.iter().filter_map(Value::as_str).collect(),
             None => request
@@ -1064,7 +1204,7 @@ impl AgentControl {
                 .filter(|session| seen.insert(*session))
                 .map(str::to_owned)
                 .collect();
-            return Ok((refused, sessions));
+            return Ok((refused, sessions, Vec::new()));
         }
         let mut mails: Vec<(String, Mail)> = Vec::new();
         let mut groups: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -1072,6 +1212,7 @@ impl AgentControl {
         let mut changed = Vec::new();
         let mut context = false;
         let mut closed = Vec::new();
+        let mut finished: Vec<String> = Vec::new();
         let mut refused = None;
         let mut refused_items = Vec::new();
         for &id in &ids {
@@ -1222,6 +1363,9 @@ impl AgentControl {
                 item
             };
             context |= context_changed(found, &item, now);
+            if item.status == "done" && found.status != "done" {
+                finished.push(item.id.clone());
+            }
             if !item.is_open() && found.is_open() {
                 closed.push((item.bot.clone(), closing_line(&item, &at)));
             }
@@ -1315,6 +1459,7 @@ impl AgentControl {
         Ok((
             refused,
             mails.into_iter().map(|(session, _)| session).collect(),
+            finished,
         ))
     }
 
