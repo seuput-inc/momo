@@ -6,13 +6,20 @@
 import { useSyncExternalStore } from "react";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 
-let current: { tabId: string | null; query: string } = { tabId: null, query: "" };
+/** Each tab's query: a split window can have a Find bar open in every pane. */
+const queries = new Map<string | null, string>();
 const listeners = new Set<() => void>();
 
 export function setFindQuery(tabId: string | null, query: string): void {
-	if (current.tabId === tabId && current.query === query) return;
-	current = { tabId, query };
+	if ((queries.get(tabId) ?? "") === query) return;
+	if (query) queries.set(tabId, query);
+	else queries.delete(tabId);
 	for (const listener of listeners) listener();
+}
+
+/** What `tabId`'s open Find bar searches for, "" when none. */
+export function tabFindQuery(tabId: string | null): string {
+	return queries.get(tabId) ?? "";
 }
 
 function subscribe(listener: () => void): () => void {
@@ -25,7 +32,7 @@ export function useFindMatches(text: string): boolean {
 	const tabId = useRuntimeTabId();
 	const query = useSyncExternalStore(
 		subscribe,
-		() => (current.tabId === tabId ? current.query.trim() : ""),
+		() => tabFindQuery(tabId).trim(),
 		() => "",
 	);
 	return query.length > 0 && text.toLocaleLowerCase().includes(query.toLocaleLowerCase());

@@ -3,32 +3,14 @@
  * field, "n/m", previous, next and close; the count and steps over the loaded rows' text (`transcript-find.ts`), the
  * mounted rows' matches marked with CSS highlights (`::highlight(omp-find)`, `omp-find-active`).
  */
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { FindBar } from "../../common";
+import { clearBarMarks, setBarMarks } from "./find-marks";
 import { setFindQuery } from "./find-query";
 import { revealInNestedBoxes } from "./find-reveal";
 import type { TranscriptFindProps } from "./TranscriptFind";
 import { type FindHit, findHits, findScrollDelta, rowRanges, startingHit } from "./transcript-find";
-
-/** The page's highlight registry; absent where the CSS Custom Highlight API is (an older WebKit): nothing is painted. */
-function highlightRegistry(): HighlightRegistry | null {
-	return typeof Highlight === "undefined" || typeof CSS === "undefined" || !("highlights" in CSS)
-		? null
-		: CSS.highlights;
-}
-
-function mark(name: string, ranges: readonly Range[]): void {
-	const registry = highlightRegistry();
-	if (!registry) return;
-	if (ranges.length === 0) registry.delete(name);
-	else registry.set(name, new Highlight(...ranges));
-}
-
-function clearMarks(): void {
-	mark("omp-find", []);
-	mark("omp-find-active", []);
-}
 
 export default function TranscriptFindBar({
 	tabId,
@@ -42,6 +24,8 @@ export default function TranscriptFindBar({
 	onClose,
 }: TranscriptFindProps & { focusField: RefObject<(() => void) | null>; onClose: () => void }) {
 	const t = useT();
+	// This bar's own marks among every open bar's (find-marks.ts).
+	const barId = useId();
 	const [query, setQuery] = useState("");
 	const [active, setActive] = useState(-1);
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -61,7 +45,7 @@ export default function TranscriptFindBar({
 		focusField.current = focus;
 		return () => {
 			focusField.current = null;
-			clearMarks();
+			clearBarMarks(barId);
 		};
 	}, [focusField]);
 
@@ -96,7 +80,7 @@ export default function TranscriptFindBar({
 	useLayoutEffect(() => {
 		const scroller = scrollerRef.current;
 		if (!scroller || !query.trim()) {
-			clearMarks();
+			clearBarMarks(barId);
 			return;
 		}
 		const all: Range[] = [];
@@ -108,8 +92,7 @@ export default function TranscriptFindBar({
 			if (hit && Number(element.dataset.index) === hit.row && ranges.length > 0)
 				activeRange = ranges[Math.min(hit.nth, ranges.length - 1)] ?? null;
 		}
-		mark("omp-find", all);
-		mark("omp-find-active", activeRange ? [activeRange] : []);
+		setBarMarks(barId, all, activeRange);
 		if (placeRef.current && activeRange) {
 			placeRef.current = false;
 			revealInNestedBoxes(activeRange, scroller);
