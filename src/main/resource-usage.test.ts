@@ -56,12 +56,49 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 		log,
 		cleanupFacts: async () => ({ live: [], open: [], recent: [], pinned: [] }),
 		removeWorkspace: vi.fn(),
+		removalWork: vi.fn(),
+		archiveHookRefusal: vi.fn(async () => null),
+		ownedTags: () => ["c".repeat(32)],
+		ompPidOf: tag => (tag === "a".repeat(32) ? 41 : undefined),
 		sleepWorkspace: vi.fn(),
-		liveTags: () => [],
+		liveTags: () => ["a".repeat(32)],
+		autoCleanup: {
+			report: vi.fn(),
+			setRules: vi.fn(),
+			setProject: vi.fn(),
+			run: vi.fn(),
+			previewSeen: vi.fn(),
+		},
 		call: async <T>(method: string, params: unknown) => (await call(method, params)) as T,
 	});
 	return { usage, log, targets };
 }
+
+describe("act: what a page may ask and whose processes End ends", () => {
+	it("refuses every automatic cleanup change from a paired phone's page (row 19)", async () => {
+		const { usage } = service(async () => ({ ended: [], left: [] }));
+		for (const action of [
+			{ kind: "cleanupRunNow" as const },
+			{ kind: "cleanupPreviewSeen" as const, run: "p1" },
+			{ kind: "cleanupProject" as const, repo: "/r", policy: null },
+		]) {
+			const result = await usage.act(action, { page: true });
+			expect(result.kind, action.kind).toBe("failed");
+		}
+	});
+
+	it("ends only this app's own tags, and keeps the host's own omp, not the page's (rows 21, 22)", async () => {
+		const calls: Array<[string, unknown]> = [];
+		const { usage } = service(async (method, params) => {
+			calls.push([method, params]);
+			return { ended: [], left: [] };
+		});
+		await usage.act({ kind: "endAll" });
+		await usage.act({ kind: "endSession", tag: "a".repeat(32), picked: true, ompPid: 999 });
+		expect(calls[0]).toEqual(["procs.endAll", { live: ["a".repeat(32)], owned: ["c".repeat(32)] }]);
+		expect(calls[1]?.[1]).toMatchObject({ tag: "a".repeat(32), ompPid: 41 });
+	});
+});
 
 describe("readResources", () => {
 	it("answers each view of resources:read and reads an unknown one as the sessions", async () => {

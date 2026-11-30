@@ -48,17 +48,25 @@ async function age(dir: string, at: number): Promise<void> {
 		await fs.utimes(file, when, when).catch(() => {});
 }
 
-/** A worktree whose one commit landed on main, all of it two days old. */
+/** A worktree whose one commit landed on main by a squash merge (Orca's `merged`), all of it two days old. */
 async function mergedWorktree(name: string): Promise<{ path: string; branch: string }> {
 	const dir = await w.worktree(name);
 	const old = Date.now() - 2 * DAY_MS;
 	await write(dir, `${name}.ts`, "export const done = true;\n");
 	gitSync(dir, "add", `${name}.ts`);
 	commitAt(dir, name, old);
-	gitSync(w.repo, "merge", "-q", "--ff-only", `omp/agent/${name}`);
+	gitSync(w.repo, "merge", "-q", "--squash", `omp/agent/${name}`);
+	commitAt(w.repo, `squash ${name}`, old);
 	await age(dir, old);
 	return { path: dir, branch: `omp/agent/${name}` };
 }
+
+/**
+ * Where this computer cannot tell which programs work in a folder (Windows), the rules keep every workspace: a match
+ * there reads `process-unknown`, never a removal. Elsewhere it is removed.
+ */
+const PROCESSES_KNOWN = process.platform !== "win32";
+const REMOVED_OR_UNKNOWN = PROCESSES_KNOWN ? { outcome: "removed" } : { outcome: "kept", keepCause: "process-unknown" };
 
 const stateFile = () => path.join(w.userData, "disk-care", "cleanup.json");
 
@@ -96,7 +104,9 @@ async function upgraded(upgradedAgo: number, seen: boolean, extra: Record<string
 interface Context {
 	open?: string[];
 	pinned?: string[];
+	recent?: string[];
 	live?: Array<{ cwd: string; terminal: boolean }>;
+	sessionsKnown?: boolean;
 }
 
 function runner(
@@ -132,13 +142,13 @@ function runner(
 			dirtyEditors: [],
 			dismissed: [],
 			keepIgnored: true,
+			sessionsKnown: true,
 			...context(),
 		}),
 		facts: async () => ({ activity: {}, automationRuns: [], releasedWorkers: [] }),
 		sizes: () => new Map(),
-		remove: (target, blocked) => care.removeWorkspace(target, blocked),
-		finishRemovals: () => care.finishRemovals(),
-		knownProjects: () => [],
+		remove: (request, blocked) => care.removeWorkspace(request, blocked),
+		knownProjects: async () => [],
 		log: (message, details) => w.logs.push([message, details]),
 		changed: () => {},
 		previewReady: run => notices.push(run),
@@ -177,11 +187,11 @@ describe("automatic cleanup runner", () => {
 			expect((await instance.report()).previewPending).toBeNull();
 			const run = await instance.run("hourly");
 			expect(run?.preview).toBe(false);
-			expect(rowOf(run, merged.path)).toMatchObject({ outcome: "removed", reason: "merged" });
-			expect(await exists(merged.path)).toBe(false);
+			expect(rowOf(run, merged.path)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "merged" });
+			expect(await exists(merged.path)).toBe(!PROCESSES_KNOWN);
 			expect(w.listed()).not.toContain(merged.path);
 			// A merged branch goes with its workspace; nothing is saved.
-			expect(gitSync(w.repo, "branch", "--list", merged.branch)).toBe("");
+			if (PROCESSES_KNOWN) expect(gitSync(w.repo, "branch", "--list", merged.branch)).toBe("");
 			await nothingSavedSince([]);
 		},
 		SLOW,
@@ -259,6 +269,44 @@ describe("automatic cleanup runner", () => {
 	);
 
 	it(
+		"keeps every workspace while the session list cannot be read, and one used inside its folder (rows 11, 15, 30)",
+		async () => {
+			await upgraded(3 * DAY_MS, true);
+			const merged = await mergedWorktree("unknown-sessions");
+			const blind = await runner([merged], () => ({ sessionsKnown: false })).instance.run("hourly");
+			expect(rowOf(blind, merged.path)).toMatchObject({ outcome: "kept" });
+			expect(["sessions-unknown", "process-unknown"]).toContain(rowOf(blind, merged.path)?.keepCause);
+			const inside = await runner([merged], () => ({
+				recent: [path.join(merged.path, "src", "deep")],
+			})).instance.run("hourly");
+			expect(rowOf(inside, merged.path)).toMatchObject({ outcome: "kept", keepCause: "recently-active" });
+			expect(await exists(merged.path)).toBe(true);
+		},
+		SLOW,
+	);
+
+	it(
+		"runs nothing while every global rule is off, a project's own rules included (row 17)",
+		async () => {
+			const off = {
+				...defaultAutoCleanupRules(),
+				merged: { enabled: false },
+				unchanged: { enabled: false, afterDays: 1 },
+				automationRuns: { enabled: false },
+				orchestrationWorkers: { enabled: false },
+			};
+			await upgraded(3 * DAY_MS, true, { rules: off });
+			const merged = await mergedWorktree("all-off");
+			const { instance } = runner([merged]);
+			await instance.setProject(w.repo, { mode: "custom", rules: defaultAutoCleanupRules() });
+			expect(await instance.run("run-now")).toBeNull();
+			expect(await exists(merged.path)).toBe(true);
+			expect((await instance.report()).nextRunAt).toBeNull();
+		},
+		SLOW,
+	);
+
+	it(
 		"keeps a workspace a tab opened between the plan and the removal",
 		async () => {
 			await upgraded(3 * DAY_MS, true);
@@ -270,7 +318,11 @@ describe("automatic cleanup runner", () => {
 				return reads > 1 ? { open: [merged.path] } : {};
 			});
 			const run = await instance.run("run-now");
-			expect(rowOf(run, merged.path)).toMatchObject({ outcome: "kept", keptOnRecheck: true, keepCause: "open-tab" });
+			expect(rowOf(run, merged.path)).toMatchObject(
+				PROCESSES_KNOWN
+					? { outcome: "kept", keptOnRecheck: true, keepCause: "open-tab" }
+					: { outcome: "kept", keepCause: "process-unknown" },
+			);
 			expect(await exists(merged.path)).toBe(true);
 			expect(gitSync(w.repo, "branch", "--list", merged.branch)).toContain(merged.branch);
 		},
@@ -294,7 +346,7 @@ describe("automatic cleanup runner", () => {
 			expect(await exists(merged.path)).toBe(true);
 			await instance.setProject(w.repo, null);
 			await instance.run("hourly");
-			expect(await exists(merged.path)).toBe(false);
+			expect(await exists(merged.path)).toBe(!PROCESSES_KNOWN);
 		},
 		SLOW,
 	);
@@ -323,11 +375,7 @@ describe("automatic cleanup schedule", () => {
 			remove: async () => {
 				throw new Error("nothing to remove");
 			},
-			finishRemovals: async () => {
-				triggers.push("finish");
-				return 0;
-			},
-			knownProjects: () => [],
+			knownProjects: async () => [],
 			log: (message, details) => {
 				if (message === "auto-cleanup run") triggers.push(String(details.trigger));
 			},
@@ -345,8 +393,7 @@ describe("automatic cleanup schedule", () => {
 		await vi.advanceTimersByTimeAsync(AUTO_CLEANUP_STARTUP_DELAY_MS - 1);
 		expect(triggers).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1);
-		// Each run first finishes removals an ended app left half done.
-		expect(triggers).toEqual(["finish", "startup"]);
+		expect(triggers).toEqual(["startup"]);
 		expect((await instance.report()).nextRunAt).toBe(Date.now() + AUTO_CLEANUP_INTERVAL_MS);
 		await vi.advanceTimersByTimeAsync(AUTO_CLEANUP_INTERVAL_MS);
 		expect(triggers.at(-1)).toBe("hourly");
@@ -388,8 +435,7 @@ describe("automatic cleanup schedule", () => {
 			remove: async () => {
 				throw new Error("never");
 			},
-			finishRemovals: async () => 0,
-			knownProjects: () => [],
+			knownProjects: async () => [],
 			log: () => {},
 			changed: () => {},
 			previewReady: () => {},

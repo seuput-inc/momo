@@ -4,10 +4,12 @@
 //! changes and at quit), and removes a closed terminal's file. One file per terminal, `<session>-<id>.json`, 0600 in a
 //! 0700 folder, where `<session>` is the first 16 hex digits of the SHA-256 of the session file the terminal's tab is
 //! on, so a tab finds its terminals by one directory read. Scrollback can hold secrets: a closed terminal's file goes
-//! at once (`remove_kept`, with whatever still waited for disk space), and a file nobody saved for 30 days is removed
-//! the next time a tab looks. Disk care's run sweeps the rest (`terminalHistory.sweep`, after Orca's terminal history
-//! GC, `src/main/pty/history/terminal-history-gc.ts` at d75eb51c, MIT; adapted): the files of a session that no longer
-//! exists, once 5 minutes old, and any file past 30 days. Nothing is kept of what goes.
+//! at once (`remove_kept`, with whatever still waited for disk space). Disk care's run removes the files of a session
+//! that no longer exists (`terminalHistory.sweep`, after Orca's terminal history GC,
+//! `src/main/pty/history/terminal-history-gc.ts` at d75eb51c, MIT; adapted), and only those: a file is a record of
+//! this folder only by its exact name and content, a session any list still names keeps its files whatever their age,
+//! an unreadable list keeps everything, and a file with a write still waiting, or one written since it was looked at,
+//! stays. Nothing is kept of what goes.
 //!
 //! Request: `terminalHistory.list` `{userData, session}` → `[record]` of that session, oldest terminal first.
 
@@ -28,8 +30,8 @@ static TERMINAL_PORT: IpcPort =
     IpcPort::new("terminal_unavailable", "Terminal service is not connected");
 
 pub(crate) const FOLDER: &str = "terminal-history";
-/// A file not saved for this long belongs to a tab that never came back.
-const STALE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Saves and the sweep take turns: the sweep never removes a file a checkpoint is replacing.
+static TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Orca's `GC_MIN_AGE_MS`: a file this young may belong to a session the caller's list has not seen yet.
 const SWEEP_MIN_AGE: Duration = Duration::from_secs(5 * 60);
 
@@ -102,6 +104,9 @@ fn remove_id(dir: &Path, id: &str, keep: Option<&Path>) -> Result<(), Fault> {
 
 /// Writes each record, and removes the same terminal's file under another session (its tab moved to another one).
 pub(crate) fn save(dir: &Path, records: &[Record]) -> Result<(), Fault> {
+    let _turn = TURNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for record in records {
         let id = checked_id(&record.id)?;
         let file = dir.join(format!("{}-{id}.json", session_key(&record.session)));
@@ -121,12 +126,8 @@ pub(crate) fn save(dir: &Path, records: &[Record]) -> Result<(), Fault> {
 pub(crate) fn list(dir: &Path, session: &str, now: SystemTime) -> Vec<Record> {
     let prefix = format!("{}-", session_key(session));
     let mut records = Vec::new();
+    let _ = now;
     for (name, path) in files(dir) {
-        let saved = fs::metadata(&path).and_then(|meta| meta.modified()).ok();
-        if saved.is_some_and(|saved| now.duration_since(saved).is_ok_and(|age| age > STALE)) {
-            let _ = remove_kept(&path);
-            continue;
-        }
         if !name.starts_with(&prefix) {
             continue;
         }
@@ -156,33 +157,77 @@ pub(crate) struct Swept {
     pub(crate) bytes: u64,
 }
 
-/// Removes the files of sessions not in `sessions` (each at least `SWEEP_MIN_AGE` old) and every file past `STALE`.
-/// `sessions` none: the session list could not be read, so only the age rule applies.
+/// A record file's own name: `<16 hex>-<terminal id>.json`; the parts, or none for any other name.
+fn record_name(name: &str) -> Option<(&str, &str)> {
+    let stem = name.strip_suffix(".json")?;
+    let (key, id) = stem.split_at_checked(16)?;
+    let id = id.strip_prefix('-')?;
+    (key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && checked_id(id).is_ok())
+        .then_some((key, id))
+}
+
+/// Removes the record files of sessions `sessions` does not name, each at least `SWEEP_MIN_AGE` old. `sessions` none
+/// (the list could not be read): nothing goes. Age alone never removes a file.
 pub(crate) fn sweep(dir: &Path, sessions: Option<&[String]>, now: SystemTime) -> Swept {
-    let keys: Option<std::collections::HashSet<String>> = sessions.map(|sessions| {
-        sessions
-            .iter()
-            .map(|session| session_key(session))
-            .collect()
-    });
     let mut swept = Swept::default();
+    let Some(sessions) = sessions else {
+        return swept;
+    };
+    // The folder itself, never one it links to.
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+    {
+        return swept;
+    }
+    let live: std::collections::HashSet<String> = sessions
+        .iter()
+        .map(|session| session_key(session))
+        .collect();
     for (name, path) in files(dir) {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let Some((key, id)) = record_name(&name) else {
             continue;
         };
-        if !meta.is_file() {
+        if live.contains(key) {
             continue;
         }
-        let age = meta
+        let Ok(before) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !before.is_file() {
+            continue;
+        }
+        let age = before
             .modified()
             .ok()
             .and_then(|saved| now.duration_since(saved).ok())
             .unwrap_or_default();
-        let key = name.split('-').next().unwrap_or_default();
-        let orphan = keys.as_ref().is_some_and(|keys| !keys.contains(key)) && age >= SWEEP_MIN_AGE;
-        if (orphan || age > STALE) && remove_kept(&path).is_ok() {
+        if age < SWEEP_MIN_AGE {
+            continue;
+        }
+        // The content says which session and terminal it is: anything else is not this folder's record.
+        let record = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+        let Some(record) =
+            record.filter(|record| session_key(&record.session) == key && record.id == id)
+        else {
+            continue;
+        };
+        if live.contains(&session_key(&record.session)) {
+            continue;
+        }
+        let _turn = TURNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A write still waiting for space, or one that landed since it was looked at, keeps it.
+        if crate::disk::saves::waiting_content(&path).is_some() {
+            continue;
+        }
+        let unchanged = fs::symlink_metadata(&path).is_ok_and(|after| {
+            after.len() == before.len() && after.modified().ok() == before.modified().ok()
+        });
+        if unchanged && fs::remove_file(&path).is_ok() {
             swept.removed += 1;
-            swept.bytes += meta.len();
+            swept.bytes += before.len();
         }
     }
     swept
@@ -352,59 +397,38 @@ mod tests {
         let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// Review rows 30-32 and 35: only a gone session's record goes; a live one's stays whatever its age; an unreadable
+    /// list keeps everything; a file that is not a record, or one with a write waiting, stays.
     #[test]
-    fn a_sweep_removes_gone_sessions_files_and_stale_ones_and_keeps_live_and_young_ones() {
+    fn a_sweep_removes_only_gone_sessions_records_and_never_by_age_alone() {
         let dir = temp("sweep");
         save(
             &dir,
             &[
                 record("/s/live.jsonl", "a1", 1.0, "live"),
                 record("/s/gone.jsonl", "b1", 1.0, "gone"),
-                record("/s/young.jsonl", "c1", 1.0, "young"),
             ],
         )
         .unwrap();
         let live = vec!["/s/live.jsonl".to_owned()];
-        // Ten minutes on: the deleted session's file goes, the one just written by a session the list missed is
-        // young only relative to the clock it was written by, so look at it from 1 minute on.
-        let later = SystemTime::now() + Duration::from_secs(10 * 60);
-        let young = dir.join(format!("{}-c1.json", session_key("/s/young.jsonl")));
-        let early = SystemTime::now() + Duration::from_secs(60);
-        assert_eq!(sweep(&dir, Some(&live), early).removed, 0);
-        assert!(young.exists());
-        let swept = sweep(
-            &dir,
-            Some(&[live[0].clone(), "/s/young.jsonl".to_owned()]),
-            later,
-        );
-        assert_eq!(swept.removed, 1);
-        assert!(swept.bytes > 0);
-        assert_eq!(list(&dir, "/s/gone.jsonl", later), Vec::new());
-        assert_eq!(list(&dir, "/s/live.jsonl", later).len(), 1);
-        assert!(young.exists());
-        // An unreadable session list keeps every session's files; past 30 days any file goes.
-        assert_eq!(sweep(&dir, None, later).removed, 0);
-        let month = SystemTime::now() + STALE + Duration::from_secs(60);
-        assert_eq!(sweep(&dir, None, month).removed, 2);
-        assert!(files(&dir).is_empty());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_file_nobody_saved_for_thirty_days_is_removed_when_a_tab_looks() {
-        let dir = temp("stale");
-        save(
-            &dir,
-            &[
-                record("/s/a.jsonl", "id-1", 1.0, "x"),
-                record("/s/b.jsonl", "id-2", 1.0, "y"),
-            ],
+        let month = SystemTime::now() + Duration::from_secs(31 * 24 * 60 * 60);
+        // Not records of this folder: a stray JSON and a file whose content names another session.
+        fs::write(dir.join("notes.json"), b"{}").unwrap();
+        let stray = dir.join(format!("{}-c1.json", session_key("/s/gone.jsonl")));
+        fs::write(
+            &stray,
+            serde_json::to_vec(&record("/s/other.jsonl", "c1", 1.0, "x")).unwrap(),
         )
         .unwrap();
-        let later = SystemTime::now() + STALE + Duration::from_secs(60);
-        assert!(list(&dir, "/s/a.jsonl", later).is_empty());
-        assert!(files(&dir).is_empty());
-        let _ = fs::remove_dir_all(dir.parent().unwrap());
+        assert_eq!(sweep(&dir, None, month).removed, 0);
+        // Young: kept even when gone.
+        assert_eq!(sweep(&dir, Some(&live), SystemTime::now()).removed, 0);
+        let swept = sweep(&dir, Some(&live), month);
+        assert_eq!(swept.removed, 1);
+        assert_eq!(list(&dir, "/s/gone.jsonl", month), Vec::new());
+        assert_eq!(list(&dir, "/s/live.jsonl", month).len(), 1);
+        assert!(dir.join("notes.json").exists() && stray.exists());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]

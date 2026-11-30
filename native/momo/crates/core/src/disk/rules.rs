@@ -208,6 +208,11 @@ pub enum KeepCause {
     ProcessInside,
     OperationInProgress,
     Locked,
+    ProcessUnknown,
+    SessionsUnknown,
+    Submodules,
+    ArchiveHook,
+    SavedRef,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +248,9 @@ fn keep(cause: KeepCause) -> Verdict {
 }
 
 /// Orca's `PROTECTIONS` in its order, then Momo's four. `ssh-disconnected` is Momo's `host-disconnected`.
-const PROTECTIONS: [(Blocker, KeepCause); 15] = [
+const PROTECTIONS: [(Blocker, KeepCause); 21] = [
+    // Used within the hour anywhere inside the folder (a session whose cwd is below it): Orca's grace, read wide.
+    (Blocker::RecentVisibleContext, KeepCause::RecentlyActive),
     (Blocker::ActiveWorkspace, KeepCause::ActiveWorkspace),
     (Blocker::LiveAgent, KeepCause::AgentRunning),
     (Blocker::RunningTerminal, KeepCause::TerminalRunning),
@@ -259,6 +266,11 @@ const PROTECTIONS: [(Blocker, KeepCause); 15] = [
     (Blocker::ProcessInside, KeepCause::ProcessInside),
     (Blocker::OperationInProgress, KeepCause::OperationInProgress),
     (Blocker::Locked, KeepCause::Locked),
+    (Blocker::ProcessUnknown, KeepCause::ProcessUnknown),
+    (Blocker::SessionsUnknown, KeepCause::SessionsUnknown),
+    (Blocker::Submodules, KeepCause::Submodules),
+    (Blocker::ArchiveHook, KeepCause::ArchiveHook),
+    (Blocker::SavedRef, KeepCause::SavedRef),
 ];
 
 /// One workspace as the rules see it.
@@ -476,6 +488,14 @@ impl State {
 
     /// The rules for a workspace of the repository at `repo`.
     pub fn resolve(&self, repo: Option<&str>) -> Resolved {
+        // What the screen says is what runs: with every global rule off, Automatic cleanup is Off, and a project's own
+        // rules do not run either.
+        if !self.rules.any_on() {
+            return Resolved {
+                project_off: false,
+                rules: self.rules,
+            };
+        }
         match repo.and_then(|repo| self.projects.get(repo)) {
             Some(ProjectPolicy::Off) => Resolved {
                 project_off: true,
@@ -521,6 +541,8 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
             let mut state: State = serde_json::from_value(value.clone())
                 .map_err(|error| Fault::new("corrupt", format!("{}: {error}", file.display())))?;
             state.rules = Rules::normalize(field(&value, "rules"));
+            validate(&state, now)
+                .map_err(|why| Fault::new("corrupt", format!("{}: {why}", file.display())))?;
             Ok(state)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -530,6 +552,26 @@ pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
         }
         Err(error) => Err(super::tree::fault(&error, "open", file)),
     }
+}
+
+/// What a state file must say to be believed: this version, an upgrade time that is a time and not in the future, and
+/// a seen preview that is one of its own preview runs. Anything else keeps the gate shut (the caller keeps all).
+fn validate(state: &State, now: u64) -> Result<(), String> {
+    if state.version != STATE_VERSION {
+        return Err(format!("version {} is not {STATE_VERSION}", state.version));
+    }
+    if state.upgrade_at == 0 || state.upgrade_at > now.saturating_add(24 * 60 * 60 * 1000) {
+        return Err(format!(
+            "upgradeAt {} is not a time this computer has seen",
+            state.upgrade_at
+        ));
+    }
+    if let Some(seen) = &state.preview_seen
+        && !state.runs.iter().any(|run| run.preview && run.id == *seen)
+    {
+        return Err(format!("previewSeen {seen:?} names no preview run"));
+    }
+    Ok(())
 }
 
 fn write_state(file: &Path, state: &State) -> Result<(), Fault> {
@@ -586,6 +628,11 @@ pub struct PlanRow {
     pub verdict: Verdict,
     /// Delete the branch with the folder: only one proved merged.
     pub delete_branch: bool,
+    /// Who it was when judged (a delete verdict only): the removal refuses anything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<super::removal::Identity>,
+    /// Its rules say `keepWhen: uncommitted`: ignored files do not keep it.
+    pub ignored_ok: bool,
 }
 
 #[derive(Serialize, Debug)]
@@ -661,10 +708,11 @@ pub async fn plan(
             .iter()
             .any(|worker| same(worker, &path));
         let rule_reasons = reasons(&candidate, automation, worker);
+        // A session used anywhere inside the folder counts, not only one opened at its exact path.
         let sessions = facts
             .activity
             .iter()
-            .filter(|(folder, _)| same(folder, &path))
+            .filter(|(folder, _)| cleanup::holds(&path, folder))
             .map(|(_, at)| *at)
             .fold(0.0_f64, f64::max);
         let last_activity_at = if candidate.target.main || candidate.target.repo.is_none() {
@@ -673,7 +721,7 @@ pub async fn plan(
             git_activity(git, &path).await.max(sessions).max(floor)
         };
         let resolved = state.resolve(candidate.target.repo.as_deref());
-        let verdict = evaluate(
+        let mut verdict = evaluate(
             &Input {
                 reasons: &rule_reasons,
                 blockers: &candidate.blockers,
@@ -682,12 +730,29 @@ pub async fn plan(
             &resolved,
             now_ms,
         );
+        // A delete carries who the workspace is now; one whose identity cannot be read is kept.
+        let identity = match verdict {
+            Verdict::Delete { reason } => match super::removal::identity(git, &path).await {
+                Ok(identity) => Some(identity),
+                Err(_) => {
+                    verdict = Verdict::Keep {
+                        cause: KeepCause::GitUnknown,
+                        reason: Some(reason),
+                        waiting: None,
+                    };
+                    None
+                }
+            },
+            Verdict::Keep { .. } => None,
+        };
         rows.push(PlanRow {
             delete_branch: candidate.reasons.contains(&Reason::Merged),
             candidate,
             rule_reasons,
             last_activity_at,
             verdict,
+            identity,
+            ignored_ok: resolved.rules.keep_when == KeepWhen::Uncommitted,
         });
     }
     Ok(Plan {
@@ -1077,6 +1142,89 @@ mod tests {
         assert_eq!(project_policy(&json!({ "mode": "nonsense" })), None);
     }
 
+    /// Review row 17: Off is off. With every global rule off, a project's own rules do not run.
+    #[test]
+    fn with_every_global_rule_off_no_project_rule_runs() {
+        let mut state = State::fresh(0);
+        state.rules.merged.enabled = false;
+        state.rules.unchanged.enabled = false;
+        state.rules.automation_runs.enabled = false;
+        state.rules.orchestration_workers.enabled = false;
+        state.projects.insert(
+            "/r".into(),
+            ProjectPolicy::Custom {
+                rules: Rules::default(),
+            },
+        );
+        assert_eq!(
+            kept_for(judge(
+                &[RuleReason::Merged],
+                &[],
+                DAY_MS,
+                &state.resolve(Some("/r"))
+            )),
+            KeepCause::RulesOff
+        );
+    }
+
+    /// Review row 15 and principle 9: used within the hour anywhere inside the folder keeps it.
+    #[test]
+    fn a_session_used_inside_the_folder_keeps_it_and_unknown_facts_keep_it() {
+        for (blocker, cause) in [
+            (Blocker::RecentVisibleContext, KeepCause::RecentlyActive),
+            (Blocker::ProcessUnknown, KeepCause::ProcessUnknown),
+            (Blocker::SessionsUnknown, KeepCause::SessionsUnknown),
+            (Blocker::Submodules, KeepCause::Submodules),
+            (Blocker::ArchiveHook, KeepCause::ArchiveHook),
+            (Blocker::SavedRef, KeepCause::SavedRef),
+        ] {
+            assert_eq!(
+                kept_for(judge(&[RuleReason::Merged], &[blocker], DAY_MS, &global())),
+                cause,
+                "{blocker:?}"
+            );
+        }
+    }
+
+    /// Review row 18: a state file that parses but says something impossible keeps the gate shut.
+    #[test]
+    fn a_state_file_with_an_impossible_gate_or_time_is_corrupt() {
+        let dir = temp("validate");
+        let file = dir.join("cleanup.json");
+        let good = State::fresh(1_000);
+        for (name, broken) in [
+            ("empty preview", {
+                let mut state = good.clone();
+                state.preview_seen = Some(String::new());
+                state
+            }),
+            ("unknown preview", {
+                let mut state = good.clone();
+                state.preview_seen = Some("p9".into());
+                state
+            }),
+            ("no upgrade time", {
+                let mut state = good.clone();
+                state.upgrade_at = 0;
+                state
+            }),
+            ("future upgrade", {
+                let mut state = good.clone();
+                state.upgrade_at = 10 * DAY_MS as u64;
+                state
+            }),
+            ("other version", {
+                let mut state = good.clone();
+                state.version = 9;
+                state
+            }),
+        ] {
+            std::fs::write(&file, serde_json::to_vec(&broken).unwrap()).unwrap();
+            assert!(read_state(&file, 2_000).is_err(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_released_worker_counts_once_its_work_landed() {
         let candidate = |reasons: Vec<Reason>| Candidate {
@@ -1171,7 +1319,9 @@ mod tests {
         std::fs::write(merged.join("done.txt"), "done\n").unwrap();
         git_run(&merged, &["add", "done.txt"]);
         git_run(&merged, &["commit", "-q", "-m", "done"]);
-        git_run(&repo, &["merge", "-q", "--ff-only", "omp/agent/merged"]);
+        // Squash-merged: in the default branch by content, with a commit of its own (Orca's `merged`).
+        git_run(&repo, &["merge", "-q", "--squash", "omp/agent/merged"]);
+        git_run(&repo, &["commit", "-q", "-m", "squash merged"]);
         let file = root.join("cleanup.json");
         let git = crate::git::run::tests::git();
         let targets = vec![
@@ -1192,6 +1342,7 @@ mod tests {
         ];
         let context = Context {
             terminals_known: true,
+            sessions_known: true,
             ..Context::default()
         };
         // Upgraded two days ago, the workspace made just now: the upgrade floor is older, its own activity wins.
@@ -1240,12 +1391,26 @@ mod tests {
         )
         .await
         .unwrap();
+        // Where processes in a folder cannot be read (Windows), the rules keep it: an unknown is never a delete.
+        #[cfg(windows)]
         assert_eq!(
             plan_later.rows[1].verdict,
-            Verdict::Delete {
-                reason: RuleReason::Merged
+            Verdict::Keep {
+                cause: KeepCause::ProcessUnknown,
+                reason: Some(RuleReason::Merged),
+                waiting: None
             }
         );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                plan_later.rows[1].verdict,
+                Verdict::Delete {
+                    reason: RuleReason::Merged
+                }
+            );
+            assert!(plan_later.rows[1].identity.is_some());
+        }
         #[allow(clippy::cast_precision_loss)]
         let floor = upgraded as f64;
         assert!(plan_later.rows[1].last_activity_at >= floor);

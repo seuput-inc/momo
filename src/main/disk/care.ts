@@ -39,6 +39,7 @@ import {
 	type DiskUsage,
 	type SpaceTarget,
 } from "../../shared/disk-care";
+import type { RemovalIdentity, RemovalWork } from "../../shared/ipc-types";
 import { CorePort } from "../core/ports";
 import { CoreError, core } from "../core/process";
 import { primaryRoot } from "../local/git/changes";
@@ -73,6 +74,20 @@ export const HTTP_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 /** A removal's whole move-aside, unregister and delete (a big `node_modules` takes a while to delete). */
 const SLOW_REMOVAL_MS = 10 * 60_000;
 
+/** One removal (`disk/removal.rs` `Request`). */
+export interface RemovalRequest {
+	/** Who the decision judged; the removal refuses anything else. */
+	expect: RemovalIdentity;
+	/** Delete the branch with it, at `expect.tip` and only while its work is in the default branch. */
+	deleteBranch: boolean;
+	/** The person set `keepWhen: uncommitted`: ignored files do not keep it. */
+	ignoredOk?: boolean;
+	/** Delete anyway: exactly this work. */
+	approved?: Pick<RemovalWork, "dirty" | "ignored" | "commits">;
+	/** The saved records of an earlier Momo: a worktree one names is never removed. */
+	savedDir?: string;
+}
+
 /** What `disk.removeWorkspace` answers. */
 export interface RemovedWorkspace {
 	path: string;
@@ -106,6 +121,8 @@ export interface DiskCareDeps extends OrphanDeps {
 	sessionFiles?: () => Promise<string[] | null>;
 	/** Sweep the system's temp folder (step 8): the packaged app only, as a test must not touch the real one. */
 	tempSweep?: boolean;
+	/** Steps 7 and 8 run only once the person has seen the automatic cleanup's first preview (nothing on upgrade). */
+	sweepsAllowed?: () => Promise<boolean>;
 	/** Test seams. */
 	processFolders?: () => Promise<string[] | null>;
 }
@@ -193,51 +210,41 @@ export class DiskCare {
 		return targets;
 	}
 
-	/** Where removals in flight are written (`disk/removal.rs`). */
-	get removalLedger(): string {
-		return path.join(this.#deps.userData, "disk-care", "removals.json");
-	}
-
 	/**
-	 * Removes one workspace for real (Orca's workspace removal; nothing is saved: a removed workspace cannot be brought
-	 * back, the owner's rule). `blocked` names what keeps it now (the cleanup scan of this one workspace), read under
-	 * the repository lock and the removal claim right before the core moves the folder aside, unregisters it and
-	 * deletes it (`disk.removeWorkspace`). A merged branch goes with it when `deleteBranch`; any other branch stays.
-	 * Unless `force` (the person's second confirm), git status must be empty right before. Anything found keeps it.
+	 * Removes one workspace for real, the one way every removal goes (`disk/removal.rs`; nothing is saved: a removed
+	 * workspace cannot be brought back, the owner's rule). `blocked` names what keeps it now (the cleanup scan of this
+	 * one workspace), read under the repository lock and the removal claim right before; then the core checks the
+	 * workspace is still exactly `request.expect` (path, git dir, HEAD, branch tip), reads its work again, and lets git
+	 * remove it (`git worktree remove`, forced only for an exact approval). Anything found or changed keeps it
+	 * (`KeepWorktree`, with the core's reason).
 	 */
-	async removeWorkspace(
-		target: { path: string; primary: string; branch: string | null; deleteBranch: boolean; force: boolean },
-		blocked: () => Promise<string[]>,
-	): Promise<RemovedWorkspace> {
-		return withRepoLock(target.primary, () =>
-			withRemovalClaim(target.path, this.#deps.openFolders, async () => {
+	async removeWorkspace(request: RemovalRequest, blocked: () => Promise<string[]>): Promise<RemovedWorkspace> {
+		return withRepoLock(request.expect.primary, () =>
+			withRemovalClaim(request.expect.path, this.#deps.openFolders, async () => {
 				const now = await blocked();
 				if (now.length > 0) throw new KeepWorktree(`kept by ${now.join(", ")}`);
 				try {
-					return await coreGit<RemovedWorkspace>(
-						"disk.removeWorkspace",
-						{ ledger: this.removalLedger, ...target, branch: target.branch ?? undefined },
-						1,
-						SLOW_REMOVAL_MS,
-					);
+					return await coreGit<RemovedWorkspace>("disk.removeWorkspace", { ...request }, 1, SLOW_REMOVAL_MS);
 				} catch (error) {
-					if (error instanceof CoreError && (error.code === "dirty" || error.code === "busy"))
-						throw new KeepWorktree(error.message);
+					if (
+						error instanceof CoreError &&
+						(error.code === "kept" || error.code === "approval_changed" || error.code === "not_a_worktree")
+					)
+						throw new KeepWorktree(error.message, error.code);
 					throw error;
 				}
 			}),
 		);
 	}
 
-	/** Finishes removals an ended app left half done (`disk.finishRemovals`): at start and before each cleanup run. */
-	async finishRemovals(): Promise<number> {
-		return coreGit<number>("disk.finishRemovals", { ledger: this.removalLedger }, 1, SLOW_REMOVAL_MS).catch(() => 0);
+	/** Who a workspace is and the work a removal would lose, read now (`disk.removalWork`). */
+	removalWork(path: string, keepBranch: boolean): Promise<{ identity: RemovalIdentity; work: RemovalWork }> {
+		return coreGit("disk.removalWork", { path, keepBranch }, 1, SLOW_REMOVAL_MS);
 	}
 
 	/** Reads the last run and measurement an earlier launch kept; then the first run, unless one ran lately. */
 	async start(): Promise<void> {
 		this.#stopped = false;
-		await this.finishRemovals();
 		const kept = await coreHeld<Pick<DiskCareState, "usage" | "lastRun">>(
 			"disk.readRunState",
 			{ profile: this.#deps.userData },
@@ -317,8 +324,9 @@ export class DiskCare {
 			tally.kept += swept.kept;
 			tally.failed += swept.failed;
 		});
+		const sweepsAllowed = (await this.#deps.sweepsAllowed?.().catch(() => false)) ?? true;
 		await step("terminal-history", async () => {
-			if (!this.#deps.sessionFiles) return;
+			if (!this.#deps.sessionFiles || !sweepsAllowed) return;
 			const sessions = await this.#deps.sessionFiles();
 			const swept = await coreHeld<{ removed: number; bytes: number }>(
 				"terminalHistory.sweep",
@@ -330,7 +338,7 @@ export class DiskCare {
 			this.#deps.log("terminal-history", { ...swept, sessionsKnown: sessions !== null });
 		});
 		await step("app-temp", async () => {
-			if (!this.#deps.tempSweep) return;
+			if (!this.#deps.tempSweep || !sweepsAllowed) return;
 			const swept = await coreHeld<{ removed: number; bytes: number }>("disk.sweepTemp", {}, 10 * 60_000);
 			if (swept.removed === 0) return;
 			tally.add("app-temp", swept.bytes, swept.removed);

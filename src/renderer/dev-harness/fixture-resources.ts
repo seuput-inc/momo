@@ -318,6 +318,7 @@ export function autoCleanupFixture(previewSeen = false): AutoCleanupReport {
 		nextRunAt: now + 57 * 60_000,
 		automatic: true,
 		previewPending: previewSeen ? null : preview,
+		previewSeen,
 		upgradeAt: now - 5 * 60_000,
 		knownProjects: [
 			{ path: "/work/momo", name: "momo" },

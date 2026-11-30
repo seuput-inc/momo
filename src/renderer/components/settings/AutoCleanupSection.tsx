@@ -30,6 +30,9 @@ import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } fro
 
 type Translate = ReturnType<typeof useT>;
 
+/** How often the section reads the report again while it is open. */
+const REFRESH_MS = 15_000;
+
 function lastRunLine(t: Translate, run: AutoCleanupRun, ago: string): string {
 	if (run.error) return t("autoCleanup.status.lastRunFailed", { when: ago, error: run.error });
 	if (run.preview)
@@ -202,6 +205,9 @@ export function AutoCleanupSection() {
 	}, []);
 	useEffect(() => {
 		void read();
+		// A scheduled run, or one another window started, shows here without reopening Settings.
+		const timer = setInterval(() => void read(), REFRESH_MS);
+		return () => clearInterval(timer);
 	}, [read]);
 	const act = async (action: Parameters<typeof window.omp.sessions.act>[0]) => {
 		setBusy(true);

@@ -49,6 +49,9 @@ struct AllParams {
     grace_ms: Option<u64>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    /// The tags this app's own `session-processes.json` wrote (live or released): End all never ends another's.
+    #[serde(default)]
+    owned: Vec<String>,
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -138,10 +141,14 @@ async fn end_all(params: AllParams, scope: Scope) -> Result<Report, Fault> {
     let timeout_ms = params.timeout_ms.unwrap_or(TIMEOUT_MS);
     let rows = scan(&env, timeout_ms, scope.clone(), HashSet::new(), false).await?;
     let live: HashSet<&str> = params.live.iter().map(String::as_str).collect();
+    // Only the tags this app wrote: another Momo (another profile) running under the same account keeps its own.
+    let owned: HashSet<&str> = params.owned.iter().map(String::as_str).collect();
     let mut tags: Vec<String> = rows
         .iter()
         .filter_map(|row| row.tag.clone())
-        .filter(|tag| !live.contains(tag.as_str()) && check_tag(tag).is_ok())
+        .filter(|tag| {
+            owned.contains(tag.as_str()) && !live.contains(tag.as_str()) && check_tag(tag).is_ok()
+        })
         .collect();
     tags.sort();
     tags.dedup();
@@ -174,6 +181,8 @@ mod tests {
     const ENV_CLOSED: &str = "MOMO_TEST_LEFTOVERS_CLOSED";
     const LIVE: &str = "11111111111111111111111111111111";
     const CLOSED: &str = "22222222222222222222222222222222";
+    /// A tag another Momo (another profile) wrote: not this app's to end.
+    const FOREIGN: &str = "33333333333333333333333333333333";
 
     fn long(env: &str, tag: &str) -> Child {
         let mut command = if cfg!(windows) {
@@ -224,11 +233,13 @@ mod tests {
     async fn end_all_ends_only_what_no_live_session_holds() {
         let mut live = long(ENV_ALL, LIVE);
         let mut closed = long(ENV_ALL, CLOSED);
-        wait_tagged(ENV_ALL, &[LIVE, CLOSED], 2).await;
+        let mut foreign = long(ENV_ALL, FOREIGN);
+        wait_tagged(ENV_ALL, &[LIVE, CLOSED, FOREIGN], 3).await;
         let report = end_all(
             AllParams {
                 env: Some(ENV_ALL.into()),
                 live: vec![LIVE.into()],
+                owned: vec![LIVE.into(), CLOSED.into()],
                 grace_ms: Some(500),
                 timeout_ms: Some(10_000),
             },
@@ -246,8 +257,12 @@ mod tests {
         );
         let _ = closed.wait();
         assert!(alive(&mut live), "a live session's process was touched");
-        let _ = live.kill();
-        let _ = live.wait();
+        // Review row 21: another profile's process under the same account stays.
+        assert!(alive(&mut foreign), "another app's process was touched");
+        for child in [&mut live, &mut foreign] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     #[tokio::test]

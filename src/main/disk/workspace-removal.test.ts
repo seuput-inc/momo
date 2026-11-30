@@ -1,9 +1,9 @@
 /**
- * Deleting a workspace by hand (`ResourceUsageService.act` › `DiskCare.removeWorkspace` › the core's
- * `disk.removeWorkspace`), as Orca lets a person delete one: really deleted, nothing saved; never past a protection
- * that guards something running or the main checkout; past one that guards work (uncommitted, unpushed, ignored files)
- * only once the person approved exactly that work in a second confirm; an unmerged branch stays and a merged one goes;
- * a removal the app ended in the middle of is finished at the next start, never left half.
+ * Deleting a workspace by hand (`ResourceUsageService.act` › `DiskCare.removeWorkspace` › the core's one removal,
+ * `disk.removeWorkspace`), as Orca lets a person delete one: really deleted, nothing saved; never past a protection that
+ * guards something running, the main checkout, submodules or a saved branch; past work that exists nowhere else only
+ * once the person approved exactly that work in a second confirm, and never what appeared after; an unmerged branch
+ * stays and a merged one goes, at the tip that was judged; the repository's archive hook can refuse.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -18,7 +18,11 @@ const w = diskCareWorld();
 
 const NONE: CleanupFacts = { live: [], open: [], recent: [], pinned: [] };
 
-function service(worktrees: Array<{ path: string; branch: string }>, facts: Partial<CleanupFacts> = {}) {
+function service(
+	worktrees: Array<{ path: string; branch: string }>,
+	facts: Partial<CleanupFacts> = {},
+	hook: string | null = null,
+) {
 	const care = w.care();
 	return new ResourceUsageService({
 		userData: w.userData,
@@ -40,7 +44,10 @@ function service(worktrees: Array<{ path: string; branch: string }>, facts: Part
 		appPid: () => process.pid,
 		log: (message, details) => w.logs.push([message, details]),
 		cleanupFacts: async () => ({ ...NONE, ...facts }),
-		removeWorkspace: (target, blocked) => care.removeWorkspace(target, blocked),
+		removeWorkspace: (request, blocked) => care.removeWorkspace(request, blocked),
+		removalWork: (folder, keepBranch) => care.removalWork(folder, keepBranch),
+		archiveHookRefusal: async () => hook,
+		savedDir: () => w.saved.dir,
 		sleepWorkspace: async () => ({ kind: "slept", slept: [], kept: [] }),
 		liveTags: () => [],
 	});
@@ -53,6 +60,22 @@ async function worktree(name: string): Promise<{ path: string; branch: string }>
 function kept(result: ResourcesActionResult, blocker: CleanupBlocker): void {
 	expect(result.kind, JSON.stringify(result)).toBe("kept");
 	if (result.kind === "kept") expect(result.blockers).toContain(blocker);
+}
+
+/** The person's two steps: Delete, then (when work exists nowhere else) Delete anyway on exactly what was listed. */
+async function deleteByHand(
+	one: { path: string; branch: string },
+	edit?: () => Promise<void>,
+): Promise<ResourcesActionResult> {
+	const first = await service([one]).act({ kind: "remove", path: one.path });
+	if (first.kind !== "kept" || !first.work) return first;
+	await edit?.();
+	return service([one]).act({
+		kind: "remove",
+		path: one.path,
+		approved: first.needsApproval ?? [],
+		approvedWork: first.work,
+	});
 }
 
 const branches = () => gitSync(w.repo, "branch", "--list", "--format=%(refname:short)").split("\n");
@@ -79,11 +102,10 @@ describe("Delete workspace by hand", () => {
 					["dirty-editor-buffer", {}, { dirtyEditors: [one.path] }],
 				];
 			for (const [blocker, facts, window] of cases) {
-				// Approving every work blocker changes nothing here: these are never approvable.
 				const result = await service([one], facts).act({
 					kind: "remove",
 					path: one.path,
-					approved: ["dirty-files", "unpushed-commits", "ignored-files", "unknown-base", "git-status-error"],
+					approved: ["dirty-files", "unpushed-commits", "ignored-files", "unknown-base", "process-unknown"],
 					...window,
 				});
 				kept(result, blocker);
@@ -96,48 +118,41 @@ describe("Delete workspace by hand", () => {
 	);
 
 	it(
-		"asks a second time before deleting work, and deletes only what the person approved",
+		"lists the exact work in the second confirm and deletes only that, never a file saved after it (review row 09)",
 		async () => {
 			const dirty = await worktree("dirty");
 			await write(dirty.path, "notes.md", "draft\n");
 			const first = await service([dirty]).act({ kind: "remove", path: dirty.path });
-			kept(first, "dirty-files");
-			if (first.kind === "kept") expect(first.needsApproval).toEqual(["dirty-files"]);
-			expect(await fs.readFile(path.join(dirty.path, "notes.md"), "utf8")).toBe("draft\n");
-			const approved = await service([dirty]).act({ kind: "remove", path: dirty.path, approved: ["dirty-files"] });
-			expect(approved.kind, JSON.stringify(approved)).toBe("removed");
+			expect(first.kind).toBe("kept");
+			if (first.kind !== "kept") return;
+			expect(first.work?.dirty.map(mark => mark.path)).toEqual(["notes.md"]);
+			// Another editor saves a second file while the dialog is open: Delete anyway on the old list keeps it.
+			await write(dirty.path, "later.md", "saved after the dialog listed the work\n");
+			const stale = await service([dirty]).act({
+				kind: "remove",
+				path: dirty.path,
+				approved: first.needsApproval ?? [],
+				approvedWork: first.work,
+			});
+			expect(stale.kind, JSON.stringify(stale)).toBe("kept");
+			expect(await fs.readFile(path.join(dirty.path, "later.md"), "utf8")).toContain("after the dialog");
+			// Approving what is there now deletes it.
+			const removed = await deleteByHand(dirty);
+			expect(removed.kind, JSON.stringify(removed)).toBe("removed");
 			expect(await exists(dirty.path)).toBe(false);
-
-			const secret = await worktree("secret");
-			await write(secret.path, ".env", "API_KEY=local\n");
-			kept(await service([secret]).act({ kind: "remove", path: secret.path }), "ignored-files");
-			// Approving other work does not approve this.
-			kept(
-				await service([secret]).act({ kind: "remove", path: secret.path, approved: ["dirty-files"] }),
-				"ignored-files",
-			);
-			expect(await fs.readFile(path.join(secret.path, ".env"), "utf8")).toBe("API_KEY=local\n");
-			const gone = await service([secret]).act({ kind: "remove", path: secret.path, approved: ["ignored-files"] });
-			expect(gone.kind).toBe("removed");
-			expect(await exists(secret.path)).toBe(false);
 			await nothingSaved();
 		},
 		SLOW,
 	);
 
 	it(
-		"deletes the folder for real, saves nothing, and keeps an unmerged branch",
+		"deletes the folder for real, saves nothing, and keeps an unmerged branch with its commits",
 		async () => {
 			const ahead = await worktree("ahead");
 			await write(ahead.path, "feature.ts", "export const x = 1;\n");
 			gitSync(ahead.path, "add", "feature.ts");
 			gitSync(ahead.path, "commit", "-q", "-m", "own work");
-			kept(await service([ahead]).act({ kind: "remove", path: ahead.path }), "unpushed-commits");
-			const result = await service([ahead]).act({
-				kind: "remove",
-				path: ahead.path,
-				approved: ["unpushed-commits"],
-			});
+			const result = await deleteByHand(ahead);
 			expect(result).toEqual({ kind: "removed", path: ahead.path, branch: ahead.branch, branchDeleted: false });
 			expect(await exists(ahead.path)).toBe(false);
 			expect(w.listed()).not.toContain(ahead.path);
@@ -149,43 +164,80 @@ describe("Delete workspace by hand", () => {
 	);
 
 	it(
-		"deletes a merged branch with its workspace, and a pinned or recently used one only by hand",
+		"deletes a branch only when its work is in the default branch, and a pinned or recent one only by hand",
 		async () => {
-			const merged = await worktree("merged");
-			await write(merged.path, "done.ts", "export const done = true;\n");
-			gitSync(merged.path, "add", "done.ts");
-			gitSync(merged.path, "commit", "-q", "-m", "done");
-			gitSync(w.repo, "merge", "-q", "--ff-only", merged.branch);
-			// Pinned and used in the last hour keep it from the automatic runner, not from the person.
-			const result = await service([merged], { pinned: [merged.path], recent: [merged.path] }).act({
-				kind: "remove",
-				path: merged.path,
-			});
-			expect(result).toEqual({ kind: "removed", path: merged.path, branch: merged.branch, branchDeleted: true });
-			expect(branches()).not.toContain(merged.branch);
-			expect(gitSync(w.repo, "log", "-1", "--format=%s")).toBe("done");
+			const squashed = await worktree("squashed");
+			await write(squashed.path, "done.ts", "export const done = true;\n");
+			gitSync(squashed.path, "add", "done.ts");
+			gitSync(squashed.path, "commit", "-q", "-m", "done");
+			gitSync(w.repo, "merge", "-q", "--squash", squashed.branch);
+			gitSync(w.repo, "commit", "-q", "-m", "squash done");
+			const result = await deleteByHand(squashed);
+			expect(result).toEqual({ kind: "removed", path: squashed.path, branch: squashed.branch, branchDeleted: true });
+			expect(branches()).not.toContain(squashed.branch);
+			// Fast-forwarded: nothing of its own ahead of the default branch, so by Orca's rule it is "unchanged", and
+			// its branch is not deleted as merged.
+			const fast = await worktree("fast");
+			await write(fast.path, "fast.ts", "export const fast = 1;\n");
+			gitSync(fast.path, "add", "fast.ts");
+			gitSync(fast.path, "commit", "-q", "-m", "fast");
+			gitSync(w.repo, "merge", "-q", "--ff-only", fast.branch);
+			const facts = { pinned: [fast.path], recent: [fast.path] };
+			const first = await service([fast], facts).act({ kind: "remove", path: fast.path });
+			const done =
+				first.kind === "kept" && first.work
+					? await service([fast], facts).act({
+							kind: "remove",
+							path: fast.path,
+							approved: first.needsApproval ?? [],
+							approvedWork: first.work,
+						})
+					: first;
+			expect(done.kind, JSON.stringify(done)).toBe("removed");
+			expect(branches()).toContain(fast.branch);
 			await nothingSaved();
 		},
 		SLOW,
 	);
 
 	it(
-		"finishes at the next start a removal the app ended after moving the folder aside",
+		"keeps a workspace with submodules or on a saved branch, and one its repository's archive hook refuses (rows 04, 05, 14)",
 		async () => {
-			const one = await worktree("ended");
-			const admin = gitSync(one.path, "rev-parse", "--path-format=absolute", "--git-dir");
-			const trash = path.join(path.dirname(one.path), `.${path.basename(one.path)}.momo-deleting-1`);
-			await fs.rename(one.path, trash);
-			const care = w.care();
-			await fs.mkdir(path.dirname(care.removalLedger), { recursive: true });
-			await fs.writeFile(
-				care.removalLedger,
-				JSON.stringify({ pending: [{ path: one.path, trash, admin, primary: w.repo, branch: one.branch }] }),
-			);
-			expect(await care.finishRemovals()).toBe(1);
-			expect(w.listed()).not.toContain(one.path);
-			expect(await exists(trash)).toBe(false);
-			expect(branches()).toContain(one.branch);
+			const lib = path.join(w.root, "lib");
+			await fs.mkdir(lib, { recursive: true });
+			gitSync(lib, "init", "-q", "-b", "main");
+			await write(lib, "lib.txt", "lib\n");
+			gitSync(lib, "add", "lib.txt");
+			gitSync(lib, "commit", "-q", "-m", "lib");
+			const sub = await worktree("sub");
+			gitSync(sub.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib");
+			gitSync(sub.path, "commit", "-q", "-m", "submodule");
+			await write(sub.path, "lib/.env", "ONLY=here\n");
+			kept(await service([sub]).act({ kind: "remove", path: sub.path }), "submodules");
+			expect(await fs.readFile(path.join(sub.path, "lib/.env"), "utf8")).toBe("ONLY=here\n");
+
+			const savedPath = path.join(path.dirname(sub.path), "saved-wt");
+			gitSync(w.repo, "worktree", "add", "-q", "-b", "momo/saved/saved-wt-2026-11-01", savedPath, "main");
+			const saved = { path: await fs.realpath(savedPath), branch: "momo/saved/saved-wt-2026-11-01" };
+			kept(await service([saved]).act({ kind: "remove", path: saved.path }), "saved-ref");
+			expect(branches()).toContain(saved.branch);
+
+			const hooked = await worktree("hooked");
+			const refused = await service([hooked], {}, "its .momo/worktree-archive failed (exit 1)").act({
+				kind: "remove",
+				path: hooked.path,
+				approved: ["process-unknown"],
+				approvedWork: {
+					dirty: [],
+					ignored: [],
+					ignoredComplete: true,
+					commits: [],
+					submodules: false,
+					locked: false,
+				},
+			});
+			kept(refused, "archive-hook");
+			expect(await exists(hooked.path)).toBe(true);
 		},
 		SLOW,
 	);

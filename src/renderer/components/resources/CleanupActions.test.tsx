@@ -26,11 +26,32 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
-const act$ = vi.fn(async (action: ResourcesAction) =>
-	action.kind === "remove"
-		? { kind: "removed", path: action.path, branch: "fix/flaky-sidebar", branchDeleted: true }
-		: { kind: "failed", message: "test" },
-);
+/** The env-only workspace holds work nowhere else: the core lists it (9 ignored files) and asks again. */
+const ENV_WORK = {
+	dirty: [],
+	ignored: Array.from({ length: 9 }, (_, n) => ({
+		path: n === 0 ? ".env" : `local/${n}.db`,
+		size: 10,
+		modifiedMs: 1,
+	})),
+	ignoredComplete: true,
+	commits: ["c1", "c2"],
+	submodules: false,
+	locked: false,
+};
+const act$ = vi.fn(async (action: ResourcesAction) => {
+	if (action.kind !== "remove") return { kind: "failed", message: "test" };
+	if (action.path.endsWith("momo-env-only") && !action.approvedWork)
+		return {
+			kind: "kept",
+			path: action.path,
+			blockers: ["ignored-files"],
+			needsApproval: ["ignored-files"],
+			work: ENV_WORK,
+			branchKept: true,
+		};
+	return { kind: "removed", path: action.path, branch: "fix/flaky-sidebar", branchDeleted: true };
+});
 const sessions = {
 	use: vi.fn(async (view?: unknown) => {
 		if (view === "workspaces") return resourceUsageFixture();
@@ -116,23 +137,29 @@ describe("Clean up (Storage tab)", () => {
 		expect(act$.mock.calls[0]?.[0]).toMatchObject({
 			kind: "remove",
 			path: "/Users/me/.omp/wt/momo-flaky-sidebar",
-			approved: [],
 		});
 	});
 
-	it("asks a second time, naming the work lost, before deleting work that exists nowhere else", async () => {
+	it("asks a second time with the exact work the core read, and approves exactly that (rows 09, 28)", async () => {
 		await mount(<CleanupSection sizes={sizes} />);
 		await click(one("[data-resources-cleanup-check]"));
 		await click(one("[data-resources-remove='/Users/me/.omp/wt/momo-env-only']"));
 		expect(one("[data-resources-remove-confirm]")?.textContent).toContain("Kept: the branch spike/env.");
 		await click(buttonNamed("Delete"));
-		expect(act$).not.toHaveBeenCalled();
-		expect(one("[data-resources-force-confirm]")?.textContent).toContain("files git ignores: .env");
+		// The first Delete asks the core, which keeps it and lists the work.
+		expect(act$.mock.calls[0]?.[0]).toMatchObject({ kind: "remove", path: "/Users/me/.omp/wt/momo-env-only" });
+		expect(act$.mock.calls[0]?.[0]).not.toHaveProperty("approvedWork");
+		const text = one("[data-resources-force-confirm]")?.textContent ?? "";
+		// Every file counted, names up to eight, and commits the kept branch holds are not called lost.
+		expect(text).toContain("9 files git ignores that have no other copy: .env");
+		expect(text).toContain("and 1 more");
+		expect(text).toContain("2 commits on no remote: the branch spike/env stays and keeps them");
 		await click(buttonNamed("Delete anyway"));
-		expect(act$.mock.calls[0]?.[0]).toMatchObject({
+		expect(act$.mock.calls[1]?.[0]).toMatchObject({
 			kind: "remove",
 			path: "/Users/me/.omp/wt/momo-env-only",
 			approved: ["ignored-files"],
+			approvedWork: ENV_WORK,
 		});
 	});
 });

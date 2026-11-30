@@ -1,316 +1,560 @@
-//! Removing a workspace for real (Orca's workspace removal, `src/main/runtime/workspaces/removal/*` and
-//! `src/main/workspaces/cleanup/workspace-cleanup-removal-step.ts` at d75eb51c, MIT; adapted): the linked worktree's
-//! folder is deleted and git forgets it; a merged branch goes with it when the caller proved it merged, an unmerged
-//! branch always stays. Nothing is saved: a removed workspace cannot be brought back (the owner's rule, 1 Dec 2026).
-//! Momo's save and archive (`saves.rs`, `saved.rs`) stay their own explicit action and are never touched here.
+//! The one way a workspace is removed (after Orca's workspace removal, `src/main/runtime/workspaces/removal/*` and
+//! `src/main/workspaces/cleanup/workspace-cleanup-removal-step.ts` at d75eb51c, MIT; adapted). The automatic rules,
+//! Run rules now, the person's Delete and Delete anyway, the orphan list and a failed open's discard all end here.
+//! Nothing is saved: a removed workspace cannot be brought back (the owner's rule, 1 Dec 2026).
 //!
-//! Never half a workspace. The folder is first renamed beside itself (`.<name>.momo-deleting-<ms>`: one rename on one
-//! volume, so it either happens or not), then its admin entry under `<common>/worktrees` goes (git no longer lists
-//! it), then the renamed folder is deleted. Each removal is written to a ledger before the rename and taken off it
-//! after; `disk.finishRemovals` (at every start and before every cleanup run) finishes any the app ended in the middle
-//! of: a removal that renamed nothing is dropped, one that renamed is completed. So a crash leaves the workspace
-//! either whole and listed, or gone and unlisted; a renamed folder is never a workspace git lists.
-//!
-//! Unless the person approved a forced removal, `git status` must be empty right before the rename (git's own
-//! dirty-checkout refusal, which Orca keeps as the last guard).
+//! It is strict, and lets git refuse what git refuses:
+//! - The target is a registered linked worktree, by real path (`worktree::registered_linked`), and still the one the
+//!   decision named: the same admin dir, HEAD, branch and branch tip (`Expect`). Anything else changed: kept.
+//! - A worktree on a branch an earlier Momo saved work to, or one a saved record names, is never touched.
+//! - Its work is read again right before (`work`): uncommitted and untracked files, files git is told not to check
+//!   that differ, ignored files no other copy holds (regenerable ones included), commits no remote, tag or other
+//!   branch holds, submodule checkouts, a half-done git operation, a lock. Without an approval all must be absent
+//!   (ignored files may stay out only when the person set `keepWhen: uncommitted`); with one (Delete anyway) they must
+//!   be exactly the approved set, file by file with its size and time, commit by commit. Submodules, a half-done
+//!   operation and a lock are never approvable. Anything that cannot be read: kept.
+//! - git removes it (`git worktree remove`, `--force` only for an exact approval), so git's own refusals stay: a dirty
+//!   tree or submodules without force, a locked worktree always. No folder is renamed or walked here, and no ledger
+//!   finishes anything later by name. A crash during git's own removal can leave a partly emptied worktree git still
+//!   lists, never a folder deleted that git did not delete.
+//! - A branch goes only when asked, only at the decided tip (`update-ref -d <ref> <tip>`), only when its work is still
+//!   in the default branch at that tip, and never a base branch, the main checkout's own, the default branch or a saved
+//!   one.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::tree::{live, remove, write_atomic};
+use super::cleanup::{SAVED_PREFIXES, default_base, merge_at};
 use crate::git::read::blocking;
 use crate::git::run::Git;
 use crate::run::Runner;
-use crate::server::{Call, Fault, Registry, Reply, Scope};
+use crate::server::{Call, Fault, Registry, Reply};
 
-const DELETING: &str = ".momo-deleting-";
 /// Branch names never deleted with a workspace, whatever proved them merged.
 const BASE_NAMES: [&str; 5] = ["main", "master", "dev", "develop", "trunk"];
-/// Branches an earlier Momo's disk care saved work to: the person's to restore or delete, never a cleanup's.
-const SAVED_PREFIXES: [&str; 2] = ["momo/saved/", "omp/saved/"];
+/// Commits listed in an answer, at most; more read as unknown.
+const MAX_COMMITS: usize = 1_000;
 
-/// One removal in flight, as the ledger keeps it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+fn keep(message: impl Into<String>) -> Fault {
+    Fault::new("kept", message)
+}
+
+/// Who the workspace is, read in one go: what a decision carries and what a removal compares.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Pending {
+pub struct Identity {
+    /// Its real path, as git lists it.
     pub path: String,
-    pub trash: String,
-    pub admin: String,
+    /// The main checkout of its repository.
     pub primary: String,
-    #[serde(default)]
+    /// Its own git dir (`<common>/worktrees/<name>`).
+    pub admin: String,
+    pub head: String,
+    /// Its branch, none when detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The branch's tip when it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+}
+
+/// One file of the work a removal would lose, as the person saw it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct Mark {
+    pub path: String,
+    /// Bytes on disk; none when the file is gone (a deletion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+}
+
+/// The work a removal would lose, read now.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    /// Tracked changes, untracked files, and files git is told not to check that differ.
+    pub dirty: Vec<Mark>,
+    /// Ignored files no other copy holds.
+    pub ignored: Vec<Mark>,
+    /// Every ignored file was judged.
+    pub ignored_complete: bool,
+    /// Commits on HEAD no remote, tag or other branch holds.
+    pub commits: Vec<String>,
+    pub submodules: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    pub locked: bool,
+}
+
+/// What the person approved in Delete anyway: exactly this, nothing that appeared after.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    #[serde(default)]
+    pub dirty: Vec<Mark>,
+    #[serde(default)]
+    pub ignored: Vec<Mark>,
+    #[serde(default)]
+    pub commits: Vec<String>,
+}
+
+/// One removal.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    /// What the decision read; the removal compares the workspace against it.
+    pub expect: Identity,
+    /// Delete its branch with it (the rules proved it merged); still only at `expect.tip` and only if still merged.
     #[serde(default)]
     pub delete_branch: bool,
+    /// The person set `keepWhen: uncommitted`: ignored files do not keep it (no approval needed for them).
+    #[serde(default)]
+    pub ignored_ok: bool,
+    /// Delete anyway: the exact work approved. None: nothing may be lost.
+    #[serde(default)]
+    pub approved: Option<Approval>,
+    /// Where the saved records of an earlier Momo live (`<dir>/saved.json`); a record naming this path keeps it.
+    #[serde(default)]
+    pub saved_dir: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
-struct Ledger {
-    pending: Vec<Pending>,
-}
-
-fn read_ledger(file: &Path) -> Ledger {
-    std::fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn write_ledger(file: &Path, ledger: &Ledger, scope: &Scope) -> Result<(), Fault> {
-    let bytes = serde_json::to_vec(ledger).map_err(|e| Fault::new("internal", e.to_string()))?;
-    write_atomic(file, &bytes, 0o600, 0o700, scope).map(|_| ())
-}
-
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     pub path: String,
+    /// The main checkout of its repository.
+    #[serde(skip)]
+    pub primary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub branch_deleted: bool,
 }
 
-/// The worktree's admin folder (`<common>/worktrees/<name>`); a main checkout has none.
-async fn admin_of(git: &Git, path: &str) -> Result<PathBuf, Fault> {
-    let text = git
-        .text(
-            path,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-dir",
-                "--git-common-dir",
-            ],
-        )
+async fn oid(git: &Git, cwd: &str, reference: &str) -> Result<Option<String>, Fault> {
+    let verify = format!("{reference}^{{commit}}");
+    let output = git
+        .raw(cwd, &["rev-parse", "--verify", "--quiet", &verify])
         .await?;
-    let mut lines = text.lines().map(str::trim);
-    let (Some(dir), Some(common)) = (lines.next(), lines.next()) else {
-        return Err(Fault::new(
-            "not_worktree",
-            format!("{path} is not a git worktree"),
-        ));
-    };
-    if Path::new(dir) == Path::new(common) {
-        return Err(Fault::new(
-            "main_worktree",
-            format!("{path} is a main checkout"),
-        ));
-    }
-    Ok(PathBuf::from(dir))
+    let text = output.text();
+    Ok((output.code == 0 && !text.trim().is_empty()).then(|| text.trim().to_owned()))
 }
 
-/// Deletes the branch when asked and it is no base branch and not the main checkout's own.
-async fn drop_branch(git: &Git, primary: &str, branch: &str) -> bool {
+fn real(path: &str) -> String {
+    let real = std::fs::canonicalize(path)
+        .map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
+    real.strip_prefix(r"\\?\")
+        .map_or(real.clone(), str::to_owned)
+}
+
+/// The workspace at `path`, refused unless it is a registered linked worktree.
+pub async fn identity(git: &Git, path: &str) -> Result<Identity, Fault> {
+    let (primary, own) = crate::git::worktree::registered_linked(git, path).await?;
+    let admin = git
+        .text(path, &["rev-parse", "--absolute-git-dir"])
+        .await?
+        .trim()
+        .to_owned();
+    let head = oid(git, path, "HEAD")
+        .await?
+        .ok_or_else(|| keep(format!("{path} has no HEAD commit")))?;
+    let symbolic = git
+        .raw(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await?;
+    let branch = (symbolic.code == 0)
+        .then(|| symbolic.text().trim().to_owned())
+        .filter(|branch| !branch.is_empty());
+    let tip = match &branch {
+        Some(branch) => oid(git, path, &format!("refs/heads/{branch}")).await?,
+        None => None,
+    };
+    let (own, admin, primary) =
+        blocking(move || (real(&own), real(&admin), real(&primary))).await?;
+    Ok(Identity {
+        path: own,
+        primary,
+        admin,
+        head,
+        branch,
+        tip,
+    })
+}
+
+fn mark(root: &Path, path: &str) -> Mark {
+    let meta = std::fs::symlink_metadata(root.join(path)).ok();
+    Mark {
+        path: path.to_owned(),
+        size: meta.as_ref().map(std::fs::Metadata::len),
+        modified_ms: meta
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX)),
+    }
+}
+
+/// The paths `git status --porcelain=v1 -z` names (a rename's both sides).
+fn status_paths(listed: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut fields = listed.split_terminator('\0');
+    while let Some(entry) = fields.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let (code, path) = entry.split_at(3);
+        paths.push(path.to_owned());
+        if (code.starts_with('R') || code.starts_with('C'))
+            && let Some(from) = fields.next()
+        {
+            paths.push(from.to_owned());
+        }
+    }
+    paths
+}
+
+/// The work a removal of the worktree at `identity` would lose, read now. `keep_branch`: the branch stays, so its
+/// commits are not lost with the folder.
+pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<Work, Fault> {
+    let path = identity.path.as_str();
+    let status = git
+        .capped(
+            path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+            64 * 1024 * 1024,
+        )
+        .await?;
+    if status.code != 0 || status.truncated {
+        return Err(keep(format!(
+            "git status of {path} could not be read whole"
+        )));
+    }
+    let mut dirty: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
+    dirty.extend(crate::git::worktree::hidden_changes(git, path).await?);
+    let local = super::local_files::unsaved(git, path, &identity.primary).await?;
+    let submodules = crate::git::worktree::holds_submodules(git, path).await?;
+    let operation = super::facts::in_progress(git, path)
+        .await?
+        .map(str::to_owned);
+    let listing = git
+        .text(
+            &identity.primary,
+            &["worktree", "list", "--porcelain", "-z"],
+        )
+        .await?;
+    let locked = super::cleanup::locked_paths(&listing)
+        .iter()
+        .any(|listed| real(listed) == identity.path);
+    // Commits HEAD has that nothing else keeps once the folder (and, when it goes, the branch) is gone.
+    let mut args = vec!["rev-list", "HEAD", "--not", "--remotes", "--tags"];
+    let exclude;
+    if let (Some(branch), false) = (&identity.branch, keep_branch) {
+        exclude = format!("--exclude=refs/heads/{branch}");
+        args.push(&exclude);
+    }
+    args.push("--branches");
+    let commits: Vec<String> = git
+        .text(path, &args)
+        .await?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    if commits.len() > MAX_COMMITS {
+        return Err(keep(format!(
+            "{path} holds more commits of its own than can be listed"
+        )));
+    }
+    let root = Path::new(path).to_owned();
+    let ignored_paths = local.paths.clone();
+    let (dirty, ignored) = blocking(move || {
+        let dirty: Vec<Mark> = dirty.iter().map(|file| mark(&root, file)).collect();
+        let ignored: Vec<Mark> = ignored_paths.iter().map(|file| mark(&root, file)).collect();
+        (dirty, ignored)
+    })
+    .await?;
+    Ok(Work {
+        dirty,
+        ignored,
+        ignored_complete: local.complete,
+        commits,
+        submodules,
+        operation,
+        locked,
+    })
+}
+
+fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
+    let mut items = items.to_vec();
+    items.sort();
+    items
+}
+
+/// Whether a saved record of an earlier Momo names `path` (`<dir>/saved.json`). A file that cannot be read keeps it.
+fn saved_record(dir: &str, path: &str) -> Result<bool, Fault> {
+    let file = Path::new(dir).join("saved.json");
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(keep(format!(
+                "the saved records could not be read: {error}"
+            )));
+        }
+    };
+    let records: Vec<serde_json::Value> = serde_json::from_slice(&bytes)
+        .map_err(|error| keep(format!("the saved records could not be read: {error}")))?;
+    Ok(records.iter().any(|record| {
+        record["path"]
+            .as_str()
+            .is_some_and(|recorded| recorded == path || real(recorded) == path)
+    }))
+}
+
+/// Whether `branch` may go with its workspace at `tip`: no base, default, main-checkout or saved branch, and its work
+/// is still in the default branch at that tip.
+async fn branch_may_go(git: &Git, primary: &str, branch: &str, tip: &str) -> Result<bool, Fault> {
     if BASE_NAMES.contains(&branch)
         || SAVED_PREFIXES
             .iter()
             .any(|prefix| branch.starts_with(prefix))
     {
-        return false;
+        return Ok(false);
     }
-    let head = git
-        .text(primary, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .await
-        .unwrap_or_default();
-    if head.trim() == branch {
-        return false;
+    let main_head = git
+        .raw(primary, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .await?;
+    if main_head.code == 0 && main_head.text().trim() == branch {
+        return Ok(false);
     }
-    git.raw(primary, &["branch", "-D", "--", branch])
-        .await
-        .is_ok_and(|output| output.code == 0)
+    if let Some(default) = default_base(git, primary).await? {
+        let short = default.rsplit('/').next().unwrap_or_default();
+        if short == branch || default == format!("refs/heads/{branch}") {
+            return Ok(false);
+        }
+    }
+    Ok(merge_at(git, primary, Some(branch), primary, tip)
+        .await?
+        .is_some_and(|merge| merge.merged()))
 }
 
-/// The rename and the unregistering: after it the workspace is gone from git and from its folder's place.
-fn take_away(pending: &Pending, scope: &Scope) -> Result<(), Fault> {
-    live(scope)?;
-    std::fs::rename(&pending.path, &pending.trash).map_err(|error| {
-        Fault::new(
-            "busy",
-            format!(
-                "{} could not be moved aside (a program may hold it): {error}",
-                pending.path
-            ),
-        )
-    })?;
-    if let Err(error) = std::fs::remove_dir_all(&pending.admin)
-        && Path::new(&pending.admin).exists()
+/// Removes one workspace; see the module's documentation.
+pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, Fault> {
+    let expect = &request.expect;
+    let now = identity(git, &expect.path).await?;
+    if now != *expect {
+        return Err(keep(format!(
+            "{} changed since it was judged (its folder, git dir, HEAD or branch moved)",
+            expect.path
+        )));
+    }
+    if let Some(branch) = &now.branch
+        && SAVED_PREFIXES
+            .iter()
+            .any(|prefix| branch.starts_with(prefix))
     {
-        // Put it back whole rather than leave a folder git still lists under another name.
-        let _ = std::fs::rename(&pending.trash, &pending.path);
-        return Err(Fault::new(
-            "io",
-            format!("git's entry could not be removed: {error}"),
-        ));
+        return Err(keep(format!(
+            "{} is on {branch}, which an earlier Momo saved work to",
+            now.path
+        )));
     }
-    Ok(())
-}
-
-/// Removes one workspace; see the module's documentation for the order.
-#[allow(clippy::too_many_arguments)]
-pub async fn remove_workspace(
-    git: &Git,
-    ledger: &Path,
-    path: &str,
-    primary: &str,
-    branch: Option<String>,
-    delete_branch: bool,
-    force: bool,
-    scope: &Scope,
-) -> Result<Removed, Fault> {
-    let admin = admin_of(git, path).await?;
-    if !force {
-        let status = git
-            .text(path, &["status", "--porcelain", "--untracked-files=all"])
-            .await?;
-        if !status.trim().is_empty() {
-            return Err(Fault::new(
-                "dirty",
-                format!("{path} holds uncommitted or untracked files"),
-            ));
+    if let Some(dir) = request.saved_dir.clone() {
+        let path = now.path.clone();
+        if blocking(move || saved_record(&dir, &path)).await?? {
+            return Err(keep(format!(
+                "{} is a worktree an earlier Momo saved",
+                now.path
+            )));
         }
     }
-    let folder = Path::new(path);
-    let name = folder
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let trash = folder
-        .with_file_name(format!(".{name}{DELETING}{}", crate::clock::now_ms()))
-        .to_string_lossy()
-        .into_owned();
-    let pending = Pending {
-        path: path.to_owned(),
-        trash,
-        admin: admin.to_string_lossy().into_owned(),
-        primary: primary.to_owned(),
-        branch: branch.clone(),
-        delete_branch,
+    let keep_branch = !request.delete_branch || now.branch.is_none();
+    let work = work(git, &now, keep_branch).await?;
+    if work.submodules {
+        return Err(keep(format!("{} holds submodule checkouts", now.path)));
+    }
+    if let Some(operation) = &work.operation {
+        return Err(keep(format!(
+            "a git {operation} is half done in {}",
+            now.path
+        )));
+    }
+    if work.locked {
+        return Err(keep(format!("git lists {} as locked", now.path)));
+    }
+    let force = match &request.approved {
+        None => {
+            if !work.dirty.is_empty() {
+                return Err(keep(format!(
+                    "{} has uncommitted or unchecked changes",
+                    now.path
+                )));
+            }
+            if !request.ignored_ok && (!work.ignored.is_empty() || !work.ignored_complete) {
+                return Err(keep(format!(
+                    "{} holds ignored files no other copy has",
+                    now.path
+                )));
+            }
+            if !work.commits.is_empty() {
+                let merged = merge_at(
+                    git,
+                    &now.path,
+                    now.branch.as_deref(),
+                    &now.primary,
+                    &now.head,
+                )
+                .await?
+                .is_some_and(|merge| merge.head_in_default);
+                if !merged {
+                    return Err(keep(format!(
+                        "{} holds commits nothing else keeps",
+                        now.path
+                    )));
+                }
+            }
+            false
+        }
+        Some(approved) => {
+            if !work.ignored_complete {
+                return Err(keep(format!(
+                    "not every ignored file in {} could be checked",
+                    now.path
+                )));
+            }
+            if sorted(&work.dirty) != sorted(&approved.dirty)
+                || sorted(&work.ignored) != sorted(&approved.ignored)
+                || sorted(&work.commits) != sorted(&approved.commits)
+            {
+                return Err(Fault::new(
+                    "approval_changed",
+                    format!("the work in {} changed since it was approved", now.path),
+                ));
+            }
+            true
+        }
     };
-    let ledger_file = ledger.to_owned();
-    let scope_for_disk = scope.clone();
-    let step = pending.clone();
-    blocking(move || {
-        let mut kept = read_ledger(&ledger_file);
-        kept.pending.push(step.clone());
-        write_ledger(&ledger_file, &kept, &scope_for_disk)?;
-        if let Err(fault) = take_away(&step, &scope_for_disk) {
-            let mut kept = read_ledger(&ledger_file);
-            kept.pending.retain(|entry| *entry != step);
-            let _ = write_ledger(&ledger_file, &kept, &Scope::detached());
-            return Err(fault);
-        }
-        Ok(())
-    })
-    .await??;
-    let finished = finish_one(git, ledger, &pending).await;
+    let flags: &[&str] = if force { &["--force"] } else { &[] };
+    let output = crate::git::worktree::git_remove(
+        git,
+        &now.primary,
+        flags,
+        &now.path,
+        crate::run::Opts {
+            timeout_ms: Some(10 * 60_000),
+            ..crate::run::Opts::default()
+        },
+    )
+    .await?;
+    if output.code != 0 {
+        return Err(keep(format!(
+            "git refused to remove {}: {}",
+            now.path,
+            output.stderr.trim()
+        )));
+    }
+    let mut branch_deleted = false;
+    if let (true, Some(branch), Some(tip)) = (request.delete_branch, &now.branch, &now.tip)
+        && branch_may_go(git, &now.primary, branch, tip).await?
+    {
+        branch_deleted = crate::git::branches::delete_at(
+            git,
+            &now.primary,
+            &format!("refs/heads/{branch}"),
+            tip,
+        )
+        .await?
+            == crate::git::branches::Removal::Removed;
+    }
     Ok(Removed {
-        path: path.to_owned(),
-        branch,
-        branch_deleted: finished,
+        path: now.path,
+        primary: now.primary,
+        branch: now.branch,
+        branch_deleted,
     })
 }
 
-/// What is left of a removal once its folder was moved aside: the folder deleted, the branch when asked, the ledger
-/// entry dropped. Answers whether the branch went.
-async fn finish_one(git: &Git, ledger: &Path, pending: &Pending) -> bool {
-    let trash = PathBuf::from(&pending.trash);
-    let admin = PathBuf::from(&pending.admin);
-    let _ = blocking(move || {
-        let _ = std::fs::remove_dir_all(&admin);
-        remove(&trash, true, &Scope::detached())
-    })
-    .await;
-    let branch_deleted = match (&pending.branch, pending.delete_branch) {
-        (Some(branch), true) => drop_branch(git, &pending.primary, branch).await,
-        _ => false,
+/// A removal with nothing to lose and the branch kept, judged and done in one request (the orphan list, a session's
+/// safe removal, a failed open's discard): `remove_workspace` without an approval, the identity read right before.
+/// None when it was kept (anything it would lose, a saved branch or record, or not a registered linked worktree).
+pub async fn remove_clean(
+    git: &Git,
+    path: &str,
+    saved_dir: Option<&str>,
+) -> Result<Option<Removed>, Fault> {
+    let expect = match identity(git, path).await {
+        Ok(expect) => expect,
+        Err(fault) if fault.code == "not_a_worktree" || fault.code == "kept" => return Ok(None),
+        Err(fault) => return Err(fault),
     };
-    let ledger_file = ledger.to_owned();
-    let done = pending.clone();
-    let _ = blocking(move || {
-        let mut kept = read_ledger(&ledger_file);
-        kept.pending.retain(|entry| *entry != done);
-        write_ledger(&ledger_file, &kept, &Scope::detached())
-    })
-    .await;
-    branch_deleted
-}
-
-/// Finishes what an ended app left half done: a removal that moved its folder aside is completed; one that did not is
-/// dropped (its workspace is whole). Answers how many were completed.
-pub async fn finish_removals(git: &Git, ledger: &Path) -> usize {
-    let pending = read_ledger(ledger).pending;
-    let mut completed = 0;
-    for entry in pending {
-        let moved = Path::new(&entry.trash).exists() || !Path::new(&entry.path).exists();
-        if moved {
-            finish_one(git, ledger, &entry).await;
-            completed += 1;
-        } else {
-            let ledger_file = ledger.to_owned();
-            let _ = blocking(move || {
-                let mut kept = read_ledger(&ledger_file);
-                kept.pending.retain(|kept| *kept != entry);
-                write_ledger(&ledger_file, &kept, &Scope::detached())
-            })
-            .await;
-        }
+    let request = Request {
+        expect,
+        delete_branch: false,
+        ignored_ok: false,
+        approved: None,
+        saved_dir: saved_dir.map(str::to_owned),
+    };
+    match remove_workspace(git, &request).await {
+        Ok(removed) => Ok(Some(removed)),
+        Err(fault) if fault.code == "kept" || fault.code == "not_a_worktree" => Ok(None),
+        Err(fault) => Err(fault),
     }
-    completed
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoveParams {
     git: Runner,
-    ledger: String,
-    path: String,
-    primary: String,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    delete_branch: bool,
-    #[serde(default)]
-    force: bool,
+    #[serde(flatten)]
+    request: Request,
 }
 
 #[derive(Deserialize)]
-struct FinishParams {
+#[serde(rename_all = "camelCase")]
+struct ReadParams {
     git: Runner,
-    ledger: String,
+    path: String,
+    #[serde(default)]
+    keep_branch: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Read {
+    identity: Identity,
+    work: Work,
 }
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add("disk.removeWorkspace", |call| Box::pin(remove_call(call)));
-    registry.add("disk.finishRemovals", |call| Box::pin(finish_call(call)));
+    registry.add("disk.removalWork", |call| Box::pin(read_call(call)));
 }
 
 async fn remove_call(call: Call) -> Result<Reply, Fault> {
     let params: RemoveParams = call.params()?;
     let git = Git::new(params.git, call.scope.clone());
-    Reply::json(
-        &remove_workspace(
-            &git,
-            Path::new(&params.ledger),
-            &params.path,
-            &params.primary,
-            params.branch,
-            params.delete_branch,
-            params.force,
-            &call.scope,
-        )
-        .await?,
-    )
+    Reply::json(&remove_workspace(&git, &params.request).await?)
 }
 
-async fn finish_call(call: Call) -> Result<Reply, Fault> {
-    let params: FinishParams = call.params()?;
+/// What a Delete anyway would approve: who it is and its work, read now (`keepBranch`: the branch stays).
+async fn read_call(call: Call) -> Result<Reply, Fault> {
+    let params: ReadParams = call.params()?;
     let git = Git::new(params.git, call.scope.clone());
-    Reply::json(&finish_removals(&git, Path::new(&params.ledger)).await)
+    let identity = identity(&git, &params.path).await?;
+    let work = work(&git, &identity, params.keep_branch).await?;
+    Reply::json(&Read { identity, work })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::git::run::tests::git;
+    use std::path::PathBuf;
     use std::process::Command;
 
     pub(crate) fn run(dir: &Path, args: &[&str]) -> String {
@@ -321,6 +565,7 @@ pub(crate) mod tests {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(
@@ -345,7 +590,9 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&repo).unwrap();
             run(&repo, &["init", "-q", "-b", "main"]);
             run(&repo, &["config", "core.autocrlf", "false"]);
+            run(&repo, &["config", "protocol.file.allow", "always"]);
             std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+            std::fs::write(repo.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
             run(&repo, &["add", "."]);
             run(&repo, &["commit", "-q", "-m", "base"]);
         }
@@ -365,10 +612,6 @@ pub(crate) mod tests {
         (real(&repo), real(&path))
     }
 
-    fn listed(repo: &Path) -> String {
-        run(repo, &["worktree", "list", "--porcelain"])
-    }
-
     fn temp(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("momo-removal-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -380,171 +623,245 @@ pub(crate) mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    fn leftovers(root: &Path) -> Vec<String> {
-        std::fs::read_dir(root)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.contains(DELETING))
-            .collect()
+    fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(dir, &["add", file]);
+        run(dir, &["commit", "-q", "-m", file]);
+    }
+
+    fn listed(repo: &Path) -> String {
+        run(repo, &["worktree", "list", "--porcelain"])
+    }
+
+    fn request(expect: Identity, delete_branch: bool) -> Request {
+        Request {
+            expect,
+            delete_branch,
+            ignored_ok: false,
+            approved: None,
+            saved_dir: None,
+        }
+    }
+
+    fn kept(result: Result<Removed, Fault>) -> String {
+        match result {
+            Ok(removed) => panic!("removed {removed:?}"),
+            Err(fault) => fault.message,
+        }
     }
 
     #[tokio::test]
-    async fn deletes_the_folder_for_real_keeps_an_unmerged_branch_and_saves_nothing() {
-        let root = temp("real");
-        let (repo, wt) = repo_with(&root, "wt", "feature");
-        let ledger = root.join("removals.json");
-        let removed = remove_workspace(
-            &git(),
-            &ledger,
-            &s(&wt),
-            &s(&repo),
-            Some("feature".into()),
-            false,
-            false,
-            &Scope::detached(),
-        )
-        .await
-        .unwrap();
-        assert!(!wt.exists());
-        assert!(!listed(&repo).contains(&s(&wt).replace('\\', "/")));
-        assert!(!removed.branch_deleted);
-        assert!(run(&repo, &["branch", "--list", "feature"]).contains("feature"));
-        assert!(
-            run(&repo, &["for-each-ref", "refs/heads/momo/saved"])
-                .trim()
-                .is_empty()
-        );
-        assert!(leftovers(&root).is_empty());
-        assert!(read_ledger(&ledger).pending.is_empty());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[tokio::test]
-    async fn deletes_a_merged_branch_when_asked_but_never_a_base_or_saved_branch() {
+    async fn removes_a_merged_workspace_and_its_branch_at_the_decided_tip_and_keeps_an_unmerged_branch()
+     {
         let root = temp("merged");
-        let (repo, wt) = repo_with(&root, "wt", "done");
-        let ledger = root.join("removals.json");
-        let removed = remove_workspace(
-            &git(),
-            &ledger,
-            &s(&wt),
-            &s(&repo),
-            Some("done".into()),
-            true,
-            false,
-            &Scope::detached(),
-        )
-        .await
-        .unwrap();
-        assert!(removed.branch_deleted);
-        assert!(run(&repo, &["branch", "--list", "done"]).trim().is_empty());
-        assert!(!drop_branch(&git(), &s(&repo), "main").await);
-        // A branch an earlier Momo saved work to is never a cleanup's to delete.
-        run(&repo, &["branch", "momo/saved/wt-2026-11-30"]);
-        assert!(!drop_branch(&git(), &s(&repo), "momo/saved/wt-2026-11-30").await);
+        let (repo, merged) = repo_with(&root, "merged", "done");
+        commit(&merged, "done.txt", "done\n");
+        run(&repo, &["merge", "-q", "--ff-only", "done"]);
+        let id = identity(&git(), &s(&merged)).await.unwrap();
+        let removed = remove_workspace(&git(), &request(id, true)).await.unwrap();
+        // Fast-forwarded: in the default branch by ancestry with nothing ahead, so Orca's rule calls it unchanged, and
+        // the branch is not "merged": it stays.
+        assert!(!removed.branch_deleted);
+        assert!(!merged.exists());
+        assert!(!listed(&repo).contains(&s(&merged)));
+
+        let (_, squashed) = repo_with(&root, "squashed", "squashed");
+        commit(&squashed, "s.txt", "s\n");
+        run(&repo, &["merge", "-q", "--squash", "squashed"]);
+        run(&repo, &["commit", "-q", "-m", "squash"]);
+        let id = identity(&git(), &s(&squashed)).await.unwrap();
+        let removed = remove_workspace(&git(), &request(id, true)).await.unwrap();
         assert!(
-            !run(&repo, &["branch", "--list", "momo/saved/*"])
+            removed.branch_deleted,
+            "squash-merged work is in the default branch by content"
+        );
+        assert!(
+            run(&repo, &["branch", "--list", "squashed"])
                 .trim()
                 .is_empty()
+        );
+
+        let (_, own) = repo_with(&root, "own", "own");
+        commit(&own, "o.txt", "o\n");
+        let id = identity(&git(), &s(&own)).await.unwrap();
+        // Its own commit is only on its branch: deleting the folder keeps the branch, so nothing is lost.
+        let removed = remove_workspace(&git(), &request(id, true)).await.unwrap();
+        assert!(!removed.branch_deleted);
+        assert_eq!(
+            run(&repo, &["log", "-1", "--format=%s", "own"]).trim(),
+            "o.txt"
         );
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
-    async fn refuses_uncommitted_or_untracked_work_unless_forced_and_never_a_main_checkout() {
-        let root = temp("dirty");
-        let (repo, wt) = repo_with(&root, "wt", "busy");
-        std::fs::write(wt.join("new.txt"), "untracked\n").unwrap();
-        let ledger = root.join("removals.json");
-        let fault = remove_workspace(
-            &git(),
-            &ledger,
-            &s(&wt),
-            &s(&repo),
-            None,
-            false,
-            false,
-            &Scope::detached(),
+    async fn keeps_a_workspace_whose_head_or_branch_moved_since_the_decision() {
+        let root = temp("moved");
+        let (_, wt) = repo_with(&root, "wt", "moving");
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        commit(&wt, "later.txt", "written after the decision\n");
+        let message = kept(remove_workspace(&git(), &request(id, true)).await);
+        assert!(message.contains("changed since it was judged"), "{message}");
+        assert!(wt.join("later.txt").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn refuses_a_main_checkout_a_folder_git_does_not_list_and_a_path_that_names_another_checkout()
+     {
+        let root = temp("registered");
+        let (repo, wt) = repo_with(&root, "wt", "feature");
+        assert!(identity(&git(), &s(&repo)).await.is_err());
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(identity(&git(), &s(&plain)).await.is_err());
+        // A decision about one worktree never removes another: the identity names it.
+        let (_, other) = repo_with(&root, "other", "other");
+        let mut id = identity(&git(), &s(&wt)).await.unwrap();
+        id.path = s(&other);
+        assert!(remove_workspace(&git(), &request(id, false)).await.is_err());
+        assert!(other.exists() && wt.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn keeps_ignored_files_a_patched_dependency_and_hidden_edits_without_an_approval() {
+        let root = temp("ignored");
+        let (_, env) = repo_with(&root, "env", "env");
+        std::fs::write(env.join(".env"), "TOKEN=only-here\n").unwrap();
+        let id = identity(&git(), &s(&env)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(env.join(".env").exists());
+
+        // A lockfile project's node_modules, patched by hand: not proven remade, so it is at risk too.
+        let (_, deps) = repo_with(&root, "deps", "deps");
+        commit(&deps, "package.json", "{\"name\":\"x\"}\n");
+        commit(&deps, "package-lock.json", "{}\n");
+        std::fs::create_dir_all(deps.join("node_modules/left-pad")).unwrap();
+        std::fs::write(
+            deps.join("node_modules/left-pad/index.js"),
+            "// patched by hand\n",
         )
-        .await
-        .unwrap_err();
-        assert_eq!(fault.code, "dirty");
-        assert!(wt.join("new.txt").exists());
-        let main = remove_workspace(
-            &git(),
-            &ledger,
-            &s(&repo),
-            &s(&repo),
-            None,
-            false,
-            true,
-            &Scope::detached(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(main.code, "main_worktree");
-        assert!(repo.join("a.txt").exists());
-        // The person approved it: forced, it goes.
-        remove_workspace(
-            &git(),
-            &ledger,
-            &s(&wt),
-            &s(&repo),
-            None,
-            false,
-            true,
-            &Scope::detached(),
-        )
-        .await
         .unwrap();
+        let id = identity(&git(), &s(&deps)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(deps.join("node_modules/left-pad/index.js").exists());
+
+        // A tracked file git is told not to check (`assume-unchanged`), edited: git status says nothing.
+        let (_, hidden) = repo_with(&root, "hidden", "hidden");
+        run(&hidden, &["update-index", "--assume-unchanged", "a.txt"]);
+        std::fs::write(hidden.join("a.txt"), "my local settings\n").unwrap();
+        let id = identity(&git(), &s(&hidden)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert_eq!(
+            std::fs::read_to_string(hidden.join("a.txt")).unwrap(),
+            "my local settings\n"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn never_removes_a_workspace_with_submodules_even_with_an_approval() {
+        let root = temp("submodule");
+        let lib = root.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        run(&lib, &["init", "-q", "-b", "main"]);
+        commit(&lib, "lib.txt", "lib\n");
+        let (repo, wt) = repo_with(&root, "wt", "with-sub");
+        run(
+            &wt,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                lib.to_str().unwrap(),
+                "lib",
+            ],
+        );
+        run(&wt, &["commit", "-q", "-m", "submodule"]);
+        std::fs::write(wt.join("lib/.env"), "ONLY=in-the-submodule\n").unwrap();
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id.clone(), false)).await);
+        let mut forced = request(id, false);
+        forced.approved = Some(Approval::default());
+        kept(remove_workspace(&git(), &forced).await);
+        assert!(wt.join("lib/.env").exists());
+        assert!(listed(&repo).contains("with-sub"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn delete_anyway_removes_exactly_what_was_approved_and_nothing_that_appeared_after() {
+        let root = temp("approval");
+        let (_, wt) = repo_with(&root, "wt", "dirty");
+        std::fs::write(wt.join("draft.md"), "draft\n").unwrap();
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        let seen = work(&git(), &id, true).await.unwrap();
+        assert_eq!(seen.dirty.len(), 1);
+        // A second file saved after the dialog listed the work: the approval no longer covers it.
+        std::fs::write(wt.join("late.md"), "late\n").unwrap();
+        let mut forced = request(id.clone(), false);
+        forced.approved = Some(Approval {
+            dirty: seen.dirty.clone(),
+            ignored: seen.ignored.clone(),
+            commits: seen.commits.clone(),
+        });
+        let fault = remove_workspace(&git(), &forced).await.unwrap_err();
+        assert_eq!(fault.code, "approval_changed");
+        assert!(wt.join("late.md").exists());
+        // Approving what is there now removes it, forced.
+        let now = work(&git(), &id, true).await.unwrap();
+        forced.approved = Some(Approval {
+            dirty: now.dirty,
+            ignored: now.ignored,
+            commits: now.commits,
+        });
+        remove_workspace(&git(), &forced).await.unwrap();
         assert!(!wt.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
-    async fn a_removal_the_app_ended_in_the_middle_of_is_finished_or_dropped_never_half() {
-        let root = temp("crash");
-        let (repo, moved) = repo_with(&root, "moved", "a");
-        let (_, untouched) = repo_with(&root, "untouched", "b");
-        let ledger = root.join("removals.json");
-        let admin = |path: &Path| {
-            PathBuf::from(run(path, &["rev-parse", "--path-format=absolute", "--git-dir"]).trim())
-        };
-        // Ended right after the rename: the folder moved aside, git's entry still there.
-        let moved_entry = Pending {
-            path: s(&moved),
-            trash: s(&root.join(format!(".moved{DELETING}1"))),
-            admin: s(&admin(&moved)),
-            primary: s(&repo),
-            branch: Some("a".into()),
-            delete_branch: false,
-        };
-        std::fs::rename(&moved, &moved_entry.trash).unwrap();
-        // Ended before the rename: nothing moved.
-        let untouched_entry = Pending {
-            path: s(&untouched),
-            trash: s(&root.join(format!(".untouched{DELETING}1"))),
-            admin: s(&admin(&untouched)),
-            primary: s(&repo),
-            branch: Some("b".into()),
-            delete_branch: false,
-        };
-        write_ledger(
-            &ledger,
-            &Ledger {
-                pending: vec![moved_entry, untouched_entry],
-            },
-            &Scope::detached(),
+    async fn never_touches_a_saved_branch_or_a_worktree_a_saved_record_names() {
+        let root = temp("saved");
+        let (repo, saved) = repo_with(&root, "saved", "momo/saved/saved-2026-11-01");
+        let id = identity(&git(), &s(&saved)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id, true)).await);
+        let (_, old) = repo_with(&root, "old", "omp/saved/old");
+        let id = identity(&git(), &s(&old)).await.unwrap();
+        kept(remove_workspace(&git(), &request(id, true)).await);
+        let (_, recorded) = repo_with(&root, "recorded", "recorded");
+        let records = root.join("care");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("saved.json"),
+            serde_json::to_vec(&serde_json::json!([{ "id": "r", "path": s(&recorded) }])).unwrap(),
         )
         .unwrap();
-        assert_eq!(finish_removals(&git(), &ledger).await, 1);
-        let list = listed(&repo).replace('\\', "/");
-        assert!(!list.contains(&s(&moved).replace('\\', "/")), "{list}");
-        assert!(list.contains(&s(&untouched).replace('\\', "/")), "{list}");
-        assert!(untouched.join("a.txt").exists());
-        assert!(leftovers(&root).is_empty());
-        assert!(read_ledger(&ledger).pending.is_empty());
+        let id = identity(&git(), &s(&recorded)).await.unwrap();
+        let mut asked = request(id, false);
+        asked.saved_dir = Some(s(&records));
+        kept(remove_workspace(&git(), &asked).await);
+        for branch in ["momo/saved/saved-2026-11-01", "omp/saved/old"] {
+            assert!(!run(&repo, &["branch", "--list", branch]).trim().is_empty());
+        }
+        assert!(saved.exists() && old.exists() && recorded.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn keeps_a_detached_head_whose_commits_nothing_else_holds() {
+        let root = temp("detached");
+        let (_, wt) = repo_with(&root, "wt", "temp-branch");
+        commit(&wt, "only-here.txt", "x\n");
+        run(&wt, &["checkout", "-q", "--detach"]);
+        run(&wt, &["branch", "-q", "-D", "temp-branch"]);
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        assert_eq!(id.branch, None);
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(wt.join("only-here.txt").exists());
         std::fs::remove_dir_all(&root).ok();
     }
 }

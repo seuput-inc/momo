@@ -365,7 +365,12 @@ async fn squashed_into(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<
 /// Whether `target` already holds what `tip` changed although `tip` is not in its history: merging adds nothing, its
 /// whole patch is one commit of `target` (a squash), or every commit has a patch-equivalent there (a rebase or
 /// cherry-pick). Both are commit ids, so the verdict is kept.
-async fn landed_by_content(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
+pub(crate) async fn landed_by_content(
+    git: &Git,
+    cwd: &str,
+    target: &str,
+    tip: &str,
+) -> Result<bool, Fault> {
     let key = format!("{target} {tip}");
     if let Some(known) = verdicts().known.get(&key) {
         return Ok(*known);
@@ -887,35 +892,34 @@ pub struct SafeRemoval {
 /// `git worktree remove` without `--force` of `path`, only when git lists it as a linked worktree of the repository at
 /// `base_cwd` (the primary checkout never goes); git itself refuses one with uncommitted or untracked files or locked.
 /// The primary checkout's path when the worktree went.
-pub async fn remove_linked(git: &Git, base_cwd: &str, path: &str) -> Result<Option<String>, Fault> {
-    let listed = text(git, base_cwd, &["worktree", "list", "--porcelain"]).await?;
-    let entries: Vec<String> = listed
-        .split('\n')
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(str::to_owned)
-        .collect();
-    let wanted = path.to_owned();
-    let (listed, wanted) = blocking(move || {
-        let listed: Vec<String> = entries
-            .into_iter()
-            .map(|entry| real(&entry).unwrap_or(entry))
-            .collect();
-        let wanted = real(&wanted).unwrap_or(wanted);
-        (listed, wanted)
-    })
-    .await?;
-    let Some((primary, linked)) = listed.split_first() else {
-        return Ok(None);
-    };
-    if !linked.contains(&wanted) {
-        return Ok(None);
-    }
-    let removed = super::worktree::git_remove(git, primary, &[], &wanted, slow()).await?;
-    Ok((removed.code == 0).then(|| primary.clone()))
+pub async fn remove_linked(
+    git: &Git,
+    _base_cwd: &str,
+    path: &str,
+    saved_dir: Option<&str>,
+) -> Result<Option<String>, Fault> {
+    // The one removal (`disk::removal`): a registered linked worktree with nothing to lose, saved branches and records
+    // untouched, removed by git without force. The branch stays here; the caller deletes it at the tip it judged.
+    Ok(crate::disk::remove_clean(git, path, saved_dir)
+        .await?
+        .map(|removed| removed.primary))
 }
 
 /// `update-ref -d` of `reference` against the very tip judged, so a branch something moved meanwhile stays.
-async fn delete_at(git: &Git, primary: &str, reference: &str, tip: &str) -> Result<Removal, Fault> {
+pub(crate) async fn delete_at(
+    git: &Git,
+    primary: &str,
+    reference: &str,
+    tip: &str,
+) -> Result<Removal, Fault> {
+    // A branch an earlier Momo saved work to is the person's to restore or delete, never a removal's (any path).
+    let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+    if crate::disk::SAVED_PREFIXES
+        .iter()
+        .any(|prefix| short.starts_with(prefix))
+    {
+        return Ok(Removal::BranchKept);
+    }
     if super::permanent_branch(
         git,
         primary,
@@ -1232,22 +1236,14 @@ pub async fn remove_safe(
     git: &Git,
     worktree: &WorktreeRef,
     keep_branch: bool,
-    unsaved_stays: bool,
+    saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
     let (facts, tip) = judge_landing(git, worktree).await?;
     let Some(tip) = tip.filter(|_| facts.landed && facts.clean) else {
         return Ok(None);
     };
-    if unsaved_stays {
-        let primary = read::primary_root(git, &worktree.base_cwd).await?;
-        if super::worktree::removal_risk(git, &worktree.path, &primary)
-            .await?
-            .is_some()
-        {
-            return Ok(None);
-        }
-    }
-    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path).await? else {
+    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path, saved_dir).await?
+    else {
         return Ok(None);
     };
     let remote = remote_copy(git, &primary, &worktree.branch).await?;
@@ -1321,14 +1317,8 @@ pub async fn discard_remove(
     worktree: &WorktreeRef,
     tip: &str,
 ) -> Result<Option<Removal>, Fault> {
-    // Nothing is saved before it goes: ignored files no other copy holds (an edited seeded `.env`) keep it.
-    if super::worktree::removal_risk(git, &worktree.path, &worktree.base_cwd)
-        .await?
-        .is_some()
-    {
-        return Ok(None);
-    }
-    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path).await? else {
+    // The one removal: ignored files no other copy holds (an edited seeded `.env`) and anything else it would lose keep it.
+    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path, None).await? else {
         return Ok(None);
     };
     let reference = format!("refs/heads/{}", worktree.branch);

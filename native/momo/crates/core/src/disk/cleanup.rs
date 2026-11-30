@@ -58,6 +58,17 @@ pub enum Blocker {
     OperationInProgress,
     /// Momo: git lists it as locked.
     Locked,
+    /// Momo: it holds submodule checkouts, whose own work its status does not show. Never removed, by hand either.
+    Submodules,
+    /// Momo: which processes work in it could not be read (Windows, a failed or timed-out probe).
+    ProcessUnknown,
+    /// Momo: the session list could not be read, so pins and recent use are unknown.
+    SessionsUnknown,
+    /// The repository has its own archive hook (`.momo/worktree-archive`): the rules keep it (Orca
+    /// `workspace-cleanup-removal-step.ts:49`); a person's Delete runs the hook and its refusal keeps it.
+    ArchiveHook,
+    /// Momo: it is on a branch an earlier Momo saved work to (`momo/saved/…`, `omp/saved/…`).
+    SavedRef,
 }
 
 /// Why a workspace could go.
@@ -126,6 +137,9 @@ pub struct Context {
     /// Keep a workspace holding ignored files no tool makes again (an `.env`): Orca's `keepWhen: any-local-files`.
     #[serde(default = "yes")]
     pub keep_ignored: bool,
+    /// The session list was read: pins and recent use are known. False keeps every workspace from the rules.
+    #[serde(default = "yes")]
+    pub sessions_known: bool,
 }
 
 fn yes() -> bool {
@@ -144,7 +158,33 @@ impl Default for Context {
             dirty_editors: Vec::new(),
             dismissed: Vec::new(),
             keep_ignored: true,
+            sessions_known: false,
         }
+    }
+}
+
+/// Orca's merge evidence (`src/main/ipc/workspace-cleanup/workspace-cleanup-merge-evidence.ts` at d75eb51c, MIT;
+/// ported without a pull request review, which Momo does not read): measured against the repository's default branch
+/// (`refs/remotes/origin/HEAD`, else origin's or the local `main`/`master`), never against whatever the main checkout
+/// has checked out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Merge {
+    /// Commits on HEAD the default branch does not have (`rev-list --count <default>..HEAD`).
+    pub ahead: u64,
+    /// HEAD is in the default branch: by ancestry (`ahead == 0`), or its branch's changes are there by content after a
+    /// squash or rebase (the branch must sit at HEAD).
+    pub head_in_default: bool,
+}
+
+impl Merge {
+    /// Orca's `merged` without a review: work of its own, all of it in the default branch.
+    pub fn merged(&self) -> bool {
+        self.head_in_default && self.ahead > 0
+    }
+
+    /// Orca's `unchanged`: not merged and no commit the default branch lacks.
+    pub fn unchanged(&self) -> bool {
+        !self.merged() && self.ahead == 0
     }
 }
 
@@ -152,14 +192,21 @@ impl Default for Context {
 #[derive(Default, Debug, Clone)]
 pub struct GitEvidence {
     pub status_error: bool,
+    /// Tracked changes, untracked files and files git is told not to check that differ.
     pub dirty_files: usize,
+    /// Ignored files no other copy holds (`local_files`, regenerable ones included).
     pub at_risk: Vec<String>,
+    /// Every ignored file was judged; false counts as at risk.
+    pub at_risk_complete: bool,
+    pub submodules: bool,
     pub operation: Option<&'static str>,
     pub locked: bool,
-    /// None: the base could not be read.
-    pub standing: Option<(bool, bool)>,
+    /// None: the default branch or HEAD could not be read.
+    pub merge: Option<Merge>,
     /// Commits on HEAD no remote holds; None: could not be read.
     pub unpushed: Option<u64>,
+    /// The repository's archive hook is there.
+    pub archive_hook: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -262,8 +309,24 @@ pub fn blockers_of(
     if any(&context.open) {
         found.insert(Blocker::OpenTab);
     }
-    if process_folders.is_some_and(any) {
-        found.insert(Blocker::ProcessInside);
+    match process_folders {
+        Some(folders) if any(folders) => {
+            found.insert(Blocker::ProcessInside);
+        }
+        Some(_) => {}
+        None => {
+            found.insert(Blocker::ProcessUnknown);
+        }
+    }
+    if !context.sessions_known {
+        found.insert(Blocker::SessionsUnknown);
+    }
+    if target.branch.as_deref().is_some_and(|branch| {
+        SAVED_PREFIXES
+            .iter()
+            .any(|prefix| branch.starts_with(prefix))
+    }) {
+        found.insert(Blocker::SavedRef);
     }
     // A main checkout or a plain folder is never read by git here: it cannot go anyway.
     if !target.main && target.repo.is_some() && !host_down {
@@ -278,8 +341,16 @@ pub fn blockers_of(
                 if evidence.dirty_files > 0 {
                     found.insert(Blocker::DirtyFiles);
                 }
-                if context.keep_ignored && !evidence.at_risk.is_empty() {
+                if context.keep_ignored
+                    && (!evidence.at_risk.is_empty() || !evidence.at_risk_complete)
+                {
                     found.insert(Blocker::IgnoredFiles);
+                }
+                if evidence.submodules {
+                    found.insert(Blocker::Submodules);
+                }
+                if evidence.archive_hook {
+                    found.insert(Blocker::ArchiveHook);
                 }
                 if evidence.operation.is_some() {
                     found.insert(Blocker::OperationInProgress);
@@ -287,12 +358,13 @@ pub fn blockers_of(
                 if evidence.locked {
                     found.insert(Blocker::Locked);
                 }
-                match (evidence.standing, evidence.unpushed) {
+                match (evidence.merge, evidence.unpushed) {
                     (None, _) => {
                         found.insert(Blocker::UnknownBase);
                     }
-                    // Landed work is held by the base, even after a squash rewrote it (Orca's `isWorkspaceCleanupHeadLanded`).
-                    (Some((landed, _)), _) if landed => {}
+                    // Landed work is held by the default branch, even after a squash rewrote it (Orca's
+                    // `isWorkspaceCleanupHeadLanded`).
+                    (Some(merge), _) if merge.head_in_default => {}
                     (Some(_), None) => {
                         found.insert(Blocker::UnknownBase);
                     }
@@ -307,16 +379,122 @@ pub fn blockers_of(
     found.into_iter().collect()
 }
 
+/// Branches an earlier Momo saved work to: never a cleanup's, by any path.
+pub const SAVED_PREFIXES: [&str; 2] = ["momo/saved/", "omp/saved/"];
+
 fn reasons_of(evidence: Option<&GitEvidence>) -> Vec<Reason> {
-    match evidence.and_then(|evidence| evidence.standing) {
-        Some((true, true)) => vec![Reason::Merged],
-        Some((_, false)) => vec![Reason::Unchanged],
+    match evidence.and_then(|evidence| evidence.merge) {
+        Some(merge) if merge.merged() => vec![Reason::Merged],
+        Some(merge) if merge.unchanged() => vec![Reason::Unchanged],
         _ => Vec::new(),
     }
 }
 
+/// Orca's default base probes (`DEFAULT_BASE_REF_PROBES`, `git-default-base-ref.ts`), after `refs/remotes/origin/HEAD`.
+const DEFAULT_PROBES: [&str; 4] = [
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+    "refs/heads/main",
+    "refs/heads/master",
+];
+
+/// The repository's default branch as a full ref name (Orca's `readDefaultBaseRefViaExec`); none when it has none.
+pub async fn default_base(git: &Git, primary: &str) -> Result<Option<String>, Fault> {
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname)%00%(symref)",
+        "refs/remotes/origin/HEAD",
+    ];
+    args.extend(DEFAULT_PROBES);
+    let listed = git.text(primary, &args).await?;
+    let mut present = Vec::new();
+    for line in listed.lines() {
+        let Some((name, target)) = line.split_once('\0') else {
+            continue;
+        };
+        if name == "refs/remotes/origin/HEAD" && !target.is_empty() {
+            return Ok(Some(target.to_owned()));
+        }
+        present.push(name.to_owned());
+    }
+    Ok(DEFAULT_PROBES
+        .iter()
+        .find(|probe| present.iter().any(|name| name == *probe))
+        .map(|probe| (*probe).to_owned()))
+}
+
+async fn oid(git: &Git, cwd: &str, reference: &str) -> Result<Option<String>, Fault> {
+    let verify = format!("{reference}^{{commit}}");
+    let output = git
+        .raw(cwd, &["rev-parse", "--verify", "--quiet", &verify])
+        .await?;
+    let text = output.text();
+    let text = text.trim();
+    Ok((output.code == 0 && !text.is_empty()).then(|| text.to_owned()))
+}
+
+/// Orca's `readMergeEvidence` for the worktree at `path` on `branch` (none when detached) of the repository at
+/// `primary`. None when the default branch or HEAD cannot be read: nothing is then merged or unchanged.
+pub async fn merge_evidence(
+    git: &Git,
+    path: &str,
+    branch: Option<&str>,
+    primary: &str,
+) -> Result<Option<Merge>, Fault> {
+    let Some(head) = oid(git, path, "HEAD").await? else {
+        return Ok(None);
+    };
+    merge_at(git, path, branch, primary, &head).await
+}
+
+/// `merge_evidence` for the commit `head`, read in `cwd` (the worktree, or the main checkout once it is gone).
+pub async fn merge_at(
+    git: &Git,
+    cwd: &str,
+    branch: Option<&str>,
+    primary: &str,
+    head: &str,
+) -> Result<Option<Merge>, Fault> {
+    let path = cwd;
+    let head = head.to_owned();
+    let Some(base) = default_base(git, primary).await? else {
+        return Ok(None);
+    };
+    let Some(base_oid) = oid(git, primary, &base).await? else {
+        return Ok(None);
+    };
+    let range = format!("{base_oid}..{head}");
+    let ahead: u64 = match git
+        .text(path, &["rev-list", "--count", &range])
+        .await?
+        .trim()
+        .parse()
+    {
+        Ok(ahead) => ahead,
+        Err(_) => return Ok(None),
+    };
+    let head_in_default = if ahead == 0 {
+        true
+    } else {
+        match branch.filter(|branch| !branch.is_empty()) {
+            Some(branch) => {
+                let at_head = oid(git, path, &format!("refs/heads/{branch}"))
+                    .await?
+                    .as_deref()
+                    == Some(head.as_str());
+                at_head && branches::landed_by_content(git, path, &base_oid, &head).await?
+            }
+            None => false,
+        }
+    };
+    Ok(Some(Merge {
+        ahead,
+        head_in_default,
+    }))
+}
+
 /// The worktrees git lists as locked, by their path as listed.
-fn locked_paths(listing: &str) -> Vec<String> {
+pub(crate) fn locked_paths(listing: &str) -> Vec<String> {
     let mut locked = Vec::new();
     let mut current: Option<&str> = None;
     for field in listing.split('\0') {
@@ -329,29 +507,55 @@ fn locked_paths(listing: &str) -> Vec<String> {
     locked
 }
 
-async fn evidence(git: &Git, target: &Target, locked: &[String]) -> GitEvidence {
+async fn evidence(git: &Git, target: &Target, locked: Option<&[String]>) -> GitEvidence {
     let repo = target.repo.as_deref().unwrap_or(&target.path);
-    let mut found = GitEvidence {
-        locked: locked
-            .iter()
-            .any(|path| holds(path, &target.path) && holds(&target.path, path)),
-        ..GitEvidence::default()
+    let mut found = GitEvidence::default();
+    // A listing of locked worktrees that failed is not a list with none in it.
+    let Some(locked) = locked else {
+        found.status_error = true;
+        return found;
     };
+    found.locked = locked
+        .iter()
+        .any(|path| holds(path, &target.path) && holds(&target.path, path));
     match facts::files(git, &target.path).await {
-        Ok(files) => {
-            found.dirty_files = files.dirty_count();
-            found.at_risk = files.at_risk_ignored();
-        }
+        Ok(files) => found.dirty_files = files.dirty_count(),
         Err(_) => {
             found.status_error = true;
             return found;
         }
     }
-    found.operation = facts::in_progress(git, &target.path).await.ok().flatten();
-    found.standing = branches::standing(git, &target.path, target.branch.as_deref(), repo)
+    let path = target.path.as_str();
+    let (hidden, submodules, local, operation) = tokio::join!(
+        crate::git::worktree::hidden_changes(git, path),
+        crate::git::worktree::holds_submodules(git, path),
+        super::local_files::unsaved(git, path, repo),
+        facts::in_progress(git, path),
+    );
+    match (hidden, submodules, local, operation) {
+        (Ok(hidden), Ok(submodules), Ok(local), Ok(operation)) => {
+            found.dirty_files += hidden.len();
+            found.submodules = submodules;
+            found.at_risk_complete = local.complete;
+            found.at_risk = local.paths;
+            found.operation = operation;
+        }
+        _ => {
+            found.status_error = true;
+            return found;
+        }
+    }
+    found.archive_hook = [path, repo].iter().any(|dir| {
+        std::fs::metadata(super::tree::under(
+            &crate::git::read::native(dir),
+            ".momo/worktree-archive",
+        ))
+        .is_ok_and(|meta| meta.is_file())
+    });
+    found.merge = merge_evidence(git, path, target.branch.as_deref(), repo)
         .await
         .ok()
-        .map(|standing| (standing.landed, standing.has_work));
+        .flatten();
     // A deleted remote branch still reads as an upstream 0 ahead; only `--remotes` proves the commits exist there.
     found.unpushed = git
         .text(
@@ -401,7 +605,7 @@ pub async fn scan(
     let started = std::time::Instant::now();
     let down = hosts_down(&targets, scope).await;
     let process_folders = facts::process_folders(scope).await.ok().flatten();
-    let mut locked: HashMap<String, Vec<String>> = HashMap::new();
+    let mut locked: HashMap<String, Option<Vec<String>>> = HashMap::new();
     for repo in targets.iter().filter_map(|target| target.repo.clone()) {
         if locked.contains_key(&repo) {
             continue;
@@ -409,8 +613,8 @@ pub async fn scan(
         let listing = git
             .text(&repo, &["worktree", "list", "--porcelain", "-z"])
             .await
-            .unwrap_or_default();
-        locked.insert(repo, locked_paths(&listing));
+            .ok();
+        locked.insert(repo, listing.as_deref().map(locked_paths));
     }
     let candidates = stream::iter(targets.into_iter().zip(down))
         .map(|(target, host_down)| {
@@ -419,13 +623,13 @@ pub async fn scan(
                 .as_ref()
                 .and_then(|repo| locked.get(repo))
                 .cloned()
-                .unwrap_or_default();
+                .flatten();
             let process_folders = process_folders.clone();
             async move {
                 let read = if target.main || target.repo.is_none() || host_down {
                     None
                 } else {
-                    Some(evidence(git, &target, &locked).await)
+                    Some(evidence(git, &target, locked.as_deref()).await)
                 };
                 let blockers = blockers_of(
                     &target,
@@ -497,8 +701,12 @@ mod tests {
 
     fn clean() -> GitEvidence {
         GitEvidence {
-            standing: Some((true, true)),
+            merge: Some(Merge {
+                ahead: 1,
+                head_in_default: true,
+            }),
             unpushed: Some(0),
+            at_risk_complete: true,
             ..GitEvidence::default()
         }
     }
@@ -506,6 +714,7 @@ mod tests {
     fn context() -> Context {
         Context {
             terminals_known: true,
+            sessions_known: true,
             ..Context::default()
         }
     }
@@ -517,7 +726,7 @@ mod tests {
         let target = linked("/work/repo-wt/a");
         assert_eq!(
             blockers_of(&target, &missing, Some(&clean()), Some(&[]), false),
-            vec![Blocker::TerminalLivenessUnknown]
+            vec![Blocker::TerminalLivenessUnknown, Blocker::SessionsUnknown]
         );
     }
 
@@ -628,15 +837,21 @@ mod tests {
         );
         only(
             git_with(&|e| {
-                e.standing = Some((false, true));
+                e.merge = Some(Merge {
+                    ahead: 1,
+                    head_in_default: false,
+                });
                 e.unpushed = Some(3);
             }),
             Blocker::UnpushedCommits,
         );
-        only(git_with(&|e| e.standing = None), Blocker::UnknownBase);
+        only(git_with(&|e| e.merge = None), Blocker::UnknownBase);
         only(
             git_with(&|e| {
-                e.standing = Some((false, true));
+                e.merge = Some(Merge {
+                    ahead: 1,
+                    head_in_default: false,
+                });
                 e.unpushed = None;
             }),
             Blocker::UnknownBase,

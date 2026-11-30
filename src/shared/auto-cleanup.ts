@@ -80,7 +80,12 @@ export type AutoCleanupKeepCause =
 	| "open-tab"
 	| "process-inside"
 	| "operation-in-progress"
-	| "locked";
+	| "locked"
+	| "process-unknown"
+	| "sessions-unknown"
+	| "submodules"
+	| "archive-hook"
+	| "saved-ref";
 
 /** `would-remove`: a preview row, nothing removed. */
 export type AutoCleanupOutcome = "removed" | "kept" | "failed" | "would-remove";
@@ -129,6 +134,8 @@ export interface AutoCleanupReport {
 	automatic: boolean;
 	/** The preview the person has not seen yet: nothing is removed until they have. */
 	previewPending: AutoCleanupRun | null;
+	/** The person saw the first run's preview on this computer: removal (and Disk care's two sweeps) may run. */
+	previewSeen: boolean;
 	/** When this Momo first ran with the rules: no workspace's activity counts from earlier. */
 	upgradeAt: number;
 	/** The sidebar's projects, for their overrides. */

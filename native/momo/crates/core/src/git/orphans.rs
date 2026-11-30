@@ -163,6 +163,7 @@ pub async fn candidates(
     root: Option<String>,
     open: Vec<String>,
     only: Option<String>,
+    include_locked: bool,
 ) -> Result<Candidates, Fault> {
     let list = git
         .text(primary, &["worktree", "list", "--porcelain", "-z"])
@@ -170,7 +171,10 @@ pub async fn candidates(
     let linked: Vec<Listed> = worktree_list(&list).into_iter().skip(1).collect();
     blocking(move || {
         let mut found = Candidates::default();
-        for entry in linked.into_iter().filter(|entry| !entry.locked) {
+        for entry in linked
+            .into_iter()
+            .filter(|entry| include_locked || !entry.locked)
+        {
             let Ok(real) = branches::real(&entry.path) else {
                 continue;
             };
@@ -382,15 +386,10 @@ pub async fn remove(
     path: &str,
     branch: Option<String>,
     keep_branch: bool,
+    saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    if crate::git::worktree::removal_risk(git, path, primary)
-        .await?
-        .is_some()
-    {
-        return Ok(None);
-    }
     match branch {
-        None => Ok(branches::remove_linked(git, primary, path)
+        None => Ok(branches::remove_linked(git, primary, path, saved_dir)
             .await?
             .map(|_| SafeRemoval {
                 removal: Removal::Removed,
@@ -402,13 +401,45 @@ pub async fn remove(
                 branch,
                 base_cwd: primary.to_owned(),
             };
-            branches::remove_safe(git, &worktree, keep_branch, false).await
+            branches::remove_safe(git, &worktree, keep_branch, saved_dir).await
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// Review row 14: the orphan list's removal is the one removal, so an old `momo/saved` or `omp/saved` branch an
+    /// orphan sits on stays, and so does the worktree.
+    #[tokio::test]
+    async fn an_orphan_on_a_saved_branch_keeps_its_branch_and_its_folder() {
+        use crate::disk::removal_tests_support::{real, repo_with, run};
+        let root = std::env::temp_dir().join(format!("momo-orphan-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = real(&root);
+        for branch in ["momo/saved/gui-a-2026-11-01", "omp/saved/gui-b"] {
+            let name = branch.rsplit('/').next().unwrap();
+            let (repo, wt) = repo_with(&root, name, branch);
+            let removed = remove(
+                &crate::git::run::tests::git(),
+                &repo.to_string_lossy(),
+                &wt.to_string_lossy(),
+                Some(branch.to_owned()),
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(removed.is_none(), "{branch}");
+            assert!(wt.exists());
+            assert!(
+                !run(&repo, &["branch", "--list", branch]).trim().is_empty(),
+                "{branch}"
+            );
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
     use super::*;
     use crate::git::branches::tests::captured;
 

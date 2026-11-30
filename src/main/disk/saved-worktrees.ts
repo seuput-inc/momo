@@ -34,7 +34,15 @@ const ARCHIVE_STEP_MS = 60_000;
 const DROP_MS = 30 * 60_000;
 
 /** Why a worktree was left in place; the runtime log carries it. */
-export class KeepWorktree extends Error {}
+export class KeepWorktree extends Error {
+	/** The core's reason code when it refused (`kept`, `approval_changed`, `not_a_worktree`). */
+	readonly code: string | undefined;
+
+	constructor(message: string, code?: string) {
+		super(message);
+		this.code = code;
+	}
+}
 
 /** The saved records and their archives: `<dir>/saved.json`, `<dir>/saved/<id>/`. */
 export class SavedWorktreeStore {

@@ -61,24 +61,6 @@ impl Files {
     pub(super) fn dirty_count(&self) -> usize {
         self.changed.len() + self.untracked_files.len()
     }
-
-    /// Ignored entries no tool makes again (an `.env`, a hand-made `dist`): the local files a removal risks.
-    pub(super) fn at_risk_ignored(&self) -> Vec<String> {
-        self.ignored
-            .iter()
-            .filter(|entry| entry.regenerable.is_none())
-            .map(|entry| entry.path.clone())
-            .collect()
-    }
-
-    /// The ignored entries the project makes again, as `saved::private_files` leaves them out.
-    pub(super) fn regenerable_ignored(&self) -> Vec<String> {
-        self.ignored
-            .iter()
-            .filter(|entry| entry.regenerable.is_some())
-            .map(|entry| entry.path.clone())
-            .collect()
-    }
 }
 
 /// `git status --porcelain=v1 -z` split by kind. A rename or copy prints its old path as one more NUL field.

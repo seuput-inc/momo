@@ -1,6 +1,7 @@
 //! Ignored files a worktree's removal would lose. `git worktree remove` deletes what `.gitignore` hides (`.env.local`,
-//! a local database) without a word, forced or not. The files counted are disk care's own private files
-//! (`saved::private_files`: every ignored file the project cannot make again by `regenerable`'s evidence); one is safe
+//! a local database) without a word, forced or not. Every ignored file counts, including those `regenerable` judges a
+//! tool makes again: a `node_modules` someone patched by hand is not proven remade, so a removal is no place to assume
+//! it (a big one runs past the budget below and counts as unchecked, which keeps the worktree); one is safe
 //! when it is a link (removal unlinks it, its target stays) or the main checkout holds the same bytes at the same path
 //! (worktree seeding copies `.env` files from there). One the budget does not reach counts as unchecked, never as safe.
 //! Idea from Orca's `worktree-at-risk-local-files.ts:89-149,213-300` (MIT), re-implemented.
@@ -70,10 +71,12 @@ enum Verdict {
 
 /// The ignored files of `worktree` its removal would lose, judged against the main checkout at `main`.
 pub(crate) async fn unsaved(git: &Git, worktree: &str, main: &str) -> Result<LocalFiles, Fault> {
-    let files = super::facts::files(git, worktree).await?;
-    let regenerable = files.regenerable_ignored();
-    let Some(listed) = super::saved::private_files(git, worktree, &regenerable).await? else {
-        return Ok(LocalFiles::default());
+    let Some(listed) = super::saved::private_files(git, worktree, &[]).await? else {
+        // The listing failed: nothing was judged, which is not the same as nothing at risk.
+        return Ok(LocalFiles {
+            paths: Vec::new(),
+            complete: false,
+        });
     };
     let names: Vec<String> = String::from_utf8_lossy(&listed)
         .split_terminator('\0')

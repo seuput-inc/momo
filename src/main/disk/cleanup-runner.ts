@@ -30,8 +30,8 @@ import {
 	anyAutoCleanupRuleOn,
 } from "../../shared/auto-cleanup";
 import type { SpaceTarget } from "../../shared/disk-care";
-import type { CleanupCandidate } from "../../shared/ipc-types";
-import type { RemovedWorkspace } from "./care";
+import type { CleanupCandidate, RemovalIdentity } from "../../shared/ipc-types";
+import type { RemovalRequest, RemovedWorkspace } from "./care";
 import { KeepWorktree } from "./saved-worktrees";
 
 /** Keep causes a run does not list (Orca's `WORKSPACE_CLEANUP_UNWATCHED_CAUSES`, plus no rule matching at all). */
@@ -56,6 +56,10 @@ export interface PlanRow extends CleanupCandidate {
 	lastActivityAt: number;
 	verdict: Verdict;
 	deleteBranch: boolean;
+	/** Who it was when judged (delete verdicts): the removal refuses anything else. */
+	identity?: RemovalIdentity;
+	/** Its rules say `keepWhen: uncommitted`. */
+	ignoredOk: boolean;
 }
 
 export interface Plan {
@@ -95,12 +99,12 @@ export interface CleanupRunnerDeps {
 	facts(): Promise<CleanupRuleFacts>;
 	/** Last measured size per folder, when known. */
 	sizes(): Map<string, number>;
-	remove(
-		target: { path: string; primary: string; branch: string | null; deleteBranch: boolean; force: boolean },
-		blocked: () => Promise<string[]>,
-	): Promise<RemovedWorkspace>;
-	finishRemovals(): Promise<number>;
-	knownProjects(): Array<{ path: string; name: string }>;
+	/** The one removal (`DiskCare.removeWorkspace`). */
+	remove(request: RemovalRequest, blocked: () => Promise<string[]>): Promise<RemovedWorkspace>;
+	/** Each project the sidebar lists, keyed by its repository's main checkout (what the rules match by). */
+	knownProjects(): Promise<Array<{ path: string; name: string }>>;
+	/** The saved records of an earlier Momo: a worktree one names is never removed. */
+	savedDir?(): string;
 	log(message: string, details: Record<string, unknown>): void;
 	/** Every window hears a run start and end. */
 	changed(): void;
@@ -193,7 +197,8 @@ export class CleanupRunner {
 			automatic: this.#deps.automatic,
 			previewPending: preview,
 			upgradeAt: state.upgradeAt,
-			knownProjects: this.#deps.knownProjects(),
+			knownProjects: await this.#deps.knownProjects(),
+			previewSeen: Boolean(state.previewSeen),
 		};
 	}
 
@@ -249,11 +254,8 @@ export class CleanupRunner {
 		let error: string | undefined;
 		try {
 			const state = await this.#state();
-			const projectsOn = Object.values(state.projects).some(
-				policy => policy.mode === "custom" && anyAutoCleanupRuleOn(policy.rules),
-			);
-			if (!anyAutoCleanupRuleOn(state.rules) && !projectsOn) return null;
-			await this.#deps.finishRemovals();
+			// Off is off: with no global rule on, nothing runs, a project's own rules included (the screen says Off).
+			if (!anyAutoCleanupRuleOn(state.rules)) return null;
 			const targets = await this.#deps.targets();
 			const plan = await this.#plan(targets);
 			preview = plan.preview;
@@ -328,22 +330,24 @@ export class CleanupRunner {
 		base: Omit<AutoCleanupRunRow, "outcome">,
 	): Promise<AutoCleanupRunRow> {
 		const target = targets.find(entry => entry.path === row.path);
-		if (!target?.repo) return { ...base, outcome: "kept", reason, keepCause: "not-removable" };
+		const identity = row.identity;
+		if (!target?.repo || !identity) return { ...base, outcome: "kept", reason, keepCause: "not-removable" };
+		// Read again under the repository lock and removal claim: the same verdict, for the same workspace.
 		const blocked = async (): Promise<string[]> => {
 			const again = await this.#plan([target]);
-			const verdict = again.rows[0]?.verdict;
+			const now = again.rows[0];
 			if (again.preview) return ["preview"];
-			if (verdict?.action === "delete") return [];
-			return [verdict?.cause ?? "git-unknown"];
+			if (now?.verdict.action !== "delete") return [now?.verdict.cause ?? "git-unknown"];
+			if (JSON.stringify(now.identity) !== JSON.stringify(identity)) return ["git-unknown"];
+			return [];
 		};
 		try {
 			const removed = await this.#deps.remove(
 				{
-					path: row.path,
-					primary: target.repo,
-					branch: row.branch ?? null,
+					expect: identity,
 					deleteBranch: row.deleteBranch,
-					force: false,
+					ignoredOk: row.ignoredOk,
+					...(this.#deps.savedDir ? { savedDir: this.#deps.savedDir() } : {}),
 				},
 				blocked,
 			);
@@ -396,6 +400,11 @@ const KEEP_CAUSES: ReadonlySet<string> = new Set<AutoCleanupKeepCause>([
 	"process-inside",
 	"operation-in-progress",
 	"locked",
+	"process-unknown",
+	"sessions-unknown",
+	"submodules",
+	"archive-hook",
+	"saved-ref",
 ]);
 
 function isKeepCause(value: string): value is AutoCleanupKeepCause {

@@ -18,7 +18,11 @@ mod history_usage;
 pub(crate) mod local_files;
 mod low_space;
 mod regenerable;
-mod removal;
+pub(crate) mod removal;
+pub(crate) use cleanup::SAVED_PREFIXES;
+pub(crate) use removal::remove_clean;
+#[cfg(test)]
+pub(crate) use removal::tests as removal_tests_support;
 mod rules;
 mod run_state;
 mod saved;

@@ -604,8 +604,6 @@ pub fn forget(archive_dir: &str, scope: &Scope) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::recovery::restore;
-    #[cfg(unix)]
-    use super::recovery::settle;
     use super::*;
     use std::fs;
 
@@ -654,8 +652,7 @@ mod tests {
             .collect();
         assert_eq!(paths, [".env", "data/b/a.db", "data/link", "data/z.db"]);
         assert!(manifest.files[0].overwrite && manifest.files[2].link);
-        assert!(settle(&wt, &archive.to_string_lossy(), (files, bytes), &scope).unwrap());
-        assert!(!archive.exists(), "an intact worktree drops its archive");
+        fs::remove_dir_all(&archive).unwrap();
 
         write_archive(
             &wt,
@@ -666,7 +663,6 @@ mod tests {
         )
         .unwrap();
         fs::remove_dir_all(&worktree).unwrap();
-        assert!(!settle(&wt, &archive.to_string_lossy(), (files, bytes), &scope).unwrap());
         fs::create_dir_all(&worktree).unwrap();
         fs::write(worktree.join(".env"), "DEFAULT=1\n").unwrap();
         assert_eq!(

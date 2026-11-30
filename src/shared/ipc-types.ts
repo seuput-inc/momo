@@ -2555,7 +2555,40 @@ export type CleanupBlocker =
 	| "open-tab"
 	| "process-inside"
 	| "operation-in-progress"
-	| "locked";
+	| "locked"
+	| "submodules"
+	| "process-unknown"
+	| "sessions-unknown"
+	| "archive-hook"
+	| "saved-ref";
+
+/** Who a workspace is, read in one go (`disk/removal.rs` `Identity`): a removal refuses anything else. */
+export interface RemovalIdentity {
+	path: string;
+	primary: string;
+	admin: string;
+	head: string;
+	branch?: string;
+	tip?: string;
+}
+
+/** One file of the work a removal would lose, as the person saw it (`Mark`). */
+export interface RemovalMark {
+	path: string;
+	size?: number;
+	modifiedMs?: number;
+}
+
+/** The work a removal would lose, read now (`disk/removal.rs` `Work`). */
+export interface RemovalWork {
+	dirty: RemovalMark[];
+	ignored: RemovalMark[];
+	ignoredComplete: boolean;
+	commits: string[];
+	submodules: boolean;
+	operation?: string;
+	locked: boolean;
+}
 
 /** One workspace as the cleanup scan reads it: why it could go and everything that keeps it. */
 export interface CleanupCandidate {
@@ -2600,8 +2633,10 @@ export type ResourcesAction =
 			visible?: string[];
 			dirtyEditors?: string[];
 			keepIgnored?: boolean;
-			/** The person approved deleting past these (`NEEDS_FORCE_APPROVAL`) in the second confirm. */
+			/** The protections the person approved deleting past (`NEEDS_FORCE_APPROVAL`) in the second confirm. */
 			approved?: CleanupBlocker[];
+			/** Exactly the work the second confirm listed: the removal goes only while that is all there is. */
+			approvedWork?: RemovalWork;
 	  }
 	| { kind: "sleep"; path: string }
 	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
@@ -2621,6 +2656,10 @@ export type ResourcesActionResult =
 			reason?: string;
 			/** Removable once the person approves these in a second confirm. */
 			needsApproval?: CleanupBlocker[];
+			/** The exact work the second confirm lists and approves (files, commits). */
+			work?: RemovalWork;
+			/** The branch stays when it goes (so its commits are kept). */
+			branchKept?: boolean;
 	  }
 	| {
 			kind: "slept";

@@ -757,44 +757,98 @@ pub(crate) async fn removal_risk(
                 .into(),
         ));
     }
+    let hidden = hidden_changes(git, path).await?;
+    if !hidden.is_empty() {
+        return Ok(Some(format!(
+            "{} file(s) git is told not to check differ from what it keeps ({})",
+            hidden.len(),
+            hidden
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
     let files = crate::disk::local_files::unsaved(git, path, primary).await?;
     Ok((!files.safe()).then(|| files.describe()))
 }
 
-/// git's own test before it refuses an unforced removal: a submodule repository under the checkout's git dir, or a
-/// gitlink checked out with its own `.git`. An index git cannot list whole counts as holding one.
-async fn holds_submodules(git: &Git, path: &str) -> Result<bool, Fault> {
-    let admin = git.text(path, &["rev-parse", "--absolute-git-dir"]).await?;
-    let modules = PathBuf::from(js_trim(&admin)).join("modules");
-    let index = git
-        .capped(path, &["ls-files", "--stage", "-z"], INDEX_MAX_BYTES)
+/// Tracked files git is told not to look at (`update-index --assume-unchanged`, `--skip-worktree`) whose bytes on disk
+/// differ from what git keeps: `git status` hides them, `git worktree remove` deletes them. A file a sparse checkout
+/// left out (skip-worktree, not on disk) is no change. One that cannot be compared counts as changed.
+pub(crate) async fn hidden_changes(git: &Git, path: &str) -> Result<Vec<String>, Fault> {
+    let tags = git
+        .capped(path, &["ls-files", "-v", "-z"], INDEX_MAX_BYTES)
         .await?;
-    if index.code != 0 || index.truncated {
-        return Ok(true);
+    if tags.code != 0 || tags.truncated {
+        return Ok(vec!["(the index could not be read whole)".to_owned()]);
     }
-    let listed = index.text();
-    let gitlinks: Vec<PathBuf> = listed
+    let listed = tags.text();
+    let hidden: Vec<String> = listed
         .split_terminator('\0')
-        .filter_map(|entry| entry.strip_prefix("160000 "))
-        .filter_map(|rest| rest.split_once('\t'))
-        .map(|(_, file)| Path::new(path).join(file).join(".git"))
+        .filter_map(|entry| entry.split_once(' '))
+        .filter(|(tag, _)| {
+            let tag = tag.chars().next().unwrap_or('H');
+            tag.is_ascii_lowercase() || tag == 'S'
+        })
+        .map(|(_, file)| file.to_owned())
         .collect();
-    blocking(move || {
-        std::fs::symlink_metadata(&modules).is_ok()
-            || gitlinks
-                .iter()
-                .any(|dot_git| std::fs::symlink_metadata(dot_git).is_ok())
+    if hidden.is_empty() {
+        return Ok(hidden);
+    }
+    let base = PathBuf::from(path);
+    let names = hidden.clone();
+    let present: Vec<String> = blocking(move || {
+        names
+            .into_iter()
+            .filter(|name| std::fs::symlink_metadata(base.join(name)).is_ok())
+            .collect()
     })
-    .await
+    .await?;
+    if present.is_empty() {
+        return Ok(present);
+    }
+    let mut args = vec!["ls-files", "-s", "-z", "--"];
+    args.extend(present.iter().map(String::as_str));
+    let staged = git.capped(path, &args, INDEX_MAX_BYTES).await?;
+    let input = present.join("\n");
+    let hashed = git
+        .run(
+            path,
+            &["hash-object", "--stdin-paths"],
+            crate::run::Opts {
+                input: Some(input.as_bytes()),
+                ..crate::run::Opts::default()
+            },
+        )
+        .await?;
+    if staged.code != 0 || staged.truncated || hashed.code != 0 {
+        return Ok(present);
+    }
+    let kept: std::collections::HashMap<String, String> = staged
+        .text()
+        .split_terminator('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter_map(|(meta, file)| Some((file.to_owned(), meta.split(' ').nth(1)?.to_owned())))
+        .collect();
+    let on_disk = hashed.text();
+    let hashes: Vec<&str> = on_disk.lines().collect();
+    if hashes.len() != present.len() {
+        return Ok(present);
+    }
+    Ok(present
+        .into_iter()
+        .zip(hashes)
+        .filter(|(file, hash)| kept.get(file).map(String::as_str) != Some(*hash))
+        .map(|(file, _)| file)
+        .collect())
 }
 
-/// The checked target and its repository lock: a linked checkout under `root`, clean unless forced.
-pub async fn removal(git: &Git, path: &str, root: &str, force: bool) -> Result<Removal, Fault> {
-    let target = removable_path(root, path).await.ok_or_else(|| {
-        let name = if path.is_empty() { "(no path)" } else { path };
-        refuse("worktree_outside_root", format!("Refusing to remove {name}: only registered linked worktrees under {root} can be removed (check worktree.base)."))
-    })?;
-    let path = target.as_str();
+/// The registered linked worktree at `path`: its real path, and the main checkout it belongs to. Refused when `path`
+/// is not the root of a checkout, is the main checkout, or is not in the repository's own list of linked worktrees
+/// (`git worktree list`), compared by real path: a folder swapped for another checkout or a link is refused.
+pub(crate) async fn registered_linked(git: &Git, path: &str) -> Result<(String, String), Fault> {
     let not_a_worktree = |what: &str| refuse("not_a_worktree", format!("{what}: {path}"));
     let checkout_root = read::repo_root(git, path).await.ok().flatten();
     let Some(checkout_root) = checkout_root else {
@@ -826,6 +880,44 @@ pub async fn removal(git: &Git, path: &str, root: &str, force: bool) -> Result<R
     {
         return Err(not_a_worktree("Not a registered linked worktree"));
     }
+    Ok((primary, own))
+}
+
+/// git's own test before it refuses an unforced removal: a submodule repository under the checkout's git dir, or a
+/// gitlink checked out with its own `.git`. An index git cannot list whole counts as holding one.
+pub(crate) async fn holds_submodules(git: &Git, path: &str) -> Result<bool, Fault> {
+    let admin = git.text(path, &["rev-parse", "--absolute-git-dir"]).await?;
+    let modules = PathBuf::from(js_trim(&admin)).join("modules");
+    let index = git
+        .capped(path, &["ls-files", "--stage", "-z"], INDEX_MAX_BYTES)
+        .await?;
+    if index.code != 0 || index.truncated {
+        return Ok(true);
+    }
+    let listed = index.text();
+    let gitlinks: Vec<PathBuf> = listed
+        .split_terminator('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 "))
+        .filter_map(|rest| rest.split_once('\t'))
+        .map(|(_, file)| Path::new(path).join(file).join(".git"))
+        .collect();
+    blocking(move || {
+        std::fs::symlink_metadata(&modules).is_ok()
+            || gitlinks
+                .iter()
+                .any(|dot_git| std::fs::symlink_metadata(dot_git).is_ok())
+    })
+    .await
+}
+
+/// The checked target and its repository lock: a linked checkout under `root`, clean unless forced.
+pub async fn removal(git: &Git, path: &str, root: &str, force: bool) -> Result<Removal, Fault> {
+    let target = removable_path(root, path).await.ok_or_else(|| {
+        let name = if path.is_empty() { "(no path)" } else { path };
+        refuse("worktree_outside_root", format!("Refusing to remove {name}: only registered linked worktrees under {root} can be removed (check worktree.base)."))
+    })?;
+    let path = target.as_str();
+    let (primary, _) = registered_linked(git, path).await?;
     if !force {
         let parse::Summary {
             staged,
@@ -995,7 +1087,11 @@ pub async fn remove(
             format!("git worktree remove failed: {path}{reason}"),
         ));
     }
-    super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await?;
+    if let Some(pruned) =
+        super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
+    {
+        pruned?;
+    }
     Ok(Removed { removed: true })
 }
 
@@ -1205,7 +1301,11 @@ pub async fn session_remove(
             "Failed to remove worktree {path}; branch '{branch}' kept."
         )));
     }
-    super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await?;
+    if let Some(pruned) =
+        super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
+    {
+        pruned?;
+    }
     if !moved
         && !super::permanent_branch(git, primary, branch).await?
         && git.raw(primary, &["branch", "-D", branch]).await?.code != 0

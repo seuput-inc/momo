@@ -38,26 +38,39 @@ pub fn foreign(gitdir: &str, windows: bool) -> bool {
     }
 }
 
-/// Locks every foreign entry under `<common>/worktrees` that no lock holds; answers the lock files it wrote.
-pub fn lock_foreign(common: &Path, windows: bool) -> Vec<PathBuf> {
+/// Locks every foreign entry under `<common>/worktrees` that no lock holds; answers the lock files it wrote. None (and
+/// nothing left locked) when an entry cannot be read or a lock cannot be written: the prune must not run then, since
+/// an entry it could not protect may be another system's worktree.
+pub fn lock_foreign(common: &Path, windows: bool) -> Option<Vec<PathBuf>> {
     let mut written = Vec::new();
-    let Ok(entries) = std::fs::read_dir(common.join("worktrees")) else {
-        return written;
+    let entries = match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(written),
+        Err(_) => return None,
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            unlock(&written);
+            return None;
+        };
         let admin = entry.path();
         let lock = admin.join("locked");
-        if lock.exists() {
+        if std::fs::symlink_metadata(&lock).is_ok() {
             continue;
         }
         let Ok(gitdir) = std::fs::read_to_string(admin.join("gitdir")) else {
-            continue;
+            unlock(&written);
+            return None;
         };
-        if foreign(&gitdir, windows) && std::fs::write(&lock, PRUNE_GUARD_LOCK_REASON).is_ok() {
+        if foreign(&gitdir, windows) {
+            if std::fs::write(&lock, PRUNE_GUARD_LOCK_REASON).is_err() {
+                unlock(&written);
+                return None;
+            }
             written.push(lock);
         }
     }
-    written
+    Some(written)
 }
 
 /// Removes the locks `lock_foreign` wrote, each only while it still holds its reason.
@@ -69,8 +82,9 @@ pub fn unlock(written: &[PathBuf]) {
     }
 }
 
-/// Runs `prune` (a `git worktree prune` of the repository at `cwd`) with the other system's entries locked.
-pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) -> T {
+/// Runs `prune` (a `git worktree prune` of the repository at `cwd`) with the other system's entries locked. None, and
+/// no prune, when the guard could not be set (the common dir unknown, an entry unreadable, a lock not written).
+pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) -> Option<T> {
     let common = git
         .text(
             cwd,
@@ -79,9 +93,7 @@ pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) ->
         .await
         .ok()
         .map(|text| PathBuf::from(text.trim()));
-    let Some(common) = common else {
-        return prune.await;
-    };
+    let common = common?;
     let gate = Arc::clone(
         REPOS
             .lock()
@@ -90,10 +102,10 @@ pub async fn guarded<T>(git: &Git, cwd: &str, prune: impl Future<Output = T>) ->
             .or_default(),
     );
     let _held = gate.lock().await;
-    let written = lock_foreign(&common, cfg!(windows));
+    let written = lock_foreign(&common, cfg!(windows))?;
     let result = prune.await;
     unlock(&written);
-    result
+    Some(result)
 }
 
 #[cfg(test)]
@@ -163,6 +175,7 @@ mod tests {
         let cwd = repo.to_string_lossy().into_owned();
         guarded(&git, &cwd, git.raw(&cwd, &["worktree", "prune"]))
             .await
+            .expect("the guard was set")
             .unwrap();
         assert!(
             admin.join("other").exists(),
@@ -180,6 +193,17 @@ mod tests {
             std::fs::read_to_string(admin.join("mine").join("locked")).unwrap(),
             "my reason"
         );
+        // Review row 29: an entry whose gitdir cannot be read means the guard cannot be set, so no prune runs and the
+        // other system's entry stays.
+        make("other2", other);
+        make("unreadable", other);
+        std::fs::remove_file(admin.join("unreadable").join("gitdir")).unwrap();
+        assert!(
+            guarded(&git, &cwd, git.raw(&cwd, &["worktree", "prune"]))
+                .await
+                .is_none()
+        );
+        assert!(admin.join("other2").exists() && !admin.join("other2").join("locked").exists());
         std::fs::remove_dir_all(&root).ok();
     }
 }

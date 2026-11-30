@@ -10,7 +10,13 @@
 import { EyeOff, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { BLOCKS_MANUAL_REMOVAL, NEEDS_FORCE_APPROVAL } from "../../../shared/cleanup-blocker-sets";
-import type { CleanupBlocker, CleanupCandidate, CleanupScan, SpaceWorktree } from "../../../shared/ipc-types";
+import type {
+	CleanupBlocker,
+	CleanupCandidate,
+	CleanupScan,
+	RemovalWork,
+	SpaceWorktree,
+} from "../../../shared/ipc-types";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { toast } from "../../stores/toast";
@@ -25,19 +31,58 @@ export function blockerList(t: Translate, candidate: { blockers: readonly Cleanu
 	return candidate.blockers.map(blocker => t(`resources.blocker.${blocker}`)).join(", ");
 }
 
-/** The work a forced delete loses, in words. */
-function workList(t: Translate, candidate: CleanupCandidate, risky: readonly CleanupBlocker[]): string {
-	return risky
-		.map(blocker => {
-			if (blocker === "dirty-files" && candidate.dirtyFileCount > 0)
-				return `${t("resources.blocker.dirty-files")} (${candidate.dirtyFileCount})`;
-			if (blocker === "unpushed-commits" && candidate.unpushedCount)
-				return `${t("resources.blocker.unpushed-commits")} (${candidate.unpushedCount})`;
-			if (blocker === "ignored-files" && candidate.atRiskFiles.length > 0)
-				return t("resources.cleanup.force.ignoredFiles", { files: candidate.atRiskFiles.join(", ") });
-			return t(`resources.blocker.${blocker}`);
-		})
-		.join("; ");
+/** Up to this many names of each kind are shown; the count is always the whole. */
+const NAMED = 8;
+
+function named(list: readonly string[], t: Translate): string {
+	const shown = list.slice(0, NAMED).join(", ");
+	return list.length > NAMED
+		? t("resources.cleanup.force.andMore", { names: shown, count: list.length - NAMED })
+		: shown;
+}
+
+/**
+ * The work a forced delete loses, read by the core right now (`disk.removalWork`): every changed and every ignored
+ * file counted in full (names up to `NAMED`), the commits nothing else holds, and whether the branch keeps them.
+ */
+function workLines(
+	t: Translate,
+	work: RemovalWork,
+	needs: readonly CleanupBlocker[],
+	branch: string | undefined,
+	branchKept: boolean,
+): string[] {
+	const lines: string[] = [];
+	if (work.dirty.length > 0)
+		lines.push(
+			t("resources.cleanup.force.dirty", {
+				count: work.dirty.length,
+				names: named(
+					work.dirty.map(mark => mark.path),
+					t,
+				),
+			}),
+		);
+	if (work.ignored.length > 0)
+		lines.push(
+			t("resources.cleanup.force.ignored", {
+				count: work.ignored.length,
+				names: named(
+					work.ignored.map(mark => mark.path),
+					t,
+				),
+			}),
+		);
+	if (work.commits.length > 0)
+		lines.push(
+			branchKept && branch
+				? t("resources.cleanup.force.commitsKept", { count: work.commits.length, branch })
+				: t("resources.cleanup.force.commitsLost", { count: work.commits.length }),
+		);
+	for (const blocker of needs)
+		if (blocker !== "dirty-files" && blocker !== "ignored-files" && blocker !== "unpushed-commits")
+			lines.push(t(`resources.blocker.${blocker}`));
+	return lines;
 }
 
 const hardOf = (candidate: CleanupCandidate) => candidate.blockers.filter(b => BLOCKS_MANUAL_REMOVAL.has(b));
@@ -47,7 +92,12 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	const t = useT();
 	const [scan, setScan] = useState<CleanupScan | null>(null);
 	const [state, setState] = useState<"idle" | "checking" | "failed">("idle");
-	const [confirm, setConfirm] = useState<{ candidate: CleanupCandidate; step: "first" | "force" } | null>(null);
+	const [confirm, setConfirm] = useState<{
+		candidate: CleanupCandidate;
+		step: "first" | "force";
+		/** The second confirm: exactly what the core read, which Delete anyway approves and nothing else. */
+		approval?: { work: RemovalWork; needs: CleanupBlocker[]; branchKept: boolean };
+	} | null>(null);
 	const [busy, setBusy] = useState(false);
 	useConfirming(confirm !== null);
 	const check = async () => {
@@ -58,12 +108,29 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	};
 	const sizeOf = (path: string) => sizes.find(row => row.path === path)?.sizeBytes;
 	const nameOf = (candidate: CleanupCandidate) => basename(candidate.path) || candidate.path;
-	const remove = async (candidate: CleanupCandidate, approved: CleanupBlocker[]) => {
+	const remove = async (
+		candidate: CleanupCandidate,
+		approval?: { work: RemovalWork; needs: CleanupBlocker[]; branchKept: boolean },
+	) => {
 		setBusy(true);
 		const result = await window.omp.sessions
-			.act({ kind: "remove", path: candidate.path, approved, ...windowFacts() })
+			.act({
+				kind: "remove",
+				path: candidate.path,
+				...(approval ? { approved: approval.needs, approvedWork: approval.work } : {}),
+				...windowFacts(),
+			})
 			.catch((error: unknown) => ({ kind: "failed" as const, message: String(error) }));
 		setBusy(false);
+		// Work that exists nowhere else: the second confirm lists exactly what the core read now.
+		if (result.kind === "kept" && result.work) {
+			setConfirm({
+				candidate,
+				step: "force",
+				approval: { work: result.work, needs: result.needsApproval ?? [], branchKept: result.branchKept ?? true },
+			});
+			return;
+		}
 		setConfirm(null);
 		if (result.kind === "removed")
 			toast({
@@ -91,8 +158,8 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	const linked = (scan?.candidates ?? []).filter(candidate => !candidate.main && candidate.repo);
 	const target = confirm?.candidate;
 	const size = target ? sizeOf(target.path) : undefined;
-	const risky = target ? riskyOf(target) : [];
 	const first = confirm?.step === "first";
+	const approval = confirm?.approval;
 	return (
 		<section className="flex flex-col gap-1 border-t border-(--sc-border-subtle) pt-1" data-resources-cleanup>
 			<div className="flex items-center gap-2 px-1">
@@ -192,8 +259,20 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 								</span>
 							</span>
 						) : (
-							<span data-resources-force-confirm>
-								{t("resources.cleanup.force.message", { list: workList(t, target, risky) })}
+							<span className="flex flex-col gap-1" data-resources-force-confirm>
+								<span>{t("resources.cleanup.force.intro")}</span>
+								{approval && (
+									<ul className="flex list-disc flex-col gap-0.5 pl-4">
+										{workLines(t, approval.work, approval.needs, target.branch, approval.branchKept).map(
+											line => (
+												<li className="break-words" key={line}>
+													{line}
+												</li>
+											),
+										)}
+									</ul>
+								)}
+								<span>{t("resources.cleanup.force.outro")}</span>
 							</span>
 						)
 					) : null
@@ -202,8 +281,9 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 				onConfirm={
 					target
 						? () => {
-								if (first && risky.length > 0) setConfirm({ candidate: target, step: "force" });
-								else void remove(target, first ? [] : risky);
+								// The first Delete asks the core; work that exists nowhere else comes back as the second
+								// confirm, whose Delete anyway approves exactly that.
+								void remove(target, first ? undefined : approval);
 							}
 						: undefined
 				}

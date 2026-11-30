@@ -129,7 +129,8 @@ async function listing(cwd: string, deps: OrphanDeps, only?: string): Promise<Li
 export async function linkedWorktrees(cwd: string): Promise<Array<{ path: string; branch: string | null }>> {
 	const found = await coreGit<{ candidates: Array<{ path: string; branch?: string | null }> }>(
 		"git.orphanCandidates",
-		{ primary: await primaryRoot(cwd), root: null, open: [] },
+		// A locked worktree is measured and listed too (its lock keeps it from every removal, not from the panel).
+		{ primary: await primaryRoot(cwd), root: null, open: [], includeLocked: true },
 		1,
 	);
 	return found.candidates.map(candidate => ({ path: candidate.path, branch: candidate.branch ?? null }));
@@ -168,7 +169,7 @@ export async function removeOrphanWorktree(
 	cwd: string,
 	worktreePath: string,
 	deps: OrphanDeps,
-	options: { keepBranch?: boolean; prepare?: BeforeRemove } = {},
+	options: { keepBranch?: boolean; prepare?: BeforeRemove; savedDir?: string } = {},
 ): Promise<RpcSafeRemoval> {
 	if (!(await repoRoot(cwd))) throw new LocalCommandError(`Not a git repository: ${cwd}`, "not_a_repo");
 	const primary = await primaryRoot(cwd);
@@ -203,7 +204,13 @@ export async function removeOrphanWorktree(
 			}
 			const result = await coreGit<RpcSafeRemoval | null>(
 				"git.removeOrphanWorktree",
-				{ primary, path: entry.path, branch: entry.branch, keepBranch: options.keepBranch === true },
+				{
+					primary,
+					path: entry.path,
+					branch: entry.branch,
+					keepBranch: options.keepBranch === true,
+					...(options.savedDir ? { savedDir: options.savedDir } : {}),
+				},
 				REMOVE_ROUNDS,
 				REMOTE_COPY_MS,
 			);

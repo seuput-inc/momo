@@ -1,12 +1,16 @@
-//! What Momo left in the system's temp folder and no longer uses (after Orca's temp sweeps,
-//! `src/main/ipc/runtime-transfers/runtime-upload-temp-sweep.ts` and `src/main/plugins/installation/
-//! plugin-git-temp-sweep.ts` at d75eb51c, MIT; adapted): only names Momo itself makes, each past an age floor, never
-//! through a link, and nothing kept of what goes.
+//! A session dump's private folder Momo left in the system's temp folder and no longer uses (after Orca's temp sweeps,
+//! `src/main/ipc/runtime-transfers/runtime-upload-temp-sweep.ts` at d75eb51c, MIT; adapted). Only what is provably
+//! such a folder goes, and only once nothing in it changed for a day:
 //!
-//! - `momo-archive-<32 hex>`: a session dump's private folder (`archive.rs`), discarded after the save; one an ended
-//!   app never discarded goes after an hour.
-//! - `momo-isolated-<uuid>.log`: the log of a command the setup supervisor ran isolated (`setup/supervisor.ts`); a
-//!   running command keeps writing it, so it goes after a day without a write.
+//! - its name is `momo-archive-<32 hex>` (`archive.rs` makes it), it is a real folder, not a link;
+//! - it holds exactly its receipt (`receipt-<32 hex>`) and at most its own dump (`momo-dump-<id>.zip`, the folder's
+//!   id), each a plain file: anything else (a person's file, a subfolder, a link) keeps it;
+//! - neither the folder nor anything in it was written for `ARCHIVE_AGE`, so a dump still being written or read is
+//!   left alone.
+//!
+//! It is removed file by file, by those exact names, and the folder last with a plain `remove_dir`, which fails when
+//! anything new appeared meanwhile: no recursive walk. Nothing is kept of what goes. (A setup command's log,
+//! `momo-isolated-<uuid>.log`, is not swept: whether its command still runs cannot be told.)
 
 use std::fs;
 use std::path::Path;
@@ -14,11 +18,9 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
-use super::tree::remove;
-use crate::server::{Registry, Reply, Scope};
+use crate::server::{Registry, Reply};
 
-const ARCHIVE_AGE: Duration = Duration::from_secs(60 * 60);
-const ISOLATED_LOG_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const ARCHIVE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Swept {
@@ -30,36 +32,53 @@ fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn uuid(text: &str) -> bool {
-    let parts: Vec<&str> = text.split('-').collect();
-    parts.len() == 5
-        && parts
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(part, len)| part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit()))
+fn is_link(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    false
 }
 
-/// Which age floor a temp entry's name asks, and whether it must be a folder; none for a name Momo does not make.
-fn rule(name: &str) -> Option<(Duration, bool)> {
-    if let Some(id) = name.strip_prefix("momo-archive-") {
-        return hex(id, 32).then_some((ARCHIVE_AGE, true));
+/// The files of a dump folder by its exact layout, with their bytes and newest write; none when it is anything else.
+fn proven(folder: &Path, id: &str) -> Option<(Vec<std::path::PathBuf>, u64, SystemTime)> {
+    let meta = fs::symlink_metadata(folder).ok()?;
+    if !meta.is_dir() || is_link(&meta) {
+        return None;
     }
-    let id = name.strip_prefix("momo-isolated-")?.strip_suffix(".log")?;
-    uuid(id).then_some((ISOLATED_LOG_AGE, false))
-}
-
-fn size(path: &Path) -> u64 {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::read_dir(path)
-            .map(|entries| entries.flatten().map(|entry| size(&entry.path())).sum())
-            .unwrap_or(0),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
+    let mut newest = meta.modified().ok()?;
+    let (mut files, mut bytes, mut receipt) = (Vec::new(), 0, false);
+    let dump = format!("momo-dump-{id}.zip");
+    for entry in fs::read_dir(folder).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || is_link(&meta) {
+            return None;
+        }
+        if let Some(code) = name.strip_prefix("receipt-")
+            && hex(code, 32)
+            && !receipt
+        {
+            receipt = true;
+        } else if name != dump {
+            return None;
+        }
+        newest = newest.max(meta.modified().ok()?);
+        bytes += meta.len();
+        files.push(path);
     }
+    receipt.then_some((files, bytes, newest))
 }
 
 /// Sweeps `temp` (the system's temp folder) as of `now`.
-pub fn sweep(temp: &Path, now: SystemTime, scope: &Scope) -> Swept {
+pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
     let mut swept = Swept::default();
     let Ok(entries) = fs::read_dir(temp) else {
         return swept;
@@ -68,33 +87,18 @@ pub fn sweep(temp: &Path, now: SystemTime, scope: &Scope) -> Swept {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let Some((floor, folder)) = rule(&name) else {
+        let Some(id) = name.strip_prefix("momo-archive-").filter(|id| hex(id, 32)) else {
             continue;
         };
-        let path = entry.path();
-        // The entry's own metadata: a link (or junction) is never followed, and never what a rule names.
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let folder = entry.path();
+        let Some((files, bytes, newest)) = proven(&folder, id) else {
             continue;
         };
-        if meta.file_type().is_symlink() || meta.is_dir() != folder || (!folder && !meta.is_file())
+        if now.duration_since(newest).unwrap_or_default() < ARCHIVE_AGE {
+            continue;
+        }
+        if files.iter().all(|file| fs::remove_file(file).is_ok()) && fs::remove_dir(&folder).is_ok()
         {
-            continue;
-        }
-        let age = meta
-            .modified()
-            .ok()
-            .and_then(|at| now.duration_since(at).ok())
-            .unwrap_or_default();
-        if age < floor {
-            continue;
-        }
-        let bytes = size(&path);
-        let gone = if folder {
-            remove(&path, true, scope).is_ok()
-        } else {
-            fs::remove_file(&path).is_ok()
-        };
-        if gone {
             swept.removed += 1;
             swept.bytes += bytes;
         }
@@ -105,11 +109,10 @@ pub fn sweep(temp: &Path, now: SystemTime, scope: &Scope) -> Swept {
 pub(super) fn register(registry: &mut Registry) {
     registry.add("disk.sweepTemp", |call| {
         Box::pin(async move {
-            let scope = call.scope.clone();
-            let swept = crate::git::read::blocking(move || {
-                sweep(&std::env::temp_dir(), SystemTime::now(), &scope)
-            })
-            .await?;
+            let _ = call;
+            let swept =
+                crate::git::read::blocking(move || sweep(&std::env::temp_dir(), SystemTime::now()))
+                    .await?;
             Reply::json(&swept)
         })
     });
@@ -127,57 +130,50 @@ mod tests {
         root
     }
 
+    fn dump(root: &Path, id: &str) -> std::path::PathBuf {
+        let folder = root.join(format!("momo-archive-{id}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("receipt-{}", "c".repeat(32))), b"").unwrap();
+        fs::write(folder.join(format!("momo-dump-{id}.zip")), b"zip bytes").unwrap();
+        folder
+    }
+
+    /// Review rows 33 and 34: only a folder that is provably a dump, untouched for a day, goes, file by file.
     #[test]
-    fn names_only_what_momo_makes() {
+    fn removes_only_a_provable_dump_folder_untouched_for_a_day() {
+        let root = temp("sweep");
+        let old = dump(&root, &"a".repeat(32));
+        let now = SystemTime::now();
+        // A dump folder holding a person's file, and one without a receipt: not provably Momo's own.
+        let other = dump(&root, &"b".repeat(32));
+        fs::write(other.join("mine.txt"), b"keep me").unwrap();
+        let bare = root.join(format!("momo-archive-{}", "d".repeat(32)));
+        fs::create_dir_all(&bare).unwrap();
+        fs::write(bare.join("notes.txt"), b"x").unwrap();
+        // Within the day: everything stays, including the provable dump.
         assert_eq!(
-            rule(&format!("momo-archive-{}", "a".repeat(32))),
-            Some((ARCHIVE_AGE, true))
+            sweep(&root, now + Duration::from_secs(60 * 60)),
+            Swept::default()
         );
-        assert_eq!(
-            rule("momo-isolated-123e4567-e89b-12d3-a456-426614174000.log"),
-            Some((ISOLATED_LOG_AGE, false))
-        );
-        for other in [
-            "momo-archive-xyz",
-            &format!("momo-archive-{}", "A".repeat(32)),
-            "momo-isolated-notauuid.log",
-            "momo-isolated-123e4567-e89b-12d3-a456-426614174000.txt",
-            "momo-accounts",
-            "momo-scratch",
-            "someone-else",
-        ] {
-            assert_eq!(rule(other), None, "{other}");
-        }
+        let day = sweep(&root, now + Duration::from_secs(25 * 60 * 60));
+        assert_eq!(day.removed, 1);
+        assert_eq!(day.bytes, 9);
+        assert!(!old.exists());
+        assert!(other.join("mine.txt").exists() && bare.join("notes.txt").exists());
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]
-    fn removes_old_archives_and_logs_and_keeps_young_ones_and_anything_else() {
-        let root = temp("sweep");
-        let archive = root.join(format!("momo-archive-{}", "b".repeat(32)));
-        fs::create_dir_all(&archive).unwrap();
-        fs::write(archive.join("momo-dump-x.zip"), b"zip bytes").unwrap();
-        let log = root.join("momo-isolated-123e4567-e89b-12d3-a456-426614174000.log");
-        fs::write(&log, b"log").unwrap();
-        let other = root.join("momo-accounts");
-        fs::create_dir_all(&other).unwrap();
-        // A file under an archive's name, and a folder under a log's: neither is what the rule names.
-        let wrong = root.join(format!("momo-archive-{}", "c".repeat(32)));
-        fs::write(&wrong, b"x").unwrap();
-        let scope = Scope::detached();
-        let now = SystemTime::now();
-        assert_eq!(
-            sweep(&root, now + Duration::from_secs(60), &scope),
-            Swept::default()
-        );
-        let hours = sweep(&root, now + Duration::from_secs(2 * 60 * 60), &scope);
-        assert_eq!(hours.removed, 1);
-        assert_eq!(hours.bytes, 9);
-        assert!(!archive.exists());
-        assert!(log.exists());
-        let day = sweep(&root, now + Duration::from_secs(25 * 60 * 60), &scope);
-        assert_eq!(day.removed, 1);
-        assert!(!log.exists());
-        assert!(other.exists() && wrong.exists());
+    fn a_dump_written_lately_stays_whatever_its_folder_s_age() {
+        let root = temp("recent");
+        let folder = dump(&root, &"e".repeat(32));
+        let later = SystemTime::now() + Duration::from_secs(25 * 60 * 60);
+        // The dump inside was written again: its own time is what counts.
+        let zip = folder.join(format!("momo-dump-{}.zip", "e".repeat(32)));
+        let file = fs::OpenOptions::new().write(true).open(&zip).unwrap();
+        file.set_modified(later - Duration::from_secs(60)).unwrap();
+        assert_eq!(sweep(&root, later), Swept::default());
+        assert!(zip.exists());
         fs::remove_dir_all(&root).ok();
     }
 }

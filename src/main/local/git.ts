@@ -11,6 +11,7 @@ import {
 	restoreSavedWorktree,
 	savedWorktreeStore,
 } from "../disk/saved-worktrees";
+import { processWorkingFolders } from "../disk/worktree-facts";
 import { gitFingerprints } from "../git-fingerprints";
 import { listOrphanWorktrees, removeOrphanWorktree, sessionOpenFolders } from "../worktree-orphans";
 import {
@@ -155,15 +156,23 @@ export const handlers: Record<string, LocalHandler> = {
 	// Orphaned worktrees (src/main/worktree-orphans.ts): which folders sessions hold is the whole app's, not this tab's.
 	get_orphan_worktrees: (_command, ctx) =>
 		listOrphanWorktrees(ctx.cwd, { bridge: ctx.bridge, openFolders: sessionOpenFolders }),
-	// The person asked for this removal: no process check, and nothing is saved first (ignored files no other copy
-	// holds keep it, in the core).
-	remove_orphan_worktree: (command, ctx) =>
-		removeOrphanWorktree(
+	// The person asked for this removal, through the one removal (`disk/removal.rs`): nothing is saved first, anything
+	// it would lose keeps it, an earlier Momo's saved branches and records are never touched, and a computer that
+	// cannot tell which programs use the folder keeps it (Resources › Storage asks the person about that by name).
+	remove_orphan_worktree: async (command, ctx) => {
+		const folders = await processWorkingFolders();
+		if (folders === null)
+			throw new LocalCommandError(
+				"Momo can't tell on this computer which programs use this folder, so it keeps it. Delete it from Resources › Storage, which asks you about that.",
+				"processes_unknown",
+			);
+		return removeOrphanWorktree(
 			ctx.cwd,
 			str(command.path) ?? "",
 			{ bridge: ctx.bridge, openFolders: sessionOpenFolders },
-			{ prepare: guardBeforeRemove(null) },
-		),
+			{ prepare: guardBeforeRemove(folders), savedDir: savedWorktreeStore().dir },
+		);
+	},
 	// Worktrees disk care saved and removed (src/main/disk/saved-worktrees.ts), for this tab's repository.
 	get_saved_worktrees: async (_command, ctx) => ({
 		worktrees: await listSavedWorktrees(await primaryRoot(ctx.cwd), savedWorktreeStore()),

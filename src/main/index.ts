@@ -152,6 +152,7 @@ import { canGiveBack } from "./idle-release";
 import { startupCwd } from "./initial-cwd";
 import { spawnDetachedOffThread } from "./installer-spawn";
 import { type IpcDeps, registerIpcHandlers } from "./ipc";
+import { primaryRoot } from "./local/git/changes";
 import { coreGit, coreHeld, shellRunner } from "./local/git/exec";
 import {
 	createWorktree,
@@ -160,6 +161,7 @@ import {
 	stockWorktreeLocation,
 	tablessWorktreeBridge,
 } from "./local/git/worktree";
+import { archiveHookRefusal } from "./local/git/worktree-seed";
 import { renameStoredSession } from "./local/session-files";
 import {
 	setOmpAccountSwitchHandler,
@@ -2814,14 +2816,17 @@ const appStartup = app.whenReady().then(async () => {
 			},
 		},
 		checkInputs: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
-		// Terminal history of sessions that no longer exist (deleted ones leave the index); a live tab's session counts
-		// even before the index lists it. An index that cannot be read keeps every session's history.
+		// Terminal history of sessions that no longer exist (deleted ones leave the index). Every session the index knows,
+		// and every session a tab of this app holds or may come back to (live, asleep or waiting to be restored), keeps
+		// its history; an index that cannot be read keeps everything.
 		sessionFiles: async () => {
-			const sessions = await sessionIndex.list("global").catch(() => null);
-			if (!sessions) return null;
-			const live = sessionProcesses.liveMeta().flatMap(meta => (meta.sessionPath ? [meta.sessionPath] : []));
-			return [...sessions.map(session => session.path), ...live];
+			const known = await sessionIndex.listKnown().catch(() => null);
+			if (!known) return null;
+			const held = sessionProcesses.owners().flatMap(owner => (owner.sessionPath ? [owner.sessionPath] : []));
+			return [...known.map(session => session.path), ...held];
 		},
+		// Like the workspace rules, Disk care's two new sweeps wait for the person to have seen the first preview.
+		sweepsAllowed: async () => (await runner.report().catch(() => null))?.previewSeen === true,
 		tempSweep: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1" && !userDataDirectory,
 		automatic: app.isPackaged && process.env.OMP_GUI_HEADLESS !== "1",
 		worktrees:
@@ -2856,7 +2861,10 @@ const appStartup = app.whenReady().then(async () => {
 					.filter((cwd): cwd is string => typeof cwd === "string")
 					.map(cwd => ({ cwd, terminal: true })),
 			].filter(session => session.cwd !== "");
-			const sessions = await sessionIndex.list("global").catch(() => []);
+			// A session list that could not be read is not an empty one: pins and recent use are then unknown, and the
+			// rules keep every workspace (`sessionsKnown`).
+			const known = await sessionIndex.listKnown().catch(() => null);
+			const sessions = known ?? [];
 			const hourAgo = Date.now() - 60 * 60_000;
 			const recent = sessions.filter(session => Date.parse(session.modified) >= hourAgo).map(session => session.cwd);
 			const { pinnedGroups, pinnedSessions } = readSidebarPrefs(prefsStore().get(SIDEBAR_PREFS_KEY));
@@ -2866,9 +2874,15 @@ const appStartup = app.whenReady().then(async () => {
 				open: [...sessionOpenFolders(), ...tabs.map(tab => cwdOf(tab.tabId)).filter((cwd): cwd is string => !!cwd)],
 				recent,
 				pinned: [...pinnedGroups, ...pinnedFolders],
+				sessionsKnown: known !== null,
 			};
 		},
-		removeWorkspace: (target, blocked) => care.removeWorkspace(target, blocked),
+		removeWorkspace: (request, blocked) => care.removeWorkspace(request, blocked),
+		removalWork: (path, keepBranch) => care.removalWork(path, keepBranch),
+		archiveHookRefusal: (primary, worktree) => archiveHookRefusal(primary, worktree),
+		savedDir: () => savedWorktrees.dir,
+		ownedTags: () => sessionProcesses.owners().map(owner => owner.tag),
+		ompPidOf: tag => sessionProcesses.liveMeta().find(meta => meta.tag === tag)?.ompPid,
 		sleepWorkspace: path => sidecarPool.sleepWorkspace(path),
 		liveTags: () => sessionProcesses.liveMeta().map(session => session.tag),
 		autoCleanup: {
@@ -2888,7 +2902,7 @@ const appStartup = app.whenReady().then(async () => {
 		context: () => resourceUsage.cleanupContext(),
 		facts: async () => {
 			const activity: Record<string, number> = {};
-			for (const session of await sessionIndex.list("global").catch(() => [])) {
+			for (const session of (await sessionIndex.listKnown().catch(() => null)) ?? []) {
 				const at = Date.parse(session.modified);
 				if (session.cwd && Number.isFinite(at)) activity[session.cwd] = Math.max(activity[session.cwd] ?? 0, at);
 			}
@@ -2897,16 +2911,24 @@ const appStartup = app.whenReady().then(async () => {
 				automationRuns: lastScheduleRuns
 					.filter(run => run.worktree && run.status !== "running")
 					.map(run => run.worktree as string),
-				releasedWorkers: parseClosedChildren(prefsStore().get(AGENT_CLOSED_CHILDREN_PREF))
-					.filter(child => child.device === undefined)
-					.map(child => child.cwd),
+				// Orca's rule needs the worker to have created the workspace; a closed child's record names only the
+				// folder it worked in, which may be a workspace it shared. Until a child's own worktree is recorded,
+				// no workspace counts as a released worker's.
+				releasedWorkers: [],
 			};
 		},
 		sizes: () => resourceUsage.measuredSizes(),
-		remove: (target, blocked) => care.removeWorkspace(target, blocked),
-		finishRemovals: () => care.finishRemovals(),
-		knownProjects: () =>
-			sidebarProjects.state().projects.map(project => ({ path: project.path, name: basename(project.path) })),
+		remove: (request, blocked) => care.removeWorkspace(request, blocked),
+		savedDir: () => savedWorktrees.dir,
+		// Keyed as the rules match: the repository's main checkout, whatever folder the sidebar registered.
+		knownProjects: async () => {
+			const seen = new Map<string, { path: string; name: string }>();
+			for (const project of sidebarProjects.state().projects) {
+				const primary = await primaryRoot(project.path).catch(() => null);
+				if (primary && !seen.has(primary)) seen.set(primary, { path: primary, name: basename(project.path) });
+			}
+			return [...seen.values()];
+		},
 		log: diskCareLog,
 		changed: () => {},
 		previewReady: run => {

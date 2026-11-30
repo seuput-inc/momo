@@ -24,6 +24,11 @@ export const BLOCKS_MANUAL_REMOVAL: ReadonlySet<CleanupBlocker> = new Set<Cleanu
 	"process-inside",
 	"operation-in-progress",
 	"locked",
+	// Never approvable: submodule checkouts hide their own work; a status git could not read is no list to approve;
+	// a branch an earlier Momo saved work to is the person's to restore or delete.
+	"submodules",
+	"git-status-error",
+	"saved-ref",
 ]);
 
 /**
@@ -35,6 +40,7 @@ export const NEEDS_FORCE_APPROVAL: ReadonlySet<CleanupBlocker> = new Set<Cleanup
 	"dirty-files",
 	"unpushed-commits",
 	"unknown-base",
-	"git-status-error",
 	"ignored-files",
+	// Which programs work in it cannot be read here (Windows): the person confirms that, by name.
+	"process-unknown",
 ]);

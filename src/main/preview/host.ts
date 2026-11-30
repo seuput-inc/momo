@@ -360,6 +360,30 @@ function windowState(host: PreviewHost): PreviewState {
 }
 
 /** What a web viewer's preview needs from the app (ipc.ts hands it over; a test or a build without Mobile web has none). */
+/** Pages whose new documents count their `AudioContext`s (Memory Saver's Web Audio protection). */
+const webAudioWatched = new WeakSet<Electron.WebContents>();
+/** Runs in the page's own world at each document's start: counts the contexts it makes, running or not. */
+const WEB_AUDIO_WRAPPER = `(() => {
+	if (globalThis.__momoWebAudio) return;
+	const made = [];
+	for (const name of ["AudioContext", "webkitAudioContext"]) {
+		const Base = globalThis[name];
+		if (typeof Base !== "function") continue;
+		const Counted = function (...args) {
+			const context = new Base(...args);
+			made.push(new WeakRef(context));
+			return context;
+		};
+		Counted.prototype = Base.prototype;
+		globalThis[name] = Counted;
+	}
+	Object.defineProperty(globalThis, "__momoWebAudio", {
+		value: () => made.some(ref => ref.deref()?.state === "running"),
+	});
+})();`;
+/** True when a context plays, false when none does, anything else when the wrapper was not there for this document. */
+const WEB_AUDIO_PROBE = "typeof globalThis.__momoWebAudio === 'function' ? globalThis.__momoWebAudio() : null";
+
 export interface PreviewWebSupport {
 	/** Whether `win`'s active tab (or `tabId`) runs on a paired host: its loopback addresses stay blocked. */
 	isRemote(win: ClientWindow, tabId?: string): boolean;
@@ -640,17 +664,34 @@ export function registerPreviewHost(
 		} catch {
 			return facts;
 		}
-		const [read, history] = await Promise.all([
+		watchWebAudio(contents);
+		const [read, history, webAudio] = await Promise.all([
 			runOnPage(page, pageCall("memoryFacts")).catch(() => null),
 			pageCdp(contents, "Page.getNavigationHistory", {}).catch(() => null),
+			pageCdp(contents, "Runtime.evaluate", { expression: WEB_AUDIO_PROBE, returnByValue: true }).catch(() => null),
 		]);
 		facts.page = memoryRead(read);
+		// Web Audio the page plays (an `AudioContext` running), read in the page's own world where Momo's wrapper counts
+		// every context made since the document started; a document that began before the wrapper, or a read that
+		// failed, cannot be told and counts as playing.
+		const playing = (webAudio as { result?: { value?: unknown } } | null)?.result?.value;
+		if (facts.page && playing !== false) facts.page = { ...facts.page, audible: true };
 		// Chromium marks an entry a form made (GET or POST) `form_submit`; loading its address again would not show it.
+		// A reload of a form's result keeps the POST, yet reads `reload`: either keeps the page (only the address would
+		// come back, as a GET).
 		const entries = (history as { currentIndex?: unknown; entries?: { transitionType?: unknown }[] } | null)?.entries;
 		const index = (history as { currentIndex?: unknown } | null)?.currentIndex;
 		const shown = Array.isArray(entries) && typeof index === "number" ? entries[index] : undefined;
-		facts.post = shown ? shown.transitionType === "form_submit" : null;
+		facts.post = shown ? shown.transitionType === "form_submit" || shown.transitionType === "reload" : null;
 		return facts;
+	};
+	/** Installs, once per page, the main-world wrapper that counts the page's `AudioContext`s (every new document). */
+	const watchWebAudio = (contents: Electron.WebContents) => {
+		if (webAudioWatched.has(contents)) return;
+		webAudioWatched.add(contents);
+		void pageCdp(contents, "Page.addScriptToEvaluateOnNewDocument", { source: WEB_AUDIO_WRAPPER }).catch(() =>
+			webAudioWatched.delete(contents),
+		);
 	};
 	/** Memory Saver's free of the hidden tab `pageId`: false when the tab is gone, shown, or a protection keeps it. */
 	const freeHidden = async (host: PreviewHost, pageId: string, urgent: boolean): Promise<boolean> => {

@@ -381,6 +381,9 @@ struct CandidatesParams {
     root: Option<String>,
     open: Vec<String>,
     only: Option<String>,
+    /// List a locked worktree too (the storage panel measures it; a removal never takes it).
+    #[serde(default)]
+    include_locked: bool,
 }
 
 #[derive(Deserialize)]
@@ -399,6 +402,9 @@ struct OrphanRemoveParams {
     path: String,
     branch: Option<String>,
     keep_branch: bool,
+    /// The saved records of an earlier Momo (`<dir>/saved.json`): a worktree one names is never removed.
+    #[serde(default)]
+    saved_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1092,7 +1098,7 @@ pub fn register(registry: &mut Registry) {
                 keep_branch,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&branches::remove_safe(&git, &worktree, keep_branch, true).await?)
+            Reply::json(&branches::remove_safe(&git, &worktree, keep_branch, None).await?)
         })
     });
     registry.add("git.discardCheck", |call| {
@@ -1137,9 +1143,10 @@ pub fn register(registry: &mut Registry) {
                 root,
                 open,
                 only,
+                include_locked,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&orphans::candidates(&git, &primary, root, open, only).await?)
+            Reply::json(&orphans::candidates(&git, &primary, root, open, only, include_locked).await?)
         })
     });
     registry.add("git.orphanInspect", |call| {
@@ -1161,9 +1168,20 @@ pub fn register(registry: &mut Registry) {
                 path,
                 branch,
                 keep_branch,
+                saved_dir,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&orphans::remove(&git, &primary, &path, branch, keep_branch).await?)
+            Reply::json(
+                &orphans::remove(
+                    &git,
+                    &primary,
+                    &path,
+                    branch,
+                    keep_branch,
+                    saved_dir.as_deref(),
+                )
+                .await?,
+            )
         })
     });
     registry.add("git.worktreeSeed", |call| {
