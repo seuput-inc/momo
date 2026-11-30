@@ -6702,9 +6702,6 @@ d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f (paths below are Orca's at that commit)
 - src/renderer/components/chat/InlineVisualCard.tsx, from
   src/renderer/src/components/native-chat/media/visuals/NativeChatInlineVisual.tsx, NativeChatVisualFrame.tsx
   and use-native-chat-visual-theme.ts, and markdown/code/NativeChatHtmlPreview.tsx (the inert HTML preview)
-- src/renderer/components/chat/ChatCardFrame.tsx, from
-  src/renderer/src/components/native-chat/NativeChatCardFrame.tsx and NativeChatOfferActions.tsx
-- src/renderer/components/chat/ChatDividerRow.tsx, from src/renderer/src/components/native-chat/NativeChatDividerRow.tsx
 - src/renderer/components/chat/SelectionQuotePopover.tsx, from
   src/renderer/src/components/native-chat/selection-quotes/NativeChatSelectionQuote.tsx,
   SelectionAddToChatPopover.tsx and native-chat-transcript-selection.ts
@@ -6785,32 +6782,43 @@ Copyright (c) 2026 Lovecast Inc., with changes (Momo's tokens and components, Mo
 session client, English and Korean strings). Momo file, from the Orca file (a bare name is in the folder
 of the one before it):
 
-- src/renderer/components/chat/cards/CardFrame.tsx, from src/renderer/src/components/native-chat/NativeChatCardFrame.tsx
+- src/renderer/components/chat/cards/CardFrame.tsx, from src/renderer/src/components/native-chat/NativeChatCardFrame.tsx, NativeChatOfferActions.tsx
 - src/renderer/components/chat/cards/DividerRow.tsx, from src/renderer/src/components/native-chat/NativeChatDividerRow.tsx
 - src/renderer/components/chat/reasoning/ReasoningRow.tsx, from src/renderer/src/components/native-chat/messages/reasoning/NativeChatReasoningRow.tsx, NativeChatReasoningDisclosure.tsx
 - src/shared/chat/reasoning-headline.ts, from src/shared/native-chat/transcript/row-content/native-chat-reasoning-row.ts
 - src/shared/chat/duration.ts, from src/shared/native-chat/transcript/turns/native-chat-turn-status.ts
-- src/renderer/components/tools/ToolCard.tsx (the step row) and tools/renderers/ReadGroupCard.tsx, from src/renderer/src/components/native-chat/tools/lines/NativeChatToolLine.tsx
+- src/renderer/components/tools/ToolCard.tsx (the step row), from src/renderer/src/components/native-chat/tools/lines/NativeChatToolLine.tsx
+- src/renderer/components/tools/renderers/ReadGroupCard.tsx (its row), from src/renderer/src/components/native-chat/tools/lines/NativeChatToolLine.tsx
+- src/renderer/components/chat/work/StepGroups.tsx (its row), from src/renderer/src/components/native-chat/tools/lines/NativeChatToolLine.tsx
 - src/renderer/components/tools/renderers/ToolTextPreview.tsx, from src/renderer/src/components/native-chat/tools/lines/NativeChatToolOutput.tsx
 - src/renderer/lib/diff.tsx (the chat variant of DiffView), from src/renderer/src/components/native-chat/tools/diffs/NativeChatDiffCard.tsx, NativeChatDiffView.tsx
 - src/renderer/components/chat/rows/MessageTimestamp.tsx, from src/renderer/src/components/native-chat/messages/rows/NativeChatMessageTimestamp.tsx
 - the yesterday form of formatClock and formatClockFull in src/renderer/lib/format.ts, from src/shared/native-chat/transcript/messages/native-chat-message-time.ts
 - the user turn's layout in src/renderer/styles/components.css (.omp-user-turn, .omp-message-actions), from src/renderer/src/components/native-chat/messages/rows/NativeChatUserMessageRow.tsx
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of the palettes
-and associated documentation files (the "Software"), to deal in the Software without
-restriction, including without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
+Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 
-The above copyright notice and this permission notice shall be included in all copies or
-substantial portions of the Software.
+MIT License
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 

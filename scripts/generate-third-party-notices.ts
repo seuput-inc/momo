@@ -173,7 +173,10 @@ const ORCA_CHAT_PORT_COMMIT = "d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f";
 const ORCA_NC = "src/renderer/src/components/native-chat";
 const ORCA_SC = "src/shared/native-chat";
 const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
-	["src/renderer/components/chat/cards/CardFrame.tsx", [`${ORCA_NC}/NativeChatCardFrame.tsx`]],
+	[
+		"src/renderer/components/chat/cards/CardFrame.tsx",
+		[`${ORCA_NC}/NativeChatCardFrame.tsx`, "NativeChatOfferActions.tsx"],
+	],
 	["src/renderer/components/chat/cards/DividerRow.tsx", [`${ORCA_NC}/NativeChatDividerRow.tsx`]],
 	[
 		"src/renderer/components/chat/reasoning/ReasoningRow.tsx",
@@ -181,10 +184,12 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 	],
 	["src/shared/chat/reasoning-headline.ts", [`${ORCA_SC}/transcript/row-content/native-chat-reasoning-row.ts`]],
 	["src/shared/chat/duration.ts", [`${ORCA_SC}/transcript/turns/native-chat-turn-status.ts`]],
+	["src/renderer/components/tools/ToolCard.tsx (the step row)", [`${ORCA_NC}/tools/lines/NativeChatToolLine.tsx`]],
 	[
-		"src/renderer/components/tools/ToolCard.tsx (the step row) and tools/renderers/ReadGroupCard.tsx",
+		"src/renderer/components/tools/renderers/ReadGroupCard.tsx (its row)",
 		[`${ORCA_NC}/tools/lines/NativeChatToolLine.tsx`],
 	],
+	["src/renderer/components/chat/work/StepGroups.tsx (its row)", [`${ORCA_NC}/tools/lines/NativeChatToolLine.tsx`]],
 	["src/renderer/components/tools/renderers/ToolTextPreview.tsx", [`${ORCA_NC}/tools/lines/NativeChatToolOutput.tsx`]],
 	[
 		"src/renderer/lib/diff.tsx (the chat variant of DiffView)",
@@ -504,9 +509,6 @@ function vendoredSections(): string {
 			"- src/renderer/components/chat/InlineVisualCard.tsx, from",
 			"  src/renderer/src/components/native-chat/media/visuals/NativeChatInlineVisual.tsx, NativeChatVisualFrame.tsx",
 			"  and use-native-chat-visual-theme.ts, and markdown/code/NativeChatHtmlPreview.tsx (the inert HTML preview)",
-			"- src/renderer/components/chat/ChatCardFrame.tsx, from",
-			"  src/renderer/src/components/native-chat/NativeChatCardFrame.tsx and NativeChatOfferActions.tsx",
-			"- src/renderer/components/chat/ChatDividerRow.tsx, from src/renderer/src/components/native-chat/NativeChatDividerRow.tsx",
 			"- src/renderer/components/chat/SelectionQuotePopover.tsx, from",
 			"  src/renderer/src/components/native-chat/selection-quotes/NativeChatSelectionQuote.tsx,",
 			"  SelectionAddToChatPopover.tsx and native-chat-transcript-selection.ts",
@@ -547,7 +549,9 @@ function vendoredSections(): string {
 			"",
 			...ORCA_CHAT_PORT_FILES.map(([momo, orca]) => `- ${momo}, from ${orca.join(", ")}`),
 			"",
-			MIT_TEXT,
+			"Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):",
+			"",
+			orcaLicense,
 		].join("\n"),
 		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",
