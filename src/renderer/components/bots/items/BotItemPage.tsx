@@ -44,6 +44,7 @@ import {
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Bot, Item, ItemEvent, ItemLink, ItemQuestion } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
+import { sameSessionPath } from "../../../../shared/session-path-match";
 import { cx, formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
@@ -112,7 +113,9 @@ function itemKey(event: KeyboardEvent): "back" | "previous" | "next" | null {
 /** Opens a session an item links: the tab holding it, else a tab of its own. */
 function openLinkedSession(path: string, device?: string): void {
 	const tabs = useTabsStore.getState();
-	const held = tabs.tabs.find(tab => (tab.sessionPath === path || tab.id === path) && tab.device === device);
+	const held = tabs.tabs.find(
+		tab => !tab.ghost && (sameSessionPath(tab.sessionPath, path) || tab.id === path) && tab.device === device,
+	);
 	useUiStore.getState().closeDestination();
 	if (held) void tabs.switchTab(held.id);
 	else void tabs.openTab({ sessionPath: path, device }).catch(() => {});

@@ -11,6 +11,7 @@ import { wrapAgentMessage } from "./agent-control";
 import type { SessionInfo } from "./ipc-types";
 import {
 	CHATS_ORDER_KEY,
+	findSessionTab,
 	holdRows,
 	openerOfSessions,
 	type RowActivity,
@@ -22,7 +23,9 @@ import {
 	SESSION_SLEEP_AFTER_MS,
 	type SidebarFacts,
 	type SidebarRows,
+	sameSessionPath,
 	sidebarRows,
+	tabOfRow,
 } from "./sidebar-rows";
 
 const APP = "/u/code/app";
@@ -810,5 +813,34 @@ describe("a parent the person gave", () => {
 				["/s/c", "/s/a"],
 			]),
 		);
+	});
+});
+
+describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
+	it("matches macOS /private aliases and dot-segments while keeping POSIX case-sensitive", () => {
+		expect(sameSessionPath("/var/folders/a/s.jsonl", "/private/var/folders/a/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/tmp/x/../y/s.jsonl", "/private/tmp/y/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/etc/app/s.jsonl", "/private/etc/app/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/Users/Alice/s.jsonl", "/Users/alice/s.jsonl")).toBe(false);
+	});
+
+	it("matches Windows drive/path case, slash direction, verbatim prefixes and UNC paths", () => {
+		expect(sameSessionPath("C:\\Users\\Alice\\.omp\\s.jsonl", "c:/users/alice/.omp/s.jsonl")).toBe(true);
+		expect(sameSessionPath("\\\\?\\C:\\Users\\Alice\\s.jsonl", "c:\\Users\\Alice\\s.jsonl")).toBe(true);
+		expect(sameSessionPath("\\\\?\\UNC\\srv\\Share\\dir\\s.jsonl", "\\\\SRV\\share/dir/s.jsonl")).toBe(true);
+		expect(sameSessionPath("C:\\Users\\Alice\\a.jsonl", "C:\\Users\\Alice\\b.jsonl")).toBe(false);
+	});
+
+	it("finds open tabs via tabOfRow and findSessionTab across Windows case and macOS /private aliases", () => {
+		const tabs = [
+			{ id: "t-win", sessionPath: "C:\\Users\\Alice\\.omp\\chat.jsonl", device: undefined },
+			{ id: "t-mac", sessionPath: "/private/var/folders/x/chat.jsonl", device: undefined },
+			{ id: "t-ghost", sessionPath: "/var/folders/y/ghost.jsonl", device: undefined, ghost: true },
+		];
+		expect(tabOfRow(tabs, { id: "id-1", path: "c:/users/alice/.omp/chat.jsonl" })?.id).toBe("t-win");
+		expect(tabOfRow(tabs, { id: "id-2", path: "/var/folders/x/chat.jsonl" })?.id).toBe("t-mac");
+		expect(findSessionTab(tabs, "c:\\users\\alice\\.omp\\chat.jsonl")?.id).toBe("t-win");
+		expect(findSessionTab(tabs, "/var/folders/x/chat.jsonl")?.id).toBe("t-mac");
+		expect(findSessionTab(tabs, "/var/folders/y/ghost.jsonl")).toBeUndefined();
 	});
 });

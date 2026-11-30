@@ -14,6 +14,7 @@
 import { AtSign, MoreHorizontal, Send, Square, Trash2, UsersRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Bot, Room, RoomMessage, RoomReplyMode } from "../../../../shared/bots";
+import { findSessionTab } from "../../../../shared/session-path-match";
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
@@ -171,7 +172,7 @@ function RoomChat({ room, members }: { room: Room; members: readonly Bot[] }) {
 	const end = useRef<HTMLDivElement>(null);
 	const runOf = (bot: Bot) => {
 		if (!bot.home) return null;
-		const tab = tabs.find(entry => entry.sessionPath === bot.home && !entry.device);
+		const tab = findSessionTab(tabs, bot.home);
 		return sessionRun(tabSummary({ summaries }, tab ?? { id: "", sessionPath: bot.home }), tab?.unreadDone);
 	};
 	const asking = members.flatMap(bot => {

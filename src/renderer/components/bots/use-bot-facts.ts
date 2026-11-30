@@ -5,6 +5,7 @@
  */
 import { useMemo } from "react";
 import { type Bot, itemsNeedingYou } from "../../../shared/bots";
+import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { ATTENTION_LABEL_KEY } from "../../lib/attention";
 import { useT } from "../../lib/i18n";
@@ -31,14 +32,16 @@ export function useBotFacts(bots: readonly Bot[]): ReadonlyMap<string, BotFacts>
 				const chats = sessions
 					.filter(session => !bot.device && session.cwd === bot.folder)
 					.map((session): BotChatFacts => {
-						const tab = tabs.find(entry => entry.sessionPath === session.path && !entry.device);
+						const tab = findSessionTab(tabs, session.path);
 						const run = sessionRun(
 							tabSummary({ summaries }, tab ?? { id: "", sessionPath: session.path }),
 							tab?.unreadDone,
 						);
 						return {
 							path: session.path,
-							title: session.path === home ? t("bots.chats.home") : sessionDisplayTitle(session, ""),
+							title: sameSessionPath(session.path, home)
+								? t("bots.chats.home")
+								: sessionDisplayTitle(session, ""),
 							modified: session.modified,
 							waiting: run.ask ? t(ATTENTION_LABEL_KEY[run.ask]) : null,
 							running: run.running,

@@ -1074,6 +1074,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					const known = () => ownerTabId !== null && get().tabs.some(tab => tab.id === ownerTabId);
 					if (ownerTabId && !known()) await get().reconcileTabs();
 					if (ownerTabId && known()) {
+						if (ownerTabId === get().activeTabId) useUiStore.getState().closeDestination();
 						await get().switchTab(ownerTabId);
 						return ownerTabId;
 					}
@@ -2052,3 +2053,9 @@ export function useSessionTabs(): void {
 		};
 	}, []);
 }
+
+/** Leave any open destination page (Settings, Bots, Inbox, etc.) and focus `tabId` in this window. */
+export const focusSessionTab = (tabId: string): Promise<void> => {
+	useUiStore.getState().closeDestination();
+	return useTabsStore.getState().switchTab(tabId);
+};

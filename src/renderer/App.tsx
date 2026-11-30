@@ -7,8 +7,6 @@ import { ChildAsks } from "./components/dialogs/ChildAsks";
 import { ExtensionDialog } from "./components/dialogs/ExtensionDialog";
 import { ModelRestoreDialog } from "./components/dialogs/ModelRestoreDialog";
 import { TabSwitcher, useTabSwitcherStore } from "./components/dialogs/TabSwitcher";
-import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
-import { WebPairingDialog } from "./components/dialogs/WebPairingDialog";
 import { WorktreeLifecycleDialog } from "./components/dialogs/WorktreeLifecycleDialog";
 import { AppShell } from "./components/layout/AppShell";
 import { DesktopSlotIndicator } from "./components/layout/DesktopSlotIndicator";
@@ -113,6 +111,12 @@ const MacosRequirementNotice = lazyChunk(() =>
 );
 const LaunchIncidentNotice = lazyChunk(() =>
 	import("./components/dialogs/LaunchIncidentNotice").then(m => ({ default: m.LaunchIncidentNotice })),
+);
+const WebPairingDialog = lazyChunk(() =>
+	import("./components/dialogs/WebPairingDialog").then(m => ({ default: m.WebPairingDialog })),
+);
+const WebDeviceNotice = lazyChunk(() =>
+	import("./components/dialogs/WebDeviceNotice").then(m => ({ default: m.WebDeviceNotice })),
 );
 // Loaded when a getting-started step's tour or a surface's first-visit tour starts.
 const StarterTour = lazyChunk(() =>
@@ -1019,6 +1023,8 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<MacosRequirementNotice />
 						<LaunchIncidentNotice />
 						<PetOverlay />
+						<WebPairingDialog />
+						<WebDeviceNotice />
 					</Suspense>
 				)}
 				{starterTouring && (
@@ -1031,8 +1037,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 						<SurfaceTour />
 					</Suspense>
 				)}
-				<WebPairingDialog />
-				<WebDeviceNotice />
 				<WebHostUi />
 				<FileEditReporter />
 				<SshPromptDialog />

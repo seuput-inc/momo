@@ -6,7 +6,7 @@ import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
 import { closeSessionTab } from "../../lib/tab-close";
 import { useSessionStore } from "../../stores/session";
-import { tabChipParts, useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { ContextMenu, type ContextMenuAnchor, IconButton, Popover, SessionTitle, type TabItem, Tabs } from "../common";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
@@ -126,7 +126,7 @@ export function DesktopSessionTabs() {
 				className="min-w-0"
 				compact
 				itemIdAttr="data-session-tab"
-				onChange={id => void useTabsStore.getState().switchTab(id)}
+				onChange={id => void focusSessionTab(id)}
 				tabs={tabs.map((tab): TabItem => {
 					const selected = tab.id === active.id;
 					const parts = selected ? focusedTitle : tabChipParts(tab, tabs, listedRowOf(tab));

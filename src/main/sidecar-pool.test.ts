@@ -284,11 +284,20 @@ describe("local Bots tab acquisition", () => {
 		expect(launches).toHaveLength(1);
 	});
 
-	it("refuses a recorded bot chat already held by an ordinary local tab before probing stock", async () => {
+	it("returns same-window owned focus without promoting an ordinary local tab, and refuses another window as occupied before probing stock", async () => {
 		const { pool, api, ownedElsewhere, launches } = setup();
 		const win = fakeWindow(1).win;
+		const other = fakeWindow(2).win;
 		pool.acquire("/bot", win, "ordinary", "/home");
-		expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
+		// Same window: never promotes or launches a bot lane, and lets the window focus its own tab cleanly.
+		expect(await api(win).openBotChat("bot", "/home")).toEqual({
+			tabId: null,
+			ownerTabId: "ordinary",
+			ownerWinId: win.webContents.id,
+			refusal: "owned",
+		});
+		// Different window: preserves cross-window refusal.
+		expect(await api(other).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
 		expect(ownedElsewhere).not.toHaveBeenCalled();
 		expect(pool.sessionOwner("/home")?.tabId).toBe("ordinary");
 		expect(launches).toEqual([undefined]);
@@ -321,13 +330,31 @@ describe("local Bots tab acquisition", () => {
 	it("never promotes a regular tab that acquired the file during the lease probe", async () => {
 		const { pool, api, ownedElsewhere, launches } = setup();
 		const win = fakeWindow(1).win;
+		const other = fakeWindow(2).win;
 		ownedElsewhere.mockImplementationOnce(async path => {
-			pool.acquire("/bot", win, "ordinary", path);
+			pool.acquire("/bot", other, "ordinary-other", path);
 			return false;
 		});
 		expect(await api(win).openBotChat("bot", "/home")).toEqual({ tabId: null, refusal: "bot-chat-occupied" });
-		expect(pool.sessionOwner("/home")?.tabId).toBe("ordinary");
+		expect(pool.sessionOwner("/home")?.tabId).toBe("ordinary-other");
 		expect(launches).toEqual([undefined]);
+
+		// Same window racing in during the lease probe also never promotes, and returns same-window owned focus.
+		const otherSidecar = pool.sidecarOf("ordinary-other") as unknown as FakeSidecar;
+		expect(pool.releaseTab("ordinary-other")).toBe(true);
+		otherSidecar.exited.resolve();
+		ownedElsewhere.mockImplementationOnce(async path => {
+			pool.acquire("/bot", win, "ordinary-same", path);
+			return false;
+		});
+		expect(await api(win).openBotChat("bot", "/home")).toEqual({
+			tabId: null,
+			ownerTabId: "ordinary-same",
+			ownerWinId: win.webContents.id,
+			refusal: "owned",
+		});
+		expect(pool.sessionOwner("/home")?.tabId).toBe("ordinary-same");
+		expect(launches).toEqual([undefined, undefined]);
 	});
 
 	it("rejects web, caller launch options, nonmembers, hosted writers and unknown or held leases", async () => {

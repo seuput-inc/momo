@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
+import { sameSessionPath } from "../../shared/session-path-match";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
@@ -302,7 +303,7 @@ export function resetBotsForTest(): void {
 
 /** The bot whose chats run in `cwd` on `device` (absent = this computer). */
 export function botOfFolder(bots: readonly Bot[], cwd: string | undefined | null, device?: string): Bot | undefined {
-	return cwd ? bots.find(bot => bot.folder === cwd && bot.device === device) : undefined;
+	return cwd ? bots.find(bot => bot.device === device && sameSessionPath(bot.folder, cwd)) : undefined;
 }
 
 /** The bot named `name` (any case) on `device` (absent = this computer): a transcript's bot is its host's. */
@@ -321,7 +322,9 @@ export function botOfSession(
 		? bots.find(
 				bot =>
 					bot.device === device &&
-					(bot.home === session || bot.chatHome === session || bot.sessions.includes(session)),
+					(sameSessionPath(bot.home, session) ||
+						sameSessionPath(bot.chatHome, session) ||
+						bot.sessions.some(candidate => sameSessionPath(candidate, session))),
 			)
 		: undefined;
 }

@@ -8,12 +8,13 @@
 import { create } from "zustand";
 import type { Bot, BotImportSource } from "../../../shared/bots";
 import type { ScheduleDraft } from "../../../shared/schedules";
+import { findSessionTab } from "../../../shared/session-path-match";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
-import { useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -252,21 +253,20 @@ export async function openBotChat(
 	}
 	const tabs = useTabsStore.getState();
 	const localBot = !bot.device && !webRuntime();
-	if (!localBot) useUiStore.getState().closeDestination();
-	const held =
-		session && !localBot
-			? tabs.tabs.find(tab => tab.sessionPath === session && tab.device === bot.device)
-			: undefined;
-	let tabId: string | null = held?.id ?? null;
-	const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
-	if (held) await tabs.switchTab(held.id);
-	else
+	const held = session ? findSessionTab(tabs.tabs, session, bot.device) : undefined;
+	let tabId: string | null = held && (!localBot || held.status !== "asleep") ? held.id : null;
+	if (tabId) {
+		await focusSessionTab(tabId);
+	} else {
+		if (!localBot) useUiStore.getState().closeDestination();
+		const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
 			session
 				? { cwd, sessionPath: session, kind: "agent", ...where }
 				: { cwd: bot.folder, kind: "agent", ...where },
 		);
-	if (tabId && localBot) useUiStore.getState().closeDestination();
+		if (tabId && localBot) useUiStore.getState().closeDestination();
+	}
 	if (tabId && draft) handToTab(tabId, { text: draft, mode: "append" });
 	return tabId;
 }

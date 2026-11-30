@@ -16,7 +16,7 @@ import { combinedTitle } from "../../lib/session-title";
 import { performTabClose } from "../../lib/tab-close";
 import { useTabHistoryStore } from "../../lib/tab-history";
 import { tabSignalPresentation } from "../../lib/tab-signal";
-import { type SessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, type SessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { EmptyState, IconButton, Kbd, Modal, SearchField, SessionTitle, Tabs } from "../common";
 
@@ -67,7 +67,7 @@ export function TabOverviewDialog() {
 
 	const pick = (tabId: string) => {
 		close();
-		if (tabId !== useTabsStore.getState().activeTabId) void useTabsStore.getState().switchTab(tabId);
+		void focusSessionTab(tabId);
 	};
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {

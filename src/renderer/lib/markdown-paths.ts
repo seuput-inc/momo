@@ -12,6 +12,7 @@
  * checked that the path exists for the tab.
  */
 import type { Element, ElementContent, Root, Text } from "hast";
+import { isWindowsDrivePath } from "../../shared/session-path-match";
 
 const SEGMENT = "[\\p{L}\\p{N}_.@+-]+";
 const PATH_PREFIX = "(?:[A-Za-z]:[\\\\/]|\\.{1,2}[\\\\/]|~[\\\\/]|[\\\\/](?![\\\\/]))";
@@ -93,7 +94,7 @@ function trailingLocation(text: string): (Omit<PathMention, "path"> & { consumed
 export function codePathMention(text: string): PathMention | null {
 	const match = CODE_LOCATION.exec(text.trim());
 	const path = match?.groups?.path?.trim() ?? "";
-	const drive = /^[A-Za-z]:[\\/]/.test(path);
+	const drive = isWindowsDrivePath(path);
 	const body = drive ? path.slice(3) : path;
 	if (
 		!path ||

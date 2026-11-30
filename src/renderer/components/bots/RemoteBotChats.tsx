@@ -7,6 +7,7 @@ import { House } from "lucide-react";
 import { Fragment } from "react";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
@@ -25,8 +26,8 @@ export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: Ro
 	const tabs = useTabsStore(s => s.tabs);
 	const { chats, children } = remoteBotTree(bot, sessions, useProjectList(bot.device, online));
 	const render = (session: SessionInfo) => {
-		const home = session.path === bot.home;
-		const tab = tabs.find(tab => tab.device === bot.device && tab.sessionPath === session.path);
+		const home = sameSessionPath(session.path, bot.home);
+		const tab = findSessionTab(tabs, session.path, bot.device);
 		const { selected: active, current } = selectionOf(tab?.id);
 		return (
 			<ListRow

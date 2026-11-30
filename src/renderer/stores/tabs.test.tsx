@@ -558,7 +558,7 @@ describe("tabs store switch", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 	});
 
-	it("opens a local bot in the host-selected folder and never falls back to a regular open on conflict", async () => {
+	it("opens a local bot in the host-selected folder, focuses same-window live tabs without error, and never falls back to a regular open on external conflict", async () => {
 		seedTabs();
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "bot-tab", cwd: "/bot" });
 		const bot = { id: "bot", folder: "/caller" };
@@ -566,15 +566,49 @@ describe("tabs store switch", () => {
 		expect(omp.tabs.openBotChat).toHaveBeenCalledWith("bot", null);
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "bot-tab")?.cwd).toBe("/bot");
 		await useTabsStore.getState().switchTab("t1");
+		// A session NOT held in this window (e.g. held in another window or external omp) surfaces occupied
+		// and never falls back to an ordinary tabs.spawn.
 		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: null, refusal: "bot-chat-occupied" });
-		useTabsStore.setState(state => ({
-			tabs: state.tabs.map(tab => (tab.id === "t0" ? { ...tab, sessionPath: "/s" } : tab)),
-		}));
-		expect(await openBotChat(bot, "/s")).toBeNull();
-		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("bot", "/s");
+		expect(await openBotChat(bot, "/elsewhere")).toBeNull();
+		expect(omp.tabs.openBotChat).toHaveBeenLastCalledWith("bot", "/elsewhere");
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.launch.occupied"));
+
+		// A session already open in a live tab of THIS window focuses cleanly and exits Settings without error.
+		useToastStore.setState({ toasts: [] });
+		omp.tabs.openBotChat.mockClear();
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab => (tab.id === "t0" ? { ...tab, sessionPath: "/s" } : tab)),
+		}));
+		useUiStore.getState().openSettings("general");
+		expect(await openBotChat(bot, "/s")).toBe("t0");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// Same active tab while on Settings (and matching a Windows/macOS path alias) also exits Settings cleanly.
+		useTabsStore.setState(state => ({
+			tabs: state.tabs.map(tab =>
+				tab.id === "t0" ? { ...tab, sessionPath: "C:\\Users\\Alice\\.omp\\bot-home.jsonl" } : tab,
+			),
+		}));
+		useUiStore.getState().openSettings("general");
+		expect(await openBotChat(bot, "c:/users/alice/.omp/bot-home.jsonl")).toBe("t0");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// Even when main reports same-window `owned` (e.g. a symlink alias only main resolved), openBotChat
+		// focuses that tab and exits Settings without showing the occupied toast.
+		useUiStore.getState().openSettings("general");
+		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: null, ownerTabId: "t0", ownerWinId: 1, refusal: "owned" });
+		expect(await openBotChat(bot, "/symlink-alias/bot-home.jsonl")).toBe("t0");
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useToastStore.getState().toasts).toEqual([]);
 	});
 
 	it("opens Work as an agent in the main-owned default workspace", async () => {

@@ -8,6 +8,7 @@
 import { agentMessageSender } from "./agent-control";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessionPath } from "./session-path-match";
 import type { SessionSort } from "./sidebar-prefs";
 import type { SidebarProject } from "./sidebar-projects";
 import { isWslSessionRef } from "./wsl-session-ref";
@@ -229,6 +230,8 @@ export interface FamilySession {
 	liveTabId?: string;
 }
 
+export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, sameSessionPath };
+
 /**
  * The tab a row's session is open in, for every list (this computer's rows, a paired computer's section, the opener
  * rule): the tab a live row is, else the tab on the session's file (main reports it with every get_state), else the tab
@@ -241,7 +244,7 @@ export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId
 ): T | undefined {
 	return (
 		(session.liveTabId ? tabs.find(tab => tab.id === session.liveTabId) : undefined) ??
-		tabs.find(tab => tab.sessionPath !== undefined && tab.sessionPath === session.path) ??
+		tabs.find(tab => sameSessionPath(tab.sessionPath, session.path)) ??
 		tabs.find(tab => tab.sessionId !== undefined && tab.sessionId === session.id)
 	);
 }
@@ -283,7 +286,9 @@ export function openerOfSessions(
 		}
 		const opener =
 			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
-			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+			(tab.openedBySession
+				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession))
+				: undefined);
 		const parent = opener && opener.id !== tab.id ? sessionOf.get(opener.id)?.path : undefined;
 		const path = parent ?? (tab.openedBySession && known.has(tab.openedBySession) ? tab.openedBySession : undefined);
 		if (path && path !== child.path) direct.set(child.path, path);
@@ -324,7 +329,9 @@ export function remoteOpenedChildren(
 		if (tab.device === undefined || tab.openedByDevice) continue;
 		const opener =
 			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
-			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+			(tab.openedBySession
+				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession))
+				: undefined);
 		const path = opener
 			? opener.device === undefined && opener.sessionPath && (rootOf(opener.sessionPath) ?? opener.sessionPath)
 			: tab.openedBySession && rootOf(tab.openedBySession);

@@ -61,6 +61,7 @@ import {
 	type RowTab,
 	rowsWaiting,
 	type SidebarFacts,
+	sameSessionPath,
 	tabOfRow,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
@@ -872,10 +873,8 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				// The tab of this session, else any tab bound to its folder: the binding names the folder's run.
 				const tab =
 					localTabs.find(
-						entry =>
-							entry.id === session.liveTabId ||
-							(entry.sessionPath !== undefined && entry.sessionPath === session.path),
-					) ?? localTabs.find(entry => entry.worktree?.path === session.cwd);
+						entry => entry.id === session.liveTabId || sameSessionPath(entry.sessionPath, session.path),
+					) ?? localTabs.find(entry => sameSessionPath(entry.worktree?.path, session.cwd));
 				const fromTab = autopilotRunOf(tab?.worktree?.branch ?? null);
 				return tab?.worktree && fromTab
 					? { child: fromTab.child, key: `${tab.worktree.baseCwd}\n${fromTab.run}` }
@@ -1998,10 +1997,12 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				.join("\n"),
 			selected: selectionOf(tab.id).selected,
 			// A stand-in has no tab here: its session opens as any row of its computer's does.
-			onOpen: () =>
+			onOpen: () => {
+				useUiStore.getState().closeDestination();
 				void (tabs.some(entry => entry.id === tab.id)
 					? useTabsStore.getState().switchTab(tab.id)
-					: openTab({ cwd: tab.cwd, sessionPath: tab.sessionPath, ...(here ? {} : { device: tab.device }) })),
+					: openTab({ cwd: tab.cwd, sessionPath: tab.sessionPath, ...(here ? {} : { device: tab.device }) }));
+			},
 			buttonProps: { tabIndex: -1, "data-roving-item": key, onFocus: () => setFocusKey(key) },
 			rowProps: {
 				"data-active": selectionOf(tab.id).selected,

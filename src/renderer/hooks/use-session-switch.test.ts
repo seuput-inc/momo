@@ -548,4 +548,22 @@ describe("switchSessionNow F-OWN owner guard", () => {
 		setFocusedSessionRuntime(null);
 		deleteSessionRuntime("t0");
 	});
+
+	it("exits Settings when routing to or requesting the already-active session in this window", async () => {
+		seedTabs();
+		useSessionStore.setState({ sessionId: "session-0" });
+		useUiStore.getState().openSettings("general");
+		expect(useUiStore.getState().destination).toBe("settings");
+
+		// requestSessionSwitch on the already-active session closes Settings cleanly.
+		requestSessionSwitch({ ...session("/sessions/active.jsonl"), id: "session-0" });
+		expect(useUiStore.getState().destination).toBe("session");
+
+		// routeToSessionOwner on the already-active tab closes Settings cleanly without spawning.
+		useUiStore.getState().openSettings("schedules");
+		omp.tabs.getSessionOwner.mockResolvedValue({ tabId: "t0", winId: 1 });
+		expect(await switchSessionNow(session("/sessions/active.jsonl"))).toBe(true);
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+	});
 });

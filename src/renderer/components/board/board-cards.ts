@@ -8,6 +8,7 @@
  * picks: the lanes are Momo's facts (work-board.md). Pure.
  */
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { sameSessionPath } from "../../../shared/session-path-match";
 import { isUnsavedSession, type SessionSummary } from "../../../shared/session-summary";
 import { type SessionRun, sessionRun } from "../../lib/session-run";
 import { sessionHasContent } from "../../lib/session-title";
@@ -70,7 +71,8 @@ export function boardCards(
 			tabs.find(
 				tab =>
 					(tab.device ?? undefined) === computer.device &&
-					(tab.sessionPath === path || (tabId !== undefined && tab.id === tabId && !tab.sessionPath)),
+					(sameSessionPath(tab.sessionPath, path) ||
+						(tabId !== undefined && tab.id === tabId && !tab.sessionPath)),
 			);
 		const add = (sessionPath: string, info: SessionInfo | undefined, summary: SessionSummary | undefined) => {
 			const tab = tabOf(sessionPath, summary?.tabId);

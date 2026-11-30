@@ -11,7 +11,7 @@ import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { useTabHistoryStore } from "../../lib/tab-history";
-import { tabChipParts, useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { Modal, OptionRow, SessionTitle } from "../common";
 
@@ -49,10 +49,10 @@ export function TabSwitcher() {
 			close();
 			// A quick tap releases ⌃ before the overlay renders (nothing moved yet):
 			// the opening's pick, from the same most-recent order.
-			const { tabs, activeTabId } = useTabsStore.getState();
+			const { tabs } = useTabsStore.getState();
 			const order = useTabHistoryStore.getState().mru.filter(id => tabs.some(tab => tab.id === id));
 			const tabId = target?.dataset.tabId ?? order[initialPick(order.length, useTabSwitcherStore.getState().step)];
-			if (tabId && tabId !== activeTabId) void useTabsStore.getState().switchTab(tabId);
+			if (tabId) void focusSessionTab(tabId);
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (!useUiStore.getState().tabSwitcherOpen) return;
@@ -105,7 +105,7 @@ export function TabSwitcher() {
 						key={tab.id}
 						onClick={() => {
 							useUiStore.setState({ tabSwitcherOpen: false });
-							void useTabsStore.getState().switchTab(tab.id);
+							void focusSessionTab(tab.id);
 						}}
 						onMouseEnter={() => setMoved(position)}
 					>

@@ -4157,6 +4157,156 @@ describe("Sidebar device sections", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: stray.cwd, sessionPath: stray.path }));
 	});
 
+	it("exits Settings and other non-chat pages when clicking an already-open active or background session (including path aliases)", async () => {
+		const chatA = session("/private/var/sessions/chat-a.jsonl", "/work/a", { id: "s-a", title: "Chat A" });
+		const chatB = session("C:\\Users\\Alice\\.omp\\chat-b.jsonl", "C:\\Users\\Alice\\proj", {
+			id: "s-b",
+			title: "Chat B",
+		});
+		const omp = installMockOmp([
+			{ ...chatA, path: "/var/sessions/chat-a.jsonl" },
+			{ ...chatB, path: "c:/users/alice/.omp/chat-b.jsonl" },
+		]);
+		omp.rpc.commandForTab.mockImplementation(async (id, request) => {
+			const type = request && typeof request === "object" && "type" in request ? request.type : undefined;
+			const data =
+				type === "get_state"
+					? { sessionId: id, isStreaming: false, todoPhases: [] }
+					: type === "get_transcript_page"
+						? { messages: [], total: 0 }
+						: undefined;
+			return { type: "response", command: type, success: data !== undefined, data };
+		});
+		seedStores();
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-a", cwd: chatA.cwd, status: "ready", kind: "agent", sessionPath: chatA.path, unreadDone: false },
+				{ id: "t-b", cwd: chatB.cwd, status: "ready", kind: "agent", sessionPath: chatB.path, unreadDone: false },
+			],
+			activeTabId: "t-b",
+		});
+		useSidebarFolds.getState().setGroupsFolded([chatA.cwd, chatB.cwd], false);
+		await mount(<Sidebar />);
+
+		const rowA = container.querySelector('[data-session-path="/var/sessions/chat-a.jsonl"] button');
+		const rowB = container.querySelector('[data-session-path="c:/users/alice/.omp/chat-b.jsonl"] button');
+		expect(rowA).not.toBeNull();
+		expect(rowB).not.toBeNull();
+
+		// 1) Active session -> navigate to Settings -> click same active session (matched via Windows case/slash alias):
+		//    exits Settings, stays on t-b, does NOT spawn a duplicate or toast any error.
+		act(() => useUiStore.getState().openSettings("general"));
+		expect(useUiStore.getState().destination).toBe("settings");
+		omp.tabs.spawn.mockClear();
+		omp.tabs.openBotChat.mockClear();
+		useToastStore.setState({ toasts: [] });
+		await fire(rowB, "onClick");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-b");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// 2) Active session -> navigate to Question Inbox (another non-chat destination) -> click same active session:
+		act(() => useUiStore.getState().openDestination("questions"));
+		expect(useUiStore.getState().destination).toBe("questions");
+		await fire(rowB, "onClick");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-b");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// 3) Chat A & Chat B open -> navigate to Settings -> click Chat A (background tab, matched via /private/var alias):
+		//    exits Settings, switches to t-a cleanly with zero spawn/error.
+		act(() => useUiStore.getState().openSettings("general"));
+		expect(useUiStore.getState().destination).toBe("settings");
+		await fire(rowA, "onClick");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-a");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
+	it("exits Settings and Bots pages when clicking an already-open bot chat in the sidebar without triggering bot-chat-occupied", async () => {
+		const home = session("/bots/ada/home.jsonl", "/bots/ada", { id: "ada-home", title: "Home" });
+		const other = session("/work/other.jsonl", "/work", { id: "other-s", title: "Other" });
+		const bot = {
+			id: "ada",
+			name: "Ada",
+			folder: "/bots/ada",
+			home: home.path,
+			sessions: [home.path],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: 7,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: home.created,
+		};
+		const omp = installMockOmp([home, other]);
+		omp.rpc.commandForTab.mockImplementation(async (id, request) => {
+			const type = request && typeof request === "object" && "type" in request ? request.type : undefined;
+			const data =
+				type === "get_state"
+					? { sessionId: id, isStreaming: false, todoPhases: [] }
+					: type === "get_transcript_page"
+						? { messages: [], total: 0 }
+						: undefined;
+			return { type: "response", command: type, success: data !== undefined, data };
+		});
+		seedStores();
+		const { available } = useBotsFeature.getState();
+		onTestFinished(() => useBotsFeature.setState({ available }));
+		useBotsFeature.setState({ available: true });
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		useTabsStore.setState({
+			tabs: [
+				{ id: "t-bot", cwd: bot.folder, status: "ready", kind: "agent", sessionPath: home.path, unreadDone: false },
+				{
+					id: "t-other",
+					cwd: other.cwd,
+					status: "ready",
+					kind: "agent",
+					sessionPath: other.path,
+					unreadDone: false,
+				},
+			],
+			activeTabId: "t-bot",
+		});
+		// Even if main would refuse a fresh bot-chat open as occupied, clicking an already-open live
+		// tab in THIS window focuses it directly without invoking openBotChat or showing an error toast.
+		omp.tabs.openBotChat.mockResolvedValue({ tabId: null, refusal: "bot-chat-occupied" });
+		await mount(<Sidebar />);
+
+		const botRow = container.querySelector('[data-bot-row="ada"]');
+		expect(botRow).not.toBeNull();
+
+		// Active bot chat -> Settings -> click Ada bot row -> exits Settings, stays on t-bot, zero error.
+		act(() => useUiStore.getState().openSettings("general"));
+		expect(useUiStore.getState().destination).toBe("settings");
+		omp.tabs.openBotChat.mockClear();
+		useToastStore.setState({ toasts: [] });
+		await fire(botRow, "onClick");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toEqual([]);
+
+		// Background bot chat (active is t-other) -> Bots page -> click Ada bot row -> exits Bots, switches to t-bot.
+		act(() => {
+			useTabsStore.setState({ activeTabId: "t-other" });
+			useUiStore.getState().openBots();
+		});
+		expect(useUiStore.getState().destination).toBe("bots");
+		await fire(botRow, "onClick");
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("t-bot");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts).toEqual([]);
+	});
+
 	const emptyLayout: SidebarLayout = {
 		pinnedSessions: [],
 		pinnedGroups: [],

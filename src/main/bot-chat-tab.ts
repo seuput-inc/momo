@@ -32,6 +32,19 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 		if (sessionPath) {
 			const ownerOf = () => pool.sessionOwner(sessionPath);
 			const held = () => ownerOf()?.tabId;
+			// Focusing a live non-bot-lane tab already open in THIS window never promotes it to a bot
+			// lane, while avoiding false "open elsewhere" refusals when clicking that session again
+			// (e.g. after a layout restore, sidecar restart, or symlink/case path alias).
+			const sameWindowOwned = (
+				owner: { tabId: string; winId: number },
+				sidecar: ReturnType<typeof pool.sidecarOf>,
+			): Result =>
+				owner.winId === win.webContents.id &&
+				pool.sidecarOf(owner.tabId) === sidecar &&
+				held() === owner.tabId &&
+				!hosted(sessionPath)
+					? { tabId: null, ownerTabId: owner.tabId, ownerWinId: owner.winId, refusal: "owned" }
+					: occupied;
 			const existing = ownerOf();
 			let dormantTab: { tabId: string; sidecar: ReturnType<typeof pool.sidecarOf> } | null = null;
 			if (existing) {
@@ -56,7 +69,7 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 				) {
 					dormantTab = { tabId: existing.tabId, sidecar };
 				} else {
-					return occupied;
+					return sameWindowOwned(existing, sidecar);
 				}
 			}
 			// Wait for any recently closed tab of this app on the same session to finish exiting so its
@@ -84,22 +97,27 @@ export function localBotChatOpener({ resolve, pool, hosted, ownedElsewhere, lega
 						pool.announceClosed?.(win, dormantTab.tabId);
 					} else {
 						const live = await sidecar?.currentBotChatId?.();
+						if (win.isDestroyed()) return null;
 						return live === botId &&
 							pool.sidecarOf(current.tabId) === sidecar &&
 							held() === current.tabId &&
 							!hosted(sessionPath)
 							? show(win, current.tabId, cwd)
-							: occupied;
+							: sameWindowOwned(current, sidecar);
 					}
 				}
 			}
-			const tab = held();
-			if (tab) {
-				const sidecar = pool.sidecarOf(tab);
+			const current = ownerOf();
+			if (current) {
+				const sidecar = pool.sidecarOf(current.tabId);
 				const live = await sidecar?.currentBotChatId?.();
-				return live === botId && pool.sidecarOf(tab) === sidecar && held() === tab && !hosted(sessionPath)
-					? show(win, tab, cwd)
-					: occupied;
+				if (win.isDestroyed()) return null;
+				return live === botId &&
+					pool.sidecarOf(current.tabId) === sidecar &&
+					held() === current.tabId &&
+					!hosted(sessionPath)
+					? show(win, current.tabId, cwd)
+					: sameWindowOwned(current, sidecar);
 			}
 			if (external || (first && first !== dormantTab?.tabId) || hosted(sessionPath)) return occupied;
 		} else {

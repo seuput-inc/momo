@@ -1,3 +1,4 @@
+import { findSessionTab, sameSessionPath } from "../../shared/session-path-match";
 import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
 import { openBotChat } from "../components/bots/bot-launch";
 import { openBotPage } from "../components/bots/bot-page";
@@ -5,9 +6,10 @@ import { botChatHome } from "../components/bots/bot-view";
 import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
 import { selectInlineQuestion } from "../stores/inline-questions";
 import { focusedSessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
-import { useTabsStore } from "../stores/tabs";
+import { focusSessionTab, useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
+import { webRuntime } from "../web/runtime";
 import { translate } from "./i18n";
 import type { QuestionRow } from "./question-inbox";
 
@@ -46,12 +48,14 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 			sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
 			(row.localTabId === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
 		store?.setState({ selectedRequestId: row.requestId });
-		useUiStore.getState().closeDestination();
-		await tabs.switchTab(row.localTabId);
+		await focusSessionTab(row.localTabId);
 		return;
 	}
 	const tab = tabs.tabs.find(
-		entry => entry.device === device && (entry.sessionPath ?? unsavedSessionKey(entry.id)) === session.sessionPath,
+		entry =>
+			!entry.ghost &&
+			entry.device === device &&
+			sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath),
 	);
 	if (!tab && isUnsavedSession(session)) {
 		toast({ variant: "warning", message: translate("inbox.unsaved") });
@@ -82,13 +86,11 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 			: row.bot
 				? botChatHome(row.bot)
 				: null;
-	const existing = sessionPath
-		? tabs.tabs.find(entry => entry.device === row.device && entry.sessionPath === sessionPath)
-		: undefined;
-	if (existing) {
+	const existing = findSessionTab(tabs.tabs, sessionPath, row.device);
+	const dormantLocalBot = existing?.status === "asleep" && row.bot !== undefined && !row.device && !webRuntime();
+	if (existing && !dormantLocalBot) {
 		selectInlineQuestion(existing.id, row.key, true);
-		useUiStore.getState().closeDestination();
-		await tabs.switchTab(existing.id);
+		await focusSessionTab(existing.id);
 		return;
 	}
 	if (row.bot && sessionPath) {

@@ -778,4 +778,13 @@ describe("DesktopSessionTabs", () => {
 			Reflect.deleteProperty(HTMLElement.prototype, "select");
 		}
 	});
+
+	it("exits Settings when clicking the already-active session tab in the strip", async () => {
+		await start();
+		await act(async () => useUiStore.getState().openSettings("general"));
+		expect(useUiStore.getState().destination).toBe("settings");
+		await click(document.querySelector('[role="tab"][data-session-tab="one"]'));
+		expect(useUiStore.getState().destination).toBe("session");
+		expect(useTabsStore.getState().activeTabId).toBe("one");
+	});
 });

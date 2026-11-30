@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { findSessionTab } from "../../../shared/session-path-match";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { formatTimeAgo, shortenPath } from "../../lib/format";
@@ -42,7 +43,7 @@ import { sessionDisplayParts, sessionHasContent } from "../../lib/session-title"
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
-import { useTabsStore } from "../../stores/tabs";
+import { focusSessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import {
 	Badge,
@@ -235,8 +236,7 @@ export function SessionPickerDialog() {
 			.map(([name]) => name);
 	}, [sessions, projectNameOf]);
 	const { held, rest } = useMemo(() => {
-		const tabOf = (session: SessionInfo) =>
-			tabs.find(tab => tab.device === undefined && tab.sessionPath === session.path);
+		const tabOf = (session: SessionInfo) => findSessionTab(tabs, session.path);
 		const passes = filtered.filter(session => {
 			if (projectChips.length > 0 && !projectChips.includes(projectNameOf(session.cwd).name)) return false;
 			if (stateChips.length === 0) return true;
@@ -262,6 +262,12 @@ export function SessionPickerDialog() {
 
 	const select = async (session: SessionInfo) => {
 		if (switching !== null) return;
+		const existing = findSessionTab(tabs, session.path);
+		if (existing) {
+			close();
+			await focusSessionTab(existing.id);
+			return;
+		}
 		// Busy sessions route to the switch dialog (new window vs abort) — close
 		// the picker first so it doesn't sit behind the modal. A session of another folder opens as its own tab and
 		// aborts nothing.
@@ -311,7 +317,7 @@ export function SessionPickerDialog() {
 		const isActive = index === activeIndex;
 		// A blank stored title falls back like the sidebar's, never to an empty row.
 		const titleParts = sessionDisplayParts(session, t("sessionPicker.untitled"));
-		const tab = tabs.find(candidate => candidate.device === undefined && candidate.sessionPath === session.path);
+		const tab = findSessionTab(tabs, session.path);
 		const run = sessionRun(summaries.get(session.path), tab?.unreadDone === true);
 		return (
 			<OptionRow
