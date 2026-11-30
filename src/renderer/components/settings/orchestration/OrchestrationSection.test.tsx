@@ -3,7 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
-import { emptyOrchestrationConfig, type OrchestrationConfig } from "../../../../shared/orchestration";
+import {
+	emptyOrchestrationConfig,
+	type OrchestrationConfig,
+	type OrchestrationUpdateResponse,
+} from "../../../../shared/orchestration";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
@@ -88,12 +92,12 @@ describe("OrchestrationSection", () => {
 	it("R13: a mounted save answered by a retired Core leaves the current save active, with no toast", async () => {
 		const config = emptyOrchestrationConfig();
 		config.fallback.enabled = true;
-		const pending: Array<(res: unknown) => void> = [];
+		const pending: Array<(res: OrchestrationUpdateResponse) => void> = [];
 		Reflect.set(window, "omp", {
 			accounts: { list: async () => ({ accounts: SAMPLE_ACCOUNTS, revision: 1 }) },
 			orchestration: {
 				get: async () => ({ config, revision: 1, coreInstanceId: "old" }),
-				update: () => new Promise(resolve => pending.push(resolve)),
+				update: () => new Promise<OrchestrationUpdateResponse>(resolve => pending.push(resolve)),
 			},
 		});
 		await mount(<OrchestrationSection />);
