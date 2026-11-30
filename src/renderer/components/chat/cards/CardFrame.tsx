@@ -1,7 +1,8 @@
 /**
  * A transcript card and its parts, adapted from Orca's `NativeChatCardFrame.tsx` (MIT, see THIRD_PARTY_NOTICES.txt):
  * an optional avatar, a heading line that wraps (kind of card, then its state and trailing controls), a title, the
- * body, and an action bar under a hairline. The card's fill is the user bubble's (`.omp-user-bubble`), so cards and
+ * body, and an action bar under a hairline. A card held to a height (a question above the composer, `.omp-prompt-card`)
+ * scrolls its body alone: the heading stays and the action bar stays at its foot. The card's fill is the user bubble's (`.omp-user-bubble`), so cards and
  * the person's own prompts read as one family on every theme.
  *
  * Momo's changes: `--sc-*` tokens (the mapping is in styles/tokens.css), the frame takes a `<div>`'s own props so a
@@ -46,14 +47,14 @@ export function CardFrame({
 			role={role}
 			{...rest}
 			className={cx(
-				"omp-card-frame @container/card w-full min-w-0 rounded-(--sc-radius-xl) text-sc-sm text-(--sc-text) shadow-(--sc-shadow-sm)",
+				"omp-card-frame @container/card flex w-full min-w-0 flex-col overflow-hidden rounded-(--sc-radius-xl) text-sc-sm text-(--sc-text) shadow-(--sc-shadow-sm)",
 				className,
 			)}
 			data-chat-card-frame=""
 		>
-			<div className="flex gap-3 p-3">
+			<div className="flex min-h-0 flex-1 gap-3 p-3">
 				{avatar}
-				<div className="min-w-0 flex-1">
+				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 					{heading || status || trailing ? (
 						// A long state or translation wraps under the kind line rather than being cut off.
 						<div className="flex flex-wrap items-baseline gap-x-2 text-sc-xs text-(--sc-text-muted)">
@@ -66,11 +67,18 @@ export function CardFrame({
 							) : null}
 						</div>
 					) : null}
-					{title ? <div className="font-semibold text-(--sc-text) [overflow-wrap:anywhere]">{title}</div> : null}
-					{children}
+					{title ? (
+						<div className="shrink-0 font-semibold text-(--sc-text) [overflow-wrap:anywhere]">{title}</div>
+					) : null}
+					{children ? (
+						// Focus rings of the body's controls keep their 2 px inside the scroller.
+						<div className="-mx-1 -mb-1 min-h-0 overflow-y-auto overscroll-contain p-1" data-card-body>
+							{children}
+						</div>
+					) : null}
 				</div>
 			</div>
-			{footer ? <div className="border-t border-(--sc-border-subtle) px-3 py-2">{footer}</div> : null}
+			{footer ? <div className="shrink-0 border-t border-(--sc-border-subtle) px-3 py-2">{footer}</div> : null}
 		</div>
 	);
 }
