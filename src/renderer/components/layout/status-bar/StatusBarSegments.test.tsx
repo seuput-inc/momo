@@ -125,6 +125,19 @@ describe("the desktop status bar", () => {
 		expect(container.querySelector("[data-status-link]")).toBeNull();
 	});
 
+	it("opens Resources on the opaque raised surface, never the see-through floating glass", async () => {
+		reports = [];
+		await mount();
+		const trigger = container.querySelector<HTMLButtonElement>("[data-status-resources]");
+		await act(async () => trigger?.click());
+		const surface = document.body.querySelector('[role="dialog"][aria-label="Resources"] .omp-floating');
+		expect(surface).not.toBeNull();
+		const classes = (surface?.getAttribute("class") ?? "").split(/\s+/);
+		expect(classes).toContain("bg-(--sc-elevated)");
+		expect(classes).toContain("backdrop-blur-none");
+		await act(async () => trigger?.click());
+	});
+
 	it("opens a balance-only account without announcing a made-up usage percentage", async () => {
 		reports = [
 			{

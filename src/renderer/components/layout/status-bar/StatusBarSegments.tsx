@@ -126,7 +126,8 @@ function ResourcesItem() {
 			<Popover
 				anchorRef={anchor}
 				ariaLabel={t("statusBar.resources")}
-				className="p-2"
+				// A dense list reads on the opaque raised surface, not the floating glass (the page would show through).
+				className="bg-(--sc-elevated) p-2 backdrop-blur-none"
 				onClose={() => setOpen(false)}
 				open={open}
 				placement="top-end"
