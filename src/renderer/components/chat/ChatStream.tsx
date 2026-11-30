@@ -106,6 +106,7 @@ import { FoldedReminders } from "./TodoReminderNote";
 import { TranscriptFind } from "./TranscriptFind";
 import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
 import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./transcript-row-estimate";
+import { gestureReachesTranscript, scrollKeyReachesTranscript } from "./viewport/reader-scroll-input";
 import { FrozenEstimates, layoutSnapshot, restoredMeasurements } from "./viewport/row-measurements";
 import { ChildrenAtWork, useHasChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
@@ -966,15 +967,24 @@ function SessionTranscript() {
 		return () => document.removeEventListener("selectionchange", update);
 	}, [rowKeys, hasSelectionPin]);
 
-	const releaseTailPin = useCallback(() => {
-		beginGesture(null);
-		setPinned(false);
-	}, [beginGesture]);
+	const releaseTailPin = useCallback(
+		(event: React.TouchEvent<HTMLDivElement>) => {
+			// A finger in a nested scroll area that can still move scrolls that area, not the transcript.
+			if (parentRef.current && !gestureReachesTranscript(event.target, parentRef.current, 0)) return;
+			beginGesture(null);
+			setPinned(false);
+		},
+		[beginGesture],
+	);
 
 	const handleWheel = useCallback(
 		(event: React.WheelEvent<HTMLDivElement>) => {
-			if (event.deltaY === 0) return; // A horizontal wheel claims nothing.
+			// A horizontal wheel and a zoom (ctrl+wheel, a pinch on a trackpad) claim nothing.
+			if (event.deltaY === 0 || event.ctrlKey) return;
 			railWake.wake();
+			// A nested scroll area that can still move this way takes the wheel itself.
+			const scroller = event.currentTarget;
+			if (!gestureReachesTranscript(event.target, scroller, event.deltaY < 0 ? -1 : 1)) return;
 			if (event.deltaY > 0) {
 				// Toward the tail needs no veto: an unpinned follower never moves the view,
 				// and `handleScroll` re-pins once the movement lands. Latching here could
@@ -1017,6 +1027,9 @@ function SessionTranscript() {
 
 	const handleScrollKeyDown = useCallback(
 		(event: React.KeyboardEvent<HTMLDivElement>) => {
+			if (!scrollKeyReachesTranscript(event)) return;
+			const up = ["ArrowUp", "PageUp", "Home"].includes(event.key);
+			if (!gestureReachesTranscript(event.target, event.currentTarget, up ? -1 : 1)) return;
 			if (["ArrowDown", "PageDown", "End", " "].includes(event.key)) {
 				gestureTowardTailRef.current = true;
 				return;

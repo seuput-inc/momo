@@ -301,3 +301,51 @@ test("a phone follows a streaming reply and keeps a reader who scrolled up", asy
 		await context.close();
 	}
 });
+
+test("a gesture a nested scroller can still take, a zoom, or a key in a field never releases the tail (Orca's reader input)", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		// A reply with a code block taller than its box, scrolled to its end.
+		const code = Array.from({ length: 80 }, (_, i) => `const line${i} = ${i};`).join("\n");
+		await stream(page, 1);
+		await page.evaluate(
+			text =>
+				window.__stores?.messages.setState({
+					streamingText: `${(window.__stores?.messages.getState() as { streamingText?: string }).streamingText ?? ""}\`\`\`ts\n${text}\n\`\`\`\n\nAfter the code.\n\n`,
+				}),
+			code,
+		);
+		await frames(page, 6);
+		const box = page.locator(".omp-streaming .omp-code-block .overflow-auto").first();
+		await box.evaluate(el => {
+			el.scrollTop = el.scrollHeight;
+		});
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		await box.hover();
+		await page.mouse.wheel(0, -120);
+		await page.waitForTimeout(200);
+		await stream(page, 8, 1);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		// A zoom (ctrl+wheel) is not a scroll.
+		await page
+			.locator(".omp-transcript-scroll")
+			.evaluate(el =>
+				el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, ctrlKey: true, bubbles: true, cancelable: true })),
+			);
+		await stream(page, 4, 9);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+		// ArrowUp typed in a field inside the transcript moves the caret, not the view.
+		await page.evaluate(() => {
+			const field = document.createElement("textarea");
+			field.dataset.probe = "";
+			document.querySelector(".omp-streaming")?.append(field);
+			field.focus();
+		});
+		await page.keyboard.press("ArrowUp");
+		await stream(page, 4, 13);
+		expect(await fromEnd(page)).toBeLessThanOrEqual(2);
+	} finally {
+		await context.close();
+	}
+});

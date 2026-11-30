@@ -315,6 +315,13 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/viewport/navigation/use-native-chat-reading-position.ts`,
 		],
 	],
+	[
+		"src/renderer/components/chat/viewport/reader-scroll-input.ts (which reader input leaves the tail)",
+		[
+			`${ORCA_NC}/viewport/scroll/native-chat-reader-scroll-input.ts`,
+			`${ORCA_NC}/viewport/scroll/native-chat-autoscroll.ts`,
+		],
+	],
 ];
 
 const MIT_TEXT = [
