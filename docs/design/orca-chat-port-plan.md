@@ -127,12 +127,12 @@ IPC through `@/runtime/*`, `@tiptap/*` (composer editor), `@tanstack/react-virtu
 | 71 | `paired-server-asks/**` (3) | Asks from a paired server, stacked, and decisions in flight | bots, runtime RPC | partial: `bots/QuestionInbox.tsx`, `components/remote/` | B (extension-ui:respond, remote:get-state) | S |
 | 72 | `pane/actions/NativeChat{PaneHeader,ContextMenuItems,PaneMenuItems,StructuredPaneMenuItems,CopyOrcaSessionIdMenuItem,ProviderSessionIdMenuItem}.tsx`, `native-chat-context-menu-target.ts`, `use-native-chat-{context-menu,quick-commands-menu,session-context-actions,standalone-menu}.tsx` (+fixture) | Pane header, transcript context menu, copy session ids, quick commands | store, terminals, bots, worktrees | partial: title bar in `layout/`, `common/ContextMenu.tsx`, `panels/TerminalCommandsDialog.tsx` | B (tab:*, terminal:request, `src/shared/terminal-commands.ts`) | L |
 | 73 | `pane/actions/NativeChatResumeInCliButton.tsx`, `NativeChatStructuredComposerTabStrips.tsx`, `use-native-chat-hand-off.tsx`, `use-structured-chat-pane-actions.ts`, `use-structured-native-chat-{pane-commands,submit-reveal}.ts(x)` | Hand off, resume in a terminal, pane commands, reveal after submit | IPC, runtime RPC, store | partial: `dialogs/HandoffDialog.tsx` | B (rpc handoff, terminal:request) | M |
-| 74 | `pane/dock/**` (3) | Fit the dock (strips, queue, cards, composer) into a short pane | terminals | partial: `dialogs/ask-dock.tsx` | A | M |
+| 74 | `pane/dock/**` (3) | Fit the dock (strips, queue, cards, composer) into a short pane | terminals | partial: `dialogs/prompt/ask-dock.tsx` (kept, §3.2.5) | A | M |
 | 75 | `pane/ownership/**` (7) | Pane lifetime, runtime and tab owners, view memory, host label | store, worktrees, IPC | exists: `stores/tabs.ts`, `stores/tab-runtime.ts`, `stores/session-runtime-context.tsx` | B glue | M |
 | 76 | `pane/routing/**` (12) | Split routing, leaf routing, closed-tab release, toggle shortcut, view retention, overlay layer | store, terminals, worktrees, IPC | exists: `stores/tabs.ts`, `src/shared/split-layout.ts` | B glue | L |
 | 77 | `paste/**` (15) | Clipboard payloads, image paste, pasted-text references, long paste as a file, pasted links, paste bridge | IPC | exists: `composer/use-composer-paste.ts`, `PasteMenu.tsx`, `PastedTextDialog.tsx`, `pasted-links.ts` (already adapted), `lib/paste-blobs.ts` | B (rpc write_local_paste, draft-pictures:put) | L |
-| 78 | `prompts/NativeChatApproval{Card,Detail,Option,Record}.tsx`, `native-chat-approval-{card-frame,record}.ts`, `use-native-chat-approval-quiet-detail.ts` (+fixture) | Approval card: default answer, detail, record line after the answer | — | exists: `dialogs/PromptCard.tsx`, `ApprovalDialog.tsx`, `ExtensionDialog.tsx` | A | M |
-| 79 | `prompts/NativeChatQuestion{Card,CardHeader,CardParts,Option,AnswerField,ConfirmButton,Text}.tsx`, `NativeChatPromptCollapse.tsx`, `use-native-chat-question-{auto-advance,form,keys,step-height}.ts`, `use-native-chat-prompt-card-focus.ts`, `native-chat-prompt-dismissals.ts` (+fixtures) | Stepped question card: options, typed answer, Skip/Next/Submit, keys, step height, collapse | — | exists: `dialogs/PromptCard.tsx`, `common/ChoiceList.tsx` | A | L |
+| 78 | `prompts/NativeChatApproval{Card,Detail,Option,Record}.tsx`, `native-chat-approval-{card-frame,record}.ts`, `use-native-chat-approval-quiet-detail.ts` (+fixture) | Approval card: default answer, detail, record line after the answer | — | done in 1e: `dialogs/prompt/PromptCard.tsx`, `ApprovalCard.tsx` (§3.2.5) | A | M |
+| 79 | `prompts/NativeChatQuestion{Card,CardHeader,CardParts,Option,AnswerField,ConfirmButton,Text}.tsx`, `NativeChatPromptCollapse.tsx`, `use-native-chat-question-{auto-advance,form,keys,step-height}.ts`, `use-native-chat-prompt-card-focus.ts`, `native-chat-prompt-dismissals.ts` (+fixtures) | Stepped question card: options, typed answer, Skip/Next/Submit, keys, step height, collapse | — | done in 1e: `dialogs/prompt/QuestionCard.tsx`, `PromptCard.tsx`, `common/ChoiceList.tsx` (§3.2.5) | A | L |
 | 80 | `prompts/NativeChat{ResolutionReceipt,AwaitingInputRow,StructuredPromptCard,StructuredQuestionCard}.tsx`, `native-chat-interactive-prompt.ts`, `structured-agent-session-prompt-response.ts`, `use-native-chat-{interactive-prompt-card,prompt-card-presentation}.ts`, `use-structured-prompt-response-hold.ts` (+fixture) | Receipt after an answer, awaiting-input row, structured prompt cards and the response hold | IPC | partial: `tools/renderers/AskRenderer.tsx` (settled history), `stores/extension-ui.ts` (`awaitedInput`) | B (extension-ui:respond, extension-ui:state) | M |
 | 81 | `prompts/NativeChatUrlRequest.tsx` (+fixture) | The agent asks to open a URL in the system browser | — | partial: host URI handling | B (rpc host_uri_request, rpc host_uri_cancel) | S |
 | 82 | `prompts/NativeChatStructuredAsyncQuestion.tsx`, `use-native-chat-async-questions.ts`, `use-structured-agent-session-async-question-skip.ts` (+fixture) | Non-blocking questions answered later in the conversation | IPC, runtime RPC | missing | C3 | S |
@@ -175,7 +175,7 @@ IPC through `@/runtime/*`, `@tiptap/*` (composer editor), `@tanstack/react-virtu
 | 119 | `viewport/rail/{structured-agent-session-rail-outline,use-structured-agent-session-rail-outline}.ts` | The rail's outline of the whole conversation, beyond loaded pages | IPC | missing | B (sessions:messages) | S |
 | 120 | `viewport/scroll/**` (9) | Jump to latest, autoscroll, reader scroll input, scroll context, reader return, resize | — | exists: tail anchoring in `chat/chat-stream-utils.ts`, `common/JumpToLatest.tsx`, `panels/use-stick-to-bottom.ts` | A | M |
 | 121 | `viewport/virtualization/**` (11) | Transcript window, row stack, row height estimate, retired measurements, viewport align, scroll margin | virtual | exists: TanStack virtualizer in `chat/ChatStream.tsx`, `chat/transcript-row-estimate.ts` | A | L |
-| 122 | `worker-approvals/**` (4) | Approvals from workers, stacked in the opener's dock, with receipts | runtime RPC | exists: `dialogs/ChildAsks.tsx`, `ForeignPrompt` in `dialogs/ask-dock.tsx` | B (extension-ui:state, extension-ui:respond, orchestration:get) | M |
+| 122 | `worker-approvals/**` (4) | Approvals from workers, stacked in the opener's dock, with receipts | runtime RPC | exists: `dialogs/ChildAsks.tsx`, `ForeignPrompt` in `dialogs/prompt/ask-dock.tsx` | B (extension-ui:state, extension-ui:respond, orchestration:get) | M |
 | 123 | `worker-lifetime/NativeChatWorkerAutoCloseBanner.tsx` | A temporary worker chat's auto-close banner | IPC | missing | B (orchestration:get) | S |
 
 ### 2.2 Shared — `sh/`
@@ -333,9 +333,9 @@ through one TanStack virtualizer. Each behaviour below is kept, or replaced by O
 | On wake or a re-attach (a resnapshot that replaces rows under a reader away from the edge): the topmost unchanged row in view holds until the changed rows are measured; a reader gesture lets go | `content-anchor.ts`, the content-hold loop | `content-anchor.test.ts`, `.omp/rules/remote-devices.md:173`, `e2e/remote-resume.e2e.ts`, `e2e/phone-reconnect.e2e.ts` (native) |
 | Older pages: asked for within 240 px of the top on any scroll of an unpinned view (a fling after the finger lifts too), never by a following view; the prepend keeps the reader's row in place (prepend anchor, read before the range); retried by itself when a failed page's session is ready again; the status note waits 0.7 s | `requestOlder`, `capturePrependAnchor`, `TranscriptHistoryStatus` | `ChatStream.older-history.test.tsx`, `e2e/lazy-transcript.e2e.ts`, `e2e/phone-older-history.e2e.ts` (native), `.omp/rules/no-loading-screens.md:31` |
 | Jump to unread: the floating pill appears off the edge with "+N New" for finalized rows that arrived since the reader left; the "New" line marks the first row that arrived while another session was shown, and goes on send | `ChatJumpPill`, `countUnseenRowsSince`, `firstUnseenRowKey` | `ChatJumpPill.test.tsx`, `chat-stream-utils.unseen.test.ts`, `.omp/rules/composer.md:82` |
-| Find across virtualized rows: every loaded prompt and reply is counted mounted or not; a step centres its row, then brings the match mid-view below the bar; mounted text is marked by CSS highlights, never by rewriting React's DOM | `transcript-find.ts`, `TranscriptFind*.tsx` | `transcript-find.test.ts`, `.omp/rules/composer.md:84`, parity `transcript-find` |
+| Find across virtualized rows: every loaded prompt and reply is counted mounted or not (their text blocks as the rows show them; never reasoning, tool output, times or buttons, `.omp/rules/composer.md:85`); a step centres its row, then brings the match mid-view below the bar; mounted text is marked by CSS highlights, never by rewriting React's DOM | `transcript-find.ts`, `TranscriptFind*.tsx` | `transcript-find.test.ts`, `.omp/rules/composer.md:84`, parity `transcript-find` |
 | The turn rail: ticks from three turns, the newest 20 with an earlier item, the list and its filter, wheel over the rail scrolls the transcript | `ConversationNavigator*.tsx` | `ConversationNavigator.test.tsx`, `.omp/rules/composer.md:85`, parity `transcript-turn-rail*` |
-| Very long transcripts: rows build once per history change (not per token), unchanged rows keep their objects, overscan mounts at most 4 new rows a frame, estimates sit just under real sizes (a phone guesses from text and learns per kind), rows a selection covers and the live rows stay mounted, mounted rows are placed before paint | `reuseTranscriptRows`, `progressiveRange`, `transcript-row-estimate.ts`, `selection-drag.ts`, the placement microtask | `chat-stream-utils.row-reuse.test.ts`, `chat-stream-utils.progressive-range.test.ts`, `transcript-row-estimate.test.ts`, `selection-drag.test.ts`, `e2e/load-performance.e2e.ts`, `e2e/web-perf.e2e.ts` (native) |
+| Very long transcripts: rows build once per history change (not per token), unchanged rows keep their objects, overscan mounts at most 4 new rows a frame, estimates sit just under real sizes (a phone guesses from text and learns per kind), rows a selection covers stay mounted (up to 400, `MAX_PINNED_ROWS`; past that only its two ends), the live rows stay mounted, mounted rows are placed before paint | `reuseTranscriptRows`, `progressiveRange`, `transcript-row-estimate.ts`, `selection-drag.ts`, the placement microtask | `chat-stream-utils.row-reuse.test.ts`, `chat-stream-utils.progressive-range.test.ts`, `transcript-row-estimate.test.ts`, `selection-drag.test.ts`, `e2e/load-performance.e2e.ts`, `e2e/web-perf.e2e.ts` (native) |
 | The phone: the same `ChatStream` with touch gestures, the estimate learner, iOS's compensation rule and PageUp/PageDown from the composer | as above, `installPaneKeys` | `e2e/mobile-*.e2e.ts`, `e2e/phone-*.e2e.ts` (native) |
 
 The native e2e files above launch the app and cannot attach on this Mac (WKWebView has no CDP), so step 1d adds
@@ -344,8 +344,9 @@ the phone (`e2e/transcript-viewport.e2e.ts`), and runs them before and after.
 
 ### 3.2.3 Step 1d — what changed
 
-`chat/ChatStream.tsx` is the message list (rows 2, 36, 37: it projects rows with `chat-stream-utils.ts` and draws them);
-the viewport (rows 114–121) lives in `chat/viewport/`: `scroll.ts` (live edge, gesture rule, scroll writes,
+`chat/ChatStream.tsx` is the message list (rows 2, 36, 37: it projects rows with `chat-stream-utils.ts` and draws them),
+and it still owns the viewport's wiring: the TanStack virtualizer, its `ResizeObserver`s and the reader's wheel, touch
+and key handlers. The viewport's rules and parts (rows 114–121) live in `chat/viewport/`: `scroll.ts` (live edge, gesture rule, scroll writes,
 compensation, progressive overscan), `rail-anchors.ts`, `new-rows.ts`, `row-measurements.ts`, `reader-scroll-input.ts`,
 `find-query.ts`, `find-reveal.ts`, and the moved `TranscriptFind*.tsx`, `transcript-find.ts`, `ConversationNavigator*.tsx`,
 `PromptListPanel.tsx`, `ChatJumpPill.tsx`, `transcript-row-estimate.ts`, `content-anchor.ts`, `selection-drag.ts`.
@@ -368,6 +369,77 @@ the end to the top one screen a frame, frame mean 17.1 → 20.5 ms, p95 23.5 →
 (106 ms); JS heap added 21.2 → 20.9 MB; DOM nodes 1,234 both. The harness is a web page, whose unmeasured rows took
 a learned mean that kept moving (the scroll took 2,302 screens before, about 650 after with each row's first guess
 kept); the extra frame cost is the corrections as those guesses meet measured rows.
+
+**Round 4 review (2026-12-01, P0 0 / P1 1 / P2 9), each fixed with a failing-first test, before the next push.**
+- P1 a19e70b: find matched case-folded text by offsets of the folded string, so a query whose fold changes length
+  ("İX") threw and took the screen down. Matching folds each code point and maps every hit back to the original text
+  (length-changing folds, combining marks, surrogate pairs, right-to-left text, long queries), and `FindBoundary`
+  closes the bar and drops its highlights if find ever throws, never the transcript.
+- P2-1 08aef70: a selection in a streaming paragraph survives its move into a block (`chat/kept-selection.ts`, text
+  offsets restored once the nodes are replaced; Orca's kept selection for any text, not only math).
+- P2-2 482ebe5: a split re-parents the pane and the new transcript rendered before the old one saved its view; the new
+  one now reads the live view of the same tab and session (`chat/viewport/live-view.ts`), so the reader's row holds
+  when another tab splits in and when the split ends.
+- P2-3 ea3ed8a: coming back to nothing new ends the return, so a row that arrives later is not "missed".
+- P2-4 98b8c87: Shift+Space pages up and releases the tail, as a reader's gesture up does; Space still pages down.
+- P2-5 47e06be: each find bar keeps its own query (per tab) and its own marks (`find-marks.ts` paints the union), so
+  two split panes no longer clear each other's search.
+- P2-6 4b9f1db: a long prompt find opened says it is open (`aria-expanded`, "Show less").
+- P2-7 66d503d: find keeps the match it is on by row key and order when older rows arrive, and takes the first match
+  that arrives into an empty result.
+- P2-8 12ae37a: find counts what a row shows (Markdown reduced to its visible text), so the count and the marks agree.
+- P2-9 e3bec08: the note for an earlier page waits 0.7 s like the other history notes.
+- Measured by the reviewer on b928ec6 against 8b839b5 (headless Chromium, three interleaved runs): 5,000 rows first
+  render 138 → 148 ms, frames 19.2/28.8/37 → 19.1/30.1/35 ms (mean/p95/worst); 50,000 rows 515 → 569 ms, frames
+  22.7/34.5/38 → 19.1/29.4/32 ms, retained heap 33.4 → 39.0 MiB.
+
+### 3.2.4 First-screen budget (before 1e)
+
+Step 1d left 2,923 B under the 2,260,334 B budget; every step from here ends with at least 8 KB under it.
+
+| Change | First screen | Change |
+| --- | --- | --- |
+| b928ec6 (1d) | 2,257,411 | |
+| 4fd73ef: the bodies of tools that draw only when opened (vibe, hub, LSP, debug) are idle chunks with a sized placeholder | 2,224,491 | −32,920 |
+| d7dc0fa: the streaming word fade loads with the first streaming reply (`loadWordFade`); a reply drawn before it lands shows plain words | 2,222,823 | −1,668 |
+
+The gallery viewer was left in place: the two changes leave 37,511 B, past the 10 KB asked for.
+
+### 3.2.5 Step 1e — prompt cards (rows 74, 78, 79)
+
+The cards and their parts now live in `dialogs/prompt/`: `PromptCard.tsx` (frame, keys, fold), `ApprovalCard.tsx`
+(was `ApprovalDialog.tsx`), `QuestionCard.tsx` (was `AskDialog` inside `ExtensionDialog.tsx`), `ask-dock.tsx` (the
+dock fit) and `split-title.ts`; `ExtensionDialog.tsx` routes requests to them.
+
+| Pinned behaviour | Kept or replaced |
+| --- | --- |
+| 1–9 pick a row from anywhere in the card but a text field | kept (`PromptCard` `onDigit`) |
+| Escape cancels; an approval answers Deny | kept (Orca's Escape folds a card; Momo's pinned rule wins, the fold has its own button) |
+| Focus lands on the card, never on an approval, and returns where it was | kept; Orca's first Tab now reaches the default answer |
+| The dock fit above the composer: the transcript keeps 240 px, a short card never scrolls, only the body scrolls | kept (`ask-dock.tsx`, `CardFrame` body) |
+| The phone layout at 390 px: each choice and the field take their own tap above the composer, Next fully on screen | kept (`e2e/question-card-phone.e2e.ts`) |
+| The question inbox link | kept (`e2e/question-inbox.e2e.ts`) |
+
+| Row | Done | Not ported, with why |
+| --- | --- | --- |
+| 79 question card | 0b49480: the header's chevron folds the card to a strip above the composer and Expand brings it back (Orca's prompt collapse); a single-select pick shows for 200 ms before the next question (auto-advance); each step opens at its top (step height). 3a660a0: ↑/↓ walk the options and then the answer field, wrapping, leaving the field only from its first or last character; ←/→ on an option step between questions (Orca's question keys) | Orca's own option and answer-field components: Momo's `ChoiceList` already draws numbered rows, the Recommended badge and the free answer. Remembered dismissals: a fold is not kept across a reload |
+| 78 approval card | b1c511b: this call's approval is the default answer (filled number, `data-prompt-default`) that the first Tab from the card reaches; the arguments read three lines with Details to open the rest (Orca's quiet detail) | The record line after an answer: Momo's transcript carries no approval resolution (stock writes none), so there is no data to draw it from |
+| 74 dock fit | — | Momo's `ask-dock.tsx` room rule is pinned by `.omp/rules/composer.md` › Transcript floor and its tests; Orca's dock fit serves its worker dock, which Momo does not have yet (row 122, class B) |
+
+### 3.2.6 Step 1f — composer chrome (rows 5, 15, 25, 26, 31, 32, 87, 111)
+
+Decision D2 stands: the textarea stays, the single model selector stays the one model list, and the rules of
+`.omp/rules/composer.md` (Stop, Esc, queue, IME, touch Enter, dictation, the phone composer) are untouched.
+
+| Row | Done | Kept Momo's, with why |
+| --- | --- | --- |
+| 5, 32 `/` and `@` menus | 8418989: no header band; Orca's group headings (Commands, Skills, Files, Sessions, Bots, Models, Emoji, Issues and pull requests), the first one counting the rows; a row is the name in code type with its description under it, the match bold in the text colour; the menu spans the composer | Keys, footer hints and notes, the live count and the room above the field were already Orca's |
+| 111 context ring | 64fa804: Orca's track (the arc's colour at a quarter, stroke 2), the control's own colour below a warning; a hover opens after 150 ms and closes 100 ms after leaving, an Escape before the open drops it; a press keeps focus in the composer | The tones, the compaction point and the breakdown's contents stay as pinned |
+| 87 selection quote | 6813e1c: the offer opens where the pointer was released, its left edge there and 6 px above it (a keyboard or touch selection: at its last line's end) | The rest (settle rules, follow and hide on scroll, one-click quote, other sessions) was ported earlier |
+| 15 field | — | The hand-off glow was ported earlier (`.omp/rules/composer.md` › The composer's hand-off glow); field props and the editor handle belong to the Tiptap editor (1g, D2) |
+| 25 pane | — | `InputArea.tsx` keeps the field, toolbar, strips and cards around it as `.omp/rules/composer.md` pins them |
+| 26 toolbar | — | The round Send/Stop in one slot, the ghost + and mic, the notices and placeholder already match Orca's; Orca's tab strip and steer-chord preview have no Momo surface (one lane: a message during a turn is a steer) |
+| 31 focus | — | Root key routing was ported earlier; Momo's tab-focus hand-off, region cycle and keep-focus are pinned rules |
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
@@ -418,7 +490,7 @@ only the pills' look as decorations over it. Recommended: (b) for v0.2.0, (a) as
 
 ### D3. Bundle budget (`scripts/check-main-bundle.ts`, `WEB_FIRST_SCREEN_JS_BYTES = 2_260_334`)
 
-The phone first screen has about 1.6–1.9 KB of headroom. The rows on the first paint are MessageBubble/rows, ToolCard/
+The phone first screen's headroom is tracked per step (§3.2.4; 37,511 B after the budget work before 1e, and every step ends with at least 8 KB). The rows on the first paint are MessageBubble/rows, ToolCard/
 ToolLine, ChatStream/MessageList, the composer field and toolbar. Rules for every wave:
 
 - A replacement on the first paint must be the same size or smaller than what it deletes; the wave's report gives the
