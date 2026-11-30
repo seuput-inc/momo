@@ -375,6 +375,19 @@ export const MAIN_TEXT = {
 	// A finished turn whose last reply waits for the person (notify-triage.ts), in the renderer's `attention.question`
 	// word; {title} is the tab's title.
 	"notify.needsInput": { en: "Needs input · {title}", ko: "답변 필요 · {title}" },
+	// W01: a worktree's setup script that is not the approved one (local/git/worktree-seed.ts), asked on the host only.
+	"setupApproval.title": { en: "Run this worktree setup script?", ko: "이 작업트리 setup 스크립트를 실행할까요?" },
+	"setupApproval.body": {
+		en: "{script} is not the setup script approved for {repo}, so it did not run in {worktree}; the worktree is ready without it.\n\nAllow runs exactly the text below there now, and again whenever this same text comes back. Don't allow keeps it from running; you are asked again the next time it appears.",
+		ko: "{script}은 {repo}에 승인된 setup 스크립트와 내용이 달라서 {worktree}에서 실행하지 않았어요. 작업트리는 이 스크립트 없이 준비돼 있어요.\n\n허용하면 아래 내용 그대로 지금 실행하고, 같은 내용이 다시 오면 그때도 실행해요. 허용 안 함을 고르면 실행하지 않고, 다음에 이 내용이 나타나면 다시 물어요.",
+	},
+	"setupApproval.allow": { en: "Allow", ko: "허용" },
+	"setupApproval.deny": { en: "Don't allow", ko: "허용 안 함" },
+	"setupApproval.ran": { en: "Setup script ran in {worktree}", ko: "{worktree}에서 setup 스크립트를 실행했어요" },
+	"setupApproval.failed": {
+		en: "Setup script failed in {worktree} ({how}). Log: {log}",
+		ko: "{worktree}에서 setup 스크립트가 실패했어요({how}). 로그: {log}",
+	},
 	// Web Push to a paired phone (web/web-push-notifier.ts). The body reads like the desktop banner's; a device that
 	// hides content gets only the title, and the batch summary above.
 	"push.complete": { en: "Complete", ko: "완료" },

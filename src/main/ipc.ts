@@ -617,16 +617,20 @@ app.once("will-quit", () => notificationBatcher.dispose());
  * A `[Momo]` card no session can show: a native question over `win` with Allow and Don't allow; no answer within
  * `CARD_TIMEOUT_MS`, or a window that is gone, is a no.
  */
-async function nativeCard(win: ClientWindow, title: string, detail: string): Promise<boolean> {
+async function nativeCard(
+	win: ClientWindow,
+	title: string,
+	detail: string,
+	buttons: [string, string] = getMainLanguage() === "ko" ? ["허용", "허용 안 함"] : ["Allow", "Don't allow"],
+): Promise<boolean> {
 	const native = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === win.webContents.id);
 	if (!native) return false;
-	const ko = getMainLanguage() === "ko";
 	const { response } = await dialog.showMessageBox(native, {
 		type: "question",
 		title,
 		message: title,
 		detail,
-		buttons: ko ? ["허용", "허용 안 함"] : ["Allow", "Don't allow"],
+		buttons,
 		defaultId: 1,
 		cancelId: 1,
 		signal: AbortSignal.timeout(CARD_TIMEOUT_MS),
@@ -2269,11 +2273,32 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 	// W01: a worktree setup script nobody approved, from a create no session asked for (a schedule, an agent's or a
 	// paired device's), asks over the front window with the same card.
+	// W01: a worktree setup script nobody approved is asked about on this computer only, over its front window, in the
+	// app's language and with the whole script; no window, no question and no run. How a run it allowed went is told
+	// in an OS notification.
 	setSetupApproval({
 		file: path.join(app.getPath("userData"), "worktree-hook-approvals.json"),
-		askOutside: async question => {
+		askOnHost: async question => {
 			const win = windowManager.getTargetWindow();
-			return win ? nativeCard(win, question.title, question.message) : false;
+			if (!win) return false;
+			const words = { script: question.script, repo: question.repo, worktree: question.worktree };
+			return nativeCard(
+				win,
+				mainT("setupApproval.title"),
+				`${mainT("setupApproval.body", undefined, words)}\n\n${question.text}`,
+				[mainT("setupApproval.allow"), mainT("setupApproval.deny")],
+			);
+		},
+		tellOnHost: (worktree, report, error) => {
+			if (!Notification.isSupported()) return;
+			const body = report?.ok
+				? mainT("setupApproval.ran", undefined, { worktree })
+				: mainT("setupApproval.failed", undefined, {
+						worktree,
+						how: error ?? (report?.timedOut ? "timed out" : `exit ${report?.exitCode ?? "?"}`),
+						log: report?.logPath ?? "-",
+					});
+			new Notification({ title: "Momo", body }).show();
 		},
 	});
 	sessionIndex.personClosedChildren = () => agentControl.control.personClosedChildren();

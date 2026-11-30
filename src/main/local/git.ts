@@ -127,7 +127,7 @@ export const handlers: Record<string, LocalHandler> = {
 	// The new task sheet's own step after `worktree_create {prepare: false}`: the seed and the setup hook.
 	worktree_prepare: (command, ctx) =>
 		withWorktreeWait(str(command.requestId), "prepare", ctx, waitId =>
-			prepareCreatedWorktree(str(command.baseCwd) ?? ctx.cwd, str(command.path) ?? "", waitId, ctx.bridge),
+			prepareCreatedWorktree(str(command.baseCwd) ?? ctx.cwd, str(command.path) ?? "", waitId),
 		),
 	// The worktree dialog's fetch of the remote default branch when it opens (git/worktree.ts).
 	worktree_prefetch: (command, ctx) => prefetchWorktreeBase(str(command.baseCwd) ?? ctx.cwd),

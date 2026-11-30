@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,10 +14,12 @@ import * as exec from "./exec";
 import { gitSync, initRepo, pathExists } from "./test-repos";
 import { createWorktree } from "./worktree";
 import {
+	approveSetupHook,
 	describePreparation,
 	prepareWorktree,
 	runWorktreeHook,
 	type SetupQuestion,
+	saveSetupScript,
 	seedWorktree,
 	setSetupApproval,
 	setupQuestionsSettled,
@@ -314,6 +317,14 @@ describe("the standalone worktree hook supervisor", () => {
 		`;
 		if (!fromPrimary) await nodeHook(primary, hook, "process.exit(99)");
 		await nodeHook(fromPrimary ? primary : worktree, hook, source);
+		// Seen above without a hook, the repository approves no setup script: this one is the person's yes (W01).
+		if (hook === "setup")
+			await approveSetupHook(
+				primary,
+				createHash("sha256")
+					.update(await fs.readFile(path.join(primary, WORKTREE_HOOK_SCRIPTS.setup)))
+					.digest("hex"),
+			);
 		const report = await runWorktreeHook(hook, where);
 		const script = path.normalize(WORKTREE_HOOK_SCRIPTS[hook]);
 		const logPath = path.join(gitSync(worktree, "rev-parse", "--absolute-git-dir"), `momo-worktree-${hook}.log`);
@@ -503,14 +514,14 @@ describe.skipIf(process.platform !== "win32")("worktree hook on Windows", () => 
 		await fs.mkdir(path.join(target, ".momo"), { recursive: true });
 		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "@echo own\r\n@exit /b 4\r\n");
 		// The worktree's own script is not the approved one (W01): it waits for the person's Allow.
-		setSetupApproval({ file: null, askOutside: async () => true });
+		setSetupApproval({ file: null, askOnHost: async () => true });
 		try {
 			expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
 				held: "ask",
 			});
 			await setupQuestionsSettled();
 		} finally {
-			setSetupApproval({ file: null, askOutside: null });
+			setSetupApproval({ file: null, askOnHost: null });
 		}
 		const fromWorktree = await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target });
 		expect(fromWorktree).toMatchObject({ ok: false, exitCode: 4 });
@@ -604,23 +615,24 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 });
 
 describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", () => {
-	/** The calling session's `[Momo]` card: each question waits for the test's answer. */
-	function cardBridge() {
-		const asked: Array<{ question: SetupQuestion; answer: (approved: boolean) => void }> = [];
+	/** The host's question: each one waits for the test's answer; what it showed is kept. */
+	function hostDialog() {
+		const asked: Array<{ question: SetupQuestion; answer: (allowed: boolean) => void }> = [];
 		let next = Promise.withResolvers<void>();
-		const card: Pick<BridgeClient, "request"> = {
-			async request<T>(method: string, params?: unknown) {
-				if (method !== "agent_control.confirm") return { root: wtRoot, hash: "abc1234" } as T;
+		const told: Array<{ worktree: string; ok: boolean | null; error?: string }> = [];
+		setSetupApproval({
+			file: path.join(scratch, "approvals.json"),
+			askOnHost: question => {
 				const { promise, resolve } = Promise.withResolvers<boolean>();
-				asked.push({ question: params as SetupQuestion, answer: resolve });
+				asked.push({ question, answer: resolve });
 				next.resolve();
-				return { approved: await promise } as T;
+				return promise;
 			},
-		};
+			tellOnHost: (worktree, report, error) => told.push({ worktree, ok: report?.ok ?? null, error }),
+		});
 		return {
-			card,
-			asked,
-			/** Resolves once the next question is on screen. */
+			told,
+			pending: () => asked.length,
 			async question() {
 				if (asked.length === 0) await next.promise;
 				next = Promise.withResolvers<void>();
@@ -628,83 +640,121 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 			},
 		};
 	}
+	/** A session's `[Momo]` card that would say yes: it must never be the one asked. */
+	const sessionCard: Pick<BridgeClient, "request"> = {
+		async request<T>(method: string) {
+			if (method === "agent_control.confirm") throw new Error("a session card was asked");
+			return { root: wtRoot, hash: "abc1234" } as T;
+		},
+	};
 	const trace = (worktree: string) => pathExists(path.join(worktree, "ran.txt"));
+	async function branchWith(name: string, text: string) {
+		const main = gitSync(repo, "branch", "--show-current");
+		gitSync(repo, "checkout", "-q", "-b", name);
+		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), text);
+		gitSync(repo, "commit", "-q", "-am", name);
+		gitSync(repo, "checkout", "-q", main);
+	}
 
-	afterEach(() => setSetupApproval({ file: null, askOutside: null }));
+	afterEach(() => setSetupApproval({ file: null, askOnHost: null }));
 
-	it("runs the approved hook as before, holds a branch's changed hook until allowed, and runs a same-content retry", async () => {
-		const file = path.join(scratch, "approvals.json");
-		const outside = vi.fn(async () => false);
-		setSetupApproval({ file, askOutside: outside });
+	it("runs the approved hook as before, asks on the host about a branch's changed one, and runs it only after Allow", async () => {
+		const dialog = hostDialog();
 		await fs.mkdir(path.join(repo, ".momo"));
 		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo approved > ran.txt\n");
 		gitSync(repo, "add", ".momo");
 		gitSync(repo, "commit", "-q", "-m", "hook");
-		const main = gitSync(repo, "branch", "--show-current");
-		// A branch whose script is not the one that always ran here, and that would leave a trace outside.
-		gitSync(repo, "checkout", "-q", "-b", "changed");
-		await fs.writeFile(
-			path.join(repo, WORKTREE_HOOK_SCRIPTS.setup),
-			'echo changed > ran.txt\ntouch "$MOMO_ROOT_PATH/../outside-trace"\n',
-		);
-		gitSync(repo, "commit", "-q", "-am", "changed hook");
-		gitSync(repo, "checkout", "-q", main);
-		const { card, question } = cardBridge();
+		// Longer than any excerpt: the person reads it whole.
+		const long = `echo changed > ran.txt\ntouch "$MOMO_ROOT_PATH/../outside-trace"\n# ${"x".repeat(6000)}\n`;
+		await branchWith("changed", long);
 
-		// The main checkout's script of a repository first seen is the approved one: it runs as it always did.
-		const approved = await createWorktree(repo, { name: "approved" }, card);
+		const approved = await createWorktree(repo, { name: "approved" }, sessionCard);
 		expect(approved.setup).toMatchObject({ ok: true, exitCode: 0 });
-		expect(await fs.readFile(path.join(approved.path, "ran.txt"), "utf8")).toBe("approved\n");
 
-		// The branch's own script differs: the worktree is ready, nothing of the script ran, the person is asked.
-		const held = await createWorktree(repo, { name: "held", baseRef: "changed" }, card);
+		const held = await createWorktree(repo, { name: "held", baseRef: "changed" }, sessionCard);
 		expect(held.setup).toMatchObject({ ok: false, held: "ask", exitCode: null });
-		expect(describePreparation({ setup: held.setup })).toContain("not run");
-		const first = await question();
-		expect(first.question.title).toBe("[Momo] Run the changed worktree setup script?");
-		expect(first.question.message).toContain("touch");
-		// A retry of the same content while the question is open waits for that answer: no second card.
-		expect((await prepareWorktree(repo, held.path, false, undefined, card)).setup).toMatchObject({ held: "ask" });
+		const first = await dialog.question();
+		expect(first.question.text).toBe(long);
+		expect(first.question.repo).toBe(repo);
+		// A retry of the same content while the question is open waits for that answer: no second question.
+		expect((await prepareWorktree(repo, held.path)).setup).toMatchObject({ held: "ask" });
 		first.answer(false);
 		await setupQuestionsSettled();
 		expect(await trace(held.path)).toBe(false);
 		expect(await pathExists(path.join(scratch, "outside-trace"))).toBe(false);
-		expect(outside).not.toHaveBeenCalled();
+		expect(dialog.pending()).toBe(0);
 
-		// A no is not remembered: the next create asks again, and a yes runs it there and keeps the content.
-		const again = await createWorktree(repo, { name: "again", baseRef: "changed" }, card);
+		// A no is not remembered: the next create asks again; Allow runs it there and says so on the host.
+		const again = await createWorktree(repo, { name: "again", baseRef: "changed" }, sessionCard);
 		expect(again.setup).toMatchObject({ held: "ask" });
-		(await question()).answer(true);
+		(await dialog.question()).answer(true);
 		await setupQuestionsSettled();
 		expect(await fs.readFile(path.join(again.path, "ran.txt"), "utf8")).toBe("changed\n");
-		expect(await trace(held.path)).toBe(false);
+		expect(dialog.told).toEqual([{ worktree: again.path, ok: true, error: undefined }]);
 
-		// Same content again: runs at once, no card. The earlier choice for the main checkout's script still holds.
-		const retry = await createWorktree(repo, { name: "retry", baseRef: "changed" }, card);
-		expect(retry.setup).toMatchObject({ ok: true, exitCode: 0 });
-		const before = await createWorktree(repo, { name: "before" }, card);
-		expect(before.setup).toMatchObject({ ok: true });
-		expect(JSON.parse(await fs.readFile(file, "utf8"))[repo].approved).toHaveLength(2);
+		// Same content again: runs at once. The earlier choice for the main checkout's script still holds.
+		expect((await createWorktree(repo, { name: "retry", baseRef: "changed" }, sessionCard)).setup).toMatchObject({
+			ok: true,
+		});
+		expect((await createWorktree(repo, { name: "before" }, sessionCard)).setup).toMatchObject({ ok: true });
 	});
 
-	it("asks over the front window when no session asked for the worktree, and a paired create passes the same gate", async () => {
-		setSetupApproval({ file: null, askOutside: async () => true });
+	it("approves only the bytes that were shown: a script changed before Allow is asked about again, not run", async () => {
+		const dialog = hostDialog();
 		await fs.mkdir(path.join(repo, ".momo"));
 		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo main > ran.txt\n");
-		const target = await freshWorktree("tabless");
+		const target = await freshWorktree("swapped-before-yes");
 		await fs.mkdir(path.join(target, ".momo"), { recursive: true });
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo shown > ran.txt\n");
+		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+			held: "ask",
+		});
+		const shown = await dialog.question();
+		expect(shown.question.text).toBe("echo shown > ran.txt\n");
+		// Someone swaps the script while the dialog is open; the person allows what they read.
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo swapped > ran.txt\n");
+		shown.answer(true);
+		const again = await dialog.question();
+		expect(again.question.text).toBe("echo swapped > ran.txt\n");
+		again.answer(false);
+		await setupQuestionsSettled();
+		expect(await trace(target)).toBe(false);
+		// Held again is no failure to report: the new question is the news.
+		expect(dialog.told).toEqual([]);
+	});
+
+	it("never offers a script that cannot be shown whole, and asks nothing without a window", async () => {
+		const dialog = hostDialog();
+		await fs.mkdir(path.join(repo, ".momo"));
+		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo main\n");
+		const target = await freshWorktree("binary-hook");
+		await fs.mkdir(path.join(target, ".momo"), { recursive: true });
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), Buffer.from([0xff, 0xfe, 0x00, 0x01]));
+		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+			held: "unreadable",
+		});
+		await setupQuestionsSettled();
+		expect(dialog.pending()).toBe(0);
+		// No window: the host's question answers no, nothing is recorded or run.
+		setSetupApproval({ file: null, askOnHost: async () => false });
 		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo own > ran.txt\n");
-		// The stock helper has no card: the question goes to the front window, whose Allow runs it.
-		const helper: Pick<BridgeClient, "request"> = {
-			async request() {
-				throw new Error("unknown method");
-			},
-		};
-		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target }, helper)).toMatchObject({
+		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
 			held: "ask",
 		});
 		await setupQuestionsSettled();
-		expect(await fs.readFile(path.join(target, "ran.txt"), "utf8")).toBe("own\n");
+		expect(await trace(target)).toBe(false);
+	});
+
+	it("does not approve a setup draft by saving it", async () => {
+		const dialog = hostDialog();
+		// Seen first without a hook; then a draft is saved (a paired device's request could save one).
+		expect((await createWorktree(repo, { name: "plain" }, sessionCard)).setup).toBeUndefined();
+		await saveSetupScript(repo, "echo drafted > ran.txt\n");
+		const made = await createWorktree(repo, { name: "drafted" }, sessionCard);
+		expect(made.setup).toMatchObject({ held: "ask" });
+		(await dialog.question()).answer(false);
+		await setupQuestionsSettled();
+		expect(await trace(made.path)).toBe(false);
 	});
 
 	it("never starts a script that changed after the check", async () => {

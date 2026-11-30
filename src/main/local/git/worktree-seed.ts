@@ -14,11 +14,11 @@
  *    It runs only as the person approved it (W01, Orca's created-worktree setup trust): the core compares the
  *    script's content with the approved ones of its repository (`git/seed.rs` `trust_verdict`; the main checkout's
  *    own script of a repository first seen counts as approved, the one that always ran there), and the supervisor
- *    hashes it again right before it starts. Content nobody approved does not run: the report says `held`, and the
- *    person is asked through the `[Momo]` card (the calling session's, else a dialog over the front window); a yes
- *    records the content and runs it in that worktree then, a no leaves it unrun and asks again next time. Every
- *    create, a retry, a prepare step and a paired device's create on this computer pass this one gate
- *    (`runWorktreeHook`).
+ *    hashes the bytes it runs right before it starts them. Content nobody approved does not run: the report says
+ *    `held`, and the person is asked on this computer only (a native dialog in the app's language showing the whole
+ *    script; never a session card an agent, a paired device or the phone could answer); a yes records the content
+ *    and runs it in that worktree then, a no leaves it unrun and asks again next time. Every create, a retry, a
+ *    prepare step and a paired device's create on this computer pass this one gate (`runWorktreeHook`).
  *
  * `runWorktreeHook` also runs `.momo/worktree-pre-merge` (in the worktree, before `momo_merge` starts git),
  * `.momo/worktree-post-merge` (in the parent checkout, after the merge landed) and `.momo/worktree-archive` (in
@@ -35,15 +35,13 @@
  * here is Momo's own (`worktree.ts`), so nothing of stock is duplicated.
  */
 
-import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import { AGENT_CARD_PREFIX } from "../../../shared/agent-control";
 import type { WorktreeBaseFetch, WorktreeSeedReport, WorktreeSetupReport } from "../../../shared/rpc-types";
 import { CoreError } from "../../core/process";
 import { currentStepSignal, fencedEffect } from "../../serial-chain";
 import { superviseWorktreeHook } from "../../setup/supervisor";
-import { type BridgeClient, LocalCommandError } from "../types";
+import { LocalCommandError } from "../types";
 import { coreGit, DEFAULT_TIMEOUT_MS } from "./exec";
 
 const WORKTREE_INCLUDE_FILE = ".worktreeinclude";
@@ -67,39 +65,49 @@ export const MERGE_HOOKS_BUDGET_MS = 2 * SETUP_TIMEOUT_MS;
 export const SEED_BUDGET_MS = DEFAULT_TIMEOUT_MS;
 /** Longest `prepareWorktree` holds `worktree_create`'s answer (the seed and its last git, the hook's git dir, the hook). */
 export const WORKTREE_PREPARE_BUDGET_MS = 3 * DEFAULT_TIMEOUT_MS + SETUP_TIMEOUT_MS;
-/** How much of a script the approval question shows. */
-const QUESTION_SCRIPT_CHARS = 4000;
 
-/** One approval question: the `[Momo]` card's title and text. */
+/**
+ * One approval question (W01): the script whose exact text the person reads, for which main checkout and worktree.
+ * `text` is the whole script as the core read it, the same bytes its SHA-256 (`sha256`) names.
+ */
 export interface SetupQuestion {
-	title: string;
-	message: string;
+	script: string;
+	repo: string;
+	worktree: string;
+	text: string;
 }
 /** Where approvals are kept (`<userData>/worktree-hook-approvals.json`); null: the core's memory only (tests). */
 let approvalsFile: string | null = null;
-/** Asks the person when no session can show the card (a schedule, an agent's or a paired device's create): the front window's dialog. */
-let askOutside: ((question: SetupQuestion) => Promise<boolean>) | null = null;
+/**
+ * Asks the person on this computer, the host (ipc.ts: a native dialog over the front window, in the app's language):
+ * never a session's card, which an agent, a paired device or the phone could answer. True only for their Allow.
+ */
+let askOnHost: ((question: SetupQuestion) => Promise<boolean>) | null = null;
+/** Tells the person on the host how a run they allowed went (ipc.ts: an OS notification). */
+let tellOnHost: ((worktree: string, report: WorktreeSetupReport | null, error?: string) => void) | null = null;
 /** Open questions by repository and content: a second worktree with the same content waits for the same answer. */
 const asking = new Map<
 	string,
 	{ worktrees: Map<string, { primary: string; worktree: string; cwd: string }>; settled: Promise<void> }
 >();
 
-/** Resolves once every question asked so far is answered and what it allowed has run (tests, and a quit's wait). */
+/** Resolves once every question asked so far is answered and what it allowed has run (tests wait on it). */
 export async function setupQuestionsSettled(): Promise<void> {
 	await Promise.all([...asking.values()].map(open => open.settled));
 }
 
-/** index.ts: the approvals file and the dialog for a create no session asked for. */
+/** ipc.ts: the approvals file, the host's question and its report. */
 export function setSetupApproval(options: {
 	file: string | null;
-	askOutside: ((question: SetupQuestion) => Promise<boolean>) | null;
+	askOnHost: ((question: SetupQuestion) => Promise<boolean>) | null;
+	tellOnHost?: ((worktree: string, report: WorktreeSetupReport | null, error?: string) => void) | null;
 }): void {
 	approvalsFile = options.file;
-	askOutside = options.askOutside;
+	askOnHost = options.askOnHost;
+	tellOnHost = options.tellOnHost ?? null;
 }
 
-/** Records the person's yes to `sha256`, the content of `primary`'s setup hook (the draft sheet's save too). */
+/** Records the person's yes to `sha256`, the content of `primary`'s setup hook. */
 export function approveSetupHook(primary: string, sha256: string): Promise<void> {
 	return coreGit("git.worktreeHookApprove", { file: approvalsFile, primary, sha256 }, 0);
 }
@@ -124,8 +132,6 @@ export function seedWorktree(
 export async function runWorktreeHook(
 	hook: WorktreeHook,
 	where: { primary: string; worktree: string; cwd: string; timeoutMs?: number },
-	/** The session that asked for the worktree: its `[Momo]` card asks about a setup hook nobody approved. */
-	bridge?: Pick<BridgeClient, "request">,
 ): Promise<WorktreeSetupReport | null> {
 	const { primary, worktree, cwd, timeoutMs = SETUP_TIMEOUT_MS } = where;
 	const found = await coreGit<{
@@ -133,6 +139,7 @@ export async function runWorktreeHook(
 		logPath: string;
 		sha256?: string;
 		trust?: "run" | "ask";
+		text?: string;
 	} | null>(
 		"git.worktreeHook",
 		{
@@ -145,8 +152,10 @@ export async function runWorktreeHook(
 		1,
 	);
 	if (!found) return null;
-	if (found.trust === "ask" && found.sha256) {
-		askSetupApproval({ primary, worktree, cwd }, found.script, found.sha256, bridge);
+	if (found.trust === "ask") {
+		// A script that cannot be shown whole (not text, over the core's review cap) is never offered for a yes.
+		if (found.sha256 && found.text !== undefined)
+			askSetupApproval({ primary, worktree, cwd }, found.script, found.sha256, found.text);
 		return {
 			script: WORKTREE_HOOK_SCRIPTS[hook],
 			ok: false,
@@ -155,22 +164,24 @@ export async function runWorktreeHook(
 			durationMs: 0,
 			logPath: found.logPath,
 			outputTail: "",
-			held: "ask",
+			held: found.text === undefined ? "unreadable" : "ask",
 		};
 	}
 	return runFoundHook(hook, { primary, worktree, cwd, timeoutMs }, found, currentStepSignal());
 }
 
 /**
- * Asks once per repository and content whether the setup script that did not run may; the worktree stays ready
- * meanwhile. A yes records the content and runs it in every worktree that waited for it; a no, a dismissed card or
- * no window records nothing, so the next create with that content asks again.
+ * Asks once per repository and content, on the host only, whether the setup script that did not run may; the
+ * worktree stays ready meanwhile. The question shows `text`, the very bytes `sha256` names, so a yes covers exactly
+ * what was read; a later run checks the bytes again right before it starts (supervisor). A yes records the content
+ * and runs it in every worktree that waited, each run's outcome told on the host; a no, a dismissed dialog or no
+ * window records nothing and runs nothing, and the next create with that content asks again.
  */
 function askSetupApproval(
 	where: { primary: string; worktree: string; cwd: string },
 	script: string,
 	sha256: string,
-	bridge?: Pick<BridgeClient, "request">,
+	text: string,
 ): void {
 	const key = `${where.primary}\0${sha256}`;
 	const open = asking.get(key);
@@ -180,28 +191,20 @@ function askSetupApproval(
 	}
 	const worktrees = new Map([[where.worktree, where]]);
 	const settled = (async () => {
-		const text = await fs.readFile(script, "utf8").catch(() => "");
-		const shown =
-			text.length > QUESTION_SCRIPT_CHARS ? `${text.slice(0, QUESTION_SCRIPT_CHARS)}\n…` : text || "(unreadable)";
-		const question: SetupQuestion = {
-			title: `${AGENT_CARD_PREFIX}Run the changed worktree setup script?`,
-			message: [
-				`${script} is not the setup script approved for ${where.primary}, so it did not run in ${where.worktree}. The worktree is ready without it.`,
-				"Allow runs it there now and whenever this exact content comes again; Don't allow keeps it from running.",
-				"",
-				shown,
-			].join("\n"),
-		};
-		let answer: boolean | null = null;
-		if (bridge)
-			answer = await bridge
-				.request<{ approved: boolean }>("agent_control.confirm", question)
-				.then(reply => reply.approved === true)
-				.catch(() => null);
-		if (answer === null && askOutside) answer = await askOutside(question).catch(() => null);
-		if (!answer) return;
+		const ask = askOnHost;
+		if (!ask) return;
+		const allowed = await ask({ script, repo: where.primary, worktree: where.worktree, text }).catch(() => false);
+		if (!allowed) return;
 		await approveSetupHook(where.primary, sha256);
-		for (const worktree of worktrees.values()) await runWorktreeHook("setup", worktree, bridge).catch(() => null);
+		for (const worktree of worktrees.values()) {
+			try {
+				const report = await runWorktreeHook("setup", worktree);
+				// Held again (the script changed since it was read): its new question is the news, not a failure.
+				if (!report?.held) tellOnHost?.(worktree.worktree, report);
+			} catch (error) {
+				tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
+			}
+		}
 	})()
 		.catch(() => undefined)
 		.finally(() => {
@@ -275,8 +278,6 @@ export async function saveSetupScript(primary: string, text: string): Promise<{ 
 			throw new LocalCommandError(`${WORKTREE_HOOK_SCRIPTS.setup} already exists.`, "setup_exists");
 		throw error;
 	}
-	// The person read and saved this text: it is the approved content of the repository's setup.
-	await approveSetupHook(primary, createHash("sha256").update(text).digest("hex"));
 	return { path: file };
 }
 
@@ -286,7 +287,6 @@ export async function prepareWorktree(
 	target: string,
 	admit = false,
 	waitId?: string,
-	bridge?: Pick<BridgeClient, "request">,
 ): Promise<{ seed?: WorktreeSeedReport; setup?: WorktreeSetupReport }> {
 	const seed = await seedWorktree(primary, target, { admit, waitId }).catch((error): WorktreeSeedReport => {
 		if (error instanceof CoreError && ["worktree_admission", "cancelled", "timeout"].includes(error.code))
@@ -298,7 +298,7 @@ export async function prepareWorktree(
 			skipped: [{ path: WORKTREE_INCLUDE_FILE, reason: error instanceof Error ? error.message : String(error) }],
 		};
 	});
-	const setup = await runWorktreeHook("setup", { primary, worktree: target, cwd: target }, bridge);
+	const setup = await runWorktreeHook("setup", { primary, worktree: target, cwd: target });
 	return { ...(seed ? { seed } : {}), ...(setup ? { setup } : {}) };
 }
 
@@ -335,11 +335,13 @@ export function describePreparation(result: {
 	if (result.setup) {
 		const setup = result.setup;
 		parts.push(
-			setup.held
-				? `${setup.script} not run: its content is not the approved one; the person was asked to allow it`
-				: setup.ok
-					? `${setup.script} ran (${Math.round(setup.durationMs / 1000)}s)`
-					: `${setup.script} ${setup.timedOut ? "timed out" : `failed (exit ${setup.exitCode})`}, log ${setup.logPath}`,
+			setup.held === "unreadable"
+				? `${setup.script} not run: its content is not the approved one and cannot be shown for review (not text, or over 256 KB)`
+				: setup.held
+					? `${setup.script} not run: its content is not the approved one; the person was asked on this computer`
+					: setup.ok
+						? `${setup.script} ran (${Math.round(setup.durationMs / 1000)}s)`
+						: `${setup.script} ${setup.timedOut ? "timed out" : `failed (exit ${setup.exitCode})`}, log ${setup.logPath}`,
 		);
 	}
 	return parts.length ? parts.join("; ") : null;

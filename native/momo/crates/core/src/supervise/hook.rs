@@ -42,6 +42,9 @@ pub(super) struct Hook {
 
 struct Captured {
     held: Held,
+    /// Windows: the private copy of the approved bytes the shell runs, removed once it ended.
+    #[cfg(windows)]
+    snapshot: Option<PathBuf>,
     #[cfg(windows)]
     reader: io::PipeReader,
     #[cfg(unix)]
@@ -70,6 +73,10 @@ impl Hook {
             Ok(capture) => {
                 let drain = thread::spawn(move || output.drain(capture.reader));
                 let (code, timed_out) = wait(capture.held, events, received, Some(deadline));
+                #[cfg(windows)]
+                if let Some(snapshot) = &capture.snapshot {
+                    let _ = fs::remove_file(snapshot);
+                }
                 // A service that left the POSIX process group can still hold a writer. Drain queued bytes,
                 // but do not let that descriptor hold the supervisor or the repository lock open.
                 #[cfg(unix)]
@@ -110,20 +117,58 @@ impl Hook {
         };
         let ext = if cfg!(windows) { ".cmd" } else { "" };
         let script = root.join(".momo").join(format!("worktree-{name}{ext}"));
-        if let Some(approved) = &self.sha256 {
-            let bytes = fs::read(&script).map_err(|error| error.to_string())?;
-            if crate::git::seed::content_sha(&bytes) != *approved {
-                return Err(format!(
-                    "{} changed after it was checked; it was not run.",
-                    script.display()
-                ));
+        // An approved setup hook runs exactly the bytes that were hashed (W01, the review of 1 Dec 2026): read once,
+        // checked, and handed to the shell as they are, so a file replaced after the check is never what runs. On
+        // POSIX the shell gets them as its command (`sh -c <bytes> <script>`, so `$0` still names the script and
+        // `dirname "$0"` still finds the checkout); on Windows a private copy beside the script (`%~dp0` the same).
+        let approved = match &self.sha256 {
+            None => None,
+            Some(approved) => {
+                let bytes = fs::read(&script).map_err(|error| error.to_string())?;
+                if crate::git::seed::content_sha(&bytes) != *approved {
+                    return Err(format!(
+                        "{} changed after it was checked; it was not run.",
+                        script.display()
+                    ));
+                }
+                Some(bytes)
             }
-        }
+        };
         #[cfg(unix)]
         let (mut command, program) = {
             let mut command = Command::new("/bin/sh");
-            command.arg(script);
+            match approved {
+                Some(bytes) => {
+                    if bytes.contains(&0) {
+                        return Err(format!(
+                            "{} is not a shell script; it was not run.",
+                            script.display()
+                        ));
+                    }
+                    use std::os::unix::ffi::OsStringExt;
+                    command
+                        .arg("-c")
+                        .arg(std::ffi::OsString::from_vec(bytes))
+                        .arg(&script);
+                }
+                None => {
+                    command.arg(&script);
+                }
+            }
             (command, "/bin/sh")
+        };
+        #[cfg(windows)]
+        let snapshot = match approved {
+            None => None,
+            Some(bytes) => {
+                let suffix = RandomState::new().hash_one(std::process::id());
+                let copy = script.with_file_name(format!(".worktree-{name}-{suffix:016x}.cmd"));
+                let mut options = File::options();
+                options.write(true).create_new(true);
+                let mut file = options.open(&copy).map_err(|error| error.to_string())?;
+                file.write_all(&bytes).map_err(|error| error.to_string())?;
+                Some(copy)
+            }
         };
         #[cfg(windows)]
         let shell = std::env::var("ComSpec").unwrap_or_else(|_| "cmd.exe".to_owned());
@@ -132,7 +177,7 @@ impl Hook {
             use std::os::windows::process::CommandExt;
             let mut command = Command::new(&shell);
             // Expand the path once as data, including literal % and ! in the checkout name.
-            command.env("MOMO_HOOK_SCRIPT", script);
+            command.env("MOMO_HOOK_SCRIPT", snapshot.as_deref().unwrap_or(&script));
             command.raw_arg(r#"/d /v:off /s /c ""%MOMO_HOOK_SCRIPT%"""#);
             (command, shell.as_str())
         };
@@ -159,6 +204,8 @@ impl Hook {
         )?;
         Ok(Captured {
             held,
+            #[cfg(windows)]
+            snapshot,
             reader,
             #[cfg(unix)]
             writer: seal,
