@@ -223,6 +223,20 @@ impl Active {
             let _ = e.into_inner().reply.send(Err(denied()));
         }
     }
+    /// A guest whose request queue is gone: it refuses every command.
+    #[cfg(test)]
+    pub fn refusing() -> Self {
+        let (requests, _) = mpsc::channel(1);
+        let (stop, _) = watch::channel(false);
+        let (_, done) = watch::channel(true);
+        let (_, confirmed) = watch::channel(true);
+        Active {
+            requests,
+            stop,
+            done,
+            confirmed,
+        }
+    }
     pub fn stop(self) -> watch::Receiver<bool> {
         self.stop.send_replace(true);
         self.done

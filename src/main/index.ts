@@ -173,6 +173,7 @@ import { listProcesses, readMemory, SAMPLE_TIMEOUT_MS, testMemoryReading, watchP
 import { startMemoryWatch } from "./memory-watch";
 import { configureNativeBin, nativeBinPath } from "./native-bin";
 import { quietBotTurn } from "./notify-triage";
+import { createOmpAccountSwitchHandler } from "./omp-account-switch";
 import { awaitInitialBackendDetection, detectedDefaultAgentBackend, followSetupState } from "./omp-availability";
 import { creditSpendRun } from "./omp-launch";
 import { OMP_PIDS_FILE, OmpProcesses } from "./omp-processes";
@@ -245,7 +246,6 @@ import { StatsServerManager } from "./stats-server";
 import { stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
 import { shellEngine, systemVersion } from "./system-version";
-import { bumpCommittedSelectionVersion, runTabSelectionSerialized } from "./tab-account-selection";
 import { type PersistedTabLayout, sanitizePersistedTabLayouts, type TabLayoutDrop } from "./tab-layout";
 import { startTailscaleApp } from "./tailscale/cli";
 import { locateTailscale } from "./tailscale/locate";
@@ -1150,159 +1150,11 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	setOmpModelsCatalogAllAccountsProvider(() => accountsBridge.list().accounts);
 	setOmpAccountSwitchHandler(
-		async ({
-			tabId,
-			accountId,
-			provider,
-			modelId,
-			subProvider,
-			applyAccountSelection,
-			snapshotHistoryForSwitch,
-			waitForSwitchSettlement,
-			invalidateAccount,
-		}) => {
-			const executeSwitch = async (isCurrentEpoch: () => boolean) => {
-				const resolved = accountsBridge.resolveAccountSelection({
-					accountId,
-					modelId,
-					subProvider: subProvider ?? provider ?? null,
-				});
-				if (!resolved) {
-					throw new Error(`Account '${accountId}' is not available or disabled`);
-				}
-				// R8 P1-10: Check busy state for BOTH window-displayed tabs AND remote/hosted tabs not
-				// shown in any host window BEFORE replacing the live session!
-				let ownerWin: ReturnType<typeof sidecarPool.tabWindows>[number] | undefined;
-				let existingSidecar: ReturnType<typeof sidecarPool.sidecarForTab> | undefined;
-				let prevState:
-					| {
-							accountId?: string;
-							backend?: typeof resolved.backend;
-							model?: string;
-							subProvider?: string | null;
-					  }
-					| undefined;
-				if (tabId) {
-					const poolBusy =
-						sidecarPool.tabInventory().some(entry => entry.tabId === tabId && entry.inFlight) ||
-						sidecarPool.resumeFacts().some(fact => fact.tabId === tabId && (fact.running || fact.awaitingUi));
-					const hostedBusy = hostServices.isTabBusy(tabId);
-					if (poolBusy || hostedBusy) {
-						throw new Error("Tab is busy or unavailable for account switch");
-					}
-					ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId));
-					if (ownerWin) {
-						existingSidecar = sidecarPool.sidecarForTab(ownerWin, tabId);
-						prevState = existingSidecar
-							? {
-									accountId: existingSidecar.accountId,
-									backend: existingSidecar.backend,
-									model: existingSidecar.model,
-									subProvider: existingSidecar.subProvider ?? null,
-								}
-							: undefined;
-					}
-				}
-				// R10 P1-3: Snapshot conversation history BEFORE mutating pool or replacing the live lane;
-				// abort on transcript read failure/timeout instead of silently wiping context!
-				const snapshotFn =
-					snapshotHistoryForSwitch ?? existingSidecar?.snapshotHistoryForSwitch?.bind(existingSidecar);
-				let initialHistory: Array<{ role: string; content: string }> = [];
-				if (snapshotFn) {
-					const snap = await snapshotFn();
-					if (!snap.ok) {
-						throw new Error(snap.error);
-					}
-					if (!isCurrentEpoch()) {
-						throw new Error("Account switch superseded");
-					}
-					initialHistory = snap.history;
-				}
-				const rollbackPool = () => {
-					if (!ownerWin || !tabId || !isCurrentEpoch()) return;
-					if (prevState?.accountId && prevState.backend && prevState.model) {
-						sidecarPool.recordTabSelection(ownerWin, tabId, {
-							accountId: prevState.accountId,
-							backend: prevState.backend,
-							modelId: prevState.model,
-							subProvider: prevState.subProvider ?? null,
-							rollback: true,
-							preserveResumeHandle: true,
-						});
-					} else {
-						sidecarPool.recordTabSelection(ownerWin, tabId, {
-							accountId: null,
-							backend: prevState?.backend ?? null,
-							modelId: null,
-							subProvider: null,
-							rollback: true,
-						});
-					}
-				};
-				const rollbackSidecar = () => {
-					if (!isCurrentEpoch()) return;
-					if (prevState?.accountId && prevState.backend) {
-						applyAccountSelection?.({
-							accountId: prevState.accountId,
-							backend: prevState.backend,
-							model: prevState.model ?? null,
-							subProvider: prevState.subProvider ?? null,
-							...(initialHistory.length > 0 ? { initialHistory } : {}),
-						});
-					} else {
-						(invalidateAccount ?? existingSidecar?.invalidateAccount?.bind(existingSidecar))?.(
-							resolved.accountId,
-						);
-					}
-				};
-				if (ownerWin && tabId) {
-					const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
-						accountId: resolved.accountId,
-						backend: resolved.backend,
-						modelId: resolved.modelId,
-						subProvider: resolved.subProvider,
-					});
-					if (!recorded) {
-						throw new Error("Tab is busy or unavailable for account switch");
-					}
-				}
-				const applied =
-					applyAccountSelection?.({
-						accountId: resolved.accountId,
-						backend: resolved.backend,
-						model: resolved.modelSpec,
-						subProvider: resolved.subProvider,
-						env: resolved.env,
-						...(initialHistory.length > 0 ? { initialHistory } : {}),
-					}) ?? false;
-				if (!applied) {
-					rollbackPool();
-					throw new Error("Failed to apply account switch on tab");
-				}
-				// R10 P1-4: Await replacement lane settlement before returning success; roll back on startup failure!
-				const waitFn = waitForSwitchSettlement ?? existingSidecar?.waitForSwitchSettlement?.bind(existingSidecar);
-				if (waitFn) {
-					const settled = await waitFn();
-					if (!settled.ok) {
-						rollbackPool();
-						rollbackSidecar();
-						throw new Error(settled.error ?? "Replacement runtime failed to start");
-					}
-				}
-				if (tabId) bumpCommittedSelectionVersion(tabId);
-				return {
-					model: {
-						id: resolved.modelId,
-						provider: resolved.provider,
-						accountId: resolved.accountId,
-					},
-					accountId: resolved.accountId,
-				};
-			};
-			return tabId
-				? runTabSelectionSerialized(tabId, (_epoch, isCurrentEpoch) => executeSwitch(isCurrentEpoch))
-				: executeSwitch(() => true);
-		},
+		createOmpAccountSwitchHandler({
+			resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
+			sidecarPool: () => sidecarPool,
+			isHostedTabBusy: tabId => hostServices.isTabBusy(tabId),
+		}),
 	);
 	setOmpModelsCatalogObserver((models, accountId) => {
 		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {

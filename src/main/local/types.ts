@@ -40,6 +40,13 @@ export interface LocalCommandContext {
 	accountId?: string;
 	/** Owning tab ID for this sidecar, when attached to a tab/hosted tab. */
 	tabId?: string;
+	/** This sidecar's own account selection, for a cross-account switch to roll back to (R11 P1-7). */
+	currentSelection?: () => {
+		accountId?: string;
+		backend?: import("../../shared/ipc-types").IpcAgentBackendId;
+		model?: string;
+		subProvider?: string | null;
+	};
 	/** Applies a resolved account/model switch onto this sidecar (used by cross-account `set_model`). */
 	applyAccountSelection?: (selection: {
 		accountId: string;

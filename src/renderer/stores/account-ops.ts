@@ -204,6 +204,9 @@ export async function removeAccountAction(ctx: AccountsOpCtx, id: string): Promi
 	return response;
 }
 
+/** The latest `saveOrchestrationAction`: only it settles `saving` / `error` (R11 P2-11). */
+let latestOrchestrationSave = 0;
+
 export async function saveOrchestrationAction(
 	ctx: OrchestrationOpCtx,
 	nextConfig: OrchestrationConfig,
@@ -213,54 +216,53 @@ export async function saveOrchestrationAction(
 	ctx.ensureSync();
 	const expectedRevision = ctx.get().loaded ? ctx.get().revision : undefined;
 	const epochBefore = ctx.getCoreInstanceEpoch();
+	const save = ++latestOrchestrationSave;
+	const settle = (patch: Partial<OrchestrationStoreState>) => {
+		if (save === latestOrchestrationSave) ctx.set(patch);
+	};
 	ctx.set({ saving: true, error: null });
 	try {
 		const res = await api.update({
 			config: nextConfig,
 			...(expectedRevision !== undefined ? { expectedRevision } : {}),
 		});
-		if (res.ok && res.config) {
-			const savedConfig = res.config;
-			const current = ctx.get();
-			const resInstance = res.coreInstanceId ?? null;
-			// R10 P2-9: Discard stale mutation responses from a retired/previous Core instance!
-			if (
-				(resInstance && ctx.isRetiredCoreInstance(resInstance)) ||
-				(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
-			) {
-				ctx.set({ saving: false, error: null });
-				return res;
-			}
+		const current = ctx.get();
+		const resInstance = res.coreInstanceId ?? null;
+		// R10 P2-9 / R11 P2-11: A response from a retired/previous Core instance changes nothing: not the config, and
+		// not the error of a save that is still in flight.
+		if (
+			(resInstance && ctx.isRetiredCoreInstance(resInstance)) ||
+			(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
+		) {
+			settle({ saving: false, error: null });
+			return res;
+		}
+		// R11 P2-10: Only a revisioned snapshot is applied (and `applySnapshot` drops one older than the latest
+		// observed): a response without a revision never outranks what the store already saw.
+		const apply = (config: OrchestrationConfig) => {
+			if (res.revision === undefined) return;
 			ctx.get().applySnapshot({
-				config: savedConfig,
-				revision: res.revision ?? current.revision + 1,
+				config,
+				revision: res.revision,
 				...(resInstance ? { coreInstanceId: resInstance } : {}),
 			});
-			ctx.set({ saving: false, error: null });
+		};
+		if (res.ok && res.config) {
+			apply(res.config);
+			settle({ saving: false, error: null });
 		} else if (res.error === "revision_conflict" && res.config) {
-			const current = ctx.get();
-			const resInstance = res.coreInstanceId ?? null;
-			if (
-				!(resInstance && ctx.isRetiredCoreInstance(resInstance)) &&
-				!(ctx.getCoreInstanceEpoch() !== epochBefore && (!resInstance || resInstance !== current.coreInstanceId))
-			) {
-				ctx.get().applySnapshot({
-					config: res.config,
-					revision: res.revision ?? current.revision,
-					...(resInstance ? { coreInstanceId: resInstance } : {}),
-				});
-			}
-			ctx.set({
+			apply(res.config);
+			settle({
 				saving: false,
 				error: "Orchestration settings changed in another window; refreshed latest configuration.",
 			});
 		} else {
-			ctx.set({ saving: false, error: res.error ?? "Failed to update orchestration settings" });
+			settle({ saving: false, error: res.error ?? "Failed to update orchestration settings" });
 		}
 		return res;
 	} catch (cause) {
 		const message = cause instanceof Error ? cause.message : String(cause);
-		ctx.set({ saving: false, error: message });
+		settle({ saving: false, error: message });
 		return { ok: false, error: message };
 	}
 }

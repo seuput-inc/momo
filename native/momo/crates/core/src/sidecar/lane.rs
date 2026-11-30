@@ -246,6 +246,11 @@ pub enum Msg {
         result: Result<Value, Fault>,
         reply: StockReply,
     },
+    /// R11 P1-3: A first prompt that carried `handoff_history` failed: the history goes back.
+    RestoreHandoff {
+        generation: u64,
+        history: Vec<crate::agent::types::HistoryMessage>,
+    },
     #[cfg(test)]
     OfferGuest {
         reference: String,
@@ -744,6 +749,8 @@ pub struct Lane {
     wsl_active: Option<wsl_lane::Active>,
     wsl_fresh: bool,
     wsl_reading: bool,
+    /// R11 P1-3: The id of a native first prompt that consumed `handoff_history`, and that history until it succeeds.
+    handoff_inflight: Option<(u64, String, Vec<crate::agent::types::HistoryMessage>)>,
     wsl_exit: Option<watch::Receiver<bool>>,
     ask_counter: u64,
     asks: Vec<(u64, Ask)>,
@@ -884,6 +891,7 @@ impl Lane {
             wsl_active: None,
             wsl_fresh: is_omp && params.is_new.unwrap_or(params.fresh),
             wsl_reading: false,
+            handoff_inflight: None,
             wsl_exit: None,
             ask_counter: 0,
             asks: Vec::new(),
@@ -1140,6 +1148,14 @@ impl Lane {
                 if self.is_live(generation) && self.wsl_active.is_some() {
                     self.wsl_notice(notice);
                     let _ = ack.send(());
+                }
+            }
+            Msg::RestoreHandoff {
+                generation,
+                history,
+            } => {
+                if self.is_live(generation) && self.agent.handoff_history.is_empty() {
+                    self.agent.handoff_history = history;
                 }
             }
             Msg::WslPage {
@@ -2990,13 +3006,17 @@ impl Lane {
         command.insert("id".into(), id_raw);
         let mut line = serde_json::to_vec(&command).unwrap_or_default();
         line.push(b'\n');
+        // R11 P1-3: A line omp never receives is never answered: the caller hears it now.
+        if running.proc.stdin.try_send(StdinMsg::Line(line)).is_err() {
+            running.next_id -= 1;
+            return Err(waiter);
+        }
         running.pending.push(Pending {
             id: id.clone(),
             command: info,
             waiter,
             deadline: timeout.map(|timeout| Instant::now() + timeout),
         });
-        let _ = running.proc.stdin.try_send(StdinMsg::Line(line));
         Ok(id)
     }
 
@@ -3061,6 +3081,24 @@ impl Lane {
             }
             return;
         }
+        // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
+        // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context.
+        if !self.agent.handoff_history.is_empty()
+            && let Ok(request) = serde_json::from_str::<Value>(command.get())
+            && request["type"] == "get_messages"
+        {
+            let messages: Vec<Value> = self
+                .agent
+                .handoff_history
+                .iter()
+                .filter(|m| !m.content.trim().is_empty())
+                .map(|m| json!({"role": m.role, "content": [{"type": "text", "text": m.content}]}))
+                .collect();
+            let out = json!({"id":format!("gui-{seq}"),"type":"response","command":"get_messages","success":true,"data":{"messages":messages}});
+            self.answer_event(seq, Some(out.to_string().into_bytes()));
+            let _ = reply.send(Ok(()));
+            return;
+        }
         if self.on_reserved_session()
             && let (Some(project), Some(reference)) = (&self.wsl_project, &self.session_path)
             && let Ok(request) = serde_json::from_str::<Value>(command.get())
@@ -3117,8 +3155,21 @@ impl Lane {
                     && let Ok(serialized) = serde_json::to_string(&map)
                     && let Ok(rewritten) = RawValue::from_string(serialized)
                 {
-                    self.agent.handoff_history.clear();
-                    guest.request(seq, &rewritten, reply);
+                    // R11 P1-3: Restored when the guest refuses or fails the prompt (before the caller hears it).
+                    let history = std::mem::take(&mut self.agent.handoff_history);
+                    let (guest_reply, outcome) = oneshot::channel();
+                    guest.request(seq, &rewritten, guest_reply);
+                    let (inbox, generation) = (self.inbox.clone(), self.generation);
+                    tokio::spawn(async move {
+                        let result = outcome.await.unwrap_or_else(|_| Err(disconnected()));
+                        if result.is_err() {
+                            let _ = inbox.send(Msg::RestoreHandoff {
+                                generation,
+                                history,
+                            });
+                        }
+                        let _ = reply.send(result);
+                    });
                     return;
                 }
             }
@@ -3192,13 +3243,19 @@ impl Lane {
             let _ = reply.send(Err(disconnected()));
             return;
         }
-        if let Err(Waiter::Caller(_, reply)) =
-            self.send_command(map, info, Waiter::Caller(seq, reply), timeout)
-        {
-            if let Some(prev) = consumed_handoff {
-                self.agent.handoff_history = prev;
+        match self.send_command(map, info, Waiter::Caller(seq, reply), timeout) {
+            Ok(id) => {
+                if let (Some(history), Some(running)) = (consumed_handoff, &self.running) {
+                    self.handoff_inflight = Some((running.spawn_id, id, history));
+                }
             }
-            let _ = reply.send(Err(disconnected()));
+            Err(Waiter::Caller(_, reply)) => {
+                if let Some(prev) = consumed_handoff {
+                    self.agent.handoff_history = prev;
+                }
+                let _ = reply.send(Err(disconnected()));
+            }
+            Err(_) => {}
         }
     }
 
@@ -3540,7 +3597,18 @@ impl Lane {
             self.expire_pending(removed);
             return guest_state::unclaimed_reference(&text);
         }
+        let spawn_id = running.spawn_id;
         let pending = running.pending.remove(at);
+        if self
+            .handoff_inflight
+            .as_ref()
+            .is_some_and(|(spawn, inflight, _)| *spawn == spawn_id && *inflight == pending.id)
+            && let Some((_, _, history)) = self.handoff_inflight.take()
+            && !serde_json::from_str::<Value>(&text).is_ok_and(|v| v["success"] == true)
+            && self.agent.handoff_history.is_empty()
+        {
+            self.agent.handoff_history = history;
+        }
         let initial = matches!(pending.waiter, Waiter::Answered(_));
         let state = match self.observe(&pending.command, &text, false) {
             Ok(state) => state,
@@ -4514,6 +4582,80 @@ mod codex_r10_lane_tests {
     };
     use crate::sidecar::agent_lane::StartedAgent;
 
+    fn bare_lane(
+        tab: &str,
+        inbox: mpsc::UnboundedSender<Msg>,
+        events: Events,
+        agent: AgentBackend,
+    ) -> Lane {
+        Lane {
+            tab: tab.into(),
+            inbox,
+            events,
+            open_reply: None,
+            applied: 1,
+            cwd: "/repo".into(),
+            bot_launch: None,
+            event_filter: Vec::new(),
+            bridge_enabled: false,
+            ledger_file: None,
+            item_worker_tab: None,
+            item_worker_peer: None,
+            items_file: None,
+            held_queue_file: None,
+            start_slow: Duration::from_secs(5),
+            entry_id_timeout: Duration::from_secs(5),
+            stderr_drain: Duration::from_millis(50),
+            tuning: Tuning::default(),
+            timing: Timing::default(),
+            status: "starting",
+            detail: Detail::default(),
+            session_path: None,
+            is_new: false,
+            restart_count: 0,
+            restart_epoch: 0,
+            generation: 1,
+            start_seq: 1,
+            spawn_counter: 0,
+            runtime_known: false,
+            disposed: false,
+            quit: false,
+            quiet: true,
+            booted: false,
+            boot_model_fallback: None,
+            no_model_boot: None,
+            host_tools: None,
+            session: None,
+            last_stderr: Vec::new(),
+            slow: false,
+            slow_log: Vec::new(),
+            slow_epoch: 0,
+            spawned_at_ms: 0,
+            release_slot: None,
+            exiting: Vec::new(),
+            start_gate: false,
+            held: None,
+            held_counter: 0,
+            run_messages: RunMessageBuffer::default(),
+            barriers: Vec::new(),
+            running: None,
+            guest_probe: None,
+            wsl_project: None,
+            wsl_active: None,
+            wsl_fresh: false,
+            wsl_reading: false,
+            handoff_inflight: None,
+            wsl_exit: None,
+            ask_counter: 0,
+            asks: Vec::new(),
+            ready: None,
+            stream: Stream::default(),
+            omp_turn_active: false,
+            accounts_override: None,
+            agent,
+        }
+    }
+
     struct EmptyHistoryCliAdapter;
 
     impl AgentAdapter for EmptyHistoryCliAdapter {
@@ -4582,71 +4724,7 @@ mod codex_r10_lane_tests {
         ];
         agent.start_in_flight = true;
 
-        let mut lane = Lane {
-            tab: "tab-r10-multihop".into(),
-            inbox,
-            events,
-            open_reply: None,
-            applied: 1,
-            cwd: "/repo".into(),
-            bot_launch: None,
-            event_filter: Vec::new(),
-            bridge_enabled: false,
-            ledger_file: None,
-            item_worker_tab: None,
-            item_worker_peer: None,
-            items_file: None,
-            held_queue_file: None,
-            start_slow: Duration::from_secs(5),
-            entry_id_timeout: Duration::from_secs(5),
-            stderr_drain: Duration::from_millis(50),
-            tuning: Tuning::default(),
-            timing: Timing::default(),
-            status: "starting",
-            detail: Detail::default(),
-            session_path: None,
-            is_new: false,
-            restart_count: 0,
-            restart_epoch: 0,
-            generation: 1,
-            start_seq: 1,
-            spawn_counter: 0,
-            runtime_known: false,
-            disposed: false,
-            quit: false,
-            quiet: true,
-            booted: false,
-            boot_model_fallback: None,
-            no_model_boot: None,
-            host_tools: None,
-            session: None,
-            last_stderr: Vec::new(),
-            slow: false,
-            slow_log: Vec::new(),
-            slow_epoch: 0,
-            spawned_at_ms: 0,
-            release_slot: None,
-            exiting: Vec::new(),
-            start_gate: false,
-            held: None,
-            held_counter: 0,
-            run_messages: RunMessageBuffer::default(),
-            barriers: Vec::new(),
-            running: None,
-            guest_probe: None,
-            wsl_project: None,
-            wsl_active: None,
-            wsl_fresh: false,
-            wsl_reading: false,
-            wsl_exit: None,
-            ask_counter: 0,
-            asks: Vec::new(),
-            ready: None,
-            stream: Stream::default(),
-            omp_turn_active: false,
-            accounts_override: None,
-            agent,
-        };
+        let mut lane = bare_lane("tab-r10-multihop", inbox, events, agent);
 
         let adapter: Arc<dyn AgentAdapter> = Arc::new(EmptyHistoryCliAdapter);
         let session = adapter
@@ -4688,5 +4766,80 @@ mod codex_r10_lane_tests {
         assert_eq!(before_hop_2.len(), 3);
         assert_eq!(before_hop_2[0].content, "Turn A user: secret alpha");
         assert_eq!(before_hop_2[2].content, "Turn B user: follow-up beta");
+    }
+
+    fn omp_handoff_lane(
+        tab: &str,
+    ) -> (
+        Lane,
+        mpsc::UnboundedReceiver<Msg>,
+        mpsc::UnboundedSender<crate::wire::Frame>,
+        mpsc::UnboundedReceiver<crate::wire::Frame>,
+    ) {
+        let (inbox, rx) = mpsc::unbounded_channel();
+        let (events, frames_tx, frames_rx) = Events::capture();
+        let mut agent = AgentBackend::new(BackendId::Omp, None, None, None);
+        agent.handoff_history = vec![
+            HistoryMessage {
+                role: "user".into(),
+                content: "Account A: codename ORION".into(),
+            },
+            HistoryMessage {
+                role: "assistant".into(),
+                content: "Stored ORION.".into(),
+            },
+        ];
+        (
+            bare_lane(tab, inbox, events, agent),
+            rx,
+            frames_tx,
+            frames_rx,
+        )
+    }
+
+    #[tokio::test]
+    async fn codex_r11_omp_snapshot_before_first_prompt_returns_pending_handoff() {
+        // R11 P1-2: `A -> OMP -> C` before OMP's first prompt: the snapshot is A's context, not empty.
+        let (mut lane, _rx, _keep, mut frames) = omp_handoff_lane("tab-r11-snapshot");
+        let (reply, answered) = oneshot::channel();
+        let command = RawValue::from_string(r#"{"type":"get_messages"}"#.into()).unwrap();
+        lane.stock(7, &command, None, reply);
+        answered.await.unwrap().unwrap();
+        let frame = frames.try_recv().unwrap();
+        let (_, bin) = frame.parts();
+        let response: Value = serde_json::from_slice(bin.unwrap()).unwrap();
+        assert_eq!(response["success"], true);
+        let messages = response["data"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[0]["content"][0]["text"],
+            "Account A: codename ORION"
+        );
+        assert_eq!(messages[1]["role"], "assistant");
+        // The snapshot reads the handoff; the first prompt still delivers it.
+        assert_eq!(lane.agent.handoff_history.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn codex_r11_wsl_refused_first_prompt_restores_handoff() {
+        // R11 P1-3: A WSL guest that refuses the first prompt must not lose the pending handoff.
+        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r11-wsl");
+        lane.wsl_active = Some(wsl_lane::Active::refusing());
+        let (reply, answered) = oneshot::channel();
+        let command =
+            RawValue::from_string(r#"{"type":"prompt","message":"What is the codename?"}"#.into())
+                .unwrap();
+        lane.stock(8, &command, None, reply);
+        assert!(answered.await.unwrap().is_err());
+        let restore = rx
+            .try_recv()
+            .expect("restore queued before the caller hears");
+        assert!(matches!(restore, Msg::RestoreHandoff { .. }));
+        lane.handle(restore);
+        assert_eq!(lane.agent.handoff_history.len(), 2);
+        assert_eq!(
+            lane.agent.handoff_history[0].content,
+            "Account A: codename ORION"
+        );
     }
 }

@@ -326,6 +326,7 @@ export type RpcCommand =
 	| { id?: string; type: "get_session_tree" }
 	| { id?: string; type: "get_theme_colors"; name: string }
 	| { id?: string; type: "get_transcript" }
+	| { id?: string; type: "get_messages" }
 	| {
 			id?: string;
 			type: "get_transcript_page";

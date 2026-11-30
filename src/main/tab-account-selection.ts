@@ -11,6 +11,7 @@ import type { AccountsTabSelectionRequest, AccountsTabSelectionResponse } from "
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import type { IpcAgentBackendId } from "../shared/ipc-types";
 import type { SidecarPool } from "./sidecar-pool";
+import type { ClientWindow } from "./web/client-window";
 import type { IpcCaller } from "./web/ipc-registry";
 
 export type TabSelectionPool = Pick<SidecarPool, "sidecarForTab" | "setTabBackend" | "tabInventory" | "resumeFacts"> & {
@@ -257,9 +258,14 @@ async function applyTabAccountSelectionInner(
 		// explicitly roll back to the empty/unset state instead of leaving the failed target account in pool!
 		if (!isCurrentEpoch()) return;
 		if (!sidecarPool.recordTabSelection) return;
-		if (prevAccountId && prevBackend && prevModel) {
-			const restoreModelId =
-				prevBackend.kind === "omp" ? normalizeOmpModelId(prevModel, prevSubProvider).modelId : prevModel;
+		// R11 P1-6: Same condition as `rollbackSidecar`: a previous account without an explicit model rolls back to
+		// that account (no model) in the pool too, never to the empty state while the sidecar returns to it.
+		if (prevAccountId && prevBackend) {
+			const restoreModelId = !prevModel
+				? null
+				: prevBackend.kind === "omp"
+					? normalizeOmpModelId(prevModel, prevSubProvider).modelId
+					: prevModel;
 			sidecarPool.recordTabSelection(win, request.tabId, {
 				accountId: prevAccountId,
 				backend: prevBackend,
@@ -297,7 +303,12 @@ async function applyTabAccountSelectionInner(
 	const maybeSnapshotHistory = async (): Promise<
 		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
 	> => {
-		if (wasNeedsAccount || sidecar.status !== "ready" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
+		// R11 P1-5: An asleep tab still has a conversation (its session / resume handle): it is read, not skipped.
+		if (
+			wasNeedsAccount ||
+			(sidecar.status !== "ready" && sidecar.status !== "asleep") ||
+			typeof sidecar.snapshotHistoryForSwitch !== "function"
+		) {
 			return { ok: true, history: [] };
 		}
 		const snap = await sidecar.snapshotHistoryForSwitch();
@@ -447,4 +458,75 @@ async function applyTabAccountSelectionInner(
 
 	rollbackPool();
 	return { ok: false, error: `Tab is not ready (${sidecar.status})` };
+}
+
+/**
+ * `tab:set-backend`: serialized with every selection, snapshots history (aborting on error), awaits the replacement
+ * lane, and rolls back pool + sidecar to the same previous state on launch failure (R10 P1-3/P1-4, R11 P1-6).
+ * A no-op switch commits nothing and leaves nothing staged (R11 P2-9).
+ */
+export function applyTabBackend(
+	win: ClientWindow,
+	tabId: string,
+	backend: IpcAgentBackendId,
+	sidecarPool: Pick<SidecarPool, "sidecarForTab" | "setTabBackend" | "recordTabSelection">,
+): Promise<boolean> {
+	return runTabSelectionSerialized(tabId, async (_epoch, isCurrentEpoch) => {
+		const sidecar = sidecarPool.sidecarForTab(win, tabId);
+		if (!sidecar) return false;
+		const prevAccountId = sidecar.accountId;
+		const prevBackend = sidecar.backend;
+		const prevModel = sidecar.model;
+		const prevSubProvider = sidecar.subProvider ?? null;
+		let initialHistory: Array<{ role: string; content: string }> = [];
+		if (sidecar.status === "ready" && typeof sidecar.snapshotHistoryForSwitch === "function") {
+			const snap = await sidecar.snapshotHistoryForSwitch();
+			if (!snap.ok || !isCurrentEpoch()) return false;
+			initialHistory = snap.history;
+			if (initialHistory.length > 0) {
+				sidecar.setPendingInitialHistory?.(initialHistory);
+			}
+		}
+		const switched = sidecarPool.setTabBackend(win, tabId, backend);
+		if (switched !== true) {
+			sidecar.setPendingInitialHistory?.([]);
+			return switched === "unchanged";
+		}
+		if (typeof sidecar.waitForSwitchSettlement === "function") {
+			const settled = await sidecar.waitForSwitchSettlement();
+			if (!settled.ok) {
+				if (isCurrentEpoch()) {
+					if (prevAccountId && prevBackend) {
+						sidecarPool.recordTabSelection(win, tabId, {
+							accountId: prevAccountId,
+							backend: prevBackend,
+							modelId: prevModel ?? null,
+							subProvider: prevSubProvider,
+							rollback: true,
+							preserveResumeHandle: true,
+						});
+						sidecar.applyAccountSelection?.({
+							accountId: prevAccountId,
+							backend: prevBackend,
+							model: prevModel ?? null,
+							subProvider: prevSubProvider,
+							...(initialHistory.length > 0 ? { initialHistory } : {}),
+						});
+					} else {
+						sidecarPool.recordTabSelection(win, tabId, {
+							accountId: null,
+							backend: prevBackend ?? null,
+							modelId: null,
+							subProvider: null,
+							rollback: true,
+						});
+						if (sidecar.accountId) sidecar.invalidateAccount?.(sidecar.accountId);
+					}
+				}
+				return false;
+			}
+		}
+		bumpCommittedSelectionVersion(tabId);
+		return true;
+	});
 }

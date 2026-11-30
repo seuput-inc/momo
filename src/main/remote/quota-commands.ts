@@ -212,6 +212,7 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"get_session_spend",
 	"get_state",
 	"get_last_assistant_text",
+	"get_messages",
 	"get_subagent_messages",
 	"get_subagent_transcript",
 	"get_subagents",

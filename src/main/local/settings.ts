@@ -162,6 +162,7 @@ export type OmpAccountSwitchHandler = (params: {
 	provider?: string;
 	modelId: string;
 	subProvider?: string | null;
+	currentSelection?: import("./types").LocalCommandContext["currentSelection"];
 	applyAccountSelection?: import("./types").LocalCommandContext["applyAccountSelection"];
 	snapshotHistoryForSwitch?: import("./types").LocalCommandContext["snapshotHistoryForSwitch"];
 	waitForSwitchSettlement?: import("./types").LocalCommandContext["waitForSwitchSettlement"];
@@ -336,6 +337,7 @@ export const handlers: Record<string, LocalHandler> = {
 				provider: typeof command.provider === "string" ? command.provider : undefined,
 				modelId,
 				subProvider: typeof command.subProvider === "string" ? command.subProvider : null,
+				currentSelection: ctx.currentSelection,
 				applyAccountSelection: ctx.applyAccountSelection,
 				snapshotHistoryForSwitch: ctx.snapshotHistoryForSwitch,
 				waitForSwitchSettlement: ctx.waitForSwitchSettlement,

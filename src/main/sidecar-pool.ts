@@ -1691,8 +1691,9 @@ export class SidecarPool {
 	}
 
 	/** Switch `tabId`'s execution backend and persist it in the window's layout. */
-	setTabBackend(win: ClientWindow, tabId: string, backend: IpcAgentBackendId): boolean {
-		return this.#call<boolean>("setTabBackend", {
+	/** `true` switched, `false` refused, `"unchanged"` a no-op (R11 P2-9: nothing to commit). */
+	setTabBackend(win: ClientWindow, tabId: string, backend: IpcAgentBackendId): boolean | "unchanged" {
+		return this.#call<boolean | "unchanged">("setTabBackend", {
 			win: this.#windowId(win),
 			tab: tabId,
 			backend,

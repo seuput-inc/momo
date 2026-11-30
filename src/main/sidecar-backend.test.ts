@@ -916,4 +916,84 @@ describe("SidecarManager multi-backend wiring", () => {
 
 		sidecar.dispose();
 	});
+	it("R11 P1-1: a normal spawn of the replacement lane is not a superseded switch", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		sidecar.switchBackend(DIRECT_ANTHROPIC);
+		const settled = sidecar.waitForSwitchSettlement(1_000);
+
+		const tab = String(coreState.calls.filter(c => c.method === "sidecar.open").at(-1)?.params.tab);
+		const startSeq = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+
+		await expect(settled).resolves.toEqual({ ok: true });
+
+		// A genuinely newer switch still supersedes the pending wait.
+		const second = sidecar.waitForSwitchSettlement(1_000);
+		expect(await Promise.race([second, Promise.resolve("ready-now")])).toEqual({ ok: true });
+		sidecar.switchBackend(CODEX_BACKEND);
+		const third = sidecar.waitForSwitchSettlement(1_000);
+		sidecar.switchBackend(DIRECT_ANTHROPIC);
+		const tab3 = String(coreState.calls.filter(c => c.method === "sidecar.open").at(-1)?.params.tab);
+		const seq3 = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq);
+		coreState.mockCore.emit("sidecar.status", { tab: tab3, cmd: seq3, payload: { status: "ready", cwd: "/repo" } });
+		await expect(third).resolves.toEqual({ ok: false, error: "Tab switch was superseded" });
+
+		sidecar.dispose();
+	});
+	it("R11 P1-4: the switch snapshot asks Core with a command the WSL lane permits", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: 1,
+			wrapped: false,
+			executionHost: "wsl",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+
+		const snapshot = sidecar.snapshotHistoryForSwitch(1_000);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const command = coreState.calls.find(c => c.method === "sidecar.command");
+		expect((command?.params.command as { type?: string } | undefined)?.type).toBe("get_messages");
+		const response = {
+			type: "response",
+			command: "get_messages",
+			success: true,
+			data: { messages: [{ role: "user", content: [{ type: "text", text: "Account A: codename ORION" }] }] },
+		};
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, cmd: startSeq, seq: command?.params.seq },
+			new Uint8Array(Buffer.from(JSON.stringify(response), "utf8")),
+		);
+		await expect(snapshot).resolves.toEqual({
+			ok: true,
+			history: [{ role: "user", content: "Account A: codename ORION" }],
+		});
+
+		sidecar.dispose();
+	});
 });

@@ -82,6 +82,8 @@ pub(super) struct Entry {
     pub switching_backend: bool,
     /// Monotonic generation incremented on every backend/account switch reservation to fence late rollbacks.
     pub switch_gen: u64,
+    /// R11 P1-8: The `(account, backend)` the held reservation switches to; a lane's own mirror of it may still record.
+    pub switch_target: Option<(String, crate::agent::BackendId)>,
     pub awaiting_connection: bool,
     pub session_held: bool,
     pub failure: Option<Value>,
@@ -160,6 +162,7 @@ impl Entry {
             resume_handle: None,
             switching_backend: false,
             switch_gen: 0,
+            switch_target: None,
             awaiting_connection: false,
             session_held: false,
             failure: None,

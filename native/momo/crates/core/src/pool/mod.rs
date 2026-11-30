@@ -200,8 +200,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             let tab = p.s("tab")?;
             let backend: crate::agent::BackendId = serde_json::from_value(p.v("backend"))
                 .map_err(|err| Fault::new("invalid_params", err.to_string()))?;
-            let ok = ctx.set_tab_backend(win, &tab, backend).await?;
-            Ok(Value::from(ok))
+            Ok(ctx.set_tab_backend(win, &tab, backend).await?.to_value())
         }),
         "setTabSelection" => later(async move {
             let win = p.i("win")?;

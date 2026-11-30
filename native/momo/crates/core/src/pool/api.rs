@@ -15,6 +15,25 @@ fn opt(value: Option<String>) -> Value {
     value.map_or(Value::Null, Value::from)
 }
 
+/// R11 P2-9: What `setTabBackend` did: a no-op is neither a switch to commit nor a refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BackendSwitch {
+    Refused,
+    Switched,
+    Unchanged,
+}
+
+impl BackendSwitch {
+    /// The hub's answer: `true` switched, `false` refused, `"unchanged"` nothing changed.
+    pub(super) fn to_value(self) -> Value {
+        match self {
+            BackendSwitch::Refused => Value::from(false),
+            BackendSwitch::Switched => Value::from(true),
+            BackendSwitch::Unchanged => Value::from("unchanged"),
+        }
+    }
+}
+
 impl Ctx {
     // ---- reads ------------------------------------------------------------------------------------------------
 
@@ -202,7 +221,7 @@ impl Ctx {
         win: i64,
         tab: &str,
         backend: crate::agent::BackendId,
-    ) -> R<bool> {
+    ) -> R<BackendSwitch> {
         struct BackendSwitchSnapshot {
             entry_seq: u64,
             switch_gen: u64,
@@ -241,10 +260,10 @@ impl Ctx {
             ))))
         });
         let Some(precheck) = precheck else {
-            return Ok(false);
+            return Ok(BackendSwitch::Refused);
         };
         let Some((accounts_override, precheck_backend, prev_account_id)) = precheck? else {
-            return Ok(true);
+            return Ok(BackendSwitch::Unchanged);
         };
 
         // R8 P1-2 & R9 P1-4: Resolve and validate a target enabled account for `backend` BEFORE
@@ -268,7 +287,7 @@ impl Ctx {
                     .any(|a| a.id == prev_id && a.enabled && a.backend == backend)
                 && reg.resolve_session(prev_id).is_ok()
             {
-                return Ok(true);
+                return Ok(BackendSwitch::Unchanged);
             }
             // Prefer the currently bound account if it already belongs to `backend` and is enabled,
             // otherwise pick an enabled Ready account for `backend` (falling back to any enabled
@@ -337,6 +356,9 @@ impl Ctx {
             // no concurrent selection C can interleave or be overwritten by a late rollback!
             entry.switching_backend = true;
             entry.switch_gen = entry.switch_gen.wrapping_add(1);
+            entry.switch_target = target_account
+                .as_ref()
+                .map(|t| (t.account_id.clone(), backend));
             Some(Ok(Some(BackendSwitchSnapshot {
                 entry_seq: entry.seq,
                 switch_gen: entry.switch_gen,
@@ -347,10 +369,10 @@ impl Ctx {
             })))
         });
         let Some(check) = check else {
-            return Ok(false);
+            return Ok(BackendSwitch::Refused);
         };
         let Some(snap) = check? else {
-            return Ok(true);
+            return Ok(BackendSwitch::Unchanged);
         };
         let clear_reservation = || {
             self.with(|pool| {
@@ -403,7 +425,7 @@ impl Ctx {
             .unwrap_or(false);
         if !confirmed {
             clear_reservation();
-            return Ok(false);
+            return Ok(BackendSwitch::Refused);
         }
         // R9 P1-4: Re-verify that `target_account` is STILL registered, enabled, and belongs to
         // `backend` right before committing (e.g. if it was disabled/removed while awaiting Main).
@@ -491,11 +513,11 @@ impl Ctx {
                     .await;
             }
             clear_reservation();
-            return Ok(false);
+            return Ok(BackendSwitch::Refused);
         };
         self.forward_status(tab).await?;
         self.notify_window_tabs_changed(owner_win).await?;
-        Ok(true)
+        Ok(BackendSwitch::Switched)
     }
 
     /// Atomically updates a tab's `(account_id, backend, model_id, sub_provider)` selection.
@@ -554,6 +576,7 @@ impl Ctx {
             Noop,
             FastModel {
                 entry_seq: u64,
+                switch_gen: u64,
                 prev_model: Option<String>,
                 prev_sub_provider: Option<String>,
             },
@@ -588,8 +611,13 @@ impl Ctx {
                 {
                     return Ok(Plan::Noop);
                 }
+                // R11 P1-8: The in-lane model change holds the same reservation as an account switch.
+                entry.switching_backend = true;
+                entry.switch_gen = entry.switch_gen.wrapping_add(1);
+                entry.switch_target = Some((account_id.to_owned(), target_backend));
                 return Ok(Plan::FastModel {
                     entry_seq: entry.seq,
+                    switch_gen: entry.switch_gen,
                     prev_model: entry.model_id.clone(),
                     prev_sub_provider: entry.sub_provider.clone(),
                 });
@@ -598,6 +626,7 @@ impl Ctx {
             // switch & any rollback so concurrent switches cannot interleave or be overwritten!
             entry.switching_backend = true;
             entry.switch_gen = entry.switch_gen.wrapping_add(1);
+            entry.switch_target = Some((account_id.to_owned(), target_backend));
             Ok(Plan::SwitchAccount {
                 entry_seq: entry.seq,
                 switch_gen: entry.switch_gen,
@@ -612,19 +641,35 @@ impl Ctx {
             Plan::Noop => Ok(true),
             Plan::FastModel {
                 entry_seq,
+                switch_gen,
                 prev_model,
                 prev_sub_provider,
             } => {
+                let release = || {
+                    self.with(|pool| {
+                        if let Some(entry) = pool.entry_mut(tab)
+                            && entry.seq == entry_seq
+                            && entry.switch_gen == switch_gen
+                        {
+                            entry.switching_backend = false;
+                        }
+                    });
+                };
                 // Re-verify pool ownership & idle state right before mutating the live lane.
                 let still_valid = self.with(|pool| {
-                    pool.entry(tab)
-                        .is_some_and(|e| e.seq == entry_seq && e.shown_in(win) && !e.busy())
+                    pool.entry(tab).is_some_and(|e| {
+                        e.seq == entry_seq
+                            && e.switch_gen == switch_gen
+                            && e.shown_in(win)
+                            && !e.busy()
+                    })
                 });
                 if !still_valid {
+                    release();
                     return Ok(false);
                 }
                 let lane_mutated = if crate::sidecar::has_live_lane(tab) {
-                    crate::sidecar::set_tab_selection(
+                    if let Err(fault) = crate::sidecar::set_tab_selection(
                         tab,
                         account_id.to_owned(),
                         target_backend,
@@ -633,18 +678,27 @@ impl Ctx {
                         resolved.isolated_env.clone(),
                         resolved.custom_base_url.clone(),
                     )
-                    .await?;
+                    .await
+                    {
+                        release();
+                        return Err(fault);
+                    }
                     true
                 } else {
                     false
                 };
                 let owner_win = self.with(|pool| {
                     let entry = pool.entry_mut(tab)?;
-                    if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
+                    if entry.seq != entry_seq
+                        || entry.switch_gen != switch_gen
+                        || !entry.shown_in(win)
+                        || entry.busy()
+                    {
                         return None;
                     }
                     entry.model_id = Some(model_id.to_owned());
                     entry.sub_provider = sub_provider.map(str::to_owned);
+                    entry.switching_backend = false;
                     Some(entry.win_id)
                 });
                 let Some(owner_win) = owner_win else {
@@ -664,6 +718,7 @@ impl Ctx {
                         )
                         .await;
                     }
+                    release();
                     return Ok(false);
                 };
                 self.forward_status(tab).await?;
@@ -964,8 +1019,31 @@ impl Ctx {
             if !entry.shown_in(win) {
                 return None;
             }
-            if !rollback && !failover && (entry.busy() || entry.switching_backend) {
-                return None;
+            // R11 P1-8: Failover may follow a provider error before `turn_end` settles (busy), but never moves the tab
+            // to another account through a held reservation: only the lane's own mirror of the reserved target or of
+            // the binding it keeps (a rolled-back switch) records meanwhile.
+            if !rollback {
+                if entry.switching_backend {
+                    let mirrors = |acct: &str, bk| {
+                        let current =
+                            entry.account_id.as_deref() == Some(acct) && entry.backend == Some(bk);
+                        let target = entry
+                            .switch_target
+                            .as_ref()
+                            .is_some_and(|(a, b)| a == acct && *b == bk);
+                        current || target
+                    };
+                    let allowed = failover
+                        && match (account_id, backend) {
+                            (Some(acct), Some(bk)) => mirrors(acct, bk),
+                            _ => false,
+                        };
+                    if !allowed {
+                        return None;
+                    }
+                } else if !failover && entry.busy() {
+                    return None;
+                }
             }
             // R10 P1-5: When rolling back a failed initial launch on a previously-empty/unbound
             // tab (`account_id: None`), restore the empty/unset state instead of leaving the
@@ -983,14 +1061,19 @@ impl Ctx {
                 }));
                 return Some(entry.win_id);
             }
-            let (Some(acct_id), Some(bk), Some(mdl)) = (account_id, backend, model_id) else {
+            // R11 P1-6: A rollback to an account that had no explicit model restores exactly that (no model), as
+            // the sidecar returns to it.
+            let (Some(acct_id), Some(bk)) = (account_id, backend) else {
                 return None;
             };
+            if model_id.is_none() && !rollback {
+                return None;
+            }
             let same_backend = entry.backend == Some(bk);
             let account_changed = entry.account_id.as_deref() != Some(acct_id) || !same_backend;
             entry.account_id = Some(acct_id.to_owned());
             entry.backend = Some(bk);
-            entry.model_id = Some(mdl.to_owned());
+            entry.model_id = model_id.map(str::to_owned);
             entry.sub_provider = sub_provider.map(str::to_owned);
             // R7 P1-5: Provider CLI & isolated OMP resume handles are profile-local (e.g. Codex
             // `threadId` inside `CODEX_HOME`). Never carry them across different accounts!

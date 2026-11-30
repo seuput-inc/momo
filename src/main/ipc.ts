@@ -254,6 +254,7 @@ import { stockHelperRequest } from "./stock-helper";
 import { shellEngine } from "./system-version";
 import {
 	applyTabAccountSelection,
+	applyTabBackend,
 	bumpCommittedSelectionVersion,
 	currentCommittedSelectionVersion,
 	runTabSelectionSerialized,
@@ -1793,11 +1794,12 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				const rollbackPool = () => {
 					if (!isCurrentEpoch()) return;
 					if (!ownerWin) return;
-					if (prevAccountId && prevBackend && prevModel) {
+					// R11 P1-6: Same condition as the sidecar rollback below (a model-less account included).
+					if (prevAccountId && prevBackend) {
 						sidecarPool.recordTabSelection(ownerWin, tabId, {
 							accountId: prevAccountId,
 							backend: prevBackend,
-							modelId: prevModel,
+							modelId: prevModel ?? null,
 							subProvider: prevSubProvider,
 							rollback: true,
 							preserveResumeHandle: true,
@@ -2791,67 +2793,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const win = caller.win;
 			const backend = parseIpcAgentBackendId(payload?.backend);
 			if (!win || typeof payload?.tabId !== "string" || !backend) return false;
-			const tabId = payload.tabId;
-			// R10 P1-3/P1-4: Serialize `tab:set-backend`, snapshot history (aborting on error),
-			// await replacement lane readiness, and roll back pool + sidecar on launch failure!
-			return runTabSelectionSerialized(tabId, async (_epoch, isCurrentEpoch) => {
-				const sidecar = deps.sidecarPool.sidecarForTab(win, tabId);
-				if (!sidecar) return false;
-				const prevAccountId = sidecar.accountId;
-				const prevBackend = sidecar.backend;
-				const prevModel = sidecar.model;
-				const prevSubProvider = sidecar.subProvider ?? null;
-				let initialHistory: Array<{ role: string; content: string }> = [];
-				if (sidecar.status === "ready" && typeof sidecar.snapshotHistoryForSwitch === "function") {
-					const snap = await sidecar.snapshotHistoryForSwitch();
-					if (!snap.ok || !isCurrentEpoch()) return false;
-					initialHistory = snap.history;
-					if (initialHistory.length > 0) {
-						sidecar.setPendingInitialHistory?.(initialHistory);
-					}
-				}
-				const switched = deps.sidecarPool.setTabBackend(win, tabId, backend);
-				if (!switched) {
-					sidecar.setPendingInitialHistory?.([]);
-					return false;
-				}
-				if (typeof sidecar.waitForSwitchSettlement === "function") {
-					const settled = await sidecar.waitForSwitchSettlement();
-					if (!settled.ok) {
-						if (isCurrentEpoch()) {
-							if (prevAccountId && prevBackend && prevModel) {
-								deps.sidecarPool.recordTabSelection(win, tabId, {
-									accountId: prevAccountId,
-									backend: prevBackend,
-									modelId: prevModel,
-									subProvider: prevSubProvider,
-									rollback: true,
-									preserveResumeHandle: true,
-								});
-								sidecar.applyAccountSelection?.({
-									accountId: prevAccountId,
-									backend: prevBackend,
-									model: prevModel,
-									subProvider: prevSubProvider,
-									...(initialHistory.length > 0 ? { initialHistory } : {}),
-								});
-							} else {
-								deps.sidecarPool.recordTabSelection(win, tabId, {
-									accountId: null,
-									backend: prevBackend ?? null,
-									modelId: null,
-									subProvider: null,
-									rollback: true,
-								});
-								if (sidecar.accountId) sidecar.invalidateAccount?.(sidecar.accountId);
-							}
-						}
-						return false;
-					}
-				}
-				bumpCommittedSelectionVersion(tabId);
-				return true;
-			});
+			return applyTabBackend(win, payload.tabId, backend, deps.sidecarPool);
 		},
 		setSelection: (call: CoreIpcPortCall) => {
 			const caller = callerFromPort(call);

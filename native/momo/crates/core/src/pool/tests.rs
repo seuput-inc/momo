@@ -596,14 +596,15 @@ async fn reseed_preserves_tab_backend_so_reselecting_same_cli_backend_is_a_noop(
     assert_eq!(tabs[0]["backend"], claude);
 
     // Re-selecting the same CLI backend after a core reseed MUST be a strict no-op:
-    // returns true and NEVER asks main for `switchBackend` (which would reset the session).
+    // answers "unchanged" and NEVER asks main for `switchBackend` (which would reset the session).
     let noop = main
         .call(
             "setTabBackend",
             json!({"win": 1, "tab": "cli-tab", "backend": claude}),
         )
         .await;
-    assert_eq!(noop, true);
+    // R11 P2-9: A no-op answers `"unchanged"`, so main neither commits nor bumps its selection version.
+    assert_eq!(noop, "unchanged");
     assert!(
         !main
             .asked
@@ -1223,7 +1224,8 @@ async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_
             json!({"win": 1, "tab": "t-guard", "backend": codex}),
         )
         .await;
-    assert_eq!(noop, true);
+    // R11 P2-9: A no-op answers `"unchanged"`, so main neither commits nor bumps its selection version.
+    assert_eq!(noop, "unchanged");
     assert_eq!(
         main.asked
             .iter()
@@ -1877,6 +1879,114 @@ async fn codex_r8_set_tab_backend_validates_target_account_before_replacing_lane
         "R10 P1-5: empty rollback must clear accountId in pool, got: {}",
         empty_layout["tabs"][0]
     );
+}
+
+#[tokio::test]
+async fn codex_r11_failover_record_cannot_bypass_a_held_switch_reservation() {
+    // R11 P1-8: While `setTabSelection` holds `switching_backend` (Main is switching A -> B), a late
+    // failover `recordTabSelection` to another account (C) must be refused instead of overwriting the
+    // reserved entry.
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let add = |backend, label: &str, key: &str| {
+        reg.add_api(crate::accounts::AddApiRequest {
+            backend,
+            label: label.into(),
+            api_key: key.into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap()
+    };
+    let acct_a = add(
+        crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+        "Anthropic A",
+        "sk-ant-pool-test-r11-a-123456",
+    );
+    let acct_b = add(
+        crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Google),
+        "Google B",
+        "AIzaSyPoolTestGoogleR11B123456",
+    );
+    let acct_c = add(
+        crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+        "Anthropic C",
+        "sk-ant-pool-test-r11-c-123456",
+    );
+    let mut main = Main::start(json!({"accountsDir": profile.path().to_string_lossy()})).await;
+    let anthropic = json!({"kind": "direct_api", "provider": "anthropic"});
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-r11", "kind": "agent", "fresh": true,
+               "backend": anthropic, "accountId": acct_a.id, "modelId": "claude-sonnet-4-6"}),
+    )
+    .await;
+
+    // Start A -> B and stop at Main's `switchBackend` ask without answering it.
+    main.next += 1;
+    let switch_id = main.next;
+    let line = json!({"id": switch_id, "method": "hub.call", "params": {"to": main.instance,
+        "method": "setTabSelection", "params": {"win": 1, "tab": "t-r11", "accountId": acct_b.id,
+        "modelId": "gemini-2.5-pro", "now": 1_000}}})
+    .to_string()
+        + "\n";
+    main.write.write_all(line.as_bytes()).await.unwrap();
+    let ask = loop {
+        let mut line = String::new();
+        assert!(main.lines.read_line(&mut line).await.unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["event"] == "hub.out"
+            && let Some(ask) = frame["data"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["k"] == "ask" && item["q"] == "switchBackend")
+        {
+            break ask["ask"].clone();
+        }
+    };
+
+    let failover = main
+        .call(
+            "recordTabSelection",
+            json!({"win": 1, "tab": "t-r11", "accountId": acct_c.id, "backend": anthropic,
+                   "modelId": "claude-opus-4-6", "failover": true, "preserveResumeHandle": true}),
+        )
+        .await;
+    assert_eq!(
+        failover, false,
+        "failover must not commit through a held switch reservation"
+    );
+
+    main.next += 1;
+    let reply =
+        json!({"id": main.next, "method": "hub.answer", "params": {"ask": ask, "value": true}})
+            .to_string()
+            + "\n";
+    main.write.write_all(reply.as_bytes()).await.unwrap();
+    let switched = loop {
+        let mut line = String::new();
+        assert!(main.lines.read_line(&mut line).await.unwrap() > 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["id"] == switch_id {
+            break frame;
+        }
+        for item in frame["data"]["items"].as_array().into_iter().flatten() {
+            if item["k"] == "ask" {
+                let value = default_answer(item["q"].as_str().unwrap(), item);
+                main.next += 1;
+                let reply = json!({"id": main.next, "method": "hub.answer",
+                                   "params": {"ask": item["ask"], "value": value}})
+                .to_string()
+                    + "\n";
+                main.write.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    };
+    assert_eq!(switched["result"], true, "{switched}");
+    let layout = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(layout["tabs"][0]["accountId"], acct_b.id);
+    assert_eq!(layout["tabs"][0]["modelId"], "gemini-2.5-pro");
 }
 #[tokio::test]
 async fn release_tab_rejects_busy_turn_or_compaction_atomically_when_reject_if_busy_is_set() {

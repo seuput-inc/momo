@@ -228,6 +228,13 @@ fn fake_omp(mode: &str) {
                 }
                 reply(json!({}));
             }
+            "prompt"
+                if command["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("REJECT-PROMPT")) =>
+            {
+                say(&json!({ "type": "response", "id": id, "command": "prompt", "success": false, "error": "busy" }).to_string());
+            }
             "prompt" => {
                 let user = json!({ "role": "user", "content": "hi", "timestamp": 1 });
                 let assistant = json!({ "role": "assistant", "content": "ok", "timestamp": 2 });
@@ -2395,6 +2402,50 @@ async fn unbound_omp_lane_refuses_host_launch_even_when_omp_account_exists() {
             .any(|e| e.name == "sidecar.spawned" || e.name == "sidecar.resolve"),
         "unbound lane must never spawn host OMP even when an OMP account exists; saw {:?}",
         rig.names()
+    );
+
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r11_stock_omp_failed_first_prompt_keeps_initial_history() {
+    // R11 P1-3: A first prompt omp refuses must not consume the handoff: the next prompt still carries it.
+    let mut rig = Rig::new("r11-omp-handoff-retry", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["initialHistory"] = json!([
+        { "role": "user", "content": "Remember codename ORION" },
+        { "role": "assistant", "content": "Stored codename ORION." }
+    ]);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+
+    let refused = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "REJECT-PROMPT first" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused["response"]["success"], false);
+    let retried = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried["response"]["success"], true);
+
+    let log = std::fs::read_to_string(rig.dir.join("omp.log")).unwrap();
+    let retry = log
+        .lines()
+        .find(|line| line.contains("\"type\":\"prompt\"") && line.contains("What is the codename?"))
+        .expect("retried prompt logged");
+    assert!(
+        retry.contains("Remember codename ORION"),
+        "the retried first prompt must still carry the handoff, got: {retry}"
     );
 
     finish(rig).await;

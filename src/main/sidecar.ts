@@ -863,6 +863,8 @@ export class SidecarManager extends EventEmitter {
 	#noopWakeGen = 0;
 	/** `#lifecycleGen` observed when a superseded `sleep()` confirmed in the core. */
 	#sleptDuringGen = 0;
+	/** R11 P1-1: Bumped only by a genuinely newer account/backend switch (or account invalidation), never by a normal spawn. */
+	#switchEpoch = 0;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
@@ -1087,6 +1089,19 @@ export class SidecarManager extends EventEmitter {
 		if (this.#disposed) {
 			return { ok: false, error: "Tab was closed before snapshotting conversation history" };
 		}
+		// R11 P1-5: An asleep tab's conversation lives in its session: wake it on that session and read it, or refuse
+		// the switch (keeping the session) instead of reporting an empty history the switch would then discard.
+		if (this.#status === "asleep") {
+			const woke = await this.wake();
+			if (!woke) return { ok: false, error: "Could not wake the tab to read its conversation before switching" };
+			const ready = await this.waitForSwitchSettlement(timeoutMs * 3);
+			if (!ready.ok) {
+				return {
+					ok: false,
+					error: ready.error ?? "Could not wake the tab to read its conversation before switching",
+				};
+			}
+		}
 		if (this.#status !== "ready" || !this.#rpcClient) {
 			return { ok: true, history: [] };
 		}
@@ -1094,7 +1109,9 @@ export class SidecarManager extends EventEmitter {
 		const TIMEOUT = Symbol("snapshot_timeout");
 		try {
 			const response = await Promise.race([
-				client.command({ type: "get_transcript" }),
+				// R11 P1-2/P1-4: `get_messages` reaches Core on every host (no local session-file read): WSL's allow-list
+				// permits it, and an OMP lane answers with the handoff it has not delivered yet before its first prompt.
+				client.command({ type: "get_messages" }),
 				new Promise<typeof TIMEOUT>(resolve => setTimeout(() => resolve(TIMEOUT), timeoutMs)),
 			]);
 			if (response === TIMEOUT) {
@@ -1165,7 +1182,7 @@ export class SidecarManager extends EventEmitter {
 				error: this.#statusDetail.message ?? `Replacement runtime failed (${this.#status})`,
 			});
 		}
-		const targetGen = this.#lifecycleGen;
+		const targetEpoch = this.#switchEpoch;
 		return new Promise(resolve => {
 			let done = false;
 			const finish = (outcome: { ok: boolean; error?: string }) => {
@@ -1180,7 +1197,7 @@ export class SidecarManager extends EventEmitter {
 					finish({ ok: false, error: "Tab was closed while switching" });
 					return;
 				}
-				if (this.#lifecycleGen !== targetGen) {
+				if (this.#switchEpoch !== targetEpoch) {
 					finish({ ok: false, error: "Tab switch was superseded" });
 					return;
 				}
@@ -1207,6 +1224,7 @@ export class SidecarManager extends EventEmitter {
 	 */
 	invalidateAccount(accountId: string): boolean {
 		if (this.#disposed || this.#accountId !== accountId) return false;
+		this.#switchEpoch += 1;
 		this.#accountId = undefined;
 		this.#subProvider = null;
 		this.#accountEnv = undefined;
@@ -1227,6 +1245,7 @@ export class SidecarManager extends EventEmitter {
 
 	switchBackend(backend: IpcAgentBackendId, opts?: { preserveSession?: boolean; preserveAccount?: boolean }): void {
 		if (this.#disposed) return;
+		this.#switchEpoch += 1;
 		const prevBackend = this.#options.backend ?? { kind: "omp" as const };
 		const backendChanged =
 			prevBackend.kind !== backend.kind ||
@@ -2583,6 +2602,12 @@ export class SidecarManager extends EventEmitter {
 			cwd: this.#options.cwd,
 			...(this.#accountId ? { accountId: this.#accountId } : {}),
 			...(this.#options.itemWorkerTab ? { tabId: this.#options.itemWorkerTab } : {}),
+			currentSelection: () => ({
+				accountId: this.accountId,
+				backend: this.backend,
+				model: this.model,
+				subProvider: this.subProvider ?? null,
+			}),
 			applyAccountSelection: selection => this.applyAccountSelection(selection),
 			snapshotHistoryForSwitch: timeoutMs => this.snapshotHistoryForSwitch(timeoutMs),
 			waitForSwitchSettlement: timeoutMs => this.waitForSwitchSettlement(timeoutMs),
