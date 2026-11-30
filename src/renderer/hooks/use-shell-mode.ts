@@ -172,9 +172,10 @@ export function useCompactShell(): boolean {
 }
 
 /**
- * Whether the session list lives in a drawer: the phone and a narrow portrait tablet. A portrait tablet from
- * 800 px (iPad Air and Pro) docks it as a second pane (two panes, list and transcript), so the page never
- * waits behind a menu button while there is room.
+ * Whether the session list lives in a drawer: the phone and a narrow portrait tablet (shell-queries.ts
+ * `TABLET_DRAWER_QUERY`). A portrait tablet from 800 px, from 860 px under a finger (the rail, both sides at their
+ * touch minimums and the session's 320 px), docks it beside the sessions, so the page never waits behind a menu
+ * button while there is room; a touch iPad Pro 11 in portrait (834 px) keeps the drawer.
  */
 export function drawerModeNow(): boolean {
 	return isDrawerMode(currentShellMode()) && !snapshot().listDocked;

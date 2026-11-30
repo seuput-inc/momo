@@ -866,6 +866,14 @@ mod tests {
             (g.rail_px + g.sidebar_width.max - 1.0, 36.0)
         );
         assert_eq!(find(&scene.shapes, Fill::TitleBar)[0].w, 1400.0);
+        // window-before-paint.e2e.ts's window (1400 DIP, the list's 320): the main pane starts past the rail, at 360,
+        // the list's border its last pixel before it.
+        let e2e = layout(&g, 1400.0, 900.0, Some(320.0));
+        assert_eq!(find(&e2e.shapes, Fill::Surface)[0].w, g.rail_px + 320.0);
+        assert_eq!(
+            find(&e2e.shapes, Fill::Border)[2].x,
+            g.rail_px + 320.0 - 1.0
+        );
         // An 800 DIP window with a saved 500: the list leaves the session its 320 beside the rail, as the page does.
         let fitted = layout(&g, 800.0, 900.0, Some(500.0));
         assert_eq!(g.session_min_px, 320.0);

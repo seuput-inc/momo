@@ -196,18 +196,20 @@ describe("controls close enough to take each other's taps", () => {
 		);
 	});
 
-	it("gives each 28 px rail button a 36 px reach across, the rail's own 40 px, and down its 10 px gaps", () => {
+	it("gives each 28 px rail button the rail's whole 40 px across and a 36 px reach down its 10 px gaps", () => {
 		const sidebar = read("./sidebar.css");
-		const group = sidebar.slice(
-			sidebar.indexOf(".omp-app-rail-group {"),
-			sidebar.indexOf("}", sidebar.indexOf(".omp-app-rail-group {")),
-		);
-		const gapX = Number(/--hit-gap-x:\s*(\d+)px/.exec(group)?.[1]);
+		const block = (selector: string) =>
+			sidebar.slice(sidebar.indexOf(`${selector} {`), sidebar.indexOf("}", sidebar.indexOf(`${selector} {`)));
+		const group = block(".omp-app-rail-group");
+		// No bound across: the 44 px reach, cut by the toolbar at the rail's edges (e2e/sidebar-nav-grid.e2e.ts hit-tests it).
+		expect(group).not.toMatch(/--hit-gap-x/);
 		const gapY = Number(/--hit-gap-y:\s*(\d+)px/.exec(group)?.[1]);
-		expect(28 + gapX).toBeGreaterThanOrEqual(36);
-		expect(28 + gapX).toBeLessThanOrEqual(40);
 		expect(28 + gapY).toBeGreaterThanOrEqual(36);
-		expect(sidebar).toMatch(/\.omp-app-rail \{[^}]*--omp-rail-w: 40px/);
+		const rail = block(".omp-app-rail");
+		expect(rail).toMatch(/--omp-rail-w: 40px/);
+		// The rail's edge is drawn inside its width: a border would take the toolbar's, and so the reach's, last pixel.
+		expect(rail).not.toMatch(/border(-right)?:/);
+		expect(rail).toMatch(/box-shadow: inset/);
 	});
 
 	it("bounds a segmented tab bar to its 2 px gap, which Tabs marks", () => {

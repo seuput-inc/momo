@@ -11,6 +11,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitForPlacement } from "../../../shared/split-layout";
+import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { I18nProvider } from "../../lib/i18n";
 import { rememberRead, resetLastReadForTest } from "../../lib/last-read";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -52,12 +53,16 @@ Object.defineProperty(window, "matchMedia", {
 	configurable: true,
 	value: (query: string) => {
 		const width = (window as unknown as { innerWidth: number }).innerWidth;
-		const max = /max-width:\s*(\d+)px/.exec(query);
-		const min = /min-width:\s*(\d+)px/.exec(query);
-		const matches =
-			(max === null || width <= Number(max[1])) &&
-			(min === null || width >= Number(min[1])) &&
-			!/pointer|height/.test(query);
+		// A query list matches when one of its queries does; a mouse window of any height answers each.
+		const matches = query.split(",").some(part => {
+			const max = /max-width:\s*(\d+)px/.exec(part);
+			const min = /min-width:\s*(\d+)px/.exec(part);
+			return (
+				(max === null || width <= Number(max[1])) &&
+				(min === null || width >= Number(min[1])) &&
+				!/pointer|height/.test(part)
+			);
+		});
 		return { matches, media: query, addEventListener: () => {}, removeEventListener: () => {} };
 	},
 });
@@ -476,7 +481,10 @@ describe("PanelContainer", () => {
 		});
 
 		it("draws its column and header in the tap's frame while the list's chunk is still coming (a drawer tablet)", async () => {
-			// The column's rule rides in the list's chunk, which a drawer page loads late: hold it back.
+			// A paired web page in a drawer layout (a portrait tablet under 800 px, no rail): the column's code rides in the
+			// list's chunk, which such a page loads late. Hold it back.
+			document.documentElement.dataset.platform = "web";
+			resetShellModeForTests();
 			rememberRead(undefined, "panel-width", 400, false);
 			dock.held = true;
 			try {
@@ -491,10 +499,15 @@ describe("PanelContainer", () => {
 				expect(pending?.querySelector(".omp-panel-topbar [data-panel-close]")).not.toBeNull();
 			} finally {
 				dock.held = false;
+				delete document.documentElement.dataset.platform;
+				resetShellModeForTests();
 			}
 		});
 
 		it("keeps the same column, header and focus when the list's chunk lands under an open panel", async () => {
+			// A drawer web page: no rail beside the column, which then keeps the width it was tapped at.
+			document.documentElement.dataset.platform = "web";
+			resetShellModeForTests();
 			rememberRead(undefined, "panel-width", 400, false);
 			dock.held = true;
 			Object.defineProperty(window, "innerWidth", { configurable: true, value: 750 });
@@ -517,6 +530,8 @@ describe("PanelContainer", () => {
 			expect(document.querySelector("aside.omp-inspector")).toBe(column);
 			expect(document.querySelector("[data-panel-close]")).toBe(close);
 			expect(aside()?.style.width).toBe("400px");
+			delete document.documentElement.dataset.platform;
+			resetShellModeForTests();
 		});
 
 		it("gives the focus back when it closes with no exit before the list's chunk is here (reduced motion)", async () => {

@@ -617,7 +617,9 @@ html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
 	width: var(--omp-rail-w);
 	height: 100%;
 	min-height: 0;
-	border-right: var(--sc-hairline) solid var(--sc-divider);
+	/* Its edge is drawn inside its 40 px rather than as a border, so the toolbar and its buttons' touch reach have the
+	   whole width (a border took the last pixel from them). */
+	box-shadow: inset calc(-1 * var(--sc-hairline)) 0 var(--sc-divider);
 	background: var(--sc-surface-1);
 	-webkit-user-select: none;
 	user-select: none;
@@ -639,9 +641,8 @@ html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
 	flex-direction: column;
 	align-items: center;
 	gap: 10px;
-	/* Under a finger a 28 px button reaches 38 down the 10 px gap and the rail's whole 40 px across (6 px each side,
-	   the room the rail leaves it): the tablet's 36 px target (settings-layout-look › 36 px through spacing). */
-	--hit-gap-x: 12px;
+	/* Under a finger a 28 px button reaches 38 down the 10 px gap (the tablet's 36 px target, settings-layout-look › 36 px
+	   through spacing) and across the rail's whole 40 px: its 44 px reach, cut at the toolbar's edges. */
 	--hit-gap-y: 10px;
 }
 

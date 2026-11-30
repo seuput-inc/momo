@@ -3,7 +3,8 @@
  * a window docks the list beside the rail (panels-sidebar.md › The left side: rail and list) and the pages are the
  * rail's icons, each named in its tooltip, the list holding no cells; a drawer (a phone, a narrow portrait tablet) has
  * no rail and keeps the two-column grid, where an odd count leaves its last cell at a column's width and a phone's
- * cells are 44 px.
+ * cells are 44 px. Under a finger each rail button takes the rail's whole width, and the keyboard focus in a list keeps
+ * its item (or goes to the toggle) across the touch tablet's 860 px switch between the docked list and the drawer.
  * `OMP_GUI_SIDEBAR_NAV_SHOTS=<dir>` writes all captures there. The Korean before/after case otherwise writes to test-results.
  */
 import * as fs from "node:fs/promises";
@@ -12,7 +13,7 @@ import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { RAIL_PX } from "../src/shared/boot-shell-geometry";
-import { reassertTouch } from "./fixture/touch-emulation";
+import { expectTouchInput, reassertTouch } from "./fixture/touch-emulation";
 import { animationsDone } from "./harness";
 
 const SHOTS = process.env.OMP_GUI_SIDEBAR_NAV_SHOTS;
@@ -254,3 +255,69 @@ for (const lang of ["en", "ko"] as const)
 		}
 		await page.context().close();
 	});
+
+/** A portrait touch tablet `width` wide: from 860 px it docks the list beside the rail (shell-queries.ts). */
+async function openTouchTablet(width: number): Promise<Page> {
+	if (!browser) throw new Error("no browser");
+	const context = await browser.newContext({ ...devices["iPad Pro 11"], viewport: { width, height: 1180 } });
+	const page = await context.newPage();
+	await page.goto(`${origin}/harness.html?theme=light&lang=en&host=1&nav=all`);
+	await reassertTouch(page);
+	await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
+	await expectTouchInput(page);
+	return page;
+}
+
+test("under a finger each rail button takes the rail's whole 40 px across (an 860 px touch tablet)", async () => {
+	const page = await openTouchTablet(860);
+	await expect(page.locator("[data-app-rail]")).toBeVisible();
+	// Every CSS pixel across the rail at each button's middle row is that button (its touch reach), none the toolbar's
+	// gap or the rail's edge; the list's first pixel stays the list's.
+	const misses = await page.locator("[data-app-rail] .omp-app-rail-slot > button").evaluateAll((buttons, railPx) => {
+		const left = document.querySelector("[data-app-rail]")?.getBoundingClientRect().left ?? 0;
+		return buttons.flatMap(button => {
+			const box = button.getBoundingClientRect();
+			const y = box.top + box.height / 2;
+			const missed: number[] = [];
+			for (let x = 0; x <= railPx; x++) {
+				const hit = document.elementFromPoint(left + x, y);
+				if ((hit !== null && button.contains(hit)) !== x < railPx) missed.push(x);
+			}
+			return missed.length > 0 ? [{ id: button.getAttribute("data-app-rail-item") ?? "help", missed }] : [];
+		});
+	}, RAIL_PX);
+	expect(misses).toEqual([]);
+	await page.context().close();
+});
+
+test("the focus keeps its item across the 860 px switch between the docked list and the drawer, both ways", async () => {
+	const page = await openTouchTablet(860);
+	const focused = (selector: string) => page.evaluate(sel => document.activeElement?.matches(sel) ?? false, selector);
+	const resize = (width: number) => page.setViewportSize({ width, height: 1180 });
+	// The docked list's search button, then 859 px: the list goes into the closed drawer, the focus to its ☰.
+	await page.locator(".omp-session-sidebar [data-command-center-entry]").focus();
+	await resize(859);
+	await expect(page.locator("[data-app-rail]")).toHaveCount(0);
+	await expect.poll(() => focused('button[aria-label="Open menu"]')).toBe(true);
+	// Open the drawer, the same button in it, back to 860: the docked list's button has it.
+	await page.keyboard.press("Enter");
+	const inDrawer = page.locator("[data-drawer] [data-command-center-entry]");
+	await expect(inDrawer).toBeVisible();
+	await inDrawer.focus();
+	await resize(860);
+	await expect(page.locator("[data-drawer]")).toHaveCount(0);
+	await expect.poll(() => focused(".omp-session-sidebar [data-command-center-entry]")).toBe(true);
+	// A session row the same way: its own row in the list that takes the place of the other.
+	const row = page.locator(".omp-session-sidebar [data-roving-item]").first();
+	const key = await row.getAttribute("data-roving-item");
+	await row.focus();
+	await resize(859);
+	await expect.poll(() => focused('button[aria-label="Open menu"]')).toBe(true);
+	await page.keyboard.press("Enter");
+	const drawerRow = page.locator(`[data-drawer] [data-roving-item="${key}"]`);
+	await expect(drawerRow).toBeVisible();
+	await drawerRow.focus();
+	await resize(860);
+	await expect.poll(() => focused(`.omp-session-sidebar [data-roving-item="${key}"]`)).toBe(true);
+	await page.context().close();
+});

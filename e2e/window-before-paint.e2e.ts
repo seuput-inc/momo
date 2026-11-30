@@ -96,14 +96,17 @@ test("a window whose page paints late shows before it, and the late paint is mea
 			const scheme = boot?.dark ? "dark" : "light";
 			const colours = { bg: windowBackground[scheme], ...windowBackground.bootShell[scheme] };
 			const middle = (height ?? 0) / scale / 2;
-			for (const x of [SIDEBAR_WIDTH - 1, SIDEBAR_WIDTH, SIDEBAR_WIDTH + 24]) {
+			// The main pane starts past the rail and the list (the 1400 DIP default window leaves the list its 320).
+			const mainX = RAIL_PX + SIDEBAR_WIDTH;
+			for (const x of [mainX - 1, mainX, mainX + 24]) {
 				expect(at(x, 12), `the title bar at ${x}`).toBe(colours.surface.toLowerCase());
 				expect(at(x, 35), `the title bar's bottom edge at ${x}`).toBe(colours.border.toLowerCase());
 			}
-			expect(at(SIDEBAR_WIDTH + 24, middle), "the main pane").toBe(colours.bg.toLowerCase());
+			expect(at(mainX, middle), "the main pane's first column").toBe(colours.bg.toLowerCase());
+			expect(at(mainX + 24, middle), "the main pane").toBe(colours.bg.toLowerCase());
 			// The rail's column, then the list: each ends in its border, both in the one band (boot_paint.rs).
 			expect(at(RAIL_PX - 1, middle), "the rail's border").toBe(colours.border.toLowerCase());
-			expect(at(RAIL_PX + SIDEBAR_WIDTH - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
+			expect(at(mainX - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
 			// Under the Mica backdrop the band is its surface colour over the backdrop, as the page draws it.
 			const list = RAIL_PX + SIDEBAR_WIDTH / 2;
 			if (boot?.mica) expect(at(list, middle), "the tinted band").not.toBe(colours.bg.toLowerCase());

@@ -16,6 +16,7 @@ import { actionKbd, ariaKeyShortcut } from "../../../lib/keymap";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
 import { anchorFromEvent, ContextMenu, type ContextMenuAnchor, IconButton, MenuButton } from "../../common";
+import { useListFocusHandoff } from "./list-focus-handoff";
 import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows } from "./SidebarNav";
 import { SidebarCustomizeHost } from "./sidebar-customize";
 import { useHelpItems } from "./sidebar-help";
@@ -43,6 +44,8 @@ export function SidebarRail() {
 	const helpItems = useHelpItems();
 	const active = railActiveItem({ destination, settingsTab });
 	const toolbar = useRef<HTMLDivElement>(null);
+	// The focus across a switch to the drawer and back (list-focus-handoff.ts): its pages are the drawer's nav cells.
+	useListFocusHandoff(toolbar);
 	const [lastFocused, setLastFocused] = useState<RailItemId | null>(null);
 	const [menu, setMenu] = useState<{ row: SidebarNavRow; anchor: ContextMenuAnchor } | null>(null);
 	const badgeId = useId();

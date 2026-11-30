@@ -182,6 +182,7 @@ import { SidebarNav } from "./SidebarNav";
 // The rail beside the list is part of the list's chunk (sidebar-chunk.ts): never on a phone's first screen.
 export { SidebarRail } from "./SidebarRail";
 
+import { useListFocusHandoff } from "./list-focus-handoff";
 import { SidebarOptions } from "./SidebarOptions";
 import { PinMenu, type PinMenuState, pinMenuHandlers } from "./SidebarPinsSheet";
 import { isProjectSectionFold, projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
@@ -393,6 +394,9 @@ function focusRovingItem(item: HTMLElement) {
 export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome?: boolean; rail?: boolean } = {}) {
 	const tabRpc = useTabRpc();
 	const t = useT();
+	// The focus across a switch between this list and the drawer's (list-focus-handoff.ts).
+	const listRoot = useRef<HTMLElement>(null);
+	useListFocusHandoff(listRoot);
 	const keymapOverrides = useUiStore(state => state.keymapOverrides);
 	// Hiding the Bots nav row from this device's sidebar hides the Bots section too (Settings › Bots shows it again):
 	// then a bot's chats list under its folder as any project's.
@@ -2909,6 +2913,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			<aside
 				aria-label={t("sidebar.label")}
 				id={SESSION_LIST_ID}
+				ref={listRoot}
 				className="omp-session-sidebar relative flex h-full min-h-0 shrink-0 flex-col border-r border-(--sc-divider) bg-(--sc-surface-1)"
 				style={{ width: listShown }}
 			>
