@@ -1037,6 +1037,37 @@ describe("MessageBubble long prompts", () => {
 	});
 });
 
+describe("MessageBubble long prompts and find (round 4 P2-6)", () => {
+	it("says the fold is open while Find opened it, and folds it back on Show less", async () => {
+		const { setFindQuery } = await import("./viewport/find-query");
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		const root = createRoot(container);
+		const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n");
+		try {
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<MessageBubble message={{ role: "user", content: long, timestamp: 79 }} />
+					</I18nProvider>,
+				);
+			});
+			await act(async () => setFindQuery(null, "line 11"));
+			expect(container.querySelector("[data-prompt-folded]")).toBeNull();
+			const toggle = container.querySelector<HTMLButtonElement>("[data-prompt-fold-toggle]");
+			expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+			expect(toggle?.textContent).toBe("Show less");
+			await act(async () => toggle?.dispatchEvent(new Event("click", { bubbles: true })));
+			expect(container.querySelector("[data-prompt-folded]")).not.toBeNull();
+			expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+		} finally {
+			setFindQuery(null, "");
+			await act(async () => root.unmount());
+			container.remove();
+		}
+	});
+});
+
 describe("MessageBubble attached images", () => {
 	it("draws attached bytes and shows a collected blob or empty data as a chip, never a broken data URL", () => {
 		const html = renderToStaticMarkup(

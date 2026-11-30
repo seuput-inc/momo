@@ -1,6 +1,6 @@
 import { Archive, FileText, GitBranch, MoreHorizontal, Quote, Terminal } from "lucide-react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { MAIL_CUSTOM_TYPE } from "../../../../resources/gui-bridge/agent-control-contracts";
 import { readClaudeApiRoute } from "../../../../resources/gui-bridge/claude-api-route-core";
 import { A2UI_TOOL } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
@@ -272,9 +272,15 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 	const [fits, setFits] = useState(false);
 	const clipRef = useRef<HTMLDivElement>(null);
 	const clipId = useId();
-	// The Find bar's match inside the fold opens it while the bar looks for it (Orca's find query).
+	// The Find bar's match inside the fold opens it while the bar looks for it (Orca's find query), until the reader
+	// folds it again; the toggle says what is drawn either way.
 	const found = useFindMatches(text);
-	const folded = long && !fits && !open && !found;
+	const [refolded, setRefolded] = useState(false);
+	useEffect(() => {
+		if (!found) setRefolded(false);
+	}, [found]);
+	const openedByFind = found && !refolded;
+	const folded = long && !fits && !open && !openedByFind;
 	useLayoutEffect(() => {
 		const clip = clipRef.current;
 		// Unmeasured (no layout yet) keeps the fold.
@@ -290,17 +296,22 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 				<div className="mt-1 -mb-1 flex justify-end">
 					<Button
 						aria-controls={clipId}
-						aria-expanded={open}
+						aria-expanded={!folded}
 						data-prompt-fold-toggle
 						onClick={() => {
-							if (open) unfoldedPrompts.delete(foldKey);
-							else unfoldedPrompts.add(foldKey);
-							setOpen(!open);
+							if (folded) {
+								unfoldedPrompts.add(foldKey);
+								setOpen(true);
+								return;
+							}
+							unfoldedPrompts.delete(foldKey);
+							setOpen(false);
+							if (openedByFind) setRefolded(true);
 						}}
 						size="sm"
 						variant="ghost"
 					>
-						{open ? t("chat.prompt.showLess") : t("chat.prompt.showFull")}
+						{folded ? t("chat.prompt.showFull") : t("chat.prompt.showLess")}
 					</Button>
 				</div>
 			)}
