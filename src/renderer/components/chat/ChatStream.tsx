@@ -50,6 +50,7 @@ import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { BrandMark, Button, Card, Collapse, DisclosureButton, Kbd, SettingInfo, Skeleton, Spinner } from "../common";
+import { createGalleryRows, GalleryRowsContext } from "../common/gallery-rows";
 import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot";
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
@@ -332,6 +333,9 @@ function SessionTranscript() {
 
 	const parentRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
+	// The rows a picture viewer opened over the transcript checks its pictures against (common/gallery-rows.ts).
+	const [galleryRows] = useState(createGalleryRows);
+	useLayoutEffect(() => galleryRows.set(rowKeys), [galleryRows, rowKeys]);
 	const conversationAnchors = useMemo(() => buildConversationAnchors(rows, rowKeys), [rows, rowKeys]);
 	const tailRowKey = rowKeys.at(-1);
 	const activeConversationIndex = useMemo(
@@ -1130,237 +1134,239 @@ function SessionTranscript() {
 	// no separate fetch here (that would double-download the transcript).
 
 	return (
-		<div className="omp-transcript-editorial relative min-h-0 flex-1 bg-transparent">
-			<TurnEndAnnouncer />
-			{botChat && tabId ? (
-				<Suspense fallback={null}>
-					<SlackThreadBar tabId={tabId} />
-				</Suspense>
-			) : null}
-			<div
-				ref={parentRef}
-				aria-label={t("chat.transcript.label")}
-				onScroll={handleScroll}
-				onWheel={handleWheel}
-				onTouchMove={releaseTailPin}
-				onTouchEnd={endScrollGesture}
-				onPointerDown={handleScrollPointerDown}
-				onPointerUp={endScrollGesture}
-				onPointerCancel={endScrollGesture}
-				onKeyDown={handleScrollKeyDown}
-				{...pointerFocusMark}
-				tabIndex={0}
-				className="omp-transcript-scroll h-full overflow-y-auto overscroll-contain"
-			>
-				<TranscriptHistoryStatus
-					error={pageError}
-					loading={isLoadingPage}
-					// With nothing loaded the failed read was the transcript's first: read it again, not an older page.
-					onRetry={() => void (rows.length === 0 && tabId ? hydrateTabSession(tabId) : requestOlder())}
-					updating={restoredAt !== null || switchPending !== null}
-				/>
-				{status === "starting" && !firstRunOpen && rows.length === 0 && !switchPending && knownSession && (
-					<TranscriptSkeleton />
-				)}
-				{/* An open first-run step stays up while omp starts (right after machine setup installed it): its
-				    providers fill in when the session is ready. */}
-				{(status !== "starting" || firstRunOpen) &&
-					rows.length === 0 &&
-					!isStreaming &&
-					!switchPending &&
-					firstRunActive && <FirstRunSetupSlot />}
-				{(status !== "starting" || (!knownSession && !firstRunOpen)) &&
-					rows.length === 0 &&
-					!isStreaming &&
-					!switchPending &&
-					!(pageError && knownSession) &&
-					!firstRunActive && (
-						// `safe`: taller than a short pane, plain centring spilled
-						// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.
-						<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe pb-20">
-							{/* Orca's empty chat (`NativeChatEmptyState`): a mark in a circle, a small title and a quiet line under
-							    it, centred; Momo's own mark and words, and its starters below. */}
-							<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
-								<div className="omp-empty-logo flex size-12 items-center justify-center rounded-full bg-(--sc-surface-2) text-(--sc-text)">
-									<BrandMark size={24} />
-								</div>
-								<h1 className="text-sc-md font-medium text-(--sc-text)">
-									{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
-								</h1>
-								<p className="max-w-sm text-balance text-sc-xs text-(--sc-text-subtle)">
-									{isChat ? t("chat.empty.subtitle.chat") : t("chat.empty.subtitle")}
-								</p>
-							</div>
-							{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
-							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
-							<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
-								{starters.map(({ icon: Icon, title, prompt }) => (
-									<Card
-										as="button"
-										key={title}
-										onClick={() =>
-											window.dispatchEvent(
-												new CustomEvent("omp:fill-composer", { detail: { text: prompt, tabId } }),
-											)
-										}
-										className="omp-starter-card group"
-										padding="md"
-										radius="lg"
-									>
-										<span className="omp-starter-icon">
-											<Icon aria-hidden className="size-(--sc-icon-sm)" />
-										</span>
-										<span className="min-w-0">
-											<span className="block text-sc-md font-medium text-(--sc-text)">{title}</span>
-											<span className="omp-starter-description mt-0.5 line-clamp-2 text-sc-sm text-(--sc-text-muted)">
-												{prompt}
-											</span>
-										</span>
-									</Card>
-								))}
-							</div>
-						</div>
-					)}
+		<GalleryRowsContext.Provider value={galleryRows}>
+			<div className="omp-transcript-editorial relative min-h-0 flex-1 bg-transparent">
+				<TurnEndAnnouncer />
+				{botChat && tabId ? (
+					<Suspense fallback={null}>
+						<SlackThreadBar tabId={tabId} />
+					</Suspense>
+				) : null}
 				<div
-					ref={canvasRef}
-					className="omp-transcript-canvas"
-					style={{ height: totalSize, position: "relative", width: "100%" }}
+					ref={parentRef}
+					aria-label={t("chat.transcript.label")}
+					onScroll={handleScroll}
+					onWheel={handleWheel}
+					onTouchMove={releaseTailPin}
+					onTouchEnd={endScrollGesture}
+					onPointerDown={handleScrollPointerDown}
+					onPointerUp={endScrollGesture}
+					onPointerCancel={endScrollGesture}
+					onKeyDown={handleScrollKeyDown}
+					{...pointerFocusMark}
+					tabIndex={0}
+					className="omp-transcript-scroll h-full overflow-y-auto overscroll-contain"
 				>
-					{/* The rows' containing block keeps one size: the canvas height changes with every
+					<TranscriptHistoryStatus
+						error={pageError}
+						loading={isLoadingPage}
+						// With nothing loaded the failed read was the transcript's first: read it again, not an older page.
+						onRetry={() => void (rows.length === 0 && tabId ? hydrateTabSession(tabId) : requestOlder())}
+						updating={restoredAt !== null || switchPending !== null}
+					/>
+					{status === "starting" && !firstRunOpen && rows.length === 0 && !switchPending && knownSession && (
+						<TranscriptSkeleton />
+					)}
+					{/* An open first-run step stays up while omp starts (right after machine setup installed it): its
+				    providers fill in when the session is ready. */}
+					{(status !== "starting" || firstRunOpen) &&
+						rows.length === 0 &&
+						!isStreaming &&
+						!switchPending &&
+						firstRunActive && <FirstRunSetupSlot />}
+					{(status !== "starting" || (!knownSession && !firstRunOpen)) &&
+						rows.length === 0 &&
+						!isStreaming &&
+						!switchPending &&
+						!(pageError && knownSession) &&
+						!firstRunActive && (
+							// `safe`: taller than a short pane, plain centring spilled
+							// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.
+							<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe pb-20">
+								{/* Orca's empty chat (`NativeChatEmptyState`): a mark in a circle, a small title and a quiet line under
+							    it, centred; Momo's own mark and words, and its starters below. */}
+								<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
+									<div className="omp-empty-logo flex size-12 items-center justify-center rounded-full bg-(--sc-surface-2) text-(--sc-text)">
+										<BrandMark size={24} />
+									</div>
+									<h1 className="text-sc-md font-medium text-(--sc-text)">
+										{isChat ? t("chat.empty.title.chat") : t("chat.empty.title")}
+									</h1>
+									<p className="max-w-sm text-balance text-sc-xs text-(--sc-text-subtle)">
+										{isChat ? t("chat.empty.subtitle.chat") : t("chat.empty.subtitle")}
+									</p>
+								</div>
+								{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
+							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
+								<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
+									{starters.map(({ icon: Icon, title, prompt }) => (
+										<Card
+											as="button"
+											key={title}
+											onClick={() =>
+												window.dispatchEvent(
+													new CustomEvent("omp:fill-composer", { detail: { text: prompt, tabId } }),
+												)
+											}
+											className="omp-starter-card group"
+											padding="md"
+											radius="lg"
+										>
+											<span className="omp-starter-icon">
+												<Icon aria-hidden className="size-(--sc-icon-sm)" />
+											</span>
+											<span className="min-w-0">
+												<span className="block text-sc-md font-medium text-(--sc-text)">{title}</span>
+												<span className="omp-starter-description mt-0.5 line-clamp-2 text-sc-sm text-(--sc-text-muted)">
+													{prompt}
+												</span>
+											</span>
+										</Card>
+									))}
+								</div>
+							</div>
+						)}
+					<div
+						ref={canvasRef}
+						className="omp-transcript-canvas"
+						style={{ height: totalSize, position: "relative", width: "100%" }}
+					>
+						{/* The rows' containing block keeps one size: the canvas height changes with every
 					    measurement and page, and as the rows' containing block it laid every mounted
 					    row out again each time. */}
-					<div
-						className="omp-transcript-rows"
-						style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
-					>
-						{virtualItems.map(item => {
-							const row = rows[item.index];
-							if (!row) return null;
-							const rowKey = rowKeys[item.index] ?? String(item.key);
-							return (
-								<div
-									key={item.key}
-									data-index={item.index}
-									data-row-key={rowKey}
-									data-transcript-kind={row.kind}
-									ref={virtualizer.measureElement}
-									style={{
-										position: "absolute",
-										top: 0,
-										left: 0,
-										width: "100%",
-										transform: `translateY(${item.start}px)`,
-									}}
-								>
-									<div className="omp-transcript-row w-full">
-										{rowKey === newRowKey && (
-											<div
-												aria-label={t("chat.newSince")}
-												className="omp-transcript-new"
-												data-transcript-new
-												role="separator"
-											>
-												<span aria-hidden className="omp-transcript-new-pill">
-													<span className="omp-transcript-new-dot" />
-													{t("chat.newSince")}
-												</span>
-											</div>
-										)}
-										{row.kind === "message" ? (
-											<>
-												<MessageBubble
-													clockRepeats={repeatedClocks.has(row)}
-													latestResponse={row === latestResponse}
-													message={row.message}
-													reaction={row.reaction}
-													runningIndicator="dot"
+						<div
+							className="omp-transcript-rows"
+							style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
+						>
+							{virtualItems.map(item => {
+								const row = rows[item.index];
+								if (!row) return null;
+								const rowKey = rowKeys[item.index] ?? String(item.key);
+								return (
+									<div
+										key={item.key}
+										data-index={item.index}
+										data-row-key={rowKey}
+										data-transcript-kind={row.kind}
+										ref={virtualizer.measureElement}
+										style={{
+											position: "absolute",
+											top: 0,
+											left: 0,
+											width: "100%",
+											transform: `translateY(${item.start}px)`,
+										}}
+									>
+										<div className="omp-transcript-row w-full">
+											{rowKey === newRowKey && (
+												<div
+													aria-label={t("chat.newSince")}
+													className="omp-transcript-new"
+													data-transcript-new
+													role="separator"
+												>
+													<span aria-hidden className="omp-transcript-new-pill">
+														<span className="omp-transcript-new-dot" />
+														{t("chat.newSince")}
+													</span>
+												</div>
+											)}
+											{row.kind === "message" ? (
+												<>
+													<MessageBubble
+														clockRepeats={repeatedClocks.has(row)}
+														latestResponse={row === latestResponse}
+														message={row.message}
+														reaction={row.reaction}
+														runningIndicator="dot"
+													/>
+													{row.repeats && <FoldedReminders repeats={row.repeats} />}
+												</>
+											) : row.kind === "readGroup" ? (
+												<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
+											) : row.kind === "process" ? (
+												<ProcessGroup
+													expanded={expandedProcessKeys.has(rowKey)}
+													live={item.index === tailRowIndex}
+													onExpandedChange={updateProcessExpanded}
+													reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
+													row={row}
+													rowKey={rowKey}
+													superseded={item.index < currentWorkRow}
+													turn={turnOfRow.get(row)?.turn}
+													endsTurn={turnOfRow.get(row)?.last ?? true}
 												/>
-												{row.repeats && <FoldedReminders repeats={row.repeats} />}
-											</>
-										) : row.kind === "readGroup" ? (
-											<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
-										) : row.kind === "process" ? (
-											<ProcessGroup
-												expanded={expandedProcessKeys.has(rowKey)}
-												live={item.index === tailRowIndex}
-												onExpandedChange={updateProcessExpanded}
-												reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
-												row={row}
-												rowKey={rowKey}
-												superseded={item.index < currentWorkRow}
-												turn={turnOfRow.get(row)?.turn}
-												endsTurn={turnOfRow.get(row)?.last ?? true}
-											/>
-										) : row.kind === "streaming" && transcriptDetail === "compact" && !liveTail ? (
-											// The in-flight reply's work renders through the same component and
-											// frame, under the same row key, as the process row it finalizes into:
-											// the card keeps its React identity across message_end.
-											<ProcessGroup
-												answerFirst={answerFirst}
-												expanded={expandedProcessKeys.has(rowKey)}
-												live
-												onExpandedChange={updateProcessExpanded}
-												reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
-												row={STREAMING_WORK_ROW}
-												rowKey={rowKey}
-												streaming
-											/>
-										) : row.kind === "streaming" ? (
-											<StreamingRows />
-										) : row.kind === "todoSnapshot" ? (
-											<TodoSnapshotCard entry={row.entry} />
-										) : row.kind === "expander" ? (
-											<HistoryExpander
-												count={row.count}
-												onOpen={() => setPreCompactionOpen(true)}
-												scroller={parentRef}
-											/>
-										) : (
-											<>
-												<TurnStatusRow attached={liveTail} />
-												{isStreaming ? null : (
-													<ChildrenAtWork className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" />
-												)}
-											</>
-										)}
+											) : row.kind === "streaming" && transcriptDetail === "compact" && !liveTail ? (
+												// The in-flight reply's work renders through the same component and
+												// frame, under the same row key, as the process row it finalizes into:
+												// the card keeps its React identity across message_end.
+												<ProcessGroup
+													answerFirst={answerFirst}
+													expanded={expandedProcessKeys.has(rowKey)}
+													live
+													onExpandedChange={updateProcessExpanded}
+													reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
+													row={STREAMING_WORK_ROW}
+													rowKey={rowKey}
+													streaming
+												/>
+											) : row.kind === "streaming" ? (
+												<StreamingRows />
+											) : row.kind === "todoSnapshot" ? (
+												<TodoSnapshotCard entry={row.entry} />
+											) : row.kind === "expander" ? (
+												<HistoryExpander
+													count={row.count}
+													onOpen={() => setPreCompactionOpen(true)}
+													scroller={parentRef}
+												/>
+											) : (
+												<>
+													<TurnStatusRow attached={liveTail} />
+													{isStreaming ? null : (
+														<ChildrenAtWork className="ps-(--omp-editorial-inset) pe-(--omp-editorial-edge)" />
+													)}
+												</>
+											)}
+										</div>
 									</div>
-								</div>
-							);
-						})}
+								);
+							})}
+						</div>
 					</div>
 				</div>
+				<div aria-live="polite" className="sr-only">
+					{newRowKey ? t("chat.newSince") : null}
+				</div>
+				<ChatJumpPill
+					className="bottom-5"
+					onClick={jumpToLatest}
+					pinned={pinned}
+					streaming={isStreaming}
+					unreadCount={unreadWhileUnpinned}
+				/>
+				<TranscriptFind
+					firstRowInView={firstRowInView}
+					mountedKey={`${rows.length}:${virtualItems[0]?.index ?? -1}:${virtualItems.at(-1)?.index ?? -1}`}
+					rows={rows}
+					scrollBy={scrollFindBy}
+					scrollerRef={parentRef}
+					showRow={showFindRow}
+					tabId={tabId}
+				/>
+				<Suspense fallback={null}>
+					<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
+				</Suspense>
+				<ConversationNavigator
+					activeIndex={activeConversationIndex}
+					anchors={conversationAnchors}
+					onNavigate={jumpToConversation}
+					onReaderScroll={handleRailReaderScroll}
+					railRef={railWake.railRef}
+					scrollRef={parentRef}
+				/>
 			</div>
-			<div aria-live="polite" className="sr-only">
-				{newRowKey ? t("chat.newSince") : null}
-			</div>
-			<ChatJumpPill
-				className="bottom-5"
-				onClick={jumpToLatest}
-				pinned={pinned}
-				streaming={isStreaming}
-				unreadCount={unreadWhileUnpinned}
-			/>
-			<TranscriptFind
-				firstRowInView={firstRowInView}
-				mountedKey={`${rows.length}:${virtualItems[0]?.index ?? -1}:${virtualItems.at(-1)?.index ?? -1}`}
-				rows={rows}
-				scrollBy={scrollFindBy}
-				scrollerRef={parentRef}
-				showRow={showFindRow}
-				tabId={tabId}
-			/>
-			<Suspense fallback={null}>
-				<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
-			</Suspense>
-			<ConversationNavigator
-				activeIndex={activeConversationIndex}
-				anchors={conversationAnchors}
-				onNavigate={jumpToConversation}
-				onReaderScroll={handleRailReaderScroll}
-				railRef={railWake.railRef}
-				scrollRef={parentRef}
-			/>
-		</div>
+		</GalleryRowsContext.Provider>
 	);
 }
 

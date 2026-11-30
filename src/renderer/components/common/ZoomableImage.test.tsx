@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
+import { createGalleryRows, GalleryRowsContext } from "./gallery-rows";
 import { ZoomableImage } from "./ZoomableImage";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -168,6 +169,33 @@ describe("ZoomableImage", () => {
 		expect(viewer()?.textContent).toContain("2 of 2");
 		await click(viewer()?.querySelector('[aria-label="Previous image"]') ?? null);
 		expect(shown()).toBe("First reply's chart");
+	});
+
+	it("drops a picture whose message left the transcript from the open gallery, and closes on the one shown", async () => {
+		const rows = createGalleryRows();
+		rows.set(["a", "b", "c"]);
+		await mount(
+			<GalleryRowsContext.Provider value={rows}>
+				<div className="omp-transcript-editorial">
+					{["a", "b", "c"].map(key => (
+						<div data-row-key={key} key={key}>
+							<ZoomableImage alt={`Picture ${key}`} src={`data:image/png;base64,${key}`} />
+						</div>
+					))}
+				</div>
+			</GalleryRowsContext.Provider>,
+		);
+		await click(container.querySelectorAll("[data-zoomable-image]")[0] ?? null);
+		const shown = () => viewer()?.querySelector("[data-image-viewer] img")?.getAttribute("alt");
+		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+		expect(shown()).toBe("Picture b");
+		// A picture not shown leaves the count and the steps.
+		await act(async () => rows.set(["a", "b"]));
+		expect(viewer()?.textContent).toContain("2 of 2");
+		expect(viewer()?.querySelector('[aria-label="Next image"]')?.hasAttribute("disabled")).toBe(true);
+		// The one shown leaves: the viewer closes.
+		await act(async () => rows.set(["a"]));
+		expect(viewer()).toBeNull();
 	});
 
 	it("opens a file-backed picture in the default app", async () => {

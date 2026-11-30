@@ -21,10 +21,13 @@ import {
 	type ImgHTMLAttributes,
 	type KeyboardEvent,
 	type Ref,
+	useContext,
 	useImperativeHandle,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -32,6 +35,7 @@ import { copyImage, saveImage } from "../../lib/image-actions";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { toast, toastError } from "../../stores/toast";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { GalleryRowsContext } from "./gallery-rows";
 import { IconButton } from "./IconButton";
 import { Modal } from "./Modal";
 import { usePinchView } from "./use-pinch-view";
@@ -41,7 +45,12 @@ export interface GalleryImage {
 	alt: string;
 	/** The file behind the picture, when there is one. */
 	path?: string;
+	/** The transcript row the picture sits in, for a gallery opened over the transcript. */
+	rowKey?: string;
 }
+
+const noRows = () => () => {};
+const noVersion = () => 0;
 
 /** The transcript's pictures in order when one of them opens: what the transcript has loaded then, as Orca's gallery. */
 function transcriptGallery(thumb: HTMLButtonElement | null): { items: GalleryImage[]; index: number } | null {
@@ -53,7 +62,13 @@ function transcriptGallery(thumb: HTMLButtonElement | null): { items: GalleryIma
 	const items = thumbs.map(button => {
 		const img = button.querySelector("img");
 		const path = button.dataset.galleryPath;
-		return { src: img?.getAttribute("src") ?? "", alt: img?.getAttribute("alt") ?? "", ...(path ? { path } : {}) };
+		const rowKey = button.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+		return {
+			src: img?.getAttribute("src") ?? "",
+			alt: img?.getAttribute("alt") ?? "",
+			...(path ? { path } : {}),
+			...(rowKey ? { rowKey } : {}),
+		};
 	});
 	return { items, index };
 }
@@ -100,7 +115,15 @@ export function ZoomableImage({
 	const viewerRef = useRef<HTMLDivElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
 	const [scope, setScope] = useState<readonly GalleryImage[] | null>(null);
-	const items: readonly GalleryImage[] = scope ?? (gallery && gallery.length > 1 ? gallery : [{ src, alt, path }]);
+	// The transcript's rows: a picture whose message left it leaves the open gallery (Orca checks its messages).
+	const rows = useContext(GalleryRowsContext);
+	const rowsVersion = useSyncExternalStore(rows?.subscribe ?? noRows, rows?.version ?? noVersion, noVersion);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `rowsVersion` marks a change of the rows `rows.has` reads.
+	const live = useMemo(
+		() => (scope && rows ? scope.filter(item => !item.rowKey || rows.has(item.rowKey)) : scope),
+		[scope, rows, rowsVersion],
+	);
+	const items: readonly GalleryImage[] = live ?? (gallery && gallery.length > 1 ? gallery : [{ src, alt, path }]);
 	const shown = items[Math.min(index, items.length - 1)] ?? { src, alt, path };
 	// The bar names the file when there is one, else the picture's own description.
 	const viewerName = shown.path ? (shown.path.split(/[\\/]/).pop() ?? shown.path) : shown.alt;
@@ -173,6 +196,27 @@ export function ZoomableImage({
 				]
 			: []),
 	];
+	// Keeps the picture shown when others leave the gallery, and closes the viewer when it is the one that left.
+	const shownItem = useRef<GalleryImage | null>(null);
+	const lastLive = useRef(live);
+	useLayoutEffect(() => {
+		const was = shownItem.current;
+		// Only a change while open: opening sets the gallery, it removes nothing.
+		if (open && live && was && lastLive.current && live !== lastLive.current) {
+			lastLive.current = live;
+			const at = live.indexOf(was);
+			if (at < 0) {
+				close();
+				return;
+			}
+			if (at !== index) {
+				setIndex(at);
+				return;
+			}
+		}
+		lastLive.current = live;
+		shownItem.current = items[Math.min(index, items.length - 1)] ?? null;
+	});
 	const atFirst = index <= 0;
 	const atLast = index >= items.length - 1;
 	const stepped = useRef<-1 | 1 | null>(null);
