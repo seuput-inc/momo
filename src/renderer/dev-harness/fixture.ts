@@ -116,8 +116,12 @@ export const tabsFixture = (): IpcTabInfo[] =>
 /** `?rows=N`: the sidebar holds N sessions (the three seeds, then saved ones in the project an hour apart). */
 const ROWS = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("rows") ?? 0) || 0 : 0;
 
+/** `?fork=1`: the second session is a fork of the first (the sidebar's fork mark and parent line). */
+const FORK_DEMO = typeof location !== "undefined" && new URLSearchParams(location.search).has("fork");
+
 export const sessionsFixture = (): SessionInfo[] => [
 	...SEEDS.map((seed, index) => ({
+		...(FORK_DEMO && index === 1 && SEEDS[0] ? { parentSessionPath: sessionPath(SEEDS[0]) } : {}),
 		path: sessionPath(seed),
 		id: seed.sessionId,
 		title: seed.title,

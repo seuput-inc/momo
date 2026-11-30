@@ -270,11 +270,22 @@ Momo file wherever Orca's component replaces it whole.
 | 1b-2 | 67 (in part) | `chat/reasoning/ReasoningRow.tsx` (Orca's reasoning row and disclosure), `src/shared/chat/reasoning-headline.ts`, `src/shared/chat/duration.ts`. Not yet: `NativeChatTurnActivityLine` (the live line under a working turn; Momo's is `chat/LiveStepPeek.tsx`, under the work-board rules). "Thought for …" is reachable but no caller passes a block's start and end yet, so finished rows read "Thought" | `chat/ThinkingBlock.tsx` |
 | 1b-3 | 103, 105 (in part: row, output well) | Orca tool-line look on `tools/ToolCard.tsx`, `ReadGroupCard.tsx` and the step-group row (`chat/work/StepGroups.tsx`); `ToolTextPreview.tsx` as Orca's output well; `DiffView variant="chat"` as Orca's diff card rows (long lines wrap, muted gutter numbers at 4.5:1) | the hairline-ruled step bodies |
 | 1b-4 | 68 (in part: user row meta, timestamp) | the user turn's meta line under the bubble, its time shown on hover or focus where a pointer can hover (always on touch); `chat/rows/MessageTimestamp.tsx`, moving on at midnight (`useToday`); `formatClock`'s "Yesterday" form and `formatClockFull`; edit and write bodies (with `lib/diff`) in their own chunk, loaded in the first idle moment, with a placeholder of the body's own shape meanwhile | the transcript row hover wash (Orca has none) |
-| 1b-5 | 62 | `chat/disclosure-store.ts`: tool and reasoning rows keep the reader's open state by key per tab (512 newest) across the virtual list's remounts; a ⌃O or a reasoning-preference change starts a new generation they follow. A live reasoning row still has no key shared with its finished row, so a block opened while it streams lands closed | each row's own `useState` and the expand-all effect |
-| 1b-6 | 63, 64 (in part) | `chat/cards/EventRow.tsx` (Orca's event row: badged mark, one-line words, action and time shown on hover); the CI result line (Orca's PR event line) and the computer-use notice use it. The compaction and forked-from rules draw with `DividerRow` | the CI and computer-use notes' own rows |
+| 1b-5 | 62 | `chat/disclosure-store.ts`: tool and reasoning rows keep the reader's open state by key per tab (512 newest) across the virtual list's remounts; a ⌃O or each change of the reasoning preference (`thinkingExpandedSeq`) starts a new generation they follow. A live reasoning row shares its key with its saved row (`reasoningDisclosureKey`: the streaming message's time and the block's place), so a block opened while it streams stays open | each row's own `useState` and the expand-all effect |
+| 1b-6 | 63, 64 (in part) | `chat/cards/EventRow.tsx` (Orca's event row: badged mark, one-line words, action and time shown on hover, and its details: the whole row opens them, cut at about four lines with Show more); the CI result line (Orca's PR event line) and the computer-use notice (its reason and settings path in the details) use it. The compaction and forked-from rules draw with `DividerRow` | the CI and computer-use notes' own rows |
 
 | 1b-7 | 38, 107, 67 (activity line) | The work card's head speaks Orca's turn status and run header (`NativeChatWorkingStatus`, `NativeChatToolRun`): "Worked for 1m 3s" / "Failed after …" / "Interrupted after …" in Orca's duration words with the page's unit words, the live clock "Working for 12s", and the step toggle reads what the calls did ("Read 2 files, edited 1 file, and ran 1 command", `src/shared/chat/tool-run-sentence.ts`). The owner's verdict, todos-remaining and goal headlines keep their place. The live line's words already were Orca's status words ("Working…", "Thinking…"); its reasoning opens in the turn's live `ReasoningRow`. `.omp/rules/work-board.md` (head, live card) and its pinning tests changed in the same commit | the "N steps" toggle, `formatDuration` in the head |
 | 1b-8 | 105 (annotations), 64 (rest) | The tool row's exit code beside its time, red when non-zero, and an MCP tool named "server / tool" (`NativeChatToolAnnotations`); the restart note as an event row (`NativeChatNoticeRow`) | the restart note's divider |
+
+| 1b-9 | 61, 105 (results), 42, 68 (assistant row) | Turn-error details as Orca's details disclosure (`chat/cards/DetailsDisclosure.tsx`: native `<details>`, mono summary with a turning ›, a bounded `pre` and its copy button); the web search's results as Orca's list (title, muted URL and a focusable link each, the snippet and age kept); the empty chat's head in Orca's empty-state shape with Momo's own mark and words (`BrandMark` in a circle, a title, a subtitle, Momo's starters under it); the newest reply keeps its actions in view (Orca's latest-response row), earlier ones show theirs on hover | the error detail's own disclosure and well, the empty head's old layout |
+
+The Codex re-review of 823b07c (REQUEST_CHANGES, P1 1 / P2 12) was fixed before 1c went on, each with a failing-first
+test: the card frame scrolls its body alone and keeps its action bar (P1, `e2e/question-card-phone.e2e.ts`); a phone keeps
+a repeated minute's prompt clock; a finished write reserves only its line while its chunk loads; live reasoning rows
+share their key and follow each setting change; a finished card keeps its own turn's goal; the run sentence reads the
+calls (a lone command as itself, an `xd://` device call never as an edit, reads and searches in Orca's sentence,
+Orca's copy for one browser use, one plan update and directories), the toggle's name starts with its words, durations
+floor from 0; a lone eval shell cell's exit code is the row's; the computer-use notice opens to its whole reason
+(`e2e/chat-port-review.e2e.ts`, `ExecutionGroup.review.test.tsx`).
 
 Left in 1b, with why:
 
@@ -283,20 +294,31 @@ Left in 1b, with why:
 - 102 (task list): Momo's list is stock's todo model (phases, blocked and abandoned states, roman phase numerals,
   pinned to stock by `todo-stock.test.ts`); kept as it is (coordinator).
 - 98 (subagent run row): `chat/work/SubagentRunCard.tsx` is already adapted from `NativeChatSubagentRun` (credited).
-- 41 (fork name): Momo's fork origin is drawn in the sidebar row and the title bar, not in the transcript, and is pinned
-  by `.omp/rules/interrupted-work.md` ("A fork shows where it came from": ⑂ and a muted "← parent"). Orca marks the
-  fork's own name ("Fork · name") and names the source only in a tooltip. Not done in this round.
-- 42 (empty state): Momo's empty transcript is its brand mark, a heading and the starter cards; Orca's is an icon in a
-  circle, a title and a subtitle, with a bot persona variant. Not done in this round.
-- 61 (provider details): Orca's provider-frame disclosure has no Momo counterpart in the transcript (stock's raw
-  frames show only in the debug renderer). Not done in this round.
-- 68: the user-message fold is already Orca's (`PromptFold`: its 11rem clip and 1.75rem fade, from an earlier wave);
-  the assistant row is not done in this round.
+- 41 (fork name): **blocked by a recorded rule.** `.omp/rules/interrupted-work.md:163` ("A fork shows where it came
+  from") pins Momo's fork origin as the ⑂ mark (`data-sidebar-fork`) and a muted "← parent" line under the row
+  (`layout/ForkParent.tsx`, `data-fork-parent`) and in the title bar (`data-titlebar-fork`), tested by `Sidebar.test.tsx`
+  ("marks a fork") and `SessionChrome.test.tsx`. Orca's `fork/**` renames the row "Fork · name" and moves the source into
+  a tooltip ("Fork of X"), which would remove the visible parent the rule requires. Unblocks with the owner's call to
+  replace the visible parent with Orca's mark; the rule line and both tests then change in the same commit. The fork
+  capture (`13-fork-sidebar-*`) shows what the rule draws today.
+- 61 (provider details): Orca's `NativeChatProviderDetails` opens a text block's `providerFrame.payload`; Momo's
+  transcript carries no provider frame (stock's raw frames reach only the debug renderer), so there is no data for that
+  instance. Its disclosure is ported and used where Momo has details (the turn error, 1b-9).
 - 63: the work card's note lines (`chat/work/WorkNotes.tsx`, the todo reminder) keep their own control under the
   work-board rules.
 - 105: the file target inside a row stays out on purpose: Orca makes it a `role="link"` inside the row's button, one
-  interactive control nested in another, which the axe audit (`e2e/axe-surfaces.e2e.ts`) refuses. Orca's web search
-  results list is not done; Momo's `WebSearchRenderer` draws the results in the opened body.
+  interactive control nested in another, which the axe audit (`e2e/axe-surfaces.e2e.ts`) refuses.
+
+### 3.2.1 Step 1c — markdown, code, visuals, media
+
+| Row | Done | Not ported, with why |
+| --- | --- | --- |
+| 49 | Typed list numbers kept as `li[value]` (`lib/remark-list-item-numbers.ts`, Orca's `native-chat-markdown-list-item-numbers`); a list repeating one number counts up | Linked-image previews (`native-chat-markdown-file-destinations`): Momo shows the files a reply links under it (`chat/ReplyFiles.tsx`, `.omp/rules/panels-sidebar.md:258`), so an inline copy would draw each twice; `file:` destinations already pass Momo's sanitize and URL transform. Kept math selection: Momo's closed streaming blocks parse once and keep their elements (`StreamingText`, keyed by block end), so the redraw it guards does not happen. Image sources and the code-block context serve Orca's gallery and paced rows, covered by rows 54 and 50 |
+| 50 | New words of the streaming tail fade in where they land (`lib/markdown-word-fade.tsx`, Orca's word fade and `CommentMarkdownWords`): words from the last 320 ms are keyed spans that fade their colour; reduced motion and software compositing show them at once | Orca's paced reveal clock and save fallback step a reply's saved journal revisions (`rowRevision`, `NativeChatSaveFallbackContext`); Momo's stream has no saved revisions, and `useThrottledText` already aligns it to frames. The partial-word hold was tried and left out: it hid a reply's last word and link until the next character |
+| 51 | The code block as Orca's (`NativeChatCodeBlock`): no band, rule or line count in its head, a muted language and its actions, the body right under it, radius lg (`FigureHeader variant="code"`); tool bodies and figures keep their framed head. The HTML preview was ported in Wave A | — |
+| 54 | `common/ZoomableImage.tsx` as Orca's chat gallery: a transcript picture opens every picture the transcript has drawn, in order; the viewer stops at its ends, moves focus to the other arrow when one turns off and says each step ("Image 2 of 5: name") | — |
+| 56 | Ported in Wave A (`chat/InlineVisualCard.tsx`, `inline-visual-shell.ts`, `inline-visual-directive.ts`: Orca's inline visual, frame, guest theme and directive syntax, credited) | — |
+| 48 | Ported in Wave A (`chat/LinkPeek.tsx`, `LinkPeekCard.tsx`, `lib/link-peek.ts`: GitHub and web peeks, the 10-minute cache, credited) | Orca's retry key acts on a failed GitHub lookup from inside the card; Momo's card falls back to the page's own peek instead of failing, and `common/HoverCard.tsx` holds no controls by its rule (WCAG 1.4.13, header). Orca's side choice is `HoverCard`'s own placement |
 
 ### 3.3 Wave 2 — class B (existing core APIs)
 
