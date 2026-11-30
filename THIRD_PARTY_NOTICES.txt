@@ -6797,6 +6797,9 @@ of the one before it):
 - the user turn's layout in src/renderer/styles/components.css (.omp-user-turn, .omp-message-actions), from src/renderer/src/components/native-chat/messages/rows/NativeChatUserMessageRow.tsx
 - src/renderer/components/chat/disclosure-store.ts and disclosure-store.test.tsx, from src/renderer/src/components/native-chat/messages/disclosure/native-chat-disclosure-store.ts, native-chat-expanded-keys.ts
 - useToday in src/renderer/lib/now-tick.ts, from src/renderer/src/components/native-chat/messages/rows/NativeChatMessageTimestamp.tsx
+- src/renderer/components/chat/cards/EventRow.tsx, from src/renderer/src/components/native-chat/messages/events/NativeChatEventRow.tsx, native-chat-inline-chip.ts
+- src/renderer/components/chat/CiNote.tsx (its row), from src/renderer/src/components/native-chat/messages/notices/NativeChatPullRequestEventLine.tsx
+- src/renderer/components/chat/ComputerUseNote.tsx (its row), from src/renderer/src/components/native-chat/messages/events/NativeChatEventRow.tsx
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 

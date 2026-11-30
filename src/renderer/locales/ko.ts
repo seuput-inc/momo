@@ -4766,6 +4766,8 @@ export const ko: Record<string, string> = {
 	"diff.copy": "diff 복사",
 	"diff.gap": "표시하지 않은 줄",
 	"chat.messageTime.yesterday": "어제 {time}",
+	"chat.eventRow.running": "실행 중",
+	"chat.eventRow.failed": "실패",
 	"diff.moreLines": "… {count}줄 더 …",
 	"diff.showMore": "{count}줄 더 보기",
 

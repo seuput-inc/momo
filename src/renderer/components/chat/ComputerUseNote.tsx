@@ -3,6 +3,7 @@ import { parseComputerUseNotice } from "../../../../resources/gui-bridge/modes/c
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { resultDetails } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { EventRow } from "./cards/EventRow";
 
 /** A connect failure is one line of stock's text; a longer one stays whole in the hover title. */
 const ERROR_SHOWN_CHARS = 160;
@@ -27,15 +28,19 @@ export function ComputerUseNote({ message }: { message: AgentMessage }) {
 					})
 				: t("chat.computerUse.failedBare");
 	return (
-		<div
-			className="omp-computer-use-note flex items-start gap-2 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1.5 text-sc-sm text-(--sc-text-subtle)"
+		<EventRow
+			className="omp-computer-use-note ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
 			data-computer-use-note={notice.reason}
-			title={error || undefined}
+			icon={<MousePointer2 aria-hidden />}
+			timestamp={message.timestamp}
 		>
-			<MousePointer2 aria-hidden className="mt-0.5 size-(--sc-icon-sm) shrink-0" />
-			<span className="min-w-0">
+			<span
+				title={[t("chat.computerUse.fallback"), reason, t("chat.computerUse.hint"), error]
+					.filter(Boolean)
+					.join(" ")}
+			>
 				{t("chat.computerUse.fallback")} {reason} {t("chat.computerUse.hint")}
 			</span>
-		</div>
+		</EventRow>
 	);
 }

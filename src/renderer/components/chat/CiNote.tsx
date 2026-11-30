@@ -5,6 +5,7 @@ import { resultDetails } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { LinkButton } from "../common/LinkButton";
+import { EventRow } from "./cards/EventRow";
 
 /**
  * The CI result of a commit this session pushed (bridge custom message `momo-ci`,
@@ -20,26 +21,23 @@ export function CiNote({ message }: { message: AgentMessage }) {
 	const failed = !passed && result.failed.length > 0 ? ` · ${result.failed.join(", ")}` : "";
 	const { url } = result;
 	return (
-		<div
-			className="omp-ci-note flex items-start gap-2 ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1.5 text-sc-sm text-(--sc-text-subtle)"
+		<EventRow
+			action={
+				url ? (
+					<LinkButton onClick={() => openExternal(url)} tone="muted">
+						{t("chat.ci.openRun")}
+					</LinkButton>
+				) : undefined
+			}
+			badge={passed ? "done" : "failed"}
+			className="omp-ci-note ps-(--omp-editorial-inset) pe-(--omp-editorial-edge) py-1"
 			data-ci-note={result.outcome}
+			icon={<Icon aria-hidden className={passed ? "text-(--sc-success)" : "text-(--sc-danger)"} />}
+			timestamp={message.timestamp}
 		>
-			<Icon
-				aria-hidden
-				className={`mt-0.5 size-(--sc-icon-sm) shrink-0 ${passed ? "text-(--sc-success)" : "text-(--sc-danger)"}`}
-			/>
-			<span className="min-w-0 break-words">
-				{t(passed ? "chat.ci.passed" : "chat.ci.failed")} · {ciTarget(result)}
-				{failed}
-				{url ? (
-					<>
-						{" · "}
-						<LinkButton onClick={() => openExternal(url)} tone="muted">
-							{t("chat.ci.openRun")}
-						</LinkButton>
-					</>
-				) : null}
-			</span>
-		</div>
+			<span>{t(passed ? "chat.ci.passed" : "chat.ci.failed")}</span>
+			<span>· {ciTarget(result)}</span>
+			{failed ? <span title={failed.slice(3)}>{failed}</span> : null}
+		</EventRow>
 	);
 }

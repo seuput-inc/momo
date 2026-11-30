@@ -60,7 +60,11 @@ describe("CI result note", () => {
 	it("says CI passed for the pushed commit", async () => {
 		const view = await show({ ...BASE, outcome: "success", failed: [] });
 
-		expect(view.textContent).toBe("CI passed · owner/repo@abc1234 (main)");
+		// Orca's event row: the words, the time on hover; a passed run says no state of its own.
+		expect(view.textContent).toContain("CI passed");
+		expect(view.textContent).toContain("· owner/repo@abc1234 (main)");
+		expect(view.textContent).not.toContain("Failed,");
+		expect(view.querySelector("time")).not.toBeNull();
 		expect(view.querySelector("[data-ci-note]")?.getAttribute("data-ci-note")).toBe("success");
 	});
 
@@ -72,7 +76,10 @@ describe("CI result note", () => {
 			url: "https://github.com/owner/repo/actions/runs/7",
 		});
 
-		expect(view.textContent).toBe("CI failed · owner/repo@abc1234 (main) · check, native · Open run");
+		// A failed run names its state first for a screen reader, then the jobs, then the run to open.
+		expect(view.querySelector(".sr-only")?.textContent).toBe("Failed, ");
+		expect(view.textContent).toContain("CI failed");
+		expect(view.textContent).toContain("· check, native");
 		expect(view.querySelector("[data-ci-note]")?.getAttribute("data-ci-note")).toBe("failure");
 		expect(view.querySelector("button")?.textContent).toBe("Open run");
 	});

@@ -4777,6 +4777,8 @@ export const en: Record<string, string> = {
 	"diff.copy": "Copy diff",
 	"diff.gap": "Lines not shown",
 	"chat.messageTime.yesterday": "Yesterday {time}",
+	"chat.eventRow.running": "Running",
+	"chat.eventRow.failed": "Failed",
 	"diff.moreLines": "… {count} more lines …",
 	"diff.showMore": "Show {count} more lines",
 
