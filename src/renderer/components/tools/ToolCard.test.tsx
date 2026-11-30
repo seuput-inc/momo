@@ -264,6 +264,25 @@ describe("ToolCard rows by intent", () => {
 		await act(async () => root.unmount());
 	});
 
+	it("shows a lone eval shell cell's exit code on the row, as bash's (stock reports it per cell)", async () => {
+		const args = { cells: [{ language: "bash", code: "exit 7" }] };
+		const cell = { code: "exit 7", language: "bash", status: "error", exitCode: 7, output: "" };
+		const { root, row } = await renderRow(finished("c", "eval", args, undefined, { cells: [cell] }), "eval", args);
+		expect(row.querySelector("[data-exit-code]")?.textContent).toBe("exit 7");
+		await act(async () => root.unmount());
+	});
+
+	it("leaves several eval cells' exit codes to their cells", async () => {
+		const args = { cells: [{ code: "true" }, { code: "exit 7" }] };
+		const cells = [
+			{ code: "true", language: "bash", status: "done", exitCode: 0 },
+			{ code: "exit 7", language: "bash", status: "error", exitCode: 7 },
+		];
+		const { root, row } = await renderRow(finished("c", "eval", args, undefined, { cells }), "eval", args);
+		expect(row.querySelector("[data-exit-code]")).toBeNull();
+		await act(async () => root.unmount());
+	});
+
 	it("says every state with the visible words' casing", async () => {
 		useToolsStore.getState().applyEvents([
 			{

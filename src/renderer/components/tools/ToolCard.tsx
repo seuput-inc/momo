@@ -67,6 +67,14 @@ export interface StepThoughts {
 	body: ReactNode;
 }
 
+function shellExitCode(details: Record<string, unknown> | undefined): unknown {
+	if (details?.exitCode !== undefined) return details.exitCode;
+	const cells = details?.cells;
+	if (!Array.isArray(cells) || cells.length !== 1) return undefined;
+	const [cell] = cells;
+	return cell && typeof cell === "object" ? (cell as { exitCode?: unknown }).exitCode : undefined;
+}
+
 /** Tools whose results report a command's exit code (`details.exitCode`). */
 const COMMAND_TOOLS: Record<string, true> = { bash: true, eval: true, python: true };
 
@@ -353,8 +361,9 @@ export function ToolCard({
 		observer.observe(summary);
 		return () => observer.disconnect();
 	}, [expanded, targetText]);
-	// A shell call's exit code once it ended (stock bash and eval report it in their details).
-	const reportedExit = isPartial ? undefined : resultDetails(result)?.exitCode;
+	// A shell call's exit code once it ended: stock bash reports it in its details, eval per cell (`details.cells[i]`).
+	// A lone cell's is the row's; several cells each show their own in the body.
+	const reportedExit = isPartial ? undefined : shellExitCode(resultDetails(result));
 	const exitCode =
 		COMMAND_TOOLS[toolName] && typeof reportedExit === "number" && Number.isSafeInteger(reportedExit)
 			? reportedExit
