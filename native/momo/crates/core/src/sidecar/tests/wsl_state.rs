@@ -346,6 +346,9 @@ async fn admitted_candidate(mode: &str) -> Rig {
     let mut open = rig.open_params(seq, no_queue());
     open["cwd"] = json!(registration.cwd);
     open["wslProject"] = project.clone();
+    if mode == "ok-slow-reject" || mode == "ok-slow-success" {
+        open["initialHistory"] = json!([{"role":"user","content":"history R13"}]);
+    }
     let _open = rig.post("sidecar.open", open);
     rig.tab_call("sidecar.barrier", json!({})).await.unwrap();
     let cwd = registration.cwd.clone();
@@ -471,4 +474,81 @@ async fn fresh_no_auth_falls_back_only_after_an_exact_guest_stop() {
         "wsl_stop_unknown"
     );
     let _ = std::fs::remove_dir_all(&rig.dir);
+}
+
+/// Posts the first prompt, waits until the guest has read it, cancels the caller, then lets the guest answer.
+#[cfg(unix)]
+async fn cancel_after_guest_read(rig: &mut Rig) {
+    let seq = rig.seq();
+    let (id, answer) = rig.post_cancellable(
+        "sidecar.command",
+        json!({"tab":rig.tab,"seq":seq,"command":{"type":"prompt","message":"fixture question"}}),
+    );
+    for _ in 0..200 {
+        if rig.dir.join("guest-read-r13").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        rig.dir.join("guest-read-r13").exists(),
+        "guest never read first prompt"
+    );
+    rig.writer
+        .send(format!("{{\"cancel\":{id}}}\n").into_bytes())
+        .unwrap();
+    assert_eq!(settle(answer).await.unwrap_err()["code"], "cancelled");
+    std::fs::write(rig.dir.join("guest-continue-r13"), "").unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_r13_guest_refusal_after_the_caller_left_still_clears_the_turn() {
+    // R13-4: The caller cancels once the guest has read the prompt; the guest then refuses it. The turn marker must
+    // follow the guest's refusal, so the retry reaches the guest.
+    let mut rig = admitted_candidate("ok-slow-reject").await;
+    rig.status("ready").await;
+    cancel_after_guest_read(&mut rig).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(rig.dir.join("guest-rejected").exists());
+    let prompt = json!({"command":{"type":"prompt","message":"fixture question"}});
+    let retry = rig.tab_call("sidecar.command", prompt).await;
+    let reached = rig.dir.join("guest-prompted").exists();
+    finish(rig).await;
+    assert!(
+        retry.is_ok() && reached,
+        "retry={retry:?} reached={reached}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_r13_guest_that_completed_after_the_caller_left_consumes_the_handoff() {
+    // R13-5: The caller cancels once the guest has read the prompt; the guest completes it. The answer is in the
+    // verified transcript and the handoff is not staged again.
+    let mut rig = admitted_candidate("ok-slow-success").await;
+    rig.status("ready").await;
+    cancel_after_guest_read(&mut rig).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(rig.dir.join("guest-prompted").exists());
+    let page = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_transcript_page","fromEnd":true}}),
+        )
+        .await
+        .unwrap();
+    assert!(page.to_string().contains("fixture answer"), "{page}");
+    let snapshot = rig
+        .tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"get_messages"}}),
+        )
+        .await
+        .unwrap();
+    finish(rig).await;
+    assert!(
+        !snapshot.to_string().contains("history R13"),
+        "staged after actual completion: {snapshot}"
+    );
 }

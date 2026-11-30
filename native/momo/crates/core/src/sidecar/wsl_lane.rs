@@ -172,6 +172,16 @@ pub(super) struct Request {
     outer_id: Option<String>,
     value: Value,
     reply: StockReply,
+    /// R13: Told `true` once the guest took the input; dropped (read as "did not run") when it never got it.
+    settled: Option<oneshot::Sender<bool>>,
+}
+
+impl Request {
+    fn ran(&mut self) {
+        if let Some(settled) = self.settled.take() {
+            let _ = settled.send(true);
+        }
+    }
 }
 const MAX_PROMPT_IDS: usize = 32;
 
@@ -201,6 +211,10 @@ impl Request {
     pub fn reply_closed(&self) -> bool {
         self.reply.is_closed()
     }
+    /// The guest took this request's input.
+    pub fn guest_ran(mut self) {
+        self.ran();
+    }
 }
 pub(super) struct Active {
     requests: mpsc::Sender<Request>,
@@ -209,7 +223,16 @@ pub(super) struct Active {
     pub confirmed: watch::Receiver<bool>,
 }
 impl Active {
-    pub fn request(&self, seq: u64, command: &serde_json::value::RawValue, reply: StockReply) {
+    /// Queues one command for the guest with the caller's own `reply`: a caller that is gone when the guest dequeues
+    /// it is dropped unsent (R13 cancellation: checked atomically at dequeue). `settled` hears whether the guest took
+    /// the input, whatever became of the caller.
+    pub fn request(
+        &self,
+        seq: u64,
+        command: &serde_json::value::RawValue,
+        reply: StockReply,
+        settled: Option<oneshot::Sender<bool>>,
+    ) {
         let Ok(raw) = serde_json::from_str::<Value>(command.get()) else {
             let _ = reply.send(Err(denied()));
             return;
@@ -226,6 +249,7 @@ impl Active {
             outer_id,
             value,
             reply,
+            settled,
         }) {
             let _ = e.into_inner().reply.send(Err(denied()));
         }
@@ -659,7 +683,8 @@ async fn serve(
             _ = cancel.changed() => return Ok(()),
             req = requests.recv() => {
                 let Some(mut req) = req else { return Ok(()); };
-                pending.retain(|_, r| !r.reply.is_closed());
+                // R13 cancellation: a caller gone at dequeue is dropped unsent. One gone later is not the outcome: its
+                // record stays until the guest answers, so the turn and handoff bookkeeping follow the guest.
                 if req.reply.is_closed() { continue; }
                 if pending.len() >= 16 || (req.value["type"] == "prompt" && writer.begin_turn().is_err()) { let _ = req.reply.send(Err(denied())); continue; }
                 let id = format!("{}-{}",writer.spawn_id(),req.seq);
@@ -678,8 +703,7 @@ async fn serve(
                 match v["type"].as_str() {
                     Some("response") => {
                         let Some(id) = v["id"].as_str() else { continue; };
-                        let Some(req) = pending.remove(id) else { continue; };
-                        if req.reply.is_closed() { continue; }
+                        let Some(mut req) = pending.remove(id) else { continue; };
                         if v["command"] != req.value["type"] || v["success"] != true {
                             prompt_ids.take(id);
                             // R12 P1-3: An explicit refusal of a prompt started no turn: clear its marker so a retry runs.
@@ -689,7 +713,9 @@ async fn serve(
                             let _ = req.reply.send(Err(denied()));
                             continue;
                         }
-                        let response_id = req.outer_id.unwrap_or_else(|| format!("gui-{}", req.seq));
+                        req.ran();
+                        if req.reply.is_closed() { continue; }
+                        let response_id = req.outer_id.clone().unwrap_or_else(|| format!("gui-{}", req.seq));
                         let mut out = json!({"type":"response","command":req.value["type"],"success":true,"id":response_id});
                         match v["command"].as_str() {
                             Some("get_state") => out = guest_state::project(writer, directory, &v, id, req.seq).map_err(|_| unavailable())?,

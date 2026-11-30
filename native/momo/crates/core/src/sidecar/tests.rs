@@ -174,7 +174,10 @@ fn fake_omp(mode: &str) {
                 };
                 reply(json!({ "sessionId": stock_id, "sessionFile": file }));
             }
-            "new_session" | "switch_session" => reply(json!({ "cancelled": false })),
+            // An extension may cancel a session change: stock answers `success: true, data.cancelled: true`.
+            "new_session" | "switch_session" => reply(json!({
+                "cancelled": command["sessionPath"].as_str().is_some_and(|p| p.contains("CANCEL"))
+            })),
             "bot_call" => {
                 say(
                     r#"{"type":"host_tool_call","botId":"spoof","botCallSpawn":1,"name":"test","args":{}}"#,
@@ -2473,6 +2476,88 @@ async fn codex_r12_switching_session_before_first_prompt_drops_the_staged_handof
     assert!(
         !first.contains("Remember codename ORION"),
         "D's first prompt must not carry A's handoff: {first}"
+    );
+
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r13_refused_first_prompt_cannot_restage_a_after_switching_to_d() {
+    // R13-1: The first prompt carries A's handoff; D is opened while it waits. Its refusal must not leave A staged in
+    // D: neither D's snapshot nor D's next prompt may carry A.
+    let mut rig = Rig::new("r13-omp-handoff-order", "ok").await;
+    let params = handoff_rig_params(&mut rig);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+
+    let seq = rig.seq();
+    let (_id, refused) = rig.post_cancellable(
+        "sidecar.command",
+        json!({"tab": rig.tab, "seq": seq, "command": {"type": "prompt", "message": "LATE-REJECT first"}}),
+    );
+    let switched = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "switch_session", "sessionPath": "/sessions/d.jsonl" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(switched["response"]["success"], true);
+    let _ = settle(refused).await;
+    let snapshot = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "get_messages" } }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !snapshot.to_string().contains("ORION"),
+        "D's snapshot: {snapshot}"
+    );
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "Next prompt in D" } }),
+    )
+    .await
+    .unwrap();
+    let next = logged_prompt(&rig, "Next prompt in D");
+    assert!(
+        !next.contains("Remember codename ORION"),
+        "D's prompt: {next}"
+    );
+
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r13_a_session_switch_an_extension_cancelled_keeps_the_handoff() {
+    // R13-2: `success: true, data.cancelled: true` means no switch happened: A's handoff stays staged.
+    let mut rig = Rig::new("r13-omp-handoff-cancelled-switch", "ok").await;
+    let params = handoff_rig_params(&mut rig);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+
+    let cancelled = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "switch_session", "sessionPath": "/sessions/CANCEL.jsonl" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled["response"]["data"]["cancelled"], true);
+    let snapshot = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "get_messages" } }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        snapshot.to_string().contains("Remember codename ORION"),
+        "the handoff must survive a cancelled switch: {snapshot}"
     );
 
     finish(rig).await;

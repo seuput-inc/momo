@@ -30,12 +30,21 @@ if op == 'run':
         data = {}
         if ty == 'get_state':
             data = {'sessionId': 'stock-test', 'sessionFile': f'/home/fiction/.momo-sessions/{key}/journal.jsonl', 'cwd': 'DO-NOT-FORWARD'}
+        elif ty == 'get_messages':
+            data = {'messages': []}
         elif ty == 'prompt':
-            if mode == 'ok-reject-first' and not Path('guest-rejected').exists():
+            if mode in ['ok-slow-reject', 'ok-slow-success']:
+                import time
+                Path('guest-read-r13').touch()
+                for _ in range(300):
+                    if Path('guest-continue-r13').exists():
+                        break
+                    time.sleep(.01)
+            if mode in ['ok-reject-first', 'ok-slow-reject'] and not Path('guest-rejected').exists():
                 Path('guest-rejected').touch()
                 emit({'type': 'response', 'command': ty, 'id': req['id'], 'success': False, 'error': 'busy'})
                 continue
-            assert req['message'] == 'fixture question' and 'env' not in req
+            assert req['message'].endswith('fixture question') and 'env' not in req
             Path('guest-prompted').touch()
             msg = {'role': 'assistant', 'timestamp': 7, 'content': [{'type': 'text', 'text': 'fixture answer'}]}
             with journal.open('a') as out:
