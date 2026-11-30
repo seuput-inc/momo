@@ -13,8 +13,7 @@ import {
 	Terminal,
 	X,
 } from "lucide-react";
-import type { PointerEvent as ReactPointerEvent } from "react";
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
 import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
@@ -22,14 +21,13 @@ import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
-import { lastRead, rememberRead } from "../../lib/last-read";
 import { SessionRuntimeProvider, sessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
-import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
-import { expandedPanelWidth, fitPanelWidth, maxPanelWidth, PANEL_MIN_WIDTH } from "./panel-width";
+import type { PanelDock as LoadedPanelDock, PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
+import { initialPanelWidth } from "./panel-dock-width";
 
 const LazyPanelView = lazyChunk(() => import("./PanelViews").then(module => ({ default: module.PanelView })));
 /** The views once their chunk has loaded: rendered directly, never through lazy()'s suspend and its ~300 ms throttle. */
@@ -39,12 +37,39 @@ let loadedPanelView: typeof LoadedPanelView | undefined;
 export function preloadPanelViews(): Promise<void> {
 	return import("./PanelViews").then(module => {
 		loadedPanelView = module.PanelView;
+		loadedPanelDock = module.PanelDock;
 	});
 }
 
 // The desktop reads its chunks from disk: load the views at once, so a panel open at launch never suspends.
 // A paired web page loads them in an idle moment after its first screen (AppShell).
 if (typeof document === "undefined" || document.documentElement.dataset.platform !== "web") void preloadPanelViews();
+
+const LazyPanelDock = lazyChunk(() => import("./PanelViews").then(module => ({ default: module.PanelDock })));
+let loadedPanelDock: typeof LoadedPanelDock | undefined;
+
+/**
+ * The docked column: the loaded dock when there is one. Until its chunk is here (a web page's first frame), a plain
+ * column at the width the panel last had holds the header and views, with no divider: never a spinner, never empty.
+ */
+function PanelDockSlot({ closing, children }: { closing: boolean; children: ReactNode }) {
+	const [Dock] = useState(() => loadedPanelDock ?? LazyPanelDock);
+	return (
+		<Suspense
+			fallback={
+				<aside
+					className="omp-inspector relative flex h-full shrink-0 flex-col border-l border-(--sc-border-subtle) bg-(--sc-surface-1)"
+					data-docked="docked"
+					style={{ width: initialPanelWidth() }}
+				>
+					{children}
+				</aside>
+			}
+		>
+			<Dock closing={closing}>{children}</Dock>
+		</Suspense>
+	);
+}
 
 /** The panel's view: the loaded module when there is one, picked once per mount. */
 function PanelViewSlot(props: PanelViewProps) {
@@ -54,31 +79,6 @@ function PanelViewSlot(props: PanelViewProps) {
 			<View {...props} />
 		</Suspense>
 	);
-}
-
-const DEFAULT_WIDTH = 280;
-const PANEL_WIDTH_PREF = "gui.panelWidth";
-/** `lib/last-read.ts` key of the width the pref last gave: the next mount paints it at its first frame. */
-const PANEL_WIDTH_READ = "panel-width";
-/** Share of the window an expanded file viewer takes (never narrower than the dragged width). */
-const EXPANDED_VIEWPORT_SHARE = 0.55;
-
-/** The panel opens at the width it last had, not at the default for a moment until the pref's read answers. */
-function initialPanelWidth(): number {
-	const known = lastRead<number>(undefined, PANEL_WIDTH_READ);
-	return typeof known === "number" && Number.isFinite(known) ? Math.round(known) : DEFAULT_WIDTH;
-}
-
-/** The window's width, live: the panel's limits follow it while the width the person chose stays as it is (Orca's
- *  `right-sidebar/layout/use-window-width.ts`, adapted; THIRD_PARTY_NOTICES.txt). */
-function useWindowWidth(): number {
-	const [width, setWidth] = useState(() => window.innerWidth);
-	useEffect(() => {
-		const update = () => setWidth(window.innerWidth);
-		window.addEventListener("resize", update);
-		return () => window.removeEventListener("resize", update);
-	}, []);
-	return width;
 }
 
 const PROJECT_VIEWS = [
@@ -266,8 +266,7 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 /**
  * Side panel: contextual session detail with primary views and secondary tools.
  * Docked beside the sessions (non-modal, resizable) at every window width, a split view's included, as Orca keeps its
- * right sidebar: it never covers a session. As the window narrows the panel gives up its own width first
- * (`panel-width.ts`); the sessions shrink only once it is at its minimum. Only a phone (`data-shell="phone"`, under
+ * right sidebar: it never covers a session (PanelDock.tsx, side-widths.ts). Only a phone (`data-shell="phone"`, under
  * 600 px, a width Orca's desktop window never reaches) shows it as a full-screen sheet.
  *
  * `closing`: the panel was closed and only plays its exit (AppShell keeps it mounted for the exit token); a docked
@@ -276,70 +275,14 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	const t = useT();
 	const togglePanel = useUiStore(s => s.togglePanel);
-	const panelSide = useUiStore(s => s.panelSide);
 	const routeReady = useActiveTabRouteReady();
 	const shellMode = useShellMode();
-	const windowWidth = useWindowWidth();
-
-	// The width the person chose (the pref, a drag, a key); what is drawn is that width fitted to this window.
-	const [width, setWidth] = useState(initialPanelWidth);
-	const shownWidth = fitPanelWidth(width, windowWidth);
-	const maxWidth = maxPanelWidth(windowWidth);
-	const viewerExpanded = useUiStore(
-		s =>
-			(s.filePreviewExpanded && s.filePreviewPath !== null && s.panelTab === "files") ||
-			(s.terminalExpanded && s.panelTab === "terminal"),
-	);
-	const resized = useRef<number | null>(null);
-	const dragging = useRef(false);
 	const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null);
-
-	useEffect(() => {
-		let cancelled = false;
-		const prefs = window.omp?.prefs;
-		if (typeof prefs?.get !== "function") return;
-		void prefs
-			.get(PANEL_WIDTH_PREF)
-			.then(value => {
-				if (cancelled || resized.current !== null) return;
-				const saved = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
-				if (saved !== null) {
-					rememberRead(undefined, PANEL_WIDTH_READ, saved);
-					setWidth(saved);
-				}
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
-
-	const saveWidth = useCallback((value: number) => {
-		rememberRead(undefined, PANEL_WIDTH_READ, value);
-		void window.omp?.prefs?.set?.(PANEL_WIDTH_PREF, value).catch(() => {});
-	}, []);
-
-	const startDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-		dragging.current = true;
-		// A manual drag takes over from the viewer's Expand: the drag width rules again.
-		if (useUiStore.getState().filePreviewExpanded) useUiStore.setState({ filePreviewExpanded: false });
-		e.currentTarget.setPointerCapture(e.pointerId);
-	}, []);
-
-	const onDrag = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-		if (!dragging.current) return;
-		// A right-docked panel grows as the edge moves left; a left-docked one as it moves right.
-		const left = useUiStore.getState().panelSide === "left";
-		const anchor = left ? (e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0) : window.innerWidth;
-		const next = fitPanelWidth(left ? e.clientX - anchor : anchor - e.clientX, window.innerWidth);
-		resized.current = next;
-		setWidth(next);
-	}, []);
-
-	const endDrag = useCallback(() => {
-		if (dragging.current && resized.current !== null) saveWidth(resized.current);
-		dragging.current = false;
-	}, [saveWidth]);
+	const views = (
+		<PanelActionsContext.Provider value={actionsTarget}>
+			<SidePanelViews actionRef={setActionsTarget} />
+		</PanelActionsContext.Provider>
+	);
 
 	// A phone: the whole screen, views switched from a tab bar under the thumb.
 	if (shellMode === "phone") {
@@ -357,9 +300,7 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 					className={cx("flex min-h-0 flex-1 flex-col", !routeReady && "pointer-events-none")}
 					aria-busy={!routeReady}
 				>
-					<PanelActionsContext.Provider value={actionsTarget}>
-						<SidePanelViews actionRef={setActionsTarget} />
-					</PanelActionsContext.Provider>
+					{views}
 				</div>
 				<PanelTabBar />
 			</Sheet>
@@ -367,60 +308,9 @@ export function PanelContainer({ closing = false }: { closing?: boolean }) {
 	}
 
 	return (
-		<aside
-			aria-busy={!routeReady}
-			aria-hidden={closing || undefined}
-			aria-label={t("panel.title")}
-			inert={closing}
-			className={cx(
-				"omp-inspector relative flex h-full shrink-0 flex-col border-(--sc-border-subtle) bg-(--sc-surface-1)",
-				panelSide === "left" ? "border-r" : "border-l",
-				!routeReady && "pointer-events-none",
-			)}
-			data-closing={closing || undefined}
-			data-docked="docked"
-			data-side={panelSide}
-			data-expanded={viewerExpanded || undefined}
-			style={{
-				width: viewerExpanded ? expandedPanelWidth(shownWidth, windowWidth, EXPANDED_VIEWPORT_SHARE) : shownWidth,
-			}}
-		>
+		<PanelDockSlot closing={closing}>
 			<PanelHeader />
-			<PanelActionsContext.Provider value={actionsTarget}>
-				<SidePanelViews actionRef={setActionsTarget} />
-			</PanelActionsContext.Provider>
-			<div
-				role="separator"
-				aria-label={t("panel.resize")}
-				aria-orientation="vertical"
-				aria-valuemin={PANEL_MIN_WIDTH}
-				aria-valuemax={maxWidth}
-				aria-valuenow={Math.round(shownWidth)}
-				tabIndex={0}
-				onPointerDown={startDrag}
-				onPointerMove={onDrag}
-				onPointerUp={endDrag}
-				onKeyDown={event => {
-					if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-					event.preventDefault();
-					const next =
-						event.key === "Home"
-							? PANEL_MIN_WIDTH
-							: event.key === "End"
-								? maxWidth
-								: fitPanelWidth(
-										shownWidth + ((event.key === "ArrowLeft") === (panelSide === "right") ? 24 : -24),
-										windowWidth,
-									);
-					resized.current = next;
-					setWidth(next);
-					saveWidth(next);
-				}}
-				className={cx(
-					"absolute inset-y-0 z-(--sc-z-raised) w-1 cursor-col-resize transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard) hover:bg-(--sc-accent-border) focus-visible:bg-(--sc-accent) active:bg-(--sc-accent)",
-					panelSide === "left" ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2",
-				)}
-			/>
-		</aside>
+			{views}
+		</PanelDockSlot>
 	);
 }

@@ -3,7 +3,7 @@
  * `OMP_GUI_PANEL_NARROW_LABEL=<prefix>`), on the dev harness (`vite.harness.config.ts`) painted as a macOS window
  * (`?platform=darwin`), headless: one session and a two-pane split, each at 1440, 1000, 999 and 800 px (the window's
  * floor), with the panel open on Changes. Writes `<label>-<single|split>-<width>.png`. Behaviour is covered by the
- * `PanelContainer` and `panel-width` cases.
+ * `PanelContainer` and `side-widths` cases.
  */
 import * as fs from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";

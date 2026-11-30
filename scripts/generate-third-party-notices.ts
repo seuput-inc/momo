@@ -200,6 +200,7 @@ function vendoredSections(): string {
 		version: string;
 	};
 	const lobeLicense = read("LICENSES/MIT-lobe-icons.txt");
+	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const cefLicense = read("LICENSES/CEF-LICENSE.txt");
 	return [
 		[
@@ -436,12 +437,14 @@ function vendoredSections(): string {
 			"Side panel width code adapted from Orca (https://github.com/stablyai/orca, commit d75eb51c),",
 			"Copyright (c) 2026 Lovecast Inc., with changes:",
 			"",
-			"- src/renderer/components/layout/panel-width.ts and `useWindowWidth` in",
-			"  src/renderer/components/layout/PanelContainer.tsx, from",
+			"- src/renderer/components/layout/side-widths.ts, from",
 			"  src/renderer/src/components/right-sidebar/layout/right-sidebar-width.ts and use-window-width.ts",
-			"  (Momo's 840 px ceiling and the expanded viewer's share added; no activity bar width)",
+			"  (one rule for the left list and the right panel together, Momo's 840 px panel ceiling and the",
+			"  expanded viewer's share added; no activity bar width)",
 			"",
-			MIT_TEXT,
+			"Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):",
+			"",
+			orcaLicense,
 		].join("\n"),
 		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",

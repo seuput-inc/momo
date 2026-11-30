@@ -43,7 +43,7 @@ import {
 	type TerminalShell,
 	type TerminalSnapshot,
 } from "../../../shared/terminal-types";
-import { currentShellMode, useCompactShell, useShellInput } from "../../hooks/use-shell-mode";
+import { currentShellMode, useCompactShell, useShellInput, useShellMode } from "../../hooks/use-shell-mode";
 import { DICTATION_TEXT_EVENT } from "../../lib/dictation-target";
 import { FILE_DRAG_TYPE, readFileDrag } from "../../lib/file-drag";
 import { cx } from "../../lib/format";
@@ -812,6 +812,8 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	const renameForm = useId();
 	const expanded = useUiStore(s => s.terminalExpanded);
 	const compact = useCompactShell();
+	// The panel docks wherever the shell is no phone, so Expand is offered there; Restore stays while expanded.
+	const expandable = useShellMode() !== "phone" || expanded;
 	// A paired host's terminal answers over the network: typed characters are predicted (C109).
 	const remote = useTabsStore(state => state.tabs.some(tab => tab.id === tabId && tab.device !== undefined));
 	// A phone's key bar (Esc, Tab, sticky Ctrl/Alt, arrows, symbols) and its text size, 50–200 %.
@@ -1332,7 +1334,7 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 							size="sm"
 						/>
 					)}
-					{!compact && !scratch && (
+					{expandable && !scratch && (
 						<IconButton
 							icon={expanded ? <Minimize2 /> : <Maximize2 />}
 							label={t(expanded ? "fileViewer.collapse" : "fileViewer.expand")}

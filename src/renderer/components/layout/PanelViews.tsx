@@ -9,6 +9,10 @@ import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import type { PanelSubagent, PanelView as PanelViewId } from "../../stores/ui";
 import { LiveAgents } from "../agents/LiveAgents";
+
+// The docked column travels with the views (PanelContainer loads both at once): a phone never docks the panel.
+export { PanelDock } from "./PanelDock";
+
 import { BotInspectorHome } from "../bots/BotActivity";
 import { BotChats } from "../bots/BotChats";
 import { BotConnectorsSection } from "../bots/BotConnectors";

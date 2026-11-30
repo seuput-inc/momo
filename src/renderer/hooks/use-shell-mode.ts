@@ -42,7 +42,8 @@ interface Snapshot {
 	input: ShellInput | null;
 	/** A portrait tablet wide enough to dock the session list (`TABLET_DOCK_QUERY`). */
 	listDocked: boolean;
-	/** The side panel is a sheet: an Electron window under 1000 px, or any web mode but tablet-landscape. */
+	/** The compact chrome (the panel's short view names, stacked terminal panes, the Preview's folded toolbar): an
+	 *  Electron window under 1000 px, or any web mode but tablet-landscape. The panel docks either way (side-widths.ts). */
 	compact: boolean;
 }
 
@@ -158,9 +159,9 @@ export function useShellInput(): ShellInput | null {
 }
 
 /**
- * Whether the side panel is a modal sheet instead of docked. In an Electron window this is the old compact
- * rule (narrower than 1000 px); in the web build it follows the mode, so a short landscape phone that is wider
- * than 1000 px still gets the phone's full-screen sheet.
+ * Whether the window uses the compact chrome (the panel's short view names, stacked terminal panes, the Preview's
+ * folded toolbar). In an Electron window this is narrower than 1000 px; in the web build it follows the mode. It no
+ * longer decides how the panel is shown: the panel docks everywhere but on a phone (PanelContainer, side-widths.ts).
  */
 export function useCompactShell(): boolean {
 	return useSyncExternalStore(

@@ -9,7 +9,7 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitForPlacement } from "../../../shared/split-layout";
 import { I18nProvider } from "../../lib/i18n";
 import { rememberRead, resetLastReadForTest } from "../../lib/last-read";
@@ -19,6 +19,7 @@ import { useTabsStore } from "../../stores/tabs";
 import { migrateDefaultPanelTab, PANEL_TABS, useUiStore } from "../../stores/ui";
 import { usePanelClosedEnteringSheet } from "./AppShell";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
+import { useChosenWidths } from "./side-widths";
 
 // The views are a lazy chunk (PanelViews.tsx); the desktop has it before a panel mounts, and so do these tests.
 beforeAll(() => preloadPanelViews());
@@ -92,7 +93,15 @@ afterEach(async () => {
 	resetLastReadForTest();
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
-	useUiStore.setState({ panelTab: "files", panelVisible: true, filePreviewPath: null, filePreviewExpanded: false });
+	useUiStore.setState({
+		panelTab: "files",
+		panelVisible: true,
+		sidebarVisible: true,
+		filePreviewPath: null,
+		filePreviewExpanded: false,
+		terminalExpanded: false,
+	});
+	useChosenWidths.setState({ list: 280, panel: 280 });
 	if (initialOmp === undefined) delete ompWindow.omp;
 	else ompWindow.omp = initialOmp;
 	Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -272,6 +281,8 @@ describe("PanelContainer", () => {
 			});
 		};
 		const aside = () => document.querySelector("aside") as HTMLElement | null;
+		// The panel's own room first: no list docked beside it (the combined case is the last one).
+		beforeEach(() => useUiStore.setState({ sidebarVisible: false }));
 
 		for (const width of [999, 800])
 			it(`stays docked beside the sessions at ${width} px: no sheet, no scrim, no dialog`, async () => {
@@ -346,6 +357,89 @@ describe("PanelContainer", () => {
 				document.querySelector("[data-panel-close]")?.dispatchEvent(new Event("click", { bubbles: true }));
 			});
 			expect(useUiStore.getState().panelVisible).toBe(false);
+		});
+
+		it("shares the window with a docked list: End stops where the sessions keep 320 px beside the list as drawn", async () => {
+			const set = vi.fn(async () => {});
+			ompWindow.omp = { prefs: { get: () => new Promise(() => {}), set } };
+			// The review's case at 800 px: the list's End chose 500, the panel's End is pressed next.
+			useUiStore.setState({ sidebarVisible: true });
+			useChosenWidths.setState({ list: 500 });
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+			seedActiveTab("agent");
+			await mount(<PanelContainer />);
+			const separator = document.querySelector('[role="separator"]') as HTMLElement;
+			// 800 − 320 leaves 480 for both sides: the panel gives way to 220 first, the list to 260.
+			expect(aside()?.style.width).toBe("220px");
+			expect(separator.getAttribute("aria-valuemax")).toBe("220");
+			const end = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(end, "key", { value: "End" });
+			await act(async () => {
+				separator.dispatchEvent(end);
+			});
+			expect(aside()?.style.width).toBe("220px");
+			expect(set).toHaveBeenCalledWith("gui.panelWidth", 220);
+			// The list's choice is kept: wider again, both come back.
+			await resizeTo(1440);
+			expect(aside()?.style.width).toBe("220px");
+			expect(separator.getAttribute("aria-valuemax")).toBe("620");
+		});
+
+		it("names the width it draws while a viewer is expanded, and a key on the divider starts from it", async () => {
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+			seedActiveTab("agent");
+			ompWindow.omp = {
+				fs: {
+					list: vi.fn(async () => ({ ok: true, entries: [], truncated: false })),
+					read: vi.fn(async () => ({ ok: true, content: "x", truncated: false, binary: false, size: 1 })),
+				},
+			};
+			useUiStore.setState({
+				panelTab: "files",
+				panelVisible: true,
+				filePreviewPath: "src/a.ts",
+				filePreviewExpanded: true,
+			});
+			await mount(<PanelContainer />);
+			const separator = document.querySelector('[role="separator"]') as HTMLElement;
+			// 55 % of 800 is 440, inside the 480 the sessions leave: drawn and announced alike.
+			expect(aside()?.style.width).toBe("440px");
+			expect(separator.getAttribute("aria-valuenow")).toBe("440");
+			// Restore stays reachable in a narrow window.
+			expect(document.querySelector('button[aria-label="Restore panel width"]')).not.toBeNull();
+			const left = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(left, "key", { value: "ArrowLeft" });
+			await act(async () => {
+				separator.dispatchEvent(left);
+			});
+			expect(useUiStore.getState().filePreviewExpanded).toBe(false);
+			expect(aside()?.style.width).toBe("464px");
+			expect(separator.getAttribute("aria-valuenow")).toBe("464");
+		});
+
+		it("gives the focus back to the panel's toggle when it closes with the focus inside", async () => {
+			seedActiveTab("agent");
+			const toggle = document.createElement("button");
+			toggle.setAttribute("data-tour", "panel");
+			// A toggle on screen (linkedom lays nothing out), whose focus the test watches.
+			Object.defineProperty(toggle, "getClientRects", { value: () => [{}] });
+			const focusToggle = vi.fn();
+			Object.defineProperty(toggle, "focus", { value: focusToggle });
+			document.body.appendChild(toggle as never);
+			await mount(<PanelContainer />);
+			// linkedom tracks no focus: the panel's own close button holds it, as after a press of Enter on it.
+			const close = document.querySelector("[data-panel-close]");
+			Object.defineProperty(document, "activeElement", { configurable: true, get: () => close });
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<PanelContainer closing />
+					</I18nProvider>,
+				);
+			});
+			expect(focusToggle).toHaveBeenCalled();
+			Reflect.deleteProperty(document, "activeElement");
+			toggle.remove();
 		});
 
 		it("closes when the layout becomes the phone's sheet, and stays open through every wider layout", async () => {

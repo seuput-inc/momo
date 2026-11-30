@@ -9,9 +9,9 @@
  * selecting a session returns to the session view; the session view stays
  * mounted underneath so its scroll position and composer survive.
  *
- * Responsive: the sidebar never folds on its own — it keeps its own width
- * (Sidebar's SIDEBAR_MIN floor) until the user collapses it. Below 1000px
- * only the side panel becomes a sheet over a scrim.
+ * Responsive: neither side folds or covers the sessions on its own. The list and the side panel stay docked at
+ * every width and fit the window together with the sessions' 320 px (side-widths.ts); only a phone shows the panel
+ * as a full-screen sheet and the list in a drawer.
  */
 
 import { ArrowLeft, Menu, PanelLeft, X } from "lucide-react";
