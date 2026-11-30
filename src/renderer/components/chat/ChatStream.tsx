@@ -2112,7 +2112,8 @@ export function TranscriptHistoryStatus({
 			role={error ? "alert" : "status"}
 			className={cx(
 				"pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 py-1.5 text-sc-xs text-(--sc-text-muted)",
-				!loading && !error && "omp-updating-hint",
+				// An older page and an update both wait 0.7 s before they show (no-loading-screens.md): a fast one never flashes.
+				!error && "omp-updating-hint",
 			)}
 		>
 			{error ? (
