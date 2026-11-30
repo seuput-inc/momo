@@ -31,6 +31,7 @@ pub mod bridge;
 mod chips;
 pub(crate) mod frames;
 mod guest_state;
+mod handoff;
 #[cfg(test)]
 pub use guest_state::serve_guest_state;
 mod held_queue;

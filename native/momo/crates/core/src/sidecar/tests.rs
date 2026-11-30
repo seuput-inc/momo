@@ -175,9 +175,18 @@ fn fake_omp(mode: &str) {
                 reply(json!({ "sessionId": stock_id, "sessionFile": file }));
             }
             // An extension may cancel a session change: stock answers `success: true, data.cancelled: true`.
-            "new_session" | "switch_session" => reply(json!({
-                "cancelled": command["sessionPath"].as_str().is_some_and(|p| p.contains("CANCEL"))
-            })),
+            "new_session" | "switch_session" | "open_session" => {
+                // A session change answered after the caller's deadline.
+                if command["sessionPath"]
+                    .as_str()
+                    .is_some_and(|p| p.contains("SLOW"))
+                {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                reply(json!({
+                    "cancelled": command["sessionPath"].as_str().is_some_and(|p| p.contains("CANCEL"))
+                }))
+            }
             "bot_call" => {
                 say(
                     r#"{"type":"host_tool_call","botId":"spoof","botCallSpawn":1,"name":"test","args":{}}"#,
@@ -230,6 +239,31 @@ fn fake_omp(mode: &str) {
                     .to_string());
                 }
                 reply(json!({}));
+            }
+            // An input an extension handled locally: no agent turn.
+            "prompt"
+                if command["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("LOCAL-INPUT")) =>
+            {
+                reply(json!({ "agentInvoked": false }));
+            }
+            // The agent started the turn, then omp died before answering the prompt.
+            "prompt"
+                if command["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("CRASH-AFTER-START")) =>
+            {
+                say(&json!({ "type": "agent_start" }).to_string());
+                std::process::exit(3);
+            }
+            // omp died before the agent saw the prompt.
+            "prompt"
+                if command["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("CRASH-BEFORE-START")) =>
+            {
+                std::process::exit(3);
             }
             "prompt"
                 if command["message"]
@@ -2560,6 +2594,140 @@ async fn codex_r13_a_session_switch_an_extension_cancelled_keeps_the_handoff() {
         "the handoff must survive a cancelled switch: {snapshot}"
     );
 
+    finish(rig).await;
+}
+
+async fn handoff_rig(name: &str) -> Rig {
+    let mut rig = Rig::new(name, "ok").await;
+    let params = handoff_rig_params(&mut rig);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    rig
+}
+
+async fn snapshot_holds_a(rig: &mut Rig) -> bool {
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "get_messages" } }),
+    )
+    .await
+    .unwrap()
+    .to_string()
+    .contains("Remember codename ORION")
+}
+
+#[tokio::test]
+async fn codex_r14_open_session_commits_and_a_later_refusal_cannot_restore_a() {
+    // R14-1: `open_session` is a session change. Opening D (another place) commits; the earlier first prompt's late
+    // refusal must not bring A back into D.
+    let mut rig = handoff_rig("r14-open-session").await;
+    let seq = rig.seq();
+    let (_id, refused) = rig.post_cancellable(
+        "sidecar.command",
+        json!({"tab": rig.tab, "seq": seq, "command": {"type": "prompt", "message": "LATE-REJECT first"}}),
+    );
+    let opened = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "open_session", "sessionDir": "/sessions/D" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opened["response"]["success"], true);
+    let _ = settle(refused).await;
+    assert!(
+        !snapshot_holds_a(&mut rig).await,
+        "D must not show A after the refusal"
+    );
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r14_late_session_change_answer_still_moves_the_tab() {
+    // R14-5: The D switch answers after the caller's deadline: the tab's path still becomes D (observed), so a
+    // restart before the next state poll reopens D, not A.
+    let mut rig = handoff_rig("r14-late-switch").await;
+    let late = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "switch_session", "sessionPath": "/sessions/SLOW-d.jsonl" }, "timeoutMs": 50 }),
+        )
+        .await;
+    assert!(late.is_err(), "the caller times out first: {late:?}");
+    let moved = rig
+        .until("the tab moves to D", |e| {
+            e.name == "sidecar.tabSession" && e.data["sessionPath"] == "/sessions/SLOW-d.jsonl"
+        })
+        .await;
+    assert_eq!(moved.data["sessionPath"], "/sessions/SLOW-d.jsonl");
+    assert!(!snapshot_holds_a(&mut rig).await);
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r14_locally_handled_native_input_keeps_the_handoff() {
+    // R14-9: `success: true, data.agentInvoked: false` is no turn: the next input still carries A.
+    let mut rig = handoff_rig("r14-local-input").await;
+    let local = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "LOCAL-INPUT /cmd" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(local["response"]["data"]["agentInvoked"], false);
+    assert!(snapshot_holds_a(&mut rig).await);
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),
+    )
+    .await
+    .unwrap();
+    assert!(logged_prompt(&rig, "What is the codename?").contains("Remember codename ORION"));
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r14_native_answer_lost_after_the_agent_started_consumes_the_handoff() {
+    // R14-8 (native): omp started the turn, then died before answering: the turn evidence decides "ran".
+    let mut rig = handoff_rig("r14-lost-after-start").await;
+    let lost = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "CRASH-AFTER-START q" } }),
+        )
+        .await;
+    assert!(lost.is_err());
+    rig.status("ready").await;
+    assert!(
+        !snapshot_holds_a(&mut rig).await,
+        "a turn that started must not restage A"
+    );
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r14_native_answer_lost_before_any_turn_restores_the_handoff() {
+    // R14-8 (native): omp died before the agent saw the input, with no transcript of it: A stays staged.
+    let mut rig = handoff_rig("r14-lost-before-start").await;
+    let lost = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": "CRASH-BEFORE-START q" } }),
+        )
+        .await;
+    assert!(lost.is_err());
+    rig.status("ready").await;
+    let mut held = false;
+    for _ in 0..50 {
+        if snapshot_holds_a(&mut rig).await {
+            held = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(held, "an input that never ran must leave A staged");
     finish(rig).await;
 }
 

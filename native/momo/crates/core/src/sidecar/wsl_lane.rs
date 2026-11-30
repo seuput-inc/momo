@@ -1,7 +1,7 @@
 //! A spawn-private stock connection. Never route a guest line to the Windows stock frame/bridge dispatchers.
 use super::{
     guest_state,
-    lane::{Msg, StockReply},
+    lane::{GuestOutcome, Msg, StockReply},
     wsl_boundary as boundary,
     wsl_transport::{Bridge, Guest, Stock, Witness},
 };
@@ -167,19 +167,88 @@ impl Sink {
         done.await.map_err(|_| unavailable())
     }
 }
+/// R14: The handoff a queued guest prompt carries. It settles into the lane's inbox exactly once, in order with the
+/// guest's notices and before any refusal reaches the caller: by the guest's answer, or when the request is dropped
+/// (never sent: not run; sent and the answer lost: lost, which turn evidence or the transcript then decides).
+pub struct Owner {
+    seq: u64,
+    inbox: mpsc::UnboundedSender<Msg>,
+    written: bool,
+}
+
+impl Owner {
+    pub fn new(seq: u64, inbox: mpsc::UnboundedSender<Msg>) -> Self {
+        Self {
+            seq,
+            inbox,
+            written: false,
+        }
+    }
+
+    fn settle(self, outcome: GuestOutcome, reply: Option<(StockReply, Fault)>) {
+        let _ = self.inbox.send(Msg::GuestSettled {
+            seq: self.seq,
+            outcome,
+            reply,
+        });
+    }
+}
+
 pub(super) struct Request {
     seq: u64,
     outer_id: Option<String>,
     value: Value,
-    reply: StockReply,
-    /// R13: Told `true` once the guest took the input; dropped (read as "did not run") when it never got it.
-    settled: Option<oneshot::Sender<bool>>,
+    reply: Option<StockReply>,
+    owner: Option<Owner>,
 }
 
 impl Request {
-    fn ran(&mut self) {
-        if let Some(settled) = self.settled.take() {
-            let _ = settled.send(true);
+    /// The caller gave up (or was answered): the guest drops the request unsent.
+    fn reply_closed(&self) -> bool {
+        self.reply.as_ref().is_none_or(StockReply::is_closed)
+    }
+
+    fn take_reply(&mut self) -> Option<StockReply> {
+        self.reply.take()
+    }
+
+    /// The input is about to be written to the guest: from here a lost answer is "lost", not "not run".
+    fn written(&mut self) {
+        if let Some(owner) = self.owner.as_mut() {
+            owner.written = true;
+        }
+    }
+
+    /// The guest answered: whether the agent ran the input.
+    fn settle(&mut self, outcome: GuestOutcome) {
+        if let Some(owner) = self.owner.take() {
+            owner.settle(outcome, None);
+        }
+    }
+
+    /// Refused (by the queue or the guest): an owned handoff is staged again before the caller hears `fault`.
+    fn refuse(mut self, fault: Fault) {
+        let reply = self.reply.take();
+        match (self.owner.take(), reply) {
+            (Some(owner), Some(reply)) => owner.settle(GuestOutcome::NotRun, Some((reply, fault))),
+            (Some(owner), None) => owner.settle(GuestOutcome::NotRun, None),
+            (None, Some(reply)) => {
+                let _ = reply.send(Err(fault));
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            let outcome = if owner.written {
+                GuestOutcome::Lost
+            } else {
+                GuestOutcome::NotRun
+            };
+            owner.settle(outcome, None);
         }
     }
 }
@@ -208,12 +277,20 @@ impl PromptIds {
 #[cfg(test)]
 impl Request {
     /// Whether the caller of this queued request gave up (the guest then drops it unsent).
-    pub fn reply_closed(&self) -> bool {
-        self.reply.is_closed()
+    pub fn caller_gone(&self) -> bool {
+        self.reply_closed()
     }
-    /// The guest took this request's input.
-    pub fn guest_ran(mut self) {
-        self.ran();
+    /// The message the guest would receive.
+    pub fn fixture_text(&self) -> &str {
+        self.value["message"].as_str().unwrap_or_default()
+    }
+    /// The guest answered this request with `outcome`.
+    pub fn guest_answered(mut self, outcome: GuestOutcome) {
+        self.settle(outcome);
+    }
+    /// The guest took the input and the connection died before its answer.
+    pub fn guest_lost(mut self) {
+        self.written();
     }
 }
 pub(super) struct Active {
@@ -224,35 +301,41 @@ pub(super) struct Active {
 }
 impl Active {
     /// Queues one command for the guest with the caller's own `reply`: a caller that is gone when the guest dequeues
-    /// it is dropped unsent (R13 cancellation: checked atomically at dequeue). `settled` hears whether the guest took
-    /// the input, whatever became of the caller.
+    /// it is dropped unsent (R13 cancellation: checked atomically at dequeue). An `owner` settles the handoff it
+    /// carries from what the guest did, whatever became of the caller. A refusal before the queue hands the reply
+    /// back (`Err`), the owner disarmed, so the lane restores the handoff synchronously and then answers.
     pub fn request(
         &self,
         seq: u64,
         command: &serde_json::value::RawValue,
         reply: StockReply,
-        settled: Option<oneshot::Sender<bool>>,
-    ) {
-        let Ok(raw) = serde_json::from_str::<Value>(command.get()) else {
-            let _ = reply.send(Err(denied()));
-            return;
+        owner: Option<Owner>,
+    ) -> Result<(), (StockReply, Fault)> {
+        let raw = serde_json::from_str::<Value>(command.get()).ok();
+        let Some(value) = raw.as_ref().and_then(boundary::command) else {
+            drop(owner);
+            return Err((reply, denied()));
         };
-        let Some(value) = boundary::command(&raw) else {
-            let _ = reply.send(Err(denied()));
-            return;
-        };
-        let outer_id = boundary::token(&raw["id"])
+        let outer_id = raw
+            .as_ref()
+            .and_then(|raw| boundary::token(&raw["id"]))
             .filter(|id| id.starts_with("gui-m-"))
             .map(str::to_owned);
-        if let Err(e) = self.requests.try_send(Request {
+        let request = Request {
             seq,
             outer_id,
             value,
-            reply,
-            settled,
-        }) {
-            let _ = e.into_inner().reply.send(Err(denied()));
+            reply: Some(reply),
+            owner,
+        };
+        if let Err(e) = self.requests.try_send(request) {
+            let mut request = e.into_inner();
+            request.owner = None;
+            if let Some(reply) = request.take_reply() {
+                return Err((reply, denied()));
+            }
         }
+        Ok(())
     }
     /// A guest whose queue a test reads: what it would dequeue, and whether its caller still waits.
     #[cfg(test)]
@@ -685,10 +768,11 @@ async fn serve(
                 let Some(mut req) = req else { return Ok(()); };
                 // R13 cancellation: a caller gone at dequeue is dropped unsent. One gone later is not the outcome: its
                 // record stays until the guest answers, so the turn and handoff bookkeeping follow the guest.
-                if req.reply.is_closed() { continue; }
-                if pending.len() >= 16 || (req.value["type"] == "prompt" && writer.begin_turn().is_err()) { let _ = req.reply.send(Err(denied())); continue; }
+                if req.reply_closed() { continue; }
+                if pending.len() >= 16 || (req.value["type"] == "prompt" && writer.begin_turn().is_err()) { req.refuse(denied()); continue; }
                 let id = format!("{}-{}",writer.spawn_id(),req.seq);
                 req.value["id"] = id.as_str().into();
+                req.written();
                 write(&mut peer.stdin, &req.value).await?;
                 if req.value["type"] == "prompt" {
                     last_assistant = None;
@@ -710,11 +794,17 @@ async fn serve(
                             if req.value["type"] == "prompt" && v["command"] == "prompt" && v["success"] == false {
                                 let _ = writer.refused_turn();
                             }
-                            let _ = req.reply.send(Err(denied()));
+                            req.refuse(denied());
                             continue;
                         }
-                        req.ran();
-                        if req.reply.is_closed() { continue; }
+                        // R14: `agentInvoked: false` is an input stock handled locally: no turn ran, so no turn
+                        // marker stays and the handoff is not consumed. A cancelled change ran nothing either.
+                        let ran = v["data"]["agentInvoked"] != false && v["data"]["cancelled"] != true;
+                        if req.value["type"] == "prompt" && !ran {
+                            let _ = writer.refused_turn();
+                        }
+                        req.settle(if ran { GuestOutcome::Ran } else { GuestOutcome::NotRun });
+                        if req.reply_closed() { continue; }
                         let response_id = req.outer_id.clone().unwrap_or_else(|| format!("gui-{}", req.seq));
                         let mut out = json!({"type":"response","command":req.value["type"],"success":true,"id":response_id});
                         match v["command"].as_str() {
@@ -731,7 +821,8 @@ async fn serve(
                             Some("abort") => (),
                             _ => return Err(unavailable()),
                         }
-                        sink.post(Notice::Answer(req.seq,out,req.reply)).await?;
+                        let Some(reply) = req.take_reply() else { continue; };
+                        sink.post(Notice::Answer(req.seq,out,reply)).await?;
                     }
                     Some("host_tool_call") => { if let Some(out) = boundary::host_tool(&v) { write(&mut peer.stdin,&out).await?; } }
                     Some("prompt_result") => {

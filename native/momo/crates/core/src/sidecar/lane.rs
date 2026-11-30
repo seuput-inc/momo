@@ -28,6 +28,7 @@ use super::frames::{Decoder, Frame, head_of, js_trim, strip_vt_control_character
 use super::guest_state;
 #[cfg(test)]
 use super::guest_state::Probe;
+use super::handoff;
 use super::held_queue;
 use super::launch::{
     MAX_RESTART_ATTEMPTS, Open, WINDOWS_SESSION_END_EXIT_CODE, file_exists, restart_delay,
@@ -63,8 +64,41 @@ const DEFAULT_MODEL_SELECTOR: &str = "@default";
 const OWNED_TEXT: &str = "This session is still open in another omp process.";
 
 /// Stock commands after which the sidecar's session identity is unknown until the next `get_state`.
-const SESSION_CHANGING_COMMANDS: [&str; 5] =
-    ["new_session", "switch_session", "fork", "branch", "handoff"];
+/// Commands that put the tab on another session (or reopen one): every one goes through the handoff authority.
+const SESSION_CHANGING_COMMANDS: [&str; 6] = [
+    "new_session",
+    "switch_session",
+    "fork",
+    "branch",
+    "handoff",
+    "open_session",
+];
+
+/// Inputs that start an agent run and so carry the handoff.
+const INPUT_COMMANDS: [&str; 2] = ["prompt", "abort_and_prompt"];
+
+/// The messages at the end of a stock session file (`{"type":"message","message":{role, content}}` lines), for the
+/// handoff authority's check of a lost answer (R14). Reads at most the last 1 MiB.
+fn stock_session_tail(file: &str) -> Vec<Value> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(file) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let start = len.saturating_sub(1 << 20);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut text = String::new();
+    if f.read_to_string(&mut text).is_err() {
+        return Vec::new();
+    }
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["type"] == "message")
+        .map(|entry| entry["message"].clone())
+        .collect()
+}
 
 fn disconnected() -> Fault {
     Fault::new("sidecar_disconnected", "Sidecar disconnected")
@@ -246,10 +280,16 @@ pub enum Msg {
         result: Result<Value, Fault>,
         reply: StockReply,
     },
-    /// R13: What the WSL guest did with the first prompt that owns the staged handoff (`ran`: it took the input).
-    HandoffSettled {
-        generation: u64,
+    /// R14: What the WSL guest did with the first prompt that owns the handoff, sent before the caller hears it
+    /// (`reply`: a refusal answered only after the handoff is staged again). Never gated on the generation.
+    GuestSettled {
         seq: u64,
+        outcome: GuestOutcome,
+        reply: Option<(StockReply, Fault)>,
+    },
+    /// R14: A lost answer's transcript check finished (`ran`: the transcript holds the input).
+    HandoffResolved {
+        key: handoff::Key,
         ran: bool,
     },
     #[cfg(test)]
@@ -536,20 +576,13 @@ struct Identity {
     guest_project: Option<(String, Option<String>)>,
 }
 
-/// The request that carries the staged handoff (`Lane::handoff_owner`).
-#[derive(PartialEq, Debug)]
-enum HandoffKey {
-    /// A native stock command, by its spawn and id.
-    Stock { spawn: u64, id: String },
-    /// A WSL guest prompt, by main's `seq`.
-    Guest(u64),
-}
-
-struct HandoffOwner {
-    key: HandoffKey,
-    history: Vec<crate::agent::types::HistoryMessage>,
-    /// `Lane::session_epoch` when the request took it.
-    session_epoch: u64,
+/// What became of a WSL guest prompt that owns the handoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestOutcome {
+    Ran,
+    NotRun,
+    /// Sent, but the guest's answer never came back.
+    Lost,
 }
 
 /// A command omp has not answered, and who waits for the answer.
@@ -579,10 +612,13 @@ enum Waiter {
 }
 
 /// What a command's answer is read against (`#observeResponse`).
+#[derive(Clone, Default)]
 struct CommandInfo {
     ty: String,
     name: Option<String>,
     session_path: Option<String>,
+    /// `open_session`'s target folder.
+    session_dir: Option<String>,
 }
 
 struct Pending {
@@ -766,15 +802,9 @@ pub struct Lane {
     wsl_active: Option<wsl_lane::Active>,
     wsl_fresh: bool,
     wsl_reading: bool,
-    /// R13 handoff ownership. The staged handoff (`agent.handoff_history`, from `OpenParams.initial_history`) is
-    /// either staged or owned by exactly one in-flight request that carries it: a first prompt (the history goes into
-    /// its message) or a session change (`SESSION_CHANGING_COMMANDS`). It goes back to staged only when THAT request
-    /// definitively did not run (omp/the guest refused it, `cancelled: true`, it was never sent or was dropped
-    /// unsent) and no session change committed since it was taken (`session_epoch`). A committed session change
-    /// discards both the staged and the owned handoff: it belonged to the session the lane opened on.
-    handoff_owner: Option<HandoffOwner>,
-    /// Bumped by every committed session change.
-    session_epoch: u64,
+    /// The per-tab handoff authority (`handoff.rs`): the only code that stages, takes, restores, consumes or drops
+    /// the handoff of an OMP lane. Its doc lists every entry point and how it is handled.
+    handoff: handoff::Handoff,
     wsl_exit: Option<watch::Receiver<bool>>,
     ask_counter: u64,
     asks: Vec<(u64, Ask)>,
@@ -915,8 +945,7 @@ impl Lane {
             wsl_active: None,
             wsl_fresh: is_omp && params.is_new.unwrap_or(params.fresh),
             wsl_reading: false,
-            handoff_owner: None,
-            session_epoch: 0,
+            handoff: handoff::Handoff::default(),
             wsl_exit: None,
             ask_counter: 0,
             asks: Vec::new(),
@@ -940,12 +969,16 @@ impl Lane {
                     params.sub_provider,
                     params.isolated_env,
                 );
-                if !params.initial_history.is_empty() {
-                    agent.handoff_history = params.initial_history;
+                if !is_omp && !params.initial_history.is_empty() {
+                    agent.handoff_history = params.initial_history.clone();
                 }
                 agent
             },
         };
+        // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
+        if is_omp {
+            lane.handoff.stage(params.initial_history);
+        }
         tokio::spawn(async move {
             while let Some(message) = messages.recv().await {
                 if lane.handle(message) {
@@ -992,6 +1025,9 @@ impl Lane {
     }
 
     fn emit_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
+        if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
+            self.handoff.evidence();
+        }
         if self.quiet {
             return;
         }
@@ -1175,14 +1211,18 @@ impl Lane {
                     let _ = ack.send(());
                 }
             }
-            Msg::HandoffSettled {
-                generation,
+            Msg::GuestSettled {
                 seq,
-                ran,
-            } => {
-                if self.is_live(generation) {
-                    self.settle_handoff(&HandoffKey::Guest(seq), ran);
-                }
+                outcome,
+                reply,
+            } => self.guest_settled(seq, outcome, reply),
+            Msg::HandoffResolved { key, ran } => {
+                let outcome = if ran {
+                    handoff::Outcome::Ran
+                } else {
+                    handoff::Outcome::NotRun
+                };
+                self.handoff.settle(&key, outcome);
             }
             Msg::WslPage {
                 generation,
@@ -1529,6 +1569,7 @@ impl Lane {
                 ty: "set_model".to_owned(),
                 name: None,
                 session_path: None,
+                session_dir: None,
             };
             let raw: std::collections::BTreeMap<String, Box<RawValue>> = map
                 .into_iter()
@@ -1690,16 +1731,26 @@ impl Lane {
                     }
                     return;
                 }
-                let changes_session = head_of(frame.get())
-                    .and_then(|(ty, _)| ty)
-                    .is_some_and(|ty| SESSION_CHANGING_COMMANDS.contains(&ty.as_str()));
+                let ty = head_of(frame.get()).and_then(|(ty, _)| ty);
+                let changes_session = ty
+                    .as_deref()
+                    .is_some_and(|ty| SESSION_CHANGING_COMMANDS.contains(&ty));
+                // R14: A raw frame has no answer the handoff authority could settle on: an input or a session change
+                // is not written while a handoff is held (it goes through `sidecar.command`).
+                if self.handoff.held()
+                    && (changes_session
+                        || ty.as_deref().is_some_and(|ty| INPUT_COMMANDS.contains(&ty)))
+                {
+                    super::tap(
+                        &self.tab,
+                        "sidecar.sendRefused",
+                        &json!({ "type": ty, "reason": "handoff_held" }),
+                        None,
+                    );
+                    return;
+                }
                 if changes_session && self.running.as_ref().is_some_and(|r| r.bot.is_some()) {
                     self.revoke_bot();
-                }
-                // R12 P1-1: A raw session change has no answer to restore on: the staged handoff stays with the
-                // session it was staged for.
-                if changes_session {
-                    self.session_changed();
                 }
                 let mut line = frame.get().as_bytes().to_vec();
                 line.push(b'\n');
@@ -2482,6 +2533,7 @@ impl Lane {
             ty: "get_state".into(),
             name: None,
             session_path: None,
+            session_dir: None,
         };
         let _ = self.observe(&command, &state.to_string(), true);
     }
@@ -3072,6 +3124,7 @@ impl Lane {
                 .to_owned(),
             name: None,
             session_path: None,
+            session_dir: None,
         };
         let raw: std::collections::BTreeMap<String, Box<RawValue>> = map
             .into_iter()
@@ -3080,37 +3133,108 @@ impl Lane {
         self.send_command(raw, info, waiter, timeout).ok()
     }
 
-    /// The request `key` now carries the staged handoff (`handoff_owner`).
-    fn own_handoff(&mut self, key: HandoffKey, history: Vec<crate::agent::types::HistoryMessage>) {
-        self.handoff_owner = Some(HandoffOwner {
-            key,
-            history,
-            session_epoch: self.session_epoch,
+    /// The guest's settlement of the prompt `seq` that owns the handoff; a refusal's caller hears it after.
+    fn guest_settled(
+        &mut self,
+        seq: u64,
+        outcome: GuestOutcome,
+        reply: Option<(StockReply, Fault)>,
+    ) {
+        let key = handoff::Key::Guest(seq);
+        match outcome {
+            GuestOutcome::Ran => self.handoff.settle(&key, handoff::Outcome::Ran),
+            GuestOutcome::NotRun => self.handoff.settle(&key, handoff::Outcome::NotRun),
+            GuestOutcome::Lost => self.handoff_lost(key),
+        }
+        if let Some((reply, fault)) = reply {
+            let _ = reply.send(Err(fault));
+        }
+    }
+
+    /// The answer of the request `key` that owns the handoff is lost: turn evidence decides, else the transcript.
+    fn handoff_lost(&mut self, key: handoff::Key) {
+        if !self.handoff.owns(&key) {
+            return;
+        }
+        if self.handoff.has_evidence(&key) {
+            self.handoff.settle(&key, handoff::Outcome::Ran);
+            return;
+        }
+        let Some(sent) = self.handoff.sent(&key).map(str::to_owned) else {
+            self.handoff.settle(&key, handoff::Outcome::NotRun);
+            return;
+        };
+        let inbox = self.inbox.clone();
+        let guest = matches!(key, handoff::Key::Guest(_));
+        let (project, reference, cwd) = (
+            self.wsl_project.clone(),
+            self.session_path.clone(),
+            self.cwd.clone(),
+        );
+        let file = self
+            .session
+            .as_ref()
+            .and_then(|s| s.session_file.clone())
+            .or_else(|| self.session_path.clone());
+        tokio::task::spawn_blocking(move || {
+            let messages = if guest {
+                project
+                    .zip(reference)
+                    .and_then(|(project, reference)| {
+                        let request =
+                            json!({"type": "get_transcript_page", "fromEnd": true, "limit": 50});
+                        project.page(&reference, &cwd, &request).ok()
+                    })
+                    .and_then(|page| page["messages"].as_array().cloned())
+                    .unwrap_or_default()
+            } else {
+                file.map(|file| stock_session_tail(&file))
+                    .unwrap_or_default()
+            };
+            let ran = handoff::transcript_holds(&messages, &sent);
+            let _ = inbox.send(Msg::HandoffResolved { key, ran });
         });
     }
 
-    /// The request `key` is over: `ran` consumes its handoff; otherwise it is staged again, unless a session change
-    /// committed since it was taken (or another handoff is staged).
-    fn settle_handoff(&mut self, key: &HandoffKey, ran: bool) {
-        if self.handoff_owner.as_ref().is_none_or(|o| o.key != *key) {
-            return;
-        }
-        let Some(owner) = self.handoff_owner.take() else {
-            return;
-        };
-        if !ran
-            && owner.session_epoch == self.session_epoch
-            && self.agent.handoff_history.is_empty()
-        {
-            self.agent.handoff_history = owner.history;
+    /// Whether a successful session change put the tab on another session: another target than the current session
+    /// commits at once; a same-place `open_session` waits for the next identity; a same-file `switch_session` is a
+    /// reopen (no-op).
+    fn session_change_settled(&mut self, key: &handoff::Key, command: &CommandInfo) {
+        let current = self
+            .session
+            .as_ref()
+            .and_then(|s| s.session_file.clone())
+            .or_else(|| self.session_path.clone());
+        let before: handoff::Identity = self.session.as_ref().map_or((None, None), |s| {
+            (s.session_id.clone(), s.session_file.clone())
+        });
+        match command.ty.as_str() {
+            "switch_session"
+                if command.session_path.is_some() && command.session_path == current =>
+            {
+                self.handoff.settle(key, handoff::Outcome::NotRun);
+            }
+            "open_session"
+                if before != (None, None)
+                    && current
+                        .as_deref()
+                        .and_then(|file| std::path::Path::new(file).parent())
+                        .zip(command.session_dir.as_deref())
+                        .is_some_and(|(dir, target)| dir == std::path::Path::new(target)) =>
+            {
+                self.handoff.verify(key, before);
+            }
+            _ => self.handoff.commit(),
         }
     }
 
-    /// A session change committed: the handoff staged for the previous session, staged or owned, is gone.
-    fn session_changed(&mut self) {
-        self.session_epoch += 1;
-        self.agent.handoff_history.clear();
-        self.handoff_owner = None;
+    /// Asks omp for its session identity (a session change's verification, the tab's path after a late answer).
+    fn ask_identity(&mut self) {
+        let _ = self.internal(
+            json!({ "type": "get_state" }),
+            Waiter::Ignore,
+            Some(COMMAND_TIMEOUT),
+        );
     }
 
     /// `sidecar.command`: a stock command of main's, answered with omp's correlated response.
@@ -3121,6 +3245,11 @@ impl Lane {
         timeout: Option<Duration>,
         reply: StockReply,
     ) {
+        // R14: Cancellation is checked atomically at dequeue (from the ordering buffer), before anything is written:
+        // a caller that already gave up never runs (its handoff stays staged).
+        if reply.is_closed() {
+            return;
+        }
         if !self.agent.is_omp() {
             let mut reply = Some(reply);
             match self.agent.dispatch_command(
@@ -3150,13 +3279,13 @@ impl Lane {
         }
         // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
         // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context.
-        if !self.agent.handoff_history.is_empty()
+        if !self.handoff.staged().is_empty()
             && let Ok(request) = serde_json::from_str::<Value>(command.get())
             && request["type"] == "get_messages"
         {
             let messages: Vec<Value> = self
-                .agent
-                .handoff_history
+                .handoff
+                .staged()
                 .iter()
                 .filter(|m| !m.content.trim().is_empty())
                 .map(|m| json!({"role": m.role, "content": [{"type": "text", "text": m.content}]}))
@@ -3200,7 +3329,7 @@ impl Lane {
         }
         if let Some(guest) = &self.wsl_active {
             // R10 P1-2: Also prepend `handoff_history` onto the first prompt sent to a WSL stock OMP lane.
-            if !self.agent.handoff_history.is_empty()
+            if !self.handoff.staged().is_empty()
                 && let Ok(mut map) = serde_json::from_str::<
                     std::collections::BTreeMap<String, Box<RawValue>>,
                 >(command.get())
@@ -3213,39 +3342,35 @@ impl Lane {
                     .get("message")
                     .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
             {
-                let augmented = crate::agent::types::format_history_handoff_prompt(
-                    &self.agent.handoff_history,
-                    &msg,
-                );
+                let augmented =
+                    crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);
                 if let Ok(raw_msg) = serde_json::value::to_raw_value(&augmented)
                     && let Some(_) = map.insert("message".into(), raw_msg)
                     && let Ok(serialized) = serde_json::to_string(&map)
                     && let Ok(rewritten) = RawValue::from_string(serialized)
                 {
-                    // R13: The caller's own reply goes into the guest queue, so a cancelled caller is seen atomically at
-                    // dequeue. The handoff's fate follows what the guest did (`settled`), never the caller.
-                    let history = std::mem::take(&mut self.agent.handoff_history);
-                    // Set field-wise: `guest` still borrows `wsl_active`.
-                    self.handoff_owner = Some(HandoffOwner {
-                        key: HandoffKey::Guest(seq),
-                        history,
-                        session_epoch: self.session_epoch,
-                    });
-                    let (settled, ran) = oneshot::channel();
-                    guest.request(seq, &rewritten, reply, Some(settled));
-                    let (inbox, generation) = (self.inbox.clone(), self.generation);
-                    tokio::spawn(async move {
-                        let ran = ran.await.unwrap_or(false);
-                        let _ = inbox.send(Msg::HandoffSettled {
-                            generation,
-                            seq,
-                            ran,
-                        });
-                    });
+                    // R13/R14: The caller's own reply goes into the guest queue, so a cancelled caller is seen atomically
+                    // at dequeue; the queue settles the handoff (`Msg::GuestSettled`) before any refusal reaches the
+                    // caller, whatever became of the caller or the lane's generation.
+                    let Some(history) = self.handoff.take() else {
+                        return;
+                    };
+                    self.handoff
+                        .own(handoff::Key::Guest(seq), history, Some(augmented));
+                    let owner = wsl_lane::Owner::new(seq, self.inbox.clone());
+                    if let Err((reply, fault)) = guest.request(seq, &rewritten, reply, Some(owner))
+                    {
+                        // Refused before the queue: staged again before the caller hears it.
+                        self.handoff
+                            .settle(&handoff::Key::Guest(seq), handoff::Outcome::NotRun);
+                        let _ = reply.send(Err(fault));
+                    }
                     return;
                 }
             }
-            guest.request(seq, command, reply, None);
+            if let Err((reply, fault)) = guest.request(seq, command, reply, None) {
+                let _ = reply.send(Err(fault));
+            }
             return;
         }
         let offline = self.running.is_none();
@@ -3276,35 +3401,34 @@ impl Lane {
             ty: text("type").unwrap_or_default(),
             name: text("name"),
             session_path: text("sessionPath"),
+            session_dir: text("sessionDir"),
         };
-        // R10 P1-2: Prepend `handoff_history` (from `OpenParams.initial_history`) onto stock OMP's
-        // first `prompt` when switching from another account/backend into OMP!
-        let mut consumed_handoff: Option<Vec<crate::agent::types::HistoryMessage>> = None;
-        if matches!(info.ty.as_str(), "prompt" | "abort_and_prompt")
-            && !self.agent.handoff_history.is_empty()
+        // R10 P1-2 / R14: A first input carries the handoff (prepended to its message); a session change holds it
+        // while in flight. Either owns it by its request id until its answer (`handoff.rs`).
+        let mut carried: Option<(Vec<crate::agent::types::HistoryMessage>, Option<String>)> = None;
+        if INPUT_COMMANDS.contains(&info.ty.as_str())
+            && !self.handoff.staged().is_empty()
             && let Some(msg) = text("message")
         {
-            let augmented = crate::agent::types::format_history_handoff_prompt(
-                &self.agent.handoff_history,
-                &msg,
-            );
-            if let Ok(raw_msg) = serde_json::value::to_raw_value(&augmented) {
+            let augmented =
+                crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);
+            if let Ok(raw_msg) = serde_json::value::to_raw_value(&augmented)
+                && let Some(history) = self.handoff.take()
+            {
                 map.insert("message".into(), raw_msg);
-                consumed_handoff = Some(std::mem::take(&mut self.agent.handoff_history));
+                carried = Some((history, Some(augmented)));
             }
         }
-        // R12 P1-1 / R13: A session change owns the staged handoff while it is in flight (no snapshot or prompt in
-        // the new session reads it); see `handoff_owner`.
-        if consumed_handoff.is_none()
+        if carried.is_none()
             && SESSION_CHANGING_COMMANDS.contains(&info.ty.as_str())
-            && !self.agent.handoff_history.is_empty()
+            && let Some(history) = self.handoff.take()
         {
-            consumed_handoff = Some(std::mem::take(&mut self.agent.handoff_history));
+            carried = Some((history, None));
         }
         #[cfg(test)]
         if self.running.is_none() {
-            if let Some(prev) = consumed_handoff {
-                self.agent.handoff_history = prev;
+            if let Some((history, _)) = carried {
+                self.handoff.give_back(history);
             }
             if info.ty == "get_state"
                 && matches!(self.guest_probe, Some(Probe::Offered(_)))
@@ -3325,15 +3449,16 @@ impl Lane {
         }
         match self.send_command(map, info, Waiter::Caller(seq, reply), timeout) {
             Ok(id) => {
-                if let (Some(history), Some(spawn)) =
-                    (consumed_handoff, self.running.as_ref().map(|r| r.spawn_id))
+                if let (Some((history, sent)), Some(spawn)) =
+                    (carried, self.running.as_ref().map(|r| r.spawn_id))
                 {
-                    self.own_handoff(HandoffKey::Stock { spawn, id }, history);
+                    self.handoff
+                        .own(handoff::Key::Stock { spawn, id }, history, sent);
                 }
             }
             Err(Waiter::Caller(_, reply)) => {
-                if let Some(prev) = consumed_handoff {
-                    self.agent.handoff_history = prev;
+                if let Some((history, _)) = carried {
+                    self.handoff.give_back(history);
                 }
                 let _ = reply.send(Err(disconnected()));
             }
@@ -3377,8 +3502,7 @@ impl Lane {
         if let Err(fault) = self.observe(
             &CommandInfo {
                 ty: "get_state".into(),
-                name: None,
-                session_path: None,
+                ..CommandInfo::default()
             },
             &text,
             true,
@@ -3483,6 +3607,10 @@ impl Lane {
     }
 
     fn route_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
+        // R14: Turn activity is evidence for the handoff owner as soon as omp writes it, also when held back.
+        if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
+            self.handoff.evidence();
+        }
         // Request bookkeeping no window reads leaves in main, before any copy of the frame is made.
         if let Some(held) = self.held.as_mut() {
             held.push(frame, bot_spawn);
@@ -3669,22 +3797,30 @@ impl Lane {
         let Some(at) = running.pending.iter().position(|pending| pending.id == id) else {
             return guest_state::unclaimed_reference(&text);
         };
-        // R13: The answer settles the handoff whatever became of the caller (gone, timed out): a committed session change
-        // discards it; the request that owns it gives it back only when omp did not run it. A session change that an
-        // extension cancelled (`success: true, data.cancelled: true`) changed nothing.
-        let key = HandoffKey::Stock {
+        // R13/R14: The answer settles the handoff whatever became of the caller (gone, timed out), from what omp said
+        // (`handoff::ran`): an input or session change that did not run gives the handoff back; a session change that
+        // ran commits only if the session actually changed.
+        let key = handoff::Key::Stock {
             spawn: running.spawn_id,
             id: running.pending[at].id.clone(),
         };
         let session_change =
             SESSION_CHANGING_COMMANDS.contains(&running.pending[at].command.ty.as_str());
-        if session_change || self.handoff_owner.as_ref().is_some_and(|o| o.key == key) {
-            let ran = serde_json::from_str::<Value>(&text)
-                .is_ok_and(|v| v["success"] == true && v["data"]["cancelled"] != true);
+        let owned = self.handoff.owns(&key);
+        let mut ask_identity = false;
+        if session_change || owned {
+            let ran = serde_json::from_str::<Value>(&text).is_ok_and(|v| handoff::ran(&v));
             if session_change && ran {
-                self.session_changed();
-            } else {
-                self.settle_handoff(&key, ran);
+                let command = running.pending[at].command.clone();
+                self.session_change_settled(&key, &command);
+                ask_identity = true;
+            } else if owned {
+                let outcome = if ran {
+                    handoff::Outcome::Ran
+                } else {
+                    handoff::Outcome::NotRun
+                };
+                self.handoff.settle(&key, outcome);
             }
         }
         let Some(running) = self.running.as_mut() else {
@@ -3697,10 +3833,23 @@ impl Lane {
             matches!(&running.pending[at].waiter, Waiter::Caller(_, reply) if reply.is_closed());
         if expired || abandoned {
             let removed = running.pending.remove(at);
+            // R14: A late answer still moves the tab: its session identity is observed before the waiter expires.
+            if let Err(fault) = self.observe(&removed.command, &text, false) {
+                self.expire_pending(removed);
+                self.stop_child(None);
+                self.set_status("error", Detail::message(fault.message));
+                return true;
+            }
             self.expire_pending(removed);
+            if ask_identity {
+                self.ask_identity();
+            }
             return guest_state::unclaimed_reference(&text);
         }
         let pending = running.pending.remove(at);
+        if ask_identity {
+            self.ask_identity();
+        }
         let initial = matches!(pending.waiter, Waiter::Answered(_));
         let state = match self.observe(&pending.command, &text, false) {
             Ok(state) => state,
@@ -3865,6 +4014,8 @@ impl Lane {
             // written it (`session_open`). Only then is the tab no longer new: an omp that crashes after `ready` but
             // before this answer must not leave the next spawn to stock's autoResume (formal/tab-session F1).
             let file = next.session_file.clone();
+            self.handoff
+                .identity(&(next.session_id.clone(), next.session_file.clone()));
             self.set_session(Some(next));
             if let Some(file) = file {
                 self.set_tab_session(Some(file), false);
@@ -4418,6 +4569,21 @@ impl Lane {
         self.release_held();
         self.run_messages.clear();
         let mut running = self.running.take();
+        if let Some(running) = running.as_ref() {
+            // R14: The answer of a native request that owns the handoff dies with its omp: settled as lost.
+            let lost: Vec<handoff::Key> = running
+                .pending
+                .iter()
+                .map(|p| handoff::Key::Stock {
+                    spawn: running.spawn_id,
+                    id: p.id.clone(),
+                })
+                .filter(|key| self.handoff.owns(key))
+                .collect();
+            for key in lost {
+                self.handoff_lost(key);
+            }
+        }
         if let Some(running) = running.as_mut() {
             // From here the omp's queue is no longer stock's to clear: whatever it held is offered to the tab.
             held_queue::release(
@@ -4500,6 +4666,11 @@ impl Lane {
                 self.session_path.clone()
             }
         });
+        // R14: A restart onto another conversation (another file, or a new one in another cwd) is a committed session
+        // change: the handoff staged for the previous one is gone. A restart on the same session keeps it.
+        if moved || path != self.session_path {
+            self.handoff.commit();
+        }
         self.set_tab_session(path, self.is_new);
         self.boot_model_fallback = None;
         self.no_model_boot = None;
@@ -4736,8 +4907,7 @@ mod codex_r10_lane_tests {
             wsl_active: None,
             wsl_fresh: false,
             wsl_reading: false,
-            handoff_owner: None,
-            session_epoch: 0,
+            handoff: handoff::Handoff::default(),
             wsl_exit: None,
             ask_counter: 0,
             asks: Vec::new(),
@@ -4871,8 +5041,9 @@ mod codex_r10_lane_tests {
     ) {
         let (inbox, rx) = mpsc::unbounded_channel();
         let (events, frames_tx, frames_rx) = Events::capture();
-        let mut agent = AgentBackend::new(BackendId::Omp, None, None, None);
-        agent.handoff_history = vec![
+        let agent = AgentBackend::new(BackendId::Omp, None, None, None);
+        let mut lane = bare_lane(tab, inbox, events, agent);
+        lane.handoff.stage(vec![
             HistoryMessage {
                 role: "user".into(),
                 content: "Account A: codename ORION".into(),
@@ -4881,13 +5052,8 @@ mod codex_r10_lane_tests {
                 role: "assistant".into(),
                 content: "Stored ORION.".into(),
             },
-        ];
-        (
-            bare_lane(tab, inbox, events, agent),
-            rx,
-            frames_tx,
-            frames_rx,
-        )
+        ]);
+        (lane, rx, frames_tx, frames_rx)
     }
 
     #[tokio::test]
@@ -4910,13 +5076,25 @@ mod codex_r10_lane_tests {
         );
         assert_eq!(messages[1]["role"], "assistant");
         // The snapshot reads the handoff; the first prompt still delivers it.
-        assert_eq!(lane.agent.handoff_history.len(), 2);
+        assert_eq!(lane.handoff.staged().len(), 2);
+    }
+
+    async fn next_settlement(rx: &mut mpsc::UnboundedReceiver<Msg>) -> Msg {
+        loop {
+            let message = rx.recv().await.unwrap();
+            if matches!(
+                message,
+                Msg::GuestSettled { .. } | Msg::HandoffResolved { .. }
+            ) {
+                return message;
+            }
+        }
     }
 
     #[tokio::test]
     async fn codex_r11_wsl_refused_first_prompt_restores_handoff() {
-        // R11 P1-3: A WSL guest that refuses the first prompt must not lose the pending handoff.
-        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r11-wsl");
+        // R11 P1-3 / R14-6: A guest that refuses the first prompt before its queue gives the handoff back at once.
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r11-wsl");
         lane.wsl_active = Some(wsl_lane::Active::refusing());
         let (reply, answered) = oneshot::channel();
         let command =
@@ -4924,12 +5102,9 @@ mod codex_r10_lane_tests {
                 .unwrap();
         lane.stock(8, &command, None, reply);
         assert!(answered.await.unwrap().is_err());
-        let settled = rx.recv().await.unwrap();
-        assert!(matches!(settled, Msg::HandoffSettled { ran: false, .. }));
-        lane.handle(settled);
-        assert_eq!(lane.agent.handoff_history.len(), 2);
+        assert_eq!(lane.handoff.staged().len(), 2);
         assert_eq!(
-            lane.agent.handoff_history[0].content,
+            lane.handoff.staged()[0].content,
             "Account A: codename ORION"
         );
     }
@@ -4953,58 +5128,218 @@ mod codex_r10_lane_tests {
 
     #[tokio::test]
     async fn codex_r13_cancelled_wsl_first_prompt_is_seen_at_dequeue_and_restored() {
-        // R13-3 (R12 P1-4): A caller that gives up before the guest dequeues its first prompt is seen at the very
-        // dequeue (no later task forwards it), so the guest drops it unsent; the handoff comes back.
+        // R13-3: A caller gone before the guest dequeues its first prompt is seen at the very dequeue; the guest drops
+        // it unsent and the handoff comes back.
         let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r13-wsl-cancel");
         let (mut queued, answered) = wsl_first_prompt(&mut lane, 9);
         drop(answered);
         let request = queued.recv().await.unwrap();
         assert!(
-            request.reply_closed(),
+            request.caller_gone(),
             "the guest must see the cancelled caller at dequeue"
         );
-        drop(request); // the guest skips it unsent
-        let settled = rx.recv().await.unwrap();
-        assert!(matches!(settled, Msg::HandoffSettled { ran: false, .. }));
+        drop(request);
+        let settled = next_settlement(&mut rx).await;
+        assert!(matches!(
+            settled,
+            Msg::GuestSettled {
+                outcome: GuestOutcome::NotRun,
+                ..
+            }
+        ));
         lane.handle(settled);
-        assert_eq!(lane.agent.handoff_history.len(), 2);
+        assert_eq!(lane.handoff.staged().len(), 2);
     }
 
     #[tokio::test]
     async fn codex_r13_guest_that_ran_a_cancelled_first_prompt_consumes_the_handoff() {
-        // R13-5: The caller is gone, but the guest took the input: the history went into that turn and is not staged
-        // again (the next snapshot is the guest's transcript, not A's handoff).
+        // R13-5: The caller is gone, but the guest took the input: the history went into that turn.
         let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r13-wsl-ran");
         let (mut queued, answered) = wsl_first_prompt(&mut lane, 10);
         let request = queued.recv().await.unwrap();
         drop(answered);
-        request.guest_ran();
-        let settled = rx.recv().await.unwrap();
-        assert!(matches!(settled, Msg::HandoffSettled { ran: true, .. }));
+        request.guest_answered(GuestOutcome::Ran);
+        let settled = next_settlement(&mut rx).await;
         lane.handle(settled);
-        assert!(lane.agent.handoff_history.is_empty());
-        assert!(lane.handoff_owner.is_none());
+        assert!(!lane.handoff.held());
+    }
+
+    #[tokio::test]
+    async fn codex_r14_guest_retry_right_after_a_refused_first_input_carries_the_handoff() {
+        // R14-6 (reviewer fixture): an image first request is refused at the guest boundary; the text retry queued
+        // right after must carry A's history (the restore is visible before the caller hears the refusal).
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r14-retry");
+        let (guest, mut queue) = wsl_lane::Active::capturing();
+        lane.wsl_active = Some(guest);
+        let (a, refused) = oneshot::channel();
+        let invalid =
+            RawValue::from_string(r#"{"type":"prompt","message":"first","images":[{}]}"#.into())
+                .unwrap();
+        lane.stock(1, &invalid, None, a);
+        assert!(refused.await.unwrap().is_err());
+        let (b, _reply) = oneshot::channel();
+        let retry = RawValue::from_string(r#"{"type":"prompt","message":"retry"}"#.into()).unwrap();
+        lane.stock(2, &retry, None, b);
+        let sent = queue.try_recv().unwrap();
+        assert!(
+            sent.fixture_text().contains("ORION"),
+            "retry: {}",
+            sent.fixture_text()
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_r14_unsent_guest_prompt_slept_on_the_same_session_keeps_the_handoff() {
+        // R14-7 (reviewer fixture): cancelled at dequeue (never sent), then the same session sleeps: the generation
+        // changes but the session does not, so the handoff comes back.
+        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r14-sleep");
+        let (mut queue, answer) = wsl_first_prompt(&mut lane, 17);
+        drop(answer);
+        let request = queue.recv().await.unwrap();
+        assert!(request.caller_gone());
+        let (sleep, _) = oneshot::channel();
+        lane.sleep(sleep);
+        drop(request);
+        let settled = next_settlement(&mut rx).await;
+        assert!(matches!(
+            settled,
+            Msg::GuestSettled {
+                outcome: GuestOutcome::NotRun,
+                ..
+            }
+        ));
+        lane.handle(settled);
+        assert_eq!(
+            lane.handoff.staged().len(),
+            2,
+            "sleep on the same session lost the unsent handoff"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_r14_lost_guest_answer_after_turn_evidence_consumes_the_handoff() {
+        // R14-8: The guest wrote the turn (agent_end) and died before the prompt's answer: the evidence decides.
+        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r14-lost");
+        let (mut queue, _answer) = wsl_first_prompt(&mut lane, 18);
+        let request = queue.recv().await.unwrap();
+        lane.emit_frame(
+            value_frame(&json!({"type": "agent_end", "messages": []})),
+            None,
+        );
+        request.guest_lost();
+        let settled = next_settlement(&mut rx).await;
+        assert!(matches!(
+            settled,
+            Msg::GuestSettled {
+                outcome: GuestOutcome::Lost,
+                ..
+            }
+        ));
+        lane.handle(settled);
+        assert!(
+            !lane.handoff.held(),
+            "a turn the guest ran must not restage A"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_r14_locally_handled_guest_input_keeps_the_handoff() {
+        // R14-9: `agentInvoked: false` ran no turn: the handoff stays for the next input.
+        let (mut lane, mut rx, _keep, _frames) = omp_handoff_lane("tab-r14-local");
+        let (mut queue, _answer) = wsl_first_prompt(&mut lane, 19);
+        let request = queue.recv().await.unwrap();
+        request.guest_answered(GuestOutcome::NotRun);
+        let settled = next_settlement(&mut rx).await;
+        lane.handle(settled);
+        assert_eq!(lane.handoff.staged().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn codex_r14_cancelled_native_command_from_the_ordering_buffer_is_never_written() {
+        // R14-4: A caller that gave up while its prompt waited in the ordering buffer is dropped at dequeue.
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r14-buffer");
+        let (reply, answered) = oneshot::channel();
+        drop(answered);
+        let command = RawValue::from_string(
+            r#"{"type":"prompt","message":"cancelled before dispatch"}"#.into(),
+        )
+        .unwrap();
+        lane.stock(20, &command, None, reply);
+        assert_eq!(
+            lane.handoff.staged().len(),
+            2,
+            "nothing was taken for a cancelled caller"
+        );
     }
 
     #[test]
-    fn codex_r13_a_committed_session_change_outranks_an_older_owners_refusal() {
-        // R13-1: The first prompt carries A's handoff; a session change to D commits before its refusal arrives. The
-        // refusal must not stage A again in D.
-        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r13-order");
-        let history = std::mem::take(&mut lane.agent.handoff_history);
-        let prompt = HandoffKey::Stock {
+    fn codex_r14_raw_input_and_session_change_are_refused_while_the_handoff_is_held() {
+        // R14-2: Raw `sidecar.send` cannot deliver an input or change the session around the authority.
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r14-raw");
+        for frame in [
+            r#"{"type":"switch_session","sessionPath":"/d.jsonl"}"#,
+            r#"{"type":"prompt","message":"raw first"}"#,
+            r#"{"type":"open_session","sessionDir":"/d"}"#,
+        ] {
+            lane.command(Command::Send(RawValue::from_string(frame.into()).unwrap()));
+        }
+        assert_eq!(
+            lane.handoff.staged().len(),
+            2,
+            "a refused raw frame leaves the handoff staged"
+        );
+    }
+
+    #[test]
+    fn codex_r14_restart_onto_another_session_drops_the_handoff() {
+        // R14-3: `sidecar.restart(resumeSessionPath = D)` before the first input puts the tab on D.
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r14-restart");
+        lane.session_path = Some("/sessions/a.jsonl".into());
+        lane.quit = true;
+        lane.restart(None, Some("/sessions/d.jsonl".into()));
+        assert!(!lane.handoff.held());
+        let (mut same, _rx2, _keep2, _frames2) = omp_handoff_lane("tab-r14-restart-same");
+        same.session_path = Some("/sessions/a.jsonl".into());
+        same.quit = true;
+        same.restart(None, Some("/sessions/a.jsonl".into()));
+        assert_eq!(
+            same.handoff.staged().len(),
+            2,
+            "a restart on the same session keeps it"
+        );
+    }
+
+    #[test]
+    fn codex_r14_same_session_reopen_is_no_change() {
+        // R14-1: Reopening the session the tab is on is a no-op in stock: the handoff it held comes back.
+        let (mut lane, _rx, _keep, _frames) = omp_handoff_lane("tab-r14-reopen");
+        lane.session = Some(Identity {
+            session_id: Some("s1".into()),
+            session_file: Some("/sessions/a.jsonl".into()),
+            session_name: None,
+            guest_project: None,
+        });
+        let key = handoff::Key::Stock {
             spawn: 1,
             id: "gui-1".into(),
         };
-        lane.own_handoff(prompt, history);
-        lane.session_changed();
-        lane.settle_handoff(
-            &HandoffKey::Stock {
-                spawn: 1,
-                id: "gui-1".into(),
-            },
-            false,
-        );
-        assert!(lane.agent.handoff_history.is_empty());
+        let history = lane.handoff.take().unwrap();
+        lane.handoff.own(key.clone(), history, None);
+        let reopen = CommandInfo {
+            ty: "switch_session".into(),
+            session_path: Some("/sessions/a.jsonl".into()),
+            ..CommandInfo::default()
+        };
+        lane.session_change_settled(&key, &reopen);
+        assert_eq!(lane.handoff.staged().len(), 2);
+        let history = lane.handoff.take().unwrap();
+        lane.handoff.own(key.clone(), history, None);
+        let other = CommandInfo {
+            ty: "switch_session".into(),
+            session_path: Some("/sessions/d.jsonl".into()),
+            ..CommandInfo::default()
+        };
+        lane.session_change_settled(&key, &other);
+        assert!(!lane.handoff.held());
     }
 }
