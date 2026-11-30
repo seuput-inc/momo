@@ -700,6 +700,8 @@ fn rpc_accounts_ensure_initialized(call: Call) -> Answer {
 struct SyncOmpModelsParams {
     models: Vec<AccountModelDescriptor>,
     #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
     user_data: Option<String>,
 }
 
@@ -713,8 +715,13 @@ fn rpc_accounts_sync_omp_models(call: Call) -> Answer {
             Some(dir) => super::registry_for_dir(Path::new(dir)),
             None => super::shared_registry(),
         };
+        let target_account_id = params
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let updated = reg
-            .sync_omp_models(params.models)
+            .sync_omp_models_for_account(target_account_id, params.models)
             .map_err(|err| Fault::new("accounts_sync_failed", err))?;
         Reply::json(&json!({ "ok": true, "updated": updated }))
     })

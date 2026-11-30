@@ -1426,11 +1426,8 @@ impl AgentBackend {
                         )
                     })?
                     .to_owned();
-                self.model = Some(model_id);
-                // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
-                // `"open_router"`!) and allow `subProvider: null` / `""` to CLEAR `self.sub_provider`.
-                if let Some(sub_val) = parsed.get("subProvider") {
-                    self.sub_provider = sub_val
+                let next_sub_provider = if let Some(sub_val) = parsed.get("subProvider") {
+                    sub_val
                         .as_str()
                         .map(str::trim)
                         .filter(|s| {
@@ -1438,7 +1435,45 @@ impl AgentBackend {
                                 && !s.eq_ignore_ascii_case("open_router")
                                 && !s.eq_ignore_ascii_case("openrouter")
                         })
-                        .map(str::to_owned);
+                        .map(str::to_owned)
+                } else {
+                    self.sub_provider.clone()
+                };
+                // R5 P1-9: Honor optional `accountId` on remote `set_model` so a remote tab can
+                // cleanly switch between two host accounts sharing the same provider+model.
+                if let Some(req_acct) = parsed
+                    .get("accountId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && self.account_id.as_deref() != Some(req_acct)
+                {
+                    let resolved = crate::accounts::resolve_session_isolation(req_acct)
+                        .map_err(|err| Fault::new("invalid_account", err))?;
+                    if resolved.backend != self.backend {
+                        return Err(Fault::new(
+                            "backend_mismatch",
+                            format!(
+                                "account `{req_acct}` belongs to backend `{}` (expected `{}`)",
+                                resolved.backend, self.backend
+                            ),
+                        ));
+                    }
+                    self.apply_selection(
+                        req_acct.to_owned(),
+                        resolved.backend,
+                        model_id,
+                        next_sub_provider,
+                        resolved.isolated_env,
+                        resolved.custom_base_url,
+                    )?;
+                } else {
+                    self.model = Some(model_id);
+                    // Item 7: Read `subProvider` explicitly (never falling back to `provider` such as
+                    // `"open_router"`!) and allow `subProvider: null` / `""` to CLEAR `self.sub_provider`.
+                    if parsed.get("subProvider").is_some() {
+                        self.sub_provider = next_sub_provider;
+                    }
                 }
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,

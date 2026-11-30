@@ -84,6 +84,7 @@ struct PendingCliLogin {
     cancel_tx: Option<oneshot::Sender<()>>,
     exit_rx: watch::Receiver<bool>,
     auth_url: Arc<StdMutex<Option<String>>>,
+    cancelling: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -323,6 +324,7 @@ pub struct AccountRegistry {
     user_data: PathBuf,
     vault: SecretVault,
     state: StdMutex<RegistryState>,
+    cleanup_lock: StdMutex<()>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
     terminal_logins: Arc<StdMutex<HashMap<String, TerminalCliLogin>>>,
     discovery_env_override: Option<DiscoveryEnv>,
@@ -351,6 +353,7 @@ impl AccountRegistry {
                 accounts_sanitization_dirty: false,
                 orchestration_loaded: false,
             }),
+            cleanup_lock: StdMutex::new(()),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
             terminal_logins: Arc::new(StdMutex::new(HashMap::new())),
             discovery_env_override: None,
@@ -415,9 +418,20 @@ impl AccountRegistry {
         Ok(())
     }
 
-    /// Refreshes `cached_models` on all registered OMP accounts from a live OMP model catalog,
+    /// Refreshes `cached_models` on OMP account(s) from a live OMP model catalog,
     /// normalizing provider-prefixed IDs to raw stock model IDs and dropping `@default`.
     pub fn sync_omp_models(&self, models: Vec<AccountModelDescriptor>) -> Result<bool, String> {
+        self.sync_omp_models_for_account(None, models)
+    }
+
+    /// Refreshes `cached_models` strictly for `account_id` when supplied (never clobbering
+    /// other isolated OMP accounts!). When `account_id` is `None`, updates only if there is a
+    /// single registered OMP account or an `existing_host` OMP account.
+    pub fn sync_omp_models_for_account(
+        &self,
+        account_id: Option<&str>,
+        models: Vec<AccountModelDescriptor>,
+    ) -> Result<bool, String> {
         let normalized: Vec<AccountModelDescriptor> = models
             .into_iter()
             .filter_map(|mut m| {
@@ -476,9 +490,30 @@ impl AccountRegistry {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.ensure_accounts_loaded(&mut guard)?;
             let mut next_doc = guard.accounts_doc.clone();
+            let omp_count = next_doc
+                .accounts
+                .iter()
+                .filter(|acct| acct.backend == BackendId::Omp)
+                .count();
             let mut updated = false;
             for acct in &mut next_doc.accounts {
-                if acct.backend == BackendId::Omp && acct.cached_models != normalized {
+                if acct.backend != BackendId::Omp {
+                    continue;
+                }
+                let matches_target = match account_id {
+                    Some(target_id) => acct.id == target_id,
+                    None => {
+                        omp_count == 1
+                            || matches!(
+                                acct.storage_spec,
+                                AccountStorageSpec::OmpProfile {
+                                    isolated: false,
+                                    ..
+                                }
+                            )
+                    }
+                };
+                if matches_target && acct.cached_models != normalized {
                     acct.cached_models = normalized.clone();
                     acct.updated_at_ms = now_unix_ms();
                     updated = true;
@@ -502,26 +537,74 @@ impl AccountRegistry {
         self.user_data.join(PENDING_CLEANUP_FILE_NAME)
     }
 
-    fn record_pending_cleanup(&self, item: PendingAccountCleanup) {
+    fn record_pending_cleanup(&self, item: PendingAccountCleanup) -> Result<(), String> {
         if item.secret_ref.is_none() && item.relative_dir.is_none() {
-            return;
+            return Ok(());
         }
+        let _lock = self
+            .cleanup_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = self.pending_cleanup_file();
-        let mut items: Vec<PendingAccountCleanup> = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut items: Vec<PendingAccountCleanup> = if path.exists() {
+            let bytes = fs::read(&path)
+                .map_err(|err| format!("failed to read pending cleanup queue: {err}"))?;
+            serde_json::from_slice(&bytes)
+                .map_err(|err| format!("failed to parse pending cleanup queue: {err}"))?
+        } else {
+            Vec::new()
+        };
         if !items.contains(&item) {
             items.push(item);
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&items) {
-            let _ = write_atomic_if(&path, &bytes, Some(0o600), 0o700, &|| true);
+        let bytes = serde_json::to_vec_pretty(&items)
+            .map_err(|err| format!("failed to serialize pending cleanup queue: {err}"))?;
+        write_atomic_if(&path, &bytes, Some(0o600), 0o700, &|| true).map_err(|fault| {
+            format!("failed to persist pending cleanup queue: {}", fault.message)
+        })?;
+        Ok(())
+    }
+
+    fn update_pending_cleanup(
+        &self,
+        original: &PendingAccountCleanup,
+        replacement: Option<PendingAccountCleanup>,
+    ) {
+        let _lock = self
+            .cleanup_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = self.pending_cleanup_file();
+        if !path.exists() {
+            return;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            return;
+        };
+        let Ok(mut items) = serde_json::from_slice::<Vec<PendingAccountCleanup>>(&bytes) else {
+            return;
+        };
+        items.retain(|entry| entry != original);
+        if let Some(rep) = replacement
+            && (rep.secret_ref.is_some() || rep.relative_dir.is_some())
+            && !items.contains(&rep)
+        {
+            items.push(rep);
+        }
+        if items.is_empty() {
+            let _ = fs::remove_file(&path);
+        } else if let Ok(out) = serde_json::to_vec_pretty(&items) {
+            let _ = write_atomic_if(&path, &out, Some(0o600), 0o700, &|| true);
         }
     }
 
-    /// Retries any deferred vault secret / isolated directory deletions recorded after transient
-    /// OS file-lock failures during `remove()`. Removes the tombstone file once all items clear.
+    /// Retries any deferred vault secret / isolated directory deletions recorded before/during
+    /// `remove()`. Runs under `cleanup_lock` so concurrent removals and sweeps merge cleanly.
     pub fn sweep_pending_cleanups(&self) -> usize {
+        let _lock = self
+            .cleanup_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = self.pending_cleanup_file();
         if !path.exists() {
             return 0;
@@ -1034,6 +1117,7 @@ impl AccountRegistry {
                     cancel_tx: Some(cancel_tx),
                     exit_rx,
                     auth_url: Arc::clone(&auth_url),
+                    cancelling: false,
                 },
             );
         (exit_tx, auth_url)
@@ -1401,6 +1485,7 @@ impl AccountRegistry {
                             cancel_tx: Some(cancel_tx),
                             exit_rx,
                             auth_url: Arc::clone(&auth_url_slot),
+                            cancelling: false,
                         },
                     );
                 }
@@ -1647,34 +1732,47 @@ impl AccountRegistry {
         login_id: &str,
         reap_timeout: Duration,
     ) -> AddCliCancelResponse {
-        let pending = {
+        // R5 P2-13: Keep the entry in `pending_logins` (marked `cancelling = true`) while waiting
+        // for child reap so concurrent `cli_login_status` polls NEVER receive a spurious `not_found`!
+        let (cancel_tx, mut exit_rx, account_id, staging_dir, account_dir) = {
             let mut map = self
                 .pending_logins
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            map.remove(login_id)
-        };
-        let Some(mut entry) = pending else {
-            return AddCliCancelResponse {
-                ok: false,
-                error: Some("login session not found".to_owned()),
+            let Some(entry) = map.get_mut(login_id) else {
+                return AddCliCancelResponse {
+                    ok: false,
+                    error: Some("login session not found".to_owned()),
+                };
             };
+            entry.cancelling = true;
+            (
+                entry.cancel_tx.take(),
+                entry.exit_rx.clone(),
+                entry.account_id.clone(),
+                entry.staging_dir.clone(),
+                entry.account_dir.clone(),
+            )
         };
-        if let Some(tx) = entry.cancel_tx.take() {
+        if let Some(tx) = cancel_tx {
             let _ = tx.send(());
         }
         // Wait for the child process tree to terminate and be reaped BEFORE touching disk!
         let exit_confirmed = matches!(
-            tokio::time::timeout(reap_timeout, entry.exit_rx.wait_for(|exited| *exited)).await,
+            tokio::time::timeout(reap_timeout, exit_rx.wait_for(|exited| *exited)).await,
             Ok(Ok(_))
         );
         if !exit_confirmed {
-            // Re-register entry so callers can observe or retry cancel; NEVER delete a directory
-            // while the login child process may still be alive and writing to it!
-            self.pending_logins
+            // Leave entry registered (clearing `cancelling`) so callers can keep polling or retry
+            // cancel; NEVER delete a directory while the login child process may still be alive!
+            if let Some(entry) = self
+                .pending_logins
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(login_id.to_owned(), entry);
+                .get_mut(login_id)
+            {
+                entry.cancelling = false;
+            }
             return AddCliCancelResponse {
                 ok: false,
                 error: Some(
@@ -1684,8 +1782,14 @@ impl AccountRegistry {
             };
         }
 
+        // Child is reaped: now remove the pending entry before disk cleanup.
+        self.pending_logins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(login_id);
+
         // Remove `.reauth-login` staging dir without disturbing committed account files.
-        if let Some(stage) = &entry.staging_dir {
+        if let Some(stage) = &staging_dir {
             if let Err(err) = verify_no_symlink_escape(&self.user_data, stage) {
                 return AddCliCancelResponse {
                     ok: false,
@@ -1703,10 +1807,10 @@ impl AccountRegistry {
         }
         // If this account was freshly created and never completed auth, clean up its unverified record.
         let should_cleanup = self
-            .get_account(&entry.account_id)
+            .get_account(&account_id)
             .is_some_and(|a| a.last_verified_at_ms.is_none() && a.status != AccountStatus::Ready);
         if should_cleanup {
-            let rm = self.remove(&entry.account_id);
+            let rm = self.remove(&account_id);
             if !rm.ok {
                 return AddCliCancelResponse {
                     ok: false,
@@ -1715,14 +1819,14 @@ impl AccountRegistry {
                         .or_else(|| Some("failed to remove unverified account".to_owned())),
                 };
             }
-            if let Err(err) = verify_no_symlink_escape(&self.user_data, &entry.account_dir) {
+            if let Err(err) = verify_no_symlink_escape(&self.user_data, &account_dir) {
                 return AddCliCancelResponse {
                     ok: false,
                     error: Some(err),
                 };
             }
-            if entry.account_dir.exists()
-                && let Err(err) = fs::remove_dir_all(&entry.account_dir)
+            if account_dir.exists()
+                && let Err(err) = fs::remove_dir_all(&account_dir)
             {
                 return AddCliCancelResponse {
                     ok: false,
@@ -2222,12 +2326,35 @@ impl AccountRegistry {
             }
         }
 
+        // 2b. R5 P1-7: Persist the pending-cleanup tombstone BEFORE removing the account from
+        // `accounts.json` so a crash or transient OS file-lock failure after metadata commit can
+        // NEVER orphan vault secrets or isolated profile directories! If persisting the tombstone
+        // fails, abort cleanly before modifying `accounts.json`.
+        let tombstone = PendingAccountCleanup {
+            secret_ref: removed.storage_spec.secret_ref().map(str::to_owned),
+            relative_dir: removed.storage_spec.relative_dir().map(str::to_owned),
+        };
+        let has_tombstone = tombstone.secret_ref.is_some() || tombstone.relative_dir.is_some();
+        if has_tombstone && let Err(err) = self.record_pending_cleanup(tombstone.clone()) {
+            if orch_changed {
+                let _ = self.persist_orchestration(&prev_orch);
+            }
+            return RemoveAccountResponse {
+                ok: false,
+                cleared_roles: Vec::new(),
+                error: Some(redact_secrets(&err)),
+            };
+        }
+
         // 3. Persist updated `accounts.json` BEFORE destroying credentials or profile directory;
-        // if this fails, restore prior `orchestration.json` best-effort and leave credentials intact.
+        // if this fails, roll back the tombstone & prior `orchestration.json` best-effort.
         let mut next_accounts = guard.accounts_doc.clone();
         next_accounts.accounts.remove(pos);
         next_accounts.revision = next_accounts.revision.saturating_add(1);
         if let Err(err) = self.persist_accounts(&next_accounts) {
+            if has_tombstone {
+                self.update_pending_cleanup(&tombstone, None);
+            }
             if orch_changed {
                 let _ = self.persist_orchestration(&prev_orch);
             }
@@ -2253,9 +2380,7 @@ impl AccountRegistry {
 
         // 4. Now that metadata removal is durably committed and subscribers notified, delete
         // encrypted secret from vault and isolated profile dir (strictly verified under
-        // `<userData>/accounts/`). If either deletion hits a transient OS/file-lock error, record a
-        // durable pending-cleanup tombstone swept on subsequent loads/mutations so credentials can
-        // NEVER be orphaned on disk!
+        // `<userData>/accounts/`). Narrow or clear the pre-recorded tombstone once deleted!
         let mut pending_secret: Option<String> = None;
         let mut pending_dir: Option<String> = None;
         let mut cleanup_errors: Vec<String> = Vec::new();
@@ -2278,10 +2403,13 @@ impl AccountRegistry {
         }
 
         if pending_secret.is_some() || pending_dir.is_some() {
-            self.record_pending_cleanup(PendingAccountCleanup {
-                secret_ref: pending_secret,
-                relative_dir: pending_dir,
-            });
+            self.update_pending_cleanup(
+                &tombstone,
+                Some(PendingAccountCleanup {
+                    secret_ref: pending_secret,
+                    relative_dir: pending_dir,
+                }),
+            );
             return RemoveAccountResponse {
                 ok: false,
                 cleared_roles,
@@ -2289,6 +2417,9 @@ impl AccountRegistry {
             };
         }
 
+        if has_tombstone {
+            self.update_pending_cleanup(&tombstone, None);
+        }
         let _ = self.sweep_pending_cleanups();
         RemoveAccountResponse {
             ok: true,

@@ -1132,11 +1132,11 @@ const appStartup = app.whenReady().then(async () => {
 	const accountsBridge = new AccountsCoreBridge(app.getPath("userData"), {
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
 	});
-	// Item 3: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` so OMP accounts
-	// pick up real installed models as soon as an OMP session loads or refreshes its catalog.
-	setOmpModelsCatalogObserver(models => {
+	// Item 3: Wire live OMP catalog reads into Rust Core's `accounts.syncOmpModels` scoped to the
+	// originating `accountId` so isolated OMP account A never overwrites isolated OMP account B's catalog.
+	setOmpModelsCatalogObserver((models, accountId) => {
 		if (accountsBridge.hasEnabledBackend({ kind: "omp" })) {
-			void accountsBridge.syncOmpModels(core(), models);
+			void accountsBridge.syncOmpModels(core(), models, accountId);
 		}
 	});
 	await accountsBridge.connect(core(), {

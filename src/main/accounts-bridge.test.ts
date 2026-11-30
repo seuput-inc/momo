@@ -494,7 +494,6 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		);
 		expect(rejectedRes).toEqual({ ok: false, error: "denied" });
 		expect(readySidecar.applyAccountSelection).not.toHaveBeenCalled();
-		expect(recordedSelections).toHaveLength(0);
 
 		const clearedRes = await applyTabAccountSelection(
 			caller,
@@ -516,9 +515,9 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		expect(readySidecar.applyAccountSelection).toHaveBeenCalledWith(
 			expect.objectContaining({ accountId: "acc_or", subProvider: null, reopen: false }),
 		);
-		expect(recordedSelections).toHaveLength(1);
 
-		// R4 P1-1: If `recordTabSelection` returns `false`, abort without mutating Main sidecar and return `{ ok: false }`!
+		// R5 P1-1: Pool ownership/idle check runs BEFORE `set_model` — when pool rejects, `set_model`
+		// is NEVER invoked and Main sidecar is NEVER mutated!
 		const rejectingPool: TabSelectionPool = {
 			...readyPool,
 			recordTabSelection: () => false,
@@ -558,10 +557,34 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		);
 		expect(poolRejected.ok).toBe(false);
 		expect(applySpy).not.toHaveBeenCalled();
-		expect(restoreCommands).toHaveLength(2);
-		expect(restoreCommands[1]).toMatchObject({ type: "set_model", modelId: "openai/gpt-5.4" });
+		expect(restoreCommands).toHaveLength(0);
 
-		// R4 P1-3: OMP model IDs strip leading `<provider>/` prefix before stock `set_model`!
+		// R5 P1-2: On `backendChanged`, pool busy/ownership check runs BEFORE `setTabBackend` or sidecar restart!
+		const setTabBackendSpy = vi.fn(() => true);
+		const backendRejected = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-or",
+				accountId: "acc_omp",
+				modelId: "claude-sonnet-4-6",
+				subProvider: "anthropic",
+				backend: { kind: "omp" },
+			},
+			{
+				sidecarPool: {
+					...rejectingPool,
+					setTabBackend: setTabBackendSpy,
+					sidecarForTab: () => guardedSidecar as never,
+				},
+			},
+		);
+		expect(backendRejected.ok).toBe(false);
+		expect(setTabBackendSpy).not.toHaveBeenCalled();
+		expect(applySpy).not.toHaveBeenCalled();
+
+		// R5 P1-3 & P1-4 & P2-11: OMP strips matching `<provider>/` prefix, preserves explicit
+		// `subProvider: "openrouter"` alongside slash-containing `anthropic/claude-sonnet-4-6`, and
+		// rejects unresolved `@default` on a live ready tab BEFORE touching pool!
 		const ompCommands: Array<Record<string, unknown>> = [];
 		const ompSidecar = {
 			status: "ready" as const,
@@ -601,16 +624,68 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			modelId: "claude-sonnet-4-6",
 			subProvider: "anthropic",
 		});
+
+		const ompOrRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-omp",
+				accountId: "acc_omp",
+				modelId: "anthropic/claude-sonnet-4-6",
+				subProvider: "openrouter",
+				backend: { kind: "omp" },
+			},
+			{
+				sidecarPool: {
+					...readyPool,
+					sidecarForTab: () => ompSidecar as never,
+				},
+			},
+		);
+		expect(ompOrRes).toEqual({ ok: true, error: null });
+		expect(ompCommands[1]).toEqual({
+			type: "set_model",
+			provider: "openrouter",
+			modelId: "anthropic/claude-sonnet-4-6",
+			subProvider: "openrouter",
+		});
+		expect(ompSidecar.applyAccountSelection).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				model: "openrouter/anthropic/claude-sonnet-4-6",
+				subProvider: "openrouter",
+			}),
+		);
+
+		const defaultPoolSpy = vi.fn(() => true);
+		const defaultRes = await applyTabAccountSelection(
+			caller,
+			{
+				tabId: "tab-omp",
+				accountId: "acc_omp",
+				modelId: "@default",
+				subProvider: null,
+				backend: { kind: "omp" },
+			},
+			{
+				sidecarPool: {
+					...readyPool,
+					recordTabSelection: defaultPoolSpy,
+					sidecarForTab: () => ompSidecar as never,
+				},
+			},
+		);
+		expect(defaultRes.ok).toBe(false);
+		expect(defaultPoolSpy).not.toHaveBeenCalled();
 	});
 
-	it("enforces monotonic revision guard, preserves pre-existing momo-roles.json, syncs review+fastHelper, invalidates out-of-order removals, and selects next fallback", async () => {
+	it("enforces monotonic revision guard on ready re-subscribe, preserves pre-existing momo-roles.json, syncs review+fastHelper with accountIds, retries failed role clears, invalidates out-of-order removals, and selects next fallback", async () => {
 		const dir = makeTempDir();
 		const rolesFile = path.join(dir, "momo-roles.json");
 		// R4 P1-6: Pre-existing user `momo-roles.json` review pick MUST NOT be deleted on initial sync when orchestration.review is unset!
 		fs.writeFileSync(rolesFile, JSON.stringify({ review: "anthropic/claude-opus-4-6" }), "utf8");
 		const a1 = sampleAccount("acc_1", { kind: "direct_api", provider: "anthropic" });
 		const a2 = sampleAccount("acc_2", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5.4" });
-		const fake = makeFakeCore({ accounts: [a1, a2], accountsRev: 5 });
+		const a3 = sampleAccount("acc_3", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5.4" });
+		const fake = makeFakeCore({ accounts: [a1, a2, a3], accountsRev: 5 });
 		const invalidated: Array<{ id: string; reason: string }> = [];
 		const bridge = new AccountsCoreBridge(dir, { momoRolesFile: rolesFile });
 		bridge.setOnAccountInvalidated((id, reason) => invalidated.push({ id, reason }));
@@ -621,27 +696,22 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 
 		// R4 P1-10: Out-of-order accounts.changed (revision 3 < 5) ignores stale list BUT STILL invalidates removedAccountId!
 		fake.emit("accounts.changed", { accounts: [], revision: 3, removedAccountId: "acc_removed_early" });
-		expect(bridge.list().accounts).toHaveLength(2);
+		expect(bridge.list().accounts).toHaveLength(3);
 		expect(bridge.list().revision).toBe(5);
 		expect(invalidated).toEqual([{ id: "acc_removed_early", reason: "removed" }]);
 
-		// R4 P1-10: Late subscribe response (revision 4 < 5) MUST NOT overwrite newer revision 5!
-		await bridge.syncFromCore(
-			{
-				call: async () => ({
-					result: {
-						accounts: { accounts: [a1], revision: 4 },
-						orchestration: { config: emptyOrchestrationConfig(), revision: 0 },
-					} as never,
-				}),
-				on: () => () => {},
-			},
-			false,
-		);
+		// R5 P1-10: `ready` re-subscribe at rev 3 MUST NOT overwrite newer live revision 6!
+		fake.emit("accounts.changed", { accounts: [a1, a2], revision: 6, removedAccountId: "acc_3" });
 		expect(bridge.list().accounts).toHaveLength(2);
-		expect(bridge.list().revision).toBe(5);
+		expect(bridge.list().revision).toBe(6);
+		fake.emit("ready", {});
+		await new Promise(resolve => setTimeout(resolve, 10));
+		expect(bridge.list().accounts).toHaveLength(2);
+		expect(bridge.list().revision).toBe(6);
 
-		// Orchestration update with review + fastHelper syncs BOTH `review` and `smol` into momo-roles.json!
+		// R5 P1-5: Orchestration update syncs BOTH `review`+`reviewAccountId` and `smol`+`smolAccountId`,
+		// and switching `review` from acc_2 to acc_3 (same model!) updates `reviewAccountId`!
+		fake.emit("accounts.changed", { accounts: [a1, a2, a3], revision: 7 });
 		fake.emit("orchestration.changed", {
 			config: {
 				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
@@ -662,15 +732,16 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 		});
 		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({
 			review: "open_ai/gpt-5.4",
+			reviewAccountId: "acc_2",
 			smol: "anthropic/claude-sonnet-4-6",
+			smolAccountId: "acc_1",
 		});
 
-		// Explicitly clearing `fastHelper` via orchestration.changed removes `smol` while keeping `review`.
 		fake.emit("orchestration.changed", {
 			config: {
 				defaultCoordinator: { accountId: "acc_1", modelId: "claude-sonnet-4-6", subProvider: null },
 				worker: null,
-				review: { accountId: "acc_2", modelId: "gpt-5.4", subProvider: null },
+				review: { accountId: "acc_3", modelId: "gpt-5.4", subProvider: null },
 				fastHelper: null,
 				fallback: {
 					enabled: true,
@@ -684,7 +755,10 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			},
 			revision: 5,
 		});
-		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({ review: "open_ai/gpt-5.4" });
+		expect(JSON.parse(fs.readFileSync(rolesFile, "utf8"))).toEqual({
+			review: "open_ai/gpt-5.4",
+			reviewAccountId: "acc_3",
+		});
 
 		// Stale orchestration.changed (revision 2 < 5) MUST be ignored!
 		fake.emit("orchestration.changed", { config: emptyOrchestrationConfig(), revision: 2 });

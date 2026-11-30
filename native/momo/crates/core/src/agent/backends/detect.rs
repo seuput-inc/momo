@@ -501,7 +501,36 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
     "OPENROUTER_API_KEY",
+    "MISTRAL_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "XAI_API_KEY",
+    "CEREBRAS_API_KEY",
+    "TOGETHER_API_KEY",
+    "FIREWORKS_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "COHERE_API_KEY",
+    "HF_TOKEN",
+    "HUGGINGFACE_API_KEY",
+    "HUGGING_FACE_HUB_TOKEN",
+    "MOONSHOT_API_KEY",
+    "ZAI_API_KEY",
+    "MINIMAX_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "SILICONFLOW_API_KEY",
+    "NOVITA_API_KEY",
+    "NEBIUS_API_KEY",
+    "SAMBANOVA_API_KEY",
+    "DEEPINFRA_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -510,9 +539,12 @@ pub const AMBIENT_AUTH_ENV_VARS: &[&str] = &[
     "PI_CODING_AGENT_DIR",
 ];
 
-/// Returns `true` when `key` matches any ambient auth/profile env var (ASCII case-insensitive so
-/// Windows mixed-case variables such as `openai_api_key` or `Azure_OpenAI_Api_Key` cannot slip through).
+/// Returns `true` when `key` matches any ambient auth/profile env var (or `VERTEX_*` prefix),
+/// ASCII case-insensitively so Windows mixed-case variables cannot slip through.
 pub(crate) fn is_ambient_auth_env_key(key: &str) -> bool {
+    if key.len() > 7 && key[..7].eq_ignore_ascii_case("VERTEX_") {
+        return true;
+    }
     AMBIENT_AUTH_ENV_VARS
         .iter()
         .any(|candidate| candidate.eq_ignore_ascii_case(key))

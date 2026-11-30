@@ -95,8 +95,9 @@ export async function applyTabAccountSelection(
 			(rawSub.toLowerCase() === "open_router" || rawSub.toLowerCase() === "openrouter");
 		let subProvider = rawSub && !isOpenRouterSelf ? rawSub : null;
 		let normalizedModelId = request.modelId.trim();
-		// Item 3: Strip leading `<provider>/` prefix for OMP catalog model IDs so stock `set_model`
-		// always receives raw model ID + separate provider/subProvider.
+		// R5 P1-4: Strip `<prefix>/` ONLY when `prefix` matches the explicit `subProvider` (or when
+		// `subProvider` was omitted). When `subProvider` is e.g. `"openrouter"` and `modelId` is
+		// `"anthropic/claude-sonnet-4-6"`, preserve BOTH `subProvider` AND the full `modelId`!
 		if (parsedBackend.kind === "omp" && normalizedModelId.includes("/")) {
 			const slashIdx = normalizedModelId.indexOf("/");
 			const prefix = normalizedModelId.slice(0, slashIdx).trim();
@@ -106,12 +107,19 @@ export async function applyTabAccountSelection(
 				subProvider = subProvider ?? prefix;
 			}
 		}
+		// R5 P2-11: Resolve legacy `@default` to a concrete account model upfront when available.
+		if (parsedBackend.kind === "omp" && normalizedModelId === "@default" && deps.resolveAccountSelection) {
+			const fallback = deps.resolveAccountSelection({ accountId: request.accountId });
+			if (fallback && fallback.modelId !== "@default") {
+				normalizedModelId = fallback.modelId;
+				subProvider = fallback.subProvider;
+			}
+		}
 		const provider = subProvider ?? (parsedBackend.kind === "omp" ? "omp" : parsedBackend.provider);
+		const alreadyPrefixed =
+			Boolean(subProvider) && normalizedModelId.toLowerCase().startsWith(`${subProvider?.toLowerCase()}/`);
 		const modelSpec =
-			parsedBackend.kind === "omp" &&
-			subProvider &&
-			normalizedModelId !== "@default" &&
-			!normalizedModelId.includes("/")
+			parsedBackend.kind === "omp" && subProvider && normalizedModelId !== "@default" && !alreadyPrefixed
 				? `${subProvider}/${normalizedModelId}`
 				: normalizedModelId;
 		resolved = {
@@ -126,7 +134,7 @@ export async function applyTabAccountSelection(
 	} else if (deps.resolveAccountSelection) {
 		resolved = deps.resolveAccountSelection({
 			accountId: request.accountId,
-			modelId: request.modelId,
+			modelId: request.modelId === "@default" ? undefined : request.modelId,
 			subProvider: request.subProvider ?? null,
 		});
 		if (resolved && resolved.backend.kind === "omp" && resolved.modelId.includes("/")) {
@@ -151,6 +159,7 @@ export async function applyTabAccountSelection(
 	}
 
 	const wasNeedsAccount = sidecar.needsAccount === true;
+	const prevAccountId = sidecar.accountId;
 	const prevBackend = sidecar.backend;
 	const prevModel = sidecar.model;
 	const prevSubProvider = sidecar.subProvider ?? null;
@@ -158,12 +167,28 @@ export async function applyTabAccountSelection(
 	const accountChanged =
 		wasNeedsAccount || (sidecar.accountId !== undefined && sidecar.accountId !== resolved.accountId);
 
-	if (backendChanged) {
-		// Never mutate sidecar account/model/env before the pool accepts both the backend switch AND selection record.
-		const switched = sidecarPool.setTabBackend(caller.win, request.tabId, resolved.backend);
-		if (!switched) {
-			return { ok: false, error: "Failed to switch tab backend" };
+	const win = caller.win;
+	const rollbackPool = () => {
+		if (!sidecarPool.recordTabSelection || !prevAccountId || !prevBackend || !prevModel) return;
+		let restoreModelId = prevModel;
+		if (
+			prevBackend.kind === "omp" &&
+			prevSubProvider &&
+			restoreModelId.toLowerCase().startsWith(`${prevSubProvider.toLowerCase()}/`)
+		) {
+			restoreModelId = restoreModelId.slice(prevSubProvider.length + 1);
 		}
+		sidecarPool.recordTabSelection(win, request.tabId, {
+			accountId: prevAccountId,
+			backend: prevBackend,
+			modelId: restoreModelId,
+			subProvider: prevSubProvider,
+		});
+	};
+
+	if (backendChanged) {
+		// R5 P1-2: Validate & commit Rust pool busy/ownership FIRST via `recordTabSelection` BEFORE
+		// restarting Main's sidecar so a rejected switch NEVER tears down a live session!
 		if (sidecarPool.recordTabSelection) {
 			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
 				accountId: resolved.accountId,
@@ -172,8 +197,12 @@ export async function applyTabAccountSelection(
 				subProvider: resolved.subProvider,
 			});
 			if (!recorded) {
-				if (prevBackend) sidecarPool.setTabBackend(caller.win, request.tabId, prevBackend);
 				return { ok: false, error: "Tab selection rejected by pool" };
+			}
+		} else {
+			const switched = sidecarPool.setTabBackend(caller.win, request.tabId, resolved.backend);
+			if (!switched) {
+				return { ok: false, error: "Failed to switch tab backend" };
 			}
 		}
 		sidecar.applyAccountSelection?.({
@@ -186,29 +215,14 @@ export async function applyTabAccountSelection(
 		return { ok: true, error: null };
 	}
 
-	// Same backend, same account, live ready tab: send `set_model` BEFORE mutating Main sidecar
-	// options, AND verify pool recording succeeds before mutating Main or returning `{ ok: true }`!
-	// Note: OMP `@default` is a launch alias, not a raw stock `set_model` ID, so fall through to lane reopen for `@default`.
-	const canLiveSetModel =
-		!accountChanged &&
-		!wasNeedsAccount &&
-		sidecar.status === "ready" &&
-		Boolean(sidecar.rpcClient) &&
-		!(resolved.backend.kind === "omp" && resolved.modelId === "@default");
-	if (canLiveSetModel && sidecar.rpcClient) {
-		try {
-			const response = await sidecar.rpcClient.command({
-				type: "set_model",
-				provider: resolved.provider,
-				modelId: resolved.modelId,
-				subProvider: resolved.subProvider,
-			});
-			if (!response.success) {
-				return { ok: false, error: response.error ?? "Model switch rejected" };
-			}
-		} catch (err) {
-			return { ok: false, error: err instanceof Error ? err.message : String(err) };
-		}
+	// R5 P2-11: Refuse unresolved legacy `@default` alias on a live ready tab BEFORE touching pool!
+	if (!accountChanged && !wasNeedsAccount && resolved.backend.kind === "omp" && resolved.modelId === "@default") {
+		return { ok: false, error: "Cannot select @default alias on a live session; choose a concrete model" };
+	}
+
+	// R5 P1-1: Same backend, same account, live ready tab: validate & record pool ownership/idle
+	// BEFORE mutating live runtime model via `set_model`, rolling back pool if `set_model` rejects!
+	if (!accountChanged && !wasNeedsAccount && sidecar.status === "ready" && sidecar.rpcClient) {
 		if (sidecarPool.recordTabSelection) {
 			const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
 				accountId: resolved.accountId,
@@ -217,27 +231,23 @@ export async function applyTabAccountSelection(
 				subProvider: resolved.subProvider,
 			});
 			if (!recorded) {
-				// Best-effort restore live model on the sidecar so live session & Main stay aligned!
-				if (prevModel) {
-					let restoreModel = prevModel;
-					let restoreProvider =
-						prevSubProvider ?? (resolved.backend.kind === "omp" ? "omp" : resolved.backend.provider);
-					if (resolved.backend.kind === "omp" && prevModel.includes("/")) {
-						const idx = prevModel.indexOf("/");
-						restoreProvider = prevModel.slice(0, idx);
-						restoreModel = prevModel.slice(idx + 1);
-					}
-					await sidecar.rpcClient
-						.command({
-							type: "set_model",
-							provider: restoreProvider,
-							modelId: restoreModel,
-							subProvider: prevSubProvider,
-						})
-						.catch(() => undefined);
-				}
 				return { ok: false, error: "Tab selection rejected by pool" };
 			}
+		}
+		try {
+			const response = await sidecar.rpcClient.command({
+				type: "set_model",
+				provider: resolved.provider,
+				modelId: resolved.modelId,
+				subProvider: resolved.subProvider,
+			});
+			if (!response.success) {
+				rollbackPool();
+				return { ok: false, error: response.error ?? "Model switch rejected" };
+			}
+		} catch (err) {
+			rollbackPool();
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
 		}
 		sidecar.applyAccountSelection?.({
 			accountId: resolved.accountId,
@@ -250,6 +260,7 @@ export async function applyTabAccountSelection(
 		return { ok: true, error: null };
 	}
 
+	// Verify pool ownership/idle BEFORE reopening lane; roll back pool if sidecar refuses reopen.
 	if (sidecarPool.recordTabSelection) {
 		const recorded = sidecarPool.recordTabSelection(caller.win, request.tabId, {
 			accountId: resolved.accountId,
@@ -275,5 +286,6 @@ export async function applyTabAccountSelection(
 		return { ok: true, error: null };
 	}
 
+	rollbackPool();
 	return { ok: false, error: `Tab is not ready (${sidecar.status})` };
 }

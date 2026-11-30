@@ -203,6 +203,13 @@ impl Ctx {
         tab: &str,
         backend: crate::agent::BackendId,
     ) -> R<bool> {
+        struct BackendSwitchSnapshot {
+            entry_seq: u64,
+            prev_backend: Option<crate::agent::BackendId>,
+            prev_account_id: Option<String>,
+            prev_model: Option<String>,
+            prev_sub_provider: Option<String>,
+        }
         let check = self.with(|pool| {
             let entry = pool.entry(tab)?;
             if !entry.shown_in(win) {
@@ -218,12 +225,18 @@ impl Ctx {
             if current == backend {
                 return Some(Ok(None));
             }
-            Some(Ok(Some(entry.seq)))
+            Some(Ok(Some(BackendSwitchSnapshot {
+                entry_seq: entry.seq,
+                prev_backend: entry.backend,
+                prev_account_id: entry.account_id.clone(),
+                prev_model: entry.model_id.clone(),
+                prev_sub_provider: entry.sub_provider.clone(),
+            })))
         });
         let Some(check) = check else {
             return Ok(false);
         };
-        let Some(entry_seq) = check? else {
+        let Some(snap) = check? else {
             return Ok(true);
         };
         let backend_value = serde_json::to_value(backend)
@@ -243,7 +256,7 @@ impl Ctx {
         }
         let owner_win = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
-            if entry.seq != entry_seq || !entry.shown_in(win) || entry.busy() {
+            if entry.seq != snap.entry_seq || !entry.shown_in(win) || entry.busy() {
                 return None;
             }
             entry.backend = Some(backend);
@@ -251,6 +264,21 @@ impl Ctx {
             Some(entry.win_id)
         });
         let Some(owner_win) = owner_win else {
+            // Roll back Main's sidecar if pool ownership/busy changed concurrently while awaiting!
+            let prev_backend_val = snap.prev_backend.and_then(|b| serde_json::to_value(b).ok());
+            let _ = self
+                .ask(
+                    "switchBackend",
+                    json!({
+                        "tab": tab,
+                        "rollback": true,
+                        "backend": prev_backend_val,
+                        "accountId": snap.prev_account_id,
+                        "modelId": snap.prev_model,
+                        "subProvider": snap.prev_sub_provider,
+                    }),
+                )
+                .await;
             return Ok(false);
         };
         self.forward_status(tab).await?;

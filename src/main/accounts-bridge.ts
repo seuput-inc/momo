@@ -107,6 +107,9 @@ export class AccountsCoreBridge {
 	#accountsError: string | null = null;
 	#orchestrationError: string | null = null;
 	#synced = false;
+	#coreEpoch = 0;
+	#lastLiveAccountsEpoch = -1;
+	#lastLiveOrchestrationEpoch = -1;
 	#migrationChecked = false;
 	#momoRolesFile?: string;
 	#hadExplicitReview = false;
@@ -141,24 +144,29 @@ export class AccountsCoreBridge {
 	}
 
 	/**
-	 * Syncs explicit `OrchestrationConfig.review` (-> `review`) and `OrchestrationConfig.fastHelper`
-	 * (-> `smol`) picks into `<userData>/momo-roles.json` so OMP sessions track them live.
+	 * Syncs explicit `OrchestrationConfig.review` (-> `review` + `reviewAccountId`) and
+	 * `OrchestrationConfig.fastHelper` (-> `smol` + `smolAccountId`) picks into
+	 * `<userData>/momo-roles.json` so OMP sessions and Main runtime resolvers track BOTH the
+	 * selected model AND selected accountId live.
 	 *
 	 * Preserves any pre-existing user `momo-roles.json` entries when an orchestration role is unset
 	 * on initial sync; only deletes a key when that role transitions from explicitly configured to
-	 * explicitly cleared by user action!
+	 * explicitly cleared by user action, and updates `#hadExplicit*` tracking ONLY AFTER disk
+	 * persistence succeeds so transient write errors retry cleanly on the next sync!
 	 */
 	#syncRoleFile(allowExplicitClear = false): void {
 		const hasReview = Boolean(this.#orchestration.review);
 		const hasFastHelper = Boolean(this.#orchestration.fastHelper);
 		const clearReview = allowExplicitClear && this.#hadExplicitReview && !hasReview;
 		const clearFastHelper = allowExplicitClear && this.#hadExplicitFastHelper && !hasFastHelper;
-		this.#hadExplicitReview = hasReview;
-		this.#hadExplicitFastHelper = hasFastHelper;
 
-		if (!this.#momoRolesFile) return;
+		if (!this.#momoRolesFile) {
+			this.#hadExplicitReview = hasReview;
+			this.#hadExplicitFastHelper = hasFastHelper;
+			return;
+		}
 
-		const selectorFor = (
+		const roleEntryFor = (
 			ref: { accountId: string; modelId: string; subProvider?: string | null } | null | undefined,
 		) => {
 			if (!ref) return undefined;
@@ -168,12 +176,17 @@ export class AccountsCoreBridge {
 				resolved.modelSpec.includes("/") || !resolved.provider
 					? resolved.modelSpec.trim()
 					: `${resolved.provider}/${resolved.modelSpec.trim()}`;
-			return rawSpec && /^[^\s,@]+$/.test(rawSpec) ? rawSpec : undefined;
+			if (!rawSpec || !/^[^\s,@]+$/.test(rawSpec)) return undefined;
+			return { selector: rawSpec, accountId: resolved.accountId };
 		};
 
-		const reviewSelector = selectorFor(this.#orchestration.review);
-		const fastHelperSelector = selectorFor(this.#orchestration.fastHelper);
-		if (!reviewSelector && !fastHelperSelector && !clearReview && !clearFastHelper) return;
+		const reviewEntry = roleEntryFor(this.#orchestration.review);
+		const fastHelperEntry = roleEntryFor(this.#orchestration.fastHelper);
+		if (!reviewEntry && !fastHelperEntry && !clearReview && !clearFastHelper) {
+			this.#hadExplicitReview = hasReview;
+			this.#hadExplicitFastHelper = hasFastHelper;
+			return;
+		}
 
 		try {
 			let current: Record<string, unknown> = {};
@@ -184,29 +197,37 @@ export class AccountsCoreBridge {
 				}
 			}
 			let dirty = false;
-			if (reviewSelector) {
-				if (current.review !== reviewSelector) {
-					current.review = reviewSelector;
+			if (reviewEntry) {
+				if (current.review !== reviewEntry.selector || current.reviewAccountId !== reviewEntry.accountId) {
+					current.review = reviewEntry.selector;
+					current.reviewAccountId = reviewEntry.accountId;
 					dirty = true;
 				}
-			} else if (clearReview && "review" in current) {
+			} else if (clearReview && ("review" in current || "reviewAccountId" in current)) {
 				delete current.review;
+				delete current.reviewAccountId;
 				dirty = true;
 			}
-			if (fastHelperSelector) {
-				if (current.smol !== fastHelperSelector) {
-					current.smol = fastHelperSelector;
+			if (fastHelperEntry) {
+				if (current.smol !== fastHelperEntry.selector || current.smolAccountId !== fastHelperEntry.accountId) {
+					current.smol = fastHelperEntry.selector;
+					current.smolAccountId = fastHelperEntry.accountId;
 					dirty = true;
 				}
-			} else if (clearFastHelper && "smol" in current) {
+			} else if (clearFastHelper && ("smol" in current || "smolAccountId" in current)) {
 				delete current.smol;
+				delete current.smolAccountId;
 				dirty = true;
 			}
-			if (!dirty) return;
-			fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
-			fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
+			if (dirty) {
+				fs.mkdirSync(path.dirname(this.#momoRolesFile), { recursive: true });
+				fs.writeFileSync(this.#momoRolesFile, JSON.stringify(current, null, 2), { mode: 0o600 });
+			}
+			// R5 P2-12: Update cleared-role tracking ONLY AFTER writing `momo-roles.json` succeeds!
+			this.#hadExplicitReview = hasReview;
+			this.#hadExplicitFastHelper = hasFastHelper;
 		} catch {
-			// Best-effort sync; never throw on role file update.
+			// Best-effort sync; keep previous `#hadExplicit*` flags so the next sync retries clearing/writing.
 		}
 	}
 
@@ -216,6 +237,7 @@ export class AccountsCoreBridge {
 	 */
 	async connect(coreClient: CoreAccountsClient, migration?: LegacyMigrationOptions): Promise<void> {
 		this.dispose();
+		const initialEpoch = ++this.#coreEpoch;
 		this.#offs.push(
 			coreClient.on("accounts.changed", raw => {
 				const data = raw as unknown as AccountsChangedEvent;
@@ -237,6 +259,7 @@ export class AccountsCoreBridge {
 				if (isStale) return;
 				this.#accounts = data.accounts;
 				this.#accountsRevision = nextRev;
+				this.#lastLiveAccountsEpoch = this.#coreEpoch;
 				this.#accountsError = null;
 				this.#synced = true;
 				this.#syncRoleFile(false);
@@ -250,41 +273,53 @@ export class AccountsCoreBridge {
 				if (this.#synced && nextRev < this.#orchestrationRevision) return;
 				this.#orchestration = data.config;
 				this.#orchestrationRevision = nextRev;
+				this.#lastLiveOrchestrationEpoch = this.#coreEpoch;
 				this.#orchestrationError = null;
 				this.#synced = true;
 				this.#syncRoleFile(true);
 				this.#broadcast?.(ORCHESTRATION_CHANGED, this.getOrchestration());
 			}),
 			coreClient.on("ready", () => {
-				// Core process respawned: allow revision reset if a fresh core starts from a lower revision.
-				void this.syncFromCore(coreClient, true);
+				// R5 P1-10: Keep monotonic revision guard active on `ready` re-subscribe too so a
+				// delayed `accounts.subscribe` snapshot at rev 3 NEVER overwrites a live deletion at rev 4!
+				const nextEpoch = ++this.#coreEpoch;
+				void this.syncFromCore(coreClient, false, nextEpoch);
 			}),
 		);
 
 		// Initial connect enforces monotonic revision guard (`allowRevisionReset = false`) so a late
 		// initial `accounts.subscribe` response can NEVER overwrite a newer live `accounts.changed`!
-		await this.syncFromCore(coreClient, false);
+		await this.syncFromCore(coreClient, false, initialEpoch);
 		if (migration && !this.#migrationChecked) {
 			this.#migrationChecked = true;
 			await this.#maybeMigrateLegacyV010(coreClient, migration);
 		}
 	}
 
-	async syncFromCore(coreClient: CoreAccountsClient, allowRevisionReset = false): Promise<void> {
+	async syncFromCore(
+		coreClient: CoreAccountsClient,
+		allowRevisionReset = false,
+		epoch: number = this.#coreEpoch,
+	): Promise<void> {
 		try {
 			const { result } = await coreClient.call<SubscribeSnapshot>("accounts.subscribe", {
 				userData: this.#userDataDir,
 			});
+			// Never let a stale subscribe response from a superseded epoch or behind a live event
+			// downgrade the monotonic revision!
+			if (epoch < this.#coreEpoch) return;
 			if (result?.accounts && Array.isArray(result.accounts.accounts)) {
 				const nextRev = result.accounts.revision ?? 0;
-				if (allowRevisionReset || !this.#synced || nextRev >= this.#accountsRevision) {
+				const canReset = allowRevisionReset && this.#lastLiveAccountsEpoch !== epoch;
+				if (canReset || !this.#synced || nextRev >= this.#accountsRevision) {
 					this.#accounts = result.accounts.accounts;
 					this.#accountsRevision = nextRev;
 				}
 			}
 			if (result?.orchestration?.config) {
 				const nextRev = result.orchestration.revision ?? 0;
-				if (allowRevisionReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
+				const canReset = allowRevisionReset && this.#lastLiveOrchestrationEpoch !== epoch;
+				if (canReset || !this.#synced || nextRev >= this.#orchestrationRevision) {
 					this.#orchestration = result.orchestration.config;
 					this.#orchestrationRevision = nextRev;
 				}
@@ -298,7 +333,7 @@ export class AccountsCoreBridge {
 		}
 	}
 
-	/** Refreshes `cachedModels` on registered OMP accounts from a live OMP bridge/model catalog. */
+	/** Refreshes `cachedModels` on the originating OMP account (never clobbering other isolated OMP accounts). */
 	async syncOmpModels(
 		coreClient: CoreAccountsClient,
 		models: Array<{
@@ -309,11 +344,13 @@ export class AccountsCoreBridge {
 			reasoning?: boolean;
 			contextWindow?: number | null;
 		}>,
+		accountId?: string,
 	): Promise<void> {
 		if (models.length === 0) return;
 		try {
 			await coreClient.call("accounts.syncOmpModels", {
 				userData: this.#userDataDir,
+				...(accountId ? { accountId } : {}),
 				models: models.map(m => ({
 					id: m.id,
 					name: m.name,
@@ -472,8 +509,13 @@ export class AccountsCoreBridge {
 		const provider =
 			subProvider ?? matchedModel?.provider ?? (account.backend.kind === "omp" ? "omp" : account.backend.provider);
 		// Only OMP uses `subProvider/modelId` specs; Direct API and Provider CLI runtimes take the provider's raw native model ID.
+		// R5 P1-4: When `modelId` itself contains `/` (e.g. `anthropic/claude-sonnet-4-6` under
+		// `subProvider: "openrouter"`), preserve BOTH the explicit `subProvider` AND full `modelId`
+		// unless `modelId` already begins with `${subProvider}/`!
+		const alreadyPrefixed =
+			Boolean(subProvider) && resolvedModelId.toLowerCase().startsWith(`${subProvider?.toLowerCase()}/`);
 		const modelSpec =
-			account.backend.kind === "omp" && subProvider && !resolvedModelId.includes("/")
+			account.backend.kind === "omp" && subProvider && resolvedModelId !== "@default" && !alreadyPrefixed
 				? `${subProvider}/${resolvedModelId}`
 				: resolvedModelId;
 		return {

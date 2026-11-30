@@ -96,6 +96,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 		env?: Record<string, string>;
 		/** Set false to stage metadata without triggering a reopen. */
 		reopen?: boolean;
+		/** Preserve the current session path when switching accounts on the same compatible backend (e.g. failover). */
+		preserveSession?: boolean;
 	}): boolean;
 	/** Local sidecars only: detach & stop a tab whose bound account was disabled or removed. */
 	invalidateAccount?(accountId: string): boolean;

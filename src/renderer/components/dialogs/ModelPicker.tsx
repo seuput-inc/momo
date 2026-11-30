@@ -75,6 +75,13 @@ interface PickerGroup {
 	collapsed: boolean;
 }
 
+type RemoteAwareModel = ModelInfo & { accountId?: string; accountLabel?: string; subProvider?: string | null };
+
+function modelRowKey(model: ModelInfo): string {
+	const acct = (model as RemoteAwareModel).accountId;
+	return acct ? `${acct}:${model.provider}/${model.id}` : `${model.provider}/${model.id}`;
+}
+
 export function ModelPicker() {
 	const tabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
@@ -379,13 +386,17 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 		() =>
 			showOptions
 				? groups.flatMap(group =>
-						(group.collapsed ? [] : group.models).map(model => ({
-							provider: model.provider,
-							modelId: model.id,
-							model,
-							auto: group.id === AUTO_GROUP,
-							key: `${group.id}:${model.provider}/${model.id}`,
-						})),
+						(group.collapsed ? [] : group.models).map(model => {
+							const accountId = (model as RemoteAwareModel).accountId;
+							return {
+								provider: model.provider,
+								modelId: model.id,
+								accountId,
+								model,
+								auto: group.id === AUTO_GROUP,
+								key: `${group.id}:${modelRowKey(model)}`,
+							};
+						}),
 					)
 				: [],
 		[groups, showOptions],
@@ -445,12 +456,17 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 			.join(" · ");
 	};
 
-	const select = async (provider: string, modelId: string, auto: boolean) => {
+	const select = async (provider: string, modelId: string, auto: boolean, accountId?: string) => {
 		if (!sidecarReady) return;
-		const key = `${provider}/${modelId}`;
+		const key = accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`;
 		setSwitching(key);
 		try {
-			const target = availableModels.find(m => m.provider === provider && m.id === modelId);
+			const target = availableModels.find(
+				m =>
+					m.provider === provider &&
+					m.id === modelId &&
+					(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
+			);
 			// TUI parity: picking a model whose context window is smaller than the
 			// live session usage compacts with the CURRENT model first, then
 			// switches. The row carries the over-context warning before the pick.
@@ -472,16 +488,17 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 				}
 				if (!skipped) toast({ variant: "info", message: t("modelPicker.compactedSwitching") });
 			}
-			const targetMeta = target as (ModelInfo & { subProvider?: string | null; accountId?: string }) | undefined;
+			const targetMeta = target as RemoteAwareModel | undefined;
+			const effectiveAccountId = accountId ?? targetMeta?.accountId;
 			const response = auto
 				? await tabRpc.command({ type: "set_claude_api_auto_model", modelId })
-				: targetMeta?.subProvider !== undefined || targetMeta?.accountId
+				: targetMeta?.subProvider !== undefined || effectiveAccountId
 					? await tabRpc.command({
 							type: "set_model",
 							provider,
 							modelId,
-							...(targetMeta.subProvider !== undefined ? { subProvider: targetMeta.subProvider } : {}),
-							...(targetMeta.accountId ? { accountId: targetMeta.accountId } : {}),
+							...(targetMeta?.subProvider !== undefined ? { subProvider: targetMeta.subProvider } : {}),
+							...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 						})
 					: await tabRpc.setModel(provider, modelId);
 			if (!response.success) {
@@ -515,7 +532,7 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 		if (event.key === "Enter") {
 			event.preventDefault();
 			const option = flatOptions[activeIndex];
-			if (option) void select(option.provider, option.modelId, option.auto);
+			if (option) void select(option.provider, option.modelId, option.auto, option.accountId);
 		}
 	};
 
@@ -717,40 +734,46 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 									>
 										<Collapse open={!collapsed}>
 											{models.map(model => {
-												const key = `${model.provider}/${model.id}`;
+												const meta = model as RemoteAwareModel;
+												const rowKey = modelRowKey(model);
+												const labelKey = `${model.provider}/${model.id}`;
 												const auto = groupId === AUTO_GROUP;
+												const currentAcct = (current as RemoteAwareModel | null | undefined)?.accountId;
 												const isCurrent =
 													current?.id === model.id &&
+													(!meta.accountId || !currentAcct || currentAcct === meta.accountId) &&
 													(auto
 														? autoRoute?.provider === current.provider
 														: current.provider === model.provider && !autoRoute);
-												const optionIndex = indexByKey.get(`${groupId}:${key}`);
+												const optionIndex = indexByKey.get(`${groupId}:${rowKey}`);
 												const isActive = optionIndex !== undefined && optionIndex === activeIndex;
 												const over = !isCurrent && isOverContext(model);
 												const small =
 													model.contextWindow != null && model.contextWindow < MIN_SERVING_CONTEXT;
-												const label = labels.get(key) ?? { name: modelDisplayName(model) };
+												const label = labels.get(labelKey) ?? { name: modelDisplayName(model) };
 												const apiKey = modelProviderGroup(model.provider) === "anthropic-api-key";
-												const suffix = auto
+												const baseSuffix = auto
 													? undefined
 													: apiKey
 														? provider === null
 															? nameByProvider.get(model.provider)
 															: label.suffix?.replace(model.provider, "").trim()
 														: label.suffix;
+												const suffix =
+													[meta.accountLabel, baseSuffix].filter(Boolean).join(" · ") || undefined;
 												return (
 													<OptionRow
 														active={isActive}
 														data-model-option
 														data-option-index={optionIndex}
 														disabled={switching !== null || !sidecarReady}
-														key={key}
+														key={rowKey}
 														id={
 															optionIndex === undefined
 																? undefined
 																: `${listboxId}-option-${optionIndex}`
 														}
-														onClick={() => void select(model.provider, model.id, auto)}
+														onClick={() => void select(model.provider, model.id, auto, meta.accountId)}
 														onMouseEnter={() => {
 															if (optionIndex !== undefined) setActiveIndex(optionIndex);
 														}}
@@ -805,7 +828,7 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 																<TriangleAlert aria-hidden className="size-(--sc-icon-sm)" />
 															</span>
 														)}
-														{switching === key && <Spinner size="sm" spin />}
+														{switching === rowKey && <Spinner size="sm" spin />}
 														{isCurrent && (
 															<Check
 																aria-label={t("modelPicker.current")}

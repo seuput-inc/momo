@@ -2241,3 +2241,142 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
         start_res
     );
 }
+
+#[tokio::test]
+async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel_status_pending() {
+    use super::types::{AccountModelDescriptor, OmpAddMode};
+
+    let profile = tempfile::tempdir().unwrap();
+    let reg = Arc::new(AccountRegistry::new(profile.path()));
+
+    // P1-3: Syncing isolated OMP Account A updates ONLY Account A's `cached_models`, NEVER Account B!
+    let omp_a = reg
+        .add_omp(AddOmpRequest {
+            label: "OMP Iso A".to_owned(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let omp_b = reg
+        .add_omp(AddOmpRequest {
+            label: "OMP Iso B".to_owned(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let orig_b_models = omp_b.cached_models.clone();
+    assert!(
+        reg.sync_omp_models_for_account(
+            Some(&omp_a.id),
+            vec![AccountModelDescriptor {
+                id: "claude-sonnet-4-6".to_owned(),
+                name: "Sonnet A Only".to_owned(),
+                provider: "anthropic".to_owned(),
+                sub_provider: Some("anthropic".to_owned()),
+                reasoning: true,
+                context_window: Some(200_000),
+            }]
+        )
+        .unwrap()
+    );
+    let after_a = reg.get_account(&omp_a.id).unwrap();
+    let after_b = reg.get_account(&omp_b.id).unwrap();
+    assert_eq!(after_a.cached_models.len(), 1);
+    assert_eq!(after_a.cached_models[0].name, "Sonnet A Only");
+    assert_eq!(
+        after_b.cached_models, orig_b_models,
+        "isolated OMP Account B catalog must NEVER be overwritten by Account A sync"
+    );
+
+    // P1-8: Expanded case-insensitive ambient auth scrubbing covers all stock OMP/provider env vars + VERTEX_*.
+    let mut env = BTreeMap::new();
+    for (k, v) in [
+        ("MISTRAL_API_KEY", "m"),
+        ("groq_api_key", "g"),
+        ("DEEPSEEK_API_KEY", "d"),
+        ("XAI_API_KEY", "x"),
+        ("CEREBRAS_API_KEY", "c"),
+        ("TOGETHER_API_KEY", "t"),
+        ("FIREWORKS_API_KEY", "f"),
+        ("PERPLEXITY_API_KEY", "p"),
+        ("COHERE_API_KEY", "co"),
+        ("HF_TOKEN", "hf"),
+        ("HUGGINGFACE_API_KEY", "hfa"),
+        ("MOONSHOT_API_KEY", "ms"),
+        ("ZAI_API_KEY", "z"),
+        ("MINIMAX_API_KEY", "mm"),
+        ("DASHSCOPE_API_KEY", "ds"),
+        ("AWS_ACCESS_KEY_ID", "ak"),
+        ("AWS_SECRET_ACCESS_KEY", "sk"),
+        ("AWS_BEARER_TOKEN_BEDROCK", "br"),
+        ("Vertex_Project_Id", "vp"),
+        ("SAFE_USER_VAR", "keep"),
+    ] {
+        env.insert(k.to_owned(), v.to_owned());
+    }
+    crate::agent::backends::detect::scrub_ambient_auth_map(&mut env);
+    assert_eq!(env.len(), 1);
+    assert_eq!(env.get("SAFE_USER_VAR").map(String::as_str), Some("keep"));
+
+    // P1-7: If writing the pending-cleanup tombstone fails (simulated by a directory at the
+    // tombstone file path), `remove()` fails closed BEFORE modifying `accounts.json`!
+    let api_acct = reg
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+            label: "API Tombstone Guard".to_owned(),
+            api_key: "sk-ant-tombstone-guard".to_owned(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    fs::create_dir_all(reg.pending_cleanup_file()).unwrap();
+    let blocked_rm = reg.remove(&api_acct.id);
+    assert!(
+        !blocked_rm.ok,
+        "remove must fail closed when tombstone cannot be persisted"
+    );
+    assert!(
+        reg.get_account(&api_acct.id).is_some(),
+        "accounts.json must remain intact when pre-commit tombstone write fails"
+    );
+    fs::remove_dir_all(reg.pending_cleanup_file()).unwrap();
+    let ok_rm = reg.remove(&api_acct.id);
+    assert!(ok_rm.ok);
+    assert!(
+        !reg.pending_cleanup_file().exists(),
+        "tombstone file must be removed once vault + dir deletion succeeds"
+    );
+
+    // P2-13: Concurrent `cli_login_status` during an active `add_cli_cancel` reap wait MUST return
+    // `status == "pending"` (NEVER `"not_found"`!).
+    let hung_dir = profile
+        .path()
+        .join("accounts")
+        .join("codex")
+        .join("acc_cancel_race");
+    fs::create_dir_all(&hung_dir).unwrap();
+    let (exit_tx, _auth_slot) = reg.insert_pending_login_for_test(
+        "login_cancel_in_flight",
+        "acc_cancel_race",
+        hung_dir,
+        None,
+        Some("https://example.invalid/oauth/cancel-race".to_owned()),
+    );
+    let reg_clone = Arc::clone(&reg);
+    let cancel_task = tokio::spawn(async move {
+        reg_clone
+            .add_cli_cancel_with_timeout(
+                "login_cancel_in_flight",
+                std::time::Duration::from_millis(250),
+            )
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let mid_status = reg.cli_login_status("login_cancel_in_flight");
+    assert_eq!(
+        mid_status.status, "pending",
+        "concurrent status poll during cancel reap wait must stay pending, not not_found"
+    );
+    let _ = exit_tx.send(true);
+    let _ = cancel_task.await.unwrap();
+}

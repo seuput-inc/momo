@@ -207,6 +207,7 @@ export interface RestoredTabAccountSpec {
 	accountId?: string;
 	model?: string;
 	subProvider?: string | null;
+	role?: "defaultCoordinator" | "worker" | "review" | "fastHelper";
 }
 
 export type LocalSidecarFactory = (
@@ -284,15 +285,18 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					})
 				: undefined;
 		const isWorkerTab = Boolean(itemWorkerTab || parent);
-		const coordinatorSelection =
+		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
+		const roleSelection =
 			deferUntilAccount || restoredSelection || origin || botChat || backend
 				? undefined
-				: isWorkerTab
-					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
-					: fresh || web
-						? deps.defaultCoordinatorSelection?.()
-						: undefined;
-		const activeSelection = restoredSelection ?? coordinatorSelection;
+				: restoredAccount?.role
+					? deps.resolveRoleSelection?.(restoredAccount.role)
+					: isWorkerTab
+						? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
+						: fresh || web
+							? deps.defaultCoordinatorSelection?.()
+							: undefined;
+		const activeSelection = restoredSelection ?? roleSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount
 			? undefined
@@ -359,7 +363,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 			...(!deferUntilAccount && effectiveModel ? { model: effectiveModel } : {}),
 			...(!deferUntilAccount && effectiveSubProvider !== undefined ? { subProvider: effectiveSubProvider } : {}),
 			...(!deferUntilAccount && activeSelection?.env ? { accountEnv: activeSelection.env } : {}),
-			orchestrationRole: isWorkerTab ? "worker" : "defaultCoordinator",
+			orchestrationRole: requestedRole,
 			...(resolveInitialBackend ? { resolveInitialBackend } : {}),
 			...(resumeHandle !== undefined ? { resumeHandle } : {}),
 			itemWorkerTab,

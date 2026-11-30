@@ -123,9 +123,11 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 		}
 		let cancelled = false;
 		const pollStatus = async () => {
+			// R5 P2-13: Never race a background status poll against an in-flight cancel request.
+			if (cancellingLogin) return;
 			try {
 				const st = await cliLoginStatus(pendingLogin.loginId);
-				if (cancelled || !st) return;
+				if (cancelled || cancellingLogin || !st) return;
 				if (st.authUrl && st.authUrl !== pendingLogin.authUrl) {
 					setPendingLogin(prev => (prev ? { ...prev, authUrl: st.authUrl ?? prev.authUrl } : prev));
 				}
@@ -155,7 +157,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [accounts, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
+	}, [accounts, cancellingLogin, cliLoginStatus, loadAccounts, onAdded, onClose, open, pendingLogin, t]);
 
 	const cancelPendingLogin = useCallback(
 		async (closeAfter: boolean) => {

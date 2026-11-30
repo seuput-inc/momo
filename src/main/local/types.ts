@@ -36,6 +36,8 @@ export interface BridgeClient {
 export interface LocalCommandContext {
 	/** The sidecar's current working directory. */
 	cwd: string;
+	/** Registered account id bound to this sidecar, when running under an isolated/registered account. */
+	accountId?: string;
 	/** Live session file, when the session is persisted. */
 	sessionFile?: string;
 	omp: OmpRuntime;

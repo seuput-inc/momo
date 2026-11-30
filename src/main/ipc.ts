@@ -24,6 +24,7 @@ import {
 	type PromptOrigin,
 	type PromptOriginLabel,
 } from "../../resources/gui-bridge/prompt-origin-contracts";
+import { ipcBackendsEqual } from "../shared/account-channels";
 import { ACCOUNT_ROTATION_PREF, isAccountRotationMode } from "../shared/account-rotation";
 import { parseIpcAgentBackendId } from "../shared/agent-backend-channels";
 import {
@@ -1615,6 +1616,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		};
 		if (sidecar.status === "ready") maybeSyncOmpCatalog();
 		sidecar.on("status", () => maybeSyncOmpCatalog());
+		let failoverInFlight = false;
 		// A run a paired device started here (or one of its children) spends that device's quota with every reply.
 		sidecar.on("events", (events: AgentSessionEvent[]) => {
 			const root = autopilot.runRootOf(tabId);
@@ -1637,7 +1639,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					raw.type === "error" ||
 					(raw.type === "prompt_result" && raw.status === "error") ||
 					(raw.type === "notice" && raw.level === "error");
-				if (isProviderError) {
+				if (isProviderError && !failoverInFlight) {
 					const trigger = classifyFallbackTrigger(raw.code ?? raw.source, raw.message ?? raw.error);
 					if (!trigger || !sidecar.applyAccountSelection) continue;
 					if (sidecar.accountId) {
@@ -1652,35 +1654,110 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					});
 					if (!next) continue;
 					triedFallbacks.add(`${next.accountId}:${next.modelId}:${next.subProvider ?? ""}`);
-					sidecar.applyAccountSelection({
-						accountId: next.accountId,
-						backend: next.backend,
-						model: next.modelSpec,
-						subProvider: next.subProvider,
-						env: next.env,
-					});
-					for (const win of sidecarPool.tabWindows()) {
-						if (sidecarPool.sidecarForTab(win, tabId) === sidecar) {
-							sidecarPool.recordTabSelection(win, tabId, {
-								accountId: next.accountId,
-								backend: next.backend,
-								modelId: next.modelId,
-								subProvider: next.subProvider,
+
+					const ownerWin = sidecarPool.tabWindows().find(win => sidecarPool.sidecarForTab(win, tabId) === sidecar);
+					const prevAccountId = sidecar.accountId;
+					const prevBackend = sidecar.backend;
+					const prevModel = sidecar.model;
+					const prevSubProvider = sidecar.subProvider ?? null;
+					const sameAccountAndBackend =
+						prevAccountId === next.accountId && ipcBackendsEqual(prevBackend, next.backend);
+					const sameBackend = ipcBackendsEqual(prevBackend, next.backend);
+
+					// R5 P1-6: Commit pool selection BEFORE mutating live sidecar/model; roll back pool
+					// on failure and invoke live `set_model` for same-account model failover!
+					if (ownerWin) {
+						const recorded = sidecarPool.recordTabSelection(ownerWin, tabId, {
+							accountId: next.accountId,
+							backend: next.backend,
+							modelId: next.modelId,
+							subProvider: next.subProvider,
+						});
+						if (!recorded) {
+							writeRuntimeLog({
+								source: "sidecar-restart",
+								message: "aborted fallback switch: pool rejected tab selection",
+								details: { tabId, trigger, nextAccountId: next.accountId, nextModelId: next.modelId },
 							});
-							break;
+							continue;
 						}
 					}
-					writeRuntimeLog({
-						source: "sidecar-restart",
-						message: "switched tab to fallback candidate after provider error",
-						details: {
-							tabId,
-							role: sidecar.orchestrationRole ?? "defaultCoordinator",
-							trigger,
-							nextAccountId: next.accountId,
-							nextModelId: next.modelId,
-						},
-					});
+
+					const rollbackPool = () => {
+						if (!ownerWin || !prevAccountId || !prevBackend || !prevModel) return;
+						sidecarPool.recordTabSelection(ownerWin, tabId, {
+							accountId: prevAccountId,
+							backend: prevBackend,
+							modelId: prevModel,
+							subProvider: prevSubProvider,
+						});
+					};
+
+					if (sameAccountAndBackend && sidecar.status === "ready" && sidecar.rpcClient) {
+						failoverInFlight = true;
+						void sidecar.rpcClient
+							.command({
+								type: "set_model",
+								provider: next.provider,
+								modelId: next.modelId,
+								subProvider: next.subProvider,
+							})
+							.then(response => {
+								if (!response.success) {
+									rollbackPool();
+									return;
+								}
+								sidecar.applyAccountSelection?.({
+									accountId: next.accountId,
+									backend: next.backend,
+									model: next.modelSpec,
+									subProvider: next.subProvider,
+									env: next.env,
+									reopen: false,
+								});
+								writeRuntimeLog({
+									source: "sidecar-restart",
+									message: "switched live tab model to fallback candidate after provider error",
+									details: {
+										tabId,
+										role: sidecar.orchestrationRole ?? "defaultCoordinator",
+										trigger,
+										nextAccountId: next.accountId,
+										nextModelId: next.modelId,
+									},
+								});
+							})
+							.catch(() => {
+								rollbackPool();
+							})
+							.finally(() => {
+								failoverInFlight = false;
+							});
+					} else {
+						const applied = sidecar.applyAccountSelection({
+							accountId: next.accountId,
+							backend: next.backend,
+							model: next.modelSpec,
+							subProvider: next.subProvider,
+							env: next.env,
+							preserveSession: sameBackend,
+						});
+						if (!applied) {
+							rollbackPool();
+							continue;
+						}
+						writeRuntimeLog({
+							source: "sidecar-restart",
+							message: "switched tab to fallback candidate after provider error",
+							details: {
+								tabId,
+								role: sidecar.orchestrationRole ?? "defaultCoordinator",
+								trigger,
+								nextAccountId: next.accountId,
+								nextModelId: next.modelId,
+							},
+						});
+					}
 				}
 			}
 		});

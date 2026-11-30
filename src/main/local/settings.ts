@@ -136,6 +136,7 @@ export type OmpModelsCatalogObserver = (
 		reasoning?: boolean;
 		contextWindow?: number | null;
 	}>,
+	accountId?: string,
 ) => void;
 
 let ompModelsCatalogObserver: OmpModelsCatalogObserver | undefined;
@@ -145,7 +146,7 @@ export function setOmpModelsCatalogObserver(observer: OmpModelsCatalogObserver |
 	ompModelsCatalogObserver = observer;
 }
 
-function notifyOmpModelsCatalog(result: unknown): void {
+function notifyOmpModelsCatalog(result: unknown, accountId?: string): void {
 	if (!ompModelsCatalogObserver || !result || typeof result !== "object") return;
 	const rawModels = (result as { models?: unknown }).models;
 	if (!Array.isArray(rawModels) || rawModels.length === 0) return;
@@ -173,7 +174,7 @@ function notifyOmpModelsCatalog(result: unknown): void {
 			contextWindow: typeof item.contextWindow === "number" ? item.contextWindow : null,
 		});
 	}
-	if (parsed.length > 0) ompModelsCatalogObserver(parsed);
+	if (parsed.length > 0) ompModelsCatalogObserver(parsed, accountId);
 }
 
 function catalog(method: "models_catalog" | "providers"): LocalHandler {
@@ -189,13 +190,13 @@ function catalog(method: "models_catalog" | "providers"): LocalHandler {
 			...(retryKey === undefined ? {} : { retryKey }),
 		});
 		if (!result?.claudeKeyAdditions) {
-			if (method === "models_catalog") notifyOmpModelsCatalog(result);
+			if (method === "models_catalog") notifyOmpModelsCatalog(result, ctx.accountId);
 			return result;
 		}
 		const { stamp } = result.claudeKeyAdditions;
 		const saved = await extendClaudeKeyModels(result.claudeKeyAdditions).catch(() => null);
 		const refreshed = await ctx.bridge.request(method, { previousKeyStamp: stamp, savedKeyStamp: saved });
-		if (method === "models_catalog") notifyOmpModelsCatalog(refreshed);
+		if (method === "models_catalog") notifyOmpModelsCatalog(refreshed, ctx.accountId);
 		return refreshed;
 	};
 }

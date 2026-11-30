@@ -959,6 +959,7 @@ export class SidecarManager extends EventEmitter {
 		subProvider?: string | null;
 		env?: Record<string, string>;
 		reopen?: boolean;
+		preserveSession?: boolean;
 	}): boolean {
 		if (this.#disposed) return false;
 		const wasDeferred = this.#deferUntilAccount;
@@ -999,7 +1000,9 @@ export class SidecarManager extends EventEmitter {
 			!this.#opened ||
 			((modelChanged || subProviderChanged) && this.#status !== "ready")
 		) {
-			this.switchBackend(selection.backend);
+			this.switchBackend(selection.backend, {
+				preserveSession: selection.preserveSession === true && !backendChanged,
+			});
 			if (!this.#opened) this.start();
 			return true;
 		}
@@ -1030,7 +1033,7 @@ export class SidecarManager extends EventEmitter {
 		return true;
 	}
 
-	switchBackend(backend: IpcAgentBackendId): void {
+	switchBackend(backend: IpcAgentBackendId, opts?: { preserveSession?: boolean }): void {
 		if (this.#disposed) return;
 		const wasDeferred = this.#deferUntilAccount;
 		this.#deferUntilAccount = false;
@@ -1054,9 +1057,11 @@ export class SidecarManager extends EventEmitter {
 			wslFallbackText: hostOptions.wslFallbackText,
 		};
 		this.#guestExitUnknown = false;
-		this.#sessionPath = null;
-		this.#isNew = true;
-		this.#session = null;
+		if (!opts?.preserveSession) {
+			this.#sessionPath = null;
+			this.#isNew = true;
+			this.#session = null;
+		}
 		if (!this.#opened) {
 			this.#openGen += 1;
 			this.#lifecycleGen += 1;
@@ -1934,8 +1939,10 @@ export class SidecarManager extends EventEmitter {
 			console.log(`[sidecar] spawning omp ${runtime.version} (${args.length} args, cwd: ${cwd})`);
 			const owned = sessionEnv(launch);
 			const inheritedEnv = withoutControlEnv(withoutSessionEnv({ ...process.env, ...this.#shellEnvVars }));
-			// Item 8: When launching an isolated OMP account, scrub ambient host auth env vars
-			// case-insensitively (including Azure OpenAI vars) so Windows mixed-case keys cannot leak!
+			// R5 P1-8: When launching an isolated OMP account, scrub ALL stock OMP/provider ambient
+			// host auth env vars case-insensitively (including Azure, Bedrock, Vertex, Mistral, Groq,
+			// DeepSeek, xAI, Together, Fireworks, Perplexity, Cohere, HuggingFace, etc.) so Windows
+			// mixed-case keys cannot leak across isolated accounts!
 			if (
 				this.#accountEnv &&
 				Object.keys(this.#accountEnv).some(
@@ -1959,7 +1966,36 @@ export class SidecarManager extends EventEmitter {
 					"GEMINI_API_KEY",
 					"GOOGLE_API_KEY",
 					"GOOGLE_APPLICATION_CREDENTIALS",
+					"GOOGLE_CLOUD_PROJECT",
+					"GOOGLE_CLOUD_LOCATION",
+					"AWS_ACCESS_KEY_ID",
+					"AWS_SECRET_ACCESS_KEY",
+					"AWS_SESSION_TOKEN",
+					"AWS_PROFILE",
+					"AWS_BEARER_TOKEN_BEDROCK",
 					"OPENROUTER_API_KEY",
+					"MISTRAL_API_KEY",
+					"GROQ_API_KEY",
+					"DEEPSEEK_API_KEY",
+					"XAI_API_KEY",
+					"CEREBRAS_API_KEY",
+					"TOGETHER_API_KEY",
+					"FIREWORKS_API_KEY",
+					"PERPLEXITY_API_KEY",
+					"COHERE_API_KEY",
+					"HF_TOKEN",
+					"HUGGINGFACE_API_KEY",
+					"HUGGING_FACE_HUB_TOKEN",
+					"MOONSHOT_API_KEY",
+					"ZAI_API_KEY",
+					"MINIMAX_API_KEY",
+					"DASHSCOPE_API_KEY",
+					"SILICONFLOW_API_KEY",
+					"NOVITA_API_KEY",
+					"NEBIUS_API_KEY",
+					"SAMBANOVA_API_KEY",
+					"DEEPINFRA_API_KEY",
+					"COPILOT_GITHUB_TOKEN",
 					"CLAUDE_CODE_OAUTH_TOKEN",
 					"CLAUDE_CONFIG_DIR",
 					"CODEX_HOME",
@@ -1968,7 +2004,8 @@ export class SidecarManager extends EventEmitter {
 					"PI_CODING_AGENT_DIR",
 				]);
 				for (const key of Object.keys(inheritedEnv)) {
-					if (AMBIENT_AUTH_UPPER.has(key.toUpperCase())) {
+					const upper = key.toUpperCase();
+					if (AMBIENT_AUTH_UPPER.has(upper) || upper.startsWith("VERTEX_")) {
 						delete inheritedEnv[key];
 					}
 				}
@@ -2082,6 +2119,7 @@ export class SidecarManager extends EventEmitter {
 		const { bridgeDir, creditSpend } = this.#options;
 		return {
 			cwd: this.#options.cwd,
+			...(this.#accountId ? { accountId: this.#accountId } : {}),
 			sessionFile: this.#session?.sessionFile,
 			// A PR draft and the commit-message button run an omp beside the session, with no bridge: the Credit use
 			// switch goes with the first and is checked by this tab's omp before the second.
