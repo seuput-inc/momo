@@ -200,6 +200,7 @@ window.__stores = {
 	agentReview,
 	closedChildren,
 	todo,
+	tools,
 	messages,
 };
 
