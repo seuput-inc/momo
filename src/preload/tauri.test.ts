@@ -396,7 +396,7 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 describe("tauri preload macOS watchMacDrag double-click and drag routing", () => {
 	function makeMouse(
 		DomEvent: typeof Event,
-		type: "mousedown" | "mouseup",
+		type: "mousedown" | "mousemove" | "mouseup",
 		detail: number,
 		clientX: number,
 		clientY: number,
@@ -452,5 +452,32 @@ describe("tauri preload macOS watchMacDrag double-click and drag routing", () =>
 		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 250, 18));
 		await h.flushMicrotasks();
 		expect(h.windowControls).toHaveLength(2);
+	});
+
+	it("cancels doubleClick when pointer moves >4px away and returns near start (x=240 -> 265 -> 243)", async () => {
+		const h = await createPreloadHarness({ platform: "MacIntel" });
+		await h.flushMicrotasks();
+
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 265, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 243, 18));
+		await h.flushMicrotasks();
+		expect(h.windowControls).toHaveLength(0);
+
+		// Also rejects vertical excursion >4px that returns within tolerance.
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 240, 25));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 240, 19));
+		await h.flushMicrotasks();
+		expect(h.windowControls).toHaveLength(0);
+
+		// Movement staying within <=4px still fires doubleClick.
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 244, 21));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 242, 19));
+		await h.flushMicrotasks();
+		expect(h.windowControls.map(c => ({ action: c.action, x: c.x, y: c.y }))).toEqual([
+			{ action: "doubleClick", x: 242, y: 19 },
+		]);
 	});
 });

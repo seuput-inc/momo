@@ -547,6 +547,15 @@ function watchMacDrag(): void {
 			);
 		}
 	});
+	document.addEventListener("mousemove", event => {
+		if (
+			second &&
+			event.isTrusted &&
+			(Math.abs(event.clientX - second.x) > 4 || Math.abs(event.clientY - second.y) > 4)
+		) {
+			second = undefined;
+		}
+	});
 	document.addEventListener("mouseup", event => {
 		const down = second;
 		second = undefined;
