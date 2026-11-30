@@ -11,7 +11,7 @@ import { useT } from "../../lib/i18n";
 import { rememberRead } from "../../lib/last-read";
 import { useUiStore } from "../../stores/ui";
 import { PANEL_WIDTH_PREF, PANEL_WIDTH_READ } from "./panel-dock-width";
-import { PANEL_MIN_WIDTH, type SideFit } from "./side-widths";
+import type { SideFit } from "./side-widths";
 
 /** A drag or key on the divider takes over from an expanded Files or terminal viewer: the dragged width rules again. */
 function leaveExpand(): void {
@@ -25,10 +25,10 @@ function leaveExpand(): void {
  * where an expanded viewer is drawn past what a chosen width may be: it then changes nothing. Null: nothing to do.
  */
 export function keyedPanelWidth(key: string, shown: number, fit: SideFit, side: "left" | "right"): number | null {
-	if (key === "Home") return PANEL_MIN_WIDTH;
+	if (key === "Home") return fit.panelMin;
 	const widen = key === "End" || (key === "ArrowLeft") === (side === "right");
 	const wanted = key === "End" ? fit.panelMax : shown + (widen ? 24 : -24);
-	const next = Math.min(fit.panelMax, Math.max(PANEL_MIN_WIDTH, wanted));
+	const next = Math.min(fit.panelMax, Math.max(fit.panelMin, wanted));
 	return widen && next <= shown ? null : next;
 }
 
@@ -48,8 +48,8 @@ export function PanelDockControls({
 	const panelSide = useUiStore(s => s.panelSide);
 	const resized = useRef<number | null>(null);
 	const dragging = useRef(false);
-	const limits = useRef(fit.panelMax);
-	limits.current = fit.panelMax;
+	const limits = useRef(fit);
+	limits.current = fit;
 
 	useEffect(() => {
 		let cancelled = false;
@@ -89,7 +89,7 @@ export function PanelDockControls({
 			const left = useUiStore.getState().panelSide === "left";
 			const anchor = left ? (e.currentTarget.parentElement?.getBoundingClientRect().left ?? 0) : window.innerWidth;
 			const wanted = left ? e.clientX - anchor : anchor - e.clientX;
-			const next = Math.min(limits.current, Math.max(PANEL_MIN_WIDTH, wanted));
+			const next = Math.min(limits.current.panelMax, Math.max(limits.current.panelMin, wanted));
 			resized.current = next;
 			setWidth(next);
 		},
@@ -106,7 +106,7 @@ export function PanelDockControls({
 			role="separator"
 			aria-label={t("panel.resize")}
 			aria-orientation="vertical"
-			aria-valuemin={PANEL_MIN_WIDTH}
+			aria-valuemin={fit.panelMin}
 			aria-valuemax={Math.max(fit.panelMax, shown)}
 			aria-valuenow={Math.round(shown)}
 			tabIndex={0}

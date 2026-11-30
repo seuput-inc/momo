@@ -8,14 +8,7 @@ import { lazyChunk } from "../../lib/chunk-load";
 import { useUiStore } from "../../stores/ui";
 import type { PanelDockControls as LoadedPanelDockControls } from "./PanelViews";
 import { initialPanelWidth } from "./panel-dock-width";
-import {
-	expandedPanelWidth,
-	PANEL_MIN_WIDTH,
-	useChosenWidths,
-	usePanelChoice,
-	useSideFit,
-	useWindowWidth,
-} from "./side-widths";
+import { expandedPanelWidth, useChosenWidths, usePanelChoice, useSideFit, useWindowWidth } from "./side-widths";
 
 /** The views' chunk, which carries the divider (the same module PanelContainer loads its views from). */
 const loadPanelViews = () => import("./PanelViews");
@@ -58,7 +51,7 @@ export function DockedPanel({ show }: { show: (shown: DockedPanelShown) => void 
 	const setWidth = useCallback((panel: number) => useChosenWidths.setState({ panel }), []);
 	const fit = useSideFit({ panel: width });
 	const windowWidth = useWindowWidth();
-	const fitted = fit.panel ?? PANEL_MIN_WIDTH;
+	const fitted = fit.panel ?? fit.panelMin;
 	const shown = viewerExpanded
 		? expandedPanelWidth(fitted, windowWidth, EXPANDED_VIEWPORT_SHARE, fit.expandMax)
 		: fitted;

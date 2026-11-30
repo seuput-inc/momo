@@ -167,7 +167,7 @@ html[data-mica="true"] body {
 	background: transparent;
 }
 
-html[data-mica="true"] .omp-session-sidebar {
+html[data-mica="true"] :is(.omp-session-sidebar, .omp-app-rail) {
 	background: color-mix(in srgb, var(--sc-surface-1) 62%, transparent);
 }
 

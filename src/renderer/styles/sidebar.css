@@ -131,10 +131,11 @@ html:not([data-input="touch"]) .omp-session-sidebar .omp-sidebar-head {
 	scrollbar-gutter: stable;
 }
 
-/* Orca's 280 px sidebar in a narrow desktop window: it gives the session at least 200 px (no less than its own 220 px
-   minimum), so the composer's controls stay inside their box in a 420 px window. */
+/* Orca's 280 px sidebar in a narrow desktop window: beside the 40 px rail it gives the session at least 200 px (no
+   less than its own 220 px minimum), so the composer's controls stay inside their box in a 460 px window. The window's
+   own floor (800 px) never reaches it; the width rule above that is side-widths.ts. */
 html:not([data-shell]) .omp-session-sidebar {
-	max-width: max(220px, calc(100vw - 200px));
+	max-width: max(220px, calc(100vw - 240px));
 }
 
 /* The status lane leads the row, then the picture (Orca's card status lane, the owner's decision of 25 Nov 2026):
@@ -602,4 +603,69 @@ html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
 	white-space: normal;
 	text-align: center;
 	overflow-wrap: anywhere;
+}
+
+/* The left side's first level (Orca's app rail, `components/app-rail/AppRail.tsx`): a 40 px column of 28 px icon
+   buttons 10 px apart beside the list, the list's surface, always shown where the list docks. `--omp-rail-w` is
+   boot-shell-geometry.json `railPx` (boot-shell-geometry.test.ts). Sessions and the pages on top; Settings and Help at
+   the foot. The current place is the selected wash; a count rides the icon's top right, cut out of the rail's color. */
+.omp-app-rail {
+	--omp-rail-w: 40px;
+	display: flex;
+	flex-direction: column;
+	flex-shrink: 0;
+	width: var(--omp-rail-w);
+	height: 100%;
+	min-height: 0;
+	border-right: var(--sc-hairline) solid var(--sc-divider);
+	background: var(--sc-surface-1);
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.omp-app-rail-toolbar {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	flex-direction: column;
+	align-items: center;
+	justify-content: space-between;
+	overflow: hidden;
+	padding-block: var(--sc-space-2) var(--sc-space-1);
+}
+
+.omp-app-rail-group {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	/* A 28 px button reaches 36 across the 10 px gap under a finger (settings-layout-look › 36 px through spacing). */
+	--hit-gap-x: 6px;
+	--hit-gap-y: 10px;
+}
+
+.omp-app-rail-slot {
+	position: relative;
+	display: flex;
+}
+
+.omp-app-rail .omp-app-rail-item {
+	width: 28px;
+	height: 28px;
+	color: var(--sc-text-secondary);
+}
+
+.omp-app-rail .omp-app-rail-item[aria-current="page"] {
+	background: var(--sc-selected);
+	color: var(--sc-text);
+}
+
+.omp-app-rail-badge {
+	position: absolute;
+	top: -4px;
+	right: -6px;
+	min-width: 16px;
+	justify-content: center;
+	pointer-events: none;
+	box-shadow: 0 0 0 2px var(--sc-surface-1);
 }

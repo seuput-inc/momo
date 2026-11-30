@@ -10,7 +10,8 @@
 //!
 //! What is drawn, in the page's colours (src/shared/window-background.json `bootShell`, pinned to the stylesheet by
 //! tokens.test.ts) and geometry (src/shared/boot-shell-geometry.json, pinned by boot-shell-geometry.test.ts): the
-//! sidebar band at the width and visibility the `sidebarWidth`/`sidebarVisible` prefs left it, the composer box, and
+//! rail and sidebar band (the list at the width and visibility the `sidebarWidth`/`sidebarVisible` prefs left it, the
+//! rail always), the composer box, and
 //! the Momo Peach-Orb mark between the top bar and the composer. The skeleton bars inside them are left out: they
 //! shimmer in the page.
 #![allow(unsafe_code)]
@@ -76,6 +77,7 @@ struct Mark {
 #[serde(rename_all = "camelCase")]
 struct Geometry {
     sidebar_width: SidebarWidth,
+    rail_px: f64,
     composer_box_px: ComposerBox,
     topbar_px: f64,
     composer_gap_px: f64,
@@ -136,23 +138,38 @@ struct Scene {
     mark: Option<Vec<(f64, f64)>>,
 }
 
-/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. `sidebar` is the docked sidebar's
-/// width, `None` when it was left collapsed.
+/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. `sidebar` is the docked list's
+/// width, `None` when it was left collapsed; the 40 DIP rail (`railPx`, layout/sidebar/SidebarRail.tsx) is drawn
+/// either way, in the same band as the list, each with its `border-r`.
 fn layout(g: &Geometry, width: f64, height: f64, sidebar: Option<f64>) -> Scene {
     let mut shapes = vec![Shape::rect(0.0, 0.0, width, height, Fill::Background)];
     let top = g.topbar_px.min(height);
     shapes.push(Shape::rect(0.0, 0.0, width, top, Fill::TitleBar));
     shapes.push(Shape::rect(0.0, top - 1.0, width, 1.0, Fill::Border));
-    let main_x = match sidebar {
-        Some(w) => {
-            let w = w.clamp(g.sidebar_width.min, g.sidebar_width.max).min(width);
-            shapes.push(Shape::rect(0.0, top, w, height - top, Fill::Surface));
-            // `border-r` inside the sidebar's width (border-box).
-            shapes.push(Shape::rect(w - 1.0, top, 1.0, height - top, Fill::Border));
-            w
-        }
-        None => 0.0,
-    };
+    let rail = g.rail_px.min(width);
+    let list = sidebar.map_or(0.0, |w| {
+        w.clamp(g.sidebar_width.min, g.sidebar_width.max)
+            .min(width - rail)
+    });
+    let main_x = rail + list;
+    // One band (the Mica tint finds it as the first Surface), then each column's `border-r` inside its width.
+    shapes.push(Shape::rect(0.0, top, main_x, height - top, Fill::Surface));
+    shapes.push(Shape::rect(
+        rail - 1.0,
+        top,
+        1.0,
+        height - top,
+        Fill::Border,
+    ));
+    if list > 0.0 {
+        shapes.push(Shape::rect(
+            main_x - 1.0,
+            top,
+            1.0,
+            height - top,
+            Fill::Border,
+        ));
+    }
     let main_w = width - main_x;
     // .omp-composer-region keeps the scrollbar's width free on its right; .omp-composer-shell is the reading column
     // plus its pad on each side, centred in what is left, and the box fills the shell inside the pad.
@@ -829,14 +846,25 @@ mod tests {
             None
         );
         let scene = layout(&g, 1400.0, 900.0, Some(9999.0));
-        assert_eq!(find(&scene.shapes, Fill::Surface)[0].w, g.sidebar_width.max);
+        // The rail and the list share one band: the rail's 40 DIP, then the list at its widest.
+        assert_eq!(g.rail_px, 40.0);
+        assert_eq!(
+            find(&scene.shapes, Fill::Surface)[0].w,
+            g.rail_px + g.sidebar_width.max
+        );
         assert_eq!(find(&scene.shapes, Fill::Surface)[0].y, 36.0);
         let lines = find(&scene.shapes, Fill::Border);
         assert_eq!((lines[0].x, lines[0].w, lines[0].y), (0.0, 1400.0, 35.0));
-        assert_eq!((lines[1].x, lines[1].y), (g.sidebar_width.max - 1.0, 36.0));
+        assert_eq!((lines[1].x, lines[1].y), (g.rail_px - 1.0, 36.0));
+        assert_eq!(
+            (lines[2].x, lines[2].y),
+            (g.rail_px + g.sidebar_width.max - 1.0, 36.0)
+        );
         assert_eq!(find(&scene.shapes, Fill::TitleBar)[0].w, 1400.0);
+        // A list left collapsed keeps the rail.
         let collapsed = layout(&g, 1400.0, 900.0, None);
-        assert!(find(&collapsed.shapes, Fill::Surface).is_empty());
+        assert_eq!(find(&collapsed.shapes, Fill::Surface)[0].w, g.rail_px);
+        assert_eq!(find(&collapsed.shapes, Fill::Border).len(), 2);
     }
 
     #[test]
@@ -844,14 +872,14 @@ mod tests {
         let g = geometry();
         let scene = layout(&g, 1400.0, 900.0, Some(280.0));
         let composer = find(&scene.shapes, Fill::Field)[0];
-        // A 1120-wide pane: the 40 px pad caps 3% of it, and the column is narrower than the region.
+        // A 1080-wide pane beside the rail and list: the 40 px pad caps 3% of it, and the column is narrower.
         assert_eq!(composer.w, g.column_reading_px);
-        let region = 1120.0 - g.scrollbar_px;
-        assert_eq!(composer.x, 280.0 + (region - g.column_reading_px) / 2.0);
+        let region = 1080.0 - g.scrollbar_px;
+        assert_eq!(composer.x, 320.0 + (region - g.column_reading_px) / 2.0);
         assert_eq!(composer.y + composer.h, 900.0 - g.composer_bottom_px);
         assert_eq!(composer.outline, Some(Fill::Border));
         // A narrow pane: the box fills the region inside the minimum pad.
-        let narrow = find(&layout(&g, 500.0, 600.0, None).shapes, Fill::Field)[0];
+        let narrow = find(&layout(&g, 540.0, 600.0, None).shapes, Fill::Field)[0];
         assert_eq!(narrow.w, 500.0 - g.scrollbar_px - 2.0 * g.column_pad_px.min);
     }
 
@@ -871,7 +899,7 @@ mod tests {
             .iter()
             .map(|&(_, y)| y)
             .fold(f64::NEG_INFINITY, f64::max);
-        let centre_x = 280.0 + 1120.0 / 2.0;
+        let centre_x = 320.0 + 1080.0 / 2.0;
         assert!(((min_x + max_x) / 2.0 - centre_x).abs() < 1e-9);
         let composer = find(&scene.shapes, Fill::Field)[0];
         let centre_y = (g.topbar_px + composer.y - g.composer_gap_px) / 2.0;

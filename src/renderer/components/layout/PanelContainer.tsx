@@ -16,7 +16,7 @@ import {
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
-import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
+import { useCompactShell, useShellInput, useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
 import { activeComposerInput } from "../../lib/composer-focus";
 import { cx } from "../../lib/format";
@@ -29,7 +29,7 @@ import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { DockedPanelShown } from "./DockedPanel";
 import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
-import { panelWidthBesideSession } from "./panel-dock-width";
+import { PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, panelWidthBesideSession } from "./panel-dock-width";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
 
 /** The views' chunk: one import site, so the bundle names its files once. */
@@ -74,6 +74,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 	const routeReady = useActiveTabRouteReady();
 	const [shown, setShown] = useState<DockedPanelShown | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
+	const min = useShellInput() === "touch" ? PANEL_MIN_WIDTH_TOUCH : PANEL_MIN_WIDTH;
 	useEffect(() => {
 		if (!Dock) loadSidebar().catch(() => {});
 	}, [Dock]);
@@ -101,7 +102,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 			data-docked="docked"
 			data-expanded={shown?.expanded || undefined}
 			data-side={panelSide}
-			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession() }}
+			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession(min) }}
 		>
 			{children}
 			{Dock && <Dock show={setShown} />}

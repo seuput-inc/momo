@@ -297,7 +297,8 @@ describe("PanelContainer", () => {
 			});
 		};
 		const aside = () => document.querySelector("aside") as HTMLElement | null;
-		// The panel's own room first: no list docked beside it (the combined case is the last one).
+		// The panel's own room first: no list docked beside it (the combined case is the last one). The 40 px rail stands
+		// wherever the list docks, shown or hidden (side-widths.ts `leftFixed`), so the sessions' room is W − 40 − 320.
 		beforeEach(() => useUiStore.setState({ sidebarVisible: false }));
 
 		for (const width of [999, 800])
@@ -326,14 +327,14 @@ describe("PanelContainer", () => {
 			seedActiveTab("agent");
 			await mount(<PanelContainer />);
 			expect(aside()?.style.width).toBe("600px");
-			// 920 = 600 + the sessions' 320: the last width that draws it whole.
-			await resizeTo(920);
+			// 960 = 600 + the rail's 40 + the sessions' 320: the last width that draws it whole.
+			await resizeTo(960);
 			expect(aside()?.style.width).toBe("600px");
-			await resizeTo(919);
+			await resizeTo(959);
 			expect(aside()?.style.width).toBe("599px");
 			await resizeTo(800);
-			expect(aside()?.style.width).toBe("480px");
-			expect(aside()?.querySelector('[role="separator"]')?.getAttribute("aria-valuemax")).toBe("480");
+			expect(aside()?.style.width).toBe("440px");
+			expect(aside()?.querySelector('[role="separator"]')?.getAttribute("aria-valuemax")).toBe("440");
 			await resizeTo(1440);
 			expect(aside()?.style.width).toBe("600px");
 			expect(set).not.toHaveBeenCalled();
@@ -354,8 +355,8 @@ describe("PanelContainer", () => {
 				dispatchPointer(separator, "pointermove", 100);
 				dispatchPointer(separator, "pointerup", 100);
 			});
-			expect(aside()?.style.width).toBe("480px");
-			expect(set).toHaveBeenCalledWith("gui.panelWidth", 480);
+			expect(aside()?.style.width).toBe("440px");
+			expect(set).toHaveBeenCalledWith("gui.panelWidth", 440);
 		});
 
 		it("closes from its own toggle only: Escape and a press beside it leave it open", async () => {
@@ -385,7 +386,7 @@ describe("PanelContainer", () => {
 			seedActiveTab("agent");
 			await mount(<PanelContainer />);
 			const separator = document.querySelector('[role="separator"]') as HTMLElement;
-			// 800 − 320 leaves 480 for both sides: the panel gives way to 220 first, the list to 260.
+			// 800 − 40 − 320 leaves 440 for both sides: the panel gives way to 220 first, the list to 220.
 			expect(aside()?.style.width).toBe("220px");
 			expect(separator.getAttribute("aria-valuemax")).toBe("220");
 			const end = new Event("keydown", { bubbles: true, cancelable: true });
@@ -399,7 +400,7 @@ describe("PanelContainer", () => {
 			// Both choices are kept: wider again, the panel's 280 comes back.
 			await resizeTo(1440);
 			expect(aside()?.style.width).toBe("280px");
-			expect(separator.getAttribute("aria-valuemax")).toBe("620");
+			expect(separator.getAttribute("aria-valuemax")).toBe("580");
 		});
 
 		it("names the width it draws while a viewer is expanded, and a key on the divider starts from it", async () => {
@@ -419,19 +420,19 @@ describe("PanelContainer", () => {
 			});
 			await mount(<PanelContainer />);
 			const separator = document.querySelector('[role="separator"]') as HTMLElement;
-			// 55 % of 800 is 440, inside the 480 the sessions leave: drawn and announced alike.
+			// 55 % of 800 is 440, the whole room beside the rail and the sessions: drawn and announced alike.
 			expect(aside()?.style.width).toBe("440px");
 			expect(separator.getAttribute("aria-valuenow")).toBe("440");
 			// Restore stays reachable in a narrow window.
 			expect(document.querySelector('button[aria-label="Restore panel width"]')).not.toBeNull();
-			const left = new Event("keydown", { bubbles: true, cancelable: true });
-			Object.defineProperty(left, "key", { value: "ArrowLeft" });
+			const narrower = new Event("keydown", { bubbles: true, cancelable: true });
+			Object.defineProperty(narrower, "key", { value: "ArrowRight" });
 			await act(async () => {
-				separator.dispatchEvent(left);
+				separator.dispatchEvent(narrower);
 			});
 			expect(useUiStore.getState().filePreviewExpanded).toBe(false);
-			expect(aside()?.style.width).toBe("464px");
-			expect(separator.getAttribute("aria-valuenow")).toBe("464");
+			expect(aside()?.style.width).toBe("416px");
+			expect(separator.getAttribute("aria-valuenow")).toBe("416");
 		});
 
 		it("gives the focus back to the panel's toggle when it closes with the focus inside", async () => {

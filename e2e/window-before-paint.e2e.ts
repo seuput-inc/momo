@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
+import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import windowBackground from "../src/shared/window-background.json" with { type: "json" };
 import { exitApp, launchApp, readRecords } from "./harness";
 import { screenshotBitmap } from "./screenshot-bitmap";
@@ -100,10 +101,13 @@ test("a window whose page paints late shows before it, and the late paint is mea
 				expect(at(x, 35), `the title bar's bottom edge at ${x}`).toBe(colours.border.toLowerCase());
 			}
 			expect(at(SIDEBAR_WIDTH + 24, middle), "the main pane").toBe(colours.bg.toLowerCase());
-			expect(at(SIDEBAR_WIDTH - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
+			// The rail's column, then the list: each ends in its border, both in the one band (boot_paint.rs).
+			expect(at(RAIL_PX - 1, middle), "the rail's border").toBe(colours.border.toLowerCase());
+			expect(at(RAIL_PX + SIDEBAR_WIDTH - 1, middle), "the sidebar's border").toBe(colours.border.toLowerCase());
 			// Under the Mica backdrop the band is its surface colour over the backdrop, as the page draws it.
-			if (boot?.mica) expect(at(SIDEBAR_WIDTH / 2, middle), "the tinted band").not.toBe(colours.bg.toLowerCase());
-			else expect(at(SIDEBAR_WIDTH / 2, middle), "the sidebar band").toBe(colours.surface.toLowerCase());
+			const list = RAIL_PX + SIDEBAR_WIDTH / 2;
+			if (boot?.mica) expect(at(list, middle), "the tinted band").not.toBe(colours.bg.toLowerCase());
+			else expect(at(list, middle), "the sidebar band").toBe(colours.surface.toLowerCase());
 		}
 	} catch (error) {
 		await exitApp(await launching).catch(() => {});

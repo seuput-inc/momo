@@ -1,9 +1,9 @@
 /**
- * The default top menu and the customized sidebar's two-column grid (settings-layout-look.md › Nav rows),
- * on the dev harness (`vite.harness.config.ts`):
- * at the default 280 px sidebar and at 260 px every label reads whole in English and Korean, at the 220 px minimum a
- * cut label keeps its icon and is named whole in its tooltip, an odd count leaves its last cell at a column's width,
- * and a phone's drawer keeps 44 px cells.
+ * Where the pages' entries live (settings-layout-look.md › Nav rows), on the dev harness (`vite.harness.config.ts`):
+ * a window docks the list beside the rail (panels-sidebar.md › The left side: rail and list) and the pages are the
+ * rail's icons, each named in its tooltip, the list holding no cells; a drawer (a phone, a narrow portrait tablet) has
+ * no rail and keeps the two-column grid, where an odd count leaves its last cell at a column's width and a phone's
+ * cells are 44 px.
  * `OMP_GUI_SIDEBAR_NAV_SHOTS=<dir>` writes all captures there. The Korean before/after case otherwise writes to test-results.
  */
 import * as fs from "node:fs/promises";
@@ -11,14 +11,9 @@ import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-import { SIDEBAR_WIDTH } from "../src/shared/boot-shell-geometry";
+import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import { reassertTouch } from "./fixture/touch-emulation";
 import { animationsDone } from "./harness";
-
-/** The narrowest sidebar whose labels all read whole in both languages. */
-const GRID_MIN_SIDEBAR_WIDTH = 260;
-/** The narrowest docked sidebar (boot-shell-geometry.json). */
-const SIDEBAR_MIN_WIDTH = SIDEBAR_WIDTH.min;
 
 const SHOTS = process.env.OMP_GUI_SIDEBAR_NAV_SHOTS;
 
@@ -60,13 +55,15 @@ test.afterAll(async () => {
 
 async function openHarness(
 	lang: "en" | "ko",
-	options: { sidebarWidth?: number; phone?: boolean; fresh?: boolean },
+	options: { sidebarWidth?: number; phone?: boolean; drawer?: boolean; fresh?: boolean },
 ): Promise<Page> {
 	if (!browser) throw new Error("no browser");
 	const context = await browser.newContext(
 		options.phone
 			? { ...devices["iPhone 15"], viewport: { width: 390, height: 844 } }
-			: { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 },
+			: options.drawer
+				? { viewport: { width: 700, height: 860 } }
+				: { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 },
 	);
 	if (options.sidebarWidth)
 		await context.addInitScript(
@@ -74,11 +71,11 @@ async function openHarness(
 			options.sidebarWidth,
 		);
 	const page = await context.newPage();
-	const view = options.phone ? "host=1" : "platform=darwin";
+	const view = options.phone || options.drawer ? "host=1" : "platform=darwin";
 	await page.goto(`${origin}/harness.html?theme=light&lang=${lang}&${view}${options.fresh ? "" : "&nav=all"}`);
 	if (options.phone) await reassertTouch(page);
 	await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
-	if (options.phone) {
+	if (options.phone || options.drawer) {
 		await page.locator("button:visible:has(svg.lucide-menu)").first().click();
 		await expect(page.locator("[data-drawer] [data-sidebar-nav]")).toBeVisible();
 		// The drawer slides in: measure and capture where it comes to rest.
@@ -118,13 +115,30 @@ function cells(page: Page): Promise<Cell[]> {
 async function shoot(page: Page, name: string): Promise<void> {
 	if (!SHOTS) return;
 	await fs.mkdir(SHOTS, { recursive: true });
-	const nav = await page.locator("[data-sidebar-nav]:visible").boundingBox();
+	const nav = await page.locator("[data-sidebar-nav]:visible").first().boundingBox();
 	const sidebar = await page.locator(".omp-session-sidebar:visible").first().boundingBox();
 	if (!nav || !sidebar) throw new Error("no sidebar to capture");
+	// The rail and the list, or the drawer's list with its grid.
 	await page.screenshot({
 		path: path.join(SHOTS, `${name}.png`),
-		clip: { x: sidebar.x, y: 0, width: sidebar.width, height: nav.y + nav.height + 48 },
+		clip: { x: 0, y: 0, width: sidebar.x + sidebar.width, height: Math.max(nav.y + nav.height + 48, 480) },
 	});
+}
+
+/** The rail's items, top to bottom: their item ids (Help carries none), names and boxes. */
+function railItems(page: Page) {
+	return page.locator("[data-app-rail] .omp-app-rail-slot > button").evaluateAll(buttons =>
+		buttons.map(button => {
+			const box = button.getBoundingClientRect();
+			return {
+				id: button.getAttribute("data-app-rail-item") ?? "help",
+				label: button.getAttribute("aria-label") ?? "",
+				left: Math.round(box.left),
+				width: Math.round(box.width),
+				height: Math.round(box.height),
+			};
+		}),
+	);
 }
 
 /** All sessions leads across the whole row; the other cells fill rows two at a time, in reading order, a column wide. */
@@ -157,8 +171,11 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 			const page = await openHarness("ko", { phone, fresh });
 			const labels = [/모든 세션/, /질문함/, ...(fresh ? [] : ["에이전트", "예약 실행"]), "통계"];
 			if (!fresh && !phone) labels.push("휴대폰");
-			await expect(page.locator("[data-sidebar-nav-row]:visible")).toHaveText(labels);
-			if (!phone) {
+			if (phone) await expect(page.locator("[data-sidebar-nav-row]:visible")).toHaveText(labels);
+			else {
+				// A window: the rail's icons, named as the cells were.
+				const named = (await railItems(page)).filter(item => !["sessions", "settings", "help"].includes(item.id));
+				expect(named.map(item => item.label)).toEqual(labels.map(label => expect.stringMatching(label)));
 				// The menu is ready before the board's session reads finish on a cold page.
 				const board = page.locator("[data-work-board-panel]:visible");
 				await expect(board.locator("[data-board-spend-cost]")).toBeVisible();
@@ -173,70 +190,61 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 });
 
 for (const lang of ["en", "ko"] as const)
-	for (const width of [undefined, GRID_MIN_SIDEBAR_WIDTH])
-		test(`two per row, every label whole: ${lang} at ${width ?? "the default"} px`, async () => {
-			const page = await openHarness(lang, { sidebarWidth: width });
-			await shoot(page, `desktop-${lang}-${width ?? "default"}`);
-			const list = await cells(page);
-			expectTwoPerRow(list);
-			for (const cell of list) expect(cell.cut, `${cell.row}'s label is cut`).toBe(false);
-			// The Agents shortcut lives in its tooltip and aria-keyshortcuts, not in a half-width cell.
-			const agents = page.locator('[data-sidebar-nav-row="agents"]');
-			await expect(agents).toHaveAttribute("aria-keyshortcuts", /\+A$/);
-			await agents.hover();
-			await expect(page.getByRole("tooltip")).toContainText(/⌥A|Alt\+A/);
-			await page.context().close();
-		});
+	test(`a window's rail holds Sessions, the pages, Settings and Help, each named; the list holds no cells (${lang})`, async () => {
+		const page = await openHarness(lang, {});
+		await shoot(page, `desktop-${lang}-rail`);
+		const items = await railItems(page);
+		expect(items.map(item => item.id)).toEqual([
+			"sessions",
+			"board",
+			"questions",
+			"agents",
+			"schedules",
+			"stats",
+			"phone",
+			"settings",
+			"help",
+		]);
+		const rail = await page.locator("[data-app-rail]").boundingBox();
+		expect(Math.round(rail?.width ?? 0)).toBe(RAIL_PX);
+		for (const item of items) {
+			expect(item.label, `${item.id} is named`).not.toBe("");
+			expect([item.width, item.height], `${item.id} is a 28 px button`).toEqual([28, 28]);
+			expect(item.left + item.width, `${item.id} sits inside the rail`).toBeLessThanOrEqual(RAIL_PX);
+		}
+		await expect(page.locator(".omp-session-sidebar [data-sidebar-nav]")).toHaveCount(0);
+		// The Agents shortcut lives in its tooltip and aria-keyshortcuts.
+		const agents = page.locator('[data-app-rail] [data-sidebar-nav-row="agents"]');
+		await expect(agents).toHaveAttribute("aria-keyshortcuts", /\+A$/);
+		await agents.hover();
+		await expect(page.getByRole("tooltip")).toContainText(/⌥A|Alt\+A/);
+		await page.context().close();
+	});
 
-test("an odd count leaves the last cell a column wide", async () => {
-	const page = await openHarness("en", {});
+test("a drawer has no rail: an odd count leaves the last cell a column wide", async () => {
+	const page = await openHarness("en", { drawer: true });
+	await expect(page.locator("[data-app-rail]")).toHaveCount(0);
 	const besideBoard = (list: Cell[]) => list.filter(cell => cell.row !== "board").length;
 	// Hide a cell, and one more when that leaves an even count.
 	let list = await cells(page);
+	expectTwoPerRow(list);
 	do {
 		const hide = list[list.length - 2]?.row ?? "";
-		await page.locator(`[data-sidebar-nav-row="${hide}"]`).click({ button: "right" });
+		await page.locator(`[data-drawer] [data-sidebar-nav-row="${hide}"]`).click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Hide from sidebar" }).click();
 		await expect(page.getByRole("menu")).toHaveCount(0);
 		list = await cells(page);
 	} while (besideBoard(list) % 2 === 0 && besideBoard(list) > 1);
 	expect(besideBoard(list) % 2).toBe(1);
-	await shoot(page, "desktop-en-odd");
+	await shoot(page, "drawer-en-odd");
 	expectTwoPerRow(list);
 	await page.context().close();
 });
 
 for (const lang of ["en", "ko"] as const)
-	test(`the narrowest sidebar keeps two per row, each icon shown and a cut label named in its tooltip (${lang})`, async () => {
-		const page = await openHarness(lang, { sidebarWidth: SIDEBAR_MIN_WIDTH });
-		await shoot(page, `desktop-${lang}-min`);
-		const sidebar = await page.locator(".omp-session-sidebar:visible").first().boundingBox();
-		expect(Math.round(sidebar?.width ?? 0), "the sidebar is at its minimum").toBeLessThanOrEqual(
-			SIDEBAR_MIN_WIDTH + 1,
-		);
-		const list = await cells(page);
-		expectTwoPerRow(list);
-		const icons = await page.locator("[data-sidebar-nav-row]:visible").evaluateAll(rows =>
-			rows.map(row => {
-				const icon = row.querySelector("svg")?.getBoundingClientRect();
-				const box = row.getBoundingClientRect();
-				return icon !== undefined && icon.width > 0 && icon.left >= box.left && icon.right <= box.right;
-			}),
-		);
-		expect(icons.every(Boolean), "every cell shows its icon whole").toBe(true);
-		const cut = list.find(cell => cell.cut && cell.row !== "board");
-		if (cut) {
-			const cell = page.locator(`[data-sidebar-nav-row="${cut.row}"]`);
-			const label = (await cell.locator("span").first().textContent())?.trim() ?? "";
-			await cell.hover();
-			await expect(page.getByRole("tooltip")).toContainText(label);
-		}
-		await page.context().close();
-	});
-
-for (const lang of ["en", "ko"] as const)
-	test(`a phone's drawer: two per row, 44 px cells (${lang})`, async () => {
+	test(`a phone's drawer: no rail, two per row, 44 px cells (${lang})`, async () => {
 		const page = await openHarness(lang, { phone: true });
+		await expect(page.locator("[data-app-rail]")).toHaveCount(0);
 		await shoot(page, `phone-${lang}`);
 		const list = await cells(page);
 		expectTwoPerRow(list);

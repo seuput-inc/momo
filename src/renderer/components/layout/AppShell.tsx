@@ -47,7 +47,7 @@ import { MailReentryNoticeGate } from "./MailReentryNoticeGate";
 import { MissingFolderSheetHost } from "./MissingFolderSheetHost";
 import { WebLinkStatus, WebSessionBar } from "./SessionChrome";
 import { SplitWorkspace } from "./SplitWorkspace";
-import { loadSidebar, useSidebar } from "./sidebar-chunk";
+import { loadSidebar, useSidebar, useSidebarRail } from "./sidebar-chunk";
 import { TabHousekeeping } from "./TabHousekeeping";
 import { UpdateBanner } from "./UpdateBanner";
 import { ViewSheetHost } from "./ViewSheetHost";
@@ -393,6 +393,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 	useChatInspector(compact);
 	const drawerReady = useDrawerSidebarSync(drawer);
 	const Sidebar = useSidebar();
+	const SidebarRail = useSidebarRail();
 	// A list loaded before the first render (sidebar-chunk.ts) is drawn from the first frame on; otherwise a drawer's
 	// loads once the page idles, or at the first touch or key (the ☰ tap among them), and a load that failed is tried
 	// again at the next one. What asked to open the drawer meanwhile is taken back on a failure, so the next ☰ opens it
@@ -499,7 +500,14 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 								<EdgeSwipeZone />
 							</>
 						)
-					: sidebarVisible && Sidebar && <Sidebar desktopChrome={desktopChrome} />}
+					: SidebarRail &&
+						Sidebar && (
+							// Two levels where the list docks (Orca's app rail and list): the rail always, the list as left.
+							<>
+								<SidebarRail />
+								{sidebarVisible && <Sidebar desktopChrome={desktopChrome} rail />}
+							</>
+						)}
 				{panel.mounted && panelSide === "left" && <PanelContainer closing={panel.closing} />}
 
 				<main aria-label={t("shell.main")} className="omp-workspace-main relative flex min-w-0 flex-1 flex-col">

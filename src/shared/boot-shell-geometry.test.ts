@@ -27,6 +27,8 @@ describe("boot-shell-geometry.json", () => {
 		);
 		expect(geometry.columnPadPx.min).toBe(px("tokens.css", "--sc-space-4"));
 		expect(geometry.columnPadPx.max).toBe(px("tokens.css", "--sc-space-10"));
+		// The left rail beside the docked list (sidebar/SidebarRail.tsx), whose band the native shell draws too.
+		expect(geometry.railPx).toBe(px("sidebar.css", "--omp-rail-w"));
 		// Under Mica the sidebar is its surface colour over the backdrop at this share.
 		expect(css("global.css")).toContain(
 			`background: color-mix(in srgb, var(--sc-surface-1) ${geometry.micaSidebarShare * 100}%, transparent);`,

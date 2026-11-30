@@ -12,6 +12,9 @@ export const PANEL_WIDTH_READ = "panel-width";
 const DEFAULT_WIDTH = 280;
 
 export const PANEL_MIN_WIDTH = 220;
+/** Under a finger the panel docks no narrower than Orca's touch client docks its panels (`mobile/src/storage/
+ *  preferences.ts` `HOST_DOCK_MIN_WIDTH`): its touch-sized row controls left a Changes row's file name no room at 220. */
+export const PANEL_MIN_WIDTH_TOUCH = 280;
 /** Momo's own ceiling for the panel, beside the room rule (side-widths.ts): a wider panel reads no better. */
 export const PANEL_MAX_WIDTH = 840;
 
@@ -24,7 +27,7 @@ export function initialPanelWidth(): number {
 /**
  * The panel's width where no list docks beside it (a drawer layout), before the width rule's chunk is here, as CSS
  * that follows the window as it is resized: its last width in its range, fitted beside the session's 320 px, never
- * under `min`; as side-widths.ts `fitSides` draws it with no list. PanelContainer draws the column at it in the frame
+ * under `min` (`PANEL_MIN_WIDTH_TOUCH` under a finger); as side-widths.ts `fitSides` draws it with no list. PanelContainer draws the column at it in the frame
  * of the tap that opens it; the rule takes over at the same width when it comes.
  */
 export function panelWidthBesideSession(min = PANEL_MIN_WIDTH): string {

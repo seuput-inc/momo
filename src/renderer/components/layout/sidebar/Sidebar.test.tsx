@@ -66,6 +66,7 @@ import type { WsConnectionState } from "../../../web/ws-transport";
 import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
 import { Sidebar } from "./Sidebar";
+import { resetSidebarCustomizeForTests } from "./sidebar-customize";
 
 // The list's chunk is here before a docked list's first frame, a split's divider with it (a split waits for it).
 beforeAll(async () => {
@@ -418,6 +419,8 @@ async function commitRenameInput(current: string, name: string): Promise<void> {
 }
 
 afterEach(async () => {
+	// Customize sidebar's sheet is one open state for the whole page (sidebar-customize.tsx): every test starts closed.
+	resetSidebarCustomizeForTests();
 	resetSessionListFeeds();
 	if (root) {
 		await act(async () => {

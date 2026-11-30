@@ -125,3 +125,13 @@ describe("ratioLimits", () => {
 		expect(nestedLow).toBeCloseTo(645 / 1395, 10);
 	});
 });
+
+describe("fitSides under a finger", () => {
+	it("docks the panel no narrower than Orca's touch dock (280 px), the list giving way first", () => {
+		// A portrait iPad Pro 11 (834 px) beside the rail with the list docked: the panel keeps 280, the list its 220.
+		const fit = fitSides({ window: 834, leftFixed: 40, list: 280, panel: 280, panelMin: 280 });
+		expect([fit.list, fit.panel, fit.panelMin]).toEqual([220, 280, 280]);
+		expect(fit.sessions).toBe(294);
+		expect(fit.panelMax).toBeGreaterThanOrEqual(280);
+	});
+});

@@ -330,6 +330,8 @@ for (const { engine, device } of variants(
 			if (device.shell === "phone") {
 				const sheet = page.locator('[data-sheet-placement="full"] [data-sheet-panel]');
 				await expect(sheet).toBeVisible();
+				// A phone keeps its list in a drawer: no rail beside the session.
+				await expect(page.locator("[data-app-rail]")).toHaveCount(0);
 				await expect(page.locator("[data-panel-tabbar] button")).toHaveCount(4); // The four views; no More menu.
 				const box = await settledBox(sheet);
 				const viewport = page.viewportSize();
@@ -348,6 +350,8 @@ for (const { engine, device } of variants(
 				// A portrait tablet too (Orca's right sidebar never covers the chat): the session keeps 320 px beside it.
 				const aside = page.locator('aside[data-docked="docked"]');
 				await expect(aside).toBeVisible();
+				// The rail stands where the list docks (a sideways or wide portrait tablet), and not beside a drawer.
+				await expect(page.locator("[data-app-rail]")).toHaveCount(device.drawer ? 0 : 1);
 				await expect(page.locator("[data-sheet-placement]")).toHaveCount(0);
 				const box = await settledBox(aside);
 				const viewport = page.viewportSize();
