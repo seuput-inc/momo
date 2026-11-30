@@ -4,17 +4,21 @@ import { buildHistoryRows } from "../chat-stream-utils";
 import { turnGoals } from "./work-run";
 
 let at = 1_000;
+const next = () => {
+	at += 1000;
+	return at;
+};
 const user = (text: string): AgentMessage => ({
 	role: "user",
 	content: [{ type: "text", text }],
-	timestamp: (at += 1000),
+	timestamp: next(),
 });
 const call = (id: string, name: string, args: Record<string, unknown>): AgentMessage =>
 	({
 		role: "assistant",
 		content: [{ type: "toolCall", id, name, arguments: args }],
 		stopReason: "toolUse",
-		timestamp: (at += 1000),
+		timestamp: next(),
 	}) as AgentMessage;
 const result = (id: string, name: string, details?: unknown): AgentMessage =>
 	({
@@ -24,14 +28,14 @@ const result = (id: string, name: string, details?: unknown): AgentMessage =>
 		content: [{ type: "text", text: "ok" }],
 		...(details ? { details } : {}),
 		isError: false,
-		timestamp: (at += 1000),
+		timestamp: next(),
 	}) as AgentMessage;
 const reply = (text: string): AgentMessage =>
 	({
 		role: "assistant",
 		content: [{ type: "text", text }],
 		stopReason: "stop",
-		timestamp: (at += 1000),
+		timestamp: next(),
 	}) as AgentMessage;
 
 describe("the goal each work card's turn worked under, read back from the transcript", () => {

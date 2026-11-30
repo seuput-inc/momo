@@ -7,7 +7,7 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { githubItemLink } from "../../../shared/session-links";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { agentDesktopCall } from "../../lib/agent-desktop-name";
-import { cx, resultDetails, resultText } from "../../lib/format";
+import { cx, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
