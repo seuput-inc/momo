@@ -1143,3 +1143,23 @@ describe("MessageBubble Wave C dividers and action toolbar", () => {
 		}
 	});
 });
+
+describe("MessageBubble latest response (Orca's assistant row)", () => {
+	const reply = (text: string): AgentMessage => ({
+		role: "assistant",
+		content: [{ type: "text", text }],
+		stopReason: "stop",
+		timestamp: "2026-11-06T10:00:00.000Z",
+	});
+	const html = (latestResponse: boolean) =>
+		renderToStaticMarkup(
+			<I18nProvider>
+				<MessageBubble latestResponse={latestResponse} message={reply("Done.")} />
+			</I18nProvider>,
+		);
+
+	it("keeps the newest reply's actions in view and leaves earlier ones to hover", () => {
+		expect(html(true)).toContain("data-latest-response");
+		expect(html(false)).not.toContain("data-latest-response");
+	});
+});

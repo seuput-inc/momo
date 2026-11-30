@@ -1466,6 +1466,12 @@ html[data-input="touch"] .omp-message-actions-tray {
 	pointer-events: auto;
 }
 
+/* The newest reply keeps its actions in view (Orca's latest response); earlier ones reveal theirs on hover. */
+.omp-transcript-editorial .omp-message-actions[data-latest-response] > * {
+	opacity: 1;
+	pointer-events: auto;
+}
+
 /* The person's own message (Orca's user row): where a pointer can hover, its time waits for hover or focus too, so a
    sent prompt's meta takes no attention; a touch screen keeps it in view. */
 @media (hover: hover) {

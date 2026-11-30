@@ -70,6 +70,8 @@ export interface MessageBubbleProps {
 	reaction?: string;
 	/** The clock reads the same as the message before it: it waits in the action row (hover, focus, a tap) instead. */
 	clockRepeats?: boolean;
+	/** The transcript's newest reply: its actions stay in view, as Orca's latest response keeps its controls. */
+	latestResponse?: boolean;
 }
 
 /** Stock's own name of a compaction method: an engineer's fact, read behind the card's Details. */
@@ -440,8 +442,11 @@ function MessageActions({
 	branchDisabled,
 	timestamp,
 	clockRepeats,
+	latest = false,
 }: {
 	className: string;
+	/** The newest reply's row: shown without hover (Orca's latest response). */
+	latest?: boolean;
 	/** The message's text, built when the user copies it. */
 	copyText: () => string;
 	/** Quotes this message into the active composer. */
@@ -495,7 +500,7 @@ function MessageActions({
 	];
 	return (
 		// select-none: a selection through the turn copies the message, never its clock.
-		<div className={cx("omp-message-actions", className)}>
+		<div className={cx("omp-message-actions", className)} data-latest-response={latest || undefined}>
 			<MessageTimestamp repeats={clockRepeats} value={timestamp} />
 			<div
 				aria-label={t("chat.transcript.label")}
@@ -611,6 +616,7 @@ export const MessageBubble = memo(function MessageBubble({
 	compact = false,
 	reaction,
 	clockRepeats = false,
+	latestResponse = false,
 	runningIndicator = "spinner",
 }: MessageBubbleProps) {
 	const t = useT();
@@ -915,6 +921,7 @@ export const MessageBubble = memo(function MessageBubble({
 					clockRepeats={clockRepeats}
 					className="omp-assistant-actions"
 					copyText={messageText}
+					latest={latestResponse}
 					onBranch={isAssistant ? () => void handleBranch() : undefined}
 					onQuote={hasQuoteText && tabId ? handleQuote : undefined}
 					timestamp={timestamp}

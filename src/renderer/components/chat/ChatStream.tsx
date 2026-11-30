@@ -268,6 +268,14 @@ function SessionTranscript() {
 		return workTurnsRef.current;
 	}, [historyRows, isStreaming]);
 	const repeatedClocks = useMemo(() => repeatedClockRows(historyRows), [historyRows]);
+	// Orca's latest response keeps its controls in view; earlier replies show theirs on hover.
+	const latestResponseRow = useMemo(
+		() =>
+			historyRows.findLast(
+				row => row.kind === "message" && row.message.role === "assistant" && drawsMessageActions(row.message),
+			),
+		[historyRows],
+	);
 
 	// The assistant message exists as an empty shell from message_start until
 	// the first delta — only real content swaps the status row for the
@@ -1269,6 +1277,7 @@ function SessionTranscript() {
 											<>
 												<MessageBubble
 													clockRepeats={repeatedClocks.has(row)}
+													latestResponse={row === latestResponseRow}
 													message={row.message}
 													reaction={row.reaction}
 													runningIndicator="dot"
