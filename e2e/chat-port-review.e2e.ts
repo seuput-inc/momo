@@ -189,3 +189,78 @@ test("a phone reads the whole computer-use fallback notice, its reason and the s
 		await context.close();
 	}
 });
+
+/** Starts a streaming reply in the harness and sets its text. */
+async function streamText(page: Page, text: string): Promise<void> {
+	await page.evaluate(value => {
+		const messages = window.__stores?.messages;
+		if (!(messages?.getState() as { streamingMessage?: unknown } | undefined)?.streamingMessage)
+			messages?.setState({ streamingMessage: { role: "assistant", content: [], timestamp: Date.now() } as never });
+		window.__stores?.session.setState({ isStreaming: true });
+		messages?.setState({ streamingText: value });
+	}, text);
+	await page.waitForTimeout(120);
+}
+
+test("a word selected while it fades in stays selected as the reply goes on", async () => {
+	test.setTimeout(180_000);
+	const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+	const page = await context.newPage();
+	try {
+		await openHarness(page);
+		await streamText(page, "The answer starts here and SELECTME");
+		await page.evaluate(() => {
+			const tail = document.querySelector(".omp-streaming-tail");
+			const walker = document.createTreeWalker(tail as Node, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				const at = node.textContent?.indexOf("SELECTME") ?? -1;
+				if (at < 0) continue;
+				const range = document.createRange();
+				range.setStart(node, at);
+				range.setEnd(node, at + "SELECTME".length);
+				document.getSelection()?.removeAllRanges();
+				document.getSelection()?.addRange(range);
+				return;
+			}
+		});
+		expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("SELECTME");
+		await page.waitForTimeout(370);
+		await streamText(page, "The answer starts here and SELECTME and then a few more words arrive");
+		await page.waitForTimeout(500);
+		expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("SELECTME");
+	} finally {
+		await context.close();
+	}
+});
+
+test("an equation selected in the streaming paragraph stays selected when the paragraph completes", async () => {
+	test.setTimeout(180_000);
+	const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+	const page = await context.newPage();
+	try {
+		await openHarness(page);
+		await streamText(page, "The area is $x^2 + y$ for each side");
+		await page.locator(".omp-streaming-tail .katex").first().waitFor();
+		await page.evaluate(() => {
+			const math = document.querySelector(".omp-streaming-tail .katex-html");
+			const range = document.createRange();
+			range.selectNodeContents(math as Node);
+			document.getSelection()?.removeAllRanges();
+			document.getSelection()?.addRange(range);
+		});
+		const before = await page.evaluate(() => document.getSelection()?.toString() ?? "");
+		expect(before.length).toBeGreaterThan(0);
+		await streamText(page, "The area is $x^2 + y$ for each side.\n\nThe next paragraph begins");
+		await page.waitForTimeout(300);
+		const after = await page.evaluate(() => {
+			const selection = document.getSelection();
+			const node = selection?.rangeCount ? selection.getRangeAt(0).commonAncestorContainer : null;
+			const element = node instanceof Element ? node : node?.parentElement;
+			return { text: selection?.toString() ?? "", inMath: Boolean(element?.closest(".katex")) };
+		});
+		expect(after.inMath).toBe(true);
+		expect(after.text.length).toBeGreaterThan(0);
+	} finally {
+		await context.close();
+	}
+});

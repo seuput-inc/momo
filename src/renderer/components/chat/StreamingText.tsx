@@ -1,9 +1,12 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { STREAM_FORMAT_FLUSH_MS, useThrottledText } from "../../hooks/use-throttled-text";
+import { selectedFadingWords, watchDocumentRange } from "../../lib/markdown-word-fade";
+import { motionAllowed } from "../../lib/motion";
 import { renderableTail, segmentStreamingMarkdown } from "../../lib/streaming-markdown";
 import { useMessagesStore } from "../../stores/messages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
+import { useKeptMathSelection } from "./kept-math-selection";
 
 /**
  * Live tail of the assistant's in-flight reply. The store accumulates
@@ -16,37 +19,60 @@ import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
  */
 /** How long a new word fades in (components.css `[data-word-fade] [data-word]`, `--sc-duration-slow`). */
 const WORD_FADE_MS = 320;
+/** A step that shows a long stretch at once fades only its last words (Orca's `FADE_MAX_CHARS`): one element per word
+ *  across thousands of words would make each step slower. */
+const FADE_MAX_CHARS = 1500;
 
 /**
  * Where the words that are still fading start: the length the text had when it was shown a fade ago (Orca's fade
- * window, `use-native-chat-paced-text.ts`). Words before it have finished and render plain.
+ * window, `use-native-chat-paced-text.ts`), never more than 1,500 characters back. Words before it have finished and
+ * render plain; a fade after the last delta draws again once it is over, so its words turn back into plain text.
  */
 function useFadeFrom(text: string): number {
 	const shown = useRef<{ at: number; length: number }[]>([]);
-	return useMemo(() => {
+	const [settledAt, settle] = useState(0);
+	const from = useMemo(() => {
+		void settledAt;
 		const now = performance.now();
 		const samples = shown.current;
 		// A new or replaced reply starts over: none of the old one is on screen.
 		if (samples.length > 0 && (samples.at(-1)?.length ?? 0) > text.length) samples.length = 0;
-		samples.push({ at: now, length: text.length });
+		if (samples.at(-1)?.length !== text.length) samples.push({ at: now, length: text.length });
 		let settled = 0;
 		while (settled + 1 < samples.length && (samples[settled + 1]?.at ?? now) <= now - WORD_FADE_MS) settled++;
 		samples.splice(0, settled);
 		const first = samples[0];
-		return first && first.at <= now - WORD_FADE_MS ? first.length : 0;
-	}, [text]);
+		const windowFrom = first && first.at <= now - WORD_FADE_MS ? first.length : 0;
+		const last = samples.at(-1);
+		const over = last !== undefined && last.at <= now - WORD_FADE_MS;
+		return Math.max(over ? text.length : windowFrom, text.length - FADE_MAX_CHARS);
+	}, [text, settledAt]);
+	useEffect(() => {
+		if (from >= text.length) return;
+		const timer = setTimeout(() => settle(performance.now()), WORD_FADE_MS + 20);
+		return () => clearTimeout(timer);
+	}, [from, text]);
+	return from;
 }
 
 export function StreamingText() {
 	const streamingText = useMessagesStore(s => s.streamingText);
 	const text = useThrottledText(streamingText, STREAM_FORMAT_FLUSH_MS);
 	const fadeFrom = useFadeFrom(text);
+	// Reduced motion and software compositing draw the words as plain text: nothing would fade.
+	const fades = motionAllowed();
+	const rootRef = useRef<HTMLDivElement>(null);
+	const tailRef = useRef<HTMLDivElement>(null);
+	useEffect(() => watchDocumentRange(), []);
+	// Words a selection reaches keep their elements, so the selection keeps its nodes as the window moves on.
+	const fadeHold = fades ? selectedFadingWords(tailRef.current) : undefined;
+	useKeptMathSelection(rootRef, Boolean(streamingText));
 	const segments = useMemo(() => segmentStreamingMarkdown(text), [text]);
 	const tail = segments.mathOpen ? segments.tail : withoutPendingVisualDirectiveTail(renderableTail(segments.tail));
 	if (!streamingText) return null;
 
 	return (
-		<div className="omp-streaming">
+		<div className="omp-streaming" ref={rootRef}>
 			{segments.blocks.map(block => (
 				<div className="omp-streaming-block" key={block.end}>
 					<ChatMarkdown content={block.content} />
@@ -58,9 +84,14 @@ export function StreamingText() {
 					<span aria-hidden className="omp-caret" />
 				</div>
 			) : (
-				<div className="omp-streaming-tail omp-streaming-tail--markdown">
+				<div className="omp-streaming-tail omp-streaming-tail--markdown" ref={tailRef}>
 					{tail.trim() ? (
-						<ChatMarkdown content={tail} fadeFrom={Math.max(0, fadeFrom - segments.tailStart)} streaming />
+						<ChatMarkdown
+							content={tail}
+							fadeFrom={fades ? Math.max(0, fadeFrom - segments.tailStart) : undefined}
+							fadeHold={fadeHold}
+							streaming
+						/>
 					) : null}
 					<span aria-hidden className="omp-caret" />
 				</div>

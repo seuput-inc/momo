@@ -182,4 +182,47 @@ TPS_{\text{decode}}
 		expect(container.querySelector("h1, h2, .katex-error")).toBeNull();
 		expect(container.querySelector(".omp-streaming-tail")?.textContent).toBe("Explanation");
 	});
+
+	const words = () => container.querySelectorAll("[data-word]");
+	const fadingChars = () => [...words()].reduce((sum, word) => sum + (word.textContent?.length ?? 0), 0);
+	const longParagraph = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+
+	it("fades only the last 1,500 characters of a long delta, as Orca's paced text does", async () => {
+		await mount("Start");
+		await act(async () => useMessagesStore.setState({ streamingText: `Start ${longParagraph(1500)}` }));
+		await flushFrame();
+		expect(words().length).toBeGreaterThan(0);
+		expect(fadingChars()).toBeLessThanOrEqual(1500);
+	});
+
+	it("draws plain text, no word elements, where motion is reduced", async () => {
+		const matchMedia = window.matchMedia;
+		Object.assign(window, {
+			matchMedia: (query: string) => ({
+				matches: query.includes("reduce"),
+				addEventListener() {},
+				removeEventListener() {},
+			}),
+		});
+		try {
+			await mount("Start");
+			await act(async () => useMessagesStore.setState({ streamingText: "Start and more words" }));
+			await flushFrame();
+			expect(words().length).toBe(0);
+			expect(container.querySelector(".omp-streaming-tail")?.textContent).toContain("Start and more words");
+		} finally {
+			Object.assign(window, { matchMedia });
+		}
+	});
+
+	it("turns faded words back into plain text once the fade is over, though no new text came", async () => {
+		await mount("Start");
+		await act(async () => useMessagesStore.setState({ streamingText: "Start and more words" }));
+		await flushFrame();
+		expect(words().length).toBeGreaterThan(0);
+		await act(async () => {
+			await new Promise(resolve => setTimeout(resolve, 450));
+		});
+		expect(words().length).toBe(0);
+	});
 });

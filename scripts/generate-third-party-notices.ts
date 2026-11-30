@@ -300,6 +300,14 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/media/images/gallery/native-chat-image-gallery-capture.ts`,
 		],
 	],
+	[
+		"src/renderer/components/chat/kept-math-selection.ts (an equation selected while it streams stays selected)",
+		[`${ORCA_NC}/markdown/use-kept-math-selection.ts`],
+	],
+	[
+		"src/renderer/components/common/gallery-rows.ts (an open gallery checks its pictures' rows)",
+		[`${ORCA_NC}/media/images/gallery/NativeChatImageGallery.tsx`],
+	],
 ];
 
 const MIT_TEXT = [

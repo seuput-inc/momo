@@ -6,6 +6,7 @@
 
 import { lazy, Suspense, useMemo } from "react";
 import { MarkdownRenderer } from "../../lib/markdown";
+import type { WordFadeHold } from "../../lib/markdown-word-fade";
 import { Skeleton } from "../common";
 import { hasVisualDirective, splitMarkdownVisualSegments } from "./inline-visual-directive";
 
@@ -16,15 +17,25 @@ export interface ChatMarkdownProps {
 	streaming?: boolean;
 	/** A streaming tail's offset from which its words fade in; a tail with a visual keeps its words plain. */
 	fadeFrom?: number;
+	/** Fading words a selection reaches, which keep their elements. */
+	fadeHold?: WordFadeHold;
 	userText?: boolean;
 }
 
-export function ChatMarkdown({ content, streaming, fadeFrom, userText }: ChatMarkdownProps) {
+export function ChatMarkdown({ content, streaming, fadeFrom, fadeHold, userText }: ChatMarkdownProps) {
 	const hasVisual = !userText && hasVisualDirective(content);
 	const segments = useMemo(() => (hasVisual ? splitMarkdownVisualSegments(content) : null), [content, hasVisual]);
 
 	if (!segments) {
-		return <MarkdownRenderer content={content} fadeFrom={fadeFrom} streaming={streaming} userText={userText} />;
+		return (
+			<MarkdownRenderer
+				content={content}
+				fadeFrom={fadeFrom}
+				fadeHold={fadeHold}
+				streaming={streaming}
+				userText={userText}
+			/>
+		);
 	}
 
 	return (

@@ -6814,6 +6814,8 @@ of the one before it):
 - src/renderer/lib/remark-list-item-numbers.ts (typed list numbers), from src/renderer/src/components/native-chat/markdown/native-chat-markdown-list-item-numbers.ts, src/shared/markdown/chat-list-item-numbers.ts
 - src/renderer/lib/markdown-word-fade.tsx and the StreamingText fade window (streaming word fade), from src/renderer/src/components/comment-markdown/comment-markdown-word-fade.ts, src/renderer/src/components/comment-markdown/CommentMarkdownWords.tsx, src/renderer/src/components/native-chat/markdown/use-native-chat-paced-text.ts, src/renderer/src/components/native-chat/markdown/native-chat-markdown.css, src/shared/native-chat/transcript/row-content/native-chat-text-reveal.ts
 - src/renderer/components/common/ZoomableImage.tsx (the transcript image gallery: scope, ends, focus recovery, step announcement), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGalleryDialog.tsx, src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx, src/renderer/src/components/native-chat/media/images/gallery/native-chat-image-gallery-capture.ts
+- src/renderer/components/chat/kept-math-selection.ts (an equation selected while it streams stays selected), from src/renderer/src/components/native-chat/markdown/use-kept-math-selection.ts
+- src/renderer/components/common/gallery-rows.ts (an open gallery checks its pictures' rows), from src/renderer/src/components/native-chat/media/images/gallery/NativeChatImageGallery.tsx
 
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 
