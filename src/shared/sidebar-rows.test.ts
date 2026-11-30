@@ -973,5 +973,21 @@ describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
 			[],
 		);
 		expect(liftedWin.rows.rootOf.get(childPath)).toBeUndefined();
+
+		// A forward-slash parent assignment followed by a backslash unset (`""`) clears the earlier entry.
+		const setThenUnsetWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: {
+						"//srv/Share/sessions/child.jsonl": "//srv/Share/sessions/parent.jsonl",
+						[childPath]: "",
+					},
+				},
+			},
+			[],
+		);
+		expect(setThenUnsetWin.rows.rootOf.get(childPath)).toBeUndefined();
 	});
 });

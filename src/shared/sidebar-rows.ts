@@ -302,6 +302,7 @@ export function openerOfSessions(
 		const child = resolveKnown(rawChild);
 		if (!child) continue;
 		chosen.add(child);
+		direct.delete(child);
 		if (!rawParent) continue;
 		const parent = resolveKnown(rawParent);
 		if (parent && parent !== child) direct.set(child, parent);
