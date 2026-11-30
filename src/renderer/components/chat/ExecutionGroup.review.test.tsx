@@ -153,4 +153,27 @@ describe("work card head (review of #69)", () => {
 		]);
 		expect(summary()).toBe("Used the browser, updated the plan, and listed 2 directories");
 	});
+
+	it("heads a reopened card with the goal its transcript says the turn worked under", async () => {
+		useToolsStore.setState(toolEntriesState([["p", done("bash", { command: "pwd" }, 1_000, 2_000)]]));
+		container = document.createElement("div") as unknown as HTMLElement;
+		document.body.appendChild(container as never);
+		root = createRoot(container as unknown as Element);
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<ExecutionGroup
+						expanded={false}
+						onExpandedChange={() => {}}
+						stepCount={1}
+						toolCallIds={["p"]}
+						turnGoal="Ship release"
+					>
+						<div />
+					</ExecutionGroup>
+				</I18nProvider>,
+			),
+		);
+		expect(narrative()).toBe("Ship release");
+	});
 });

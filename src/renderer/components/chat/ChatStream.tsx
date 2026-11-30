@@ -109,6 +109,7 @@ import { estimateRowSize, RowSizeLearner, rowSizeKey } from "./transcript-row-es
 import { ChildrenAtWork, useHasChildrenAtWork } from "./work/ChildrenAtWork";
 import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal } from "./work/reveal-step";
 import { StepGroups } from "./work/StepGroups";
+import { turnGoals } from "./work/work-run";
 import { messageTimestampMs } from "./work/work-turn";
 
 /** Selection-to-quote popover over the transcript (Wave A3, Orca parity), loaded off the first screen. */
@@ -269,6 +270,7 @@ function SessionTranscript() {
 		return workTurnsRef.current;
 	}, [historyRows, isStreaming]);
 	const repeatedClocks = useMemo(() => repeatedClockRows(historyRows), [historyRows]);
+	const goalOfRow = useMemo(() => turnGoals(historyRows), [historyRows]);
 	const latestResponse = useMemo(() => latestResponseRow(historyRows, isStreaming), [historyRows, isStreaming]);
 
 	// The assistant message exists as an empty shell from message_start until
@@ -1295,6 +1297,7 @@ function SessionTranscript() {
 													superseded={item.index < currentWorkRow}
 													turn={turnOfRow.get(row)?.turn}
 													endsTurn={turnOfRow.get(row)?.last ?? true}
+													turnGoal={goalOfRow.get(row)}
 												/>
 											) : row.kind === "streaming" && transcriptDetail === "compact" && !liveTail ? (
 												// The in-flight reply's work renders through the same component and
@@ -1455,6 +1458,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 	reveal = null,
 	turn,
 	endsTurn = true,
+	turnGoal,
 }: {
 	/** The in-flight reply answers a steer (`endsOnSteer`): its text streams above its card, where it finalizes. */
 	answerFirst?: boolean;
@@ -1476,6 +1480,8 @@ export const ProcessGroup = memo(function ProcessGroup({
 	/** The turn the row is part of (`workTurns`), and whether the row is its last card. */
 	turn?: WorkTurn;
 	endsTurn?: boolean;
+	/** The goal the row's turn worked under, read back from the transcript (`turnGoals`). */
+	turnGoal?: string;
 }) {
 	const changeExpanded = useCallback((next: boolean) => onExpandedChange(rowKey, next), [onExpandedChange, rowKey]);
 	const stageCall = useMemo(createStageCall, []);
@@ -1516,6 +1522,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								todoSnapshots={row.todoSnapshots}
 								turn={turn}
 								endsTurn={endsTurn}
+								turnGoal={turnGoal}
 							>
 								<div className="omp-process-group">
 									<StepGroups appendOnly={live} messages={row.messages} />

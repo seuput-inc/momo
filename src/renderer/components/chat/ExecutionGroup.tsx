@@ -37,6 +37,8 @@ import { isSkippedWork, mergeSkills, skillPromptName } from "./work/work-view";
 
 interface ExecutionGroupProps {
 	children: ReactNode;
+	/** The goal the card's turn worked under, read back from the transcript (`turnGoals` in work-run.ts). */
+	turnGoal?: string;
 	className?: string;
 	expanded: boolean;
 	failureCount?: number;
@@ -104,18 +106,6 @@ function rememberTurnGoal(key: string, goal: string): void {
 	if (turnGoals.size > 512) turnGoals.delete(turnGoals.keys().next().value ?? "");
 }
 
-/** The goal a run's own goal call set, for a card read back from the transcript. */
-function goalOfCalls(entries: readonly (readonly [string, ToolEntry])[]): string | undefined {
-	for (const [, entry] of [...entries].reverse()) {
-		if (entry.toolName !== "goal") continue;
-		const set = resultDetails(entry.result)?.goal;
-		const fromResult = typeof set === "object" && set !== null && "objective" in set ? set.objective : undefined;
-		for (const objective of [fromResult, entry.args.objective])
-			if (typeof objective === "string" && objective.trim()) return objective;
-	}
-	return undefined;
-}
-
 export function ExecutionGroup({
 	children,
 	className,
@@ -135,6 +125,7 @@ export function ExecutionGroup({
 	revealRequest = null,
 	turn,
 	endsTurn = true,
+	turnGoal,
 }: ExecutionGroupProps) {
 	const t = useT();
 	const openPreview = useUiStore(state => state.openPreview);
@@ -219,7 +210,9 @@ export function ExecutionGroup({
 		const entry = selectToolEntry(tools.getState(), id);
 		return entry ? [[id, entry] as const] : [];
 	});
-	const goal = liveGoal ?? (goalKey ? turnGoals.get(goalKey) : undefined) ?? goalOfCalls(groupEntries);
+	// The session's goal while live; then what the transcript says the turn worked under; then the goal this window
+	// saw it run under (one set outside the transcript, from the Goal mode).
+	const goal = liveGoal ?? turnGoal ?? (goalKey ? turnGoals.get(goalKey) : undefined);
 	const sharedScope = useTurnScope(turn);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `outcome` changes with every status of the entries read here.
 	const verdict = useMemo(() => {

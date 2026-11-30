@@ -511,6 +511,57 @@ export function transcriptTodoSnapshot(entries: readonly (readonly [string, Tool
  * right below names it, and the run may have done more around it, so the head then
  * states how the run ended.
  */
+/** What one goal call did: set an objective, ended the goal (null), or nothing it says (undefined). */
+function goalEffect(args: unknown, result: AgentMessage | undefined): string | null | undefined {
+	if (result && "isError" in result && result.isError) return undefined;
+	const goal = asRecord(resultDetails(result)?.goal);
+	if (goal) {
+		if (goal.status === "complete" || goal.status === "dropped") return null;
+		return typeof goal.objective === "string" && goal.objective.trim() ? goal.objective : undefined;
+	}
+	const call = asRecord(args);
+	if (call?.op === "complete" || call?.op === "drop") return null;
+	return call?.op === "set" && typeof call.objective === "string" && call.objective.trim()
+		? call.objective
+		: undefined;
+}
+
+type GoalRow = { kind: string; messages?: readonly AgentMessage[]; message?: AgentMessage };
+
+/**
+ * The goal each work card's turn worked under, read back from the transcript: a goal a card set heads it, and one set
+ * earlier heads the later cards until a call completes or drops it (that card still worked under it). Read from the
+ * rows' own messages, so a reopened conversation heads its cards as the live one did, and a card is never headed by a
+ * goal set after it.
+ */
+export function turnGoals<Row extends GoalRow>(rows: readonly Row[]): Map<Row, string> {
+	const goals = new Map<Row, string>();
+	const results = new Map<string, AgentMessage>();
+	for (const row of rows)
+		for (const message of row.messages ?? (row.message ? [row.message] : []))
+			if (message.role === "toolResult" && message.toolName === "goal" && message.toolCallId)
+				results.set(message.toolCallId, message);
+	let current: string | undefined;
+	for (const row of rows) {
+		let set: string | undefined;
+		let after = current;
+		for (const message of row.messages ?? (row.message ? [row.message] : [])) {
+			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+			for (const block of message.content) {
+				if (block.type !== "toolCall" || block.name !== "goal") continue;
+				const effect = goalEffect(block.arguments, results.get(block.id));
+				if (effect === undefined) continue;
+				if (effect !== null) set = effect;
+				after = effect ?? undefined;
+			}
+		}
+		const worked = set ?? current;
+		if (row.kind === "process" && worked) goals.set(row, worked);
+		current = after;
+	}
+	return goals;
+}
+
 export function finishedHeadline({ goal, todo }: { goal?: string; todo?: TodoSnapshot }): string | undefined {
 	const objective = goal?.trim();
 	if (objective) return objective.split("\n")[0];
