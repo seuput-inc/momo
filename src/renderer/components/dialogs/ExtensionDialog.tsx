@@ -532,6 +532,44 @@ function AskDialog({
 		else setStep(step + 1);
 	};
 
+	// Orca's question keys (use-native-chat-question-keys): ↑/↓ walk the options and then the answer field, wrapping,
+	// and leave the field only from its first or last character; ←/→ on an option step to the question before or after.
+	const onBodyKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+		if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || isImeKeyEvent(event.nativeEvent)) return;
+		const target = event.target instanceof HTMLElement ? event.target : null;
+		const body = bodyRef.current;
+		if (!target || !body) return;
+		const row = target.closest<HTMLElement>("[data-choice]");
+		const field = body.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-ask-answer-field]");
+		const inField = field !== null && target === field;
+		if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+			if (!row) return;
+			const next = step + (event.key === "ArrowRight" ? 1 : -1);
+			if (next < 0 || next >= total) return;
+			event.preventDefault();
+			event.stopPropagation();
+			setStep(next);
+			return;
+		}
+		if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+		if (!row && !inField) return;
+		const up = event.key === "ArrowUp";
+		if (inField) {
+			const start = field.selectionStart ?? 0;
+			const end = field.selectionEnd ?? start;
+			if (start !== end || start !== (up ? 0 : field.value.length)) return;
+		}
+		const rows = Array.from(body.querySelectorAll<HTMLButtonElement>("[data-choice]")).filter(item => !item.disabled);
+		const stops: HTMLElement[] = field ? [...rows, field] : rows;
+		if (stops.length === 0) return;
+		const current = inField ? stops.length - 1 : rows.indexOf(row as HTMLButtonElement);
+		const next = stops[current < 0 ? 0 : (current + (up ? -1 : 1) + stops.length) % stops.length];
+		event.preventDefault();
+		event.stopPropagation();
+		next?.focus();
+		if (next === field) field.setSelectionRange?.(field.value.length, field.value.length);
+	};
+
 	return (
 		<PromptCard
 			digitCount={question.options.length}
@@ -618,7 +656,7 @@ function AskDialog({
 						variant="segmented"
 					/>
 				)}
-				<div className="space-y-2.5" key={question.id} ref={bodyRef}>
+				<div className="space-y-2.5" key={question.id} onKeyDownCapture={onBodyKeyDown} ref={bodyRef}>
 					{question.context && (
 						<div className="text-sc-sm" data-ask-context>
 							<MarkdownRenderer content={question.context} />
@@ -665,6 +703,7 @@ function AskDialog({
 					{question.formField?.multiline ? (
 						<TextArea
 							aria-label={question.question}
+							data-ask-answer-field=""
 							onChange={event => setCustom(event.target.value)}
 							value={answer.custom}
 						/>
@@ -675,6 +714,7 @@ function AskDialog({
 									? question.question
 									: t("extDialog.ask.customPlaceholder")
 							}
+							data-ask-answer-field=""
 							onChange={event => setCustom(event.target.value)}
 							placeholder={t("extDialog.ask.customPlaceholder")}
 							value={answer.custom}

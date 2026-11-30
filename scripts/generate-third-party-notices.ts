@@ -351,6 +351,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			`${ORCA_NC}/prompts/use-native-chat-approval-quiet-detail.ts`,
 		],
 	],
+	[
+		"src/renderer/components/dialogs/ExtensionDialog.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions)",
+		[`${ORCA_NC}/prompts/use-native-chat-question-keys.ts`],
+	],
 ];
 
 const MIT_TEXT = [

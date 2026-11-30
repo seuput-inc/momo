@@ -647,6 +647,49 @@ describe("ExtensionDialog ask", () => {
 		});
 	});
 
+	it("walks options and the answer field with ↑/↓ and steps questions with ←/→, as Orca's question keys do", async () => {
+		await mount({ withComposerDock: true });
+		await act(async () =>
+			useExtensionUiStore.getState().pushRequest({
+				type: "extension_ui_request",
+				id: "ask-keys",
+				method: "ask",
+				questions: [
+					{
+						id: "env",
+						question: "Where should this deploy?",
+						options: [{ label: "Staging" }, { label: "Production" }],
+					},
+					{ id: "notify", question: "Tell the team when it lands?", options: [{ label: "Yes" }, { label: "No" }] },
+				],
+			}),
+		);
+		const card = () => document.querySelector("[data-prompt-card]") as unknown as TestElement & Element;
+		const rows = () => Array.from(card().querySelectorAll("[data-choice]")) as unknown as (TestElement & Element)[];
+		const field = () => card().querySelector("[data-ask-answer-field]") as unknown as TestElement & Element;
+		const watch = (element: TestElement & Element) => {
+			const focus = vi.fn();
+			(element as unknown as { focus: () => void }).focus = focus;
+			return focus;
+		};
+		expect(await press(rows()[0] as object, "ArrowRight")).toBe(true);
+		expect(card().textContent).toContain("Tell the team when it lands?");
+		expect(await press(rows()[1] as object, "ArrowLeft")).toBe(true);
+		expect(card().textContent).toContain("Where should this deploy?");
+		// The first question has nothing before it: ← stays and leaves the key alone.
+		expect(await press(rows()[0] as object, "ArrowLeft")).toBe(false);
+
+		const answer = watch(field());
+		expect(await press(rows()[1] as object, "ArrowDown")).toBe(true);
+		expect(answer).toHaveBeenCalledTimes(1);
+		const last = watch(rows()[1] as TestElement & Element);
+		expect(await press(field() as object, "ArrowUp")).toBe(true);
+		expect(last).toHaveBeenCalledTimes(1);
+		const first = watch(rows()[0] as TestElement & Element);
+		expect(await press(field() as object, "ArrowDown")).toBe(true);
+		expect(first).toHaveBeenCalledTimes(1);
+	});
+
 	it("titles a header-less question by its first line and draws the lines after it once", async () => {
 		await mount({ withComposerDock: true });
 		await act(async () =>
