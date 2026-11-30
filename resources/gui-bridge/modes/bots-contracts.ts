@@ -84,4 +84,6 @@ export interface BotChatFacts {
 	ownerTurns: number;
 	streaming: boolean;
 	kickoff: "none" | "queued" | "silent" | "spoke";
+	/** What started the last answered turn: the owner's words (`owner`), or who else wrote (`from`). */
+	lastTurn?: { owner: boolean; text: string; from?: string };
 }

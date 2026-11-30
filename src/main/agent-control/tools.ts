@@ -8,7 +8,7 @@ import { z } from "zod";
 import { ATTACHMENT_MAX_BYTES } from "../../../resources/gui-bridge/agent-control-contracts";
 import { AUTOPILOT_AREAS } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import { AGENT_SCHEDULE_PREFIX, type AgentControlToolName, AGENT_CONTROL_TOOLS as T } from "../../shared/agent-control";
-import { LOOK_EVERY, LOOK_FOCUS_MAX } from "../../shared/bot-limits";
+import { LOOK_EVERY, LOOK_FOCUS_MAX, MEMORY_TIDY_MAX } from "../../shared/bot-limits";
 import { ITEM_STATUSES } from "../../shared/bots";
 import type { HostToolDefinition } from "../../shared/rpc-types";
 import {
@@ -740,7 +740,7 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 			"Make, list, pause or set up a bot: a folder whose sessions are its chats.\n" +
 			"offer {name, text} proposes a bot instead of making it: the owner sees a card in this chat with its name, what it would do (text) and Create bot, and nothing is made until they press it. " +
 			"rename {bot, name} renames it and tells its home chat to update its own files. A folder in ~/.omp/bots follows the new name's slug, with its chats and routines (once the chats there end their turns); a folder outside it never moves, nor one whose new name's folder is taken. " +
-			"A bot is a folder on this computer (default ~/.omp/bots/<name>); every session in that folder is one of its chats, the first its home chat. create {name, folder?} makes the folder and sends nothing: the owner writes first (asks the user first only if they turned off \"Let agents manage other sessions\"). list shows each bot with its folder, home chat, pause, specialty (from its SOUL.md) and open and owner-waiting items. pause {bot} holds every message to it until resume {bot}, which hands each held one over once; a send to a paused bot is refused. set {bot, model?, auto_approve?, stale_days?, reach?} sets the model its new chats and routines use (\"\" for omp's default), whether its routines run without asking, after how many untouched days an open item reads stale (0 never), and the paired devices whose agents may message it. look_around {bot?, on?, every?, weekdays_only?, focus?} changes only what it names of its Look around: a read-only look in its home chat at the preset's hours (every-4h, the default, every-2h, twice-daily or mornings), weekdays unless weekdays_only is false, looking for focus (the owner's words); change it only when the owner asks. From a bot's chat, bot defaults to that bot. suggestions {bot?} lists what its Suggestions list holds, what the owner started lately and what they dismissed; suggest {suggestions: [{title, why, ask, link?}]} (a bot's chat only, at most 5) replaces that list with this look's next steps, an empty list clearing it. hand {bot?, session, text} hands a session to the bot: the bot's home chat becomes its opener and the text reaches it from the bot; from a bot's chat it takes the session over for that bot. From a bot's own chat: connectors lists where people can ask it (Slack, GitHub, Linear, Google) and who may; reply {to, text} answers someone who asked it there (to is the handle its run was told); offer_connector {service} shows the owner a Connect card for a service it lacks. Only the owner deletes a bot or picks how its chats are approved. See skill://momo/references/bots.md.",
+			"A bot is a folder on this computer (default ~/.omp/bots/<name>); every session in that folder is one of its chats, the first its home chat. create {name, folder?} makes the folder and sends nothing: the owner writes first (asks the user first only if they turned off \"Let agents manage other sessions\"). list shows each bot with its folder, home chat, pause, specialty (from its SOUL.md) and open and owner-waiting items. pause {bot} holds every message to it until resume {bot}, which hands each held one over once; a send to a paused bot is refused. set {bot, model?, auto_approve?, stale_days?, reach?} sets the model its new chats and routines use (\"\" for omp's default), whether its routines run without asking, after how many untouched days an open item reads stale (0 never), and the paired devices whose agents may message it. look_around {bot?, on?, every?, weekdays_only?, focus?} changes only what it names of its Look around: a read-only look in its home chat at the preset's hours (every-4h, the default, every-2h, twice-daily or mornings), weekdays unless weekdays_only is false, looking for focus (the owner's words); change it only when the owner asks. From a bot's chat, bot defaults to that bot. suggestions {bot?} lists what its Suggestions list holds, what the owner started lately and what they dismissed; suggest {suggestions: [{title, why, ask, link?}]} (a bot's chat only, at most 5) replaces that list with this look's next steps, an empty list clearing it. hand {bot?, session, text} hands a session to the bot: the bot's home chat becomes its opener and the text reaches it from the bot; from a bot's chat it takes the session over for that bot. From a bot's own chat: connectors lists where people can ask it (Slack, GitHub, Linear, Google) and who may; reply {to, text} answers someone who asked it there (to is the handle its run was told); offer_connector {service} shows the owner a Connect card for a service it lacks; memory_tidy {changes: [{op: merge, lines, into} | {op: replace, line, with} | {op: file, line, topic} | {op: archive, line}]} tidies its MEMORY.md, Momo writing every file (repeated lines merge by themselves). Only the owner deletes a bot or picks how its chats are approved. See skill://momo/references/bots.md.",
 		parameters: {
 			type: "object",
 			properties: {
@@ -761,6 +761,7 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 						"connectors",
 						"reply",
 						"offer_connector",
+						"memory_tidy",
 					],
 				},
 				name: { type: "string", maxLength: BOT_NAME_MAX, description: "create, offer, rename: the bot's name." },
@@ -832,6 +833,25 @@ export const AGENT_CONTROL_DEFINITIONS: readonly HostToolDefinition[] = [
 					type: "string",
 					enum: ["slack", "github", "linear", "google"],
 					description: "offer_connector: the service to show the owner a Connect card for in this chat.",
+				},
+				changes: {
+					type: "array",
+					maxItems: MEMORY_TIDY_MAX,
+					description:
+						"memory_tidy: the changes to MEMORY.md, each naming its lines as they are written there; Momo writes the files.",
+					items: {
+						type: "object",
+						properties: {
+							op: { type: "string", enum: ["merge", "replace", "file", "archive"] },
+							lines: { type: "array", items: { type: "string" }, description: "merge: two or more lines." },
+							into: { type: "string", description: "merge: the one line they become." },
+							line: { type: "string", description: "replace, file, archive: the line." },
+							with: { type: "string", description: "replace: the newer line." },
+							topic: { type: "string", description: "file: memory/<topic>.md (a-z, 0-9, -)." },
+						},
+						required: ["op"],
+						additionalProperties: false,
+					},
 				},
 			},
 			required: ["action"],
@@ -962,6 +982,23 @@ const attachmentsArg = z.array(
 
 const sessionArg = z.string().trim().min(1).max(200);
 const deviceArg = z.string().trim().min(1).max(200);
+const memoryLine = z.string().trim().min(1).max(2000);
+/** One change of `momo_bot memory_tidy` (the core's `TidyOp`). */
+const memoryTidyChange = z.discriminatedUnion("op", [
+	z.object({ op: z.literal("merge"), lines: z.array(memoryLine).min(2).max(20), into: memoryLine }).strict(),
+	z.object({ op: z.literal("replace"), line: memoryLine, with: memoryLine }).strict(),
+	z
+		.object({
+			op: z.literal("file"),
+			line: memoryLine,
+			topic: z
+				.string()
+				.regex(/^[a-z0-9-]{1,64}$/)
+				.refine(topic => !["archive", "history", "journal"].includes(topic)),
+		})
+		.strict(),
+	z.object({ op: z.literal("archive"), line: memoryLine }).strict(),
+]);
 const placement = z.enum(PLACEMENT);
 
 const positive = z.number().positive().finite();
@@ -1335,6 +1372,7 @@ export const ARGS = {
 				"connectors",
 				"reply",
 				"offer_connector",
+				"memory_tidy",
 			]),
 			name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
 			folder: z.string().trim().min(1).max(4096).optional(),
@@ -1364,6 +1402,7 @@ export const ARGS = {
 			text: z.string().trim().min(1).max(MESSAGE_MAX_CHARS).optional(),
 			to: z.string().trim().min(1).max(300).optional(),
 			service: z.enum(["slack", "github", "linear", "google"]).optional(),
+			changes: z.array(memoryTidyChange).max(MEMORY_TIDY_MAX).optional(),
 		})
 		.strict(),
 	[T.item]: z

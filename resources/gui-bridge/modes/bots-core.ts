@@ -184,6 +184,39 @@ function ownerTurns(branch: readonly unknown[]): number {
 	return count;
 }
 
+/** The most of the owner's words `lastTurn` carries. */
+const TURN_TEXT_MAX = 8000;
+const AGENT_FROM = /^\s*<momo-agent-message[^>]*?\sfrom="([^"]*)"/;
+
+/**
+ * What started the last answered turn on the branch (the core's memory journal names where a memory line came from,
+ * and keeps a line a tidy-up moved out unless the owner's own words in that turn ask for it): the owner's words, or
+ * who else wrote (another session's message, a report).
+ */
+export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
+	let starter: BotChatFacts["lastTurn"];
+	let answered: BotChatFacts["lastTurn"];
+	for (const entry of branch) {
+		const type = field(entry, "type");
+		if (type === "custom_message" && field(entry, "customType") === MAIL_CUSTOM_TYPE) {
+			const details = field(entry, "details");
+			const from = field(details, "fromTitle") ?? field(details, "from");
+			starter = { owner: false, text: "", from: typeof from === "string" && from ? from : "a report" };
+			continue;
+		}
+		if (type !== "message") continue;
+		const message = field(entry, "message");
+		const role = field(message, "role");
+		if (role === "user") {
+			const said = text(field(message, "content"));
+			starter = ownerPrompt(said)
+				? { owner: true, text: said.slice(0, TURN_TEXT_MAX) }
+				: { owner: false, text: "", from: AGENT_FROM.exec(said)?.[1] || "Momo" };
+		} else if (role === "assistant" && starter) answered = starter;
+	}
+	return answered;
+}
+
 /** What the branch says for the core's first run (`BotChatFacts`); `kickoff` names the newest kickoff's mail id. */
 export function chatFacts(branch: readonly unknown[], kickoff: string | undefined, streaming: boolean): BotChatFacts {
 	let state: BotChatFacts["kickoff"] = "none";
@@ -200,7 +233,8 @@ export function chatFacts(branch: readonly unknown[], kickoff: string | undefine
 		if (state !== "none" && field(entry, "type") === "message" && field(message, "role") === "assistant")
 			state = state === "spoke" || text(field(message, "content")).trim() ? "spoke" : "silent";
 	}
-	return { ownerTurns: ownerTurns(branch), streaming, kickoff: state };
+	const turn = lastTurn(branch);
+	return { ownerTurns: ownerTurns(branch), streaming, kickoff: state, ...(turn ? { lastTurn: turn } : {}) };
 }
 
 export const OWNER_REMINDER = "Put any question still waiting for the owner on an item (momo_item set with ask).";

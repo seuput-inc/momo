@@ -187,6 +187,13 @@ pub struct Mem {
     pub look_unarmed: HashSet<String>,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
     pub folder_unmoved: HashSet<String>,
+    /// Bots whose memory upkeep routine was brought to this version's prompt this launch (`arm_tidies`).
+    pub tidy_synced: HashSet<String>,
+    /// Each bot chat's last finished turn (`lastRun.id`) the memory pass has seen (`work/bot_memory.rs`).
+    pub memory_runs: HashMap<String, Option<u64>>,
+    /// Test seam: a tidy-up stops before this many of its writes (`work/bot_memory.rs`), as a quit would.
+    #[cfg(test)]
+    pub memory_tidy_cut: Option<usize>,
     /// A bot pass runs; another asked meanwhile runs once more when it ends.
     pub bot_ticking: bool,
     pub bot_tick_again: bool,

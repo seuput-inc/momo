@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 mod mail;
 pub(crate) use mail::{ItemMail, ItemMailState};
+mod memory;
+pub use memory::{MemoryAuthor, MemoryChange, MemoryRow};
 mod queries;
 mod storage;
 

@@ -1688,7 +1688,7 @@ pub struct AppArgs {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct BotArgs {
     /// `create`, `offer`, `list`, `pause`, `resume`, `set`, `rename`, `look_around`, `suggest`, `suggestions`,
-    /// `hand`, `connectors`, `reply` or `offer_connector`. `offer` takes `name` and the purpose in `text`.
+    /// `hand`, `connectors`, `reply`, `offer_connector` or `memory_tidy`. `offer` takes `name` and the purpose in `text`.
     /// `offer_connector` takes `service`.
     pub action: String,
     #[serde(default)]
@@ -1730,6 +1730,9 @@ pub struct BotArgs {
     /// `offer`: slack, github, linear or google.
     #[serde(default)]
     pub service: Option<String>,
+    /// `memory_tidy`: the tidy-up's changes (`work/bot_memory.rs` `TidyOp`).
+    #[serde(default)]
+    pub changes: Option<Vec<serde_json::Value>>,
 }
 
 /// `momo_item`'s arguments (`ItemArgs` of `tools.ts`).

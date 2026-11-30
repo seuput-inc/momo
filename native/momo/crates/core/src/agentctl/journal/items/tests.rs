@@ -247,7 +247,8 @@ fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
         "DROP TABLE item_mail",
         "DROP INDEX item_mail_session",
         "DROP INDEX item_mail_wake",
-        "PRAGMA user_version=3",
+        "DROP TABLE bot_memory_tidy",
+        "PRAGMA user_version=4",
         "PRAGMA application_id=0",
     ] {
         fs::write(&database, &clean).unwrap();

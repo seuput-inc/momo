@@ -525,6 +525,26 @@ export interface BotExportRequest {
 	file: string;
 }
 
+/** Who changed a bot's MEMORY.md, as the core's memory journal keeps it (`work/bot_memory.rs`). */
+export interface BotMemoryAuthor {
+	kind: "owner" | "chat" | "tidy" | "guard" | "outside";
+	/** A chat's session file. */
+	session?: string;
+	/** Where that turn's words came from when the owner did not type them; absent for the owner's own. */
+	source?: string;
+	/** A tidy-up's stamp (`memory/history/<stamp>.md`). */
+	stamp?: string;
+}
+
+/** One change of a bot's MEMORY.md: its lines put in and taken out, newest first (`memoryHistory`). */
+export interface BotMemoryRow {
+	at: number;
+	by: BotMemoryAuthor;
+	added: string[];
+	removed: string[];
+}
+
+export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
 export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
 export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
 type BotFolderPreview = { folder: string; peerCreate?: true };
@@ -535,20 +555,23 @@ export type BotsCall =
 	| { action: "importSources" }
 	| BotExportRequest
 	| BotCreateFolder
-	| BotCreateModels;
+	| BotCreateModels
+	| BotMemoryHistoryRequest;
 export type BotsAnswer<C extends BotsCall> = C extends BotFileRequest
 	? BotFile
-	: C extends { action: "importSources" }
-		? { sources: BotImportSource[] }
-		: C extends BotExportRequest
-			? { file: string }
-			: C extends BotCreateFolder
-				? BotFolderPreview
-				: C extends BotCreateModels
-					? ModelRolesResult
-					: C extends { action: "deletePreview" }
-						? BotDeletePreview
-						: BotsState;
+	: C extends BotMemoryHistoryRequest
+		? { history: BotMemoryRow[] }
+		: C extends { action: "importSources" }
+			? { sources: BotImportSource[] }
+			: C extends BotExportRequest
+				? { file: string }
+				: C extends BotCreateFolder
+					? BotFolderPreview
+					: C extends BotCreateModels
+						? ModelRolesResult
+						: C extends { action: "deletePreview" }
+							? BotDeletePreview
+							: BotsState;
 
 export interface BotsApi {
 	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;

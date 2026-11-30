@@ -4,6 +4,7 @@
 //! captured from the TypeScript (`captured.json`).
 
 mod bot_flow;
+mod bot_memory;
 mod bot_provenance;
 #[cfg(target_os = "linux")]
 mod item_cost;

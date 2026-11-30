@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::fail::{R, fail};
+use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host};
 use super::super::resolve::OpenOptions;
 use super::super::text::saved_id_of_path;
@@ -53,9 +53,10 @@ const LOOK_DEFAULT_FOCUS: &str = "Anything waiting on your owner: reviews asked 
 const APPROVAL_MODES: [&str; 4] = ["yolo", "write", "always-ask-cached", "always-ask"];
 /// Projects whose skills a bot's chats load, at most.
 const SKILL_PROJECTS_MAX: usize = 20;
-/// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): a copy of MEMORY.md
-/// first, so the owner's Undo puts it back whole, and one line per change beside it for the review.
-const TIDY_PROMPT: &str = "Tidy your memory: MEMORY.md in your folder. First copy MEMORY.md as it is now to memory/history/<the local date and time as YYYY-MM-DD-HHMM>.md (make the folder). Then merge repeated lines, mark facts that changed as replaced (keep the newer one), file details into topic files memory/<topic>.md, and move lines that no longer matter to memory/archive.md. Change memory files only: no posts, no edits to projects, no sessions opened. Last, write one line per change to memory/history/<the same name>.changes.md, starting with Learned:, Merged:, Replaced:, Filed: or Archived:. Write nothing and copy nothing when there is nothing to tidy. End with NO_REPLY.";
+/// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
+/// core checks and writes (`bot_memory.rs`: the copy of MEMORY.md the owner's Undo puts back, the topic files and the
+/// archive first, the change list the bot page reviews), never the files edited by the model.
+pub(super) const TIDY_PROMPT: &str = "Tidy your memory: read MEMORY.md in your folder (and memory/archive.md or a topic file memory/<topic>.md when a line needs it). Then call momo_bot once with action memory_tidy and every change in changes: merge lines that say the same thing ({\"op\":\"merge\",\"lines\":[...],\"into\":\"...\"}), replace a fact that changed with the newer one ({\"op\":\"replace\",\"line\":\"...\",\"with\":\"...\"}), file a detail into a topic ({\"op\":\"file\",\"line\":\"...\",\"topic\":\"...\"}) and move a line that no longer matters to the archive ({\"op\":\"archive\",\"line\":\"...\"}), naming each line as MEMORY.md writes it. Momo copies MEMORY.md first, writes every file and lists the changes for the owner; repeated lines merge by themselves. Do not edit memory files yourself; no posts, no edits to projects, no sessions opened. Call it with no changes when nothing needs tidying. End with NO_REPLY.";
 /// Notification kinds a bot's chats can be quiet about (`Bot.quiet`).
 const QUIET_KINDS: [&str; 3] = ["permission", "done", "failed"];
 /// What a paired device may ask of this computer's bots (`bots_from`).
@@ -901,8 +902,10 @@ impl AgentControl {
         loop {
             self.observe_bots();
             self.finish_moves().await;
+            self.memory_pass().await;
             self.drain_item_mail().await;
             self.arm_looks().await;
+            self.arm_tidies().await;
             self.feed_bots().await;
             let mut mem = self.mem();
             if !mem.bot_tick_again {
@@ -1186,6 +1189,25 @@ impl AgentControl {
                 }
                 self.look_around(&bot.id, &patch).await
             }
+            // The memory upkeep's changes, applied by the core (`bot_memory.rs`), only from the bot's own chat.
+            "memory_tidy" => {
+                let Some(bot) = own() else {
+                    return fail("Only a bot's own chat can tidy its memory.");
+                };
+                let changes = args
+                    .changes
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(serde_json::from_value)
+                    .collect::<Result<Vec<super::bot_memory::TidyOp>, _>>()
+                    .map_err(|error| {
+                        Fail::Tool(format!(
+                            "memory_tidy takes changes, each {{op: merge|replace|file|archive, …}}: {error}"
+                        ))
+                    })?;
+                self.memory_tidy(&bot, changes)
+            }
             "suggest" => {
                 let Some(bot) = own() else {
                     return fail("Only a bot's own chat can suggest next steps.");
@@ -1452,6 +1474,45 @@ impl AgentControl {
             if let Err(error) = self.save_look(&bot).await {
                 eprintln!("[bots] {}: Look around not saved: {error:?}", bot.name);
                 self.mem().look_unarmed.insert(bot.id.clone());
+            }
+        }
+    }
+
+    /// Once a launch, each bot's saved memory upkeep routine asks what this version asks (`TIDY_PROMPT`): one saved by
+    /// an older version had the model edit the files itself.
+    pub(crate) async fn arm_tidies(&self) {
+        let waiting: Vec<(String, String)> = {
+            let mem = self.mem();
+            self.bots()
+                .all()
+                .iter()
+                .filter(|bot| !mem.tidy_synced.contains(&bot.id))
+                .filter_map(|bot| Some((bot.id.clone(), bot.tidy.clone()?)))
+                .collect()
+        };
+        if waiting.is_empty() {
+            return;
+        }
+        let Some(source) = self.schedule_source(None) else {
+            return;
+        };
+        let Ok(saved) = source.schedules().await else {
+            return;
+        };
+        for (bot, schedule) in waiting {
+            self.mem().tidy_synced.insert(bot.clone());
+            let stale = saved
+                .iter()
+                .any(|row| row.id == schedule && row.draft.prompt != TIDY_PROMPT);
+            if stale
+                && let Err(error) = source
+                    .update(&schedule, |mut draft| {
+                        draft.prompt = TIDY_PROMPT.to_owned();
+                        draft
+                    })
+                    .await
+            {
+                eprintln!("[bots] {bot}: memory upkeep not updated: {error:?}");
             }
         }
     }
@@ -2147,7 +2208,21 @@ impl AgentControl {
             // One of the bot's own files, read or written (`BotFileRequest`): its answer, not the state.
             "file" => {
                 let bot = self.bot_named(&id)?;
-                return bot_files::file_request(Path::new(&bot.folder), &request);
+                let answer = bot_files::file_request(Path::new(&bot.folder), &request)?;
+                // The owner's own write of MEMORY.md is theirs in the memory journal, never guarded.
+                if request["file"] == super::bot_memory::MEMORY_FILE
+                    && request.get("content").is_some()
+                    && answer.get("changed").is_none()
+                    && let Some(text) = answer["content"].as_str()
+                {
+                    self.memory_owner_wrote(&bot, text);
+                }
+                return Ok(answer);
+            }
+            // The bot's memory journal: each change to MEMORY.md, who made it and where its words came from.
+            "memoryHistory" => {
+                let bot = self.bot_named(&id)?;
+                return self.memory_history_of(&bot);
             }
             // Other apps' bots on this computer an import can bring over: `{sources}`, not the state.
             "importSources" => {

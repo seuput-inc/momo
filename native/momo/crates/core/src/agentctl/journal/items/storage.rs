@@ -490,6 +490,10 @@ impl Items {
             .map_err(sql)?;
         tx.execute("DELETE FROM item_board WHERE bot=?1", [bot])
             .map_err(sql)?;
+        for table in ["bot_memory", "bot_memory_change", "bot_memory_tidy"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE bot=?1"), [bot])
+                .map_err(sql)?;
+        }
         if deleted != 0 {
             tx.execute(
                 "DELETE FROM item_mail WHERE NOT EXISTS (

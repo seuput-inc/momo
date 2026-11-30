@@ -14,3 +14,5 @@ export const LOOK_FOCUS_MAX = 500;
 export const BOT_SKILL_PROJECTS_MAX = 20;
 /** A bot package file's name (`bot_package.rs` writes JSON): `<name>.momo-bot.json`. */
 export const BOT_PACKAGE_SUFFIX = ".momo-bot.json";
+/** The most changes one memory tidy-up takes (`TIDY_CHANGES_MAX` of the core's `work/bot_memory.rs`). */
+export const MEMORY_TIDY_MAX = 100;

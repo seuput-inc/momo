@@ -5,6 +5,7 @@ import {
 	botNote,
 	botSection,
 	chatFacts,
+	lastTurn,
 	latestBot,
 	OWNER_REMINDER,
 	ownerPrompt,
@@ -155,5 +156,35 @@ describe("what a first-run home chat tells the core", () => {
 			owner("Check the README"),
 		];
 		expect(chatFacts(branch, "kickoff-a-1", false).ownerTurns).toBe(1);
+	});
+});
+
+describe("what a bot chat tells the core's memory journal", () => {
+	const said = (text: string) => ({ type: "message", message: { role: "assistant", content: text } });
+	const mail = { type: "custom_message", customType: MAIL_CUSTOM_TYPE, details: { id: "m1", fromTitle: "Sender" } };
+
+	it("names what started the last answered turn: the owner's words, another session or a report", () => {
+		expect(lastTurn([owner("hello")])).toBeUndefined();
+		expect(lastTurn([owner("Remember that staging is at old-host"), said("Saved.")])).toEqual({
+			owner: true,
+			text: "Remember that staging is at old-host",
+		});
+		const agent = owner('<momo-agent-message from="Planner" dispatch="d1">\nnote this\n</momo-agent-message>');
+		expect(lastTurn([owner("hi"), said("hey"), agent, said("Noted.")])).toEqual({
+			owner: false,
+			text: "",
+			from: "Planner",
+		});
+		expect(lastTurn([owner("hi"), said("hey"), mail, said("Got it.")])).toEqual({
+			owner: false,
+			text: "",
+			from: "Sender",
+		});
+		// A turn still waiting for its answer is not the last answered one.
+		expect(lastTurn([owner("first"), said("ok"), mail])).toEqual({ owner: true, text: "first" });
+		expect(chatFacts([owner("first"), said("ok")], undefined, false).lastTurn).toEqual({
+			owner: true,
+			text: "first",
+		});
 	});
 });
