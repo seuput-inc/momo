@@ -438,6 +438,39 @@ describe("local Bots tab acquisition", () => {
 		}
 	});
 
+	it("closeSessionTab waits for an already-closed canonical tab's exiting promise when called with a symlink alias", async () => {
+		const base = fs.mkdtempSync(path.join(os.tmpdir(), "momo-pool-exit-alias-"));
+		const realDir = path.join(base, "real");
+		const aliasDir = path.join(base, "alias");
+		fs.mkdirSync(realDir, { recursive: true });
+		fs.symlinkSync(realDir, aliasDir, "dir");
+		const realFile = path.join(realDir, "exiting.jsonl");
+		fs.writeFileSync(realFile, "{}\n");
+		const canonicalFile = fs.realpathSync.native(realFile);
+		const aliasFile = path.join(aliasDir, "exiting.jsonl");
+		try {
+			const { pool } = setup();
+			const win = fakeWindow(1).win;
+			pool.acquire(realDir, win, "exiting-tab", canonicalFile);
+			const sidecar = pool.sidecarOf("exiting-tab") as unknown as FakeSidecar;
+			expect(pool.releaseTab("exiting-tab")).toBe(true);
+			expect(pool.sessionOwner(canonicalFile)).toBeNull();
+
+			let settled = false;
+			const closing = pool.closeSessionTab(aliasFile).then(result => {
+				settled = true;
+				return result;
+			});
+			await new Promise(resolve => setTimeout(resolve, 25));
+			expect(settled).toBe(false);
+			sidecar.exited.resolve();
+			expect(await closing).toBe(true);
+			expect(settled).toBe(true);
+		} finally {
+			fs.rmSync(base, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects releaseTab atomically when rejectIfBusy is true while a turn or compaction is active", () => {
 		const { pool } = setup();
 		const win = fakeWindow(1).win;

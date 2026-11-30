@@ -185,7 +185,8 @@ describe("deleteSession", () => {
 		try {
 			const runningPaths = new Set([canonicalFile]);
 			const { fake } = tabs(true);
-			fake.sessionRunning = candidate => runningPaths.has(candidate);
+			const runningSpy = vi.fn((candidate: string) => runningPaths.has(candidate));
+			fake.sessionRunning = runningSpy;
 			fake.closeSessionTab = vi.fn(async candidate => !runningPaths.has(candidate));
 			const deleteStored = vi.fn(async () => {});
 			const deviceTabs = { closeSessionTabs: vi.fn(async () => () => {}) };
@@ -194,23 +195,26 @@ describe("deleteSession", () => {
 				(error: unknown) => error,
 			);
 			expect(ipcErrorCode(refused)).toBe("session_running");
+			expect(runningSpy).toHaveBeenCalledTimes(1);
 			expect(deleteStored).not.toHaveBeenCalled();
 			expect(deviceTabs.closeSessionTabs).not.toHaveBeenCalled();
 
 			// Also protects when no deviceTabs is passed (via closeSessionTab).
+			runningSpy.mockClear();
 			const refusedDirect = await deleteSession(fake, aliasFile, undefined, deleteStored).catch(
 				(error: unknown) => error,
 			);
 			expect(ipcErrorCode(refusedDirect)).toBe("session_running");
+			expect(runningSpy).toHaveBeenCalledTimes(1);
 			expect(deleteStored).not.toHaveBeenCalled();
 
-			// When an idle non-canonicalizing owner is held only under the canonical path, closeSessionTab is
-			// called exactly once on that canonical path (never duplicated across alias + canonical).
+			// Idle alias delete invokes sessionRunning and closeSessionTab exactly once (no duplicate RPCs).
+			const idleRunningSpy = vi.fn(() => false);
 			const closedIdle: string[] = [];
 			const idleStub: SessionTabs = {
 				sessionOwner: candidate => (candidate === canonicalFile ? { tabId: "tab-canon", winId: 1 } : null),
 				sessionOwnerIsLive: () => true,
-				sessionRunning: () => false,
+				sessionRunning: idleRunningSpy,
 				commandForSession: vi.fn(async () => null),
 				noteSessionName: () => {},
 				closeSessionTab: vi.fn(async candidate => {
@@ -219,20 +223,51 @@ describe("deleteSession", () => {
 				}),
 			};
 			await deleteSession(idleStub, aliasFile, undefined, async () => {});
+			expect(idleRunningSpy).toHaveBeenCalledTimes(1);
 			expect(closedIdle).toEqual([canonicalFile]);
 
-			// When no tab owns either path (e.g. Windows 8.3 short path vs canonical), closeSessionTab is called once.
+			// When no tab owns either path (e.g. Windows 8.3 short path vs canonical), sessionRunning and
+			// closeSessionTab are each called once.
+			const unownedRunningSpy = vi.fn(() => false);
 			const closedUnowned: string[] = [];
 			const unownedStub: SessionTabs = {
 				...idleStub,
 				sessionOwner: () => null,
+				sessionRunning: unownedRunningSpy,
 				closeSessionTab: vi.fn(async candidate => {
 					closedUnowned.push(candidate);
 					return true;
 				}),
 			};
 			await deleteSession(unownedStub, aliasFile, undefined, async () => {});
+			expect(unownedRunningSpy).toHaveBeenCalledTimes(1);
 			expect(closedUnowned).toEqual([aliasFile]);
+
+			// Already-closed canonical tab still exiting: delete invoked with alias must wait for canonical exit
+			// before deleting stored files, without duplicating closeSessionTab calls.
+			const canonicalExit = Promise.withResolvers<void>();
+			const exitingByPath = new Map<string, Promise<void>>([[canonicalFile, canonicalExit.promise]]);
+			const closedExiting: string[] = [];
+			const exitingStub: SessionTabs = {
+				...idleStub,
+				sessionOwner: () => null,
+				sessionRunning: vi.fn(() => false),
+				closeSessionTab: vi.fn(async candidate => {
+					closedExiting.push(candidate);
+					return true;
+				}),
+				whenSessionExited: candidate => exitingByPath.get(candidate) ?? Promise.resolve(),
+			};
+			let deleted = false;
+			const pendingDelete = deleteSession(exitingStub, aliasFile, undefined, async () => {
+				deleted = true;
+			});
+			await new Promise(resolve => setTimeout(resolve, 20));
+			expect(closedExiting).toEqual([aliasFile]);
+			expect(deleted).toBe(false);
+			canonicalExit.resolve();
+			await pendingDelete;
+			expect(deleted).toBe(true);
 		} finally {
 			await fs.rm(base, { recursive: true, force: true });
 		}

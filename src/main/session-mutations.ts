@@ -9,6 +9,7 @@
  * `/move`. Callers keep their own path validation, device routing and peer
  * ownership checks.
  */
+import { existsSync } from "node:fs";
 import { canonicalLocalPath } from "../../resources/gui-bridge/stock-helper/session-path";
 import { codedError, ipcErrorCode } from "../shared/ipc-error-codes";
 import type { RpcCommand, RpcResponse } from "../shared/rpc-types";
@@ -25,7 +26,9 @@ export type SessionTabs = Pick<
 	| "commandForSession"
 	| "closeSessionTab"
 	| "noteSessionName"
->;
+> & {
+	whenSessionExited?: SidecarPool["whenSessionExited"];
+};
 
 /** The tabs this computer runs for paired devices (LocalHostServices), as this computer's own delete closes them. */
 export interface DeviceSessionTabs {
@@ -47,6 +50,18 @@ function ownerPathCandidates(sessionPath: string, device: string | undefined): s
 }
 
 /**
+ * Picks the single path for the synchronous `sessionRunning` pre-check so an idle alias never fires
+ * duplicate RPCs: real files on disk (including symlinks and Windows 8.3 short paths) resolve once to
+ * their canonical path, while synthetic non-existent test paths (e.g. `/s/window.jsonl` on Windows)
+ * keep their exact string.
+ */
+function runningTargetPath(sessionPath: string, device: string | undefined): string {
+	if (device !== undefined) return sessionPath;
+	const canonical = canonicalLocalPath(sessionPath);
+	return canonical !== sessionPath && existsSync(sessionPath) ? canonical : sessionPath;
+}
+
+/**
  * Picks the single path to pass to `tabs.closeSessionTab` so callers never duplicate close RPCs for
  * synthetic paths (e.g. `/s/d.jsonl` on Windows) or Windows 8.3 short paths (`RUNNER~1`). Real
  * `SidecarPool` canonicalizes inside core on the first call; non-canonicalizing stubs that hold an
@@ -59,6 +74,15 @@ function closeTargetPath(tabs: SessionTabs, sessionPath: string, device: string 
 	if (tabs.sessionOwner(sessionPath, device)) return sessionPath;
 	if (tabs.sessionOwner(canonical, device)) return canonical;
 	return sessionPath;
+}
+
+async function waitSessionExited(
+	tabs: SessionTabs,
+	candidates: readonly string[],
+	device: string | undefined,
+): Promise<void> {
+	if (!tabs.whenSessionExited) return;
+	await Promise.all(candidates.map(candidate => tabs.whenSessionExited?.(candidate, device, 0)));
 }
 
 /** A transient refusal for opens; unlike a tombstone, a failed delete releases it. */
@@ -83,7 +107,7 @@ export async function deleteSession(
 	const candidates = ownerPathCandidates(sessionPath, device);
 	deleting.set(key, (deleting.get(key) ?? 0) + 1);
 	try {
-		if (candidates.some(candidate => tabs.sessionRunning(candidate, device)))
+		if (tabs.sessionRunning(runningTargetPath(sessionPath, device), device))
 			throw codedError("session_running", "Session is currently running");
 		let tellDevices: (() => void) | undefined;
 		if (deviceTabs) {
@@ -91,6 +115,7 @@ export async function deleteSession(
 		}
 		if (!(await tabs.closeSessionTab(closeTargetPath(tabs, sessionPath, device), device)))
 			throw codedError("session_running", "Session is currently running");
+		await waitSessionExited(tabs, candidates, device);
 		await deleteStored();
 		deletedSessions().add(sessionPath, device);
 		for (const listener of deletedListeners) listener(sessionPath, device);
@@ -328,11 +353,12 @@ export async function handOffSession(
 			origin,
 		});
 		if (!folder) throw codedError("handoff_project_missing", `That computer has no folder for ${fileName(cwd)}`);
-		if (candidates.some(candidate => tabs.sessionRunning(candidate, undefined)))
+		if (tabs.sessionRunning(runningTargetPath(sessionPath, undefined), undefined))
 			throw codedError("session_running", "Session is currently running");
 		const tellDevices = deviceTabs ? await deviceTabs.closeSessionTabs(sessionPath) : undefined;
 		if (!(await tabs.closeSessionTab(closeTargetPath(tabs, sessionPath, undefined), undefined)))
 			throw codedError("session_running", "Session is currently running");
+		await waitSessionExited(tabs, candidates, undefined);
 		const pending: PendingHandoff = { path: sessionPath, id: crypto.randomUUID(), device: host };
 		deletedSessions().beginHandoff(pending.path, pending.id, host);
 		settling.add(pending.id);

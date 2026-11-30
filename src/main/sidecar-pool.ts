@@ -994,10 +994,27 @@ export class SidecarPool {
 				return null;
 			}
 			case "exiting":
-				return this.#exiting.get(item.key as string) ?? null;
+				return this.#findExiting(item.key as string);
 			default:
 				throw new Error(`The pool's core asked an unknown question: ${q}`);
 		}
+	}
+
+	#findExiting(key: string): Promise<void> | null {
+		if (this.#exiting.size === 0) return null;
+		const exact = this.#exiting.get(key);
+		if (key.includes("\0")) return exact ?? null;
+		const target = canonicalLocalPath(key);
+		let single: Promise<void> | null = exact ?? null;
+		let matches: Promise<void>[] | null = null;
+		for (const [exitingKey, promise] of this.#exiting) {
+			if (exitingKey === key || exitingKey.includes("\0")) continue;
+			if (canonicalLocalPath(exitingKey) !== target) continue;
+			if (!single) single = promise;
+			else if (matches) matches.push(promise);
+			else matches = [single, promise];
+		}
+		return matches ? Promise.all(matches).then(() => undefined) : single;
 	}
 
 	#noteExiting(exiting: Map<string, Promise<void>>, key: string, exited: Promise<void>): void {
@@ -1780,16 +1797,7 @@ export class SidecarPool {
 	 */
 	whenSessionExited(sessionPath: string, device?: string, timeoutMs = 5_000): Promise<void> {
 		const key = device ? `${device}\0${sessionPath}` : sessionPath;
-		let pending = this.#exiting.get(key);
-		if (!pending && !device) {
-			const target = canonicalLocalPath(sessionPath);
-			for (const [exitingKey, promise] of this.#exiting) {
-				if (!exitingKey.includes("\0") && canonicalLocalPath(exitingKey) === target) {
-					pending = promise;
-					break;
-				}
-			}
-		}
+		const pending = this.#findExiting(key);
 		if (!pending) return Promise.resolve();
 		if (timeoutMs <= 0) return pending;
 		return new Promise<void>((resolve, reject) => {
