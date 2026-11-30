@@ -275,3 +275,33 @@ describe("list item numbers", () => {
 		]);
 	});
 });
+
+describe("streaming word fade", () => {
+	const words = (content: string, fadeFrom?: number) => {
+		const page = parseHTML(
+			`<html><body>${renderToStaticMarkup(
+				<I18nProvider>
+					<MarkdownRenderer content={content} fadeFrom={fadeFrom} streaming />
+				</I18nProvider>,
+			)}</body></html>`,
+		).document as unknown as Document;
+		return {
+			fading: [...page.querySelectorAll("[data-word]")].map(word => word.textContent),
+			text: page.querySelector(".markdown-body")?.textContent,
+			marked: page.querySelector(".markdown-body")?.hasAttribute("data-word-fade"),
+		};
+	};
+
+	it("makes only the words from the fade window on elements, and keeps the text whole", () => {
+		expect(words("Hello **brave** new 세계", 6)).toEqual({
+			fading: ["brave", "new", "세", "계"],
+			text: "Hello brave new 세계",
+			marked: true,
+		});
+	});
+
+	it("leaves a code span whole and draws no word elements without a window", () => {
+		expect(words("Run `bun test` now", 0).fading).toEqual(["Run", "now"]);
+		expect(words("Hello brave new")).toEqual({ fading: [], text: "Hello brave new", marked: false });
+	});
+});

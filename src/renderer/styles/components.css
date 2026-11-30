@@ -31,6 +31,19 @@
 	display: none;
 }
 
+/* A streaming reply's new words fade in where they land (Orca's word fade, lib/markdown-word-fade.tsx): each word
+   fades its own colour, since an opacity fade would give every fading word a compositing layer. Reduced motion and
+   software compositing show words at once. */
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-gpu="software"]) .markdown-body[data-word-fade] [data-word] {
+		transition: color var(--sc-duration-slow) var(--sc-ease-enter);
+
+		@starting-style {
+			color: transparent;
+		}
+	}
+}
+
 @keyframes omp-caret-breathe {
 	0%, 100% {
 		opacity: 0.9;

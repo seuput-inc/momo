@@ -14,15 +14,17 @@ const LazyInlineVisualCard = lazy(() => import("./InlineVisualCard"));
 export interface ChatMarkdownProps {
 	content: string;
 	streaming?: boolean;
+	/** A streaming tail's offset from which its words fade in; a tail with a visual keeps its words plain. */
+	fadeFrom?: number;
 	userText?: boolean;
 }
 
-export function ChatMarkdown({ content, streaming, userText }: ChatMarkdownProps) {
+export function ChatMarkdown({ content, streaming, fadeFrom, userText }: ChatMarkdownProps) {
 	const hasVisual = !userText && hasVisualDirective(content);
 	const segments = useMemo(() => (hasVisual ? splitMarkdownVisualSegments(content) : null), [content, hasVisual]);
 
 	if (!segments) {
-		return <MarkdownRenderer content={content} streaming={streaming} userText={userText} />;
+		return <MarkdownRenderer content={content} fadeFrom={fadeFrom} streaming={streaming} userText={userText} />;
 	}
 
 	return (

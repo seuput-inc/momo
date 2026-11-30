@@ -53,6 +53,7 @@ import {
 	rehypeAlerts,
 	rehypeHeadingIds,
 } from "./markdown-rehype";
+import { MarkdownWords, rehypeWordFade } from "./markdown-word-fade";
 import { openExternal } from "./open-external";
 import { PREVIEW_HEIGHT_LG, PREVIEW_SCROLL_CODE } from "./preview";
 import { remarkCjkAutolink, remarkCjkStrong } from "./remark-cjk";
@@ -65,6 +66,8 @@ import { useTabRpc } from "./tab-rpc";
 
 interface MarkdownRendererProps {
 	content: string;
+	/** A streaming tail's source offset from which its words fade in (`StreamingText`); only with `streaming`. */
+	fadeFrom?: number;
 	/**
 	 * Text a person typed (a prompt) rather than model output: single-dollar
 	 * inline math stays literal, so SQL JSONPath expressions such as
@@ -993,11 +996,14 @@ const COMPONENTS: Components = {
 const rendered = new Map<string, ReactElement>();
 const RENDERED_LIMIT = 64;
 
+const FADING_COMPONENTS: Components = { ...COMPONENTS, span: MarkdownWords };
+
 function buildMarkdown(
 	content: string,
 	userText: boolean,
 	rawHtml: RehypePlugin | undefined,
 	katex: RehypePlugin | undefined,
+	fadeFrom?: number,
 ): ReactElement {
 	// react-markdown's component is a plain function of its props: calling it keeps the
 	// element tree it returns, which every later mount of the same source reuses.
@@ -1012,8 +1018,9 @@ function buildMarkdown(
 			rehypeAlerts,
 			rehypeLocalPaths,
 			...(katex ? [katex] : []),
+			...(fadeFrom === undefined ? [] : [() => rehypeWordFade(fadeFrom)]),
 		],
-		components: COMPONENTS,
+		components: fadeFrom === undefined ? COMPONENTS : FADING_COMPONENTS,
 		urlTransform: URL_TRANSFORM,
 	});
 }
@@ -1052,18 +1059,23 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 	codeLineNumbers,
 	userText = false,
 	streaming = false,
+	fadeFrom,
 }: MarkdownRendererProps) {
 	// A prompt's tags are shown as typed: the raw-HTML parser never loads for it.
 	const rawHtml = useLazyRehypeStep(RAW_HTML_STEP, userText ? "" : content);
 	const katex = useLazyRehypeStep(KATEX_STEP, content);
 	// A streaming tail changes every frame: its renders would only evict the
 	// cached history replies, so it builds outside the cache.
+	const fade = streaming ? fadeFrom : undefined;
 	const element = useMemo(
-		() => (streaming ? buildMarkdown : renderMarkdown)(content, userText, userText ? undefined : rawHtml, katex),
-		[content, userText, rawHtml, katex, streaming],
+		() =>
+			streaming
+				? buildMarkdown(content, userText, userText ? undefined : rawHtml, katex, fade)
+				: renderMarkdown(content, userText, userText ? undefined : rawHtml, katex),
+		[content, userText, rawHtml, katex, streaming, fade],
 	);
 	return (
-		<div className="markdown-body text-[1em] leading-[1.5]">
+		<div className="markdown-body text-[1em] leading-[1.5]" data-word-fade={fade === undefined ? undefined : ""}>
 			<MarkdownStreaming.Provider value={streaming}>
 				<CodeLineNumbersOverride.Provider value={codeLineNumbers}>{element}</CodeLineNumbersOverride.Provider>
 			</MarkdownStreaming.Provider>

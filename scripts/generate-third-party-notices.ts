@@ -282,6 +282,16 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 			"src/shared/markdown/chat-list-item-numbers.ts",
 		],
 	],
+	[
+		"src/renderer/lib/markdown-word-fade.tsx and the StreamingText fade window (streaming word fade)",
+		[
+			"src/renderer/src/components/comment-markdown/comment-markdown-word-fade.ts",
+			"src/renderer/src/components/comment-markdown/CommentMarkdownWords.tsx",
+			`${ORCA_NC}/markdown/use-native-chat-paced-text.ts`,
+			`${ORCA_NC}/markdown/native-chat-markdown.css`,
+			"src/shared/native-chat/transcript/row-content/native-chat-text-reveal.ts",
+		],
+	],
 ];
 
 const MIT_TEXT = [
