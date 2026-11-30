@@ -338,3 +338,53 @@ Coordinate with `momo/69-orca-notice-credits`: append separate blocks so the two
 6. **E6.** Method names (`disk.space*`, `disk.cleanup*`, `procs.workspaceFootprints`, `memory.series`,
    `pool.sleepWorkspace`) and where `space.json` lives (`<userData>/disk-care/`).
 7. **E7.** Bring B4–B6 of the perf plan into Wave 4 or keep them on their own track. Recommendation: own track, linked.
+
+---
+
+## 8. Decisions (1 Dec 2026) and Wave 1 as built
+
+### Decisions
+
+- **Engineering**: E1 status bar (one body, `resources/ResourcesPopover.tsx`, that a right-sidebar panel can mount
+  later), E2 Disk care's orchestration moves into the core in Wave 3, E3 `AgentAdapter::hibernate` for every backend
+  before Wave 2's Sleep workspace, E4 WSL through the guest (see the finding below), E5 in-memory ring only, E6 the
+  names and `<userData>/disk-care/space.json` as proposed, E7 perf-plan B4–B6 stay on their own track.
+- **Owner**:
+  - O1: Disk care's automatic worktree removal becomes **off by default** (Orca's way: removal rules off, one switch
+    turns them on with today's numbers, 14 days idle and landed); the regenerable build-output drop stays automatic.
+    An existing install moves to the new default without removing anything during the upgrade: a worktree that was
+    about to go under the old default simply stays. Lands with the policy and runner in Wave 3.
+  - O2: chat and transcript deletion stays **off**; when a person turns it on, deleted items go to a **30-day trash**,
+    never straight to permanent deletion. Wave 3.
+  - O3: a quiet hidden tab stops after **30 minutes** by default (Orca's default), changeable with Orca's choices
+    including Never; the 6-tab cap stays as the pressure-free backstop; `.omp/rules/control-tools.md` › Memory and idle
+    release is rewritten to match. Wave 3 (the idle-stop setting).
+  - O4: Preview Memory Saver **on at 4 hours** with all of Orca's protections. Wave 3.
+  - O5: destructive manual actions from the phone only behind the same confirms; automatic runs never start from a
+    phone. Wave 2 and 3.
+
+### Wave 1 as built (read only)
+
+- Core: `disk.spaceScan`, `disk.spaceSnapshot` (`disk/space.rs`), `disk.historyUsage` (`disk/history_usage.rs`),
+  `procs.workspaceFootprints` (`procs/workspaces.rs`), `memory.series` (`memory/series.rs`). Page channels
+  `resources:workspaces` and `resources:space` (core IPC table, port `procs.resourcesIpcPort`, web policy `workspace`,
+  agent risk `never`). Main: `src/main/resource-usage.ts`, `DiskCare.spaceTargets()`,
+  `SessionProcesses.liveMeta()`. UI: the status bar's Resources item and its popover (Memory and Storage tabs, its own
+  chunk loaded on the first open); `ResourcesView` and the popover draw the same `resources/ResourceRow.tsx`.
+- Differences from section 4, decided while building:
+  - **WSL has no guest core.** A WSL distribution runs bun scripts behind the hardened operation script
+    (`sidecar/wsl_transport/command.rs`), not momo-core, so "through the guest core" (E4) has nothing to go through
+    yet. A worktree under `\wsl$\…` or `\wsl.localhost\…` is measured by `wsl.exe --distribution <name> --exec
+    /usr/bin/du -k -a -d 1 -- <path>` (no shell, nothing interpolated, 120 s, 16 MiB), and only while that
+    distribution already runs (`wsl.exe --list --running --quiet`); a stopped one reads `unavailable` and is never
+    started. A guest core, if one comes, replaces this.
+  - `reclaimableBytes` is Orca's: what removing a linked worktree frees (its size; 0 for a main checkout or a plain
+    folder). The regenerable share needs git per worktree and arrives with Wave 2's evidence scan.
+  - No `disk.spaceCancel` and no progress event: a core request is already cancelled by its `cancel` frame, and the
+    page polls `resources:space` every 2 s while a measurement runs (one at a time, `ResourceUsageService`).
+  - The series gets a point on each `procs.workspaceFootprints` read (what the popover asks every 2 s while open, as
+    Orca's snapshot does), not from the 5 s memory watch: reading every process's environment every 5 s would add a
+    cost the watch avoids. Readings closer than 1 s keep one point; at most 512 keys.
+  - The phone has no status bar; in Wave 1 it keeps All sessions › Resources (now on the shared row). A phone view of
+    Storage waits for Wave 2's actions, which need its confirms anyway.
+  - Orca's sortable table is a list sorted by size under each project; the treemap and the three totals sit above it.
