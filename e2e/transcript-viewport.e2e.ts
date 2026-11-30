@@ -493,3 +493,36 @@ test("find opens a folded prompt on its match and scrolls a code block to one, s
 		await context.close();
 	}
 });
+
+test("find matches a character whose lower case is longer, and nothing in find can take the transcript down", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.evaluate(() => {
+			const store = window.__stores?.messages;
+			const state = store?.getState() as { messages: unknown[] } | undefined;
+			store?.setState({
+				messages: [
+					...(state?.messages ?? []),
+					{ role: "user", content: [{ type: "text", text: "İX and İstanbul" }], timestamp: Date.now() },
+				],
+			});
+		});
+		await frames(page, 6);
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const field = page.locator("[data-transcript-find] input").first();
+		await field.waitFor();
+		await field.fill("X");
+		await page.keyboard.press("Enter");
+		await page.waitForTimeout(600);
+		await expect(page.locator(".omp-transcript-scroll")).toBeVisible();
+		expect(await activeMatchShown(page)).toBe("shown");
+		await field.fill("i̇stanbul");
+		await page.waitForTimeout(400);
+		await expect(page.locator(".omp-transcript-scroll")).toBeVisible();
+	} finally {
+		await context.close();
+	}
+});

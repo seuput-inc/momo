@@ -61,3 +61,29 @@ describe("transcript find", () => {
 		expect(findScrollDelta({ top: 210, bottom: 230, left: 10, right: 50 }, view, bar)).toBe(0);
 	});
 });
+
+describe("matching any Unicode text (round 4 P1)", () => {
+	it("locates a match in the original text when lower-casing changes a character's length", () => {
+		// "İ" lower-cases to "i" plus a combining dot: two code units for one.
+		expect(countOccurrences("İX", "x")).toBe(1);
+		expect(matchSpans(["İX"], "x")).toEqual([{ start: [0, 1], end: [0, 2] }]);
+		expect(matchSpans(["aİb"], "İ")).toEqual([{ start: [0, 1], end: [0, 2] }]);
+	});
+
+	it("keeps surrogate pairs, combining marks and right-to-left text whole", () => {
+		expect(matchSpans(["😀Hello"], "hello")).toEqual([{ start: [0, 2], end: [0, 7] }]);
+		expect(matchSpans(["cafe\u0301"], "CAFE\u0301")).toEqual([{ start: [0, 0], end: [0, 5] }]);
+		expect(matchSpans(["caf\u00e9!"], "CAF\u00c9")).toEqual([{ start: [0, 0], end: [0, 4] }]);
+		expect(matchSpans(["שלום עולם"], "עולם")).toEqual([{ start: [0, 5], end: [0, 9] }]);
+	});
+
+	it("never yields an offset past the text, whatever the query", () => {
+		const texts = ["İİİ", "ẞß", "ǅ", "x".repeat(5000)];
+		for (const query of ["i", "İ", "ss", "ǆ", "x".repeat(4000), "̇"]) {
+			for (const span of matchSpans(texts, query)) {
+				expect(span.start[1]).toBeLessThanOrEqual(texts[span.start[0]]?.length ?? 0);
+				expect(span.end[1]).toBeLessThanOrEqual(texts[span.end[0]]?.length ?? 0);
+			}
+		}
+	});
+});

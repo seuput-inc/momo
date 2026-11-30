@@ -34,14 +34,44 @@ function messageFindText(message: AgentMessage): string {
 	return texts.join("\n");
 }
 
+/**
+ * `text` lower-cased one character at a time, with the offset in `text` of the character each folded code unit came
+ * from (and `text.length` after the last). Lower-casing can change a character's length ("İ" becomes "i" and a
+ * combining dot), so a match found in the folded text is located in the original by these offsets, never by its own.
+ */
+function fold(text: string): { folded: string; from: number[] } {
+	let folded = "";
+	const from: number[] = [];
+	for (let at = 0; at < text.length; ) {
+		const point = text.codePointAt(at) ?? 0;
+		const width = point > 0xffff ? 2 : 1;
+		const lower = text.slice(at, at + width).toLocaleLowerCase();
+		for (let unit = 0; unit < lower.length; unit++) from.push(at);
+		folded += lower;
+		at += width;
+	}
+	from.push(text.length);
+	return { folded, from };
+}
+
+/** Case-insensitive, non-overlapping matches of `query` in `text`, as [start, end) offsets of whole characters of `text`. */
+export function findMatches(text: string, query: string): [number, number][] {
+	const needle = fold(query).folded;
+	if (!needle) return [];
+	const { folded, from } = fold(text);
+	const matches: [number, number][] = [];
+	for (let at = folded.indexOf(needle); at !== -1; at = folded.indexOf(needle, at + needle.length)) {
+		// A match that ends inside a character's folded units takes the whole character.
+		let end = at + needle.length;
+		while (end < folded.length && from[end] === from[end - 1]) end++;
+		matches.push([from[at] ?? 0, from[end] ?? text.length]);
+	}
+	return matches;
+}
+
 /** Case-insensitive, non-overlapping occurrences of `query` in `text`. */
 export function countOccurrences(text: string, query: string): number {
-	if (!query) return 0;
-	const haystack = text.toLocaleLowerCase();
-	const needle = query.toLocaleLowerCase();
-	let count = 0;
-	for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) count++;
-	return count;
+	return findMatches(text, query).length;
 }
 
 /** Every occurrence of `query` in the rows, top to bottom, at most {@link FIND_MAX_HITS}. */
@@ -86,12 +116,7 @@ export function matchSpans(texts: readonly string[], query: string): TextSpan[] 
 		while (index > 0 && (starts[index] ?? 0) > at) index--;
 		return [index, at - (starts[index] ?? 0)];
 	};
-	const needle = query.toLocaleLowerCase();
-	const haystack = text.toLocaleLowerCase();
-	const spans: TextSpan[] = [];
-	for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length))
-		spans.push({ start: locate(at), end: locate(at + needle.length) });
-	return spans;
+	return findMatches(text, query).map(([start, end]) => ({ start: locate(start), end: locate(end) }));
 }
 
 /** DOM ranges of every occurrence of `query` inside the text a mounted row shows, in document order. */

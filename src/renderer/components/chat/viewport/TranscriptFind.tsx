@@ -7,7 +7,7 @@
  *
  * Enter steps down, Shift+Enter up, Escape closes and gives focus back to where it was.
  */
-import { type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Component, type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { lazyChunk, loadChunk } from "../../../lib/chunk-load";
 import type { Row } from "../chat-stream-utils";
 import type TranscriptFindBarComponent from "./TranscriptFindBar";
@@ -55,6 +55,20 @@ export interface TranscriptFindProps {
 	mountedKey: string;
 }
 
+/** A failure inside the Find bar closes the bar; it never takes the transcript down with it. */
+class FindBoundary extends Component<{ onError: (error: unknown) => void; children: ReactNode }, { failed: boolean }> {
+	state = { failed: false };
+	static getDerivedStateFromError() {
+		return { failed: true };
+	}
+	componentDidCatch(error: unknown) {
+		this.props.onError(error);
+	}
+	render() {
+		return this.state.failed ? null : this.props.children;
+	}
+}
+
 export function TranscriptFind(props: TranscriptFindProps) {
 	const { tabId, scrollerRef } = props;
 	const [open, setOpen] = useState(false);
@@ -81,9 +95,20 @@ export function TranscriptFind(props: TranscriptFindProps) {
 		else scrollerRef.current?.focus({ preventScroll: true });
 	}, [scrollerRef]);
 	const TranscriptFindBar = loadedFindBar ?? LazyFindBar;
+	const failed = useCallback(
+		(error: unknown) => {
+			console.warn("[find] the Find bar failed and was closed", error);
+			for (const name of ["omp-find", "omp-find-active"])
+				(globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights?.delete(name);
+			close();
+		},
+		[close],
+	);
 	return open ? (
-		<Suspense fallback={null}>
-			<TranscriptFindBar {...props} focusField={focusField} onClose={close} />
-		</Suspense>
+		<FindBoundary onError={failed}>
+			<Suspense fallback={null}>
+				<TranscriptFindBar {...props} focusField={focusField} onClose={close} />
+			</Suspense>
+		</FindBoundary>
 	) : null;
 }
