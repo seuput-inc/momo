@@ -487,6 +487,84 @@ pub async fn process_folders(scope: &Scope) -> Result<Option<Vec<String>>, Fault
 mod tests {
     use super::*;
 
+    const FOLDERS_ENV: &str = "MOMO_TEST_PROCESS_FOLDERS";
+
+    /// A process working in a folder named in Korean, with spaces or with emoji is found whatever the locale: an app
+    /// started from Finder has none, and `lsof` then writes such a name as `\xNN` escapes, which match no workspace,
+    /// so "a process is inside" would not hold. Run in a child of this test binary whose environment has no `LANG`
+    /// or `LC_*`.
+    #[cfg(unix)]
+    #[test]
+    fn finds_a_process_in_a_folder_with_a_non_ascii_name_without_a_locale() {
+        let root =
+            std::env::temp_dir().join(format!("momo-process-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut held = Vec::new();
+        let mut folders = Vec::new();
+        for name in ["작업 공간", "with space", "emoji 🚀 here"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let folder = folder.canonicalize().unwrap();
+            held.push(
+                std::process::Command::new("sleep")
+                    .arg("60")
+                    .current_dir(&folder)
+                    .spawn()
+                    .unwrap(),
+            );
+            folders.push(folder.to_string_lossy().into_owned());
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "disk::facts::tests::lists_the_folders_named_in_its_environment",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ]);
+        for (name, _) in std::env::vars_os() {
+            if name == "LANG" || name.to_string_lossy().starts_with("LC_") {
+                command.env_remove(name);
+            }
+        }
+        command.env(FOLDERS_ENV, folders.join("\n"));
+        let output = command.output().unwrap();
+        for mut child in held {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        std::fs::remove_dir_all(&root).ok();
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.status.success() && printed.contains("1 passed"),
+            "{printed}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "run by finds_a_process_in_a_folder_with_a_non_ascii_name_without_a_locale, without a locale"]
+    async fn lists_the_folders_named_in_its_environment() {
+        let wanted = std::env::var(FOLDERS_ENV).unwrap();
+        let listed = process_folders(&Scope::detached())
+            .await
+            .unwrap()
+            .expect("this system tells which folders processes work in");
+        for folder in wanted.split('\n') {
+            assert!(
+                listed.iter().any(|path| path == folder),
+                "{folder} is not among {} folders, e.g. {:?}",
+                listed.len(),
+                listed
+                    .iter()
+                    .filter(|path| path.contains("momo-process-folders"))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
     #[derive(serde::Deserialize)]
     struct Captured {
         status: String,
