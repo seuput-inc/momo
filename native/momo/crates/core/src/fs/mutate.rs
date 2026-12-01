@@ -303,16 +303,36 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 /// What a save replaced, by the identity its new bytes have (`dev:ino`, Windows `volume:index`) to the file's identity
 /// before. A save gives the file a new identity (the rename of its temp file); a move's undo that names the identity the
 /// file moved with walks these back from the entry it finds, so a file edited and saved after its move still goes back
-/// (F02's undo, F01's save). Keyed by the new identity, a live file's when it is recorded: the old identity is freed by
-/// the save and the system gives its number to the next new file, whose own save must not overwrite this record (the
-/// first shape of this map, keyed by the old identity, lost the chain that way on Linux). This process's only: after a
-/// restart such an undo is refused as `entry_changed`, never wrong.
-static SAVED_FROM: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(Default::default);
+/// (F02's undo, F01's save). This process's only: after a restart such an undo is refused as `entry_changed`.
+///
+/// The system gives a freed number to the next new file (at once on Linux), so a number alone is no file: keyed by the
+/// new identity, a live file's when it is recorded, no later save of a file that got the old number overwrites the
+/// record; and each record carries the birth time of both files, so a walk only follows it from the file it was made
+/// for, never from a new file that got a recorded number since.
+static SAVED_FROM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Saved>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// A save gave the file `old` the identity `new`.
-fn record_save(old: String, new: String) {
+/// One save's record in `SAVED_FROM`, under the new identity.
+struct Saved {
+    /// The new file's birth time (none where the filesystem keeps none).
+    born: Option<std::time::SystemTime>,
+    /// The identity the file had before, and that file's birth time.
+    from: String,
+    from_born: Option<std::time::SystemTime>,
+}
+
+/// A birth time that is known on both sides must be the same; an unknown one leaves the identity alone to decide.
+fn same_birth(a: Option<std::time::SystemTime>, b: Option<std::time::SystemTime>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a == b)
+}
+
+/// A save gave the file `from` (born `from_born`) the identity `new` (born `born`).
+fn record_save(
+    from: String,
+    from_born: Option<std::time::SystemTime>,
+    new: String,
+    born: Option<std::time::SystemTime>,
+) {
     let mut saved_from = SAVED_FROM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -320,27 +340,44 @@ fn record_save(old: String, new: String) {
         saved_from.clear();
     }
     // A record already under `new` is a stale one, of a file whose number the system has since reused: replaced.
-    if old == new {
+    if from == new {
         saved_from.remove(&new);
     } else {
-        saved_from.insert(new, old);
+        saved_from.insert(
+            new,
+            Saved {
+                born,
+                from,
+                from_born,
+            },
+        );
     }
 }
 
-/// The entry whose identity is `id` is the one a move answered as `expect`, itself or through the saves since.
-fn same_entry(id: &str, expect: &str) -> bool {
+/// The entry at `path`, whose identity is `id`, is the one a move answered as `expect`: itself, or the file the saves
+/// since gave new identities, each record followed only from the very file it was made for.
+fn same_entry(id: &str, path: &str, expect: &str) -> bool {
+    if id == expect {
+        return true;
+    }
+    let mut born = std::fs::symlink_metadata(path)
+        .and_then(|meta| meta.created())
+        .ok();
     let saved_from = SAVED_FROM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut at = id;
     // Bounded: a chain never loops, but a corrupt one must not hang.
     for _ in 0..1000 {
-        if at == expect {
-            return true;
-        }
         match saved_from.get(at) {
-            Some(before) => at = before,
-            None => return false,
+            Some(saved) if same_birth(saved.born, born) => {
+                if saved.from == expect {
+                    return true;
+                }
+                at = &saved.from;
+                born = saved.from_born;
+            }
+            _ => return false,
         }
     }
     false
@@ -559,7 +596,7 @@ fn write_file(
                 let after = saved.metadata().map_err(io("stat"))?;
                 (after, identity_of(&saved).map_err(io("stat"))?.0)
             };
-            record_save(old_id, new_id);
+            record_save(old_id, before.created().ok(), new_id, after.created().ok());
             Ok(disk::mtime_ms(&after))
         })(out);
         if written.is_err() {
@@ -645,7 +682,7 @@ fn move_into(
         let from =
             rustix::fs::statat(&from_dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| gone())?;
         let id = format!("{}:{}", from.st_dev, from.st_ino);
-        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
+        if expect.is_some_and(|expect| !same_entry(&id, source, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -730,7 +767,7 @@ fn move_into(
                 .map_err(|_| gone())?;
             identity(&entry, source)?
         };
-        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
+        if expect.is_some_and(|expect| !same_entry(&id, source, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -1465,6 +1502,41 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_with_a_recorded_number_is_not_the_moved_one() {
+        // A save elsewhere recorded new number N for an old file X and both were freed; the moved file got X and a new
+        // file at its place got N, and the undo followed the stale record from N to X and moved the new file back.
+        let (_dir, root) = project();
+        let real_root = disk::realpath(&root).unwrap();
+        let MovedTo { to, id, .. } = move_into(
+            &real_root,
+            &root,
+            at(&root, "a.txt").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+            None,
+        )
+        .unwrap();
+        std::fs::rename(&to, std::path::Path::new(&root).join("kept.txt")).unwrap();
+        std::fs::write(&to, "new").unwrap();
+        let (number, _) = identity_of(&std::fs::File::open(&to).unwrap()).unwrap();
+        let born = std::fs::metadata(&to).unwrap().created().ok();
+        // The record made for the file that had this number before: born before this one.
+        let earlier = born.map(|born| born - std::time::Duration::from_secs(60));
+        record_save(id.clone().unwrap(), None, number, earlier);
+        let refused = move_into(
+            &real_root,
+            &root,
+            Some(&to),
+            Some(&root),
+            id.as_deref(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "entry_changed");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+    }
+
+    #[test]
     fn a_saved_files_undo_survives_its_old_number_given_to_another_file_and_saved() {
         // The save frees the file's old identity and the system gives its number to the next new file (at once on
         // Linux). That file's own save overwrote the record the moved file's undo walked, and the undo was refused.
@@ -1482,7 +1554,7 @@ mod tests {
         let moved = PathBuf::from(&to);
         save(&moved, b"edited", read_of(&moved)).unwrap();
         // Another file got the freed number and was saved in its turn.
-        record_save(id.clone().unwrap(), "0:another".to_owned());
+        record_save(id.clone().unwrap(), None, "0:another".to_owned(), None);
         let MovedTo { to: back, .. } = move_into(
             &real_root,
             &root,
