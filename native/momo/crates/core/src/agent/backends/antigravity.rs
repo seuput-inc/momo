@@ -56,7 +56,8 @@ const AGY_STRICT_SETTINGS: &str = r#"{"toolPermission":"strict"}"#;
 /// So `Ask` and `ReadOnly` run under strict tool permission, where agy itself denies every action that needs
 /// approval, and the turn stops if agy's `init` does not report that policy
 /// ([`antigravity_required_permission_mode`]). `ReadOnly` adds `--mode plan`, which alone does not block writes:
-/// agy 1.5.20 still called `write_file` in plan mode. `AutoApprove` is `--mode auto` (agy warns and falls back
+/// agy 1.5.20 still called `write_file` in plan mode; with the strict policy added, real 1.5.20 turns had that
+/// `write_file` and a `run_command` denied and left the workspace unchanged. `AutoApprove` is `--mode auto` (agy warns and falls back
 /// to its default mode where Auto is unavailable; Momo shows that warning), `FullAccess` skips agy's permission
 /// prompts.
 pub const fn antigravity_approval_args(mode: ApprovalMode) -> &'static [&'static str] {
@@ -1934,7 +1935,10 @@ mod tests {
             match event {
                 AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
                 AgentEvent::TurnFinished { .. } => break,
-                AgentEvent::Error { code, message, .. } => {
+                // The Ask notice and agy's warnings are not failures.
+                AgentEvent::Error { code, message, .. }
+                    if !code.ends_with("_notice") && !code.ends_with("_warning") =>
+                {
                     panic!("agy turn failed: {code}: {message}")
                 }
                 _ => {}
