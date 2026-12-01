@@ -256,12 +256,20 @@ export function coreGh<T>(
 	params: object,
 	timeoutMs: number,
 	find: () => Promise<string | null> = () => resolveBin("gh"),
+	options: { glab?: boolean } = {},
 ): Promise<T> {
 	return heldRequest(
 		method,
 		async () => {
 			const bin = await find();
-			return { ...params, gh: bin ? await ghRunner(bin) : null, git: await gitRunner().catch(() => null) };
+			// A PR Center read of a GitLab checkout runs glab (core `forge/gitlab.rs`); none when it is not installed.
+			const glab = options.glab ? await resolveBin("glab") : null;
+			return {
+				...params,
+				gh: bin ? await ghRunner(bin) : null,
+				git: await gitRunner().catch(() => null),
+				...(options.glab ? { glab: glab ? await glabRunner(glab) : null } : {}),
+			};
 		},
 		timeoutMs,
 	);

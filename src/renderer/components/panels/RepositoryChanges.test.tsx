@@ -174,6 +174,87 @@ describe("RepositoryChanges", () => {
 		expect(document.querySelector('button[title="src/a.ts"]')).not.toBeNull();
 	});
 
+	it("tells a submodule's pointer move from files changed inside it, and opens both with their diffs", async () => {
+		const data: RpcGitChanges = {
+			isRepo: true,
+			root: "/work",
+			base: "main",
+			truncated: false,
+			files: [
+				{
+					path: "libs/lib",
+					status: ".M",
+					submodule: {
+						from: "aaaaaaa1111",
+						to: "bbbbbbb2222",
+						modified: false,
+						untracked: false,
+						initialized: true,
+					},
+				},
+				{
+					path: "other",
+					status: ".M",
+					submodule: { from: "ccccccc", to: "ccccccc", modified: true, untracked: true, initialized: true },
+				},
+				{
+					path: "vendor/gone",
+					status: "M.",
+					submodule: { from: "ddddddd", to: "eeeeeee", modified: false, untracked: false, initialized: false },
+				},
+			],
+		};
+		const command = vi.fn(async (request: { type: string }) =>
+			request.type === "get_git_submodule"
+				? {
+						success: true,
+						data: {
+							path: "libs/lib",
+							initialized: true,
+							from: "aaaaaaa1111",
+							to: "bbbbbbb2222",
+							pointer: [{ path: "b.txt", status: "D" }],
+							pointerUnavailable: false,
+							files: [{ path: "x.txt", status: " M" }],
+							truncated: false,
+						},
+					}
+				: { success: true, data: { path: "b.txt", kind: "text", truncated: false, diff: "@@ -1 +0,0 @@\n-b\n" } },
+		);
+		Object.assign(window, {
+			omp: {
+				rpc: { getGitChanges: vi.fn(async () => ({ success: true, data })), getGitDiff: vi.fn(), command },
+			},
+		});
+		await mount();
+		// The list marks each: the pointer's move, files changed inside, not checked out.
+		expect(document.querySelector("[data-submodule-pointer]")?.textContent).toBe("aaaaaaa→bbbbbbb");
+		expect(document.querySelector("[data-submodule-dirty]")?.textContent).toBe("Modified inside");
+		expect(document.querySelector("[data-submodule-uninitialized]")?.textContent).toBe("Not checked out");
+
+		await click(queryAll("button").find(button => button.getAttribute("aria-label") === "Show as a tree")!);
+		const row = document.querySelector('[data-tree-id="libs/lib"]') as unknown as TestElement;
+		const expand = (row as unknown as Element).querySelector('button[aria-label="Expand"]') as unknown as TestElement;
+		await click(expand);
+		await flush();
+		expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "get_git_submodule", path: "libs/lib" }));
+		expect(bodyText()).toContain("Pointer aaaaaaa → bbbbbbb");
+		expect(bodyText()).toContain("Changed inside the submodule (1)");
+
+		const inner = queryAll("[data-tree-id]").find(node => node.textContent?.includes("b.txt"))!;
+		await click(inner);
+		await flush();
+		expect(command).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				type: "get_git_submodule_diff",
+				submodule: "libs/lib",
+				path: "b.txt",
+				pointer: true,
+			}),
+		);
+		expect(document.querySelector(".omp-changes-preview")?.textContent).toContain("libs/lib/b.txt");
+	});
+
 	it("sizes both line-number gutters for the diff's longest number", async () => {
 		const getGitDiff = vi.fn(async (path: string) => ({
 			success: true,

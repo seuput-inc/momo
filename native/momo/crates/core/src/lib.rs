@@ -19,6 +19,7 @@ pub mod disk;
 pub mod draft_pictures;
 pub mod emulator;
 pub mod ext;
+mod forge;
 pub mod fs;
 pub mod gh;
 pub mod git;

@@ -6,7 +6,9 @@
  * needs, and its trim), the resolved stock omp launch environment, the checkout through the bridge, and
  * the timeouts. Failures map to typed codes: gh_missing / gh_unauthenticated / not_a_repo / no_github_remote /
  * pr_not_found / pr_create_failed / pr_checkout_failed / pr_draft_failed / pr_merge_failed / pr_review_failed /
- * pr_edit_failed.
+ * pr_edit_failed. A checkout whose `origin` is GitLab, Gitea, Bitbucket or Azure DevOps is read by the core's
+ * `forge/` (G01): the list, a PR's detail and one file's diff, with glab handed over for GitLab; its refusals are the
+ * `host_*` codes and `pr_host_unsupported` for what only GitHub does.
  */
 import type {
 	RpcPrComments,
@@ -81,12 +83,34 @@ const REFUSALS = new Set([
 	"gh_project_scope",
 	"project_unsupported",
 	"project_too_large",
+	// Another host's pull requests (core `forge/`): a sign-in it refused or is missing, an account it does not allow,
+	// a repository it does not have, its rate limit, no answer, or an action only GitHub takes.
+	"host_unauthenticated",
+	"host_forbidden",
+	"host_not_found",
+	"host_rate_limited",
+	"host_unreachable",
+	"host_busy",
+	"host_failed",
+	"pr_host_unsupported",
+	"glab_missing",
+	"glab_unauthenticated",
+	"gitlab_failed",
+	"gitlab_untrusted_host",
 ]);
 
-/** One gh request to the core (`timeoutMs`: see `coreGh`); its refusals keep their code. */
-export async function ghRequest<T>(method: string, params: object, timeoutMs: number): Promise<T> {
+/**
+ * One gh request to the core (`timeoutMs`: see `coreGh`); its refusals keep their code. `glab`: a PR Center read, which
+ * a GitLab checkout answers through glab.
+ */
+export async function ghRequest<T>(
+	method: string,
+	params: object,
+	timeoutMs: number,
+	options: { glab?: boolean } = {},
+): Promise<T> {
 	try {
-		return await coreGh<T>(method, params, timeoutMs);
+		return await coreGh<T>(method, params, timeoutMs, undefined, options);
 	} catch (error) {
 		if (error instanceof CoreError && REFUSALS.has(error.code))
 			throw new LocalCommandError(error.message, error.code);
@@ -97,7 +121,7 @@ export async function ghRequest<T>(method: string, params: object, timeoutMs: nu
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function prRepo(cwd: string): Promise<RpcPrRepo> {
-	return ghRequest("gh.prRepo", { cwd }, GITHUB_REPO_MS);
+	return ghRequest("gh.prRepo", { cwd }, GITHUB_REPO_MS, { glab: true });
 }
 
 /** `background`: an automatic re-read, held behind GitHub's rate limit and pace. */
@@ -111,16 +135,16 @@ export function prList(
 		background?: boolean;
 	},
 ): Promise<RpcPrListItem[]> {
-	return ghRequest("gh.prList", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS);
+	return ghRequest("gh.prList", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS, { glab: true });
 }
 
 export function prGet(cwd: string, input: { number: number; background?: boolean }): Promise<RpcPrDetail> {
-	return ghRequest("gh.prGet", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS);
+	return ghRequest("gh.prGet", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS, { glab: true });
 }
 
 /** One file's unified-diff slice (lazy per expand — the file index rides pr_get). */
 export function prDiff(cwd: string, input: { number: number; path: string }): Promise<{ diff: string }> {
-	return ghRequest("gh.prDiff", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS);
+	return ghRequest("gh.prDiff", { cwd, ...input }, GITHUB_REPO_MS + DEFAULT_TIMEOUT_MS, { glab: true });
 }
 
 /** The first title/body object, including an object inside malformed surrounding model prose. */

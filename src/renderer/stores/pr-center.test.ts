@@ -105,6 +105,27 @@ describe("pr-center store", () => {
 		expect(omp.rpc.prList).not.toHaveBeenCalled();
 	});
 
+	it("a checkout on another host lists every PR and opens all files one by one, never GitHub's combined read", async () => {
+		const omp = installMockOmp();
+		omp.rpc.prRepo.mockResolvedValue(ok({ ...REPO, repo: "team/app", provider: "bitbucket" }));
+		usePrCenterStore.setState({ listView: "mine", listFilter: { author: "zach" } });
+		await usePrCenterStore.getState().probe();
+		const state = usePrCenterStore.getState();
+		expect([state.listView, state.listFilter]).toEqual(["all", {}]);
+		expect(omp.rpc.prList).toHaveBeenLastCalledWith("open", 50, "all", false, {});
+		await usePrCenterStore.getState().select(42);
+		await usePrCenterStore.getState().expandAll();
+		expect(omp.rpc.prDiff).toHaveBeenCalledWith(42, "src/a.ts");
+		const ready = usePrCenterStore.getState().expandedFiles["src/a.ts"];
+		expect(ready && "diff" in ready && ready.diff).toContain("diff --git");
+		// The unavailable answer of another host names it and says why, with no gh card.
+		omp.rpc.prRepo.mockResolvedValue(
+			ok({ available: false, reason: "host_unauthenticated", provider: "gitea", detail: "set MOMO_GITEA_TOKEN" }),
+		);
+		await usePrCenterStore.getState().probe();
+		expect(usePrCenterStore.getState().repo).toMatchObject({ reason: "host_unauthenticated", provider: "gitea" });
+	});
+
 	it("select loads detail; toggleFile lazy-loads then removes the diff", async () => {
 		await usePrCenterStore.getState().probe();
 		await usePrCenterStore.getState().select(42);

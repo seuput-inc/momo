@@ -27,7 +27,8 @@ use crate::server::{Fault, Registry, Reply, Scope};
 use crate::trackers::{Service, admit};
 
 const MISSING: &str = "GitLab CLI (glab) is not installed";
-const TOKEN_VARIABLES: [&str; 3] = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+pub(crate) const TOKEN_VARIABLES: [&str; 3] =
+    ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
 const HOST_VARIABLES: [&str; 3] = ["GITLAB_HOST", "GITLAB_URI", "GL_HOST"];
 const SHORTEST_SECRET: usize = 8;
 const PER_PAGE: u32 = 30;
@@ -95,9 +96,9 @@ fn status_hosts(output: &str) -> Vec<String> {
 }
 
 /// `glab api -i`'s answer: its status, its headers (names in lowercase) and its body.
-struct ApiAnswer {
+pub(crate) struct ApiAnswer {
     headers: Vec<(String, String)>,
-    body: String,
+    pub(crate) body: String,
 }
 
 impl ApiAnswer {
@@ -187,7 +188,8 @@ fn classify(words: &str) -> &'static str {
     }
 }
 
-struct Glab {
+/// glab's runs for one request (also the PR Center's GitLab merge requests, `forge/gitlab.rs`).
+pub(crate) struct Glab {
     exec: Exec,
     cwd: String,
     secrets: Vec<String>,
@@ -196,7 +198,7 @@ struct Glab {
 }
 
 impl Glab {
-    fn new(runner: Runner, scope: Scope, cwd: String) -> Glab {
+    pub(crate) fn new(runner: Runner, scope: Scope, cwd: String) -> Glab {
         let exec = Exec::new(runner, scope, "glab");
         let secrets: Vec<String> = TOKEN_VARIABLES
             .iter()
@@ -251,7 +253,7 @@ impl Glab {
         Err(Fault::new(classify(&words), self.scrub(words)))
     }
 
-    async fn api(
+    pub(crate) async fn api(
         &self,
         host: &str,
         method: &str,
@@ -273,7 +275,7 @@ impl Glab {
     }
 
     /// The checkout's GitLab project (`glab repo view`), none outside one.
-    async fn checkout_project(&self) -> Option<String> {
+    pub(crate) async fn checkout_project(&self) -> Option<String> {
         let text = self.run(&["repo", "view", "-F", "json"], None).await.ok()?;
         let view: Value = serde_json::from_str(&text).ok()?;
         ["web_url", "http_url_to_repo"].iter().find_map(|key| {
@@ -356,7 +358,7 @@ impl Glab {
 }
 
 /// `projects/<url-encoded path>`.
-fn project_path(project: &str) -> (String, String) {
+pub(crate) fn project_path(project: &str) -> (String, String) {
     let (host, path) = project.split_once('/').unwrap_or((project, ""));
     (
         host.to_owned(),
@@ -389,7 +391,7 @@ fn merge_request(row: &Value) -> Value {
     })
 }
 
-fn parse_json(body: &str) -> Result<Value, Fault> {
+pub(crate) fn parse_json(body: &str) -> Result<Value, Fault> {
     let value: Value = serde_json::from_str(body)
         .map_err(|error| Fault::new("gitlab_failed", error.to_string()))?;
     // glab can exit 0 with an error object (Orca `glab-api-response.ts:47-61`).

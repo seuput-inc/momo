@@ -34,6 +34,7 @@ pub(crate) mod run;
 mod scm;
 pub(crate) mod seed;
 mod sparse;
+mod submodule;
 pub(crate) mod triggers;
 mod unlanded;
 pub(crate) mod worktree;
@@ -97,6 +98,27 @@ struct DiffParams {
     cwd: String,
     path: Value,
     /// The merge-base of the Changes panel's base range; none diffs against HEAD.
+    against: Option<String>,
+}
+
+/// A submodule of the checkout (`path`, relative to its root), the pointer measured from `against`'s tree or HEAD's.
+#[derive(Deserialize)]
+struct SubmoduleParams {
+    git: Runner,
+    cwd: String,
+    path: String,
+    against: Option<String>,
+}
+
+/// One file (`path`, inside the submodule) of a submodule's expansion; `pointer`: across the pointer move.
+#[derive(Deserialize)]
+struct SubmoduleDiffParams {
+    git: Runner,
+    cwd: String,
+    submodule: String,
+    path: Value,
+    #[serde(default)]
+    pointer: bool,
     against: Option<String>,
 }
 
@@ -649,6 +671,35 @@ pub fn register(registry: &mut Registry) {
             let At { git, cwd } = call.params()?;
             let git = Git::new(git, call.scope);
             Reply::json(&compare::compare(&git, &cwd).await?)
+        })
+    });
+    registry.add("git.submodule", |call| {
+        Box::pin(async move {
+            let SubmoduleParams {
+                git,
+                cwd,
+                path,
+                against,
+            } = call.params()?;
+            let git = Git::new(git, call.scope);
+            Reply::json(&submodule::expand(&git, &cwd, &path, against.as_deref()).await?)
+        })
+    });
+    registry.add("git.submoduleDiff", |call| {
+        Box::pin(async move {
+            let SubmoduleDiffParams {
+                git,
+                cwd,
+                submodule: folder,
+                path,
+                pointer,
+                against,
+            } = call.params()?;
+            let path = parse::relative_path(&path)?;
+            let git = Git::new(git, call.scope);
+            Reply::json(
+                &submodule::diff(&git, &cwd, &folder, path, pointer, against.as_deref()).await?,
+            )
         })
     });
     registry.add("git.nestedRepos", |call| {

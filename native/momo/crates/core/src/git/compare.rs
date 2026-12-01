@@ -123,13 +123,7 @@ pub async fn changes_since(git: &Git, cwd: &str, commit: &str) -> Result<Changes
     )?;
     let mut files: Vec<ChangedFile> = parse::landing_files(&names, &counts)
         .into_iter()
-        .map(|file| ChangedFile {
-            path: file.path,
-            old_path: file.old_path,
-            status: file.status,
-            added: file.added,
-            removed: file.removed,
-        })
+        .map(ChangedFile::from)
         .collect();
     files.extend(
         parse::untracked_v1(&status)
@@ -140,6 +134,7 @@ pub async fn changes_since(git: &Git, cwd: &str, commit: &str) -> Result<Changes
                 status: "??".into(),
                 added: None,
                 removed: None,
+                submodule: None,
             }),
     );
     let truncated = files.len() > MAX_FILES;

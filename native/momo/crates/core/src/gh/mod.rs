@@ -32,9 +32,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::forge::{self, Place, Remote};
 use crate::fs::disk;
 use crate::fs::error::{Codes, NodeError};
 use crate::fs::order::js_trim;
+use crate::git::read;
 use crate::git::run::Git;
 use crate::run::{Exec, Opts, Output, Runner};
 use crate::server::{Fault, Registry, Reply, Scope};
@@ -324,16 +326,19 @@ impl Gh {
     }
 }
 
-/// gh and git for one request: git finds the checkout root (`repoRoot`) and a draft's commits.
+/// gh and git for one request: git finds the checkout root (`repoRoot`) and a draft's commits; its environment (the
+/// login shell's) holds the other hosts' sign-ins (`forge/`).
 pub struct Tools {
     pub gh: Gh,
     git: Option<Git>,
+    env: forge::Env,
 }
 
 impl Tools {
     fn new(runners: Runners, scope: Scope) -> Tools {
         Tools {
             gh: Gh::paced(runners.gh, scope.clone(), runners.background),
+            env: forge::Env::of(runners.git.as_ref()),
             git: runners.git.map(|runner| Git::new(runner, scope)),
         }
     }
@@ -382,14 +387,137 @@ impl Drop for BodyFile {
 }
 
 /// How gh and git run, as main hands them over; none for a tool that is not installed. `background`: the request is
-/// not the person's own (`gate.rs`).
+/// not the person's own (`gate.rs`). `glab`: the PR Center's reads of a GitLab checkout (`forge/gitlab.rs`).
 #[derive(Deserialize)]
 struct Runners {
     gh: Option<Runner>,
     #[serde(default)]
     git: Option<Runner>,
     #[serde(default)]
+    glab: Option<Runner>,
+    #[serde(default)]
     background: bool,
+}
+
+/// One file's slice of a multi-file unified diff (`parsePrUnifiedDiff`), for the other hosts' diffs too.
+pub(crate) fn slice_file_diff(text: &str, path: &str) -> Option<String> {
+    pr::file_slice(text, path)
+}
+
+/// A PR number the page sent, when it is one.
+fn pr_number(number: Option<f64>) -> Option<u64> {
+    number
+        .filter(|number| {
+            number.fract() == 0.0 && *number >= 1.0 && *number < 9_007_199_254_740_992.0
+        })
+        .map(|number| number as u64)
+}
+
+fn to_value(value: impl Serialize) -> Result<serde_json::Value, Fault> {
+    serde_json::to_value(value).map_err(|error| Fault::new("internal", error.to_string()))
+}
+
+/// The checkout's root and its `origin` URL, none outside a repository or without an origin.
+async fn origin(tools: &Tools, cwd: &str) -> Result<Option<(String, String)>, Fault> {
+    let Ok(git) = tools.git() else {
+        return Ok(None);
+    };
+    let Some(root) = read::repo_root(git, cwd).await? else {
+        return Ok(None);
+    };
+    let output = git.raw(&root, &["remote", "get-url", "origin"]).await?;
+    if output.code != 0 {
+        return Ok(None);
+    }
+    let url = js_trim(&output.text()).to_owned();
+    Ok((!url.is_empty()).then_some((root, url)))
+}
+
+/// What a host no name gives away is: gh reads it (GitHub Enterprise Server: `None`), else glab finds its project, else
+/// it answers as a Gitea. `Ok(None)` after gh's own failure other than "no GitHub remote" or "signed out": gh answers.
+async fn probe(
+    tools: &Tools,
+    cwd: &str,
+    root: &str,
+    gitea: Option<Remote>,
+    glab: Option<Runner>,
+    scope: &Scope,
+) -> Result<Option<Option<Remote>>, Fault> {
+    if tools.gh.require().is_ok() {
+        match pr::repo(tools, cwd).await {
+            Ok(_) => return Ok(Some(None)),
+            Err(fault) if fault == Fault::cancelled() => return Err(fault),
+            Err(fault)
+                if matches!(
+                    fault.code.as_ref(),
+                    "no_github_remote" | "gh_unauthenticated"
+                ) => {}
+            Err(_) => return Ok(None),
+        }
+    }
+    if let Some(project) = forge::glab_project(glab, scope.clone(), root).await {
+        return Ok(Some(Some(project)));
+    }
+    if let Some(gitea) = gitea
+        && forge::is_gitea(&gitea, &tools.env).await
+    {
+        return Ok(Some(Some(gitea)));
+    }
+    Ok(Some(None))
+}
+
+/// The repository a PR Center read reaches when it is not on GitHub; none sends it down gh's path. `fresh`: the probe
+/// of a host no name gives away runs again (the page's Recheck).
+async fn forge_repo(
+    tools: &Tools,
+    cwd: &str,
+    glab: Option<Runner>,
+    scope: &Scope,
+    fresh: bool,
+) -> Result<Option<forge::Repo>, Fault> {
+    let Some((root, url)) = origin(tools, cwd).await? else {
+        return Ok(None);
+    };
+    let remote = match forge::classify(&url, &tools.env) {
+        Place::Github => return Ok(None),
+        Place::Known(remote) => remote,
+        Place::Unknown { gitea, .. } => {
+            let known = if fresh { None } else { forge::probed(&url) };
+            let found = match known {
+                Some(found) => found,
+                None => match probe(tools, cwd, &root, gitea, glab.clone(), scope).await? {
+                    Some(found) => {
+                        forge::remember(&url, found.clone());
+                        found
+                    }
+                    None => None,
+                },
+            };
+            match found {
+                Some(remote) => remote,
+                None => return Ok(None),
+            }
+        }
+    };
+    Ok(Some(
+        forge::Repo::new(remote, &tools.env, glab, scope.clone(), &root).await,
+    ))
+}
+
+/// A PR Center action GitHub alone takes: refused for a checkout whose `origin` is another host, so a read from one
+/// host is never acted on at another.
+async fn github_only(tools: &Tools, cwd: &str) -> Result<(), Fault> {
+    let Some((_, url)) = origin(tools, cwd).await? else {
+        return Ok(());
+    };
+    match forge::classify(&url, &tools.env) {
+        Place::Known(remote) => Err(forge::unsupported(&remote)),
+        Place::Unknown { .. } => match forge::probed(&url) {
+            Some(Some(remote)) => Err(forge::unsupported(&remote)),
+            _ => Ok(()),
+        },
+        Place::Github => Ok(()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -573,15 +701,23 @@ pub fn register(registry: &mut Registry) {
         Box::pin(async move {
             let At { runners, cwd } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::repo(&tools, &cwd).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::repo(&tools, &cwd).await,
+                Err(fault) => Err(fault),
+            };
             tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
         })
     });
     registry.add("gh.prRepo", |call| {
         Box::pin(async move {
             let At { runners, cwd } = call.params()?;
+            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::availability(&tools, &cwd).await;
+            let outcome = match forge_repo(&tools, &cwd, glab, &scope, true).await {
+                Ok(Some(repo)) => repo.availability().await,
+                Ok(None) => pr::availability(&tools, &cwd).await.and_then(to_value),
+                Err(fault) => Err(fault),
+            };
             tools.gh.answer(outcome.and_then(|repo| Reply::json(&repo)))
         })
     });
@@ -595,8 +731,24 @@ pub fn register(registry: &mut Registry) {
                 view,
                 filter,
             } = call.params()?;
+            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::list(&tools, &cwd, state.as_deref(), limit, view, &filter).await;
+            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+                Ok(Some(_)) if !matches!(view, pr::View::All) || filter.narrows_past_draft() => {
+                    Err(Fault::new(
+                        "pr_host_unsupported",
+                        "This host's list has no review, mine, author, label or assignee filter",
+                    ))
+                }
+                Ok(Some(repo)) => {
+                    let state = forge::ListState::of(state.as_deref());
+                    repo.list(state, limit, filter.draft_only()).await
+                }
+                Ok(None) => pr::list(&tools, &cwd, state.as_deref(), limit, view, &filter)
+                    .await
+                    .and_then(to_value),
+                Err(fault) => Err(fault),
+            };
             tools.gh.answer(outcome.and_then(|rows| Reply::json(&rows)))
         })
     });
@@ -607,8 +759,16 @@ pub fn register(registry: &mut Registry) {
                 cwd,
                 number,
             } = call.params()?;
+            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::detail(&tools, &cwd, number).await;
+            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+                Ok(Some(repo)) => match pr_number(number) {
+                    Some(number) => repo.detail(number).await,
+                    None => Err(Fault::new("pr_not_found", "Invalid PR number")),
+                },
+                Ok(None) => pr::detail(&tools, &cwd, number).await.and_then(to_value),
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|detail| Reply::json(&detail)))
@@ -622,8 +782,18 @@ pub fn register(registry: &mut Registry) {
                 number,
                 path,
             } = call.params()?;
+            let (glab, scope) = (runners.glab.clone(), call.scope.clone());
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::diff(&tools, &cwd, number, &path).await;
+            let outcome = match forge_repo(&tools, &cwd, glab, &scope, false).await {
+                Ok(Some(repo)) => match pr_number(number) {
+                    Some(number) => repo.diff(number, &path).await,
+                    None => Err(Fault::new("pr_not_found", "Invalid PR number")),
+                },
+                Ok(None) => pr::diff(&tools, &cwd, number, &path)
+                    .await
+                    .and_then(to_value),
+                Err(fault) => Err(fault),
+            };
             tools.gh.answer(outcome.and_then(|diff| Reply::json(&diff)))
         })
     });
@@ -637,7 +807,10 @@ pub fn register(registry: &mut Registry) {
                 timeout_ms,
             } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::create(&tools, &cwd, &input, timeout_ms).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::create(&tools, &cwd, &input, timeout_ms).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|created| Reply::json(&created)))
@@ -654,7 +827,10 @@ pub fn register(registry: &mut Registry) {
                 timeout_ms,
             } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::merge(&tools, &cwd, number, method, delete_branch, timeout_ms).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|merged| Reply::json(&merged)))
@@ -670,7 +846,10 @@ pub fn register(registry: &mut Registry) {
                 body,
             } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::review(&tools, &cwd, number, event, &body).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::review(&tools, &cwd, number, event, &body).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
@@ -685,7 +864,10 @@ pub fn register(registry: &mut Registry) {
                 body,
             } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::comment(&tools, &cwd, number, &body).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::comment(&tools, &cwd, number, &body).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|submitted| Reply::json(&submitted)))
@@ -699,7 +881,10 @@ pub fn register(registry: &mut Registry) {
                 number,
             } = call.params()?;
             let tools = Tools::new(runners, call.scope);
-            let outcome = pr::comments(&tools, &cwd, number).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::comments(&tools, &cwd, number).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|comments| Reply::json(&comments)))
@@ -721,7 +906,10 @@ pub fn register(registry: &mut Registry) {
                 body: body.as_deref(),
                 base: base.as_deref(),
             };
-            let outcome = pr::edit(&tools, &cwd, number, edit).await;
+            let outcome = match github_only(&tools, &cwd).await {
+                Ok(()) => pr::edit(&tools, &cwd, number, edit).await,
+                Err(fault) => Err(fault),
+            };
             tools
                 .gh
                 .answer(outcome.and_then(|edited| Reply::json(&edited)))

@@ -76,6 +76,9 @@ interface PrCenterStore {
 
 const NO_SCOPE: FocusedScope = { device: undefined, cwd: "" };
 
+/** A repository on another host than GitHub (core `forge/`): no review or mine view, no filters past drafts, no combined diff read. */
+export const onGithub = (repo: RpcPrRepo | null) => !repo?.available || !repo.provider || repo.provider === "github";
+
 /** The snapshot keys of one repository (the folder names it); a diff or a log is only remembered in memory. */
 const repoKey = (scope: FocusedScope) => `pr:repo:${scope.cwd}`;
 /** A filter adds its part to a list's key; no filter adds none, so the plain lists keep their keys. */
@@ -285,6 +288,15 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 			}
 			const repo = response.data as RpcPrRepo;
 			set({ repo });
+			// Another host lists every pull request (core `forge/` refuses the views and filters only GitHub has).
+			if (!onGithub(repo) && (get().listView !== "all" || Object.values(get().listFilter).some(Boolean))) {
+				const { listState } = get();
+				set({
+					listView: "all",
+					listFilter: {},
+					list: lastRead<RpcPrListItem[]>(scope.device, listKey(scope, listState, "all", {})) ?? [],
+				});
+			}
 			if (repo.available) rememberRead(scope.device, repoKey(scope), repo);
 			if (repo.available) await get().refresh();
 		} catch (error) {
@@ -401,8 +413,15 @@ export const usePrCenterStore = create<PrCenterStore>()((set, get) => ({
 	},
 
 	expandAll: async () => {
-		const { selected: number, detail, scope } = get();
+		const { selected: number, detail, scope, repo } = get();
 		if (number === null || !detail) return;
+		// Another host has no combined read here: each file opens as its own.
+		if (!onGithub(repo)) {
+			await Promise.all(
+				detail.files.filter(file => !get().expandedFiles[file.path]).map(file => get().toggleFile(file.path)),
+			);
+			return;
+		}
 		set(state => ({
 			expandedFiles: Object.fromEntries(
 				detail.files.map(file => [file.path, state.expandedFiles[file.path] ?? { phase: "loading" as const }]),

@@ -54,9 +54,13 @@ pub(crate) enum Service {
     Jira = 1,
     /// glab's runs (`glab/`).
     Gitlab = 2,
+    /// The PR Center's other hosts (`forge/`).
+    Gitea = 3,
+    Bitbucket = 4,
+    Azure = 5,
 }
 
-static SLOTS: LazyLock<[Semaphore; 3]> =
+static SLOTS: LazyLock<[Semaphore; 6]> =
     LazyLock::new(|| std::array::from_fn(|_| Semaphore::new(CONCURRENT)));
 
 /// Account → the epoch ms its 429 pause ends.
@@ -279,7 +283,7 @@ pub(crate) async fn send(ctx: &Ctx, call: Exchange<'_>) -> Result<Answer, Fault>
 }
 
 /// The app's proxy (`proxy.rs`), picked once a minute per preference.
-async fn proxy(pref: &Value) -> Option<String> {
+pub(crate) async fn proxy(pref: &Value) -> Option<String> {
     let key = pref.to_string();
     if let Some((at, when, url)) = PROXY
         .lock()

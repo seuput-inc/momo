@@ -168,6 +168,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"get_git_blame",
 	"get_git_compare",
 	"get_git_diff",
+	"get_git_submodule",
+	"get_git_submodule_diff",
 	"get_git_fingerprint",
 	"get_git_image",
 	"get_git_unlanded",

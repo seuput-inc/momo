@@ -3,7 +3,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StepStalledError } from "../../serial-chain";
-import { getGitChanges, getGitFingerprint, getGitStatus } from "./changes";
+import {
+	getGitChanges,
+	getGitDiff,
+	getGitFingerprint,
+	getGitStatus,
+	getGitSubmodule,
+	getGitSubmoduleDiff,
+} from "./changes";
 import { REPO_LOCK_HOLD_MS, withRepoLock } from "./exec";
 import { gitSync, initRepo } from "./test-repos";
 
@@ -38,6 +45,59 @@ describe("checkout numstat", () => {
 		expect(files).toEqual([
 			expect.objectContaining({ path: "new name.txt", oldPath: "old name.txt", added: 1, removed: 0 }),
 		]);
+	});
+});
+
+describe("submodules in the changes (core git/submodule.rs)", () => {
+	it("tells a moved pointer from dirty files inside, and reads each one's files and diffs", async () => {
+		const lib = await fs.mkdtemp(path.join(os.tmpdir(), "omp-change-sub-"));
+		try {
+			await initRepo(lib);
+			await fs.writeFile(path.join(lib, "b.txt"), "b\n");
+			gitSync(lib, "add", ".");
+			gitSync(lib, "commit", "-qm", "two");
+			const [older, newer] = [gitSync(lib, "rev-parse", "HEAD~1"), gitSync(lib, "rev-parse", "HEAD")];
+			const url = lib.replaceAll("\\", "/");
+			gitSync(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "libs/lib");
+			gitSync(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "other");
+			gitSync(root, "commit", "-qm", "subs");
+			gitSync(path.join(root, "libs", "lib"), "checkout", "-q", older);
+			await fs.writeFile(path.join(root, "other", "README.md"), "edited\n");
+
+			const { files } = await getGitChanges(root);
+			expect(files).toEqual([
+				expect.objectContaining({
+					path: "libs/lib",
+					submodule: { from: newer, to: older, modified: false, untracked: false, initialized: true },
+				}),
+				expect.objectContaining({
+					path: "other",
+					submodule: { from: newer, to: newer, modified: true, untracked: false, initialized: true },
+				}),
+			]);
+			// A page on Windows may spell the path with `\`.
+			const moved = await getGitSubmodule(root, "libs\\lib");
+			expect(moved).toMatchObject({
+				path: "libs/lib",
+				from: newer,
+				to: older,
+				files: [],
+				pointerUnavailable: false,
+			});
+			expect(moved.pointer).toEqual([expect.objectContaining({ path: "b.txt", status: "D" })]);
+			const dirty = await getGitSubmodule(root, "other");
+			expect(dirty.pointer).toEqual([]);
+			expect(dirty.files).toEqual([expect.objectContaining({ path: "README.md" })]);
+			const range = await getGitSubmoduleDiff(root, { submodule: "libs/lib", path: "b.txt", pointer: true });
+			expect(range.diff).toContain("-b");
+			const edited = await getGitSubmoduleDiff(root, { submodule: "other", path: "README.md", pointer: false });
+			expect(edited.diff).toContain("+edited");
+			const pointer = await getGitDiff(root, "libs/lib");
+			expect(pointer.diff).toContain(`+Subproject commit ${older}`);
+			await expect(getGitSubmodule(root, "../escape")).rejects.toThrow(/Invalid submodule path/);
+		} finally {
+			await fs.rm(lib, { recursive: true, force: true });
+		}
 	});
 });
 

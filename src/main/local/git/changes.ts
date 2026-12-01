@@ -10,6 +10,7 @@ import type {
 	RpcGitFingerprint,
 	RpcGitImage,
 	RpcGitStatus,
+	RpcGitSubmodule,
 } from "../../../shared/rpc-types";
 import { LocalCommandError } from "../types";
 import { coreGit, coreGitAnswer } from "./exec";
@@ -75,4 +76,31 @@ export function getGitCompare(cwd: string): Promise<RpcGitCompare | null> {
  */
 export function getGitDiff(cwd: string, filePath: string, against?: string): Promise<RpcGitDiff> {
 	return coreGit("git.diff", { cwd, path: filePath, ...(against ? { against } : {}) }, 5);
+}
+
+/**
+ * A changed submodule opened in the Changes panel (core `git/submodule.rs`): its pointer's two ends, the files the move
+ * changes and its own uncommitted ones. `against`: the base range's merge-base; else the pointer starts at HEAD's.
+ */
+export function getGitSubmodule(cwd: string, submodule: string, against?: string): Promise<RpcGitSubmodule> {
+	// The root, two gitlink reads, the submodule's root and HEAD, two commit checks, the range, its own changes.
+	return coreGit("git.submodule", { cwd, path: submodule, ...(against ? { against } : {}) }, 12);
+}
+
+/** One file of a submodule's expansion: across its pointer move (`pointer`), else against the submodule's HEAD. */
+export function getGitSubmoduleDiff(
+	cwd: string,
+	input: { submodule: string; path: string; pointer: boolean; against?: string },
+): Promise<RpcGitDiff> {
+	return coreGit(
+		"git.submoduleDiff",
+		{
+			cwd,
+			submodule: input.submodule,
+			path: input.path,
+			pointer: input.pointer,
+			...(input.against ? { against: input.against } : {}),
+		},
+		12,
+	);
 }

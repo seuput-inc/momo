@@ -52,6 +52,7 @@ import { NestedRepositories } from "./scm/NestedRepositories";
 import { changeStarts, parseRepositoryDiff } from "./scm/repository-diff";
 import { type ChangeScope, ScopeBar } from "./scm/ScopeBar";
 import { SourceControlBar } from "./scm/SourceControlBar";
+import { parseSubmoduleKey, SubmoduleBadges, selectionLabel } from "./scm/submodules";
 import { useScmAction } from "./scm/use-scm-action";
 import { EDITABLE_KINDS, FileEditor } from "./viewers/FileEditor";
 import { FileIcon } from "./viewers/FileViewer";
@@ -169,7 +170,9 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 				rememberRead(device, changesKey, data);
 				const listed = read !== undefined ? (read?.files ?? []) : data.files;
 				if (read !== undefined) setCompare(read);
-				setSelected(previous => (listed.some(file => file.path === previous) ? previous : ""));
+				// A file inside a submodule stays selected while its submodule is still listed.
+				const kept = (previous: string) => parseSubmoduleKey(previous)?.submodule ?? previous;
+				setSelected(previous => (listed.some(file => file.path === kept(previous)) ? previous : ""));
 			})
 			.catch(cause => {
 				if (active) setError(errorDetail(cause));
@@ -234,8 +237,19 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 		previewFor.current = selected ? { rpc, path: selected } : null;
 		if (!selected) return;
 		setError(null);
+		const inner = parseSubmoduleKey(selected);
 		void Promise.resolve()
-			.then(() => rpc.getGitDiff(selected, against))
+			.then(() =>
+				inner
+					? rpc.command({
+							type: "get_git_submodule_diff",
+							submodule: inner.submodule,
+							path: inner.path,
+							pointer: inner.pointer,
+							...(against ? { against } : {}),
+						})
+					: rpc.getGitDiff(selected, against),
+			)
 			.then(response => {
 				if (!active) return;
 				if (!response.success) throw new Error(response.error ?? t("rpc.failed"));
@@ -273,7 +287,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 		removed: lines.filter(line => line.type === "remove").length,
 	};
 	const root = (scope === "base" ? compare?.root : changes?.root) ?? changes?.root ?? null;
-	const kind = selected ? viewerKind(selected) : null;
+	// A file inside a submodule is read, never edited or drawn as a picture from the parent's root.
+	const kind = selected && !parseSubmoduleKey(selected) ? viewerKind(selected) : null;
 	const canEdit =
 		preview?.kind === "text" &&
 		kind !== null &&
@@ -496,8 +511,11 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 						{layout === "tree" ? (
 							<ChangeTree
 								files={files}
+								against={against}
 								onMenu={editable ? (anchor, file) => setMenu({ anchor, file }) : undefined}
 								onSelect={setSelected}
+								refresh={refresh}
+								rpc={rpc}
 								selected={selected}
 								statusOf={statusName}
 							/>
@@ -540,12 +558,24 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 												<ListRow
 													className="min-w-0 flex-1"
 													leading={
-														<FileIcon
-															path={file.path}
-															className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
-														/>
+														file.submodule ? (
+															<FolderGit2
+																aria-hidden
+																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
+															/>
+														) : (
+															<FileIcon
+																path={file.path}
+																className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)"
+															/>
+														)
 													}
-													meta={<ChangeCounts added={file.added} removed={file.removed} />}
+													meta={
+														<>
+															{file.submodule && <SubmoduleBadges mark={file.submodule} />}
+															<ChangeCounts added={file.added} removed={file.removed} />
+														</>
+													}
 													onClick={() => setSelected(file.path)}
 													secondary={
 														slash >= 0 && (
@@ -606,8 +636,8 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 									onClick={() => setSelected("")}
 									size="sm"
 								/>
-								<span className="min-w-0 flex-1 truncate text-sc-sm" title={selected}>
-									{selected}
+								<span className="min-w-0 flex-1 truncate text-sc-sm" title={selectionLabel(selected)}>
+									{selectionLabel(selected)}
 								</span>
 								<ChangeCounts
 									added={current?.added ?? (preview?.kind === "text" ? previewCounts.added : undefined)}
@@ -684,7 +714,7 @@ export function RepositoryChanges({ sourceSelector, repo }: { sourceSelector?: R
 									jump={jump ?? undefined}
 									lines={lines}
 									notes={notesOwner ? { owner: notesOwner } : undefined}
-									path={selected}
+									path={selectionLabel(selected)}
 									scroller={previewScroller}
 								/>
 							) : preview && kind === "image" && root ? (

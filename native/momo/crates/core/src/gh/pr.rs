@@ -193,6 +193,19 @@ pub struct Filter {
     draft: bool,
 }
 
+impl Filter {
+    /// An author, label or assignee filter: the other hosts' lists take the draft filter alone.
+    pub fn narrows_past_draft(&self) -> bool {
+        [&self.author, &self.label, &self.assignee]
+            .iter()
+            .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
+    }
+
+    pub fn draft_only(&self) -> bool {
+        self.draft
+    }
+}
+
 pub async fn list(
     tools: &Tools,
     cwd: &str,
@@ -310,8 +323,48 @@ pub struct Check {
 /// `rollupChecks`: a check run as it is; a commit status (Jenkins, Prow, a deploy hook) has only a `state`, and
 /// SUCCESS, FAILURE and ERROR are finished with that conclusion while PENDING and EXPECTED still wait. A check run's
 /// `detailsUrl` (an Actions job's page, `…/actions/runs/<run>/job/<job>`) or a status's `targetUrl` rides along, so the
-/// PR Center opens its log and reruns its run (Orca `check-detail-field-mapping.ts`).
+/// PR Center opens its log and reruns its run (Orca `check-detail-field-mapping.ts`). A job re-run inside the same
+/// Actions run reports again under its name with a new job page: only its newest attempt is kept, so a retried job
+/// never counts twice (gh's own `pr checks` drops the older ones the same way).
 fn rollup_checks(rollup: &[Value]) -> Vec<Check> {
+    let mut kept: Vec<Check> = Vec::new();
+    for check in every_check(rollup) {
+        let attempt = |check: &Check| {
+            let run = check
+                .url
+                .as_ref()?
+                .as_str()?
+                .split("/actions/runs/")
+                .nth(1)?
+                .split('/')
+                .next()?
+                .to_owned();
+            Some((run, check.workflow.clone(), check.name.clone()))
+        };
+        let started = |check: &Check| {
+            check
+                .started_at
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        if let Some(key) = attempt(&check)
+            && let Some(at) = kept
+                .iter()
+                .position(|seen| attempt(seen).as_ref() == Some(&key))
+        {
+            if started(&check) >= started(&kept[at]) {
+                kept[at] = check;
+            }
+            continue;
+        }
+        kept.push(check);
+    }
+    kept
+}
+
+fn every_check(rollup: &[Value]) -> Vec<Check> {
     rollup
         .iter()
         .map(|check| {
@@ -576,6 +629,14 @@ pub async fn all_diffs(
         .into_iter()
         .map(|file| (file.path, text[file.start..file.end].to_owned()))
         .collect())
+}
+
+/// One file's slice of a unified multi-file diff, by the path the page names it.
+pub(super) fn file_slice(text: &str, path: &str) -> Option<String> {
+    unified_diff_files(text)
+        .into_iter()
+        .find(|file| file.path == path)
+        .map(|file| text[file.start..file.end].to_owned())
 }
 
 /// One file of a unified multi-file diff: the path the page names it by and its byte range.
@@ -1227,6 +1288,28 @@ mod tests {
                 { "name": "deploy", "status": "PENDING", "conclusion": null, "url": "https://ci.test/1" },
             ])
         );
+        // A job re-run in the same Actions run: its newest attempt alone, so it fails or passes once.
+        let retried = json!([
+            { "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "workflowName": "ci",
+              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/9", "startedAt": "2026-01-01T00:00:00Z" },
+            { "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "workflowName": "ci",
+              "detailsUrl": "https://github.com/o/r/actions/runs/5/job/12", "startedAt": "2026-01-01T00:05:00Z" },
+            { "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "workflowName": "ci",
+              "detailsUrl": "https://github.com/o/r/actions/runs/6/job/13", "startedAt": "2026-01-01T00:06:00Z" },
+        ]);
+        let rows = retried.as_array().unwrap();
+        let kept = serde_json::to_value(rollup_checks(rows)).unwrap();
+        assert_eq!(
+            kept[0]["url"],
+            "https://github.com/o/r/actions/runs/5/job/12"
+        );
+        assert_eq!(
+            kept.as_array().unwrap().len(),
+            2,
+            "another run (a push and a PR) stays its own"
+        );
+        let counts = serde_json::to_value(rollup_counts(rows)).unwrap();
+        assert_eq!(counts, json!({ "success": 1, "failure": 1, "pending": 0 }));
         assert_eq!(
             names(
                 &json!({ "reviewRequests": [{ "login": "a" }, { "slug": "team" }, {}] }),

@@ -555,6 +555,18 @@ export type RpcCommand =
 	// The repositories inside the tab's folder when it is no repository itself (core git/nested.rs). The Changes panel's
 	// commands then name one with `repo` (its folder relative to the tab's), which main checks is a checkout inside it.
 	| { id?: string; type: "get_nested_repos" }
+	// A changed submodule opened in the Changes panel (core git/submodule.rs): the files its pointer move changes and
+	// its own uncommitted ones; `path` relative to the checkout's root, the pointer measured from `against` or HEAD.
+	| { id?: string; type: "get_git_submodule"; path: string; against?: string }
+	// One file of that expansion: across the pointer move (`pointer`), else against the submodule's HEAD.
+	| {
+			id?: string;
+			type: "get_git_submodule_diff";
+			submodule: string;
+			path: string;
+			pointer?: boolean;
+			against?: string;
+	  }
 	// Pins the repository's base (`momo.baseRef` in its config); null goes back to the automatic one.
 	| { id?: string; type: "git_set_base"; base: string | null }
 	| {
@@ -1261,11 +1273,31 @@ export interface RpcGitFingerprint {
 }
 
 /** Net changes from the current HEAD to this checkout, including untracked files. */
+/**
+ * A changed path that is a submodule: `from` the commit the base records, `to` the one checked out (else the index's);
+ * a moved pointer is `from !== to`, apart from tracked (`modified`) or untracked files changed inside it.
+ */
+export interface RpcGitSubmoduleMark {
+	from: string | null;
+	to: string | null;
+	modified: boolean;
+	untracked: boolean;
+	/** Checked out; an uninitialized submodule has no files to list. */
+	initialized: boolean;
+}
+
 export interface RpcGitChanges {
 	isRepo: boolean;
 	root: string | null;
 	base: string | null;
-	files: { path: string; oldPath?: string; status: string; added?: number; removed?: number }[];
+	files: {
+		path: string;
+		oldPath?: string;
+		status: string;
+		added?: number;
+		removed?: number;
+		submodule?: RpcGitSubmoduleMark;
+	}[];
 	truncated: boolean;
 	/** Branch, upstream and in-progress operation of the checkout, for the source-control header. */
 	head?: RpcGitHead;
@@ -1291,6 +1323,22 @@ export interface RpcGitCompare extends RpcGitChanges {
 /** `get_git_image`: the before side of a changed picture as a data URL; null when that commit holds no such picture. */
 export interface RpcGitImage {
 	before: string | null;
+}
+
+/** `get_git_submodule`: a changed submodule's pointer move and its own uncommitted files. */
+export interface RpcGitSubmodule {
+	/** `/`-separated, relative to the checkout's root. */
+	path: string;
+	initialized: boolean;
+	from: string | null;
+	to: string | null;
+	/** The files the pointer move changes (`from..to` inside the submodule). */
+	pointer: RpcGitChanges["files"];
+	/** The pointer names a commit the submodule does not have (not fetched, or not checked out). */
+	pointerUnavailable: boolean;
+	/** Uncommitted changes inside the submodule. */
+	files: RpcGitChanges["files"];
+	truncated: boolean;
 }
 
 /** `get_nested_repos`: repository folders relative to the tab's, shallow first; `truncated` when the walk stopped early. */
@@ -1542,9 +1590,26 @@ export interface RpcWebPeek {
 }
 
 /** pr_repo: gh availability + the session cwd's GitHub repo, or the typed reason it's unusable. */
+/** Where a checkout's pull requests live (core `forge/`); absent means GitHub. */
+export type RpcPrProvider = "github" | "gitlab" | "gitea" | "bitbucket" | "azure-devops";
+
 export type RpcPrRepo =
-	| { available: true; repo: string; defaultBranch: string | null }
-	| { available: false; reason: "gh_missing" | "gh_unauthenticated" | "not_a_repo" | "no_github_remote" };
+	| { available: true; repo: string; defaultBranch: string | null; provider?: RpcPrProvider }
+	| {
+			available: false;
+			reason:
+				| "gh_missing"
+				| "gh_unauthenticated"
+				| "not_a_repo"
+				| "no_github_remote"
+				// Another host: its sign-in is missing or refused, the account may not read it, or glab is not installed.
+				| "host_unauthenticated"
+				| "host_forbidden"
+				| "glab_missing";
+			provider?: RpcPrProvider;
+			/** The host's own account of the refusal (which variable to set); never a token. */
+			detail?: string;
+	  };
 
 /** pr_list row: one PR with rollup CI counts. */
 export interface RpcPrListItem {

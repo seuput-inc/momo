@@ -3,12 +3,15 @@
  * branch, diff stat, age) beside the selected PR's detail (markdown body,
  * checks, per-file lazy diffs), an AI-drafted create flow (Dialog), and
  * one-click checkout into a worktree tab. Data rides the active tab's sidecar
- * via the pr_* RPCs; the store re-probes the repo when the tab mounts.
+ * via the pr_* RPCs; the store re-probes the repo when the tab mounts. A
+ * checkout on GitLab, Gitea, Bitbucket or Azure DevOps (core `forge/`, G01)
+ * lists and reads its pull requests here too, without what only GitHub does
+ * (the review and mine views, the filters, create, and the detail's actions).
  */
 
 import { CheckCircle2, Circle, GitPullRequest, GitPullRequestDraft, Plus, RefreshCw, XCircle } from "lucide-react";
 import { useEffect, useLayoutEffect, useState } from "react";
-import type { RpcPrListItem } from "../../../shared/rpc-types";
+import type { RpcPrListItem, RpcPrProvider } from "../../../shared/rpc-types";
 import { useFocusedScope } from "../../lib/focused-scope";
 import { cx, formatTimeAgo } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -18,6 +21,7 @@ import { usePrCenterStore } from "../../stores/pr-center";
 import { focusedTabDevice } from "../../stores/remote";
 import { toastError } from "../../stores/toast";
 import {
+	Badge,
 	Banner,
 	Button,
 	EmptyState,
@@ -38,6 +42,15 @@ import { PrListFilter } from "./pr/PrListFilter";
 const GH_INSTALL_URL = "https://cli.github.com";
 const LIST_STATES = ["open", "closed", "merged", "all"] as const;
 const LIST_VIEWS = ["all", "review", "mine"] as const;
+
+/** The host a provider id names, as people write it. */
+export const PROVIDER_NAMES: Record<RpcPrProvider, string> = {
+	github: "GitHub",
+	gitlab: "GitLab",
+	gitea: "Gitea",
+	bitbucket: "Bitbucket",
+	"azure-devops": "Azure DevOps",
+};
 
 /** CI rollup: failure wins, then pending, then success; nothing reported is neutral. */
 function ChecksIcon({ item }: { item: RpcPrListItem }) {
@@ -193,6 +206,26 @@ export function PullRequests() {
 				</div>
 			);
 		}
+		if (repo.provider && repo.provider !== "github") {
+			const host = PROVIDER_NAMES[repo.provider];
+			return (
+				<EmptyState
+					actions={retry}
+					description={
+						<>
+							{t(`prCenter.unavailableHint.${reason}`, { host })}
+							{repo.detail && (
+								<span className="mt-1 block text-sc-xs" role="note">
+									<ErrorDetail error={repo.detail} />
+								</span>
+							)}
+						</>
+					}
+					icon={<GitPullRequest />}
+					title={t(`prCenter.unavailable.${reason}`, { host })}
+				/>
+			);
+		}
 		return (
 			<EmptyState
 				actions={
@@ -217,10 +250,17 @@ export function PullRequests() {
 		);
 	}
 
+	// GitHub's alone: the review and mine views, the filters and create (core `forge/` refuses them elsewhere).
+	const github = !repo.provider || repo.provider === "github";
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">
 			<div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-(--sc-divider) px-6 py-3 min-[1280px]:px-10">
 				<span className="min-w-0 truncate font-mono text-sc-sm text-(--sc-text-muted)">{repo.repo}</span>
+				{!github && repo.provider && (
+					<Badge data-pr-provider={repo.provider} variant="info">
+						{PROVIDER_NAMES[repo.provider]}
+					</Badge>
+				)}
 				<Tabs
 					activeId={listState}
 					ariaLabel={t("prCenter.stateFilter")}
@@ -228,14 +268,18 @@ export function PullRequests() {
 					tabs={LIST_STATES.map(state => ({ id: state, label: t(`prCenter.state.${state}`) }))}
 					variant="segmented"
 				/>
-				<Tabs
-					activeId={listView}
-					ariaLabel={t("prCenter.viewFilter")}
-					onChange={id => usePrCenterStore.getState().setListView(id as (typeof LIST_VIEWS)[number])}
-					tabs={LIST_VIEWS.map(view => ({ id: view, label: t(`prCenter.view.${view}`) }))}
-					variant="segmented"
-				/>
-				<PrListFilter />
+				{github && (
+					<>
+						<Tabs
+							activeId={listView}
+							ariaLabel={t("prCenter.viewFilter")}
+							onChange={id => usePrCenterStore.getState().setListView(id as (typeof LIST_VIEWS)[number])}
+							tabs={LIST_VIEWS.map(view => ({ id: view, label: t(`prCenter.view.${view}`) }))}
+							variant="segmented"
+						/>
+						<PrListFilter />
+					</>
+				)}
 				<div className="ml-auto flex items-center gap-2">
 					<IconButton
 						icon={<RefreshCw />}
@@ -243,9 +287,11 @@ export function PullRequests() {
 						loading={listLoading}
 						onClick={() => void usePrCenterStore.getState().refresh()}
 					/>
-					<Button icon={<Plus />} onClick={() => setCreateOpen(true)} size="sm" variant="secondary">
-						{t("prCenter.create")}
-					</Button>
+					{github && (
+						<Button icon={<Plus />} onClick={() => setCreateOpen(true)} size="sm" variant="secondary">
+							{t("prCenter.create")}
+						</Button>
+					)}
 				</div>
 			</div>
 			<MasterDetail
@@ -288,9 +334,16 @@ export function PullRequests() {
 							pausedUntil === null && (
 								<EmptyState
 									actions={
-										<Button icon={<Plus />} onClick={() => setCreateOpen(true)} size="sm" variant="secondary">
-											{t("prCenter.create")}
-										</Button>
+										github && (
+											<Button
+												icon={<Plus />}
+												onClick={() => setCreateOpen(true)}
+												size="sm"
+												variant="secondary"
+											>
+												{t("prCenter.create")}
+											</Button>
+										)
 									}
 									size="sm"
 									title={t("prCenter.empty")}

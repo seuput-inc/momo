@@ -47,13 +47,62 @@ pub(super) fn append_pathspecs(args: &mut Vec<String>, input: &Value) -> Result<
 pub const MAX_FILES: usize = 1000;
 
 /// One status entry as `--porcelain=v1` spells it: its two status letters (` ` unchanged), its path, and the origin
-/// of a rename or copy.
+/// of a rename or copy; `gitlink` when the path is a submodule (v2 alone says so).
 #[derive(Debug, PartialEq)]
 pub struct StatusEntry {
     pub path: String,
     pub old_path: Option<String>,
     pub index: char,
     pub worktree: char,
+    pub gitlink: Option<Gitlink>,
+}
+
+/// A submodule's line of `git status --porcelain=v2`: its `S<c><m><u>` field and the commits HEAD's tree and the index
+/// point it at (none where that side has no gitlink: a submodule added or removed).
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct Gitlink {
+    /// The submodule's checked-out commit is not the one the index records (`C`).
+    pub commit: bool,
+    /// Tracked files inside the submodule are modified (`M`).
+    pub tracked: bool,
+    /// Untracked files inside the submodule (`U`).
+    pub untracked: bool,
+    pub head: Option<String>,
+    pub index: Option<String>,
+}
+
+/// A gitlink's mode: what `ls-files -s`, `ls-tree` and status v2 print for a submodule.
+pub const GITLINK_MODE: &str = "160000";
+
+/// The object id of a side that has one: v2 spells a missing side as zeros.
+fn object_id(field: &str) -> Option<String> {
+    (!field.is_empty() && field.bytes().any(|byte| byte != b'0')).then(|| field.to_owned())
+}
+
+/// The `1`/`2` record's fields `sub mH mI mW hH hI`: a submodule when any side's mode is a gitlink or `sub` says so.
+fn gitlink_of(fields: &[&str]) -> Option<Gitlink> {
+    let [sub, head_mode, index_mode, worktree_mode, head, index] = fields else {
+        return None;
+    };
+    let is_link = sub.starts_with('S')
+        || [head_mode, index_mode, worktree_mode]
+            .iter()
+            .any(|mode| **mode == GITLINK_MODE);
+    if !is_link {
+        return None;
+    }
+    let flag = |at: usize, letter: u8| sub.as_bytes().get(at) == Some(&letter);
+    Some(Gitlink {
+        commit: flag(1, b'C'),
+        tracked: flag(2, b'M'),
+        untracked: flag(3, b'U'),
+        head: (*head_mode == GITLINK_MODE)
+            .then(|| object_id(head))
+            .flatten(),
+        index: (*index_mode == GITLINK_MODE)
+            .then(|| object_id(index))
+            .flatten(),
+    })
 }
 
 /// The entries of `git status --porcelain=v2 -z` in the order git prints them: changed, unmerged, untracked.
@@ -83,6 +132,7 @@ pub fn status_v2_entries(text: &str) -> Entries {
                 old_path: None,
                 index: '?',
                 worktree: '?',
+                gitlink: None,
             });
             continue;
         }
@@ -94,12 +144,14 @@ pub fn status_v2_entries(text: &str) -> Entries {
             _ => continue,
         };
         let bytes = record.as_bytes();
+        let fields: Vec<&str> = record.splitn(skip + 1, ' ').collect();
         let entry = StatusEntry {
-            path: record
-                .splitn(skip + 1, ' ')
-                .nth(skip)
-                .unwrap_or("")
-                .to_owned(),
+            path: fields.get(skip).copied().unwrap_or("").to_owned(),
+            gitlink: if skip == 10 {
+                None
+            } else {
+                fields.get(2..8).and_then(gitlink_of)
+            },
             old_path: if skip == 9 {
                 records.next().map(str::to_owned)
             } else {

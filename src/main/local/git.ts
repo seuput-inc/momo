@@ -21,6 +21,8 @@ import {
 	getGitDiff,
 	getGitImage,
 	getGitStatus,
+	getGitSubmodule,
+	getGitSubmoduleDiff,
 	primaryRoot,
 	repoRoot,
 } from "./git/changes";
@@ -106,6 +108,15 @@ export const handlers: Record<string, LocalHandler> = {
 	// One watch per checkout for the whole app answers every window's and tab's check (git-fingerprints.ts).
 	get_git_fingerprint: (command, ctx) => gitFingerprints.read(ctx.cwd, str(command.root)),
 	get_git_diff: (command, ctx) => getGitDiff(ctx.cwd, str(command.path) ?? "", str(command.against)),
+	// A changed submodule's expansion and one of its files' diffs (core git/submodule.rs).
+	get_git_submodule: (command, ctx) => getGitSubmodule(ctx.cwd, str(command.path) ?? "", str(command.against)),
+	get_git_submodule_diff: (command, ctx) =>
+		getGitSubmoduleDiff(ctx.cwd, {
+			submodule: str(command.submodule) ?? "",
+			path: str(command.path) ?? "",
+			pointer: command.pointer === true,
+			against: str(command.against),
+		}),
 	get_git_compare: (_command, ctx) => getGitCompare(ctx.cwd),
 	get_git_image: (command, ctx) => getGitImage(ctx.cwd, str(command.path) ?? "", str(command.against)),
 	git_set_base: (command, ctx) => scm.setBase(ctx.cwd, str(command.base) ?? null),
@@ -328,6 +339,8 @@ const NESTED_COMMANDS = [
 	"get_git_changes",
 	"get_git_fingerprint",
 	"get_git_diff",
+	"get_git_submodule",
+	"get_git_submodule_diff",
 	"get_git_compare",
 	"get_git_image",
 	"get_git_blame",

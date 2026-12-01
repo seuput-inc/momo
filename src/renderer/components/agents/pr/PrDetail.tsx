@@ -2,7 +2,9 @@
  * Pull request detail (Agents › Pull requests): header (title, state, branches, diff stat, review decision, a triage
  * line, actions, reviewers, assignees and labels), collapsible markdown body, the stack it sits in, checks, the files
  * index with per-file lazy DiffView expansion (or all at once) and GitHub's viewed marks, and the conversation. Diff
- * text loads on first expand via pr_diff — closed files cost nothing.
+ * text loads on first expand via pr_diff — closed files cost nothing. A pull request on another host (core `forge/`,
+ * G01) reads the same header, body, checks and files without what only GitHub does (actions, people, the stack, viewed
+ * marks, the conversation): it opens on its host's page for those.
  */
 
 import {
@@ -22,7 +24,7 @@ import { useGithubImages } from "../../../lib/github-image";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { openExternal } from "../../../lib/open-external";
-import { usePrCenterStore } from "../../../stores/pr-center";
+import { onGithub, usePrCenterStore } from "../../../stores/pr-center";
 import { toastError } from "../../../stores/toast";
 import {
 	Badge,
@@ -223,6 +225,103 @@ function Body({ body, images }: { body: string; images?: Record<string, string> 
 	);
 }
 
+/** A pull request on GitLab, Gitea, Bitbucket or Azure DevOps: read here, acted on at its host. */
+function HostedLoaded({ detail }: { detail: RpcPrDetail }) {
+	const t = useT();
+	const expanded = usePrCenterStore(state => Object.keys(state.expandedFiles).length);
+	const allOpen = expanded >= detail.files.length && detail.files.length > 0;
+	return (
+		<article
+			className="mx-auto flex max-w-4xl flex-col gap-8 px-6 py-6 min-[1280px]:px-10"
+			data-pr-detail
+			data-pr-hosted
+		>
+			<header className="flex flex-col gap-3">
+				<div className="flex items-start gap-3">
+					{detail.isDraft ? (
+						<GitPullRequestDraft
+							aria-hidden
+							className="mt-1 size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)"
+						/>
+					) : (
+						<GitPullRequest aria-hidden className="mt-1 size-(--sc-icon-md) shrink-0 text-(--sc-success)" />
+					)}
+					<h2 className="min-w-0 flex-1 text-sc-xl font-semibold text-(--sc-text)">
+						{detail.title} <span className="font-normal text-(--sc-text-muted)">#{detail.number}</span>
+					</h2>
+					{detail.isDraft && <Badge variant="default">{t("prCenter.draft")}</Badge>}
+				</div>
+				<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sc-sm text-(--sc-text-muted)">
+					<span className="text-(--sc-text-secondary)">@{detail.authorLogin}</span>
+					<span aria-hidden>·</span>
+					<GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />
+					<span className="font-mono">{detail.headRefName}</span>
+					<span aria-hidden>→</span>
+					<span className="font-mono">{detail.baseRefName}</span>
+					<span aria-hidden>·</span>
+					<span className="tabular-nums text-(--sc-success)">+{detail.additions}</span>
+					<span className="tabular-nums text-(--sc-danger)">−{detail.deletions}</span>
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
+					<Button icon={<ExternalLink />} onClick={() => openExternal(detail.url)} size="sm" variant="primary">
+						{t("prCenter.openInBrowser")}
+					</Button>
+					{detail.state && detail.state !== "OPEN" && (
+						<Badge variant={detail.state === "MERGED" ? "success" : "muted"}>
+							{t(`prCenter.state.${detail.state.toLowerCase()}`)}
+						</Badge>
+					)}
+				</div>
+				<InlineNotice
+					detail={t("prCenter.hosted.actionsDetail")}
+					title={t("prCenter.hosted.actions")}
+					tone="info"
+				/>
+			</header>
+			{detail.body.trim() && (
+				<Section title={t("prCenter.section.body")}>
+					<div className="text-sc-lg">
+						<MarkdownRenderer content={detail.body} />
+					</div>
+				</Section>
+			)}
+			{detail.checks.length > 0 && <PrChecks detail={detail} />}
+			<Section
+				actions={
+					detail.files.length > 1 && (
+						<Button
+							icon={allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
+							onClick={() =>
+								allOpen
+									? usePrCenterStore.getState().collapseAll()
+									: void usePrCenterStore.getState().expandAll()
+							}
+							size="sm"
+							variant="ghost"
+						>
+							{t(allOpen ? "prCenter.files.collapseAll" : "prCenter.files.expandAll")}
+						</Button>
+					)
+				}
+				title={t("prCenter.section.files", { count: String(detail.files.length) })}
+			>
+				<ul className="flex flex-col gap-2">
+					{detail.files.map(file => (
+						<FileRow
+							additions={file.additions}
+							deletions={file.deletions}
+							key={file.path}
+							onViewed={() => {}}
+							path={file.path}
+							viewed={undefined}
+						/>
+					))}
+				</ul>
+			</Section>
+		</article>
+	);
+}
+
 function Loaded({ detail }: { detail: RpcPrDetail }) {
 	const t = useT();
 	const conversation = useGithubLoad({ op: "pr_conversation", number: detail.number }, String(detail.number));
@@ -313,6 +412,7 @@ export function PrDetail() {
 	const detailLoading = usePrCenterStore(state => state.detailLoading);
 	const selected = usePrCenterStore(state => state.selected);
 	const error = usePrCenterStore(state => state.error);
+	const github = usePrCenterStore(state => onGithub(state.repo));
 
 	if (selected === null) {
 		return (
@@ -379,5 +479,5 @@ export function PrDetail() {
 		);
 	}
 	// Keyed on the selection so switching PRs resets what belongs to the PR being left behind.
-	return <Loaded detail={detail} key={selected} />;
+	return github ? <Loaded detail={detail} key={selected} /> : <HostedLoaded detail={detail} key={selected} />;
 }

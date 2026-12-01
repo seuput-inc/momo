@@ -16,7 +16,7 @@ use crate::fs::order::js_trim;
 use crate::run::Output;
 use crate::server::Fault;
 
-const MAX_DIFF_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_DIFF_BYTES: u64 = 4 * 1024 * 1024;
 /// UTF-16 units of a diff the page gets.
 const MAX_DIFF_CHARS: usize = 200_000;
 const BINARY_SNIFF_BYTES: usize = 8192;
@@ -319,6 +319,22 @@ pub struct ChangedFile {
     pub(super) added: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) removed: Option<u64>,
+    /// The path is a submodule: whether its pointer moved and what is dirty inside it (`submodule.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) submodule: Option<super::submodule::Mark>,
+}
+
+impl From<parse::CommitFile> for ChangedFile {
+    fn from(file: parse::CommitFile) -> ChangedFile {
+        ChangedFile {
+            path: file.path,
+            old_path: file.old_path,
+            status: file.status,
+            added: file.added,
+            removed: file.removed,
+            submodule: None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -392,6 +408,7 @@ pub async fn changes(git: &Git, cwd: &str) -> Result<Changes, Fault> {
     let net: Option<HashSet<&str>> = changed
         .as_deref()
         .map(|names| names.split('\0').filter(|name| !name.is_empty()).collect());
+    let mut gitlinks = Vec::new();
     let mut files: Vec<ChangedFile> = parse::status_v2_entries(&status)
         .in_v1_order()
         .into_iter()
@@ -404,17 +421,32 @@ pub async fn changes(git: &Git, cwd: &str) -> Result<Changes, Fault> {
         })
         .map(|entry| {
             let count = counts.get(&entry.path).copied();
+            if let Some(link) = entry.gitlink {
+                gitlinks.push((entry.path.clone(), link));
+            }
             ChangedFile {
                 status: format!("{}{}", entry.index, entry.worktree),
                 added: count.map(|(added, _)| added),
                 removed: count.map(|(_, removed)| removed),
                 path: entry.path,
                 old_path: entry.old_path,
+                submodule: None,
             }
         })
         .collect();
     let truncated = files.len() > MAX_FILES;
     files.truncate(MAX_FILES);
+    // A changed submodule says what changed in it: a few gits each, and a checkout has few.
+    for (path, link) in gitlinks {
+        if let Some(file) = files.iter_mut().find(|file| file.path == path) {
+            // A mark that cannot be read (a link out of the checkout) leaves the row as git listed it; a cancel stops.
+            match super::submodule::mark(git, &root, &path, &link).await {
+                Ok(mark) => file.submodule = Some(mark),
+                Err(fault) if fault == Fault::cancelled() => return Err(fault),
+                Err(_) => {}
+            }
+        }
+    }
     Ok(Changes {
         is_repo: true,
         root: Some(root),
@@ -542,8 +574,19 @@ pub async fn diff(
     let answer = |kind: &'static str, truncated: bool| Diff::of_kind(file_path, kind, truncated);
     let absolute = native(&Path::new(&root).join(file_path).to_string_lossy());
     let exists = {
-        let (root, absolute) = (root.clone(), absolute.clone());
-        match blocking(move || inspect(&root, &absolute)).await?? {
+        let (checkout, absolute) = (root.clone(), absolute.clone());
+        match blocking(move || inspect(&checkout, &absolute)).await?? {
+            // A submodule's folder: its diff is the pointer's (`Subproject commit` lines).
+            OnDisk::Kind("directory", _) => {
+                return Ok(super::submodule::pointer_diff(
+                    git,
+                    &root,
+                    file_path,
+                    changes.base.as_deref(),
+                )
+                .await?
+                .unwrap_or_else(|| answer("directory", false)));
+            }
             OnDisk::Kind(kind, truncated) => return Ok(answer(kind, truncated)),
             OnDisk::File { binary: true } => return Ok(answer("binary", false)),
             OnDisk::File { binary: false } => true,
