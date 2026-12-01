@@ -17,6 +17,7 @@
  * The whole picture goes to every window as `remote:state` on each change.
  */
 
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -125,7 +126,7 @@ import type { LocalHostServices } from "./host-services";
 import { HostSessionList } from "./host-session-list";
 import type { Identity } from "./identity";
 import { ImageBlobCache } from "./image-blob-cache";
-import { ItemChallenge, type PeerItemAsk } from "./item-work";
+import { ItemChallenge, type PeerItemAsk, SharedArtifactAnswer, SharedArtifactRead } from "./item-work";
 import { type KeepAwakeBlocker, KeepAwakePolicy } from "./keep-awake";
 import { LinkRelaySocket } from "./link-relay-socket";
 import { PeerQuota, type QuotaReservation } from "./peer-quota";
@@ -912,6 +913,30 @@ export class RemoteDevices {
 	#connected(device: string, link: HostLink, epoch: number): void {
 		if (link.itemsEpoch !== epoch || link.client.state !== "online" || this.#links.get(device) !== link)
 			throw codedError("remote_offline", "The device connection changed");
+	}
+
+	/**
+	 * An artifact paired host `device` shared with this computer (`host.artifacts.read`; the host's core refuses one it
+	 * revoked or did not share with this computer). The bytes must hash to the SHA-256 the host recorded, so both
+	 * computers hold the same artifact or this one holds none.
+	 */
+	async readSharedArtifact(
+		device: string,
+		id: string,
+	): Promise<{ artifact: z.infer<typeof SharedArtifactAnswer>["artifact"]; bytes: Buffer }> {
+		const link = this.#links.get(device);
+		if (!link) throw codedError("remote_unknown_device", "The device is not paired");
+		const answer = SharedArtifactAnswer.parse(
+			await link.client.request("host.artifacts.read", SharedArtifactRead.parse({ id })),
+		);
+		const bytes = Buffer.from(answer.dataBase64, "base64");
+		if (
+			answer.artifact.id !== id ||
+			bytes.length !== answer.artifact.size ||
+			createHash("sha256").update(bytes).digest("hex") !== answer.artifact.sha256
+		)
+			throw codedError("artifact_corrupt", "The shared artifact arrived damaged");
+		return { artifact: answer.artifact, bytes };
 	}
 
 	async itemsChange(device: string, request: ItemChangeRequest): Promise<ItemChangeResult> {

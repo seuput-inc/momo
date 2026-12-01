@@ -562,6 +562,46 @@ export interface BotMemoryRow {
 }
 
 export type BotMemoryHistoryRequest = { action: "memoryHistory"; id: string };
+
+/**
+ * A result artifact the owner fetched from an item's worker on a paired computer (core
+ * `agentctl/service/paired_artifacts.rs`): its SHA-256 and size as both computers checked them, the computer, dispatch
+ * and generation it came from, the paired devices it is shared with, and when it was revoked.
+ */
+export interface ItemArtifact {
+	id: string;
+	/** Its path in the worker's worktree on that computer. */
+	name: string;
+	sha256: string;
+	size: number;
+	device: string;
+	dispatch: string;
+	item: string;
+	generation: number;
+	scope: string[];
+	revoked: number | null;
+	at: number;
+	/** Whether the dispatch it came from still holds the item. */
+	dispatchState?: "active" | "cancelled" | { superseded: number } | null;
+}
+
+/** The owner's artifact actions on this computer's own items; a paired device never sends them. */
+export type ItemArtifactsCall =
+	| { action: "artifacts"; id: string }
+	| { action: "artifactRecall"; id: string; path: string }
+	| { action: "artifactPreview"; artifact: string }
+	| { action: "artifactShare"; artifact: string; device: string }
+	| { action: "artifactRevoke"; artifact: string };
+export type ItemArtifactsAnswer<C extends ItemArtifactsCall> = C extends { action: "artifacts" }
+	? {
+			artifacts: ItemArtifact[];
+			/** The item's worker when it runs on a paired computer: where a fetch reads from. */
+			holder: { device: string; generation: number; dispatch: string } | null;
+		}
+	: C extends { action: "artifactPreview" }
+		? { artifact: ItemArtifact; text: string | null; truncated: boolean }
+		: { artifact: ItemArtifact };
+
 export type BotCreateFolder = { action: "createFolder"; name: string; device?: string };
 export type BotCreateModels = { action: "createModels"; device?: string; callerTabId: string };
 type BotFolderPreview = { folder: string; peerCreate?: true };
@@ -598,6 +638,7 @@ export interface BotsApi {
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;
 	deletePreview(request: { id: string }): Promise<BotDeletePreview>;
+	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;
 	/** The bot's memory journal, newest first (90 days, 1,000 rows at most). */
 	memoryHistory(id: string): Promise<{ history: BotMemoryRow[] }>;

@@ -78,7 +78,7 @@ import type { FamilyEdits } from "../../shared/turn-edits";
 import type { HostBotsRoomPost, HostBotsUpdate, PeerBotHome, PeerBotIntent } from "../bots";
 import { CorePort } from "../core/ports";
 import { CoreError, core } from "../core/process";
-import type { PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
+import type { PairedArtifactAsk, PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
 import type { BotLaunch } from "../sidecar-types";
@@ -426,6 +426,8 @@ export interface AgentControlHost {
 	command(tabId: string, command: RpcCommand, timeoutMs?: number): Promise<RpcResponse>;
 	itemHostReady?(device: string): Promise<boolean>;
 	checkPeerItem?(ask: PeerItemAsk): Promise<boolean>;
+	/** One part of a paired worker's file from its execution host (`host.item.artifact`), for the owner's core. */
+	recallPairedArtifact?(ask: PairedArtifactAsk): Promise<unknown>;
 	/**
 	 * Spawn a fresh tab in the caller's window on the caller's machine. Throws a readable error. `prepared`: what
 	 * `.worktreeinclude` and `.momo/worktree-setup` did in a new worktree (`describePreparation`).
@@ -946,6 +948,16 @@ export class AgentControl {
 		return this.#call("ownerGrantsPeerItem", { device, tab, check });
 	}
 
+	/** The execution host's core reads part of a file inside `peer`'s managed worker's worktree. */
+	pairedArtifactExport(peer: string, tab: string, path: string, offset: number, length: number): Promise<unknown> {
+		return this.#call("pairedArtifactExport", { peer, tab, path, offset, length });
+	}
+
+	/** The owner's core answers a paired device's read of an artifact shared with it (refused once revoked). */
+	pairedArtifactRead(device: string, id: string): Promise<unknown> {
+		return this.#call("pairedArtifactRead", { device, id });
+	}
+
 	/**
 	 * Run one control-tool call. `call` is the host tool call: its id (stock's, the same when a paired host re-sends the
 	 * call after this computer relaunched) and whether the host says it re-sends one it had handed a connection before
@@ -1327,6 +1339,11 @@ export class AgentControl {
 				}),
 			itemHostReady: ({ device }: { device: string }) => host.itemHostReady?.(device) ?? false,
 			checkPeerItem: (ask: PeerItemAsk) => host.checkPeerItem?.(ask) ?? false,
+			recallPairedArtifact: (ask: PairedArtifactAsk) =>
+				coded(() => {
+					if (!host.recallPairedArtifact) throw new Error("No paired computers here.");
+					return host.recallPairedArtifact(ask);
+				}),
 			spawn: ({ callerTabId, request }: { callerTabId: string; request: SpawnRequest }) =>
 				coded(async () => {
 					try {

@@ -384,6 +384,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 			deletePreview: async ({ id }) =>
 				deletionPreview(await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id })),
+			artifacts: request => transport.invoke(BOTS_COMMAND, request),
 			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
 			createModels: device => transport.invoke(BOTS_COMMAND, { action: "createModels", device }),
 			file: request => transport.invoke(BOTS_COMMAND, { ...request, action: "file" }),

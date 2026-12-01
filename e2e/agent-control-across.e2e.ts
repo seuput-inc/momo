@@ -228,6 +228,33 @@ test.describe("on this computer", () => {
 		expect(restored.text).toContain(`in ${home} (reopened)`);
 		expect(git(home, "rev-parse", "--abbrev-ref", "HEAD")).toBe("omp/agent/saved");
 	});
+
+	// Item 71 wave 5: the owner's result-artifact actions reach the core through `BOTS_COMMAND`. The cross-machine
+	// fetch, its dispatch fence, SHA-256 checks and revocation are pinned in the core (`paired_artifacts` tests) and
+	// over the link in host-services.test.ts and devices.test.ts; here the app's own entry point answers and refuses.
+	test("an item's result artifacts: none without a paired worker, a path outside a worktree and an unknown one refused", async () => {
+		const listed = await page.evaluate(() => window.omp.bots.artifacts({ action: "artifacts", id: "no-such-item" }));
+		expect(listed).toEqual({ artifacts: [], holder: null });
+		const outcome = (request: Parameters<typeof window.omp.bots.artifacts>[0]) =>
+			page.evaluate(
+				call =>
+					window.omp.bots.artifacts(call).then(
+						() => "kept",
+						(error: unknown) => (error instanceof Error ? error.message : String(error)),
+					),
+				request,
+			);
+		expect(await outcome({ action: "artifactRecall", id: "no-such-item", path: "../secret" })).toMatch(
+			/access denied/,
+		);
+		expect(await outcome({ action: "artifactRecall", id: "no-such-item", path: "out/result.md" })).toMatch(
+			/no worker/,
+		);
+		expect(await outcome({ action: "artifactRevoke", artifact: `art-${"0".repeat(32)}` })).toMatch(
+			/No such artifact/,
+		);
+		expect(await outcome({ action: "artifactPreview", artifact: `art-${"0".repeat(32)}` })).toMatch(/access denied/);
+	});
 });
 
 test.describe("on a paired device", () => {

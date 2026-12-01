@@ -164,6 +164,15 @@ export const IPC_ERROR_CODES = [
 	"tracker_busy",
 	// A paired host's tab has no process listening on the port a device's Preview asked for (host-services.ts `host.portTunnel.*`).
 	"port_unavailable",
+	// A paired worker's result artifact (core `agentctl/service/paired_artifacts.rs`, `remotebytes/artifact.rs`): a path
+	// outside the worktree or a reader it is not shared with, a recalled one, a late result of a cancelled or superseded
+	// dispatch, bytes that do not match their SHA-256, a file the worktree lacks, a ledger that cannot be read.
+	"artifact_denied",
+	"artifact_revoked",
+	"artifact_stale",
+	"artifact_corrupt",
+	"artifact_missing",
+	"artifact_unavailable",
 ] as const;
 
 export type IpcErrorCode = (typeof IPC_ERROR_CODES)[number];

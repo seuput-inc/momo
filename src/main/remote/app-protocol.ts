@@ -40,6 +40,11 @@
  * - `host.files.uploadPart {upload, index, last, name, dataBase64}` → `{received}`, the last `{path}`: the same for
  *   a file past one frame (`HOST_UPLOAD_FRAME_BYTES`), in parts sent in order; a host from before 0.69.0 answers
  *   `unsupported`
+ * - `host.item.artifact {itemTab, path, offset, length}` → `{item, generation, effectKey, size, sha256, offset,
+ *   dataBase64}`: part of a file of the item peer's managed worker, read inside its worktree by the host's core
+ *   (`sha256` on the read from offset 0 only; `artifact_denied`, `artifact_missing` otherwise; `item-work.ts`)
+ * - `host.artifacts.read {id}` → `{artifact, dataBase64}`: an artifact the host shared with this device
+ *   (`artifact_denied` when not shared, `artifact_revoked` once revoked); an older host answers `unsupported`
  * - Settings, Usage and Stats of a remote tab read the host's own machine
  *   (machine-services.ts): `host.models.list {}` → CustomProvidersConfig (providers + stock options),
  *   `host.models.upsert {input: CustomProviderInput}`, `host.models.delete {id}`,

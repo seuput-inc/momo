@@ -41,7 +41,16 @@ import {
 	Send,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	lazy,
+	type ReactNode,
+	Suspense,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import type { Bot, Item, ItemEvent, ItemLink, ItemQuestion } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { sameSessionPath } from "../../../../shared/session-path-match";
@@ -126,6 +135,8 @@ function openLinkedSession(path: string, device?: string): void {
 	else void tabs.openTab({ sessionPath: path, device }).catch(() => {});
 }
 
+/** Results fetched from a paired computer: its own chunk, drawn once loaded (nothing in its place meanwhile). */
+const ItemArtifacts = lazy(() => import("./ItemArtifacts"));
 export function BotItemPage({
 	bot,
 	item,
@@ -352,6 +363,11 @@ export function BotItemPage({
 						)}
 					</dl>
 				</div>
+				{!item.device && (
+					<Suspense fallback={null}>
+						<ItemArtifacts item={item} />
+					</Suspense>
+				)}
 				<section aria-label={t("bots.items.view.activity")} className="mt-4 px-4 pb-4" data-bot-item-activity>
 					<h3 className="mb-2 text-sc-xs font-medium text-(--sc-text-muted)">{t("bots.items.view.activity")}</h3>
 					{failure}

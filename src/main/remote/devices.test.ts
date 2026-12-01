@@ -2,6 +2,7 @@
  * Sharing a computer over Tailscale, end to end in one process: a host B and a device A (RemoteDevices each, real
  * sockets on 127.0.0.1, a fake Tailscale per computer; test-devices.ts).
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { type AddressInfo, connect, createServer, type Server, type Socket } from "node:net";
 import * as os from "node:os";
@@ -701,6 +702,32 @@ describe("the tabs a host keeps for this device", () => {
 		unavailable = true;
 		await expect(a.devices.itemsV2(hostId, feed)).resolves.toMatchObject({ protocol: 2, kind: "seed", legacy: true });
 		expect(lists).toBe(before + 1);
+	});
+
+	it("reads a shared artifact only when its bytes hash to the SHA-256 the host recorded", async () => {
+		const { a, b, hostId } = await rig.connected();
+		const bytes = Buffer.from("worker result");
+		const id = `art-${"c".repeat(32)}`;
+		const sha256 = createHash("sha256").update(bytes).digest("hex");
+		const artifact = { id, name: "out/r.md", sha256, size: bytes.length, device: "w", item: "i", generation: 1 };
+		let data = bytes.toString("base64");
+		b.services.call.mockImplementation(async (_peer, method, params) => {
+			if (method !== "host.artifacts.read") return null;
+			expect(params).toEqual({ id });
+			return { artifact, dataBase64: data };
+		});
+		const read = await a.devices.readSharedArtifact(hostId, id);
+		expect(read.bytes.equals(bytes)).toBe(true);
+		expect(read.artifact.sha256).toBe(sha256);
+		data = Buffer.from("tampered bits").toString("base64");
+		expect(ipcErrorCode(await a.devices.readSharedArtifact(hostId, id).catch(error => error))).toBe(
+			"artifact_corrupt",
+		);
+		b.services.call.mockRejectedValue(codedError("artifact_revoked", "This artifact was revoked."));
+		expect(ipcErrorCode(await a.devices.readSharedArtifact(hostId, id).catch(error => error))).toBe(
+			"artifact_revoked",
+		);
+		await expect(a.devices.readSharedArtifact(hostId, "../etc")).rejects.toThrow();
 	});
 
 	it("falls back once for a missing write method, never for a lost or malformed write answer", async () => {

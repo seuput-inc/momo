@@ -262,7 +262,14 @@ import {
 } from "./app-protocol";
 import type { HostConnection, HostServices } from "./host-server";
 import { HostedTabView, labelForViewer } from "./hosted-view";
-import { ItemEffect, ItemTab, type PeerItemAsk, type PeerItemStep } from "./item-work";
+import {
+	ItemArtifactRead,
+	ItemEffect,
+	ItemTab,
+	type PeerItemAsk,
+	type PeerItemStep,
+	SharedArtifactRead,
+} from "./item-work";
 import { KEPT_CALL_PREFIX, type KeptCall, KeptCalls } from "./kept-calls";
 import { createLinkEventSender, createReadEncoder, encodedReadKey, type LinkEventSender } from "./link-events";
 import { DuplicateReservation, machineModelNotStarted, type PeerQuota, type QuotaReservation } from "./peer-quota";
@@ -1494,6 +1501,26 @@ export class LocalHostServices implements HostServices {
 					tree: { path, branch, baseCwd },
 				});
 				return made;
+			}
+			// The item owner fetches part of a file of its managed worker: this core checks the receipt (this peer, a
+			// live generation), its worktree and the path; the owner checks the dispatch, size and SHA-256.
+			case "host.item.artifact": {
+				const { itemTab, path, offset, length } = parse(ItemArtifactRead, method, params);
+				this.#requireItemPeer(peer, conn);
+				const bots = this.#bots();
+				if (!bots.pairedArtifactExport) throw codedError("unsupported", "This computer shares no artifacts.");
+				const part = await coreCoded(() =>
+					bots.pairedArtifactExport?.(peer.deviceId, itemTab, path, offset, length),
+				);
+				this.#requireItemPeer(peer, conn);
+				return part;
+			}
+			// A device reads an artifact this computer shared with it, by the link's authenticated id: refused once revoked.
+			case "host.artifacts.read": {
+				const { id } = parse(SharedArtifactRead, method, params);
+				const bots = this.#bots();
+				if (!bots.pairedArtifactRead) throw codedError("unsupported", "This computer shares no artifacts.");
+				return coreCoded(() => bots.pairedArtifactRead?.(peer.deviceId, id));
 			}
 			case "host.item.verdict": {
 				this.#requireItemPeer(peer, conn);
@@ -4306,5 +4333,15 @@ async function serializeBridge(result: BridgeConnectResult): Promise<TabBridgeAr
 		return { connected: true, ompVersion: result.ompVersion, unavailable: capabilities?.unavailable };
 	} catch {
 		return { connected: true, ompVersion: result.ompVersion };
+	}
+}
+
+/** A core refusal a device words in its own language (`artifact_*`, …): its code goes over the link. */
+async function coreCoded<T>(run: () => Promise<T> | undefined): Promise<T | undefined> {
+	try {
+		return await run();
+	} catch (error) {
+		if (error instanceof CoreError && isIpcErrorCode(error.code)) throw codedError(error.code, error.message);
+		throw error;
 	}
 }

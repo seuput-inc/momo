@@ -82,7 +82,7 @@ import {
 	WorktreeCreateReply,
 } from "../remote/app-protocol";
 import { uploadToHost } from "../remote/host-upload";
-import type { PeerItemAsk } from "../remote/item-work";
+import { ItemArtifactPart, type PeerItemAsk } from "../remote/item-work";
 import type { RunProcess, ScheduleService, ThreadWake } from "../schedules";
 import type { Pace } from "../session-pace";
 import { SUPERVISOR_STOPPED_CODE } from "../setup/supervisor";
@@ -143,6 +143,8 @@ const OPENING_SETTLE_MS = 3_000;
 const OPENING_MAX_MS = 5 * 60_000;
 /** A change to a paired host's bot: an item answer reaches the bot's chat there (opened when closed) before it answers. */
 const BOTS_COMMAND_TIMEOUT_MS = 60_000;
+/** One 4 MiB part of a result artifact over the link. */
+const ARTIFACT_READ_TIMEOUT_MS = 60_000;
 
 /** A WSL share belongs to the destination Windows host; never widen this to arbitrary SMB servers. */
 function absoluteSessionFolder(folder: string | undefined, device: string | undefined): string | undefined {
@@ -1545,6 +1547,17 @@ export class AgentControlRuntime {
 			},
 			itemHostReady: async device => (await this.#remote().request(device, "host.item.fence", {})) === 1,
 			checkPeerItem: async ask => (await deps.remote?.checkPeerItem?.(ask)) === true,
+			// The owner's core fetches a paired worker's result part by part; the host's core checks its receipt,
+			// worktree and path, this one the dispatch, size and SHA-256.
+			recallPairedArtifact: async ({ device, tab, path, offset, length }) =>
+				ItemArtifactPart.parse(
+					await this.#remote().request(
+						device,
+						"host.item.artifact",
+						{ itemTab: tab, path, offset, length },
+						ARTIFACT_READ_TIMEOUT_MS,
+					),
+				),
 			spawn: (callerTabId, request) => this.#spawn(callerTabId, request),
 			autopilot: this.#autopilotSource(),
 			start: tabId => void deps.pool.startTab(tabId),

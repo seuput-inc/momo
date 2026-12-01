@@ -58,7 +58,7 @@ import { serveMemoryStore } from "../ai-memory/memory-store-test-rig";
 import { serveConclusionPull, serveConclusionPush, servePull, servePush } from "../ai-memory/sync";
 import type { HostBots } from "../bots";
 import { canonicalCwd } from "../canonical-cwd";
-import { stopCore } from "../core/process";
+import { CoreError, stopCore } from "../core/process";
 import { advanceCoreTimers, fakeCoreTimers, realCoreTimers } from "../core/test-clock";
 import { deletedSessions, initDeletedSessions } from "../deleted-sessions";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "../disk/saved-worktrees";
@@ -483,6 +483,48 @@ describe("managed item receiver", () => {
 		});
 		await expect(open()).rejects.toThrow();
 		expect(sidecars).toHaveLength(0);
+	});
+
+	it("reads a worker's artifact only for the item peer and passes the core's refusal code over the link", async () => {
+		const bots = { ...fakeBots(), pairedArtifactExport: vi.fn<NonNullable<HostBots["pairedArtifactExport"]>>() };
+		const conn = new FakeConnection(peer("owner"));
+		const stranger = new FakeConnection(peer("stranger"));
+		const { services } = setup(60_000, {
+			bots: () => bots,
+			allowsItemPeer: p => p.deviceId === conn.peer.deviceId,
+		});
+		onTestFinished(() => services.disposeAll());
+		const read = (link: FakeConnection, params: unknown) =>
+			services.call(link.peer, "host.item.artifact", params, link);
+		const part = { ...effect, size: 4, sha256: "f".repeat(64), offset: 0, dataBase64: "ZG9uZQ==" };
+		bots.pairedArtifactExport.mockResolvedValue(part);
+		const params = { itemTab: rtab, path: "out/result.md", offset: 0, length: 1024 };
+		await expect(read(conn, params)).resolves.toEqual(part);
+		expect(bots.pairedArtifactExport).toHaveBeenCalledWith("owner", rtab, "out/result.md", 0, 1024);
+		await expect(read(stranger, params)).rejects.toThrow();
+		await expect(read(conn, { ...params, itemTab: "item-x" })).rejects.toThrow();
+		await expect(read(conn, { ...params, length: 64 * 1024 * 1024 })).rejects.toThrow();
+		expect(bots.pairedArtifactExport).toHaveBeenCalledTimes(1);
+		bots.pairedArtifactExport.mockRejectedValue(new CoreError("artifact_denied", "access denied: a link on the way"));
+		const refused = await read(conn, { ...params, path: "leak" }).catch((error: unknown) => error);
+		expect(ipcErrorCode(refused)).toBe("artifact_denied");
+	});
+
+	it("reads a shared artifact by the link's own device id and passes a revocation on", async () => {
+		const bots = { ...fakeBots(), pairedArtifactRead: vi.fn<NonNullable<HostBots["pairedArtifactRead"]>>() };
+		const conn = new FakeConnection(peer("reader"));
+		const { services } = setup(60_000, { bots: () => bots });
+		onTestFinished(() => services.disposeAll());
+		const id = `art-${"b".repeat(32)}`;
+		bots.pairedArtifactRead.mockResolvedValue({ artifact: { id }, dataBase64: "" });
+		await services.call(conn.peer, "host.artifacts.read", { id, device: "someone-else" }, conn);
+		expect(bots.pairedArtifactRead).toHaveBeenCalledWith("reader", id);
+		await expect(services.call(conn.peer, "host.artifacts.read", { id: "../x" }, conn)).rejects.toThrow();
+		bots.pairedArtifactRead.mockRejectedValue(new CoreError("artifact_revoked", "This artifact was revoked."));
+		const refused = await services
+			.call(conn.peer, "host.artifacts.read", { id }, conn)
+			.catch((error: unknown) => error);
+		expect(ipcErrorCode(refused)).toBe("artifact_revoked");
 	});
 
 	it("requires the current connection, live receiver process and a mail-specific owner verdict", async () => {

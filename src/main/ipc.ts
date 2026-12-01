@@ -2359,6 +2359,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		home: (name, deviceId, deviceName, fromBot) => agentControl.botHome(name, deviceId, deviceName, fromBot),
 		peerItemReceipt: (peer, tab, step) => agentControl.control.peerItemReceipt(peer, tab, step),
 		ownerGrantsPeerItem: (device, tab, check) => agentControl.control.ownerGrantsPeerItem(device, tab, check),
+		pairedArtifactExport: (peer, tab, path, offset, length) =>
+			agentControl.control.pairedArtifactExport(peer, tab, path, offset, length),
+		pairedArtifactRead: (device, id) => agentControl.control.pairedArtifactRead(device, id),
 		share: () => agentControl.botsShare(),
 		itemsV2: request => agentControl.control.itemsQueryFrom(request),
 		itemsChange: request => agentControl.control.itemsChangeFrom(request),
@@ -3609,6 +3612,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 			if (!caller.browserWindow && "action" in request && request.action === "create" && "folder" in request)
 				throw new Error("This computer chooses the folder for a bot created from a paired device.");
+			// Widening who may read a result artifact is the owning computer's choice; a paired page may still revoke.
+			if ("action" in request && request.action === "artifactShare" && !caller.browserWindow)
+				throw new Error("Share an artifact from the owning computer's window.");
 			if ("action" in request && request.action === "allowLegacyPeers" && !caller.browserWindow)
 				throw new Error("Set up legacy bot access on the owning computer.");
 			if ("action" in request && request.action === "createModels") {
