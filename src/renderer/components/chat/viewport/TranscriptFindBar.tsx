@@ -56,7 +56,7 @@ export default function TranscriptFindBar({
 			focusField.current = null;
 			clearBarMarks(barId);
 		};
-	}, [focusField]);
+	}, [focusField, barId]);
 
 	// The current match as its row's key and place (Orca's kept match), so rows that arrive keep it the same match.
 	const keptRef = useRef<KeptHit | null>(null);
