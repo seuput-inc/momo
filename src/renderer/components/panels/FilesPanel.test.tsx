@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 
 async function mount(
-	entries: FsTreeEntry[],
+	entries: FsTreeEntry[] | (() => FsTreeEntry[]),
 	truncated = false,
 	mutate?: (mutation: IpcFsMutation, tabId?: string) => Promise<IpcFsMutateResult>,
 ): Promise<HTMLElement> {
@@ -55,7 +55,8 @@ async function mount(
 		matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
 		omp: {
 			fs: {
-				list: async () => ({ ok: true, entries, truncated }),
+				// A function answers what the folder holds at each read, as a real list does after a change.
+				list: async () => ({ ok: true, entries: typeof entries === "function" ? entries() : entries, truncated }),
 				stat: async () => ({ ok: true, mtimeMs: 1, size: 1, kind: "file" }),
 				// The viewer's read never settles: these tests look at the header and strip only.
 				read: () => Promise.withResolvers<never>().promise,
@@ -606,38 +607,155 @@ it("lets go of a clicked folder once it moved, so a new folder with its name nev
 	expect(calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
 });
 
-it("lets go of a picked row once it was renamed, so a new file with its old name is never taken (delta review, B2)", async () => {
-	const calls: IpcFsMutation[] = [];
-	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
-		calls.push(mutation);
-		if (mutation.op === "rename") return { ok: true, path: mutation.name };
-		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
-	};
+const dir = (path: string, children: FsTreeEntry[] = []): FsTreeEntry => ({
+	kind: "dir",
+	name: path.split("/").at(-1) ?? path,
+	path,
+	children,
+});
+
+/** ⌘-clicks `id` and sends what is then picked to the Trash; the count the toolbar showed before. */
+async function pickAndTrash(container: HTMLElement, id: string): Promise<string | null | undefined> {
+	await clickRow(container, id, { metaKey: true });
+	const shown = container.querySelector("[data-files-picked]")?.textContent;
+	await press(container.querySelector('button[aria-label^="Move "][aria-label$=" to Trash"]'), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	return shown;
+}
+
+/** Renames the row `id` to `name` through its menu's name field. */
+async function renameRow(container: HTMLElement, id: string, name: string): Promise<void> {
 	// The name field focuses itself on the next frame, which linkedom has no clock for.
 	vi.stubGlobal("requestAnimationFrame", () => 0);
 	vi.stubGlobal("cancelAnimationFrame", () => {});
 	onTestFinished(() => {
 		vi.unstubAllGlobals();
 	});
-	// The list still answers A after the rename: a new A was made with its old name.
-	const container = await mount([file("A"), file("B")], false, mutate);
-	await act(async () => {});
-	await clickRow(container, "file:A", { metaKey: true });
-	await press(container.querySelector('[data-tree-id="file:A"]'), "contextmenu");
+	await press(container.querySelector(`[data-tree-id="${id}"]`), "contextmenu");
 	await press(menuItem("Rename"), "click");
 	const input = container.querySelector("[data-files-name-field]");
 	expect(input).not.toBeNull();
-	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, "kept");
+	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, name);
 	await act(async () => {
 		reactProps(input).onFocus?.({});
 		reactProps(input).onBlur?.({});
 	});
 	await act(async () => {});
-	expect(calls[0]).toEqual({ op: "rename", path: "A", name: "kept" });
-	await clickRow(container, "file:B", { metaKey: true });
-	expect(container.querySelector("[data-files-picked]")?.textContent).toContain("1 selected");
-	await press(button(container, "Move 1 to Trash"), "click");
-	await press(confirmTrash(), "click");
+}
+
+/** A folder as main lists it after the rename of A to kept and a new A made with A's name: `[A, B, kept]`. */
+function renameHost(before: FsTreeEntry[], kept: FsTreeEntry) {
+	const calls: IpcFsMutation[] = [];
+	let listed = before;
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "rename") {
+			listed = [...before, kept];
+			return { ok: true, path: mutation.name };
+		}
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	return { calls, mutate, list: () => listed };
+}
+
+it("never lets a renamed file seed the next pick, so the renamed one is never taken (delta review 2, blocker 3)", async () => {
+	const host = renameHost([file("A"), file("B")], file("kept"));
+	const container = await mount(host.list, false, host.mutate);
 	await act(async () => {});
+	await clickRow(container, "file:A", { metaKey: true });
+	await renameRow(container, "file:A", "kept");
+	expect(host.calls).toEqual([{ op: "rename", path: "A", name: "kept" }]);
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="file:kept"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "file:B")).toContain("1 selected");
+	expect(host.calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("never lets a renamed folder seed the next pick after a row inside it was picked (delta review 2, blocker 3)", async () => {
+	const host = renameHost([dir("A", [file("A/sub")]), dir("B")], dir("kept", [file("kept/sub")]));
+	const container = await mount(host.list, false, host.mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:A", {});
+	await clickRow(container, "file:A/sub", { metaKey: true });
+	await renameRow(container, "dir:A", "kept");
+	expect(host.calls).toEqual([{ op: "rename", path: "A", name: "kept" }]);
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:kept"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
+	expect(host.calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("lets go of a row clicked while its move was still on the way, once the move lands (delta review 2, blocker 2)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const answers: Array<() => void> = [];
+	let listed: FsTreeEntry[] = [dir("A"), dir("B"), dir("src")];
+	const mutate = (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "trash") return Promise.resolve({ ok: true, path: mutation.path });
+		const { promise, resolve } = Promise.withResolvers<IpcFsMutateResult>();
+		answers.push(() => resolve(movedInto(mutation)));
+		return promise;
+	};
+	useToastStore.setState({ toasts: [] });
+	onTestFinished(() => useToastStore.setState({ toasts: [] }));
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:A", { metaKey: true });
+	await press(container.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+	await press(menuItem("Move 1 selected here"), "click");
+	expect(calls).toMatchObject([{ op: "move", items: [{ path: "A", parent: "src" }] }]);
+	// A still shows while the host moves it, and is clicked.
+	await clickRow(container, "dir:A", {});
+	expect(container.querySelector('[data-tree-id="dir:A"]')?.getAttribute("aria-selected")).toBe("true");
+	// The move lands; then a new A is made with its name.
+	listed = [dir("A"), dir("B"), dir("src", [dir("src/A")])];
+	await act(async () => answers[0]?.());
+	await act(async () => {});
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:A"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
 	expect(calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("lets the panel that came back go of a row a toast's Undo moved away (delta review 2, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	let listed: FsTreeEntry[] = [dir("src"), dir("A"), dir("B")];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "trash") return { ok: true, path: mutation.path };
+		if (mutation.op === "move")
+			listed =
+				mutation.items[0]?.parent === "src"
+					? [dir("src", [dir("src/A")]), dir("B")]
+					: [dir("src"), dir("A"), dir("B")];
+		return movedInto(mutation);
+	};
+	useToastStore.setState({ toasts: [] });
+	onTestFinished(() => useToastStore.setState({ toasts: [] }));
+	const first = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(first, "dir:A", { metaKey: true });
+	await press(first.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+	await press(menuItem("Move 1 selected here"), "click");
+	await act(async () => {});
+	expect(calls).toMatchObject([{ op: "move", items: [{ path: "A", parent: "src" }] }]);
+	// Files → Changes → Files: the panel unmounts and mounts again while the move's toast still shows.
+	await act(async () => root?.unmount());
+	root = null;
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await clickRow(container, "dir:src/A", {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')?.getAttribute("aria-selected")).toBe("true");
+	const undo = useToastStore.getState().toasts.find(item => item.action?.label === "Undo move");
+	await act(async () => undo?.action?.run());
+	await act(async () => {});
+	expect(calls[1]).toMatchObject({ op: "move", items: [{ path: "src/A", parent: "" }] });
+	// A new src/A is made with the name, and the tree is read again.
+	listed = [dir("src", [dir("src/A")]), dir("A"), dir("B")];
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
+	expect(calls.slice(2)).toEqual([{ op: "trash", path: "B" }]);
 });

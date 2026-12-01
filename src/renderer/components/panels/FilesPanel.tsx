@@ -266,6 +266,24 @@ function markDrop(tree: Element, row: Element | null): void {
 /** Each move's toast key, unique in this page however often the panel mounts (blocker 4 of the F02 release review). */
 let moveToastSeq = 0;
 
+/** Each mounted panel's ear for entries a move, an undo, a rename or a trash took away, with the folder it shows. */
+const goneListeners = new Set<(scope: string, paths: string[]) => void>();
+
+/** The project folder on its computer a panel shows; a move names the one it started in. */
+function filesScope(device: string | undefined, cwd: string): string {
+	return `${device ?? ""}|${cwd.replace(/[\\/]+$/, "")}`;
+}
+
+/**
+ * Tells every mounted panel showing `scope` that `paths` (and what is inside them) are gone from where they were: the
+ * one there now, which may have mounted again after the change began (a toast's Undo outlives its panel), lets go of
+ * them (blocker 1 of the F02 delta review 2).
+ */
+function announceGone(scope: string, paths: string[]): void {
+	if (paths.length === 0) return;
+	for (const listener of goneListeners) listener(scope, paths);
+}
+
 /** How long to wait before asking again what became of a move whose answer was lost; the last one repeats. */
 const MOVE_ASK_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 /** When to stop asking: inside the time the host keeps a move's answer (`MOVE_RESULT_KEEP_MS`, 10 minutes). */
@@ -767,9 +785,10 @@ export function FilesPanel() {
 	/**
 	 * Lets go of `paths` and what is inside them, the clicked row and the picked ones: once moved, renamed or trashed,
 	 * an entry made later with one of their names is another one, never still selected or picked (blocker 3 of the
-	 * F02 release review; B1 and B2 of its delta review).
+	 * F02 release review; B1 and B2 of its delta review). Reached through `announceGone`, so the panel mounted when the
+	 * change lands lets go too.
 	 */
-	const letGo = (paths: string[]) => {
+	const letGo = useCallback((paths: string[]) => {
 		const gone = (id: string) => paths.some(path => isWithin(entryPath(id), path));
 		setSelection(current => {
 			const picked = new Set([...current.picked].filter(id => !gone(id)));
@@ -777,29 +796,41 @@ export function FilesPanel() {
 			return { picked, anchor: current.anchor && picked.has(current.anchor) ? current.anchor : null };
 		});
 		setSelectedId(current => (current && gone(current) ? null : current));
-	};
+	}, []);
+	const scope = filesScope(device, cwd);
+	useEffect(() => {
+		const listener = (from: string, paths: string[]) => {
+			if (from === scope) letGo(paths);
+		};
+		goneListeners.add(listener);
+		return () => {
+			goneListeners.delete(listener);
+		};
+	}, [scope, letGo]);
 	const mutate = async (mutation: IpcFsMutation) => {
+		const from = scope;
 		setEditing(null);
 		// Whatever the answer, the old name may be gone now.
-		if (mutation.op === "rename") letGo([mutation.path]);
+		if (mutation.op === "rename") announceGone(from, [mutation.path]);
 		try {
 			const result = await window.omp.fs.mutate(mutation, tabId ?? undefined);
 			if (!result.ok || !result.path) {
 				toastError({ title: t("filesPanel.changeFailed"), error: result });
 				return;
 			}
+			// Again once it landed: the row may have been clicked while it was on its way (blocker 2 of delta review 2).
+			if (mutation.op === "rename" || mutation.op === "trash") announceGone(from, [mutation.path]);
 			await load();
 			void loadGit();
 			if (mutation.op === "trash") {
 				setSelectedId(null);
 				return;
 			}
-			const kind =
-				mutation.op === "createFolder" || (mutation.op === "rename" && editingKind.current === "dir")
-					? "dir"
-					: "file";
 			expandTo(result.path, false);
-			setSelectedId(`${kind}:${result.path}`);
+			// A renamed row is not selected: the next ⌘-click would pick it along with the clicked one (blocker 3 of
+			// delta review 2).
+			if (mutation.op === "rename") return;
+			setSelectedId(`${mutation.op === "createFolder" ? "dir" : "file"}:${result.path}`);
 		} catch (cause) {
 			toastError({ title: t("filesPanel.changeFailed"), error: cause });
 		}
@@ -821,13 +852,16 @@ export function FilesPanel() {
 	const moveTo = async (ids: Iterable<EntryId>, folder: string) => {
 		const items = moveItems(ids, folder);
 		if (items.length === 0 || moving) return;
-		const owner = { history: history.current, tabId: tabId ?? undefined };
+		const owner = { history: history.current, tabId: tabId ?? undefined, scope };
 		const current = () => owner.history === history.current;
 		setMoving(true);
 		// The picked rows and the clicked one inside what moves are let go at once: whatever the answer, they may be
 		// elsewhere now (blocker 3; B1 of the delta review).
 		setSelection(NO_SELECTION);
-		letGo(items.map(item => item.path));
+		announceGone(
+			owner.scope,
+			items.map(item => item.path),
+		);
 		try {
 			const opId = crypto.randomUUID();
 			let result: IpcFsMutateResult | null = await window.omp.fs
@@ -844,6 +878,11 @@ export function FilesPanel() {
 				return;
 			}
 			const { moved, failed } = moveOutcome(result);
+			// Again for what moved: a row clicked while the move was on its way (blocker 2 of delta review 2).
+			announceGone(
+				owner.scope,
+				moved.map(item => item.from),
+			);
 			const step = owner.history.record(moved);
 			if (!current()) return;
 			setUndoSteps(owner.history.size);
@@ -865,17 +904,21 @@ export function FilesPanel() {
 			if (current()) await refreshAfterMove();
 		}
 	};
-	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined }, only?: MoveStep) => {
+	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined, scope }, only?: MoveStep) => {
 		if (owner.history.size === 0) return;
 		const current = () => owner.history === history.current;
 		setMoving(true);
 		try {
 			const undone = await owner.history.undo(mutation => window.omp.fs.mutate(mutation, owner.tabId), only);
-			if (current()) {
-				setSelection(NO_SELECTION);
-				if (undone) letGo(undone.restored.map(item => item.from));
+			if (current()) setSelection(NO_SELECTION);
+			// The panel mounted now, which a toast's Undo may outlive, lets go of what went back (blocker 1 of delta review 2).
+			if (undone) {
+				announceGone(
+					owner.scope,
+					undone.restored.map(item => item.from),
+				);
+				reportStayed(undone.failed, t("filesPanel.undoFailed"));
 			}
-			if (undone) reportStayed(undone.failed, t("filesPanel.undoFailed"));
 		} catch (cause) {
 			toastError({ title: t("filesPanel.undoFailed"), error: cause });
 		} finally {
@@ -886,7 +929,11 @@ export function FilesPanel() {
 	};
 	/** Each entry to the Trash through the one `trash` write; a failure stops only its own entry. */
 	const trashEntries = async (entries: Entry[]) => {
-		letGo(entries.map(entry => entry.path));
+		const from = scope;
+		announceGone(
+			from,
+			entries.map(entry => entry.path),
+		);
 		if (entries.length === 1) return mutate({ op: "trash", path: entries[0].path });
 		const folders = entries.filter(entry => entry.kind === "dir").map(entry => entry.path);
 		const failed: IpcFsMoved[] = [];
@@ -901,6 +948,11 @@ export function FilesPanel() {
 			}
 		}
 		setSelectedId(null);
+		// Again for what went: a row clicked while it was on its way (blocker 2 of delta review 2).
+		announceGone(
+			from,
+			entries.map(entry => entry.path).filter(path => !failed.some(item => item.path === path)),
+		);
 		reportStayed(failed, t("filesPanel.changeFailed"));
 		await refreshAfterMove();
 	};
@@ -908,8 +960,6 @@ export function FilesPanel() {
 		[...selection.picked].map(id => ({ kind: id.startsWith("dir:") ? "dir" : "file", path: entryPath(id) }));
 	const togglePick = (id: EntryId) =>
 		setSelection(current => updateSelection(current, shownIds(tree, query, expanded), id, "toggle"));
-	/** Kind of the entry being renamed, read once the rename lands. */
-	const editingKind = useRef<Entry["kind"]>("file");
 	const startCreate = (op: "createFile" | "createFolder", parent: string) => {
 		setQuery("");
 		if (parent) expandTo(parent, true);
@@ -917,7 +967,6 @@ export function FilesPanel() {
 	};
 	const startRename = (entry: Entry) => {
 		setQuery("");
-		editingKind.current = entry.kind;
 		setEditing({ op: "rename", path: entry.path });
 	};
 	/** Folder new entries go into: the selected folder, else the project root. */
