@@ -935,6 +935,10 @@ const OWNED: &[Owned] = &[
         handler: crate::routines::ipc::ipc_sidebar_projects_command,
     },
     Owned {
+        channel: "vms:command",
+        handler: crate::vms::ipc::ipc_vms_command,
+    },
+    Owned {
         channel: "ssh-tools:agent",
         handler: crate::ssh::ipc_agent,
     },
@@ -1262,6 +1266,8 @@ fn start(call: &Call) -> Result<Reply, Fault> {
     {
         crate::agent::ipc::configure_profile_dir(&dir);
         crate::accounts::configure_profile_dir(&dir);
+        // Local VMs a previous run left in flight are resolved now (cleanup, status), not at the page's first look.
+        crate::vms::ipc::resume_at_start(&dir);
         guard.user_data = Some(dir);
     }
     Reply::json(&StartResult { channels })

@@ -76,6 +76,7 @@ pub mod upkeep;
 #[cfg(windows)]
 mod user_app;
 mod visuals;
+pub mod vms;
 pub mod web;
 mod web_peek;
 #[cfg(windows)]

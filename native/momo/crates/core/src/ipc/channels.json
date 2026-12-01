@@ -203,6 +203,7 @@
 		"sidecar:status-get",
 		"profiles:command",
 		"sidebar-projects:command",
+		"vms:command",
 		"ssh-tools:agent",
 		"ssh-tools:command",
 		"ssh-tools:prompts",

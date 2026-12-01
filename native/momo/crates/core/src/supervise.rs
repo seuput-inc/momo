@@ -240,10 +240,10 @@ fn wait(
 }
 
 /// The started command; on Windows with its job.
-struct Held {
-    child: Child,
+pub(crate) struct Held {
+    pub(crate) child: Child,
     #[cfg(windows)]
-    tree: crate::sys::ProcessTree,
+    pub(crate) tree: crate::sys::ProcessTree,
 }
 
 /// Starts the command as node's `spawn(file, args, {stdio, detached: !windows, shell, windowsHide: true})` did; a
@@ -278,7 +278,10 @@ fn start(spec: &Spec) -> Result<Held, String> {
     )
 }
 
-fn spawn_held(
+/// Starts `command` as the leader of its own tree (POSIX: session and process group; Windows: suspended until it is in
+/// a job of its own). `isolated` (Windows): closing the job leaves what still runs; only `ProcessTree::end` ends it.
+/// Also used by the ephemeral VM recipes (`vms/run.rs`), whose cancel ends the whole tree.
+pub(crate) fn spawn_held(
     mut command: Command,
     program: &str,
     #[cfg(windows)] isolated: bool,
