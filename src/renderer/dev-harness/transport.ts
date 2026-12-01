@@ -1494,9 +1494,11 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		}
 	};
 	let terminalSent = false;
+	// The first terminal, and one more for each split or new tab (each its own empty shell after the first's output).
+	const terminalIds = ["term-1"];
 	const terminalRequest = async (operation: TerminalOperation): Promise<TerminalSnapshot[]> => {
-		const snapshot = (output: string, offset: number): TerminalSnapshot => ({
-			id: "term-1",
+		const snapshot = (id: string, output: string, offset: number): TerminalSnapshot => ({
+			id,
 			output,
 			offset,
 			exited: false,
@@ -1504,16 +1506,21 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			rows: 20,
 			lease: harness.terminal.lease,
 		});
+		const first = (output: string, offset: number) => [
+			snapshot("term-1", output, offset),
+			...terminalIds.slice(1).map(id => snapshot(id, "", 0)),
+		];
 		if (operation.action === "claim") harness.terminal.lease = "you";
+		if (operation.action === "create" && terminalSent) terminalIds.push(`term-${terminalIds.length + 1}`);
 		if (operation.action === "list" && operation.waitMs) {
 			if (!terminalSent) {
 				terminalSent = true;
-				return [snapshot(TERMINAL_OUTPUT, TERMINAL_OUTPUT.length)];
+				return first(TERMINAL_OUTPUT, TERMINAL_OUTPUT.length);
 			}
 			await new Promise(resolve => setTimeout(resolve, 400));
-			return [snapshot("", TERMINAL_OUTPUT.length)];
+			return first("", TERMINAL_OUTPUT.length);
 		}
-		return [snapshot("", operation.action === "list" && operation.offsets?.["term-1"] ? TERMINAL_OUTPUT.length : 0)];
+		return first("", operation.action === "list" && operation.offsets?.["term-1"] ? TERMINAL_OUTPUT.length : 0);
 	};
 
 	const harness: Harness = {

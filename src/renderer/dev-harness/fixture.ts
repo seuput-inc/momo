@@ -805,6 +805,9 @@ export const FILE_CONTENTS: Record<string, string> = {
 	"src/renderer/components/chat/CodeBlock.tsx": "export function CodeBlock() { return null; }\n",
 	"src/renderer/components/tools/ToolCard.tsx": "export function ToolCard() { return null; }\n",
 	[CHAT_WAVE_VISUAL_FILE]: CHAT_WAVE_VISUAL_HTML,
+	// A Ghostty config Settings › Appearance › Terminal finds and imports (unit 12; terminal-settings-captures.e2e.ts).
+	"~/.config/ghostty/config":
+		"# Ghostty\nfont-family = JetBrains Mono\nfont-size = 15\ntheme = tokyonight # dark\nbackground = #1a1b26\nforeground = #c0caf5\npalette = 0=#15161e\npalette = 1=#f7768e\npalette = 2=#9ece6a\npalette = 3=#e0af68\npalette = 4=#7aa2f7\npalette = 5=#bb9af7\npalette = 6=#7dcfff\npalette = 7=#a9b1d6\ncursor-style = bar\nkeybind = ctrl+a=select_all\n",
 };
 
 /** The first screen of the harness terminal. */
