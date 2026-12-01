@@ -13,6 +13,15 @@
  *   edit, so autosave never loops on a failure.
  * - A disk reload that finds the person typed during the read keeps the draft and shows the conflict instead.
  *
+ * - A save names the version the editor read or last wrote (`expectedVersion`, the SHA-256 the core reports): the
+ *   core writes only while the file still holds those bytes, through a temp file and one rename, so two writers of
+ *   one version never both win and a failed write (a full disk) leaves the file as it was (`fs/mutate.rs`).
+ * - The conflict's Reload drops only what was typed before the click: typing during the read stays, over the new
+ *   disk version; a read that fails then keeps the editor as it is.
+ * - Closing the editor never drops the draft silently: `close({flush: true})` writes what is unsaved (and again after
+ *   a save in flight lands); only the person's Discard closes without it, and a draft no save can write is offered to
+ *   the clipboard (`unsaved`).
+ *
  * The autosave rules (suspend on a marked conflict, keep the draft typed during a save, ignore the echo of the
  * editor's own write) follow Orca's editor autosave (stablyai/orca, src/renderer/src/components/editor/autosave,
  * MIT; THIRD_PARTY_NOTICES.txt).
@@ -32,13 +41,19 @@ export type FileEditorView =
 export interface FileEditorSavesDeps {
 	stat(): Promise<IpcFsStatResult>;
 	read(): Promise<IpcFsReadResult>;
-	write(content: string, expectedMtimeMs: number, force: boolean): Promise<IpcFsMutateResult>;
+	write(
+		content: string,
+		expected: { mtimeMs: number; version: string | undefined },
+		force: boolean,
+	): Promise<IpcFsMutateResult>;
 	/** Anything shown changed: view, draft, saving, conflict. */
 	changed(): void;
 	/** The write landed: its modification time and byte size. */
 	saved(mtimeMs: number, size: number): void;
 	/** A write failed for a reason other than `changed_on_disk`. */
 	failed(cause: unknown): void;
+	/** The editor closed with a draft no save could write (a conflict, a failure): offer it to the person. */
+	unsaved?(draft: string): void;
 	setTimer?: (run: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
 }
@@ -49,6 +64,8 @@ export class FileEditorSaves {
 	/** The text on disk as of `#mtimeMs`, as far as this editor knows. */
 	#saved = "";
 	#mtimeMs = 0;
+	/** SHA-256 of `#saved` as the core reported it; undefined from an older host, which is held to the time. */
+	#version: string | undefined = undefined;
 	#draft = "";
 	/** Counts the person's edits; a reload or a save compares it to see whether typing happened meanwhile. */
 	#edits = 0;
@@ -67,6 +84,8 @@ export class FileEditorSaves {
 	#held = false;
 	#timer: unknown = null;
 	#disposed = false;
+	/** Closed with `flush`: saves still write the draft, nothing more is shown. */
+	#closing = false;
 
 	constructor(deps: FileEditorSavesDeps) {
 		this.#deps = deps;
@@ -98,32 +117,46 @@ export class FileEditorSaves {
 	async load(mode: "open" | "disk" | "discard" = "open"): Promise<void> {
 		const load = ++this.#loads;
 		const edits = this.#edits;
+		const shown = this.#view.status === "ready";
 		if (mode !== "disk") this.#conflict = false;
 		this.#cancelTimer();
-		const current = () => !this.#disposed && load === this.#loads;
+		const current = () => !this.#disposed && !this.#closing && load === this.#loads;
+		const typedSince = () => this.#edits !== edits;
+		/** A read that did not give a text: a shown editor the person typed into since stays as it is. */
+		const unread = (view: FileEditorView, cause: unknown) => {
+			if (shown && mode !== "open" && typedSince()) {
+				this.#deps.failed(cause);
+				return this.#show(this.#view);
+			}
+			this.#show(view);
+		};
 		try {
 			// The time first: a change between the two reads then shows as a conflict, never as a lost edit.
 			const stat = await this.#deps.stat();
 			if (!current()) return;
-			if (!stat.ok) return this.#show({ status: "error", cause: stat });
+			if (!stat.ok) return unread({ status: "error", cause: stat }, stat);
 			const read = await this.#deps.read();
 			if (!current()) return;
-			if (!read.ok) return this.#show({ status: "error", cause: read });
-			if (read.binary) return this.#show({ status: "readOnly", reason: "binary" });
-			if (read.truncated) return this.#show({ status: "readOnly", reason: "tooLarge" });
-			if (mode === "disk" && this.#edits !== edits && this.#draft !== this.#saved) {
+			if (!read.ok) return unread({ status: "error", cause: read }, read);
+			if (read.binary) return unread({ status: "readOnly", reason: "binary" }, read);
+			if (read.truncated) return unread({ status: "readOnly", reason: "tooLarge" }, read);
+			if (mode === "disk" && typedSince() && this.#draft !== this.#saved) {
 				this.#conflict = true;
 				return this.#show(this.#view);
 			}
 			this.#saved = read.content;
 			this.#mtimeMs = stat.mtimeMs;
-			this.#draft = read.content;
+			this.#version = read.version;
 			this.#conflict = false;
 			this.#failed = false;
-			this.#generation++;
+			// Reload after the person typed during the read: what they typed stays, over the new disk version.
+			if (!(mode === "discard" && typedSince())) {
+				this.#draft = read.content;
+				this.#generation++;
+			}
 			this.#show({ status: "ready" });
 		} catch (cause) {
-			if (current()) this.#show({ status: "error", cause });
+			if (current()) unread({ status: "error", cause }, cause);
 		}
 	}
 
@@ -151,6 +184,7 @@ export class FileEditorSaves {
 	 */
 	async save({ force = false, auto = false }: { force?: boolean; auto?: boolean } = {}): Promise<void> {
 		if (this.#disposed || this.#view.status !== "ready") return;
+		if (this.#closing && (this.#conflict || this.#failed)) return;
 		if (this.#saving) {
 			if (!auto) this.#again = true;
 			return;
@@ -162,12 +196,13 @@ export class FileEditorSaves {
 		this.#saving = true;
 		this.#deps.changed();
 		try {
-			const result = await this.#deps.write(content, this.#mtimeMs, force);
+			const result = await this.#deps.write(content, { mtimeMs: this.#mtimeMs, version: this.#version }, force);
 			if (this.#disposed) return;
 			if (result.ok && typeof result.mtimeMs === "number") {
 				// Only the text this write carried is saved; a draft typed meanwhile stays unsaved and is saved next.
 				this.#saved = content;
 				this.#mtimeMs = result.mtimeMs;
+				this.#version = result.version;
 				this.#conflict = false;
 				this.#failed = false;
 				this.#deps.saved(result.mtimeMs, new TextEncoder().encode(content).byteLength);
@@ -186,6 +221,14 @@ export class FileEditorSaves {
 		const again = this.#again;
 		this.#again = false;
 		this.#deps.changed();
+		if (this.#closing) {
+			// Closed while this write was on its way: what is still unsaved (typed meanwhile, or an undo back to the
+			// text on disk before) is written now; a draft no save can write is offered to the person.
+			if (this.#draft === this.#saved) return;
+			if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft);
+			else await this.save();
+			return;
+		}
 		if (this.#recheck) {
 			this.#recheck = false;
 			await this.diskChanged();
@@ -199,7 +242,7 @@ export class FileEditorSaves {
 	 * returned and is ignored; another change reloads a clean editor and marks the conflict on unsaved edits.
 	 */
 	async diskChanged(): Promise<void> {
-		if (this.#disposed) return;
+		if (this.#disposed || this.#closing) return;
 		if (this.#view.status !== "ready") return this.load("disk");
 		if (this.#saving) {
 			this.#recheck = true;
@@ -221,9 +264,26 @@ export class FileEditorSaves {
 		await this.load("disk");
 	}
 
-	dispose(): void {
-		this.#disposed = true;
+	/**
+	 * The editor goes. `flush` (anything but the person's Discard): an unsaved draft is written now, or after the save
+	 * on its way; one no save can write (a conflict, a failure) is offered to the person instead of vanishing.
+	 */
+	close({ flush }: { flush: boolean }): void {
 		this.#cancelTimer();
+		this.#held = false;
+		if (!flush || this.#view.status !== "ready") {
+			this.#disposed = true;
+			return;
+		}
+		this.#closing = true;
+		if (this.#saving || this.#draft === this.#saved) return;
+		if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft);
+		else void this.save();
+	}
+
+	/** The editor goes without its draft (tests, and the person's Discard). */
+	dispose(): void {
+		this.close({ flush: false });
 	}
 
 	#show(view: FileEditorView): void {
@@ -234,7 +294,16 @@ export class FileEditorSaves {
 
 	#schedule(): void {
 		this.#cancelTimer();
-		if (this.#disposed || this.#saving || this.#conflict || this.#failed || this.#held || !this.dirty) return;
+		if (
+			this.#disposed ||
+			this.#closing ||
+			this.#saving ||
+			this.#conflict ||
+			this.#failed ||
+			this.#held ||
+			!this.dirty
+		)
+			return;
 		const setTimer = this.#deps.setTimer ?? ((run, ms) => setTimeout(run, ms));
 		this.#timer = setTimer(() => {
 			this.#timer = null;

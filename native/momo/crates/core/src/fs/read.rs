@@ -39,6 +39,10 @@ struct Text {
     truncated: bool,
     binary: bool,
     size: u64,
+    /// SHA-256 of the whole file's bytes when the read holds all of them: the version an edit is saved against
+    /// (`fs.mutate` `write` `expectedVersion`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 /// A text file up to `maxBytes`; a NUL in the read region means binary, and the content comes back empty. A
@@ -63,14 +67,17 @@ pub fn read_text(params: &TextParams) -> Result<Reply, Fault> {
             truncated: false,
             binary: true,
             size: meta.len(),
+            version: None,
         });
     }
     let shown = &bytes[..bytes.len().min(max as usize)];
+    let truncated = meta.len() > max;
     Reply::json(&Text {
         content: String::from_utf8_lossy(shown).into_owned(),
-        truncated: meta.len() > max,
+        truncated,
         binary: false,
         size: meta.len(),
+        version: (!truncated).then(|| crate::sha256_hex(shown)),
     })
 }
 

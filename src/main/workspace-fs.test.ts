@@ -1,8 +1,10 @@
+import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -22,6 +24,7 @@ import {
 	mutateLinkFailure,
 	mutateWorkspace,
 	readWorkspaceBinary,
+	readWorkspaceFile,
 	readWorkspaceImage,
 	readWorkspaceRange,
 	resolveWorkspaceFile,
@@ -831,4 +834,70 @@ it("names what a landed write took away for the other windows, and nothing for a
 	expect(
 		fsChangeGone({ op: "write", path: "a", content: "", expectedMtimeMs: 1 }, { ok: true, path: "a" }),
 	).toBeNull();
+});
+
+describe("saving an edited file (F01, the review of 1 Dec 2026)", () => {
+	const trash = async () => {};
+	const save = async (dir: string, content: string, expectedVersion: string | undefined) =>
+		mutateWorkspace(
+			dir,
+			{
+				op: "write",
+				path: "notes.md",
+				content,
+				expectedMtimeMs: 0,
+				...(expectedVersion ? { expectedVersion } : {}),
+			},
+			trash,
+		);
+
+	it("lets one of two editors that read the same version win, every time", async () => {
+		writeFileSync(join(root, "notes.md"), "start");
+		for (let round = 0; round < 12; round++) {
+			const read = await readWorkspaceFile(root, { path: "notes.md", maxBytes: 2_000_000 });
+			expect(read.version).toMatch(/^[0-9a-f]{64}$/);
+			const [left, right] = await Promise.all([
+				save(root, `left ${round}`, read.version),
+				save(root, `right ${round}`, read.version),
+			]);
+			const winners = [left, right].filter(result => result.ok);
+			expect(winners, `round ${round}`).toHaveLength(1);
+			expect([left, right].filter(result => result.code === "changed_on_disk")).toHaveLength(1);
+			const onDisk = readFileSync(join(root, "notes.md"), "utf8");
+			expect(winners[0]?.version).toBe((await readWorkspaceFile(root, { path: "notes.md" })).version);
+			expect([`left ${round}`, `right ${round}`]).toContain(onDisk);
+		}
+	});
+
+	it.skipIf(process.platform !== "darwin")(
+		"keeps the original bytes when the disk is full, and says the save failed",
+		async () => {
+			// A real full disk: a 32 MB volume of its own, filled before the save (the reviewer's repro).
+			const image = join(root, "full.dmg");
+			const volume = join(root, "volume");
+			mkdirSync(volume);
+			execFileSync("hdiutil", ["create", "-size", "32m", "-fs", "HFS+", "-volname", "momo-full", image], {
+				stdio: "ignore",
+			});
+			execFileSync("hdiutil", ["attach", "-nobrowse", "-mountpoint", volume, image], { stdio: "ignore" });
+			try {
+				writeFileSync(join(volume, "notes.md"), "seventeen bytes!\n");
+				const read = await readWorkspaceFile(volume, { path: "notes.md" });
+				try {
+					execFileSync("dd", ["if=/dev/zero", `of=${join(volume, "filler")}`, "bs=1m", "count=64"], {
+						stdio: "ignore",
+					});
+				} catch {
+					// dd stops at the full disk: exactly what this needs.
+				}
+				const result = await save(volume, "x".repeat(1_000_000), read.version);
+				expect(result.ok).toBe(false);
+				expect(readFileSync(join(volume, "notes.md"), "utf8")).toBe("seventeen bytes!\n");
+				expect(readdirSync(volume).filter(name => name.includes("momo-save"))).toEqual([]);
+			} finally {
+				execFileSync("hdiutil", ["detach", volume, "-force"], { stdio: "ignore" });
+			}
+		},
+		60_000,
+	);
 });

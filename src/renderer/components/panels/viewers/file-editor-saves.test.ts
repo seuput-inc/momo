@@ -12,19 +12,36 @@ import { AUTOSAVE_DELAY_MS, FileEditorSaves } from "./file-editor-saves";
 interface Write {
 	content: string;
 	expectedMtimeMs: number;
+	expectedVersion: string | undefined;
 	force: boolean;
 }
 
 /** One file on a disk whose clock moves with every write. */
 function fakeDisk(initial: string) {
-	const disk = { content: initial, mtimeMs: 1000, writes: [] as Write[], linkDown: false, hold: false };
+	const disk = {
+		content: initial,
+		mtimeMs: 1000,
+		writes: [] as Write[],
+		linkDown: false,
+		hold: false,
+		/** The next read waits for `readGate` (a slow host). */
+		readGate: null as Promise<void> | null,
+		readFails: false,
+	};
+	/** The core's version of the bytes on disk (its SHA-256 there; the text itself stands in here). */
+	const version = () => `v:${disk.content}`;
 	const held: Array<() => void> = [];
 	const apply = (write: Write): IpcFsMutateResult => {
-		if (!write.force && write.expectedMtimeMs !== disk.mtimeMs)
+		// As the core: the version the editor read decides, the time only for an older client.
+		const stale =
+			write.expectedVersion !== undefined
+				? write.expectedVersion !== version()
+				: write.expectedMtimeMs !== disk.mtimeMs;
+		if (!write.force && stale)
 			return { ok: false, code: "changed_on_disk", error: "The file changed on disk since it was opened" };
 		disk.content = write.content;
 		disk.mtimeMs += 10;
-		return { ok: true, path: "notes.md", mtimeMs: disk.mtimeMs };
+		return { ok: true, path: "notes.md", mtimeMs: disk.mtimeMs, version: version() };
 	};
 	return {
 		disk,
@@ -38,18 +55,30 @@ function fakeDisk(initial: string) {
 			disk.hold = false;
 			for (const run of held.splice(0)) run();
 		},
-		deps(failed: unknown[] = [], saved: Array<[number, number]> = []) {
+		deps(failed: unknown[] = [], saved: Array<[number, number]> = [], unsaved: string[] = []) {
 			return {
 				stat: async () => ({ ok: true, mtimeMs: disk.mtimeMs, size: disk.content.length }),
-				read: async () => ({
-					ok: true,
-					content: disk.content,
-					truncated: false,
-					binary: false,
-					size: disk.content.length,
-				}),
-				write: (content: string, expectedMtimeMs: number, force: boolean): Promise<IpcFsMutateResult> => {
-					const write = { content, expectedMtimeMs, force };
+				read: async () => {
+					const gate = disk.readGate;
+					disk.readGate = null;
+					if (gate) await gate;
+					if (disk.readFails)
+						return { ok: false, content: "", truncated: false, binary: false, size: 0, error: "Link lost" };
+					return {
+						ok: true,
+						content: disk.content,
+						truncated: false,
+						binary: false,
+						size: disk.content.length,
+						version: version(),
+					};
+				},
+				write: (
+					content: string,
+					expected: { mtimeMs: number; version: string | undefined },
+					force: boolean,
+				): Promise<IpcFsMutateResult> => {
+					const write = { content, expectedMtimeMs: expected.mtimeMs, expectedVersion: expected.version, force };
 					disk.writes.push(write);
 					if (disk.linkDown) return Promise.reject(new Error("The paired computer is unreachable"));
 					if (!disk.hold) return Promise.resolve(apply(write));
@@ -60,6 +89,7 @@ function fakeDisk(initial: string) {
 				changed: () => {},
 				saved: (mtimeMs: number, size: number) => saved.push([mtimeMs, size]),
 				failed: (cause: unknown) => failed.push(cause),
+				unsaved: (draft: string) => unsaved.push(draft),
 			};
 		},
 	};
@@ -96,7 +126,9 @@ it("autosaves the draft after a pause and a reopened editor reads it back", asyn
 	await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS - 1);
 	expect(file.disk.writes).toHaveLength(0);
 	await idle();
-	expect(file.disk.writes).toEqual([{ content: "# Notes\nfirst line\n", expectedMtimeMs: 1000, force: false }]);
+	expect(file.disk.writes).toEqual([
+		{ content: "# Notes\nfirst line\n", expectedMtimeMs: 1000, expectedVersion: "v:# Notes\n", force: false },
+	]);
 	expect(editor.dirty).toBe(false);
 	expect(saved).toEqual([[1010, 19]]);
 	editor.dispose();
@@ -226,4 +258,83 @@ it("keeps a draft typed while an outside change was being read, and marks the co
 	expect(file.disk.content).toBe("two");
 	await idle();
 	expect(file.disk.writes).toHaveLength(0);
+});
+
+it("keeps what was typed after the conflict's Reload was clicked, and the editor when that read fails", async () => {
+	const file = fakeDisk("one");
+	const failed: unknown[] = [];
+	const editor = await open(file.deps(failed));
+	editor.edit("one, mine");
+	file.outside("two");
+	await idle();
+	expect(editor.conflict).toBe(true);
+	// Reload: the host answers slowly, and the person types meanwhile.
+	const { promise, resolve } = Promise.withResolvers<void>();
+	file.disk.readGate = promise;
+	const reload = editor.load("discard");
+	await vi.advanceTimersByTimeAsync(0);
+	editor.edit("one, mine, typed after the click");
+	resolve();
+	await reload;
+	expect(editor.draft).toBe("one, mine, typed after the click");
+	expect(editor.conflict).toBe(false);
+	expect(editor.dirty).toBe(true);
+	// It saves over the version the reload read, not the one before.
+	await idle();
+	expect(file.disk.content).toBe("one, mine, typed after the click");
+	// A reload whose read fails after typing keeps the editor and says so.
+	file.outside("three");
+	editor.edit("again");
+	await idle();
+	file.disk.readFails = true;
+	const { promise: slow, resolve: go } = Promise.withResolvers<void>();
+	file.disk.readGate = slow;
+	const failing = editor.load("discard");
+	await vi.advanceTimersByTimeAsync(0);
+	editor.edit("again, still mine");
+	go();
+	await failing;
+	expect(editor.view.status).toBe("ready");
+	expect(editor.draft).toBe("again, still mine");
+	expect(failed.length).toBeGreaterThan(0);
+});
+
+it("writes the draft when the editor closes before autosave, and again after a save in flight lands", async () => {
+	const file = fakeDisk("base");
+	const editor = await open(file.deps());
+	// Changes' Done within the second: the draft is written, not dropped with the timer.
+	editor.edit("base, edited");
+	editor.close({ flush: true });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(file.disk.content).toBe("base, edited");
+
+	// An undo back to the text on disk while a save is on its way, then close: the undone text wins.
+	const second = await open(file.deps());
+	second.edit("base, edited, more");
+	file.disk.hold = true;
+	await idle();
+	second.edit("base, edited");
+	second.close({ flush: true });
+	file.release();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(file.disk.content).toBe("base, edited");
+});
+
+it("offers a draft no save can write when the editor closes, and Discard drops it", async () => {
+	const file = fakeDisk("x");
+	const unsaved: string[] = [];
+	const editor = await open(file.deps([], [], unsaved));
+	editor.edit("x, mine");
+	file.outside("x, theirs");
+	await idle();
+	expect(editor.conflict).toBe(true);
+	editor.close({ flush: true });
+	expect(unsaved).toEqual(["x, mine"]);
+	expect(file.disk.content).toBe("x, theirs");
+	const dropped = await open(file.deps([], [], unsaved));
+	dropped.edit("x, never");
+	dropped.close({ flush: false });
+	await idle();
+	expect(file.disk.content).toBe("x, theirs");
+	expect(unsaved).toEqual(["x, mine"]);
 });

@@ -13,8 +13,9 @@ import { Save } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import { inlineFailure } from "../../../lib/error-detail";
+import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { toastError } from "../../../stores/toast";
+import { toast, toastError } from "../../../stores/toast";
 import { Banner, Button, InlineNotice, TextEditor, type TextEditorLanguage } from "../../common";
 import { FileEditorSaves } from "./file-editor-saves";
 import type { ViewerKind } from "./file-kind";
@@ -36,6 +37,7 @@ export function FileEditor({
 	kind,
 	diskRevision,
 	autosaveHeld = false,
+	discarded,
 	onSaved,
 	onDirtyChange,
 }: {
@@ -46,6 +48,8 @@ export function FileEditor({
 	diskRevision: number;
 	/** The person is being asked whether to drop the edits: autosave waits for the answer. */
 	autosaveHeld?: boolean;
+	/** Set by the person's Discard before the editor goes: the only close that does not write an unsaved draft. */
+	discarded?: { current: boolean };
 	/** The new modification time and byte size after a save: the disk watch must not take the write for an outside change, and the header's size follows it. */
 	onSaved: (mtimeMs: number, size: number) => void;
 	onDirtyChange: (dirty: boolean) => void;
@@ -57,23 +61,44 @@ export function FileEditor({
 	onSavedRef.current = onSaved;
 	const tRef = useRef(t);
 	tRef.current = t;
+	const discardedRef = useRef(discarded);
+	discardedRef.current = discarded;
 
 	useEffect(() => {
 		const editor = new FileEditorSaves({
 			stat: () => window.omp.fs.stat(path, tabId),
 			read: () => window.omp.fs.read(path, FS_WRITE_MAX_BYTES, tabId),
-			write: (content, expectedMtimeMs, force) =>
+			write: (content, expected, force) =>
 				window.omp.fs.mutate(
-					{ op: "write", path, content, expectedMtimeMs, ...(force ? { force: true } : {}) },
+					{
+						op: "write",
+						path,
+						content,
+						expectedMtimeMs: expected.mtimeMs,
+						...(expected.version ? { expectedVersion: expected.version } : {}),
+						...(force ? { force: true } : {}),
+					},
 					tabId,
 				),
 			changed: rerender,
 			saved: (mtimeMs, size) => onSavedRef.current(mtimeMs, size),
 			failed: error => toastError({ title: tRef.current("fileViewer.saveFailed"), error }),
+			// Closed with a draft no save could write: the text goes to the clipboard on one click, never lost unseen.
+			unsaved: draft =>
+				toast({
+					variant: "warning",
+					title: tRef.current("fileViewer.unsavedTitle", { name: path.split("/").pop() ?? path }),
+					message: tRef.current("fileViewer.unsavedBody"),
+					durationMs: Number.POSITIVE_INFINITY,
+					action: {
+						label: tRef.current("fileViewer.copyUnsaved"),
+						run: () => void copyText(draft).catch(() => false),
+					},
+				}),
 		});
 		setSaves(editor);
 		void editor.load();
-		return () => editor.dispose();
+		return () => editor.close({ flush: !discardedRef.current?.current });
 	}, [path, tabId]);
 
 	const name = path.split("/").pop() ?? path;

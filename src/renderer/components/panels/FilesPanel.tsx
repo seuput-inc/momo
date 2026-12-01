@@ -426,6 +426,8 @@ function FilePreview({
 	const [confirmRun, setConfirmRun] = useState(false);
 	const [editing, setEditing] = useState(false);
 	const [dirty, setDirty] = useState(false);
+	/** Set by "Discard" just before the editor goes, so it closes without writing its draft. */
+	const discarded = useRef(false);
 	/** What waits for "Discard" while the editor holds unsaved changes. */
 	const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
 	/** Another file (a link, Quick Open, search hit) waiting for "Discard"; the store held it back. */
@@ -590,6 +592,8 @@ function FilePreview({
 									else {
 										// Editing a file keeps its tab: the next file opened never replaces work in progress.
 										keepFileOpen(path);
+										// A new edit: an earlier Discard does not drop this one's draft.
+										discarded.current = false;
 										setEditing(true);
 									}
 								}}
@@ -643,6 +647,7 @@ function FilePreview({
 				{editing ? (
 					<FileEditor
 						autosaveHeld={pendingLeave !== null || pendingSwitch}
+						discarded={discarded}
 						diskRevision={revision}
 						kind={kind}
 						onDirtyChange={onDirtyChange}
@@ -669,6 +674,7 @@ function FilePreview({
 				confirmLabel={t("fileViewer.discard")}
 				onConfirm={() => {
 					const action = pendingLeave;
+					discarded.current = true;
 					setPendingLeave(null);
 					setDirty(false);
 					setEditing(false);

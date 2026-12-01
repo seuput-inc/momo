@@ -4340,6 +4340,10 @@ export const ko: Record<string, string> = {
 	"fileViewer.edit": "편집",
 	"fileViewer.save": "저장",
 	"fileViewer.saveFailed": "파일을 저장하지 못했어요",
+	"fileViewer.unsavedTitle": "저장하지 못한 파일: {name}",
+	"fileViewer.unsavedBody":
+		"디스크의 파일이 바뀌었거나 저장이 실패한 채로 편집기가 닫혔어요. 사라지기 전에 텍스트를 복사하세요.",
+	"fileViewer.copyUnsaved": "텍스트 복사",
 	"fileViewer.editorLabel": "{name} 내용",
 	"fileViewer.editTooLarge": "2MB가 넘는 파일이라 여기서 편집할 수 없어요.",
 	"fileViewer.editBinary": "텍스트 파일이 아니라서 여기서 편집할 수 없어요.",

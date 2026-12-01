@@ -142,10 +142,13 @@ export async function readWorkspaceFile(
 	if (typeof payload?.path !== "string" || payload.path.length === 0) return fail("Invalid path", "invalid_path");
 	const target = resolveReadPath(cwd, payload.path);
 	if ("error" in target) return fail(target.error, target.code);
-	const read = await ask<{ content: string; truncated: boolean; binary: boolean; size: number }>("fs.readText", {
-		path: target.abs,
-		maxBytes: payload.maxBytes,
-	});
+	const read = await ask<{ content: string; truncated: boolean; binary: boolean; size: number; version?: string }>(
+		"fs.readText",
+		{
+			path: target.abs,
+			maxBytes: payload.maxBytes,
+		},
+	);
 	if (!read.ok) return fail(read.error, read.code);
 	return { ok: true, ...read.result };
 }
@@ -500,6 +503,7 @@ async function mutateInCore(
 		trash?: boolean;
 		mtimeMs?: number;
 		moves?: Array<{ to?: string; id?: string; parentId?: string; code?: string; error?: string }>;
+		version?: string;
 	}>(
 		"fs.mutate",
 		{
@@ -532,7 +536,7 @@ async function mutateInCore(
 		});
 		return { ok: true, moves };
 	}
-	const { abs, mtimeMs } = done.result;
+	const { abs, mtimeMs, version } = done.result;
 	if (done.result.trash) {
 		// The trash gets the real path the core checked; the caller hears the entry as it named it, inside `root` as
 		// `root` is spelled (a short or linked spelling of the folder would make the real path `../…` from it).
@@ -544,5 +548,5 @@ async function mutateInCore(
 		if (resolved) return { ok: true, path: relativeTo(resolved) };
 	}
 	const relative = relativeTo(abs);
-	return mtimeMs === undefined ? { ok: true, path: relative } : { ok: true, path: relative, mtimeMs };
+	return mtimeMs === undefined ? { ok: true, path: relative } : { ok: true, path: relative, mtimeMs, version };
 }

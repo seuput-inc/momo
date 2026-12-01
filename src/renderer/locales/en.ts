@@ -4352,6 +4352,10 @@ export const en: Record<string, string> = {
 	"fileViewer.edit": "Edit",
 	"fileViewer.save": "Save",
 	"fileViewer.saveFailed": "Couldn't save the file",
+	"fileViewer.unsavedTitle": "{name} was not saved",
+	"fileViewer.unsavedBody":
+		"The editor closed while the file had changed on disk or a save failed. Copy your text before it is gone.",
+	"fileViewer.copyUnsaved": "Copy text",
 	"fileViewer.editorLabel": "Contents of {name}",
 	"fileViewer.editTooLarge": "This file is over 2 MB, so it can't be edited here.",
 	"fileViewer.editBinary": "This file isn't text, so it can't be edited here.",

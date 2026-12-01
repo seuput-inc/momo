@@ -1611,6 +1611,8 @@ export interface IpcFsReadResult {
 	error?: string;
 	/** Stable failure code for the renderer's localized message (shared/ipc-error-codes). */
 	code?: IpcErrorCode;
+	/** SHA-256 of the whole file when the read holds all of it: what a save of an edit expects (`expectedVersion`). */
+	version?: string;
 }
 
 export interface IpcFsStatResult {
@@ -1645,7 +1647,18 @@ export type IpcFsMutation =
 	 * Replace an existing text file's contents (C2, the viewer's Edit). `expectedMtimeMs` is the
 	 * modification time the editor loaded; a different one on disk is `changed_on_disk` unless `force`.
 	 */
-	| { op: "write"; path: string; content: string; expectedMtimeMs: number; force?: boolean };
+	| {
+			op: "write";
+			path: string;
+			content: string;
+			expectedMtimeMs: number;
+			/**
+			 * SHA-256 of the bytes the editor read or last wrote (`IpcFsReadResult.version`): the core writes only while
+			 * the file still holds them, so two writers of one version never both win.
+			 */
+			expectedVersion?: string;
+			force?: boolean;
+	  };
 
 /** The most a viewer edit may save (UTF-8 bytes); main's text read cap, so an edited file was read whole. */
 export const FS_WRITE_MAX_BYTES = 2_000_000;
@@ -1722,8 +1735,10 @@ export interface IpcFsMutateResult {
 	path?: string;
 	/** After `move`: each item's outcome, in the request's order. */
 	moves?: IpcFsMoved[];
-	/** After `write`: the file's new modification time, which the next save expects. */
+	/** After `write`: the file's new modification time. */
 	mtimeMs?: number;
+	/** After `write`: SHA-256 of the bytes now on disk, which the next save expects. */
+	version?: string;
 	error?: string;
 	code?: IpcErrorCode;
 	/**

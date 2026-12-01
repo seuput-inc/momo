@@ -81,6 +81,13 @@ mod yaml;
 pub use server::{registry, serve, serve_as};
 
 /// Lowercase hex of a digest, as node's `digest('hex')` writes it (RustCrypto's 0.11 digests have no `LowerHex`).
+/// The SHA-256 of `bytes` as lowercase hex: a file's content version (`fs.readText`, `fs.mutate` `write`) and a
+/// worktree hook's approval id (`git/seed.rs`).
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex(&sha2::Sha256::digest(bytes))
+}
+
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes
