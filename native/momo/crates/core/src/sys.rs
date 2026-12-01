@@ -593,8 +593,8 @@ pub fn group_owner_start(pid: u32) -> Option<(u32, u32, u64)> {
     Some((info.pbi_pgid, info.pbi_uid, started))
 }
 
-/// This process's real user id.
-#[cfg(unix)]
+/// This process's real user id (`procs/hidden.rs`, macOS only).
+#[cfg(target_os = "macos")]
 pub fn own_uid() -> u32 {
     // SAFETY: getuid takes nothing and cannot fail.
     unsafe { libc::getuid() }
