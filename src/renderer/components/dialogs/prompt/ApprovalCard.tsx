@@ -25,7 +25,7 @@ import { cx, formatElapsed } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
 import type { ApprovalSelect } from "../../../stores/extension-ui";
-import { Badge, type BadgeVariant, ChoiceList } from "../../common";
+import { Badge, type BadgeVariant, Button, ChoiceList } from "../../common";
 import { PromptCard, TimeoutFooter } from "./PromptCard";
 
 export type ApprovalResponse = { value: string } | { confirmed: boolean } | { cancelled: true };
@@ -123,16 +123,17 @@ function ApprovalArgs({ body }: { body: string }) {
 				{body}
 			</pre>
 			{toggle && (
-				<button
+				<Button
 					aria-expanded={open}
-					className="mt-1.5 inline-flex h-6 items-center gap-0.5 rounded-(--sc-radius-md) px-1.5 -ms-1.5 text-sc-xs font-medium text-(--sc-text-muted) transition-colors hover:bg-(--sc-hover) hover:text-(--sc-text) focus-visible:outline-2 focus-visible:outline-(--sc-focus-ring)"
+					className="mt-1.5 -ms-1.5 text-(--sc-text-muted)"
 					data-approval-details
 					onClick={() => setOpen(!open)}
-					type="button"
+					size="sm"
+					trailingIcon={<ChevronDown aria-hidden className={cx(open && "rotate-180")} />}
+					variant="ghost"
 				>
 					{t("approval.details")}
-					<ChevronDown aria-hidden className={cx("size-3.5", open && "rotate-180")} />
-				</button>
+				</Button>
 			)}
 		</>
 	);
