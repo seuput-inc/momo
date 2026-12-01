@@ -60,6 +60,8 @@ pub struct InstructionsFile(tempfile::NamedTempFile);
 impl InstructionsFile {
     pub fn write(text: &str) -> std::io::Result<Self> {
         use std::io::Write as _;
+        // A file a killed launch left behind goes once it is an hour old (Claude reads it when it starts).
+        super::codex_cli::sweep_stale(&std::env::temp_dir(), "momo-instructions-", ".md");
         let mut file = tempfile::Builder::new()
             .prefix("momo-instructions-")
             .suffix(".md")
@@ -894,6 +896,26 @@ mod tests {
         assert_eq!(turn.prompt, "/review hello");
         drop(file);
         assert!(!path.exists(), "the file goes with the turn");
+        // One a killed launch left (re-review F3) goes with the next turn's write once it is an hour old.
+        let left = tempfile::Builder::new()
+            .prefix("momo-instructions-")
+            .suffix(".md")
+            .tempfile()
+            .unwrap()
+            .into_temp_path()
+            .keep()
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&left)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60),
+            )
+            .unwrap();
+        let next = InstructionsFile::write("next turn").unwrap();
+        assert!(!left.exists(), "the stale file is gone");
+        assert!(next.path().exists());
     }
 
     #[tokio::test]

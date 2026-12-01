@@ -349,13 +349,19 @@ impl InstructionsProfile {
 
 /// Removes the instruction profiles in `codex_home` older than [`PROFILE_STALE`] (left by a crash).
 fn sweep_profiles(codex_home: &Path) {
-    let Ok(entries) = std::fs::read_dir(codex_home) else {
+    sweep_stale(codex_home, PROFILE_PREFIX, PROFILE_SUFFIX);
+}
+
+/// Removes the regular files `<prefix>…<suffix>` of `dir` older than [`PROFILE_STALE`]: a turn's instruction file that
+/// a crash or a kill left behind (the CLI read it when it started).
+pub(crate) fn sweep_stale(dir: &Path, prefix: &str, suffix: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(PROFILE_PREFIX) || !name.ends_with(PROFILE_SUFFIX) {
+        if !name.starts_with(prefix) || !name.ends_with(suffix) {
             continue;
         }
         let old = entry
