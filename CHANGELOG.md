@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.1.2] - 2026-12-01
+
+이번 업데이트는 설정 화면에서 이미 열린 세션으로 돌아가지 못하던 문제와 제목 표시줄을 두 번 클릭하면 앱이 멈추던 문제를 고치고, 좁은 창에서 오른쪽 패널이 채팅을 가리지 않게 합니다.
+
+### 수정
+
+- **열린 세션으로 바로 전환**: 설정이나 다른 화면에 있을 때 사이드바에서 이미 열려 있는 세션을 누르면, "이미 열려 있음" 오류 없이 그 세션으로 바로 돌아갑니다.
+- **제목 표시줄 두 번 클릭 멈춤**: Windows와 macOS에서 제목 표시줄을 두 번 클릭해 창을 최대화하거나 원래 크기로 되돌릴 때 앱이 멈추던 문제를 고쳤습니다. macOS에서는 두 번째 클릭 뒤 창을 끌기 시작하면 최대화 대신 끌기로 처리합니다.
+
+### 변경
+
+- **좁은 창의 오른쪽 패널**: 창이 좁아도 오른쪽 패널이 채팅 위를 덮지 않고 옆으로 자리를 나눕니다. 왼쪽 목록, 오른쪽 패널, 채팅이 함께 창 안에 맞춰지며, 화면을 둘로 나눌 만큼 넓지 않으면 한 화면과 전환 버튼으로 보여 줍니다. 터치 태블릿에서는 패널 제목 줄이 Files 도구 줄에 가려지지 않습니다.
+- **내장 스킬 팩**: 함께 설치되는 스킬 팩(matt, pstack)을 새 버전으로 올렸습니다.
+
+### 안내와 고지
+
+- **첫 실행 안내**: macOS Gatekeeper와 Windows SmartScreen에서 처음 실행할 때 실제로 거치는 단계에 맞춰 설치 안내를 고쳤습니다. macOS 15 이상에서는 경고를 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르고, Windows에서는 **추가 정보 → 실행**을 누릅니다.
+- **오픈소스 고지**: Momo가 Orca를 참고해 만든 코드의 출처와 Orca의 MIT 라이선스 원문을 제3자 고지에 추가했습니다.
+
+<!-- en -->
+
+This update fixes switching back to a session that is already open when you are in Settings, fixes the app freezing when you double-click the title bar, and keeps the right panel from covering the chat in a narrow window.
+
+### Fixed
+
+- **Switching to an open session**: clicking a session that is already open in the sidebar while you are in Settings or another screen now takes you straight to it instead of failing with "already open".
+- **Title bar double-click freeze**: double-clicking the title bar to maximize or restore the window no longer freezes the app on Windows and macOS. On macOS, starting to drag after the second click now drags the window instead of maximizing it.
+
+### Changed
+
+- **Right panel in a narrow window**: the right panel now makes room beside the chat instead of covering it. The left list, the right panel and the chat fit in the window together, and when the window is too narrow to split, it shows one pane with a switcher. On touch tablets the panel's title row is no longer covered by the Files tool row.
+- **Built-in skill packs**: the bundled skill packs (matt, pstack) are updated to their new versions.
+
+### Install guide and notices
+
+- **First launch**: the install guide now matches what macOS Gatekeeper and Windows SmartScreen actually show the first time. On macOS 15 and later, close the warning, then click **Open Anyway** in **System Settings → Privacy & Security**; on Windows, click **More info → Run anyway**.
+- **Open-source notices**: the third-party notices now credit the code Momo adapted from Orca and include Orca's MIT license text.
+
 ## [0.1.1] - 2026-11-30
 
 ### 개선
