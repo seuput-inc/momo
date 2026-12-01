@@ -23,6 +23,7 @@ import { createServer } from "node:net";
 import * as path from "node:path";
 import { type TestInfo, test } from "@playwright/test";
 import { type Browser, type BrowserContext, type CDPSession, chromium, type Page } from "playwright-core";
+import { seedOmpAccount } from "./account-seed";
 
 /** How long a running main process gets to act on a quit before it is killed. */
 export const EXIT_GRACE_MS = 10_000;
@@ -672,6 +673,8 @@ export async function launchShell(options: ShellLaunchOptions = {}): Promise<She
 	const userData = userDataFromArgs(args) ?? env.OMP_GUI_TEST_USER_DATA_DIR;
 	if (!userData)
 		throw new Error("launchShell: pass --user-data-dir=<private dir>; the shell would use the real profile");
+	// Every test profile has an account its tabs start under (`seedOmpAccount`), whichever launcher made it.
+	await seedOmpAccount(userData);
 	env.OMP_GUI_TEST_NODE_INSPECT = "1";
 	// The person is at the computer (shell-calls.ts `desktopAway`) unless a spec says otherwise: a runner has no input
 	// and reads away, which would show the banners a focused window keeps quiet.

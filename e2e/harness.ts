@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,6 +16,7 @@ import { assertAppBuilt } from "../scripts/e2e-app-entry";
 import { writeFakeOmp } from "../src/main/test-fake-omp";
 import { withoutGitSelectors } from "../src/shared/git-env";
 import type { SetupItemId } from "../src/shared/setup";
+import { seedOmpAccount } from "./fixture/account-seed";
 import { exitShellApp, launchShell } from "./fixture/shell-launch";
 
 /** Whether this computer draws the Mica backdrop (Windows 11 22H2, build 22621): only there does a window get it. */
@@ -130,62 +131,6 @@ export const E2E_GIT_IDENTITY = {
 	GIT_COMMITTER_NAME: "Momo E2E",
 	GIT_COMMITTER_EMAIL: "e2e@example.invalid",
 } as const;
-
-/** The registered account a test profile's tabs run under (`seedOmpAccount`). */
-export const E2E_OMP_ACCOUNT_ID = "acc_e2e00000000000000000";
-
-/**
- * A tab starts omp only for a registered account (the core's explicit account binding), and a profile with none holds
- * every tab at "needs an account". A test profile without `accounts.json` gets what Settings › Accounts writes for the
- * host's own omp (`accounts.addOmp {mode: "existing_host"}`: the fixture's agent dir, no isolation) and makes it the
- * coordinator new tabs use. A test that wants another profile writes its own `accounts.json` first.
- */
-export async function seedOmpAccount(desktop: string): Promise<void> {
-	const accounts = path.join(desktop, "accounts.json");
-	if (
-		await access(accounts).then(
-			() => true,
-			() => false,
-		)
-	)
-		return;
-	await mkdir(desktop, { recursive: true });
-	const at = Date.now();
-	await writeFile(
-		accounts,
-		JSON.stringify({
-			version: 1,
-			revision: 1,
-			accounts: [
-				{
-					id: E2E_OMP_ACCOUNT_ID,
-					kind: "omp",
-					backend: { kind: "omp" },
-					label: "OMP",
-					enabled: true,
-					identity: {},
-					storageSpec: { kind: "omp_profile", isolated: false },
-					cachedModels: [],
-					status: { state: "ready" },
-					createdAtMs: at,
-					updatedAtMs: at,
-					lastVerifiedAtMs: at,
-				},
-			],
-		}),
-	);
-	await writeFile(
-		path.join(desktop, "orchestration.json"),
-		JSON.stringify({
-			version: 1,
-			revision: 1,
-			config: {
-				defaultCoordinator: { accountId: E2E_OMP_ACCOUNT_ID, modelId: "@default" },
-				fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
-			},
-		}),
-	);
-}
 
 /**
  * What `launchApp` hands the shell's launcher (`electron.launch`'s options; `fixture/shell-launch.ts`): the built app (`out/main/index.js`) on `project` with its own userData, omp
