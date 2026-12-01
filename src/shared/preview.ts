@@ -256,7 +256,7 @@ export interface PreviewApi {
 	 * the host's loopback, which the host connects only to a port the tab's own processes listen on.
 	 */
 	hostPort(tabId: string, port: number): Promise<string>;
-	/** This computer's running mobile devices (Orca's emulator pane): list, a screen as PNG base64, an Android tap or key. */
+	/** This computer's running mobile devices (Orca's emulator pane): list, a screen stream, Android taps and keys, Simulator text. */
 	device<R extends PreviewDeviceRequest>(request: R): Promise<PreviewDeviceResults[R["action"]]>;
 	/** Opt-in persistent profiles and their extensions; this computer's own window only (`preview-profiles.ts`). */
 	profiles<R extends PreviewProfilesRequest>(request: R): Promise<PreviewProfilesResults[R["action"]]>;
@@ -289,18 +289,80 @@ export interface PreviewDevice {
 	id: string;
 	name: string;
 }
+/** Android's hardware keys (`back`, `home`, `apps`) and the editing keys a text field takes (both platforms). */
+export type PreviewDeviceKey =
+	| "back"
+	| "home"
+	| "apps"
+	| "backspace"
+	| "delete"
+	| "enter"
+	| "tab"
+	| "escape"
+	| "left"
+	| "right"
+	| "up"
+	| "down";
 export type PreviewDeviceRequest =
 	| { action: "list" }
 	| { action: "screen"; platform: PreviewDevice["platform"]; id: string }
-	/** Android only: a tap at the screen's pixel, or a hardware key. */
+	/** Android only: a tap at the screen's pixel. */
 	| { action: "tap"; id: string; x: number; y: number }
-	| { action: "key"; id: string; key: "back" | "home" | "apps" };
+	/** A key; `platform` is Android when left out. */
+	| { action: "key"; platform?: PreviewDevice["platform"]; id: string; key: PreviewDeviceKey }
+	/** iOS only: text typed into the Simulator (at most 4000 characters; newline is Return). */
+	| { action: "text"; platform: "ios"; id: string; text: string }
+	/**
+	 * The screen as a stream for this page's `view` (a panel): one started for the same view ends the one before.
+	 * `prefer: "frames"` asks for pictures even where scrcpy's video could run.
+	 */
+	| {
+			action: "streamStart";
+			platform: PreviewDevice["platform"];
+			id: string;
+			view: string;
+			prefer?: "video" | "frames";
+	  }
+	/** What is newer than `after` (the last answer's `seq`), waiting up to 10 s for it. */
+	| { action: "streamNext"; stream: number; after: number }
+	| { action: "streamStop"; stream: number };
+export interface PreviewDeviceStreamStarted {
+	stream: number;
+	/** `video`: scrcpy's H.264 packets; `frames`: one PNG after each one fetched. */
+	mode: "video" | "frames";
+	/** Why a video stream became pictures (`scrcpy_missing`, or scrcpy's own failure). */
+	fallback?: { code: string; message: string };
+	/** Video: the display's pixels in its natural orientation (`wm size`), for mapping a tap. */
+	display?: { width: number; height: number };
+}
+/** One H.264 access unit (Annex B, base64); a key frame after a new config carries its `codec` (`avc1.…`). */
+export interface PreviewDeviceVideoPacket {
+	key: boolean;
+	pts: number;
+	codec?: string;
+	data: string;
+}
+export interface PreviewDeviceStreamUpdate {
+	seq: number;
+	frame?: { png: string; width: number; height: number; orientation: "portrait" | "landscape" };
+	packets?: PreviewDeviceVideoPacket[];
+	/** Packets were dropped: the decoder starts again at the next key frame. */
+	reset?: boolean;
+	/** The last picture failed; the stream goes on trying. */
+	error?: string;
+	/** The stream is over (stopped, the device went away, scrcpy ended). */
+	ended?: { code: string; message: string };
+}
 export interface PreviewDeviceResults {
 	list: PreviewDevice[];
 	/** PNG, base64. */
 	screen: string;
 	tap: null;
 	key: null;
+	text: null;
+	streamStart: PreviewDeviceStreamStarted;
+	streamNext: PreviewDeviceStreamUpdate;
+	streamStop: null;
 }
 
 /** One JPEG frame of the viewer's offscreen page. */

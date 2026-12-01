@@ -5769,7 +5769,11 @@ export const ko: Record<string, string> = {
 	"panel.preview.device.home": "홈",
 	"panel.preview.device.apps": "최근 앱",
 	"panel.preview.device.close": "기기 화면 닫기",
-	"panel.preview.device.iosHint": "시뮬레이터는 자기 창에서만 터치를 받아요. 에이전트는 컴퓨터 사용으로 조작해요.",
+	"panel.preview.device.iosHint":
+		"시뮬레이터는 자기 창에서만 터치를 받아요. 위 칸에 입력하면 글자와 키를 보내요. 에이전트는 컴퓨터 사용으로 조작해요.",
+	"panel.preview.device.text": "{name}에 입력",
+	"panel.preview.device.send": "글자 보내기",
+	"panel.preview.device.pictures": "scrcpy를 설치하면 실시간 영상으로 보여요. 그 전까지는 화면을 사진으로 갱신해요.",
 	"panel.preview.auth.title": "이 사이트에 로그인",
 	"panel.preview.auth.body": "{origin}에서 이름과 비밀번호를 요청해요.",
 	"panel.preview.auth.bodyRealm": "{origin}에서 “{realm}”의 이름과 비밀번호를 요청해요.",

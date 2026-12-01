@@ -104,6 +104,8 @@ fn main() -> ExitCode {
         .await;
         momo_core::clients::wind_down().await;
         momo_core::agent::backends::detect::terminate_all_cli_process_groups();
+        // A device screen's helpers (adb, scrcpy's server) and their forwards end before the core does.
+        momo_core::emulator::stop_all_streams().await;
         served
     });
     // A preference or a device's counts main changed before it closed stdin are on disk before the process ends

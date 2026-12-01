@@ -491,6 +491,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[PREVIEW_HISTORY]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[PREVIEW_OPEN_FILE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[PREVIEW_HOST_PORT]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	// Watching a device's screen is `workspace`; a tap, key or text drives a device on this computer, which the core
+	// (`crates/core/src/emulator.rs` `may_drive`) also refuses a paired device without `desktop-control`.
 	[PREVIEW_DEVICE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	// Persistent profiles keep the person's sign-ins and run their extensions: no paired device or web page makes,
 	// deletes or reads one, adds or revokes an extension (main's host policy refuses any caller but this computer's own

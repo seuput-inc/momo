@@ -1,18 +1,18 @@
 /**
- * A running iOS Simulator's or Android device's screen in the Preview (Orca's emulator pane, `emulator-pane/**`): the
- * core takes a picture every `SCREEN_MS` while the panel shows (`simctl io screenshot`, `adb exec-out screencap`). On
- * Android a click is a tap at that pixel and Back, Home and Recents are its keys; a Simulator takes touches only through
- * its own window, so its screen is shown, not driven. Nothing is booted here: the agent does that with the
- * `momo-mobile-emulator` skill.
+ * A running iOS Simulator's or Android device's screen in the Preview (Orca's emulator pane, `emulator-pane/**`): a
+ * stream from the core while the panel shows (`preview-device-stream.ts`: scrcpy's video for Android where scrcpy is
+ * installed, else a picture after each one shown), turned the way the device is. On Android a click is a tap at that
+ * device pixel and Back, Home and Recents are its keys; a Simulator takes touches only through its own window, so it is
+ * shown and typed into (the text field below it: text, Return, Backspace and the arrows), not tapped. Nothing is
+ * booted here: the agent does that with the `momo-mobile-emulator` skill.
  */
-import { ArrowLeft, Circle, Square, X } from "lucide-react";
-import { type MouseEvent, useEffect, useState } from "react";
-import type { PreviewDevice } from "../../../shared/preview";
+import { ArrowLeft, Circle, SendHorizontal, Square, X } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useId, useState } from "react";
+import type { PreviewDevice, PreviewDeviceKey } from "../../../shared/preview";
 import { useT } from "../../lib/i18n";
-import { ErrorDetail, IconButton } from "../common";
-
-/** How often the screen is read while it shows. */
-export const SCREEN_MS = 700;
+import { isImeKeyEvent } from "../../lib/ime";
+import { ErrorDetail, IconButton, Input } from "../common";
+import { devicePoint, useDeviceStream } from "./preview-device-stream";
 
 /** This computer's running devices, read once when `active`; empty until they answer or when none runs. */
 export function useRunningDevices(active: boolean): PreviewDevice[] {
@@ -31,59 +31,108 @@ export function useRunningDevices(active: boolean): PreviewDevice[] {
 	return devices;
 }
 
+/** Keys the text field sends on its own while it is empty. */
+const EMPTY_FIELD_KEYS: Record<string, PreviewDeviceKey> = {
+	Enter: "enter",
+	Backspace: "backspace",
+	Delete: "delete",
+	Tab: "tab",
+	ArrowLeft: "left",
+	ArrowRight: "right",
+	ArrowUp: "up",
+	ArrowDown: "down",
+};
+
+function SimulatorKeyboard({ device, onError }: { device: PreviewDevice; onError: (error: unknown) => void }) {
+	const t = useT();
+	const [text, setText] = useState("");
+	const [sending, setSending] = useState(false);
+	const send = (request: { text: string } | { key: PreviewDeviceKey }) => {
+		setSending(true);
+		const sent =
+			"text" in request
+				? window.omp.preview.device({ action: "text", platform: "ios", id: device.id, text: request.text })
+				: window.omp.preview.device({ action: "key", platform: "ios", id: device.id, key: request.key });
+		sent.then(
+			() => {
+				if ("text" in request) setText(current => (current === request.text ? "" : current));
+				onError(null);
+				setSending(false);
+			},
+			(failure: unknown) => {
+				onError(failure);
+				setSending(false);
+			},
+		);
+	};
+	const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+		if (isImeKeyEvent(event) || sending) return;
+		if (event.key === "Enter" && text) {
+			event.preventDefault();
+			send({ text });
+			return;
+		}
+		const key = text ? undefined : EMPTY_FIELD_KEYS[event.key];
+		if (key) {
+			event.preventDefault();
+			send({ key });
+		}
+	};
+	return (
+		<div className="flex w-full max-w-md items-center gap-1">
+			<Input
+				aria-label={t("panel.preview.device.text", { name: device.name })}
+				className="min-w-0 flex-1"
+				controlSize="sm"
+				onChange={event => setText(event.target.value)}
+				onKeyDown={onKeyDown}
+				placeholder={t("panel.preview.device.text", { name: device.name })}
+				value={text}
+			/>
+			<IconButton
+				disabled={!text || sending}
+				icon={<SendHorizontal />}
+				label={t("panel.preview.device.send")}
+				onClick={() => send({ text })}
+				size="sm"
+			/>
+		</div>
+	);
+}
+
 export function PreviewDeviceScreen({
 	device,
 	active,
 	onClose,
 }: {
 	device: PreviewDevice;
-	/** The panel shows: the screen is read only then. */
+	/** The panel shows: the screen streams only then. */
 	active: boolean;
 	onClose: () => void;
 }) {
 	const t = useT();
-	const [screen, setScreen] = useState<string | null>(null);
-	const [error, setError] = useState<unknown>(null);
-	useEffect(() => {
-		if (!active) return;
-		let live = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const read = () => {
-			window.omp.preview
-				.device({ action: "screen", platform: device.platform, id: device.id })
-				.then(
-					png => {
-						if (!live) return;
-						setScreen(png);
-						setError(null);
-					},
-					(failure: unknown) => live && setError(failure),
-				)
-				.finally(() => {
-					if (live) timer = setTimeout(read, SCREEN_MS);
-				});
-		};
-		read();
-		return () => {
-			live = false;
-			clearTimeout(timer);
-		};
-	}, [active, device.platform, device.id]);
+	const view = `preview-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
+	const screen = useDeviceStream(device, active, view);
+	const [inputError, setInputError] = useState<unknown>(null);
 	const android = device.platform === "android";
-	const press = (key: "back" | "home" | "apps") =>
+	const press = (key: PreviewDeviceKey) =>
 		void window.omp.preview
 			.device({ action: "key", id: device.id, key })
-			.catch((failure: unknown) => setError(failure));
-	const tap = (event: MouseEvent<HTMLImageElement>) => {
-		const shown = event.currentTarget;
-		const box = shown.getBoundingClientRect();
-		if (!box.width || !box.height) return;
-		const x = Math.round(((event.clientX - box.left) / box.width) * shown.naturalWidth);
-		const y = Math.round(((event.clientY - box.top) / box.height) * shown.naturalHeight);
+			.catch((failure: unknown) => setInputError(failure));
+	const video = screen.mode === "video";
+	const size = video ? screen.videoSize : screen.picture;
+	const tap = (event: MouseEvent<HTMLElement>) => {
+		const box = event.currentTarget.getBoundingClientRect();
+		if (!box.width || !box.height || !size) return;
+		const at = { x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height };
+		const { x, y } = devicePoint(at, size, video ? screen.display : null);
 		void window.omp.preview
 			.device({ action: "tap", id: device.id, x, y })
-			.catch((failure: unknown) => setError(failure));
+			.catch((failure: unknown) => setInputError(failure));
 	};
+	const orientation = size ? (size.width > size.height ? "landscape" : "portrait") : undefined;
+	const shown = `max-h-full max-w-full rounded-(--sc-radius-md) border border-(--sc-border) ${android ? "cursor-pointer" : ""}`;
+	const error = inputError ?? screen.error;
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-preview-device={device.platform}>
 			<div className="flex min-w-0 items-center gap-1 border-b border-(--sc-divider) px-3 py-1">
@@ -112,16 +161,33 @@ export function PreviewDeviceScreen({
 				)}
 				<IconButton icon={<X />} label={t("panel.preview.device.close")} onClick={onClose} size="sm" />
 			</div>
-			<div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto p-3">
-				{screen && (
+			<div
+				className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto p-3"
+				data-orientation={orientation}
+			>
+				<canvas
+					aria-label={t("panel.preview.device.screen", { name: device.name })}
+					className={`${shown} h-auto w-auto ${video && screen.videoSize ? "" : "hidden"}`}
+					onClick={android ? tap : undefined}
+					ref={screen.canvas}
+				/>
+				{!video && screen.picture && (
 					<img
 						alt={t("panel.preview.device.screen", { name: device.name })}
-						className={`max-h-full max-w-full rounded-(--sc-radius-md) border border-(--sc-border) object-contain ${android ? "cursor-pointer" : ""}`}
+						className={`${shown} object-contain`}
 						onClick={android ? tap : undefined}
-						src={`data:image/png;base64,${screen}`}
+						src={`data:image/png;base64,${screen.picture.png}`}
 					/>
 				)}
-				{!android && <p className="text-sc-xs text-(--sc-text-muted)">{t("panel.preview.device.iosHint")}</p>}
+				{android && screen.fallback === "scrcpy_missing" && (
+					<p className="text-sc-xs text-(--sc-text-muted)">{t("panel.preview.device.pictures")}</p>
+				)}
+				{!android && (
+					<>
+						<SimulatorKeyboard device={device} onError={setInputError} />
+						<p className="text-sc-xs text-(--sc-text-muted)">{t("panel.preview.device.iosHint")}</p>
+					</>
+				)}
 				{error !== null && <ErrorDetail className="break-words" error={error} />}
 			</div>
 		</div>

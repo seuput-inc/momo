@@ -5786,7 +5786,10 @@ export const en: Record<string, string> = {
 	"panel.preview.device.apps": "Recent apps",
 	"panel.preview.device.close": "Close the device screen",
 	"panel.preview.device.iosHint":
-		"A Simulator takes touches in its own window; the agent drives it with computer use.",
+		"A Simulator takes touches in its own window; type above to send it text and keys. The agent drives it with computer use.",
+	"panel.preview.device.text": "Type into {name}",
+	"panel.preview.device.send": "Send text",
+	"panel.preview.device.pictures": "Install scrcpy for live video; until then the screen updates as pictures.",
 	"panel.preview.auth.title": "Sign in to this site",
 	"panel.preview.auth.body": "{origin} asks for a name and password.",
 	"panel.preview.auth.bodyRealm": "{origin} asks for a name and password for “{realm}”.",
