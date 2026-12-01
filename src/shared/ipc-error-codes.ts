@@ -82,6 +82,11 @@ export const IPC_ERROR_CODES = [
 	"exists",
 	// A move's undo: the entry at the moved place is another one now (F02).
 	"entry_changed",
+	// A move's undo: the folder the entry left is another folder now (F02).
+	"folder_changed",
+	// A move whose answer was lost: the host still runs it, or it never arrived and never will run (F02).
+	"operation_pending",
+	"operation_unknown",
 	"invalid_name",
 	"not_a_worktree",
 	"path_outside",
@@ -117,6 +122,8 @@ export const IPC_ERROR_CODES = [
 	"unsupported_omp",
 	// Remote devices (src/main/remote): link failures, and a host's refusal (protocol.ts REFUSAL_CODES).
 	"remote_offline",
+	// A request the host did not answer in time: it may still have done it.
+	"remote_timeout",
 	"remote_unknown_device",
 	"remote_path_native",
 	"remote_unreachable",

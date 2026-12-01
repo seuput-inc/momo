@@ -280,6 +280,7 @@ import type { SpawnWindow, WindowManager } from "./window";
 import {
 	FS_BINARY_LOCAL_MAX_BYTES,
 	listWorkspace,
+	mutateLinkFailure,
 	mutateWorkspace,
 	readWorkspaceBinary,
 	readWorkspaceFile,
@@ -3678,7 +3679,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			}
 			return statWorkspacePath(cwdFor(deps, caller, payload?.tabId), payload?.path);
 		},
-		// Files panel writes; a paired host's tab writes on that host (which trashes through its own shell).
+		// Files panel writes; a paired host's tab writes on that host (which trashes through its own shell). A lost answer
+		// (the link dropped, the host did not answer in time) is `uncertain`, never a refusal: the host may have done it.
 		mutate: async (call: CoreIpcPortCall): Promise<IpcFsMutateResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as { mutation: IpcFsMutation; tabId?: string } | undefined;
@@ -3688,7 +3690,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					{ ...target, device: target.device },
 					"fs.mutate",
 					{ mutation: payload?.mutation },
-					(error, code) => ({ ok: false, error, ...(code ? { code } : {}) }),
+					mutateLinkFailure,
 				);
 			}
 			return mutateWorkspace(cwdFor(deps, caller, payload?.tabId), payload?.mutation as IpcFsMutation, abs =>

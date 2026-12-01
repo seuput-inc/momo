@@ -687,7 +687,8 @@ export class RemoteDevices {
 
 	/**
 	 * One host-level request on a known host. Failures surface as coded errors: `remote_offline` while the link
-	 * is down, `remote_unknown_device` for a host this device does not know, and the host's own code otherwise.
+	 * is down, `remote_timeout` when the host did not answer in time (it may still have done it), `remote_unknown_device`
+	 * for a host this device does not know, and the host's own code otherwise.
 	 */
 	async request<T>(deviceId: string, method: string, params: unknown, timeoutMs?: number): Promise<T> {
 		const link = this.#links.get(deviceId);
@@ -697,6 +698,8 @@ export class RemoteDevices {
 		} catch (error) {
 			if (!(error instanceof RemoteError)) throw error;
 			if (error.code === "remote_offline") throw codedError("remote_offline", error.message);
+			if (error.code === "timeout" && !/\[[a-z_]+\] /.test(error.message))
+				throw codedError("remote_timeout", error.message);
 			// The host's `[code] message` already carries its code; a bare known code gets the marker.
 			if (!/\[[a-z_]+\] /.test(error.message) && isIpcErrorCode(error.code))
 				throw codedError(error.code, error.message);

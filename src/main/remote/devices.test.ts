@@ -495,6 +495,16 @@ describe("a host link after the computer wakes or the network returns", () => {
 	});
 });
 
+describe("a request the host does not answer in time", () => {
+	it("fails as remote_timeout, which a caller tells from the host's own refusal (F02 release review, blocker 6)", async () => {
+		const { a, b, hostId } = await rig.connected();
+		b.services.call.mockImplementation(async (_peer, method) =>
+			method === "test.slow" ? Promise.withResolvers<never>().promise : null,
+		);
+		await expect(a.devices.request(hostId, "test.slow", {}, 50)).rejects.toThrow(/^\[remote_timeout\] /);
+	});
+});
+
 describe("after the core process ended", () => {
 	it("listens as a host again and links to its host again, requests going through", async () => {
 		const { a, b, hostId } = await rig.connected();

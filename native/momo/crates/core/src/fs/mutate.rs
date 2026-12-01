@@ -34,6 +34,7 @@ struct Params {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ResolvedItem {
     /// The entry to move; `null` when it escapes the workspace.
     path: Option<String>,
@@ -42,6 +43,9 @@ struct ResolvedItem {
     /// An undo's entry as it moved (`Moved::id`): the move is refused when the entry there now is another one.
     #[serde(default)]
     id: Option<String>,
+    /// An undo's folder the entry left (`Moved::parent_id`): the move is refused when `parent` is another folder now.
+    #[serde(default)]
+    parent_id: Option<String>,
 }
 
 /// The most entries one `move` takes: a selection of the panel's tree, which lists at most 2,000 files.
@@ -95,9 +99,11 @@ fn parse(request: &Value, has_content: bool) -> Option<Mutation> {
                 let item = item.as_object()?;
                 item.get("path")?.as_str()?;
                 item.get("parent")?.as_str()?;
-                match item.get("id") {
-                    None | Some(Value::Null) | Some(Value::String(_)) => {}
-                    Some(_) => return None,
+                for key in ["id", "parentId"] {
+                    match item.get(key) {
+                        None | Some(Value::Null) | Some(Value::String(_)) => {}
+                        Some(_) => return None,
+                    }
                 }
             }
             Mutation::Move { count: items.len() }
@@ -184,6 +190,10 @@ struct Moved {
     /// The moved entry's identity (`device:inode`; none where the OS gives none), which its undo names.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// The identity of the folder the entry left, which its undo names so it never lands in another folder that took
+    /// that folder's name (the F02 release review, blocker 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<std::borrow::Cow<'static, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,17 +248,37 @@ fn create(parent: Option<String>, folder: bool, name: &str) -> Result<Reply, Fau
     done(abs)
 }
 
-/// Move the resolved `source` into the resolved folder `dest`, keeping its name; the new path, or the source when it
-/// was already there. The source moves as itself (a link moves, not what it points to) but must sit in a folder of
-/// the project, the destination must be a folder of the project (through links too), a folder never moves into
-/// itself, and nothing already at the target is ever replaced.
+/// Where one entry of a `move` went, with the identities its undo names.
+#[derive(Debug)]
+struct MovedTo {
+    /// The new path, or the source when it was already there.
+    to: String,
+    /// The entry's identity.
+    id: Option<String>,
+    /// The identity of the folder it left.
+    parent_id: Option<String>,
+}
+
+/// An undo whose old folder is another folder now (renamed away, another one given its name).
+fn folder_changed() -> Fault {
+    Fault::new(
+        "folder_changed",
+        "The folder it came from is another folder now",
+    )
+}
+
+/// Move the resolved `source` into the resolved folder `dest`, keeping its name. The source moves as itself (a link
+/// moves, not what it points to) but must sit in a folder of the project, the destination must be a folder of the
+/// project (through links too), a folder never moves into itself, and nothing already at the target is ever replaced.
+/// An undo names the entry (`expect`) and the folder it left (`expect_parent`, which `dest` must still be).
 fn move_into(
     real_root: &std::path::Path,
     root: &str,
     source: Option<&str>,
     dest: Option<&str>,
     expect: Option<&str>,
-) -> Result<(String, Option<String>), Fault> {
+    expect_parent: Option<&str>,
+) -> Result<MovedTo, Fault> {
     let (source, dest) = (source.ok_or_else(escapes)?, dest.ok_or_else(escapes)?);
     if source == root {
         return Err(Fault::new(
@@ -273,6 +303,12 @@ fn move_into(
             .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "open", Some(path))))
         };
         let from_dir = open_dir(parent)?;
+        let identity = |dir: &rustix::fd::OwnedFd| {
+            rustix::fs::fstat(dir)
+                .map(|stat| format!("{}:{}", stat.st_dev, stat.st_ino))
+                .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "stat", None)))
+        };
+        let parent_id = identity(&from_dir)?;
         let real_parent = dir_path(&from_dir)?;
         if !within(real_root, &real_parent) {
             return Err(escapes());
@@ -293,6 +329,12 @@ fn move_into(
                 fault
             }
         })?;
+        // The folder is checked through the handle the entry moves into, so it cannot change between check and move.
+        if let Some(expect) = expect_parent
+            && identity(&to_dir)? != expect
+        {
+            return Err(folder_changed());
+        }
         let real_dest = dir_path(&to_dir)?;
         if !within(real_root, &real_dest) {
             return Err(escapes());
@@ -308,7 +350,11 @@ fn move_into(
         // Already in that folder (another spelling of the folder itself, as on a case-insensitive disk); a hard link
         // of the same file in another folder is no such case and meets the existing name below.
         if real_dest == real_parent {
-            return Ok((source.to_owned(), Some(id)));
+            return Ok(MovedTo {
+                to: source.to_owned(),
+                id: Some(id),
+                parent_id: Some(parent_id),
+            });
         }
         let target = join(dest, name);
         // Never over an entry that is there, even one made between any check and this call.
@@ -326,25 +372,34 @@ fn move_into(
                 }
             },
         )?;
-        Ok((target, Some(id)))
+        Ok(MovedTo {
+            to: target,
+            id: Some(id),
+            parent_id: Some(parent_id),
+        })
     }
     #[cfg(not(unix))]
     {
         let from = disk::lstat(source).map_err(|_| gone())?;
         // The entry itself (a link never followed): its volume and index are its identity, which an undo names, so
         // a file that took the moved one's name is never moved back in its place (the review of 1 Dec 2026, 12).
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+        let identity = |file: &std::fs::File, path: &str| {
+            crate::sys::file_identity(file)
+                .map(|(volume, index, _)| format!("{volume}:{index}"))
+                .map_err(|error| fs_fault(NodeError::new(&error, "stat", Some(path))))
+        };
         let id = {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             let entry = std::fs::OpenOptions::new()
                 .access_mode(0)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(source)
                 .map_err(|_| gone())?;
-            let (volume, index, _) = crate::sys::file_identity(&entry)
-                .map_err(|error| fs_fault(NodeError::new(&error, "stat", Some(source))))?;
-            format!("{volume}:{index}")
+            identity(&entry, source)?
         };
         if expect.is_some_and(|expect| expect != id) {
             return Err(Fault::new(
@@ -355,6 +410,27 @@ fn move_into(
         let real_parent = disk::realpath(parent).map_err(fs_fault)?;
         if !within(real_root, &real_parent) {
             return Err(escapes());
+        }
+        let parent_id = {
+            let folder = std::fs::OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(parent)
+                .map_err(|error| fs_fault(NodeError::new(&error, "open", Some(parent))))?;
+            identity(&folder, parent)?
+        };
+        // The destination folder stays open, shared for reading and writing but not for deleting, until the entry is
+        // in it: it cannot be renamed away (and another folder given its name) between the check below and the move.
+        let to_dir = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dest)
+            .map_err(|error| fs_fault(NodeError::new(&error, "open", Some(dest))))?;
+        if let Some(expect) = expect_parent
+            && identity(&to_dir, dest)? != expect
+        {
+            return Err(folder_changed());
         }
         let real_dest = disk::realpath(dest).map_err(fs_fault)?;
         if !within(real_root, &real_dest) {
@@ -370,7 +446,11 @@ fn move_into(
             ));
         }
         if real_dest == real_parent {
-            return Ok((source.to_owned(), Some(id)));
+            return Ok(MovedTo {
+                to: source.to_owned(),
+                id: Some(id),
+                parent_id: Some(parent_id),
+            });
         }
         let target = join(dest, name);
         // A hard link of the same file already at the name: MoveFileExW reports success and moves nothing, so it would
@@ -392,7 +472,12 @@ fn move_into(
                     ))
                 }
             })?;
-        Ok((target, Some(id)))
+        drop(to_dir);
+        Ok(MovedTo {
+            to: target,
+            id: Some(id),
+            parent_id: Some(parent_id),
+        })
     }
 }
 
@@ -426,11 +511,13 @@ fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
                 item.path.as_deref(),
                 item.parent.as_deref(),
                 item.id.as_deref(),
+                item.parent_id.as_deref(),
             ) {
-                Ok((to, id)) => Moved {
+                Ok(moved) => Moved {
                     from: item.path.clone(),
-                    to: Some(to),
-                    id,
+                    to: Some(moved.to),
+                    id: moved.id,
+                    parent_id: moved.parent_id,
                     code: None,
                     error: None,
                 },
@@ -438,6 +525,7 @@ fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
                     from: item.path.clone(),
                     to: None,
                     id: None,
+                    parent_id: None,
                     code: Some(fault.code),
                     error: Some(fault.message),
                 },
@@ -677,6 +765,7 @@ mod tests {
     fn item(root: &str, path: &str, parent: &str) -> ResolvedItem {
         ResolvedItem {
             id: None,
+            parent_id: None,
             path: at(root, path),
             parent: if parent.is_empty() {
                 Some(root.to_owned())
@@ -697,8 +786,9 @@ mod tests {
                     item.path.as_deref(),
                     item.parent.as_deref(),
                     item.id.as_deref(),
+                    item.parent_id.as_deref(),
                 ) {
-                    Ok((to, _)) => (Some(to), None),
+                    Ok(moved) => (Some(moved.to), None),
                     Err(fault) => (None, Some(fault.code.into_owned())),
                 }
             })
@@ -769,16 +859,19 @@ mod tests {
             &[
                 ResolvedItem {
                     id: None,
+                    parent_id: None,
                     path: None,
                     parent: at(&root, "dest"),
                 },
                 ResolvedItem {
                     id: None,
+                    parent_id: None,
                     path: at(&root, "a.txt"),
                     parent: None,
                 },
                 ResolvedItem {
                     id: None,
+                    parent_id: None,
                     path: Some(root.clone()),
                     parent: at(&root, "dest"),
                 },
@@ -851,19 +944,27 @@ mod tests {
     fn an_undo_moves_back_only_the_entry_that_moved_and_a_hard_link_elsewhere_is_no_same_place() {
         let (_dir, root) = project();
         let real_root = disk::realpath(&root).unwrap();
-        let (to, id) = move_into(
+        let MovedTo { to, id, .. } = move_into(
             &real_root,
             &root,
             at(&root, "a.txt").as_deref(),
             at(&root, "dest").as_deref(),
+            None,
             None,
         )
         .unwrap();
         // Someone moved that file away and made a new one with the name: the undo refuses it.
         std::fs::rename(&to, std::path::Path::new(&root).join("kept.txt")).unwrap();
         std::fs::write(&to, "new").unwrap();
-        let refused =
-            move_into(&real_root, &root, Some(&to), Some(&root), id.as_deref()).unwrap_err();
+        let refused = move_into(
+            &real_root,
+            &root,
+            Some(&to),
+            Some(&root),
+            id.as_deref(),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(refused.code, "entry_changed");
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
         // A hard link of the same file in another folder is a taken name, never "already there".
@@ -878,10 +979,55 @@ mod tests {
             at(&root, "b.txt").as_deref(),
             at(&root, "dest").as_deref(),
             None,
+            None,
         )
         .unwrap_err();
         assert_eq!(taken.code, "exists");
         assert!(std::path::Path::new(&root).join("b.txt").exists());
+    }
+
+    #[test]
+    fn an_undo_never_lands_in_another_folder_that_took_the_old_folders_name() {
+        let (_dir, root) = project();
+        let real_root = disk::realpath(&root).unwrap();
+        let path = |rel: &str| std::path::Path::new(&root).join(rel);
+        std::fs::create_dir(path("original")).unwrap();
+        std::fs::create_dir(path("other")).unwrap();
+        std::fs::write(path("original/a"), "A").unwrap();
+        let moved = move_into(
+            &real_root,
+            &root,
+            at(&root, "original/a").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(moved.parent_id.is_some());
+        let undo = |moved: &MovedTo| {
+            move_into(
+                &real_root,
+                &root,
+                Some(&moved.to),
+                at(&root, "original").as_deref(),
+                moved.id.as_deref(),
+                moved.parent_id.as_deref(),
+            )
+        };
+        // `original` is renamed away and `other` takes its name: the undo refuses, the entry stays where it went.
+        std::fs::rename(path("original"), path("kept")).unwrap();
+        std::fs::rename(path("other"), path("original")).unwrap();
+        assert_eq!(
+            undo(&moved).err().map(|fault| fault.code),
+            Some("folder_changed".into())
+        );
+        assert_eq!(std::fs::read_to_string(&moved.to).unwrap(), "A");
+        assert!(!path("original/a").exists());
+        // The same folder back under its name: the undo goes through.
+        std::fs::rename(path("original"), path("other")).unwrap();
+        std::fs::rename(path("kept"), path("original")).unwrap();
+        assert_eq!(undo(&moved).unwrap().to, at(&root, "original/a").unwrap());
+        assert_eq!(std::fs::read_to_string(path("original/a")).unwrap(), "A");
     }
 
     #[test]
@@ -896,6 +1042,9 @@ mod tests {
         ));
         assert!(!ok(
             serde_json::json!({"op": "move", "items": [{"path": 1, "parent": ""}]})
+        ));
+        assert!(!ok(
+            serde_json::json!({"op": "move", "items": [{"path": "a", "parent": "", "parentId": 1}]})
         ));
         assert!(!ok(serde_json::json!({"op": "move", "items": "a"})));
         let many: Vec<Value> = (0..=MAX_MOVE_ITEMS)

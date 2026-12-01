@@ -10,11 +10,12 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { FsTreeEntry, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
+import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { FilesPanel, gitDecorations, workspaceRelativePath } from "./FilesPanel";
 
@@ -254,6 +255,7 @@ it("moves ⌘-clicked rows into a folder from its menu and undoes exactly what m
 			{ path: "a.txt", parent: "src" },
 			{ path: "b.txt", parent: "src" },
 		],
+		opId: expect.any(String),
 	});
 	expect(container.querySelector("[data-files-picked]")).toBeNull();
 
@@ -301,10 +303,11 @@ it("moves rows dropped onto a folder, a file's folder or the space below the row
 	await drag("drop", tree, JSON.stringify({ tabId: null, ids: ["file:src/b.ts"] }));
 	// Another tab's rows are never moved here.
 	await drag("drop", folder, JSON.stringify({ tabId: "other", ids: ["file:a.txt"] }));
+	const opId = expect.any(String);
 	expect(calls).toEqual([
-		{ op: "move", items: [{ path: "a.txt", parent: "src" }] },
-		{ op: "move", items: [{ path: "src/b.ts", parent: "" }] },
-		{ op: "move", items: [{ path: "src/b.ts", parent: "" }] },
+		{ op: "move", items: [{ path: "a.txt", parent: "src" }], opId },
+		{ op: "move", items: [{ path: "src/b.ts", parent: "" }], opId },
+		{ op: "move", items: [{ path: "src/b.ts", parent: "" }], opId },
 	]);
 });
 
@@ -343,7 +346,9 @@ it("records a move that lands after a switch to another project in the project i
 			) ?? null,
 			"click",
 		);
-		expect(calls).toEqual([[{ op: "move", items: [{ path: "a.txt", parent: "src" }] }, "t1"]]);
+		expect(calls).toEqual([
+			[{ op: "move", items: [{ path: "a.txt", parent: "src" }], opId: expect.any(String) }, "t1"],
+		]);
 		// The person switches to project B before project A's host answers.
 		await act(async () => {
 			setFocusedSessionRuntime("t2");
@@ -369,5 +374,209 @@ it("records a move that lands after a switch to another project in the project i
 	} finally {
 		setFocusedSessionRuntime(null);
 		useTabsStore.setState({ tabs: [] });
+	}
+});
+
+/** The props React gave `element` (linkedom fires no React change event for a typed value). */
+function reactProps(element: unknown): Record<string, (event: object) => void> {
+	const record = element as Record<string, unknown>;
+	const key = Object.getOwnPropertyNames(record).find(name => name.startsWith("__reactProps$"));
+	return (key ? record[key] : {}) as Record<string, (event: object) => void>;
+}
+
+/** A row clicked as a browser does it: the press, then the click, with these keys held. */
+async function clickRow(container: HTMLElement, id: string, keys: { metaKey?: boolean; shiftKey?: boolean }) {
+	await act(async () => {
+		for (const type of ["mousedown", "click"]) {
+			const event = new Event(type, { bubbles: true });
+			for (const [key, value] of Object.entries(keys)) Object.defineProperty(event, key, { value });
+			container.querySelector(`[data-tree-id="${id}"]`)?.dispatchEvent(event);
+		}
+	});
+}
+
+/** The menu item of the open context menu whose text has `text`. */
+const menuItem = (text: string) =>
+	[...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent?.includes(text)) ?? null;
+
+/** The confirm dialog's Move to Trash. */
+const confirmTrash = () =>
+	[...document.querySelectorAll("button")].find(item => item.textContent === "Move to Trash") ?? null;
+
+/** A move's answer as main gives it: each item into its folder, with made-up identities. */
+const movedInto = (mutation: IpcFsMutation): IpcFsMutateResult =>
+	mutation.op === "move"
+		? {
+				ok: true,
+				moves: mutation.items.map(({ path, parent }) => ({
+					path,
+					to: `${parent ? `${parent}/` : ""}${path.split("/").at(-1)}`,
+					id: `id:${path}`,
+					parentId: `parent:${path}`,
+				})),
+			}
+		: { ok: false, error: "unexpected" };
+
+/** Picks `path` alone and moves it into `src` from that folder's menu. */
+async function moveIntoSrc(container: HTMLElement, path: string): Promise<void> {
+	await clickRow(container, `file:${path}`, { metaKey: true });
+	await press(container.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+	await press(menuItem("Move 1 selected here"), "click");
+	await act(async () => {});
+}
+
+it("ranges a Shift-click over the rows a filter shows, never over one it hides (release review, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	const container = await mount([file("a.hit"), file("b.secret"), file("c.hit")], false, mutate);
+	await act(async () => {});
+	const input = container.querySelector('input[aria-label="Search files"]');
+	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, ".hit");
+	await act(async () => reactProps(input).onChange?.({ target: input, currentTarget: input }));
+	expect(container.querySelector('[data-tree-id="file:b.secret"]')).toBeNull();
+	await clickRow(container, "file:a.hit", { metaKey: true });
+	await clickRow(container, "file:c.hit", { shiftKey: true });
+	expect(container.querySelector("[data-files-picked]")?.textContent).toContain("2 selected");
+	await press(button(container, "Move 2 to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls).toEqual([
+		{ op: "trash", path: "a.hit" },
+		{ op: "trash", path: "c.hit" },
+	]);
+});
+
+it("lets go of a single picked row once it went to the Trash, so a new file with its name is never taken (release review, blocker 3)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	// The list still answers A after the trash: a new A was made with its name.
+	const container = await mount([file("A"), file("B")], false, mutate);
+	await act(async () => {});
+	await clickRow(container, "file:A", { metaKey: true });
+	expect(container.querySelector("[data-files-picked]")?.textContent).toContain("1 selected");
+	await press(button(container, "Move 1 to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls).toEqual([{ op: "trash", path: "A" }]);
+	expect(container.querySelector("[data-files-picked]")).toBeNull();
+	// B picked next: only B goes.
+	await clickRow(container, "file:B", { metaKey: true });
+	await press(button(container, "Move 1 to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls).toEqual([
+		{ op: "trash", path: "A" },
+		{ op: "trash", path: "B" },
+	]);
+});
+
+it("gives a move made after the panel came back its own toast, whose Undo undoes that move (release review, blocker 4)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return movedInto(mutation);
+	};
+	const tree: FsTreeEntry[] = [{ kind: "dir", name: "src", path: "src", children: [] }, file("A"), file("B")];
+	useToastStore.setState({ toasts: [] });
+	try {
+		await moveIntoSrc(await mount(tree, false, mutate), "A");
+		// Files → Changes → Files: the panel unmounts and mounts again while A's toast still shows.
+		await act(async () => root?.unmount());
+		root = null;
+		await moveIntoSrc(await mount(tree, false, mutate), "B");
+		const undos = useToastStore.getState().toasts.filter(item => item.action?.label === "Undo move");
+		expect(undos.map(item => item.count)).toEqual([1, 1]);
+		await act(async () => undos[1]?.action?.run());
+		await act(async () => {});
+		expect(calls.at(-1)).toMatchObject({ op: "move", items: [{ path: "src/B", parent: "" }] });
+	} finally {
+		useToastStore.setState({ toasts: [] });
+	}
+});
+
+it("asks a host whose answer was lost what became of the move, and keeps its real Undo (release review, blocker 6)", async () => {
+	const calls: IpcFsMutation[] = [];
+	let moved: IpcFsMutateResult | null = null;
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "move" && calls.length === 1) {
+			// The host moved the file, then the link dropped before its answer came back.
+			moved = movedInto(mutation);
+			throw new Error("[remote_offline] Host went offline");
+		}
+		if ((mutation.op as string) === "moveResult")
+			return moved ?? { ok: false, code: "operation_unknown", error: "unknown" };
+		return movedInto(mutation);
+	};
+	useToastStore.setState({ toasts: [] });
+	try {
+		const container = await mount(
+			[{ kind: "dir", name: "src", path: "src", children: [] }, file("a.txt")],
+			false,
+			mutate,
+		);
+		await act(async () => {});
+		await moveIntoSrc(container, "a.txt");
+		await act(async () => {});
+		const opId = (calls[0] as { opId?: string }).opId;
+		expect(opId).toEqual(expect.any(String));
+		expect(calls[1]).toEqual({ op: "moveResult", opId });
+		expect(button(container, "Undo move")?.hasAttribute("disabled")).toBe(false);
+		await press(button(container, "Undo move"), "click");
+		await act(async () => {});
+		expect(calls[2]).toMatchObject({
+			op: "move",
+			items: [{ path: "src/a.txt", parent: "", id: "id:a.txt", parentId: "parent:a.txt" }],
+		});
+	} finally {
+		useToastStore.setState({ toasts: [] });
+	}
+});
+
+it("asks again while the host still runs the move, and never asks after a host's plain refusal (release review, blocker 6)", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const calls: IpcFsMutation[] = [];
+	let asked = 0;
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "move" && mutation.items[0]?.path === "a.txt")
+			return {
+				ok: false,
+				code: "remote_offline",
+				error: "fs.mutate timed out",
+				uncertain: true,
+			} as IpcFsMutateResult;
+		if (mutation.op === "move") return { ok: false, code: "exists", error: "taken" };
+		if (++asked === 1) return { ok: false, code: "operation_pending", error: "still moving" } as IpcFsMutateResult;
+		return { ok: true, moves: [{ path: "a.txt", to: "src/a.txt", id: "1:2", parentId: "1:1" }] } as IpcFsMutateResult;
+	};
+	try {
+		const container = await mount(
+			[{ kind: "dir", name: "src", path: "src", children: [] }, file("a.txt"), file("b.txt")],
+			false,
+			mutate,
+		);
+		await act(async () => {});
+		await moveIntoSrc(container, "a.txt");
+		expect(calls.map(call => call.op)).toEqual(["move", "moveResult"]);
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(60_000);
+		});
+		expect(calls.map(call => call.op)).toEqual(["move", "moveResult", "moveResult"]);
+		expect(button(container, "Undo move")?.hasAttribute("disabled")).toBe(false);
+		// A host that answered "no" is not asked again.
+		await moveIntoSrc(container, "b.txt");
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(60_000);
+		});
+		expect(calls.map(call => call.op)).toEqual(["move", "moveResult", "moveResult", "move"]);
+	} finally {
+		vi.useRealTimers();
 	}
 });

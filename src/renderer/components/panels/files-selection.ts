@@ -86,8 +86,11 @@ export function moveItems(ids: Iterable<EntryId>, folder: string): IpcFsMoveItem
 
 /** One move as the panel keeps it for undo: only the entries that moved, from where to where. */
 export interface MoveStep {
-	/** `id`: the entry's identity as it moved, which its undo names so another entry at that path is never taken. */
-	moved: Array<{ from: string; to: string; id?: string }>;
+	/**
+	 * `id`: the entry's identity as it moved, which its undo names so another entry at that path is never taken;
+	 * `parentId`: the folder it left, so its undo never lands in another folder that took that folder's name.
+	 */
+	moved: Array<{ from: string; to: string; id?: string; parentId?: string }>;
 }
 
 /** What `fs.mutate` `move` answered, split into what moved (and where) and what stayed (with why). */
@@ -96,7 +99,13 @@ export function moveOutcome(result: IpcFsMutateResult): { moved: MoveStep["moved
 	const failed: IpcFsMoved[] = [];
 	for (const item of result.moves ?? []) {
 		if (item.to === undefined) failed.push(item);
-		else if (item.to !== item.path) moved.push({ from: item.path, to: item.to, ...(item.id ? { id: item.id } : {}) });
+		else if (item.to !== item.path)
+			moved.push({
+				from: item.path,
+				to: item.to,
+				...(item.id ? { id: item.id } : {}),
+				...(item.parentId ? { parentId: item.parentId } : {}),
+			});
 	}
 	return { moved, failed };
 }
@@ -107,9 +116,9 @@ export const MAX_UNDO_STEPS = 50;
 /**
  * The panel's undo history of moves, one per tab and project folder (a new one starts with another, so an answer
  * that lands after a switch never reaches the new one). `undo` moves each entry of the newest step from where it
- * went back into its old folder, naming the entry it moved: the core refuses one whose old place is taken
- * (`exists`) or whose place now holds another entry (`changed`). Such an entry stays on the history as a smaller
- * step, and the person is told.
+ * went back into its old folder, naming the entry it moved and the folder it left: the core refuses one whose old
+ * place is taken (`exists`), whose place now holds another entry (`entry_changed`) or whose old folder is another
+ * folder now (`folder_changed`). Such an entry stays on the history as a smaller step, and the person is told.
  */
 export class MoveHistory {
 	#steps: MoveStep[] = [];
@@ -149,7 +158,12 @@ export class MoveHistory {
 		try {
 			result = await mutate({
 				op: "move",
-				items: step.moved.map(({ from, to, id }) => ({ path: to, parent: parentOf(from), ...(id ? { id } : {}) })),
+				items: step.moved.map(({ from, to, id, parentId }) => ({
+					path: to,
+					parent: parentOf(from),
+					...(id ? { id } : {}),
+					...(parentId ? { parentId } : {}),
+				})),
 			});
 		} catch (cause) {
 			// The link may have dropped before or after the host moved anything: keep the step, nothing is known.

@@ -33,13 +33,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipcErrorCode } from "../../../shared/ipc-error-codes";
-import type {
-	FsTreeEntry,
-	IpcFsMoved,
-	IpcFsMoveItem,
-	IpcFsMutateResult,
-	IpcFsMutation,
-} from "../../../shared/ipc-types";
+import type { FsTreeEntry, IpcFsMoved, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
 import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
 import { errorMessage } from "../../lib/error-detail";
@@ -237,7 +231,7 @@ function EntryNameField({
 	);
 }
 
-/** The rows the tree shows, in order (folders open as `expanded` says): what a Shift-click ranges over. */
+/** The tree's rows in order (folders open as `expanded` says). */
 function visibleIds(entries: FsTreeEntry[], expanded: ReadonlySet<string>, out: EntryId[] = []): EntryId[] {
 	for (const entry of entries) {
 		const id = `${entry.kind}:${entry.path}`;
@@ -245,6 +239,16 @@ function visibleIds(entries: FsTreeEntry[], expanded: ReadonlySet<string>, out: 
 		if (entry.kind === "dir" && expanded.has(id)) visibleIds(entry.children ?? [], expanded, out);
 	}
 	return out;
+}
+
+/**
+ * The rows the panel shows, in order: the filter's matches while one is typed, else the tree. What a Shift-click
+ * ranges over, so a file the filter hides is never picked (the release review of F02, blocker 1).
+ */
+function shownIds(tree: FsTreeEntry[], query: string, expanded: ReadonlySet<string>): EntryId[] {
+	return query.trim()
+		? searchFiles(tree, query).map(entry => `${entry.kind}:${entry.path}`)
+		: visibleIds(tree, expanded);
 }
 
 /** The tree row a drag is over, if any. */
@@ -259,21 +263,36 @@ function markDrop(tree: Element, row: Element | null): void {
 	row?.setAttribute("data-tree-drop", "");
 }
 
+/** Each move's toast key, unique in this page however often the panel mounts (blocker 4 of the F02 release review). */
+let moveToastSeq = 0;
+
+/** How long to wait before asking again what became of a move whose answer was lost; the last one repeats. */
+const MOVE_ASK_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+/** When to stop asking: inside the time the host keeps a move's answer (`MOVE_RESULT_KEEP_MS`, 10 minutes). */
+const MOVE_ASK_FOR_MS = 9 * 60_000;
+
 /**
- * After a move whose answer never came: the items that did move, read back from the computer that has the files
- * (the entry gone from where it was and one at its new place). Undo names no identity for them (none was answered).
+ * A move whose answer was lost (a paired host's link dropped or the request timed out, or a phone page's socket
+ * closed): the host is asked by the move's `opId` what it did, at once and then again while it still runs or cannot
+ * be reached. Its answer is the move's own, identities included, so the undo stays exact; a move the host never
+ * received is `operation_unknown`, and the host then refuses it for good. Null when no answer came within
+ * `MOVE_ASK_FOR_MS` (blocker 6 of the F02 release review).
  */
-async function movedAfterAll(items: IpcFsMoveItem[], tabId: string | undefined): Promise<MoveStep["moved"]> {
-	const exists = async (path: string) => {
-		const stat = await window.omp.fs.stat(path, tabId).catch(() => null);
-		return stat === null ? null : stat.ok;
-	};
-	const moved: MoveStep["moved"] = [];
-	for (const { path, parent } of items) {
-		const to = `${parent ? `${parent}/` : ""}${path.slice(path.lastIndexOf("/") + 1)}`;
-		if ((await exists(path)) === false && (await exists(to)) === true) moved.push({ from: path, to });
+async function moveAfterLostAnswer(opId: string, tabId: string | undefined): Promise<IpcFsMutateResult | null> {
+	let waited = 0;
+	for (let attempt = 0; ; attempt++) {
+		const answer = await window.omp.fs.mutate({ op: "moveResult", opId }, tabId).catch(() => null);
+		if (answer && !answer.uncertain && answer.code !== "operation_pending") return answer;
+		if (waited >= MOVE_ASK_FOR_MS) return null;
+		const delay = MOVE_ASK_DELAYS_MS[Math.min(attempt, MOVE_ASK_DELAYS_MS.length - 1)];
+		waited += delay;
+		await new Promise(resolve => setTimeout(resolve, delay));
 	}
-	return moved;
+}
+
+/** `path` is `folder` or lies inside it (workspace-relative, `/`-separated). */
+function isWithin(path: string, folder: string): boolean {
+	return path === folder || path.startsWith(`${folder}/`);
 }
 
 function parentFolder(path: string): string {
@@ -665,8 +684,6 @@ export function FilesPanel() {
 	/** Rows picked together (F02); a plain click leaves them. */
 	const [selection, setSelection] = useState<FilesSelection>(NO_SELECTION);
 	const history = useRef(new MoveHistory());
-	/** Numbers each move's toast, so a later move's toast never merges into an earlier one and takes its Undo. */
-	const moveToasts = useRef(0);
 	/** Re-renders when the undo history changes (it lives in the ref). */
 	const [undoSteps, setUndoSteps] = useState(0);
 	const [moving, setMoving] = useState(false);
@@ -791,17 +808,17 @@ export function FilesPanel() {
 		const owner = { history: history.current, tabId: tabId ?? undefined };
 		const current = () => owner.history === history.current;
 		setMoving(true);
+		// The picked rows are let go at once: whatever the answer, they may be elsewhere now (blocker 3).
+		setSelection(NO_SELECTION);
 		try {
-			let result: IpcFsMutateResult;
-			try {
-				result = await window.omp.fs.mutate({ op: "move", items }, owner.tabId);
-			} catch (cause) {
-				// The answer was lost (a paired host's dropped link): what the host did is read back, and the entries
-				// that did move go on the history, so an undo can still bring them back.
-				const moved = await movedAfterAll(items, owner.tabId);
-				owner.history.record(moved);
-				if (current()) setUndoSteps(owner.history.size);
-				toastError({ title: t("filesPanel.moveFailed"), error: cause });
+			const opId = crypto.randomUUID();
+			let result: IpcFsMutateResult | null = await window.omp.fs
+				.mutate({ op: "move", items, opId }, owner.tabId)
+				.catch((): IpcFsMutateResult => ({ ok: false, uncertain: true }));
+			// The answer was lost, not refused: the host may have moved them, so its own answer is asked for.
+			if (result.uncertain) result = await moveAfterLostAnswer(opId, owner.tabId);
+			if (!result) {
+				toast({ variant: "warning", message: t("filesPanel.moveUnconfirmed") });
 				return;
 			}
 			if (!result.ok) {
@@ -812,7 +829,6 @@ export function FilesPanel() {
 			const step = owner.history.record(moved);
 			if (!current()) return;
 			setUndoSteps(owner.history.size);
-			setSelection(NO_SELECTION);
 			if (folder) expandTo(folder, true);
 			reportStayed(failed, t("filesPanel.moveFailed"));
 			// The toast's Undo undoes this move, not whichever is newest when it is pressed, and two such toasts never merge.
@@ -821,7 +837,7 @@ export function FilesPanel() {
 					variant: "success",
 					message: t("filesPanel.moved", { count: moved.length }),
 					action: {
-						key: `files-move-${++moveToasts.current}`,
+						key: `files-move-${++moveToastSeq}`,
 						label: t("filesPanel.undoMove"),
 						run: () => void undoMove(owner, step),
 					},
@@ -849,6 +865,14 @@ export function FilesPanel() {
 	};
 	/** Each entry to the Trash through the one `trash` write; a failure stops only its own entry. */
 	const trashEntries = async (entries: Entry[]) => {
+		// The picked rows let go of what goes (and what is inside it): a new entry made later with its name is another
+		// one, never still picked (blocker 3 of the F02 release review).
+		const gone = entries.map(entry => entry.path);
+		setSelection(current => {
+			const picked = new Set([...current.picked].filter(id => !gone.some(path => isWithin(entryPath(id), path))));
+			if (picked.size === current.picked.size) return current;
+			return { picked, anchor: current.anchor && picked.has(current.anchor) ? current.anchor : null };
+		});
 		if (entries.length === 1) return mutate({ op: "trash", path: entries[0].path });
 		const folders = entries.filter(entry => entry.kind === "dir").map(entry => entry.path);
 		const failed: IpcFsMoved[] = [];
@@ -862,7 +886,6 @@ export function FilesPanel() {
 				failed.push({ path: entry.path, error: cause instanceof Error ? cause.message : String(cause) });
 			}
 		}
-		setSelection(NO_SELECTION);
 		setSelectedId(null);
 		reportStayed(failed, t("filesPanel.changeFailed"));
 		await refreshAfterMove();
@@ -870,7 +893,7 @@ export function FilesPanel() {
 	const pickedEntries = (): Entry[] =>
 		[...selection.picked].map(id => ({ kind: id.startsWith("dir:") ? "dir" : "file", path: entryPath(id) }));
 	const togglePick = (id: EntryId) =>
-		setSelection(current => updateSelection(current, visibleIds(tree, expanded), id, "toggle"));
+		setSelection(current => updateSelection(current, shownIds(tree, query, expanded), id, "toggle"));
 	/** Kind of the entry being renamed, read once the rename lands. */
 	const editingKind = useRef<Entry["kind"]>("file");
 	const startCreate = (op: "createFile" | "createFolder", parent: string) => {
@@ -1003,11 +1026,14 @@ export function FilesPanel() {
 		(id: string) => {
 			const mode = selectionMode(heldKeys.current, PLATFORM === "mac");
 			if (mode !== "replace") {
-				// Picking rows never opens or folds one; the first pick ranges from the row selected before.
+				// Picking rows never opens or folds one; the first pick ranges from the row selected before, if it shows.
+				const shown = shownIds(tree, query, expanded);
 				setSelection(current =>
 					updateSelection(
-						current.anchor || !selectedId ? current : { picked: new Set([selectedId]), anchor: selectedId },
-						visibleIds(tree, expanded),
+						current.anchor || !selectedId || !shown.includes(selectedId)
+							? current
+							: { picked: new Set([selectedId]), anchor: selectedId },
+						shown,
 						id,
 						mode,
 					),
@@ -1028,7 +1054,7 @@ export function FilesPanel() {
 				});
 			}
 		},
-		[openFilePreview, tree, expanded, selectedId],
+		[openFilePreview, tree, query, expanded, selectedId],
 	);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: mutate is rebuilt each render and reads the latest tab; the listed state decides the rows.

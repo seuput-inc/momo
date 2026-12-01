@@ -342,26 +342,103 @@ export async function statWorkspacePath(cwd: string | null, target: unknown): Pr
  * An existing target is `exists`, never overwritten; a write whose file changed since the editor loaded it is
  * `changed_on_disk` unless forced. `path` in the result is the new workspace-relative POSIX path. The core validates
  * the request and does the work; here the request's path is resolved (it gets `resolved`, null for an escape) and a
- * `trash` answer, on the path the core just checked, goes to `trash`.
+ * `trash` answer, on the path the core just checked, goes to `trash`. A `move` with an `opId` keeps its answer a
+ * while for `moveResult` (`MOVE_RESULT_KEEP_MS`).
  */
 export async function mutateWorkspace(
 	root: string | null,
 	request: unknown,
 	trash: (abs: string) => Promise<void>,
 ): Promise<IpcFsMutateResult> {
-	const fail = (error: string, code?: IpcErrorCode): IpcFsMutateResult => ({
-		ok: false,
-		error,
-		...(code ? { code } : {}),
-	});
-	if (!root) return fail("No workspace", "no_workspace");
+	if (!root) return mutateFail("No workspace", "no_workspace");
 	const fields =
 		typeof request === "object" && request !== null && !Array.isArray(request)
 			? (request as Record<string, unknown>)
 			: null;
+	if (fields?.op !== "move" && fields?.op !== "moveResult") return mutateInCore(root, fields, request, trash);
+	// A move the caller can ask about later by its own id; the key holds the folder, so another project never reads it.
+	if (fields.opId === undefined && fields.op === "move") return mutateInCore(root, fields, request, trash);
+	if (typeof fields.opId !== "string" || !OPERATION_ID.test(fields.opId))
+		return mutateFail("Invalid file operation", "invalid_path");
+	const key = `${root}\0${fields.opId}`;
+	const known = keptMove(key);
+	if (fields.op === "moveResult") {
+		if (known) return keptAnswer(known);
+		// Never arrived: from now on it never runs, so "nothing moved" stays true whenever it might still arrive.
+		keepMove(key, { state: "abandoned" });
+		return mutateFail("The move never arrived", "operation_unknown");
+	}
+	// A resend of a move already seen answers what that one did and never moves again.
+	if (known) return keptAnswer(known);
+	keepMove(key, { state: "running" });
+	const result = await mutateInCore(root, fields, request, trash);
+	keepMove(key, { state: "done", result });
+	return result;
+}
+
+function mutateFail(error: string, code?: IpcErrorCode): IpcFsMutateResult {
+	return { ok: false, error, ...(code ? { code } : {}) };
+}
+
+/**
+ * A paired host's `fs.mutate` that failed on the way, not on the host: a dropped link (`remote_offline`) or a
+ * request the host did not answer in time (`remote_timeout`) leaves what the host did unknown, so the answer is
+ * `uncertain`; a move then asks with `moveResult` (blocker 6 of the F02 release review).
+ */
+export function mutateLinkFailure(error: string, code: IpcErrorCode | undefined): IpcFsMutateResult {
+	const uncertain = code === "remote_offline" || code === "remote_timeout";
+	return { ...mutateFail(error, code), ...(uncertain ? { uncertain } : {}) };
+}
+
+/** How long a move's answer is kept for a caller whose answer was lost, and how many are kept at most. */
+export const MOVE_RESULT_KEEP_MS = 10 * 60_000;
+const MOVE_RESULTS_MAX = 256;
+/** A caller's operation id: a UUID, or any such token. */
+const OPERATION_ID = /^[A-Za-z0-9-]{8,64}$/;
+type KeptMove = { state: "running" } | { state: "done"; result: IpcFsMutateResult } | { state: "abandoned" };
+/** Moves by `<root>\0<opId>`, oldest first, each with when it was kept. */
+const keptMoves = new Map<string, { move: KeptMove; at: number }>();
+
+function keptMove(key: string): KeptMove | undefined {
+	const now = Date.now();
+	for (const [kept, { at }] of keptMoves) if (now - at > MOVE_RESULT_KEEP_MS) keptMoves.delete(kept);
+	return keptMoves.get(key)?.move;
+}
+
+function keepMove(key: string, move: KeptMove): void {
+	keptMoves.delete(key);
+	keptMoves.set(key, { move, at: Date.now() });
+	for (const oldest of keptMoves.keys()) {
+		if (keptMoves.size <= MOVE_RESULTS_MAX) break;
+		keptMoves.delete(oldest);
+	}
+}
+
+function keptAnswer(move: KeptMove): IpcFsMutateResult {
+	if (move.state === "done") return move.result;
+	return move.state === "running"
+		? mutateFail("The move is still running", "operation_pending")
+		: mutateFail("The move never arrived", "operation_unknown");
+}
+
+/**
+ * A path the panel sent, workspace-relative and `/`-separated (`./` allowed). Only Windows reads `\` as a
+ * separator: on macOS and Linux it is a character a name may hold (blocker 2 of the F02 release review).
+ */
+function workspaceRelative(value: string): string {
+	return (process.platform === "win32" ? value.replace(/\\/g, "/") : value).replace(/^\.\//, "");
+}
+
+async function mutateInCore(
+	root: string,
+	fields: Record<string, unknown> | null,
+	request: unknown,
+	trash: (abs: string) => Promise<void>,
+): Promise<IpcFsMutateResult> {
+	const fail = mutateFail;
 	const rel = fields?.op === "createFile" || fields?.op === "createFolder" ? fields.parent : fields?.path;
 	const within = (value: unknown) =>
-		typeof value === "string" ? resolveWithin(root, value.replace(/\\/g, "/").replace(/^\.\//, "")) : null;
+		typeof value === "string" ? resolveWithin(root, workspaceRelative(value)) : null;
 	const resolved = within(rel);
 	// A move's items, each resolved as `path` is; the core checks their shape against the request's.
 	const items = fields?.op === "move" && Array.isArray(fields.items) ? (fields.items as unknown[]) : [];
@@ -371,6 +448,7 @@ export async function mutateWorkspace(
 			path: within(entry.path),
 			parent: within(entry.parent),
 			...(typeof entry.id === "string" ? { id: entry.id } : {}),
+			...(typeof entry.parentId === "string" ? { parentId: entry.parentId } : {}),
 		};
 	});
 	// A write's text goes as the frame's bytes, encoded as node writes it.
@@ -380,7 +458,7 @@ export async function mutateWorkspace(
 		abs: string;
 		trash?: boolean;
 		mtimeMs?: number;
-		moves?: Array<{ to?: string; id?: string; code?: string; error?: string }>;
+		moves?: Array<{ to?: string; id?: string; parentId?: string; code?: string; error?: string }>;
 	}>(
 		"fs.mutate",
 		{
@@ -398,7 +476,12 @@ export async function mutateWorkspace(
 		const moves = done.result.moves.map((moved, index): IpcFsMoved => {
 			const asked = (items[index] as { path: string }).path;
 			if (moved.to !== undefined)
-				return { path: asked, to: relativeTo(moved.to), ...(moved.id ? { id: moved.id } : {}) };
+				return {
+					path: asked,
+					to: relativeTo(moved.to),
+					...(moved.id ? { id: moved.id } : {}),
+					...(moved.parentId ? { parentId: moved.parentId } : {}),
+				};
 			return {
 				path: asked,
 				error: moved.error ?? "Couldn't move",

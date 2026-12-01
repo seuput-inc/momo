@@ -1624,9 +1624,16 @@ export type IpcFsMutation =
 	| { op: "trash"; path: string }
 	/**
 	 * Move each entry into its folder `parent`, keeping its name (F02: the Files panel's drag of a selection and its
-	 * undo). Each item is answered on its own in `moves`, in order; one that fails never stops the rest.
+	 * undo). Each item is answered on its own in `moves`, in order; one that fails never stops the rest. `opId`, the
+	 * caller's own id for this move, lets it ask with `moveResult` what became of a move whose answer was lost.
 	 */
-	| { op: "move"; items: IpcFsMoveItem[] }
+	| { op: "move"; items: IpcFsMoveItem[]; opId?: string }
+	/**
+	 * What became of the `move` with this `opId` (its answer was lost on a dropped link or a timeout): its answer as
+	 * it was given, `operation_pending` while it still runs, or `operation_unknown` when it never arrived, after which
+	 * it is refused should it still arrive.
+	 */
+	| { op: "moveResult"; opId: string }
 	/**
 	 * Replace an existing text file's contents (C2, the viewer's Edit). `expectedMtimeMs` is the
 	 * modification time the editor loaded; a different one on disk is `changed_on_disk` unless `force`.
@@ -1671,8 +1678,10 @@ export interface IpcFsMoveItem {
 	path: string;
 	/** The folder it moves into, workspace-relative ("" for the project folder). */
 	parent: string;
-	/** An undo's entry as it moved (`IpcFsMoved.id`): refused `changed` when another entry is there now. */
+	/** An undo's entry as it moved (`IpcFsMoved.id`): refused `entry_changed` when another entry is there now. */
 	id?: string;
+	/** An undo's folder the entry left (`IpcFsMoved.parentId`): refused `folder_changed` when `parent` is another one now. */
+	parentId?: string;
 }
 
 /** One item of a `move`: where it went (`to`; the same path when it was already there), or why it stayed. */
@@ -1681,6 +1690,8 @@ export interface IpcFsMoved {
 	to?: string;
 	/** The moved entry's identity, which its undo names (absent where the OS gives none). */
 	id?: string;
+	/** The identity of the folder the entry left, which its undo names (absent where the OS gives none). */
+	parentId?: string;
 	code?: IpcErrorCode;
 	error?: string;
 }
@@ -1695,6 +1706,11 @@ export interface IpcFsMutateResult {
 	mtimeMs?: number;
 	error?: string;
 	code?: IpcErrorCode;
+	/**
+	 * The answer was lost on the way (a paired host's link dropped or timed out): the host may or may not have done
+	 * it. A `move` with an `opId` is then asked about with `moveResult`.
+	 */
+	uncertain?: boolean;
 }
 
 export interface IpcOpenPathResult {

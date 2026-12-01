@@ -1,9 +1,11 @@
 import {
 	chmodSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -16,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	listDirectories,
 	listWorkspace,
+	mutateLinkFailure,
 	mutateWorkspace,
 	readWorkspaceBinary,
 	readWorkspaceImage,
@@ -675,5 +678,126 @@ describe("moving and trashing confined to the project (F02, the review of 1 Dec 
 		});
 		expect(readFileSync(join(root, "dest", "a.txt"), "utf8")).toBe("theirs");
 		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("mine");
+	});
+});
+
+describe("the release review of F02 (blockers 2, 5, 6)", () => {
+	const trash = async () => {};
+	/** One name: `src`, a backslash, `a` (a plain character on macOS and Linux). */
+	const LITERAL = `src${String.fromCharCode(92)}a`;
+
+	it.skipIf(process.platform === "win32")(
+		"moves a file whose name holds a literal backslash as itself, never a nested file of the same spelling (blocker 2)",
+		async () => {
+			mkdirSync(join(root, "src"));
+			mkdirSync(join(root, "dest"));
+			writeFileSync(join(root, LITERAL), "literal");
+			writeFileSync(join(root, "src", "a"), "nested");
+			const moved = await mutateWorkspace(root, { op: "move", items: [{ path: LITERAL, parent: "dest" }] }, trash);
+			expect(moved).toMatchObject({ ok: true, moves: [{ path: LITERAL, to: `dest/${LITERAL}` }] });
+			expect(readFileSync(join(root, "dest", LITERAL), "utf8")).toBe("literal");
+			expect(readFileSync(join(root, "src", "a"), "utf8")).toBe("nested");
+			expect(existsSync(join(root, LITERAL))).toBe(false);
+			expect(existsSync(join(root, "dest", "a"))).toBe(false);
+		},
+	);
+
+	it("refuses an undo whose old folder is another folder now, and leaves the entry where it went (blocker 5)", async () => {
+		mkdirSync(join(root, "original"));
+		mkdirSync(join(root, "other"));
+		mkdirSync(join(root, "dest"));
+		writeFileSync(join(root, "original", "a"), "A");
+		const moved = await mutateWorkspace(root, { op: "move", items: [{ path: "original/a", parent: "dest" }] }, trash);
+		const entry = moved.moves?.[0];
+		expect(entry).toMatchObject({
+			path: "original/a",
+			to: "dest/a",
+			id: expect.any(String),
+			parentId: expect.any(String),
+		});
+		// The folder it came from is renamed away and another folder takes its name.
+		renameSync(join(root, "original"), join(root, "kept"));
+		renameSync(join(root, "other"), join(root, "original"));
+		const undone = await mutateWorkspace(
+			root,
+			{ op: "move", items: [{ path: "dest/a", parent: "original", id: entry?.id, parentId: entry?.parentId }] },
+			trash,
+		);
+		expect(undone).toMatchObject({ ok: true, moves: [{ path: "dest/a", code: "folder_changed" }] });
+		expect(readFileSync(join(root, "dest", "a"), "utf8")).toBe("A");
+		expect(existsSync(join(root, "original", "a"))).toBe(false);
+		// The same folder back under its name: the undo goes through.
+		renameSync(join(root, "original"), join(root, "other"));
+		renameSync(join(root, "kept"), join(root, "original"));
+		expect(
+			await mutateWorkspace(
+				root,
+				{ op: "move", items: [{ path: "dest/a", parent: "original", id: entry?.id, parentId: entry?.parentId }] },
+				trash,
+			),
+		).toMatchObject({ ok: true, moves: [{ path: "dest/a", to: "original/a" }] });
+	});
+
+	it("keeps a move's outcome by its operation id for a caller whose answer was lost (blocker 6)", async () => {
+		mkdirSync(join(root, "dest"));
+		writeFileSync(join(root, "a.txt"), "A");
+		const opId = "op-blocker-6-done";
+		const moved = await mutateWorkspace(
+			root,
+			{ op: "move", opId, items: [{ path: "a.txt", parent: "dest" }] },
+			trash,
+		);
+		expect(moved).toMatchObject({ ok: true, moves: [{ path: "a.txt", to: "dest/a.txt", id: expect.any(String) }] });
+		// The answer never reached the caller: it asks what became of the move and hears the same answer, identities too.
+		expect(await mutateWorkspace(root, { op: "moveResult", opId }, trash)).toEqual(moved);
+		// A resend of the same move answers what it did, and never moves again.
+		writeFileSync(join(root, "a.txt"), "new");
+		expect(
+			await mutateWorkspace(root, { op: "move", opId, items: [{ path: "a.txt", parent: "dest" }] }, trash),
+		).toEqual(moved);
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("new");
+		// Another project folder never reads it.
+		const elsewhere = mkdtempSync(join(tmpdir(), "workspace-fs-other-"));
+		try {
+			expect(await mutateWorkspace(elsewhere, { op: "moveResult", opId }, trash)).toMatchObject({
+				ok: false,
+				code: "operation_unknown",
+			});
+		} finally {
+			rmSync(elsewhere, { recursive: true, force: true });
+		}
+	});
+
+	it("answers a move it never saw as unknown and then never runs it (blocker 6)", async () => {
+		mkdirSync(join(root, "dest"));
+		writeFileSync(join(root, "a.txt"), "A");
+		const opId = "op-blocker-6-unknown";
+		expect(await mutateWorkspace(root, { op: "moveResult", opId }, trash)).toMatchObject({
+			ok: false,
+			code: "operation_unknown",
+		});
+		// The move arrives after the caller was told it never ran: it is refused, so what the caller heard stays true.
+		expect(
+			await mutateWorkspace(root, { op: "move", opId, items: [{ path: "a.txt", parent: "dest" }] }, trash),
+		).toMatchObject({ ok: false, code: "operation_unknown" });
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("A");
+		expect(existsSync(join(root, "dest", "a.txt"))).toBe(false);
+	});
+
+	it("tells a lost link from a host's refusal (blocker 6)", () => {
+		expect(mutateLinkFailure("Host went offline", "remote_offline")).toEqual({
+			ok: false,
+			error: "Host went offline",
+			code: "remote_offline",
+			uncertain: true,
+		});
+		expect(mutateLinkFailure("fs.mutate timed out after 30000 ms", "remote_timeout")).toMatchObject({
+			uncertain: true,
+		});
+		expect(mutateLinkFailure("Not paired", "remote_unknown_device")).toEqual({
+			ok: false,
+			error: "Not paired",
+			code: "remote_unknown_device",
+		});
 	});
 });

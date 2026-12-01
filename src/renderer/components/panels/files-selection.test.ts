@@ -211,3 +211,26 @@ it("undoes the step a toast was shown for, not a later one (the review of 1 Dec 
 	expect(await history.undo(project.mutate, first ?? undefined)).toBeNull();
 	expect(project.disk.files.get("two/b.txt")).toBe("B");
 });
+
+it("names the folder each entry left on undo, so it never lands in another folder of that name (release review, blocker 5)", async () => {
+	const sent: IpcFsMutation[] = [];
+	const history = new MoveHistory();
+	const { moved } = moveOutcome({
+		ok: true,
+		moves: [{ path: "original/a", to: "dest/a", id: "16777220:9", parentId: "16777220:4" }],
+	});
+	history.record(moved);
+	const undone = await history.undo(async mutation => {
+		sent.push(mutation);
+		return {
+			ok: true,
+			moves: [{ path: "dest/a", code: "folder_changed", error: "The folder it came from is another folder now" }],
+		};
+	});
+	expect(sent).toEqual([
+		{ op: "move", items: [{ path: "dest/a", parent: "original", id: "16777220:9", parentId: "16777220:4" }] },
+	]);
+	expect(undone?.failed.map(item => item.code)).toEqual(["folder_changed"]);
+	// It stays on the history: once the folder is back, the undo can run again.
+	expect(history.size).toBe(1);
+});
