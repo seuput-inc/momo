@@ -183,6 +183,17 @@ fn verify(db: &Connection, path: &Path) -> io::Result<i64> {
             .iter()
             .any(|s| s.split_whitespace().eq(ddl.split_whitespace()))
         {
+            // An unreleased build's v3 (review build 3fff96f) kept copies of MEMORY.md and of tidied files in these
+            // tables. No release ever wrote them, so there is nothing to migrate; the file is refused by name.
+            let mut words = ddl.split_whitespace();
+            if words
+                .nth(2)
+                .is_some_and(|table| table == "bot_memory" || table == "bot_memory_tidy")
+            {
+                return Err(invalid(
+                    "items database written by an unreleased test build of bot memory (it keeps copies of MEMORY.md); quit Momo and delete items.sqlite3 to start a new one",
+                ));
+            }
             return Err(invalid("unexpected items database schema"));
         }
         count += 1;

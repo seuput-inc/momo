@@ -258,6 +258,16 @@ fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
             .unwrap();
         assert!(Items::new(Some(path.clone())).is_err());
     }
+    // A v3 file of the unreleased review build (copies of MEMORY.md in `bot_memory`) is refused by name.
+    fs::write(&database, &clean).unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bot_memory (bot TEXT PRIMARY KEY NOT NULL CHECK(length(trim(bot)) > 0), text TEXT NOT NULL) STRICT",
+        )
+        .unwrap();
+    let refused = Items::new(Some(path.clone())).err().unwrap().to_string();
+    assert!(refused.contains("unreleased test build"), "{refused}");
     fs::remove_file(&database).unwrap();
     assert!(Items::new(Some(path.clone())).is_err());
     assert!(!database.exists());
