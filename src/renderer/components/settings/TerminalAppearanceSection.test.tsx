@@ -8,6 +8,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
+import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import {
 	setTerminalFontScale,
 	setTerminalPalette,
@@ -124,5 +125,8 @@ describe("TerminalAppearanceSection", () => {
 
 		await choose("Use the app theme's colors");
 		expect(terminalPalette()).toBeNull();
+		// This computer's configs, even while the window shows a paired computer's tab.
+		expect(read.mock.calls.length).toBeGreaterThan(0);
+		expect(read.mock.calls.every(call => (call as unknown[])[2] === THIS_COMPUTER_TAB)).toBe(true);
 	});
 });

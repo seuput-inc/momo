@@ -7,6 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
+import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import { useUiStore } from "../../stores/ui";
 import { KeymapFileActions } from "./KeymapFileActions";
 
@@ -94,5 +95,21 @@ describe("KeymapFileActions", () => {
 		await press("Use these shortcuts");
 		expect(useUiStore.getState().keymapOverrides).toEqual({ retry: ["⌥⌃R"] });
 		expect(set).toHaveBeenLastCalledWith("keymapOverrides", { retry: ["⌥⌃R"] });
+		// The file picked on this computer is read here, even while the window shows a paired computer's tab.
+		expect(read).toHaveBeenLastCalledWith("/Users/me/momo-keybindings.json", expect.any(Number), THIS_COMPUTER_TAB);
+	});
+
+	it("shows the changes again when the shortcuts changed after the preview, before replacing them", async () => {
+		useUiStore.setState({ keymapOverrides: {}, keymapHydrated: true });
+		await mount();
+		await press("Open from file");
+		expect(document.body.querySelectorAll("[data-keymap-file-changes] li")).toHaveLength(1);
+		// Another window (or the shortcut editor) changed a shortcut while the preview was open.
+		useUiStore.setState({ keymapOverrides: { dequeue: ["⌥⌃↑"] } });
+		await press("Use these shortcuts");
+		expect(useUiStore.getState().keymapOverrides).toEqual({ dequeue: ["⌥⌃↑"] });
+		expect(document.body.querySelectorAll("[data-keymap-file-changes] li")).toHaveLength(2);
+		await press("Use these shortcuts");
+		expect(useUiStore.getState().keymapOverrides).toEqual({ retry: ["⌥⌃R"] });
 	});
 });

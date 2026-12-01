@@ -16,11 +16,13 @@ import {
 	keymapFileText,
 	readKeymapFile,
 } from "../../lib/keymap-file";
+import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Button, Modal } from "../common";
 
-type Opened = Extract<KeymapFileRead, { ok: true }> & { file: string };
+/** A file read to a preview: its text, and the shortcuts its changes were measured against. */
+type Opened = Extract<KeymapFileRead, { ok: true }> & { file: string; text: string; base: KeymapOverrides };
 
 /** UTF-8 text as base64, the form the save dialog writes (`system.saveImage`, which saves any file type). */
 function base64(text: string): string {
@@ -59,18 +61,28 @@ export function KeymapFileActions() {
 			const picked = await window.omp.system.showOpenDialog([{ name: "JSON", extensions: ["json"] }]);
 			const file = Array.isArray(picked) ? picked[0] : undefined;
 			if (typeof file !== "string") return;
-			const read = await window.omp.fs.read(file, KEYMAP_FILE_MAX_BYTES);
+			// The file was picked on this computer: read here even while the window shows a paired computer's tab.
+			const read = await window.omp.fs.read(file, KEYMAP_FILE_MAX_BYTES, THIS_COMPUTER_TAB);
 			if (!read.ok || read.binary || read.truncated) throw new Error(read.error ?? t("hotkeys.file.notKeymap"));
-			const result = readKeymapFile(read.content, useUiStore.getState().keymapOverrides);
+			const base = useUiStore.getState().keymapOverrides;
+			const result = readKeymapFile(read.content, base);
 			if (!result.ok) throw new Error(t(`hotkeys.file.${result.reason}`));
-			setOpened({ ...result, file });
+			setOpened({ ...result, file, text: read.content, base });
 		} catch (error) {
 			toastError({ title: t("hotkeys.file.openFailed"), error });
 		}
 	};
 
-	const apply = (table: KeymapOverrides) => {
-		useUiStore.getState().resetKeymapOverrides(table);
+	const apply = (shown: Opened) => {
+		// The shortcuts changed after the preview (another window, the shortcut editor): show what replacing them now
+		// changes before anything is replaced, so no change the person did not see is dropped.
+		const current = useUiStore.getState().keymapOverrides;
+		if (current !== shown.base) {
+			const again = readKeymapFile(shown.text, current);
+			if (again.ok) setOpened({ ...again, file: shown.file, text: shown.text, base: current });
+			return;
+		}
+		useUiStore.getState().resetKeymapOverrides(shown.table);
 		setOpened(null);
 		toast({ variant: "success", message: t("hotkeys.file.applied") });
 	};
@@ -116,7 +128,7 @@ export function KeymapFileActions() {
 						</Button>
 						<Button
 							disabled={!opened || opened.changes.length === 0}
-							onClick={() => opened && apply(opened.table)}
+							onClick={() => opened && apply(opened)}
 							variant="primary"
 						>
 							{t("hotkeys.file.apply")}

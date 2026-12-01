@@ -9,6 +9,7 @@
 import { FileUp, Palette, RotateCcw, Type } from "lucide-react";
 import { type CSSProperties, useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useT } from "../../lib/i18n";
+import { THIS_COMPUTER_TAB } from "../../lib/local-files";
 import {
 	setTerminalFontScale,
 	setTerminalPalette,
@@ -114,7 +115,7 @@ export function TerminalAppearanceSection() {
 		void Promise.all(
 			TERMINAL_CONFIG_PATHS.map(entry =>
 				Promise.resolve()
-					.then(() => window.omp.fs.read(entry.path, 1))
+					.then(() => window.omp.fs.read(entry.path, 1, THIS_COMPUTER_TAB))
 					.then(
 						read => (read.ok ? entry : null),
 						() => null,
@@ -139,7 +140,8 @@ export function TerminalAppearanceSection() {
 
 	const importFrom = async (file: string) => {
 		try {
-			const read = await window.omp.fs.read(file, IMPORT_MAX_BYTES);
+			// This computer's file (its config, or one picked here), even while the window shows a paired computer's tab.
+			const read = await window.omp.fs.read(file, IMPORT_MAX_BYTES, THIS_COMPUTER_TAB);
 			if (!read.ok || read.binary || read.truncated) throw new Error(read.error ?? t("settings.terminal.notConfig"));
 			const result = readTerminalFile(read.content, file);
 			if (!result.ok) throw new Error(t(`settings.terminal.failure.${result.reason}`));
