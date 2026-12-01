@@ -380,7 +380,6 @@ async fn a_bridge_that_reads_its_closed_stdin_leaves_at_once_and_its_poll_says_i
 }
 
 /// Polls until the kernel is ready and, with `run`, that run's `done` came.
-#[cfg(unix)]
 async fn real_wait(
     owner: &str,
     id: &str,
@@ -413,19 +412,81 @@ async fn real_wait(
     panic!("no answer: {seen:?}");
 }
 
-/// The real bridge with a real ipykernel, through the core's own calls: `MOMO_NOTEBOOK_PYTHON_BIN` names a folder whose
-/// `python3` has ipykernel (a virtual environment's `bin`). A `queue.py` and a `json.py` beside the notebook do not
-/// replace the bridge's modules; a cell keeps the kernel's state, an interrupt ends the running cell, and a stop
-/// leaves no kernel.
-#[cfg(unix)]
-#[tokio::test]
-#[ignore = "needs MOMO_NOTEBOOK_PYTHON_BIN: a Python with ipykernel"]
-async fn the_real_bridge_runs_interrupts_and_stops_an_ipykernel() {
-    let bin = std::env::var("MOMO_NOTEBOOK_PYTHON_BIN").expect("MOMO_NOTEBOOK_PYTHON_BIN");
-    let root = temp("real");
-    std::fs::write(root.join("queue.py"), "raise SystemExit('shadowed')\n").unwrap();
-    std::fs::write(root.join("json.py"), "raise SystemExit('shadowed')\n").unwrap();
-    let owner = "w5:real";
+/// Whether a process with this id runs.
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\"")))
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .status();
+    assert!(status.is_ok_and(|status| status.success()));
+}
+
+async fn gone_within(pid: u32, limit: Duration, what: &str) {
+    let deadline = std::time::Instant::now() + limit;
+    while pid_alive(pid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} {pid} outlived its end"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A real kernel's own process id and its parent's (the bridge), asked through a cell.
+async fn real_pids(
+    owner: &str,
+    id: &str,
+    run: u64,
+    after: &mut u64,
+    seen: &mut Vec<Value>,
+) -> (u32, u32) {
+    execute(&KernelParams {
+        owner: owner.into(),
+        id: id.into(),
+        run: Some(run),
+        code: Some("import os\nf'{os.getpid()} {os.getppid()}'".into()),
+        after: None,
+        wait_ms: None,
+    })
+    .unwrap();
+    real_wait(owner, id, after, seen, Some(run)).await;
+    let text = seen
+        .iter()
+        .find(|f| f["run"] == run && f["type"] == "execute_result")
+        .and_then(|f| f["content"]["data"]["text/plain"].as_str())
+        .expect("the process ids");
+    let mut pids = text
+        .trim_matches('\'')
+        .split(' ')
+        .map(|pid| pid.parse::<u32>().unwrap());
+    (pids.next().unwrap(), pids.next().unwrap())
+}
+
+fn real_start(owner: &str, root: &Path, variable: &str) -> String {
+    let bin = std::env::var(variable).unwrap_or_else(|_| panic!("{variable}"));
     let started = start(StartParams {
         owner: owner.into(),
         root: root.to_string_lossy().into_owned(),
@@ -433,7 +494,21 @@ async fn the_real_bridge_runs_interrupts_and_stops_an_ipykernel() {
         path_env: bin,
     })
     .unwrap();
-    let id = started["id"].as_str().unwrap().to_owned();
+    started["id"].as_str().unwrap().to_owned()
+}
+
+/// The real bridge with a real ipykernel, through the core's own calls: `MOMO_NOTEBOOK_PYTHON_BIN` names a folder whose
+/// `python3` (`python.exe` on Windows) has ipykernel (a virtual environment's `bin` or `Scripts`). A `queue.py` and a
+/// `json.py` beside the notebook do not replace the bridge's modules; a cell keeps the kernel's state, an interrupt
+/// ends the running cell, `input()` is refused, and a stop leaves neither the bridge nor the kernel.
+#[tokio::test]
+#[ignore = "needs MOMO_NOTEBOOK_PYTHON_BIN: a Python with ipykernel"]
+async fn the_real_bridge_runs_interrupts_and_stops_an_ipykernel() {
+    let root = temp("real");
+    std::fs::write(root.join("queue.py"), "raise SystemExit('shadowed')\n").unwrap();
+    std::fs::write(root.join("json.py"), "raise SystemExit('shadowed')\n").unwrap();
+    let owner = "w5:real";
+    let id = real_start(owner, &root, "MOMO_NOTEBOOK_PYTHON_BIN");
     let mut after = 0;
     let mut seen: Vec<Value> = Vec::new();
     real_wait(owner, &id, &mut after, &mut seen, None).await;
@@ -453,13 +528,39 @@ async fn the_real_bridge_runs_interrupts_and_stops_an_ipykernel() {
     real_wait(owner, &id, &mut after, &mut seen, Some(2)).await;
     assert!(
         seen.iter()
-            .any(|f| f["run"] == 2 && f["content"]["ename"] == "KeyboardInterrupt")
+            .any(|f| f["run"] == 2 && f["content"]["ename"] == "KeyboardInterrupt"),
+        "{seen:?}"
     );
     execute(&cell(3, "x + 1")).unwrap();
     real_wait(owner, &id, &mut after, &mut seen, Some(3)).await;
     assert!(
         seen.iter()
             .any(|f| f["run"] == 3 && f["content"]["data"]["text/plain"] == "42")
+    );
+    execute(&cell(4, "input('name? ')")).unwrap();
+    real_wait(owner, &id, &mut after, &mut seen, Some(4)).await;
+    assert!(
+        seen.iter().any(|f| f["run"] == 4
+            && f["type"] == "error"
+            && f["content"]["ename"] == "StdinNotImplementedError"),
+        "{seen:?}"
+    );
+    let (kernel, bridge) = real_pids(owner, &id, 5, &mut after, &mut seen).await;
+    assert!(pid_alive(kernel) && pid_alive(bridge));
+    // The connection file (the key to the kernel's sockets) is gone once the kernel read it: a bridge killed with the
+    // app leaves none behind in the temp folder.
+    execute(&cell(
+        6,
+        "import os
+from ipykernel.kernelapp import IPKernelApp
+os.path.exists(IPKernelApp.instance().abs_connection_file)",
+    ))
+    .unwrap();
+    real_wait(owner, &id, &mut after, &mut seen, Some(6)).await;
+    assert!(
+        seen.iter()
+            .any(|f| f["run"] == 6 && f["content"]["data"]["text/plain"] == "False"),
+        "{seen:?}"
     );
 
     let shared = with_kernel(&cell(0, ""), |kernel| Ok(kernel.shared.clone())).unwrap();
@@ -472,5 +573,72 @@ async fn the_real_bridge_runs_interrupts_and_stops_an_ipykernel() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    gone_within(bridge, Duration::from_secs(5), "the bridge").await;
+    gone_within(kernel, Duration::from_secs(10), "the kernel").await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A bridge killed from outside (a crash, a task manager) takes its kernel with it, and the view hears that it ended.
+#[tokio::test]
+#[ignore = "needs MOMO_NOTEBOOK_PYTHON_BIN: a Python with ipykernel"]
+async fn a_killed_bridge_leaves_no_kernel() {
+    let root = temp("killed");
+    let owner = "w6:killed";
+    let id = real_start(owner, &root, "MOMO_NOTEBOOK_PYTHON_BIN");
+    let mut after = 0;
+    let mut seen: Vec<Value> = Vec::new();
+    real_wait(owner, &id, &mut after, &mut seen, None).await;
+    let (kernel, bridge) = real_pids(owner, &id, 1, &mut after, &mut seen).await;
+    kill_pid(bridge);
+    let mut ended = false;
+    for _ in 0..40 {
+        let answer = poll(KernelParams {
+            owner: owner.into(),
+            id: id.clone(),
+            run: None,
+            code: None,
+            after: Some(after),
+            wait_ms: Some(500),
+        })
+        .await
+        .unwrap();
+        after = answer["next"].as_u64().unwrap();
+        if answer["state"] == "exited" {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the view never heard the bridge end");
+    gone_within(kernel, Duration::from_secs(15), "the kernel").await;
+    stop_owner(owner);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A Python without ipykernel says so instead of failing: `MOMO_NOTEBOOK_BARE_PYTHON_BIN` names one.
+#[tokio::test]
+#[ignore = "needs MOMO_NOTEBOOK_BARE_PYTHON_BIN: a Python without ipykernel"]
+async fn a_python_without_ipykernel_is_missing() {
+    let root = temp("bare");
+    let owner = "w4:bare";
+    let id = real_start(owner, &root, "MOMO_NOTEBOOK_BARE_PYTHON_BIN");
+    let mut found = false;
+    for _ in 0..100 {
+        let answer = poll(KernelParams {
+            owner: owner.into(),
+            id: id.clone(),
+            run: None,
+            code: None,
+            after: Some(0),
+            wait_ms: Some(300),
+        })
+        .await
+        .unwrap();
+        if answer["state"] == "missing" {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "the bare Python was never said to lack ipykernel");
+    stop_owner(owner);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -98,6 +98,13 @@ def main():
     except RuntimeError:
         manager.shutdown_kernel(now=True)
         sys.exit(1)
+    # The kernel read its connection file when it started and the client holds it in memory. The file is the key to
+    # the kernel's sockets, and a bridge killed with the app (the core's job or process group) cleans nothing up, so it
+    # goes now instead of staying in the temp folder.
+    try:
+        os.remove(manager.connection_file)
+    except OSError:
+        pass
 
     runs = queue.Queue()
     threading.Thread(target=execute_all, args=(client, runs), daemon=True).start()
