@@ -43,7 +43,7 @@ import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
-import { isLocalWindowsProject } from "../../../../shared/sidebar-projects";
+import { isLocalWindowsProject, profileScopedSessions } from "../../../../shared/sidebar-projects";
 import {
 	CHATS_ORDER_KEY,
 	familyRows,
@@ -587,7 +587,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	// The projects this computer lists apart from its sessions: an empty one keeps its group (src/main/sidebar-projects.ts).
 	const projectList = useProjectList();
 	const {
-		sessions,
+		sessions: everySession,
 		isLoading,
 		live: listLive,
 		error: listError,
@@ -595,6 +595,8 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		deleteSession,
 		renameSession,
 	} = useSessionList("global");
+	// The active local profile's sessions: another profile's projects (`foreign`) leave with their sessions.
+	const sessions = useMemo(() => profileScopedSessions(everySession, projectList), [everySession, projectList]);
 	const listedRowOf = useTabListRows();
 	// Stock lists a fork under its parent's title and marks it (`fork`, "Forked from …"); a fork's
 	// `parentSessionPath` holds the parent's file path or, after a move, its id.
@@ -3184,6 +3186,13 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 									moveToGroup: then(() =>
 										openProjectDialog({ kind: "move", cwd: group.cwd, name: group.name }),
 									),
+									...(window.omp?.profiles && !group.missing
+										? {
+												moveToProfile: then(() =>
+													openProjectDialog({ kind: "profile", cwd: group.cwd, name: group.name }),
+												),
+											}
+										: {}),
 									appearance: then(() =>
 										openProjectDialog({ kind: "look", cwd: group.cwd, name: group.name }),
 									),

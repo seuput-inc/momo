@@ -147,6 +147,7 @@ import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup
 import type { NotebookResult } from "../shared/notebook-types";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
+import { PROFILES_CHANGED } from "../shared/profiles";
 import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
 	type AgentMessage,
@@ -161,6 +162,7 @@ import {
 import type { Schedule, SchedulesRequest } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
+import { inForeignProject } from "../shared/sidebar-projects";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
 import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
@@ -417,7 +419,7 @@ export interface IpcDeps {
 	/** Bots' Slack apps (connector-accounts.ts): read per use. */
 	connectorAccounts?: () => Pick<ConnectorAccounts, "command" | "slackTokens"> | null;
 	/** This computer's sidebar project list: it looks for new folders when the session index changes. */
-	sidebarProjects?: Pick<SidebarProjects, "schedule" | "layoutChanged" | "state">;
+	sidebarProjects?: Pick<SidebarProjects, "schedule" | "layoutChanged" | "state" | "profilesChanged">;
 	/**
 	 * Who typed a prompt, for the tabs several windows show (bridge prompt-origin.ts): `of` is the paired
 	 * device a window belongs to (null for a desktop window, whose prompts are the host's own), `hostName`
@@ -3712,6 +3714,32 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	});
 
 	// `models:config-open` routes through `models.ipcPort` above.
+
+	// `profiles:command` is the core's (crates/core/src/profiles/ipc.rs); main answers what only it knows.
+	bindCorePort("profiles.ipcPort", {
+		// Before a project moves to another profile: whether a session of it (its folder, a subfolder, a worktree of
+		// it) is working here, and the worktree folders that go with it.
+		profilesGuard: async (call: CoreIpcPortCall) => {
+			const project = (call.args?.[0] as { path?: unknown } | undefined)?.path;
+			if (typeof project !== "string" || !project) throw new Error("Invalid profiles guard request");
+			const state = deps.sidebarProjects?.state();
+			const worktrees = Object.entries(state?.worktrees ?? {})
+				.filter(([, owner]) => owner === project)
+				.map(([cwd]) => cwd);
+			const folders = { foreign: [project], worktrees: Object.fromEntries(worktrees.map(cwd => [cwd, project])) };
+			const sessions = (await sessionIndex.listKnown()) ?? [];
+			const busy = sessions.some(
+				session => inForeignProject(folders, session.cwd) && sidecarPool.sessionRunning(session.path),
+			);
+			return { busy, worktrees };
+		},
+		// A profile was made, renamed, switched or deleted, or a project moved: the sidebar list is read again and
+		// every window hears it, so no window keeps acting on what it read before.
+		profilesChanged: async (call: CoreIpcPortCall) => {
+			await deps.sidebarProjects?.profilesChanged();
+			broadcast(windowManager, PROFILES_CHANGED, call.args?.[0] ?? null);
+		},
+	});
 
 	// Workspace filesystem — node:fs against the tab's cwd (src/main/workspace-fs.ts);
 	// works without a live sidecar session and never throws (renderer reads

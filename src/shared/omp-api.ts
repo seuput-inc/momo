@@ -225,6 +225,7 @@ import {
 	type PreviewState,
 	type PreviewVisualEvent,
 } from "./preview";
+import { PROFILES_CHANGED, PROFILES_COMMAND, type ProfilesApi, type ProfilesState } from "./profiles";
 import type { ProjectOrigin } from "./project-origin";
 import { createSessionRpcClient, timeoutForCommand } from "./rpc-client";
 import type {
@@ -430,6 +431,10 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		sidebarProjects: {
 			command: (request, device) => transport.invoke(SIDEBAR_PROJECTS_COMMAND, request, device),
 			onState: callback => subscribe<IpcSidebarProjects>(SIDEBAR_PROJECTS_STATE, callback),
+		},
+		profiles: {
+			command: ((request: unknown) => transport.invoke(PROFILES_COMMAND, request)) as ProfilesApi["command"],
+			onChanged: callback => subscribe<ProfilesState>(PROFILES_CHANGED, callback),
 		},
 		mobileWeb: {
 			getState: () => transport.invoke(MOBILE_WEB_GET_STATE),

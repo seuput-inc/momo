@@ -14,6 +14,7 @@ import * as mailAccounts from "../../shared/mail-accounts";
 import * as mobileWeb from "../../shared/mobile-web";
 import { createOmpApi } from "../../shared/omp-api";
 import * as preview from "../../shared/preview";
+import { PROFILES_COMMAND } from "../../shared/profiles";
 import * as schedules from "../../shared/schedule-channels";
 import * as sidebarProjects from "../../shared/sidebar-projects";
 import * as sshTools from "../../shared/ssh-tools";
@@ -143,7 +144,7 @@ describe("IPC channel policy", () => {
 			IPC_COMMANDS.WSL_PROJECT_SET,
 		].sort();
 		expect(boundary.map(([channel]) => channel).sort()).toEqual(
-			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES].sort(),
+			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES, PROFILES_COMMAND].sort(),
 		);
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",

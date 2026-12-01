@@ -77,6 +77,7 @@ import type {
 	OrchestrationUpdateResponse,
 } from "./orchestration";
 import type { PreviewApi } from "./preview";
+import type { ProfilesApi } from "./profiles";
 import type { ProjectOrigin } from "./project-origin";
 import type { SessionRpcClient } from "./rpc-client";
 import type {
@@ -2992,6 +2993,8 @@ export interface OmpApi {
 	transcriptionTarget: TranscriptionTargetApi;
 	/** The sidebar's project list of this computer or a paired host (src/main/sidebar-projects.ts). */
 	sidebarProjects: SidebarProjectsApi;
+	/** This computer's local profiles and moving a project between them (src/shared/profiles.ts); never a paired page's. */
+	profiles: ProfilesApi;
 	wslHost: {
 		get(cwd: string): Promise<WslProjectHost>;
 		set(cwd: string, id: string | null): Promise<void>;

@@ -509,3 +509,66 @@ describe("SidebarProjects", () => {
 		expect(h.projects.state().worktrees[orphan]).toBeUndefined();
 	});
 });
+
+describe("SidebarProjects with local profiles", () => {
+	function profiled(foreign: { now: string[] | null }) {
+		const asked: Array<{ paths: string[]; worktrees: Record<string, string> }> = [];
+		const h = harness(
+			{
+				projects: [
+					{ path: "/work/alpha", addedAt: 1 },
+					{ path: "/work/beta", addedAt: 2 },
+				],
+				removed: [],
+			},
+			{
+				profileView: async (paths, worktrees) => {
+					asked.push({ paths, worktrees });
+					return foreign.now === null ? null : { foreign: foreign.now };
+				},
+			},
+		);
+		return { ...h, asked };
+	}
+
+	it("names another profile's projects without storing that, and shows them again after a switch", async () => {
+		const foreign = { now: ["/work/beta"] as string[] | null };
+		const h = profiled(foreign);
+		const state = await h.projects.command({ action: "get" });
+		// The whole list stays (the core claims nothing it was not shown); the active profile's view leaves beta out.
+		expect(state.projects.map(entry => entry.path)).toEqual(["/work/alpha", "/work/beta"]);
+		expect(state.foreign).toEqual(["/work/beta"]);
+		expect(h.asked.at(-1)?.paths).toEqual(["/work/alpha", "/work/beta"]);
+		expect(JSON.stringify(h.saved())).not.toContain("foreign");
+		// A paired device reads the same view of this computer's list.
+		expect(SidebarProjectsStateSchema.parse(JSON.parse(JSON.stringify(state))).foreign).toEqual(["/work/beta"]);
+
+		// Another window switched the profile: the view is read again and every window hears it, even unchanged.
+		foreign.now = [];
+		const before = h.pushes.length;
+		await h.projects.profilesChanged();
+		expect(h.projects.state().foreign).toBeUndefined();
+		expect(h.pushes.length).toBe(before + 1);
+		await h.projects.profilesChanged();
+		expect(h.pushes.length).toBe(before + 2);
+	});
+
+	it("keeps the last view when the core cannot answer", async () => {
+		const foreign = { now: ["/work/beta"] as string[] | null };
+		const h = profiled(foreign);
+		await h.projects.command({ action: "get" });
+		foreign.now = null;
+		await h.projects.command({ action: "get" });
+		expect(h.projects.state().foreign).toEqual(["/work/beta"]);
+	});
+
+	it("refuses to list another profile's project here: the person moves it or switches", async () => {
+		const h = profiled({ now: ["/work/beta"] });
+		await h.projects.command({ action: "get" });
+		await expect(h.projects.add("/work/beta")).rejects.toThrow("[profile_project_foreign]");
+		// A folder of nobody's is listed and goes to the active profile.
+		await h.projects.add("/work/gamma");
+		expect(paths(h.projects)).toContain("/work/gamma");
+		await expect.poll(() => h.asked.at(-1)?.paths).toContain("/work/gamma");
+	});
+});

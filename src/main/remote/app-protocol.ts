@@ -1102,6 +1102,8 @@ export const SidebarProjectsStateSchema: z.ZodType<SidebarProjectsState> = z.obj
 	worktreeKinds: z.record(ProjectPath, z.enum(["autopilot", "agent", "other"])).optional(),
 	autopilotRuns: z.record(ProjectPath, z.object({ run: z.string().min(1), child: z.boolean() })).optional(),
 	gone: z.array(ProjectPath).optional(),
+	// Projects another local profile of the host owns: hidden from its section, as in its own sidebar.
+	foreign: z.array(ProjectPath).optional(),
 	layout: z
 		.object({
 			pinnedGroups: z.array(ProjectPath),

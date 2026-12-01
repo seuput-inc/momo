@@ -8,12 +8,13 @@
  * then brings the row back with a toast; only one the host made leaves the list for good (after Orca's pending
  * project-removal replay, stablyai/orca `pending-runtime-repo-removal-replay.ts`, MIT; re-implemented).
  */
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import {
 	EMPTY_SIDEBAR_PROJECTS,
 	parseSidebarProjects,
+	profileScopedProjects,
 	type SidebarLayout,
 	type SidebarLayoutChange,
 	type SidebarProjectsRequest,
@@ -206,6 +207,9 @@ function follow(): () => void {
 		const stopPush = window.omp?.sidebarProjects?.onState(({ device, state }) => {
 			if (device === undefined || online(device)) accept(device, parseSidebarProjects(state));
 		});
+		// Another window switched the local profile or moved a project between profiles: read this computer's list
+		// again, so this window never shows (or acts on) what it read before. Main pushes the new list too.
+		const stopProfiles = window.omp?.profiles?.onChanged(() => useSidebarProjects.getState().load());
 		const stopLink = useRemoteStore.subscribe((next, prev) => {
 			for (const host of prev.state?.hosts ?? []) {
 				if (
@@ -221,6 +225,7 @@ function follow(): () => void {
 		});
 		unfollow = () => {
 			stopPush?.();
+			stopProfiles?.();
 			stopLink();
 			pending.clear();
 			useSidebarProjects.setState({ liveLayouts: {} });
@@ -243,5 +248,7 @@ export function useProjectList(device?: string, read = true): SidebarProjectsSta
 	useEffect(() => {
 		useSidebarProjects.getState().load(device, read);
 	}, [device, read]);
-	return useSidebarProjects(state => state.lists[keyOf(device)] ?? EMPTY_SIDEBAR_PROJECTS);
+	const list = useSidebarProjects(state => state.lists[keyOf(device)] ?? EMPTY_SIDEBAR_PROJECTS);
+	// That computer's active local profile: another profile's projects are not listed (their sessions leave in the list).
+	return useMemo(() => profileScopedProjects(list), [list]);
 }

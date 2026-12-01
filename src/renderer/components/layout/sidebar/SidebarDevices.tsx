@@ -31,7 +31,11 @@ import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
-import type { SidebarLayoutChange } from "../../../../shared/sidebar-projects";
+import {
+	profileScopedProjects,
+	profileScopedSessions,
+	type SidebarLayoutChange,
+} from "../../../../shared/sidebar-projects";
 import {
 	CHATS_ORDER_KEY,
 	familyRows,
@@ -385,9 +389,13 @@ export function SidebarDeviceSection({
 	const hasLastKnownRows = useStore(sessionListFeed("global", host.deviceId).store, s => s.sessions.length > 0);
 	const showRows = online || (host.state === "connecting" && hasLastKnownRows);
 	// The host's projects are its folder groups here (DeviceSessions draws one per project of its list).
-	const projects = useSidebarProjects(s => s.lists[host.deviceId]?.projects);
+	const hostList = useSidebarProjects(s => s.lists[host.deviceId]);
 	const deviceGroupFolds = useSidebarFolds(s => s.deviceGroups);
-	const projectPaths = useMemo(() => (projects ?? []).map(project => project.path), [projects]);
+	// The host's active local profile: another profile's projects are not its groups here either.
+	const projectPaths = useMemo(
+		() => (hostList ? profileScopedProjects(hostList).projects : []).map(project => project.path),
+		[hostList],
+	);
 	const allFolded =
 		projectPaths.length > 0 &&
 		projectPaths.every(path => deviceGroupFolds[deviceGroupKey(host.deviceId, path)] === true);
@@ -528,13 +536,16 @@ function DeviceSessions({
 	// What every row shows of the host's sessions, as the host built it (its windows' tabs, the tabs it runs for any
 	// device): a row reads its run, prompt and subagents from it whether or not a tab here holds the session.
 	const hostSummaries = useSummaryMap(host.deviceId);
-	const { sessions, isLoading, error, refresh, deleteSession, renameSession } = useSessionList(
-		"global",
-		host.deviceId,
-		{
-			read,
-		},
-	);
+	const {
+		sessions: hostSessions,
+		isLoading,
+		error,
+		refresh,
+		deleteSession,
+		renameSession,
+	} = useSessionList("global", host.deviceId, {
+		read,
+	});
 	const [pendingDelete, setPendingDelete] = useState<DeviceSession | null>(null);
 	const [pendingProject, setPendingProject] = useState<RowGroup | null>(null);
 	const [deleting, setDeleting] = useState(false);
@@ -563,6 +574,8 @@ function DeviceSessions({
 	const hostWorkspace = useHostWorkspace(host.deviceId, read);
 	// The host's own project list: its empty projects show here too, and one removed there (or here) is gone from both.
 	const projectList = useProjectList(host.deviceId, read);
+	// The host's active local profile's sessions: another profile's projects leave with theirs, as on the host.
+	const sessions = useMemo(() => profileScopedSessions(hostSessions, projectList), [hostSessions, projectList]);
 	const layout = projectList.layout;
 	const liveLayout = useSidebarProjects(s => s.liveLayouts[host.deviceId]);
 	const editable = read && layout !== undefined && layout === liveLayout;

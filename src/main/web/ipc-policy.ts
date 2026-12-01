@@ -72,6 +72,7 @@ import {
 	PREVIEW_VISUAL,
 	PREVIEW_VISUALS,
 } from "../../shared/preview";
+import { PROFILES_CHANGED, PROFILES_COMMAND } from "../../shared/profiles";
 import { SCHEDULES_COMMAND, SCHEDULES_LOG, SCHEDULES_STATE } from "../../shared/schedule-channels";
 import { SIDEBAR_PROJECTS_COMMAND, SIDEBAR_PROJECTS_STATE } from "../../shared/sidebar-projects";
 import {
@@ -120,6 +121,8 @@ export type IpcChannel =
 	| typeof ITEMS_V2_CHANGED
 	| typeof SIDEBAR_PROJECTS_COMMAND
 	| typeof SIDEBAR_PROJECTS_STATE
+	| typeof PROFILES_COMMAND
+	| typeof PROFILES_CHANGED
 	| typeof BRIDGE_HEALTH_GET
 	| typeof SSH_TOOLS_COMMAND
 	| typeof SSH_TOOLS_AGENT
@@ -604,6 +607,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[TRANSCRIPTION_TARGET_COMMAND]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[SCHEDULES_LOG]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[SIDEBAR_PROJECTS_COMMAND]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	// This computer's local profiles and project transfers: its own windows only (the core refuses a paired caller too).
+	[PROFILES_COMMAND]: { dir: "invoke", permission: "workspace", mode: "boundary" },
 	[SSH_TOOLS_COMMAND]: { dir: "invoke", permission: "extensions-admin", mode: "pass" },
 	[SSH_TOOLS_AGENT]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[SSH_TOOLS_PROMPTS]: { dir: "invoke", permission: "workspace", mode: "pass" },
@@ -709,6 +714,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[E.DISK_CARE_STATE]: { dir: "push", mode: "pass" },
 	[E.HOST_SCHEDULES_STATE]: { dir: "push", mode: "pass" },
 	[SIDEBAR_PROJECTS_STATE]: { dir: "push", mode: "pass" },
+	// Sent to desktop windows only: a paired page has no profile channel to act on.
+	[PROFILES_CHANGED]: { dir: "push", mode: "pass" },
 	[E.CLI_UPDATE_STATE]: { dir: "push", mode: "pass" },
 	[E.AI_MEMORY_STATE]: { dir: "push", mode: "pass" },
 	[E.EXTENSION_UPDATE_STATE]: { dir: "push", mode: "pass" },

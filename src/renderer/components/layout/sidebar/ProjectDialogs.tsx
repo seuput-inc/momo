@@ -7,6 +7,7 @@
  * - Appearance (Orca's project peek and identity editor: repo/project-peek/ProjectPeek.tsx,
  *   ProjectAppearanceEditor.tsx, settings/repository/identity/RepositoryIconEmojiPicker.tsx): what the header shows,
  *   its color (the device hues) and its emoji (`:name` suggests from the composer's emoji data).
+ * - Move to profile (`ProjectProfileDialog`): the project, its sessions and worktrees go to another local profile.
  * - A session's emoji (Orca's workspace emoji, components/workspace-emoji/*) and the parent it nests under (Orca's
  *   parent picker, workspace-actions/parenting/WorktreeParentPickerPopover.tsx).
  *
@@ -19,6 +20,7 @@ import { useT } from "../../../lib/i18n";
 import { renameProjectGroup, setSidebarEntry, useSidebarEntry } from "../../../stores/sidebar-entries";
 import { Button, ChoiceList, Input, Modal } from "../../common";
 import { ProjectGlyph } from "./ProjectGlyph";
+import { ProjectProfileDialog } from "./ProjectProfileDialog";
 import { WslProjectDialog } from "./WslProjectDialog";
 
 export type ProjectDialogRequest =
@@ -26,6 +28,8 @@ export type ProjectDialogRequest =
 	| { kind: "rename"; device?: string; group: string }
 	| { kind: "look"; device?: string; cwd: string; name: string }
 	| { kind: "host"; cwd: string; name: string }
+	/** This computer's project only: a paired host's profiles are its own. */
+	| { kind: "profile"; cwd: string; name: string }
 	| { kind: "emoji"; device?: string; path: string; name: string }
 	| {
 			kind: "parent";
@@ -418,6 +422,8 @@ const AUTOMATIC = "\u0000automatic";
 export default function ProjectDialog({ request, onClose }: { request: ProjectDialogRequest; onClose: () => void }) {
 	if (request.kind === "host") return <WslProjectDialog key={request.cwd} onClose={onClose} {...request} />;
 	if (request.kind === "move") return <MoveDialog onClose={onClose} request={request} />;
+	if (request.kind === "profile")
+		return <ProjectProfileDialog cwd={request.cwd} name={request.name} onClose={onClose} />;
 	if (request.kind === "rename") return <RenameDialog onClose={onClose} request={request} />;
 	if (request.kind === "emoji") return <EmojiDialog onClose={onClose} request={request} />;
 	if (request.kind === "parent") return <ParentDialog onClose={onClose} request={request} />;

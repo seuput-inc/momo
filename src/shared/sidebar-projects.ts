@@ -97,6 +97,11 @@ export interface SidebarProjectsState {
 	 * sessions leave, a gone project's stay under it, dimmed). Absent from an older host.
 	 */
 	gone?: string[];
+	/**
+	 * Listed projects another local profile of that computer owns (`src/shared/profiles.ts`): its sidebar hides them
+	 * and their sessions until that profile is active again or the project moves here. Never stored with the list.
+	 */
+	foreign?: string[];
 }
 
 export type SidebarProjectsRequest =
@@ -168,6 +173,9 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 			if (cwd && typeof run?.run === "string" && run.run && typeof run.child === "boolean")
 				autopilotRuns[cwd] = { run: run.run, child: run.child };
 		}
+	const foreign = Array.isArray(record.foreign)
+		? [...new Set(record.foreign.filter((path): path is string => typeof path === "string" && path.length > 0))]
+		: [];
 	const layout = record.layout && typeof record.layout === "object" ? readSidebarPrefs(record.layout) : null;
 	return {
 		projects,
@@ -192,7 +200,40 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 		...(Object.keys(worktreeKinds).length > 0 ? { worktreeKinds } : {}),
 		...(Object.keys(autopilotRuns).length > 0 ? { autopilotRuns } : {}),
 		...(gone.length > 0 ? { gone } : {}),
+		...(foreign.length > 0 ? { foreign } : {}),
 	};
+}
+
+/** Whether `folder` is `root` or lies inside it, by either separator. */
+function within(folder: string, root: string): boolean {
+	if (folder === root) return true;
+	const slashed = (path: string) => path.replaceAll("\\", "/");
+	const base = slashed(root);
+	return slashed(folder).startsWith(base.endsWith("/") ? base : `${base}/`);
+}
+
+/** Whether a session folder belongs to a project another local profile owns (its own folder, a subfolder, a worktree). */
+export function inForeignProject(state: Pick<SidebarProjectsState, "foreign" | "worktrees">, cwd: string): boolean {
+	const foreign = state.foreign;
+	if (!foreign || foreign.length === 0 || !cwd) return false;
+	const folder = state.worktrees[cwd] ?? cwd;
+	return foreign.some(root => within(folder, root));
+}
+
+/** The list the active profile shows: another profile's projects left out (the same object when there are none). */
+export function profileScopedProjects(state: SidebarProjectsState): SidebarProjectsState {
+	const foreign = new Set(state.foreign ?? []);
+	if (foreign.size === 0) return state;
+	return { ...state, projects: state.projects.filter(entry => !foreign.has(entry.path)) };
+}
+
+/** The sessions the active profile shows (the same array when no project is another profile's). */
+export function profileScopedSessions<T extends { cwd: string }>(
+	sessions: T[],
+	state: Pick<SidebarProjectsState, "foreign" | "worktrees">,
+): T[] {
+	if (!state.foreign || state.foreign.length === 0) return sessions;
+	return sessions.filter(session => !inForeignProject(state, session.cwd));
 }
 
 /**

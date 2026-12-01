@@ -7,9 +7,14 @@
  * Sessions bring their folder in by themselves: `sync` runs once at start (which also lists every folder that had
  * sessions before the list existed) and again after the session index changes. A folder the person removed stays out
  * until they open it again (`add`); a removed project's sessions are not touched.
+ *
+ * Local profiles (`src/shared/profiles.ts`) split the list: the core says which listed projects another profile owns
+ * (`profileView`), and the state names them in `foreign`, so every window hides them with their sessions. The stored
+ * list stays whole, so a profile switch shows them again without reading anything back.
  */
 
 import * as path from "node:path";
+import { codedError } from "../shared/ipc-error-codes";
 import type { SessionInfo } from "../shared/ipc-types";
 import {
 	type AutopilotRun,
@@ -76,6 +81,12 @@ export interface SidebarProjectsDeps {
 		write(change: SidebarLayoutChange): void;
 	};
 	onState: (state: SidebarProjectsState) => void;
+	/**
+	 * The list seen from the active local profile (the core's `profiles.view`, which also gives the active profile any
+	 * listed project nobody owns yet): the projects another profile owns. Null when it cannot be read: the last answer
+	 * stays.
+	 */
+	profileView?: (paths: string[], worktrees: Record<string, string>) => Promise<{ foreign: string[] } | null>;
 	now?: () => number;
 }
 
@@ -117,6 +128,8 @@ export class SidebarProjects {
 	readonly #runOf: (cwd: string) => Promise<AutopilotRun | null>;
 	readonly #now: () => number;
 	#state: SidebarProjectsState;
+	/** Listed projects another local profile owns (never stored with the list). */
+	#foreign: string[] = [];
 	#sessions: readonly SidebarProjectsSession[] = [];
 	#layout: SidebarLayout | undefined;
 	/**
@@ -142,7 +155,27 @@ export class SidebarProjects {
 	}
 
 	state(): SidebarProjectsState {
-		return this.#layout ? { ...this.#state, layout: this.#layout } : this.#state;
+		const foreign = this.#foreign.length > 0 ? { foreign: this.#foreign } : {};
+		return this.#layout ? { ...this.#state, ...foreign, layout: this.#layout } : { ...this.#state, ...foreign };
+	}
+
+	/** The active profile changed or a project moved between profiles: read the view again and tell every window. */
+	async profilesChanged(): Promise<void> {
+		await this.#refreshProfiles(true);
+	}
+
+	async #refreshProfiles(announce = false): Promise<void> {
+		const view = this.#deps.profileView;
+		if (!view || this.#disposed) return;
+		const answer = await view(
+			this.#state.projects.map(entry => entry.path),
+			this.#state.worktrees,
+		).catch(() => null);
+		if (!answer || this.#disposed) return;
+		const foreign = [...answer.foreign].sort();
+		if (!announce && JSON.stringify(foreign) === JSON.stringify(this.#foreign)) return;
+		this.#foreign = foreign;
+		this.#publish(true);
 	}
 
 	/** Recompute on a local preference change or a session-list change, even when the project list stayed put. */
@@ -180,6 +213,7 @@ export class SidebarProjects {
 		}
 		// A read also notices a session folder or a project folder that went (or came back) since the last pass.
 		else await this.sync();
+		await this.#refreshProfiles();
 		return this.state();
 	}
 
@@ -188,6 +222,9 @@ export class SidebarProjects {
 		if (!path || path === this.#deps.defaultWorkspace()) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (project === this.#deps.defaultWorkspace()) return;
+		// Another local profile's project stays that profile's: adding it here would show nothing.
+		if (this.#foreign.includes(project))
+			throw codedError("profile_project_foreign", `${project} belongs to another profile`);
 		const entry = this.#state.projects.find(listed => listed.path === project);
 		if (entry && !entry.by && !this.#state.removed.includes(project)) return;
 		this.#commit({
@@ -229,6 +266,7 @@ export class SidebarProjects {
 			do {
 				this.#again = false;
 				await this.#syncOnce().catch(() => undefined);
+				await this.#refreshProfiles();
 			} while (this.#again && !this.#disposed);
 		})().finally(() => {
 			this.#running = null;
@@ -432,5 +470,7 @@ export class SidebarProjects {
 		this.#state = { ...this.#state, ...next };
 		this.#deps.write(this.#state);
 		this.#publish(true);
+		// A project new to the list goes to the active profile (or shows as another's): `foreign` follows.
+		void this.#refreshProfiles();
 	}
 }

@@ -42,6 +42,19 @@ describe("projectMenuItems", () => {
 		expect(items.at(-1)).toMatchObject({ label: "common.delete", danger: true });
 	});
 
+	it("offers Move to profile among the edits only where the list moves projects between local profiles", () => {
+		const moveToProfile = vi.fn();
+		const items = build({}, { ...every, moveToProfile });
+		const item = items.find(entry => entry.id === "group-move-to-profile");
+		expect(item).toMatchObject({ label: "sidebar.menu.moveToProfile" });
+		expect(items.map(entry => entry.id).indexOf("group-move-to-profile")).toBe(
+			items.map(entry => entry.id).indexOf("group-rename") + 1,
+		);
+		item?.onSelect?.();
+		expect(moveToProfile).toHaveBeenCalledOnce();
+		expect(build().map(entry => entry.id)).not.toContain("group-move-to-profile");
+	});
+
 	it("has no separate Remove from sidebar: Delete is the only way a project leaves", () => {
 		expect(build().map(item => item.label)).not.toContain("sidebar.menu.removeProject");
 		expect(build().filter(item => item.id === "group-delete")).toHaveLength(1);

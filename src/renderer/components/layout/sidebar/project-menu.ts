@@ -24,6 +24,7 @@ import {
 	PinOff,
 	SquareTerminal,
 	Trash2,
+	UsersRound,
 } from "lucide-react";
 import type { ContextMenuItem } from "../../common";
 
@@ -55,6 +56,8 @@ export interface ProjectMenuActions {
 	moveToGroup?: () => void;
 	/** Its color, emoji and preview (a dialog). */
 	appearance?: () => void;
+	/** Moves it, with its sessions, to another local profile of this computer (a dialog). */
+	moveToProfile?: () => void;
 	/** Opens the delete confirm. */
 	remove: () => void;
 }
@@ -114,6 +117,13 @@ export function projectMenuItems({ facts, actions, t }: ProjectMenuInput): Conte
 			label: t("sidebar.menu.moveToGroup"),
 			icon: Layers,
 			onSelect: actions.moveToGroup,
+		});
+	if (actions.moveToProfile)
+		edit.push({
+			id: "group-move-to-profile",
+			label: t("sidebar.menu.moveToProfile"),
+			icon: UsersRound,
+			onSelect: actions.moveToProfile,
 		});
 	if (actions.moveUp)
 		edit.push({

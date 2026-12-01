@@ -1326,6 +1326,15 @@ const appStartup = app.whenReady().then(async () => {
 		worktreeLocation: project => stockWorktreeLocation(tablessWorktreeBridge, project),
 		worktreeBindings: () => sidecarPool.worktreeBindings(),
 		scratchSessions: folder => sessionScratch.sessionsOf(folder),
+		// Which listed projects another local profile owns (the core's profile files, crates/core/src/profiles).
+		profileView: async (paths, worktrees) =>
+			(
+				await core().call<{ foreign: string[] }>("profiles.view", {
+					userData: app.getPath("userData"),
+					paths,
+					worktrees,
+				})
+			).result,
 		onState: state => {
 			const update: IpcSidebarProjects = { state };
 			// Every window and paired phone page: a page that never heard a removal kept the project until a tap.
