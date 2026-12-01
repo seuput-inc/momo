@@ -1392,6 +1392,7 @@ export class SidecarPool {
 		agent?: { task?: string; opener?: string },
 		formerIds?: string[],
 		backend?: IpcAgentBackendId,
+		resumeHandle?: unknown,
 	): SidecarLike | null {
 		return this.#acquire(win, tabId, {
 			cwd,
@@ -1407,6 +1408,7 @@ export class SidecarPool {
 			opener: agent?.opener,
 			formerIds,
 			...(backend ? { backend } : {}),
+			...(resumeHandle === undefined ? {} : { resumeHandle }),
 		});
 	}
 

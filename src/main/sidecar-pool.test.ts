@@ -5130,6 +5130,63 @@ describe("SidecarPool and a lost core", () => {
 		]);
 	});
 
+	it("lists a tab's resume handle and reopens a closed Antigravity tab on its backend and journal", () => {
+		const agy = { kind: "provider_cli" as const, provider: "antigravity" as const };
+		const spawned: Array<{ fresh: boolean; backend: unknown; resumeHandle: unknown }> = [];
+		const sidecars: FakeSidecar[] = [];
+		const pool = new SidecarPool(
+			(cwd, _kind, fresh, _device, _tab, _web, _bot, _parent, _wsl, backend, resumeHandle) => {
+				spawned.push({ fresh, backend, resumeHandle });
+				const sidecar = Object.assign(new FakeSidecar(cwd), { backend: backend ?? undefined });
+				sidecars.push(sidecar);
+				return sidecar as unknown as SidecarLike;
+			},
+		);
+		const fw = fakeWindow(1);
+		pool.acquire("/repo", fw.win, "tab-other");
+		pool.acquire(
+			"/repo",
+			fw.win,
+			"tab-agy",
+			undefined,
+			"agent",
+			undefined,
+			true,
+			false,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			agy,
+		);
+		// A first message agy refused: the turn end hands the tab only its Momo journal id.
+		const pending = { backend: agy, nativeId: "momo-pending-0a1b", cwd: "/repo" };
+		sidecars[1]?.emit("resumeHandle", pending);
+		const listed = pool.tabsForWindow(fw.win).find(tab => tab.tabId === "tab-agy");
+		expect(listed).toMatchObject({ backend: agy, resumeHandle: pending });
+		expect(pool.releaseTab("tab-agy")).toBe(true);
+
+		pool.acquire(
+			"/repo",
+			fw.win,
+			"tab-reopened",
+			"momo-pending-0a1b",
+			"agent",
+			undefined,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			listed?.backend,
+			listed?.resumeHandle,
+		);
+		expect(spawned.at(-1)).toEqual({ fresh: false, backend: agy, resumeHandle: pending });
+	});
+
 	it("preserves each tab's active CLI backend across core reseed so re-selecting it is a no-op", () => {
 		const claude = { kind: "provider_cli" as const, provider: "claude_code" as const };
 		const switchSpy = vi.fn();

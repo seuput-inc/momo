@@ -99,6 +99,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			undefined,
 			undefined,
+			undefined,
 		);
 	});
 
@@ -117,6 +118,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			false,
 			...SPAWNED,
+			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -218,6 +220,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			undefined,
 			undefined,
+			undefined,
 		);
 		expect(kindFor).not.toHaveBeenCalled();
 	});
@@ -240,6 +243,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			undefined,
 			undefined,
+			undefined,
 		);
 		expect(kindFor).not.toHaveBeenCalled();
 	});
@@ -258,6 +262,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			true,
 			...SPAWNED,
+			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -289,6 +294,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			undefined,
 			undefined,
+			undefined,
 		);
 	});
 
@@ -311,6 +317,7 @@ describe("spawnTabForWindow refusal contracts", () => {
 			undefined,
 			undefined,
 			backend,
+			undefined,
 		);
 	});
 });
@@ -457,6 +464,7 @@ describe("spawnTabForWindow on a paired host", () => {
 			undefined,
 			undefined,
 			undefined,
+			undefined,
 		);
 	});
 
@@ -479,6 +487,7 @@ describe("spawnTabForWindow on a paired host", () => {
 			false,
 			...SPAWNED,
 			"host-b",
+			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -510,6 +519,7 @@ describe("spawnTabForWindow on a paired host", () => {
 			true,
 			...SPAWNED,
 			"host-b",
+			undefined,
 			undefined,
 			undefined,
 			undefined,

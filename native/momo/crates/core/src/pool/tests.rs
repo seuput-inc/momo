@@ -1142,6 +1142,46 @@ async fn persists_and_restores_per_tab_backend_and_resume_handle() {
 }
 
 #[tokio::test]
+async fn a_closed_antigravity_tab_lists_its_resume_handle_and_reopens_on_its_backend_and_journal() {
+    let mut main = Main::start(json!({})).await;
+    let agy = json!({"kind": "provider_cli", "provider": "antigravity"});
+    main.call(
+        "acquire",
+        json!({"cwd": "/repo", "win": 1, "tab": "t-agy", "kind": "agent", "fresh": true, "backend": agy}),
+    )
+    .await;
+    // A first message agy never got: the turn end hands the tab its Momo journal id.
+    let pending = json!({"backend": agy, "nativeId": "momo-pending-0a1b", "cwd": "/repo"});
+    main.call(
+        "feed",
+        json!({"tab": "t-agy", "event": "resumeHandle", "payload": pending}),
+    )
+    .await;
+    // The window's tab list carries the handle, so Reopen Closed Tab can hand it back after the tab is gone.
+    let tabs = main.call("tabsForWindow", json!({"win": 1})).await;
+    assert_eq!(tabs[0]["backend"], agy);
+    assert_eq!(tabs[0]["resumeHandle"], pending);
+    assert_eq!(main.call("releaseTab", json!({"tab": "t-agy"})).await, true);
+
+    main.call(
+        "acquire",
+        json!({
+            "cwd": "/repo", "win": 1, "tab": "t-reopened", "kind": "agent", "fresh": false,
+            "sessionPath": "momo-pending-0a1b", "backend": tabs[0]["backend"], "resumeHandle": tabs[0]["resumeHandle"],
+        }),
+    )
+    .await;
+    let spawn = main
+        .asked
+        .iter()
+        .find(|(q, item)| q == "spawn" && item["tab"] == "t-reopened")
+        .expect("reopen spawn asked");
+    assert_eq!(spawn.1["backend"], agy);
+    assert_eq!(spawn.1["resumeHandle"], pending);
+    assert_eq!(spawn.1["fresh"], false);
+}
+
+#[tokio::test]
 async fn set_tab_backend_is_noop_when_unchanged_rejects_busy_and_waits_for_host_confirmation() {
     let mut main = Main::start(json!({})).await;
     let codex = json!({"kind": "provider_cli", "provider": "codex"});
