@@ -62,11 +62,12 @@ const BRIDGE_HEALTH_GET: &str = "bridge-health:get";
 pub const PANEL_TABS: [&str; 4] = ["terminal", "diff", "preview", "files"];
 /// The session views an agent may open as a sheet (the renderer's `VIEW_SHEETS`; a test keeps them equal).
 pub const VIEW_SHEETS: [&str; 4] = ["jobs", "logs", "tree", "work"];
-pub const SETTINGS_SECTIONS: [&str; 14] = [
+pub const SETTINGS_SECTIONS: [&str; 15] = [
     "general",
     "appearance",
     "keyboard",
-    "models",
+    "accounts",
+    "orchestration",
     "agent",
     "memory",
     "tools",

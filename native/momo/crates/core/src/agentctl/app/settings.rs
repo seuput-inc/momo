@@ -358,6 +358,12 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
         Decision::Never("model overrides change limits and wire behavior of providers"),
     ),
     ("roles", Decision::Covered("models.set_role")),
+    (
+        "fallback",
+        Decision::Never(
+            "fallback chains route work across the person's accounts when one is limited",
+        ),
+    ),
     ("modelRoles", Decision::Covered("models.set_role")),
     (
         "pools",
