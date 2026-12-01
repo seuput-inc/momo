@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcFsReadBinaryResult } from "../../shared/ipc-types";
 import { useUiStore } from "../stores/ui";
+import { THIS_COMPUTER_TAB } from "./local-files";
 import {
 	isNotificationChoice,
 	isNotificationTone,
@@ -14,7 +15,6 @@ import {
 const played: { frequency: number; start: number }[] = [];
 /** Decoded files played: the bytes' first value (a stand-in for the file) and the gain they played at. */
 const files: { first: number; gain: number }[] = [];
-let decodes = 0;
 
 class FakeAudioContext {
 	currentTime = 10;
@@ -25,7 +25,6 @@ class FakeAudioContext {
 		return { gain, connect: (next: unknown) => next };
 	}
 	async decodeAudioData(data: ArrayBuffer) {
-		decodes++;
 		const first = new Uint8Array(data)[0] ?? 0;
 		if (first === 0xff) throw new Error("not audio");
 		return { first };
@@ -67,15 +66,27 @@ afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
 	played.length = 0;
 	files.length = 0;
+	tabs.length = 0;
 });
 
-/** This computer's files as the core's `fs.readBinary` answers them. */
+/** The tab ids the reads named: every one must be this computer's, never the window's active (maybe remote) tab. */
+const tabs: Array<string | undefined> = [];
+
+/** This computer's files as the core's `fs.stat` and `fs.readBinary` answer them; `entries` may change between calls. */
 function disk(entries: Record<string, number[]>) {
 	const reads: string[] = [];
 	vi.stubGlobal("window", {
 		omp: {
 			fs: {
-				readBinary: async (path: string): Promise<IpcFsReadBinaryResult> => {
+				stat: async (path: string, tabId?: string) => {
+					tabs.push(tabId);
+					const bytes = entries[path];
+					return bytes
+						? { ok: true, isFile: true, isDirectory: false, size: bytes.length, mtimeMs: bytes[0] ?? 0 }
+						: { ok: false, error: "File not found", code: "file_not_found" };
+				},
+				readBinary: async (path: string, _max?: number, tabId?: string): Promise<IpcFsReadBinaryResult> => {
+					tabs.push(tabId);
 					reads.push(path);
 					const bytes = entries[path];
 					return bytes
@@ -151,6 +162,9 @@ describe("the person's own sound file (A02)", () => {
 		expect(reads).toEqual(["/Users/me/ding.wav"]);
 		expect(played).toEqual([]);
 		expect(useUiStore.getState().notificationSoundFileProblem).toBeNull();
+		// The chosen file is this computer's, read here even while the window shows a paired computer's tab.
+		expect(tabs.length).toBeGreaterThan(0);
+		expect(tabs.every(tab => tab === THIS_COMPUTER_TAB)).toBe(true);
 
 		// Deleted since it was chosen: the chime plays and Settings says why.
 		useUiStore.setState({ notificationSoundFile: "/Users/me/deleted.wav" });
@@ -169,6 +183,28 @@ describe("the person's own sound file (A02)", () => {
 		await playNotificationSound();
 		expect(played.length).toBe(2);
 		expect(reads).not.toContain("/Users/me/notes.txt");
+	});
+
+	it("notices a file deleted or replaced after it played, instead of playing the old sound from memory", async () => {
+		const entries: Record<string, number[]> = { "/Users/me/ding.wav": [7, 1] };
+		const reads = disk(entries);
+		useUiStore.setState({
+			notificationSound: true,
+			notificationVolume: 50,
+			notificationTone: "file",
+			notificationSoundFile: "/Users/me/ding.wav",
+		});
+		await playNotificationSound();
+		entries["/Users/me/ding.wav"] = [8, 2, 3];
+		await playNotificationSound();
+		expect(files.map(file => file.first)).toEqual([7, 8]);
+		expect(reads).toHaveLength(2);
+		delete entries["/Users/me/ding.wav"];
+		files.length = 0;
+		await playNotificationSound();
+		expect(files).toEqual([]);
+		expect(played.map(note => note.frequency)).toEqual([880, 1318.5]);
+		expect(useUiStore.getState().notificationSoundFileProblem).toBe("missing");
 	});
 
 	it("stays silent while the sound is off, but Settings' Play still plays it", async () => {

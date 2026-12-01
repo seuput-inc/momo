@@ -1,14 +1,16 @@
 /**
  * The notification sounds: a few short sine tones synthesized with Web Audio, so the app ships no sound file, or the
  * person's own sound file (A02, Orca's custom notification sound, MIT): `notificationTone` "file" plays
- * `notificationSoundFile`, read on this computer through the core's `fs.readBinary` (an audio file of at most
- * `MAX_SOUND_FILE_BYTES`) and decoded once per path. A file that is gone or unreadable plays the chime instead and
+ * `notificationSoundFile`, read on this computer (`THIS_COMPUTER_TAB`, whatever tab the window shows) through the
+ * core's `fs.readBinary` (an audio file of at most `MAX_SOUND_FILE_BYTES`) and decoded again only when its size or time
+ * changed (one `fs.stat` per sound). A file that is gone or unreadable plays the chime instead and
  * says so in Settings (`notificationSoundFileProblem`). One sound plays with each desktop notification when Settings ›
  * General › Notification sound is on, except while the OS's Focus holds banners back (main answers `quiet`, A01); the
  * row's "Play" button and the volume slider call `previewNotificationSound`, which always plays.
  */
 
 import { useUiStore } from "../stores/ui";
+import { THIS_COMPUTER_TAB } from "./local-files";
 
 export const NOTIFICATION_TONES = ["chime", "pop", "bell", "tick"] as const;
 export type NotificationTone = (typeof NOTIFICATION_TONES)[number];
@@ -84,8 +86,8 @@ export function playChime(volume: number, tone: NotificationTone = "chime"): voi
 	}
 }
 
-/** The last sound file decoded, kept so each notification does not read and decode it again. */
-let decoded: { path: string; buffer: AudioBuffer } | null = null;
+/** The last sound file decoded, kept so each notification does not read and decode it again while it is unchanged. */
+let decoded: { path: string; mtimeMs: number; size: number; buffer: AudioBuffer } | null = null;
 
 /** Plays the sound file at `path` at `volume`; what kept it from playing, or null when it played. */
 export async function playSoundFile(path: string, volume: number): Promise<SoundFileProblem | null> {
@@ -93,9 +95,14 @@ export async function playSoundFile(path: string, volume: number): Promise<Sound
 	const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 	if (!(SOUND_FILE_EXTENSIONS as readonly string[]).includes(extension)) return "unreadable";
 	const audio = audioContext();
-	let buffer = decoded?.path === path ? decoded.buffer : null;
+	// A file deleted or replaced since it last played is noticed: the memory copy plays only while the file is the same.
+	const stat = await window.omp.fs.stat(path, THIS_COMPUTER_TAB).catch(() => null);
+	if (!stat?.ok) return stat?.code === "file_not_found" ? "missing" : "unreadable";
+	const same = decoded?.path === path && decoded.mtimeMs === stat.mtimeMs && decoded.size === stat.size;
+	let buffer = same && decoded ? decoded.buffer : null;
 	if (!buffer) {
-		const read = await window.omp.fs.readBinary(path, MAX_SOUND_FILE_BYTES).catch(() => null);
+		decoded = null;
+		const read = await window.omp.fs.readBinary(path, MAX_SOUND_FILE_BYTES, THIS_COMPUTER_TAB).catch(() => null);
 		if (!read?.ok) return read?.code === "file_not_found" ? "missing" : "unreadable";
 		if (read.truncated || read.size > MAX_SOUND_FILE_BYTES) return "unreadable";
 		try {
@@ -103,7 +110,7 @@ export async function playSoundFile(path: string, volume: number): Promise<Sound
 		} catch {
 			return "unreadable";
 		}
-		decoded = { path, buffer };
+		decoded = { path, mtimeMs: stat.mtimeMs, size: stat.size, buffer };
 	}
 	const source = audio.createBufferSource();
 	const gain = audio.createGain();
