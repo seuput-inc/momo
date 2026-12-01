@@ -317,14 +317,20 @@ impl CapabilityRequirements {
     }
 }
 
-/// Session-level approval policy applied consistently across backends.
+/// Session-level approval policy applied consistently across backends. What each mode allows on
+/// Codex CLI: `codex_exec_policy_args` / `codex_thread_policy` in `backends/codex_cli.rs`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
+    /// Work inside the workspace runs; anything beyond it waits for the person's answer.
     #[default]
     Ask,
+    /// Commands and edits run inside the workspace without asking; anything that would leave it
+    /// is refused, never escalated or decided by a model.
     AutoApprove,
+    /// Reads only: writes, commands that write and escalations are refused.
     ReadOnly,
+    /// No sandbox and no prompts: everything runs.
     FullAccess,
 }
 

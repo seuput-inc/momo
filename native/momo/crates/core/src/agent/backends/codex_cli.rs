@@ -1,27 +1,38 @@
-//! Concrete [`AgentAdapter`] for Codex CLI (`codex exec --json`, `codex resume <id>`, and
+//! Concrete [`AgentAdapter`] for Codex CLI (`codex exec --json`, `codex exec resume --json`, and
 //! `codex app-server` JSON-RPC 2.0).
 //!
 //! Spawns the user's installed `codex` CLI directly over `tokio::process` pipes, feeds stdout
 //! JSONL lines through [`CodexStreamParser`], persists `thread_id` across turns and hibernation,
 //! and cleanly cancels active processes on `interrupt`, `hibernate`, or `stop`.
+//!
+//! The approval mode picks the transport. `codex exec` cannot ask a person anything (its policy is
+//! always `never`), so [`ApprovalMode::Ask`] runs on `codex app-server`, whose approval requests
+//! wait on Momo's approval card ([`AgentAdapter::respond_approval`]); the other modes run one
+//! `codex exec` per turn. Every turn and every resume states its mode, so a resumed thread never
+//! keeps the policy of the mode it ran in before. Verified against Codex CLI
+//! [`CODEX_VERIFIED_VERSIONS`].
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, spawn_bounded_stderr, spawn_managed_child,
+    finish_cli_child, format_nonzero_exit, run_version_probe, spawn_bounded_stderr,
+    spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
-use crate::agent::parsers::codex_stream::CodexStreamParser;
+use crate::agent::parsers::codex_stream::{
+    CodexServerRequest, CodexStreamParser, codex_request_key,
+};
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
     DiscoverySource, InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState,
@@ -30,7 +41,18 @@ use crate::agent::types::{
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// Transport strategy used by [`CodexCliAdapter`].
+/// The Codex CLI versions whose argument parser and `app-server` protocol this adapter was run
+/// against (the npm CLI and the CLI bundled with the ChatGPT app on macOS).
+pub const CODEX_VERIFIED_VERSIONS: &str = "0.171.0-alpha.13.2 and 0.172.0";
+
+/// How long `codex app-server` may take to answer `initialize` and `thread/start` /
+/// `thread/resume` before the tab reports a failed start.
+const APP_SERVER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long `codex --version` may take when a session starts.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Transport strategy used by [`CodexCliAdapter`] for the modes that do not ask a person.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CodexTransportMode {
@@ -41,17 +63,121 @@ pub enum CodexTransportMode {
     AppServer,
 }
 
-/// Maps Momo [`ApprovalMode`] onto Codex CLI execution policy flags.
-pub const fn codex_approval_args(mode: ApprovalMode) -> &'static [&'static str] {
+/// The `codex exec` flags of one approval mode: `parent` goes right after `exec` (before
+/// `resume`, the only place `exec resume` accepts `--sandbox`), `child` after `--json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexExecPolicy {
+    pub parent: &'static [&'static str],
+    pub child: &'static [&'static str],
+}
+
+/// Maps a Momo [`ApprovalMode`] onto `codex exec` flags, or `None` for
+/// [`ApprovalMode::Ask`]: `exec` records `approval_policy = never` whatever it is told, so Ask
+/// runs on `codex app-server` ([`codex_thread_policy`]).
+///
+/// - AutoApprove: `--sandbox workspace-write`: commands and edits run inside the workspace
+///   without asking; anything that needs to leave the sandbox is refused, never escalated.
+/// - ReadOnly: `--sandbox read-only`: reads only; writes and escalations are refused.
+/// - FullAccess: `--dangerously-bypass-approvals-and-sandbox`: no sandbox and no prompts.
+pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolicy> {
     match mode {
-        ApprovalMode::Ask => &["--ask-for-approval", "on-request"],
-        ApprovalMode::AutoApprove => &["--full-auto"],
-        ApprovalMode::ReadOnly => &["--sandbox", "read-only"],
-        ApprovalMode::FullAccess => &["--dangerously-bypass-approvals-and-sandbox"],
+        ApprovalMode::Ask => None,
+        ApprovalMode::AutoApprove => Some(CodexExecPolicy {
+            parent: &["--sandbox", "workspace-write"],
+            child: &[],
+        }),
+        ApprovalMode::ReadOnly => Some(CodexExecPolicy {
+            parent: &["--sandbox", "read-only"],
+            child: &[],
+        }),
+        ApprovalMode::FullAccess => Some(CodexExecPolicy {
+            parent: &[],
+            child: &["--dangerously-bypass-approvals-and-sandbox"],
+        }),
     }
 }
 
-/// Builds the `codex exec --json` (or `codex exec resume --json <id>`) command spec for one turn.
+/// The thread policy `codex app-server` is given on `thread/start` and `thread/resume`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexThreadPolicy {
+    /// `approvalPolicy` (`AskForApproval`).
+    pub approval_policy: &'static str,
+    /// `approvalsReviewer`: always the person, never Codex's own reviewer.
+    pub approvals_reviewer: &'static str,
+    /// `sandbox` (`SandboxMode`).
+    pub sandbox: &'static str,
+}
+
+/// Maps a Momo [`ApprovalMode`] onto the `codex app-server` thread policy. Ask is `on-request`
+/// with the person as reviewer inside `workspace-write`, the sandbox Codex pairs with
+/// `on-request` (what the shipped Ask asked for on a trusted project): commands and edits inside
+/// the workspace run, and anything beyond it is put to the person first.
+pub const fn codex_thread_policy(mode: ApprovalMode) -> CodexThreadPolicy {
+    let (approval_policy, sandbox) = match mode {
+        ApprovalMode::Ask => ("on-request", "workspace-write"),
+        ApprovalMode::AutoApprove => ("never", "workspace-write"),
+        ApprovalMode::ReadOnly => ("never", "read-only"),
+        ApprovalMode::FullAccess => ("never", "danger-full-access"),
+    };
+    CodexThreadPolicy {
+        approval_policy,
+        approvals_reviewer: "user",
+        sandbox,
+    }
+}
+
+/// How far a `SandboxPolicy` (response) or `SandboxMode` (request) reaches: higher is wider.
+fn sandbox_reach(name: &str) -> u8 {
+    match name {
+        "readOnly" | "read-only" => 0,
+        "workspaceWrite" | "workspace-write" => 1,
+        "externalSandbox" => 2,
+        _ => 3,
+    }
+}
+
+/// The sandbox a `thread/start` / `thread/resume` result says is in effect (`SandboxPolicy.type`).
+pub fn sandbox_in_effect(result: &Value) -> &str {
+    result["sandbox"]["type"].as_str().unwrap_or("unknown")
+}
+
+/// Whether the sandbox in effect reaches less far than the one asked for. Codex 0.172.0 on
+/// Windows without its Windows sandbox set up runs `workspace-write` as `readOnly`.
+pub fn sandbox_narrowed(asked: &str, in_effect: &str) -> bool {
+    sandbox_reach(in_effect) < sandbox_reach(asked)
+}
+
+/// Checks a `thread/start` / `thread/resume` result: the policy and reviewer are the ones asked
+/// for and the sandbox reaches no further. Returns the thread id.
+pub fn verify_thread_policy(
+    result: &Value,
+    policy: CodexThreadPolicy,
+) -> Result<String, AgentError> {
+    let thread_id = result["thread"]["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AgentError::Protocol {
+            message: "codex app-server answered without a thread id".to_owned(),
+        })?;
+    let got_policy = &result["approvalPolicy"];
+    let got_reviewer = &result["approvalsReviewer"];
+    let got_sandbox = sandbox_in_effect(result);
+    if got_policy.as_str() != Some(policy.approval_policy)
+        || got_reviewer.as_str() != Some(policy.approvals_reviewer)
+        || sandbox_reach(got_sandbox) > sandbox_reach(policy.sandbox)
+    {
+        return Err(AgentError::Protocol {
+            message: format!(
+                "Codex did not apply the requested policy (asked approval {} / reviewer {} / sandbox {}, got {got_policy} / {got_reviewer} / {got_sandbox}); Momo will not run this tab with a different policy",
+                policy.approval_policy, policy.approvals_reviewer, policy.sandbox
+            ),
+        });
+    }
+    Ok(thread_id.to_owned())
+}
+
+/// Builds the `codex exec --json` (or `codex exec resume --json <id>`) command spec for one turn
+/// of a mode that does not ask ([`codex_exec_policy_args`]).
 ///
 /// Always appends `-` so the prompt is delivered safely over piped stdin without OS argv limits.
 pub fn build_codex_exec_command(
@@ -60,13 +186,18 @@ pub fn build_codex_exec_command(
     turn: &TurnInput,
     resume_id: Option<&str>,
     is_windows: bool,
-) -> CliCommandSpec {
+) -> Result<CliCommandSpec, AgentError> {
+    let policy =
+        codex_exec_policy_args(spec.approval_mode).ok_or_else(|| AgentError::InvalidSpec {
+            message: "Codex Ask runs through codex app-server, not codex exec".to_owned(),
+        })?;
     let effective_resume = resume_id
         .filter(|id| !id.is_empty())
         .or_else(|| spec.resume.as_ref().map(|handle| handle.native_id.as_str()))
         .filter(|id| !id.is_empty());
 
     let mut args = vec!["exec".to_owned()];
+    args.extend(policy.parent.iter().map(|s| (*s).to_owned()));
     if effective_resume.is_some() {
         args.push("resume".to_owned());
     }
@@ -82,11 +213,7 @@ pub fn build_codex_exec_command(
         args.push(model.to_owned());
     }
 
-    args.extend(
-        codex_approval_args(spec.approval_mode)
-            .iter()
-            .map(|s| (*s).to_owned()),
-    );
+    args.extend(policy.child.iter().map(|s| (*s).to_owned()));
 
     if effective_resume.is_none() {
         args.push("-C".to_owned());
@@ -100,29 +227,7 @@ pub fn build_codex_exec_command(
     }
     args.push("-".to_owned());
 
-    CliCommandSpec::new(binary, args, is_windows)
-}
-
-/// Builds a direct `codex resume <id>` invocation spec for interactive resume handoff.
-pub fn build_codex_resume_command(
-    binary: PathBuf,
-    resume_id: &str,
-    spec: &SessionSpec,
-    is_windows: bool,
-) -> CliCommandSpec {
-    let mut args = vec!["resume".to_owned()];
-    if let Some(model) = spec.model.as_deref().filter(|m| !m.is_empty()) {
-        args.push("--model".to_owned());
-        args.push(model.to_owned());
-    }
-    args.extend(
-        codex_approval_args(spec.approval_mode)
-            .iter()
-            .map(|s| (*s).to_owned()),
-    );
-    args.extend(spec.extra_args.iter().cloned());
-    args.push(resume_id.to_owned());
-    CliCommandSpec::new(binary, args, is_windows)
+    Ok(CliCommandSpec::new(binary, args, is_windows))
 }
 
 /// Builds the persistent `codex app-server` command spec.
@@ -136,6 +241,46 @@ pub fn build_codex_app_server_command(
     CliCommandSpec::new(binary, args, is_windows)
 }
 
+/// The installed version out of `codex --version` (`codex-cli 0.172.0` → `0.172.0`).
+pub fn parse_codex_version(line: &str) -> Option<String> {
+    line.split_whitespace()
+        .rev()
+        .find(|word| word.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_owned)
+}
+
+/// The tab's message for a Codex CLI that exited with a non-zero status. A parser rejection
+/// (status 2 with clap's `error:` line) names the installed version and the versions Momo was
+/// verified with instead of a bare status; anything else keeps the stderr tail.
+pub fn describe_codex_exit(
+    cli_name: &str,
+    version: Option<&str>,
+    status: std::process::ExitStatus,
+    stderr_tail: &str,
+) -> (&'static str, String) {
+    let parser_error = (status.code() == Some(2))
+        .then(|| {
+            stderr_tail
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("error:"))
+        })
+        .flatten();
+    match parser_error {
+        Some(error) => (
+            "cli_version_unsupported",
+            format!(
+                "Codex CLI {} rejected Momo's arguments ({error}). Momo supports the Codex CLI arguments of {CODEX_VERIFIED_VERSIONS}; update Codex CLI or install one of those versions.",
+                version.unwrap_or("(version unknown)")
+            ),
+        ),
+        None => (
+            "cli_exit_error",
+            format_nonzero_exit(cli_name, status, stderr_tail),
+        ),
+    }
+}
+
 /// JSON-RPC 2.0 `initialize` frame sent upon connecting to `codex app-server`.
 pub fn app_server_initialize_frame(request_id: u64) -> Value {
     json!({
@@ -146,38 +291,91 @@ pub fn app_server_initialize_frame(request_id: u64) -> Value {
             "clientInfo": {
                 "name": "momo",
                 "version": env!("CARGO_PKG_VERSION"),
-            }
+            },
+            "capabilities": {
+                "experimentalApi": false,
+                "requestAttestation": false,
+            },
         }
     })
 }
 
-/// JSON-RPC 2.0 `thread/start` frame for opening a new Codex `app-server` thread.
-pub fn app_server_thread_start_frame(request_id: u64, cwd: &Path, model: Option<&str>) -> Value {
-    let mut params = serde_json::Map::new();
-    params.insert(
-        "cwd".to_owned(),
-        Value::String(cwd.to_string_lossy().into_owned()),
-    );
-    if let Some(model) = model.filter(|m| !m.is_empty()) {
-        params.insert("model".to_owned(), Value::String(model.to_owned()));
+/// JSON-RPC 2.0 `initialized` notification that ends the `initialize` handshake.
+pub fn app_server_initialized_frame() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {},
+    })
+}
+
+/// What `thread/start` and `thread/resume` set on a thread. In Codex 0.172.0 instructions reach
+/// an `app-server` thread only here (`developerInstructions` / `baseInstructions` on these two
+/// requests; `turn/start` takes none), so a caller with per-turn developer instructions passes
+/// them as `developer_instructions` on the thread it opens or resumes.
+#[derive(Debug, Clone, Copy)]
+pub struct AppServerThread<'a> {
+    pub cwd: &'a Path,
+    pub model: Option<&'a str>,
+    pub policy: CodexThreadPolicy,
+    pub developer_instructions: Option<&'a str>,
+    /// A thread Codex keeps no rollout of (the sandbox check at start).
+    pub ephemeral: bool,
+}
+
+impl AppServerThread<'_> {
+    fn params(&self) -> serde_json::Map<String, Value> {
+        let mut params = serde_json::Map::new();
+        params.insert(
+            "cwd".to_owned(),
+            Value::String(self.cwd.to_string_lossy().into_owned()),
+        );
+        if let Some(model) = self.model.filter(|m| !m.is_empty()) {
+            params.insert("model".to_owned(), Value::String(model.to_owned()));
+        }
+        params.insert(
+            "approvalPolicy".to_owned(),
+            json!(self.policy.approval_policy),
+        );
+        params.insert(
+            "approvalsReviewer".to_owned(),
+            json!(self.policy.approvals_reviewer),
+        );
+        params.insert("sandbox".to_owned(), json!(self.policy.sandbox));
+        if let Some(text) = self.developer_instructions.filter(|t| !t.is_empty()) {
+            params.insert("developerInstructions".to_owned(), json!(text));
+        }
+        if self.ephemeral {
+            params.insert("ephemeral".to_owned(), json!(true));
+        }
+        params
     }
+}
+
+/// JSON-RPC 2.0 `thread/start` frame opening a new Codex `app-server` thread.
+pub fn app_server_thread_start_frame(request_id: u64, thread: &AppServerThread<'_>) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": request_id,
         "method": "thread/start",
-        "params": Value::Object(params),
+        "params": Value::Object(thread.params()),
     })
 }
 
-/// JSON-RPC 2.0 `thread/resume` frame for reattaching to an existing Codex `threadId`.
-pub fn app_server_thread_resume_frame(request_id: u64, thread_id: &str) -> Value {
+/// JSON-RPC 2.0 `thread/resume` frame reattaching to `thread_id`, its policy stated again so the
+/// thread's earlier policy never carries over.
+pub fn app_server_thread_resume_frame(
+    request_id: u64,
+    thread_id: &str,
+    thread: &AppServerThread<'_>,
+) -> Value {
+    let mut params = thread.params();
+    params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
     json!({
         "jsonrpc": "2.0",
         "id": request_id,
         "method": "thread/resume",
-        "params": {
-            "threadId": thread_id,
-        }
+        "params": Value::Object(params),
     })
 }
 
@@ -213,20 +411,77 @@ pub fn app_server_turn_interrupt_frame(
     })
 }
 
-/// JSON-RPC 2.0 response frame replying to a Codex `app-server` approval request.
-pub fn app_server_approval_response_frame(request_id: Value, decision: &ApprovalDecision) -> Value {
-    let result = match decision {
-        ApprovalDecision::AllowOnce => json!({ "decision": "accept" }),
-        ApprovalDecision::AllowSession => json!({ "decision": "acceptForSession" }),
-        ApprovalDecision::Deny { reason } => json!({
-            "decision": "decline",
-            "reason": reason,
-        }),
+/// JSON-RPC 2.0 response answering one Codex approval request with the person's decision, in the
+/// shape its method takes (0.172.0 `ServerRequest` responses).
+pub fn app_server_approval_response_frame(
+    request_id: Value,
+    request: CodexServerRequest,
+    params: &Value,
+    decision: &ApprovalDecision,
+) -> Value {
+    let result = match request {
+        CodexServerRequest::PermissionsApproval => {
+            let (permissions, scope) = match decision {
+                ApprovalDecision::Deny { .. } => (json!({}), "turn"),
+                ApprovalDecision::AllowOnce => (granted_permissions(params), "turn"),
+                ApprovalDecision::AllowSession => (granted_permissions(params), "session"),
+            };
+            json!({ "permissions": permissions, "scope": scope })
+        }
+        CodexServerRequest::LegacyExecApproval | CodexServerRequest::LegacyPatchApproval => {
+            match decision {
+                ApprovalDecision::AllowOnce => json!({ "decision": "approved" }),
+                ApprovalDecision::AllowSession => json!({ "decision": "approved_for_session" }),
+                ApprovalDecision::Deny { reason } => json!({
+                    "decision": { "denied": { "rejection": reason.as_deref().unwrap_or("Declined in Momo") } }
+                }),
+            }
+        }
+        _ => match decision {
+            ApprovalDecision::AllowOnce => json!({ "decision": "accept" }),
+            ApprovalDecision::AllowSession => json!({ "decision": "acceptForSession" }),
+            ApprovalDecision::Deny { .. } => json!({ "decision": "decline" }),
+        },
     };
     json!({
         "jsonrpc": "2.0",
         "id": request_id,
         "result": result,
+    })
+}
+
+/// The permissions a `item/permissions/requestApproval` asked for, granted as asked (its
+/// `RequestPermissionProfile` without the absent parts).
+fn granted_permissions(params: &Value) -> Value {
+    let mut granted = serde_json::Map::new();
+    if let Some(asked) = params["permissions"].as_object() {
+        for (key, value) in asked {
+            if !value.is_null() {
+                granted.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(granted)
+}
+
+/// The immediate answer to a server request that is no approval: Momo has no surface for it, so
+/// an MCP elicitation is declined and anything else is answered with a JSON-RPC error.
+pub fn app_server_refusal_frame(
+    request_id: Value,
+    request: CodexServerRequest,
+    method: &str,
+) -> Value {
+    if request == CodexServerRequest::McpElicitation {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": { "action": "decline", "content": null, "_meta": null },
+        });
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": { "code": -32601, "message": format!("Momo does not answer {method}") },
     })
 }
 
@@ -655,21 +910,64 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
     Ok((parser.resume_handle(), saw_turn_finished))
 }
 
+/// An approval request `codex app-server` holds until the person answers it.
+struct PendingServerRequest {
+    id: Value,
+    request: CodexServerRequest,
+    params: Value,
+}
+
+type RpcWaiter = oneshot::Sender<Result<Value, AgentError>>;
+
 struct CodexSessionRuntime {
     spec: SessionSpec,
     binary: PathBuf,
     is_windows: bool,
     mode: CodexTransportMode,
+    /// The installed CLI's version, read when the session started (`None` when unreadable).
+    cli_version: Option<String>,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
     app_server_stdin: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     app_server_turns: StdMutex<AppServerTurnTracker>,
+    /// Momo's own requests (`initialize`, `thread/start`, `thread/resume`) awaiting their answer.
+    rpc_waiters: StdMutex<HashMap<u64, RpcWaiter>>,
+    /// The server's approval requests awaiting the person, by [`codex_request_key`].
+    server_requests: StdMutex<HashMap<String, PendingServerRequest>>,
     next_rpc_id: AtomicU64,
 }
 
 impl CodexSessionRuntime {
+    fn new(
+        spec: SessionSpec,
+        binary: PathBuf,
+        is_windows: bool,
+        mode: CodexTransportMode,
+        cli_version: Option<String>,
+        event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+        transcript: CliTranscriptJournal,
+    ) -> Self {
+        let resume = spec.resume.clone();
+        Self {
+            spec,
+            binary,
+            is_windows,
+            mode,
+            cli_version,
+            event_tx,
+            resume_handle: StdMutex::new(resume),
+            transcript: StdMutex::new(transcript),
+            active_cancel: TurnCancelSlot::new(),
+            app_server_stdin: StdMutex::new(None),
+            app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
+            rpc_waiters: StdMutex::new(HashMap::new()),
+            server_requests: StdMutex::new(HashMap::new()),
+            next_rpc_id: AtomicU64::new(1),
+        }
+    }
+
     fn next_id(&self) -> u64 {
         self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -688,11 +986,246 @@ impl CodexSessionRuntime {
             .cancel_rpc(rpc_id);
     }
 
+    /// Everything a raw `app-server` line means besides the parser's events: the answer to one of
+    /// Momo's own requests, a server request (an approval is held for the person, anything else is
+    /// refused at once), a request the server resolved itself, or a `turn/start` answer.
     fn observe_app_server_line(&self, raw_line: &str) -> Vec<(Option<u64>, AgentEvent)> {
+        let Ok(value) = serde_json::from_str::<Value>(raw_line.trim()) else {
+            return Vec::new();
+        };
+        let Some(obj) = value.as_object() else {
+            return Vec::new();
+        };
+        if let Some(method) = obj.get("method").and_then(Value::as_str) {
+            match obj.get("id").filter(|id| id.is_string() || id.is_number()) {
+                Some(id) => self.on_server_request(id, method, obj.get("params")),
+                None if method == "serverRequest/resolved" => {
+                    if let Some(id) = obj.get("params").and_then(|p| p.get("requestId")) {
+                        self.server_requests
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&codex_request_key(id));
+                    }
+                }
+                None => {}
+            }
+            return Vec::new();
+        }
+        if let Some(rpc_id) = obj.get("id").and_then(Value::as_u64) {
+            let waiter = self
+                .rpc_waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&rpc_id);
+            if let Some(waiter) = waiter {
+                let answer = match obj.get("error").filter(|error| !error.is_null()) {
+                    Some(error) => {
+                        let (code, message, _) = parse_jsonrpc_error(error);
+                        Err(AgentError::Protocol {
+                            message: format!("{message} ({code})"),
+                        })
+                    }
+                    None => Ok(obj.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let _ = waiter.send(answer);
+                return Vec::new();
+            }
+        }
         self.app_server_turns
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .observe_raw_line(raw_line)
+    }
+
+    fn on_server_request(&self, id: &Value, method: &str, params: Option<&Value>) {
+        let request = CodexServerRequest::from_method(method);
+        if request.approval_kind().is_some() {
+            self.server_requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(
+                    codex_request_key(id),
+                    PendingServerRequest {
+                        id: id.clone(),
+                        request,
+                        params: params.cloned().unwrap_or(Value::Null),
+                    },
+                );
+        } else {
+            let _ =
+                self.send_app_server_frame(&app_server_refusal_frame(id.clone(), request, method));
+        }
+    }
+
+    /// Sends the person's decision for one held approval. An id no longer held is no error.
+    fn answer_server_request(
+        &self,
+        key: &str,
+        decision: &ApprovalDecision,
+    ) -> Result<(), AgentError> {
+        let pending = self
+            .server_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        self.send_app_server_frame(&app_server_approval_response_frame(
+            pending.id,
+            pending.request,
+            &pending.params,
+            decision,
+        ))
+    }
+
+    /// Declines every held approval: the session is going away and nobody can answer it.
+    fn decline_server_requests(&self) {
+        let keys: Vec<String> = self
+            .server_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        let deny = ApprovalDecision::Deny {
+            reason: Some("Momo could not deliver the decision".to_owned()),
+        };
+        for key in keys {
+            let _ = self.answer_server_request(&key, &deny);
+        }
+    }
+
+    /// The process ended: nothing it asked can be answered and none of Momo's requests will be.
+    fn on_app_server_exit(&self, why: &AgentError) {
+        self.server_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        let waiters: Vec<RpcWaiter> = self
+            .rpc_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .map(|(_, waiter)| waiter)
+            .collect();
+        for waiter in waiters {
+            let _ = waiter.send(Err(why.clone()));
+        }
+    }
+
+    /// Sends one of Momo's requests and waits for its answer.
+    async fn app_server_request(&self, frame: Value) -> Result<Value, AgentError> {
+        let id = frame["id"].as_u64().ok_or_else(|| AgentError::Protocol {
+            message: "app-server request without a numeric id".to_owned(),
+        })?;
+        let method = frame["method"].as_str().unwrap_or("request").to_owned();
+        let (tx, rx) = oneshot::channel();
+        self.rpc_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id, tx);
+        if let Err(error) = self.send_app_server_frame(&frame) {
+            self.rpc_waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&id);
+            return Err(error);
+        }
+        match tokio::time::timeout(APP_SERVER_HANDSHAKE_TIMEOUT, rx).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(AgentError::Transport {
+                message: format!("codex app-server ended before answering {method}"),
+            }),
+            Err(_) => {
+                self.rpc_waiters
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&id);
+                Err(AgentError::Timeout {
+                    operation: format!("codex app-server {method}"),
+                })
+            }
+        }
+    }
+
+    async fn initialize_app_server(&self) -> Result<(), AgentError> {
+        self.app_server_request(app_server_initialize_frame(self.next_id()))
+            .await?;
+        self.send_app_server_frame(&app_server_initialized_frame())
+    }
+
+    /// `initialize`, then `thread/start` or `thread/resume` under the session's policy, checked
+    /// against the thread the server reports. Returns the thread's handle and the sandbox in
+    /// effect.
+    async fn open_app_server_thread(&self) -> Result<(ResumeHandle, String), AgentError> {
+        self.initialize_app_server().await?;
+        let policy = codex_thread_policy(self.spec.approval_mode);
+        let thread = AppServerThread {
+            cwd: &self.spec.cwd,
+            model: self.spec.model.as_deref(),
+            policy,
+            developer_instructions: None,
+            ephemeral: false,
+        };
+        let frame = match self.spec.resume.as_ref() {
+            Some(handle) => {
+                app_server_thread_resume_frame(self.next_id(), &handle.native_id, &thread)
+            }
+            None => app_server_thread_start_frame(self.next_id(), &thread),
+        };
+        let result = self.app_server_request(frame).await?;
+        let thread_id = verify_thread_policy(&result, policy)?;
+        let sandbox = sandbox_in_effect(&result).to_owned();
+        if let Some(handle) = self.spec.resume.as_ref()
+            && handle.native_id != thread_id
+        {
+            return Err(AgentError::Protocol {
+                message: format!(
+                    "codex app-server resumed thread {thread_id} instead of {}",
+                    handle.native_id
+                ),
+            });
+        }
+        let handle = self.spec.resume.clone().unwrap_or_else(|| {
+            ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), thread_id)
+        });
+        self.set_resume_handle(handle.clone())?;
+        Ok((handle, sandbox))
+    }
+
+    /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
+    /// `thread/start` (no model call, no rollout), with `windowsSandbox/readiness` when it is
+    /// narrower. Run before an AutoApprove session, which runs on `codex exec` and would
+    /// otherwise not learn it.
+    async fn probe_workspace_sandbox(&self) -> Result<(String, Option<String>), AgentError> {
+        self.initialize_app_server().await?;
+        let policy = codex_thread_policy(ApprovalMode::AutoApprove);
+        let thread = AppServerThread {
+            cwd: &self.spec.cwd,
+            model: self.spec.model.as_deref(),
+            policy,
+            developer_instructions: None,
+            ephemeral: true,
+        };
+        let result = self
+            .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
+            .await?;
+        verify_thread_policy(&result, policy)?;
+        let sandbox = sandbox_in_effect(&result).to_owned();
+        let readiness = if sandbox_narrowed(policy.sandbox, &sandbox) {
+            self.app_server_request(json!({
+                "jsonrpc": "2.0",
+                "id": self.next_id(),
+                "method": "windowsSandbox/readiness",
+            }))
+            .await
+            .ok()
+            .and_then(|answer| answer["status"].as_str().map(str::to_owned))
+        } else {
+            None
+        };
+        Ok((sandbox, readiness))
     }
 
     fn resolve_app_server_turn_gen(&self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
@@ -791,15 +1324,76 @@ impl CodexSessionRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .omp_messages()
     }
+
+    /// The error event for a CLI that exited non-zero (see [`describe_codex_exit`]).
+    fn exit_error(
+        &self,
+        cli_name: &str,
+        status: std::process::ExitStatus,
+        stderr_tail: &str,
+    ) -> AgentEvent {
+        let (code, message) =
+            describe_codex_exit(cli_name, self.cli_version.as_deref(), status, stderr_tail);
+        AgentEvent::Error {
+            code: code.to_owned(),
+            message,
+            retryable: false,
+        }
+    }
 }
 
-/// Concrete [`AgentAdapter`] driving Codex CLI in either `exec --json` or `app-server` mode.
+/// Reads the installed CLI's version for the parser-rejection message.
+async fn probe_codex_version(
+    binary: &Path,
+    is_windows: bool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let spec = CliCommandSpec::new(
+        binary.to_path_buf(),
+        vec!["--version".to_owned()],
+        is_windows,
+    );
+    run_version_probe(&spec, env, VERSION_PROBE_TIMEOUT)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(parse_codex_version)
+}
+
+/// Concrete [`AgentAdapter`] driving Codex CLI: `app-server` for Ask, `exec --json` (or the
+/// configured transport) for the other modes.
 pub struct CodexCliAdapter {
     mode: CodexTransportMode,
     binary_override: Option<PathBuf>,
     discovery_env: Option<DiscoveryEnv>,
     journal_store: Option<Arc<JournalStore>>,
+    app_server: AppServerIo,
     sessions: Arc<StdMutex<HashMap<String, Arc<CodexSessionRuntime>>>>,
+}
+
+/// Where an `app-server` session's stream comes from.
+#[derive(Clone)]
+enum AppServerIo {
+    /// The installed CLI's `codex app-server` process.
+    Spawn,
+    /// An in-process server on the other end of a duplex pipe (tests).
+    #[cfg(test)]
+    Loopback(Arc<dyn Fn() -> tokio::io::DuplexStream + Send + Sync>),
+}
+
+impl AppServerIo {
+    fn open(&self, runtime: &Arc<CodexSessionRuntime>) -> Result<Option<u32>, AgentError> {
+        match self {
+            Self::Spawn => spawn_app_server(runtime),
+            #[cfg(test)]
+            Self::Loopback(connect) => {
+                let (reader, writer) = tokio::io::split(connect());
+                attach_app_server(runtime, BufReader::new(reader), writer, None);
+                Ok(None)
+            }
+        }
+    }
 }
 
 impl Default for CodexCliAdapter {
@@ -815,8 +1409,19 @@ impl CodexCliAdapter {
             binary_override: None,
             discovery_env: None,
             journal_store: None,
+            app_server: AppServerIo::Spawn,
             sessions: Arc::new(StdMutex::new(HashMap::new())),
         }
+    }
+
+    /// Runs `app-server` sessions against an in-process server reached through `connect`.
+    #[cfg(test)]
+    fn with_loopback_app_server(
+        mut self,
+        connect: impl Fn() -> tokio::io::DuplexStream + Send + Sync + 'static,
+    ) -> Self {
+        self.app_server = AppServerIo::Loopback(Arc::new(connect));
+        self
     }
 
     pub fn with_mode(mut self, mode: CodexTransportMode) -> Self {
@@ -826,21 +1431,15 @@ impl CodexCliAdapter {
 
     pub fn with_binary(binary: impl Into<PathBuf>) -> Self {
         Self {
-            mode: CodexTransportMode::ExecJson,
             binary_override: Some(binary.into()),
-            discovery_env: None,
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
     pub fn with_discovery_env(env: DiscoveryEnv) -> Self {
         Self {
-            mode: CodexTransportMode::ExecJson,
-            binary_override: None,
             discovery_env: Some(env),
-            journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            ..Self::new()
         }
     }
 
@@ -852,6 +1451,23 @@ impl CodexCliAdapter {
 
     pub fn mode(&self) -> CodexTransportMode {
         self.mode
+    }
+
+    /// The transport a session in `approval` runs on: Ask always on `app-server`, the only
+    /// transport that can put a request to the person.
+    pub fn transport_for(&self, approval: ApprovalMode) -> CodexTransportMode {
+        match approval {
+            ApprovalMode::Ask => CodexTransportMode::AppServer,
+            _ => self.mode,
+        }
+    }
+
+    fn capabilities_for(mode: CodexTransportMode) -> AgentCapabilities {
+        let mut caps = AgentCapabilities::provider_cli(ProviderCliKind::Codex);
+        if mode == CodexTransportMode::ExecJson {
+            caps.mid_turn_steer = false;
+        }
+        caps
     }
 
     fn resolve_binary(&self) -> Result<(PathBuf, bool), AgentError> {
@@ -888,17 +1504,211 @@ impl CodexCliAdapter {
     }
 }
 
+/// The child process behind an attached `app-server` stream.
+struct AppServerChild {
+    child: tokio::process::Child,
+    tree: super::detect::ChildProcessTree,
+    stderr: tokio::task::JoinHandle<String>,
+}
+
+/// Spawns `codex app-server` for `runtime` and attaches its pipes. Returns the child's pid.
+fn spawn_app_server(runtime: &Arc<CodexSessionRuntime>) -> Result<Option<u32>, AgentError> {
+    let cmd_spec =
+        build_codex_app_server_command(runtime.binary.clone(), &runtime.spec, runtime.is_windows);
+    let mut cmd = build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
+    let (mut child, tree) = spawn_managed_child(&mut cmd, "codex app-server")?;
+    let stderr = spawn_bounded_stderr(child.stderr.take());
+    let pid = child.id();
+    let stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
+        message: "codex app-server stdin pipe unavailable".to_owned(),
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
+        message: "codex app-server stdout pipe unavailable".to_owned(),
+    })?;
+    attach_app_server(
+        runtime,
+        BufReader::new(stdout),
+        stdin,
+        Some(AppServerChild {
+            child,
+            tree,
+            stderr,
+        }),
+    );
+    Ok(pid)
+}
+
+/// Wires an `app-server` stream to `runtime`: frames Momo sends go to `writer`, lines from
+/// `reader` go through the pump until the stream ends or the session is cancelled.
+fn attach_app_server<R, W>(
+    runtime: &Arc<CodexSessionRuntime>,
+    reader: R,
+    mut writer: W,
+    process: Option<AppServerChild>,
+) where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+    *runtime
+        .app_server_stdin
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin_tx);
+
+    tokio::spawn(async move {
+        while let Some(line) = stdin_rx.recv().await {
+            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.shutdown().await;
+    });
+
+    let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+
+    let runtime_bg = Arc::clone(runtime);
+    tokio::spawn(async move {
+        let mut parser = CodexStreamParser::new();
+        let tx_bg = runtime_bg.event_tx.clone();
+        let mut stream_cancelled = false;
+        tokio::select! {
+            result = pump_codex_stream_inner(
+                reader,
+                &mut parser,
+                &tx_bg,
+                |raw| runtime_bg.observe_app_server_line(raw),
+                |raw, event| runtime_bg.resolve_app_server_turn_gen(raw, event),
+                &runtime_bg,
+            ) => {
+                if let Ok((Some(handle), _)) = result
+                    && let Err(error) = runtime_bg.set_resume_handle(handle)
+                {
+                    let _ = tx_bg
+                        .send((
+                            runtime_bg.exit_app_server_turn_gen(),
+                            AgentEvent::Error {
+                                code: error.code().to_owned(),
+                                message: error.to_string(),
+                                retryable: false,
+                            },
+                        ))
+                        .await;
+                }
+            }
+            _ = &mut cancel_rx => {
+                stream_cancelled = true;
+            }
+        }
+        let exit_event = match process {
+            Some(mut process) => {
+                let (cancelled, exit_status, stderr_tail) = finish_cli_child(
+                    &mut process.child,
+                    &mut process.tree,
+                    process.stderr,
+                    &mut cancel_rx,
+                    stream_cancelled,
+                )
+                .await;
+                (!cancelled)
+                    .then_some(exit_status)
+                    .flatten()
+                    .filter(|status| !status.success())
+                    .map(|status| runtime_bg.exit_error("codex app-server", status, &stderr_tail))
+            }
+            None => None,
+        };
+        let why = match &exit_event {
+            Some(AgentEvent::Error { message, .. }) => AgentError::Provider {
+                status: None,
+                message: message.clone(),
+                retryable: false,
+            },
+            _ => AgentError::Transport {
+                message: "codex app-server ended".to_owned(),
+            },
+        };
+        runtime_bg.on_app_server_exit(&why);
+        if let Some(handle) = parser.resume_handle()
+            && let Err(error) = runtime_bg.set_resume_handle(handle)
+        {
+            let _ = tx_bg
+                .send((
+                    runtime_bg.exit_app_server_turn_gen(),
+                    AgentEvent::Error {
+                        code: error.code().to_owned(),
+                        message: error.to_string(),
+                        retryable: false,
+                    },
+                ))
+                .await;
+        }
+        if let Some(event) = exit_event {
+            let _ = tx_bg
+                .send((runtime_bg.exit_app_server_turn_gen(), event))
+                .await;
+        }
+        runtime_bg.active_cancel.finish(turn_gen);
+    });
+}
+
+/// AutoApprove promises work inside the project folder without asking. Where Codex would run
+/// `workspace-write` narrower (Windows without Codex's Windows sandbox set up runs it read-only),
+/// the tab refuses to start and says so: it never runs silently read-only, and never widens to
+/// full access.
+async fn check_auto_approve_sandbox(
+    runtime: &CodexSessionRuntime,
+    app_server: &AppServerIo,
+) -> Result<(), AgentError> {
+    let mut spec = runtime.spec.clone();
+    spec.resume = None;
+    let (tx, _rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    let probe = Arc::new(CodexSessionRuntime::new(
+        spec,
+        runtime.binary.clone(),
+        runtime.is_windows,
+        CodexTransportMode::AppServer,
+        runtime.cli_version.clone(),
+        tx,
+        CliTranscriptJournal::new(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            runtime.spec.cwd.clone(),
+            None,
+            None,
+            None,
+        ),
+    ));
+    app_server.open(&probe)?;
+    let checked = probe.probe_workspace_sandbox().await;
+    probe.close_app_server_stdin();
+    let _ = probe.cancel_active_process();
+    let (sandbox, readiness) = checked?;
+    let asked = codex_thread_policy(ApprovalMode::AutoApprove).sandbox;
+    if !sandbox_narrowed(asked, &sandbox) {
+        return Ok(());
+    }
+    let windows = readiness
+        .map(|status| format!(" (Codex's Windows sandbox: {status})"))
+        .unwrap_or_default();
+    Err(AgentError::Provider {
+        status: None,
+        message: format!(
+            "Auto-approve cannot run on this computer: Codex CLI {} runs the project-folder sandbox as {sandbox}{windows}, so it could not change files. Momo will not run it read-only or with full access instead. Set up Codex's sandbox for this computer in Codex, or choose Ask or Full access for this tab.",
+            runtime
+                .cli_version
+                .as_deref()
+                .unwrap_or("(version unknown)")
+        ),
+        retryable: false,
+    })
+}
+
 impl AgentAdapter for CodexCliAdapter {
     fn id(&self) -> BackendId {
         BackendId::ProviderCli(ProviderCliKind::Codex)
     }
 
     fn capabilities(&self) -> AgentCapabilities {
-        let mut caps = AgentCapabilities::provider_cli(ProviderCliKind::Codex);
-        if self.mode == CodexTransportMode::ExecJson {
-            caps.mid_turn_steer = false;
-        }
-        caps
+        Self::capabilities_for(self.mode)
     }
 
     fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
@@ -920,10 +1730,11 @@ impl AgentAdapter for CodexCliAdapter {
     fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let resolved = self.resolve_binary();
         let backend = self.id();
-        let caps = self.capabilities();
-        let mode = self.mode;
+        let mode = self.transport_for(spec.approval_mode);
+        let caps = Self::capabilities_for(mode);
         let sessions = Arc::clone(&self.sessions);
         let journal_store = self.journal_store.clone();
+        let app_server = self.app_server.clone();
         Box::pin(async move {
             let (binary, is_windows) = resolved?;
             if let Some(resume) = &spec.resume
@@ -934,161 +1745,59 @@ impl AgentAdapter for CodexCliAdapter {
                     found: resume.backend,
                 });
             }
+            let cli_version = probe_codex_version(&binary, is_windows, &spec.env).await;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
-            let initial_resume = spec.resume.clone();
             let session_id = spec.session_id.clone();
             let transcript = CliTranscriptJournal::new(
                 backend,
                 spec.cwd.clone(),
                 spec.model.clone(),
                 journal_store,
-                initial_resume.as_ref().map(|h| h.native_id.as_str()),
+                spec.resume.as_ref().map(|h| h.native_id.as_str()),
             );
-
-            let runtime = Arc::new(CodexSessionRuntime {
+            let runtime = Arc::new(CodexSessionRuntime::new(
                 spec,
                 binary,
                 is_windows,
                 mode,
-                event_tx: tx.clone(),
-                resume_handle: StdMutex::new(initial_resume.clone()),
-                transcript: StdMutex::new(transcript),
-                active_cancel: TurnCancelSlot::new(),
-                app_server_stdin: StdMutex::new(None),
-                app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-                next_rpc_id: AtomicU64::new(1),
-            });
+                cli_version,
+                tx.clone(),
+                transcript,
+            ));
+
+            if runtime.spec.approval_mode == ApprovalMode::AutoApprove {
+                check_auto_approve_sandbox(&runtime, &app_server).await?;
+            }
 
             let mut pid = None;
+            let mut handle = runtime.spec.resume.clone();
             if mode == CodexTransportMode::AppServer {
-                let cmd_spec = build_codex_app_server_command(
-                    runtime.binary.clone(),
-                    &runtime.spec,
-                    runtime.is_windows,
-                );
-                let mut cmd =
-                    build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
-                let (mut child, mut process_tree) =
-                    spawn_managed_child(&mut cmd, "codex app-server")?;
-                let stderr_task = spawn_bounded_stderr(child.stderr.take());
-                pid = child.id();
-
-                let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
-                    message: "codex app-server stdin pipe unavailable".to_owned(),
-                })?;
-                let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
-                    message: "codex app-server stdout pipe unavailable".to_owned(),
-                })?;
-
-                let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-                *runtime
-                    .app_server_stdin
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stdin_tx);
-
-                tokio::spawn(async move {
-                    while let Some(line) = stdin_rx.recv().await {
-                        if stdin.write_all(line.as_bytes()).await.is_err()
-                            || stdin.flush().await.is_err()
-                        {
-                            break;
+                pid = app_server.open(&runtime)?;
+                match runtime.open_app_server_thread().await {
+                    Ok((opened, sandbox)) => {
+                        handle = Some(opened);
+                        let asked = codex_thread_policy(runtime.spec.approval_mode).sandbox;
+                        if sandbox_narrowed(asked, &sandbox) {
+                            let _ = tx
+                                .send((
+                                    None,
+                                    AgentEvent::Error {
+                                        code: "codex_sandbox_narrowed".to_owned(),
+                                        message: format!(
+                                            "Codex CLI {} runs this tab's sandbox as {sandbox} instead of {asked} on this computer, so Codex asks before every change, also inside the project folder.",
+                                            runtime.cli_version.as_deref().unwrap_or("(version unknown)")
+                                        ),
+                                        retryable: false,
+                                    },
+                                ))
+                                .await;
                         }
                     }
-                    let _ = stdin.shutdown().await;
-                });
-
-                let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
-
-                let runtime_bg = Arc::clone(&runtime);
-                tokio::spawn(async move {
-                    let mut parser = CodexStreamParser::new();
-                    let reader = BufReader::new(stdout);
-                    let tx_bg = runtime_bg.event_tx.clone();
-                    let mut stream_cancelled = false;
-                    tokio::select! {
-                        result = pump_codex_stream_inner(
-                            reader,
-                            &mut parser,
-                            &tx_bg,
-                            |raw| runtime_bg.observe_app_server_line(raw),
-                            |raw, event| runtime_bg.resolve_app_server_turn_gen(raw, event),
-                            &runtime_bg,
-                        ) => {
-                            if let Ok((Some(handle), _)) = result
-                                && let Err(error) = runtime_bg.set_resume_handle(handle)
-                            {
-                                let _ = tx_bg
-                                    .send((
-                                        runtime_bg.exit_app_server_turn_gen(),
-                                        AgentEvent::Error {
-                                            code: error.code().to_owned(),
-                                            message: error.to_string(),
-                                            retryable: false,
-                                        },
-                                    ))
-                                    .await;
-                            }
-                        }
-                        _ = &mut cancel_rx => {
-                            stream_cancelled = true;
-                        }
+                    Err(error) => {
+                        runtime.close_app_server_stdin();
+                        let _ = runtime.cancel_active_process();
+                        return Err(error);
                     }
-                    let (cancelled, exit_status, stderr_tail) = finish_cli_child(
-                        &mut child,
-                        &mut process_tree,
-                        stderr_task,
-                        &mut cancel_rx,
-                        stream_cancelled,
-                    )
-                    .await;
-                    if let Some(handle) = parser.resume_handle()
-                        && let Err(error) = runtime_bg.set_resume_handle(handle)
-                    {
-                        let _ = tx_bg
-                            .send((
-                                runtime_bg.exit_app_server_turn_gen(),
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
-                    }
-                    if !cancelled
-                        && let Some(status) = exit_status
-                        && !status.success()
-                    {
-                        let _ = tx_bg
-                            .send((
-                                runtime_bg.exit_app_server_turn_gen(),
-                                AgentEvent::Error {
-                                    code: "cli_exit_error".to_owned(),
-                                    message: format_nonzero_exit(
-                                        "codex app-server",
-                                        status,
-                                        &stderr_tail,
-                                    ),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
-                    }
-                    runtime_bg.active_cancel.finish(turn_gen);
-                });
-
-                runtime.send_app_server_frame(&app_server_initialize_frame(runtime.next_id()))?;
-                if let Some(handle) = &initial_resume {
-                    runtime.send_app_server_frame(&app_server_thread_resume_frame(
-                        runtime.next_id(),
-                        &handle.native_id,
-                    ))?;
-                } else {
-                    runtime.send_app_server_frame(&app_server_thread_start_frame(
-                        runtime.next_id(),
-                        &runtime.spec.cwd,
-                        runtime.spec.model.as_deref(),
-                    ))?;
                 }
             }
 
@@ -1111,7 +1820,7 @@ impl AgentAdapter for CodexCliAdapter {
             if let Some(child_pid) = pid {
                 session = session.with_pid(child_pid);
             }
-            if let Some(handle) = initial_resume {
+            if let Some(handle) = handle {
                 session.set_resume_handle(handle);
             }
             Ok(session)
@@ -1136,11 +1845,13 @@ impl AgentAdapter for CodexCliAdapter {
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
             if runtime.mode == CodexTransportMode::AppServer {
-                let rpc_id = runtime.next_id();
                 let thread_id = runtime
                     .current_resume_handle()
                     .map(|handle| handle.native_id)
-                    .unwrap_or_else(|| runtime.spec.session_id.clone());
+                    .ok_or(AgentError::SessionNotReady {
+                        state: SessionLifecycleState::Starting,
+                    })?;
+                let rpc_id = runtime.next_id();
                 let frame = app_server_turn_start_frame(rpc_id, &thread_id, &input.prompt);
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
                 if let Err(err) = runtime.send_app_server_frame(&frame) {
@@ -1159,7 +1870,7 @@ impl AgentAdapter for CodexCliAdapter {
                 &input,
                 resume_id.as_deref(),
                 runtime.is_windows,
-            );
+            )?;
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
 
@@ -1283,11 +1994,7 @@ impl AgentAdapter for CodexCliAdapter {
                     let _ = tx
                         .send((
                             my_gen,
-                            AgentEvent::Error {
-                                code: "cli_exit_error".to_owned(),
-                                message: format_nonzero_exit("codex CLI", status, &stderr_tail),
-                                retryable: false,
-                            },
+                            runtime_bg.exit_error("codex CLI", status, &stderr_tail),
                         ))
                         .await;
                     if !saw_turn_finished {
@@ -1335,6 +2042,26 @@ impl AgentAdapter for CodexCliAdapter {
         })
     }
 
+    fn answers_approvals(&self) -> bool {
+        true
+    }
+
+    fn respond_approval<'a>(
+        &'a self,
+        session: &'a AgentSession,
+        request_id: &'a str,
+        decision: ApprovalDecision,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        // A session that is gone has no process left to run the action.
+        let runtime = self.lookup_session(session.id()).ok();
+        Box::pin(async move {
+            match runtime {
+                Some(runtime) => runtime.answer_server_request(request_id, &decision),
+                None => Ok(()),
+            }
+        })
+    }
+
     fn hibernate<'a>(
         &'a self,
         session: &'a mut AgentSession,
@@ -1359,6 +2086,7 @@ impl AgentAdapter for CodexCliAdapter {
                     });
                 };
                 rt.flush_checkpoint(&handle)?;
+                rt.decline_server_requests();
                 rt.close_app_server_stdin();
                 let _ = rt.cancel_active_process();
                 sessions
@@ -1425,6 +2153,7 @@ impl AgentAdapter for CodexCliAdapter {
             .remove(&session_id);
         Box::pin(async move {
             if let Some(rt) = runtime {
+                rt.decline_server_requests();
                 rt.close_app_server_stdin();
                 let _ = rt.cancel_active_process();
                 let _ = rt.event_tx.try_send((
@@ -1448,82 +2177,598 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn builds_codex_exec_fresh_and_resume_argv_and_app_server_frames() {
-        let mut spec = SessionSpec::new("tab-codex", "/repo/project");
-        spec.model = Some("gpt-5.3-codex".to_owned());
-        spec.approval_mode = ApprovalMode::ReadOnly;
-        let turn = TurnInput::text("Audit module boundaries");
+    use tokio::io::DuplexStream;
 
-        let fresh = build_codex_exec_command(
+    fn app_server_runtime(
+        tab: &str,
+        thread: Option<&str>,
+        tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+    ) -> Arc<CodexSessionRuntime> {
+        let mut spec = SessionSpec::new(tab, "/repo");
+        spec.resume =
+            thread.map(|id| ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), id));
+        Arc::new(CodexSessionRuntime::new(
+            spec,
             PathBuf::from("/usr/local/bin/codex"),
-            &spec,
-            &turn,
+            false,
+            CodexTransportMode::AppServer,
             None,
-            false,
-        );
-        assert_eq!(
-            fresh.args,
-            [
-                "exec",
-                "--json",
-                "--model",
-                "gpt-5.3-codex",
-                "--sandbox",
-                "read-only",
-                "-C",
-                "/repo/project",
-                "-",
-            ]
-        );
+            tx,
+            CliTranscriptJournal::new(
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                PathBuf::from("/repo"),
+                None,
+                None,
+                None,
+            ),
+        ))
+    }
 
-        let resumed = build_codex_exec_command(
+    fn exec_argv(mode: ApprovalMode, resume: Option<&str>) -> Result<Vec<String>, AgentError> {
+        let mut spec = SessionSpec::new("tab-codex", "/repo/project");
+        spec.model = Some("gpt-5.4".to_owned());
+        spec.approval_mode = mode;
+        build_codex_exec_command(
             PathBuf::from("/usr/local/bin/codex"),
             &spec,
-            &turn,
-            Some("thr-55"),
+            &TurnInput::text("hi"),
+            resume,
             false,
+        )
+        .map(|built| built.args)
+    }
+
+    /// Every mode on its first turn and on resume: the flag sits where Codex CLI 0.171/0.172
+    /// accepts it (`--sandbox` only on the parent `exec`), and Ask never reaches `exec`.
+    #[test]
+    fn codex_argv_per_mode_on_first_turn_and_resume() {
+        let rows: [(ApprovalMode, Option<&str>, &[&str]); 6] = [
+            (
+                ApprovalMode::AutoApprove,
+                None,
+                &[
+                    "exec",
+                    "--sandbox",
+                    "workspace-write",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "-C",
+                    "/repo/project",
+                    "-",
+                ],
+            ),
+            (
+                ApprovalMode::AutoApprove,
+                Some("thr-1"),
+                &[
+                    "exec",
+                    "--sandbox",
+                    "workspace-write",
+                    "resume",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "thr-1",
+                    "-",
+                ],
+            ),
+            (
+                ApprovalMode::ReadOnly,
+                None,
+                &[
+                    "exec",
+                    "--sandbox",
+                    "read-only",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "-C",
+                    "/repo/project",
+                    "-",
+                ],
+            ),
+            (
+                ApprovalMode::ReadOnly,
+                Some("thr-1"),
+                &[
+                    "exec",
+                    "--sandbox",
+                    "read-only",
+                    "resume",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "thr-1",
+                    "-",
+                ],
+            ),
+            (
+                ApprovalMode::FullAccess,
+                None,
+                &[
+                    "exec",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "-C",
+                    "/repo/project",
+                    "-",
+                ],
+            ),
+            (
+                ApprovalMode::FullAccess,
+                Some("thr-1"),
+                &[
+                    "exec",
+                    "resume",
+                    "--json",
+                    "--model",
+                    "gpt-5.4",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "thr-1",
+                    "-",
+                ],
+            ),
+        ];
+        for (mode, resume, expected) in rows {
+            assert_eq!(
+                exec_argv(mode, resume).unwrap(),
+                expected,
+                "{mode:?} {resume:?}"
+            );
+        }
+
+        // Ask: `exec` cannot ask, so the builder refuses it on both turns and the app-server
+        // thread is opened and resumed with the person as reviewer under on-request.
+        for resume in [None, Some("thr-1")] {
+            assert_eq!(
+                exec_argv(ApprovalMode::Ask, resume).unwrap_err().code(),
+                "invalid_spec"
+            );
+        }
+        let thread = AppServerThread {
+            cwd: Path::new("/repo"),
+            model: Some("gpt-5.4"),
+            policy: codex_thread_policy(ApprovalMode::Ask),
+            developer_instructions: None,
+            ephemeral: false,
+        };
+        let start = app_server_thread_start_frame(2, &thread);
+        let resume = app_server_thread_resume_frame(2, "thr-1", &thread);
+        assert!(start["params"].get("developerInstructions").is_none());
+        let instructed = AppServerThread {
+            developer_instructions: Some("Follow the bot rules."),
+            ..thread
+        };
+        assert_eq!(
+            app_server_thread_resume_frame(3, "thr-1", &instructed)["params"]["developerInstructions"],
+            "Follow the bot rules."
+        );
+        for frame in [&start, &resume] {
+            assert_eq!(frame["params"]["approvalPolicy"], "on-request");
+            assert_eq!(frame["params"]["approvalsReviewer"], "user");
+            assert_eq!(frame["params"]["sandbox"], "workspace-write");
+            assert_eq!(frame["params"]["cwd"], "/repo");
+        }
+        assert_eq!(start["method"], "thread/start");
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(resume["params"]["threadId"], "thr-1");
+        assert_eq!(
+            CodexCliAdapter::new().transport_for(ApprovalMode::Ask),
+            CodexTransportMode::AppServer
         );
         assert_eq!(
-            resumed.args,
-            [
-                "exec",
-                "resume",
-                "--json",
-                "--model",
-                "gpt-5.3-codex",
-                "--sandbox",
-                "read-only",
-                "thr-55",
-                "-",
-            ]
+            CodexCliAdapter::new().transport_for(ApprovalMode::ReadOnly),
+            CodexTransportMode::ExecJson
         );
+    }
 
-        let interactive = build_codex_resume_command(
-            PathBuf::from("C:\\tools\\codex.cmd"),
-            "thr-55",
-            &spec,
-            true,
-        );
-        assert!(interactive.use_cmd_shim);
+    #[test]
+    fn thread_policy_check_refuses_a_policy_codex_did_not_apply() {
+        let ask = codex_thread_policy(ApprovalMode::Ask);
+        let answered = |policy: &str, reviewer: &str, sandbox: &str| {
+            json!({
+                "thread": { "id": "thr-1" },
+                "approvalPolicy": policy,
+                "approvalsReviewer": reviewer,
+                "sandbox": { "type": sandbox },
+            })
+        };
         assert_eq!(
-            interactive.args,
-            [
-                "resume",
-                "--model",
-                "gpt-5.3-codex",
-                "--sandbox",
-                "read-only",
-                "thr-55",
-            ]
+            verify_thread_policy(&answered("on-request", "user", "workspaceWrite"), ask).unwrap(),
+            "thr-1"
         );
+        // Narrower than asked is no widening.
+        assert!(verify_thread_policy(&answered("on-request", "user", "readOnly"), ask).is_ok());
+        for (policy, reviewer, sandbox) in [
+            ("never", "user", "workspaceWrite"),
+            ("on-request", "auto_review", "workspaceWrite"),
+            ("on-request", "user", "dangerFullAccess"),
+        ] {
+            let error =
+                verify_thread_policy(&answered(policy, reviewer, sandbox), ask).unwrap_err();
+            assert_eq!(error.code(), "protocol", "{policy} {reviewer} {sandbox}");
+        }
+    }
 
-        let init = app_server_initialize_frame(1);
-        assert_eq!(init["method"], "initialize");
-        let start = app_server_thread_start_frame(2, Path::new("/repo"), Some("gpt-5.3-codex"));
-        assert_eq!(start["params"]["cwd"], "/repo");
-        let reply = app_server_approval_response_frame(json!(9), &ApprovalDecision::AllowSession);
-        assert_eq!(reply["result"]["decision"], "acceptForSession");
+    #[cfg(unix)]
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(code << 8)
+    }
+
+    #[cfg(windows)]
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        use std::os::windows::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(code as u32)
+    }
+
+    #[test]
+    fn a_parser_rejection_names_the_installed_and_the_supported_versions() {
+        assert_eq!(
+            parse_codex_version("codex-cli 0.172.0").as_deref(),
+            Some("0.172.0")
+        );
+        assert_eq!(
+            parse_codex_version("codex-cli 0.171.0-alpha.13.2").as_deref(),
+            Some("0.171.0-alpha.13.2")
+        );
+        let stderr = "error: unexpected argument '--full-auto' found\n\nUsage: codex exec [OPTIONS] [PROMPT]";
+        let (code, message) =
+            describe_codex_exit("codex CLI", Some("0.172.0"), exit_status(2), stderr);
+        assert_eq!(code, "cli_version_unsupported");
+        assert!(message.contains("Codex CLI 0.172.0 rejected"), "{message}");
+        assert!(
+            message.contains("unexpected argument '--full-auto'"),
+            "{message}"
+        );
+        assert!(message.contains(CODEX_VERIFIED_VERSIONS), "{message}");
+        assert!(!message.contains("exited with status 2"), "{message}");
+
+        let (code, message) =
+            describe_codex_exit("codex CLI", Some("0.172.0"), exit_status(1), "boom");
+        assert_eq!(code, "cli_exit_error");
+        assert_eq!(message, "codex CLI exited with status 1: boom");
+    }
+
+    #[test]
+    fn approval_answers_take_the_shape_of_their_request() {
+        let deny = ApprovalDecision::Deny { reason: None };
+        let frame = |request, params: Value, decision: &ApprovalDecision| {
+            app_server_approval_response_frame(json!(7), request, &params, decision)
+        };
+        let command = frame(CodexServerRequest::CommandApproval, json!({}), &deny);
+        assert_eq!(command["id"], 7);
+        assert_eq!(command["result"], json!({ "decision": "decline" }));
+        assert_eq!(
+            frame(
+                CodexServerRequest::FileChangeApproval,
+                json!({}),
+                &ApprovalDecision::AllowSession
+            )["result"],
+            json!({ "decision": "acceptForSession" })
+        );
+        let asked =
+            json!({ "permissions": { "network": { "enabled": true }, "fileSystem": null } });
+        assert_eq!(
+            frame(
+                CodexServerRequest::PermissionsApproval,
+                asked.clone(),
+                &ApprovalDecision::AllowOnce
+            )["result"],
+            json!({ "permissions": { "network": { "enabled": true } }, "scope": "turn" })
+        );
+        assert_eq!(
+            frame(CodexServerRequest::PermissionsApproval, asked, &deny)["result"],
+            json!({ "permissions": {}, "scope": "turn" })
+        );
+        assert_eq!(
+            frame(
+                CodexServerRequest::LegacyExecApproval,
+                json!({}),
+                &ApprovalDecision::AllowOnce
+            )["result"],
+            json!({ "decision": "approved" })
+        );
+        assert_eq!(
+            frame(CodexServerRequest::LegacyPatchApproval, json!({}), &deny)["result"]["decision"]
+                ["denied"]["rejection"],
+            "Declined in Momo"
+        );
+        let refused = app_server_refusal_frame(
+            json!("q1"),
+            CodexServerRequest::UserInput,
+            "item/tool/requestUserInput",
+        );
+        assert_eq!(refused["error"]["code"], -32601);
+        let elicitation = app_server_refusal_frame(
+            json!(3),
+            CodexServerRequest::McpElicitation,
+            "mcpServer/elicitation/request",
+        );
+        assert_eq!(elicitation["result"]["action"], "decline");
+    }
+
+    /// What the loopback `app-server` saw and did.
+    #[derive(Default)]
+    struct FakeCodex {
+        turns: u64,
+        /// Approval request id → the turn it holds.
+        held: HashMap<String, String>,
+        /// Commands Codex ran because the person approved them.
+        ran: u32,
+        /// Runs `workspace-write` as `readOnly`, as 0.172.0 does on Windows without its sandbox.
+        narrow_workspace: bool,
+    }
+
+    /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
+    /// the sandbox and runs it only on `accept`; the first turn also sends a request that is no
+    /// approval. Every frame Momo sends is copied to `seen`.
+    async fn fake_codex_app_server(
+        stream: DuplexStream,
+        state: Arc<StdMutex<FakeCodex>>,
+        seen: mpsc::UnboundedSender<Value>,
+    ) {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut lines = BufReader::new(reader).lines();
+        let mut out = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let _ = seen.send(msg.clone());
+            let id = msg["id"].clone();
+            let params = &msg["params"];
+            match msg["method"].as_str() {
+                Some("initialize") => {
+                    out.push(json!({ "id": id, "result": { "userAgent": "fake" } }))
+                }
+                Some("thread/start" | "thread/resume") => {
+                    let thread = params["threadId"].as_str().unwrap_or("thr-ask");
+                    let narrow = state.lock().unwrap().narrow_workspace;
+                    let sandbox = match params["sandbox"].as_str() {
+                        Some("read-only") => "readOnly",
+                        Some("workspace-write") if narrow => "readOnly",
+                        Some("workspace-write") => "workspaceWrite",
+                        _ => "dangerFullAccess",
+                    };
+                    out.push(json!({ "id": id, "result": {
+                        "thread": { "id": thread },
+                        "approvalPolicy": params["approvalPolicy"],
+                        "approvalsReviewer": params["approvalsReviewer"],
+                        "sandbox": { "type": sandbox },
+                    }}));
+                }
+                Some("windowsSandbox/readiness") => {
+                    out.push(json!({ "id": id, "result": { "status": "notConfigured" } }));
+                }
+                Some("turn/start") => {
+                    let thread = params["threadId"].as_str().unwrap_or_default().to_owned();
+                    let (turn, request) = {
+                        let mut state = state.lock().unwrap();
+                        state.turns += 1;
+                        let turn = format!("t{}", state.turns);
+                        let request = 100 + state.turns;
+                        state.held.insert(request.to_string(), turn.clone());
+                        (turn, request)
+                    };
+                    out.push(json!({ "id": id, "result": { "turn": { "id": turn } } }));
+                    out.push(json!({ "method": "turn/started", "params": { "threadId": thread, "turn": { "id": turn } } }));
+                    if turn == "t1" {
+                        out.push(json!({ "id": "uin-1", "method": "item/tool/requestUserInput", "params": { "threadId": thread, "turnId": turn, "itemId": "q", "questions": [], "isBlocking": true, "autoResolutionMs": null } }));
+                    }
+                    out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
+                        "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
+                        "environmentId": null, "command": "touch outside", "cwd": "/repo",
+                        "reason": "needs to write outside the workspace",
+                    }}));
+                }
+                None if msg.get("result").is_some() || msg.get("error").is_some() => {
+                    let key = crate::agent::parsers::codex_stream::codex_request_key(&id);
+                    let turn = state.lock().unwrap().held.remove(&key);
+                    if let Some(turn) = turn {
+                        if msg["result"]["decision"] == "accept" {
+                            state.lock().unwrap().ran += 1;
+                        }
+                        out.push(json!({ "method": "serverRequest/resolved", "params": { "threadId": "thr-ask", "requestId": id } }));
+                        out.push(json!({ "method": "turn/completed", "params": { "threadId": "thr-ask", "turn": { "id": turn, "status": "completed" } } }));
+                    }
+                }
+                _ => {}
+            }
+            for frame in out.drain(..) {
+                let mut line = frame.to_string();
+                line.push('\n');
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn loopback_codex(
+        state: &Arc<StdMutex<FakeCodex>>,
+        seen: &mpsc::UnboundedSender<Value>,
+    ) -> CodexCliAdapter {
+        let state = Arc::clone(state);
+        let seen = seen.clone();
+        CodexCliAdapter::with_binary("/nonexistent/momo-test/codex").with_loopback_app_server(
+            move || {
+                let (client, server) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(fake_codex_app_server(
+                    server,
+                    Arc::clone(&state),
+                    seen.clone(),
+                ));
+                client
+            },
+        )
+    }
+
+    async fn next_event(
+        events: &mut crate::agent::adapter::AgentEventStream,
+        wanted: impl Fn(&AgentEvent) -> bool,
+    ) -> AgentEvent {
+        // A guard against a hang, not a wait: every event below is already on its way.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = events.recv().await.expect("event stream ended");
+                if wanted(&event) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("event never came")
+    }
+
+    async fn next_seen(
+        seen: &mut mpsc::UnboundedReceiver<Value>,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let frame = seen.recv().await.expect("server gone");
+                if wanted(&frame) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("frame never came")
+    }
+
+    /// Ask on `app-server`: the request waits for the person; a decline runs nothing and the turn
+    /// ends normally, an approval runs the action once, a decision that cannot be delivered (the
+    /// session stops) is a decline, and a cold resume asks for `on-request` again.
+    #[tokio::test]
+    async fn ask_holds_each_codex_approval_until_the_person_answers() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+
+        let mut session = adapter
+            .start(SessionSpec::new("tab-ask", "/repo"))
+            .await
+            .unwrap();
+        let start = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        assert_eq!(start["params"]["approvalPolicy"], "on-request");
+        assert_eq!(start["params"]["approvalsReviewer"], "user");
+        assert_eq!(start["params"]["sandbox"], "workspace-write");
+        let handle = session.resume_handle().cloned().unwrap();
+        assert_eq!(handle.native_id, "thr-ask");
+        assert!(adapter.answers_approvals());
+        let mut events = session.take_events().unwrap();
+
+        // Turn 1: declined.
+        adapter
+            .send_turn(&session, TurnInput::text("one"))
+            .await
+            .unwrap();
+        let refused = next_seen(&mut seen, |f| f["id"] == "uin-1").await;
+        assert_eq!(
+            refused["error"]["code"], -32601,
+            "a request that is no approval is refused"
+        );
+        let AgentEvent::ApprovalRequested {
+            request_id,
+            kind,
+            summary,
+            tool_name,
+            ..
+        } = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        assert_eq!(request_id, "101");
+        assert_eq!(kind, crate::agent::types::ApprovalKind::CommandExecution);
+        assert_eq!(tool_name.as_deref(), Some("command"));
+        assert!(summary.starts_with("touch outside"), "{summary}");
+        assert_eq!(state.lock().unwrap().ran, 0, "held until answered");
+        adapter
+            .respond_approval(
+                &session,
+                &request_id,
+                ApprovalDecision::Deny { reason: None },
+            )
+            .await
+            .unwrap();
+        let answer = next_seen(&mut seen, |f| f["id"] == 101).await;
+        assert_eq!(answer["result"]["decision"], "decline");
+        let finished = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert!(matches!(
+            finished,
+            AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            }
+        ));
+        assert_eq!(state.lock().unwrap().ran, 0);
+
+        // Turn 2: approved once.
+        adapter
+            .send_turn(&session, TurnInput::text("two"))
+            .await
+            .unwrap();
+        let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        adapter
+            .respond_approval(&session, &request_id, ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert_eq!(state.lock().unwrap().ran, 1);
+        // A second answer to the same request sends nothing.
+        adapter
+            .respond_approval(&session, &request_id, ApprovalDecision::AllowOnce)
+            .await
+            .unwrap();
+        assert_eq!(state.lock().unwrap().ran, 1);
+
+        // Turn 3: the session stops while the request waits, so it is declined.
+        adapter
+            .send_turn(&session, TurnInput::text("three"))
+            .await
+            .unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        adapter.stop(&mut session).await.unwrap();
+        let answer = next_seen(&mut seen, |f| f["id"] == 103).await;
+        assert_eq!(answer["result"]["decision"], "decline");
+        assert_eq!(state.lock().unwrap().ran, 1);
+
+        // Cold resume (a new adapter, as after an app restart) states on-request again.
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut spec = SessionSpec::new("tab-ask", "/repo");
+        spec.resume = Some(handle.clone());
+        let resumed = adapter.resume(handle, spec).await.unwrap();
+        let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        assert_eq!(resume["params"]["threadId"], "thr-ask");
+        assert_eq!(resume["params"]["approvalPolicy"], "on-request");
+        assert_eq!(resume["params"]["approvalsReviewer"], "user");
+        assert_eq!(resume["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            resumed.resume_handle().map(|h| h.native_id.as_str()),
+            Some("thr-ask")
+        );
     }
 
     #[tokio::test]
@@ -1566,41 +2811,23 @@ mod tests {
         );
 
         let mut spec = SessionSpec::new("tab-codex-1", "/tmp");
+        spec.approval_mode = ApprovalMode::ReadOnly;
         spec.resume = Some(handle.clone());
         let mut session = adapter.start(spec).await.unwrap();
         let hibernated = adapter.hibernate(&mut session).await.unwrap();
         assert_eq!(hibernated, handle);
         assert_eq!(session.state(), SessionLifecycleState::Hibernated);
 
-        let resumed = adapter
-            .resume(hibernated.clone(), SessionSpec::new("tab-codex-1", "/tmp"))
-            .await
-            .unwrap();
+        let mut read_only = SessionSpec::new("tab-codex-1", "/tmp");
+        read_only.approval_mode = ApprovalMode::ReadOnly;
+        let resumed = adapter.resume(hibernated.clone(), read_only).await.unwrap();
         assert_eq!(resumed.resume_handle(), Some(&hibernated));
     }
 
     #[tokio::test]
     async fn app_server_stamps_delayed_turn_n_events_with_dispatch_captured_turn_gen() {
         let (tx, mut rx) = mpsc::channel(32);
-        let runtime = Arc::new(CodexSessionRuntime {
-            spec: SessionSpec::new("tab-codex-app", "/repo"),
-            binary: PathBuf::from("/usr/local/bin/codex"),
-            is_windows: false,
-            mode: CodexTransportMode::AppServer,
-            event_tx: tx.clone(),
-            resume_handle: StdMutex::new(None),
-            transcript: StdMutex::new(CliTranscriptJournal::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                PathBuf::from("/repo"),
-                None,
-                None,
-                None,
-            )),
-            active_cancel: TurnCancelSlot::new(),
-            app_server_stdin: StdMutex::new(None),
-            app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-            next_rpc_id: AtomicU64::new(1),
-        });
+        let runtime = app_server_runtime("tab-codex-app", None, tx.clone());
 
         // Dispatch turn 1 (gen=1) and turn 2 (gen=2) BEFORE turn 1's stream finishes!
         runtime.enqueue_app_server_turn(10, Some(1), Some("turn-1".to_owned()));
@@ -1661,28 +2888,7 @@ mod tests {
     #[tokio::test]
     async fn app_server_surfaces_turn_start_rpc_error_and_terminates_streaming() {
         let (tx, mut rx) = mpsc::channel(32);
-        let runtime = Arc::new(CodexSessionRuntime {
-            spec: SessionSpec::new("tab-codex-rpc-err", "/repo"),
-            binary: PathBuf::from("/usr/local/bin/codex"),
-            is_windows: false,
-            mode: CodexTransportMode::AppServer,
-            event_tx: tx.clone(),
-            resume_handle: StdMutex::new(Some(ResumeHandle::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                "thr-99",
-            ))),
-            transcript: StdMutex::new(CliTranscriptJournal::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                PathBuf::from("/repo"),
-                None,
-                None,
-                None,
-            )),
-            active_cancel: TurnCancelSlot::new(),
-            app_server_stdin: StdMutex::new(None),
-            app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-            next_rpc_id: AtomicU64::new(1),
-        });
+        let runtime = app_server_runtime("tab-codex-rpc-err", Some("thr-99"), tx.clone());
 
         // Turn 1 (`rpc_id = 10`, `turn_gen = Some(1)`) fails via JSON-RPC error response to `turn/start`.
         // Turn 2 (`rpc_id = 11`, `turn_gen = Some(2)`) then runs normally and completes cleanly.
@@ -1756,28 +2962,7 @@ mod tests {
     #[tokio::test]
     async fn app_server_late_usage_notification_does_not_consume_next_turn_start_rpc_error() {
         let (tx, mut rx) = mpsc::channel(32);
-        let runtime = Arc::new(CodexSessionRuntime {
-            spec: SessionSpec::new("tab-codex-usage-race", "/repo"),
-            binary: PathBuf::from("/usr/local/bin/codex"),
-            is_windows: false,
-            mode: CodexTransportMode::AppServer,
-            event_tx: tx.clone(),
-            resume_handle: StdMutex::new(Some(ResumeHandle::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                "thr-usage-1",
-            ))),
-            transcript: StdMutex::new(CliTranscriptJournal::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                PathBuf::from("/repo"),
-                None,
-                None,
-                None,
-            )),
-            active_cancel: TurnCancelSlot::new(),
-            app_server_stdin: StdMutex::new(None),
-            app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-            next_rpc_id: AtomicU64::new(1),
-        });
+        let runtime = app_server_runtime("tab-codex-usage-race", Some("thr-usage-1"), tx.clone());
 
         // Turn 1 (`rpc_id = 10`, `turn_gen = Some(1)`) finishes; Turn 2 (`rpc_id = 11`,
         // `turn_gen = Some(2)`) is pending when a late `thread/tokenUsage/updated` notification
@@ -1859,28 +3044,7 @@ mod tests {
     #[tokio::test]
     async fn app_server_eviction_over_64_keeps_fifo_aligned_and_subsequent_error_terminates_turn() {
         let (tx, mut rx) = mpsc::channel(32);
-        let runtime = Arc::new(CodexSessionRuntime {
-            spec: SessionSpec::new("tab-codex-evict-64", "/repo"),
-            binary: PathBuf::from("/usr/local/bin/codex"),
-            is_windows: false,
-            mode: CodexTransportMode::AppServer,
-            event_tx: tx.clone(),
-            resume_handle: StdMutex::new(Some(ResumeHandle::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                "thr-evict-1",
-            ))),
-            transcript: StdMutex::new(CliTranscriptJournal::new(
-                BackendId::ProviderCli(ProviderCliKind::Codex),
-                PathBuf::from("/repo"),
-                None,
-                None,
-                None,
-            )),
-            active_cancel: TurnCancelSlot::new(),
-            app_server_stdin: StdMutex::new(None),
-            app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
-            next_rpc_id: AtomicU64::new(1),
-        });
+        let runtime = app_server_runtime("tab-codex-evict-64", Some("thr-evict-1"), tx.clone());
 
         // Enqueue 65 turns without responses: rpc_id=1 must be evicted from BOTH pending_rpcs
         // and pending_turns so neither grows unbounded and FIFO order stays aligned with rpc_id=2..=65.
@@ -1970,5 +3134,464 @@ mod tests {
                 resume_handle: Some(_),
             } if id == "turn-65"
         ));
+    }
+
+    /// Where Codex runs `workspace-write` narrower (Windows without Codex's sandbox set up runs it
+    /// read-only), AutoApprove refuses to start and says why; it is never run read-only or with
+    /// full access instead. Ask still asks, and tells the person every change will be asked.
+    #[tokio::test]
+    async fn a_narrowed_workspace_sandbox_is_refused_for_auto_approve_and_announced_for_ask() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            narrow_workspace: true,
+            ..FakeCodex::default()
+        }));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+
+        let mut auto = SessionSpec::new("tab-auto", "/repo");
+        auto.approval_mode = ApprovalMode::AutoApprove;
+        let error = adapter.start(auto.clone()).await.unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("Auto-approve cannot run on this computer"),
+            "{message}"
+        );
+        assert!(message.contains("readOnly"), "{message}");
+        assert!(message.contains("notConfigured"), "{message}");
+        let probe = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        assert_eq!(probe["params"]["ephemeral"], true);
+        assert_eq!(probe["params"]["sandbox"], "workspace-write");
+        assert_eq!(probe["params"]["approvalPolicy"], "never");
+
+        let mut ask = adapter
+            .start(SessionSpec::new("tab-ask", "/repo"))
+            .await
+            .unwrap();
+        let mut events = ask.take_events().unwrap();
+        let notice = next_event(&mut events, |e| matches!(e, AgentEvent::Error { .. })).await;
+        assert!(matches!(
+            notice,
+            AgentEvent::Error { ref code, ref message, .. }
+                if code == "codex_sandbox_narrowed" && message.contains("asks before every change")
+        ));
+        adapter.stop(&mut ask).await.unwrap();
+
+        // Where workspace-write holds, AutoApprove starts (and runs its turns on `codex exec`).
+        state.lock().unwrap().narrow_workspace = false;
+        let session = adapter.start(auto).await.unwrap();
+        assert!(!session.capabilities().mid_turn_steer, "exec transport");
+    }
+
+    // ---- The installed Codex CLI (ignored by default) ---------------------------------------
+    //
+    // `cargo test -p momo-core codex_cli::tests::real_ -- --ignored --test-threads 1` with
+    // `codex` on PATH. The loopback tests give Codex a temporary HOME and CODEX_HOME whose only
+    // model provider is a fixed SSE answer on 127.0.0.1: no credentials, no model calls. The last
+    // test makes two short real Ask turns with the person's own Codex sign-in.
+
+    /// What the loopback model answers: odd requests ask to run `pwd` outside the sandbox (when
+    /// `escalate`), even ones (and every one otherwise) end the turn.
+    async fn loopback_model(escalate: bool) -> (u16, Arc<AtomicU64>) {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let counter = Arc::clone(&counter);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let body_len = loop {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            break end + 4 + len;
+                        }
+                    };
+                    while buf.len() < body_len {
+                        let Ok(n) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let call = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    let item = if escalate && call % 2 == 1 {
+                        json!({"id": format!("fc_{call}"), "type": "function_call", "name": "exec_command", "call_id": format!("call_{call}"),
+                            "arguments": json!({"cmd": "pwd", "sandbox_permissions": "require_escalated", "justification": "Momo approval fixture"}).to_string()})
+                    } else {
+                        json!({"id": format!("msg_{call}"), "type": "message", "role": "assistant", "status": "completed",
+                            "content": [{"type": "output_text", "text": "fixture", "annotations": []}]})
+                    };
+                    let resp = json!({"id": format!("resp_{call}"), "object": "response", "created_at": 1, "status": "completed", "model": "gpt-5.4",
+                        "output": [item.clone()], "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}});
+                    let mut created = resp.clone();
+                    created["status"] = json!("in_progress");
+                    created["output"] = json!([]);
+                    let events = [
+                        json!({"type": "response.created", "response": created}),
+                        json!({"type": "response.output_item.done", "output_index": 0, "item": item}),
+                        json!({"type": "response.completed", "response": resp}),
+                    ];
+                    let body: String = events
+                        .iter()
+                        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                        .collect();
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (port, calls)
+    }
+
+    /// A temporary Codex home whose only model is the loopback one, and a git project it trusts.
+    struct LoopbackHome {
+        _dir: tempfile::TempDir,
+        env: std::collections::BTreeMap<String, String>,
+        codex_home: PathBuf,
+        project: PathBuf,
+    }
+
+    fn loopback_home(port: u16) -> LoopbackHome {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let codex_home = root.join("cfg");
+        let project = root.join("project");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("HOME", root.clone()),
+            ("USERPROFILE", root.clone()),
+            ("CODEX_HOME", codex_home.clone()),
+            ("XDG_CONFIG_HOME", root.join("xdg-config")),
+            ("XDG_CACHE_HOME", root.join("xdg-cache")),
+            ("TMPDIR", root.clone()),
+        ] {
+            env.insert(key.to_owned(), value.to_string_lossy().into_owned());
+        }
+        env.insert("NO_COLOR".to_owned(), "1".to_owned());
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .envs(&env)
+            .status()
+            .unwrap();
+        assert!(git.success());
+        let project_key = serde_json::to_string(&project.to_string_lossy()).unwrap();
+        std::fs::write(
+            codex_home.join("config.toml"),
+            format!(
+                "model_provider=\"fixture\"\nmodel=\"gpt-5.4\"\n[model_providers.fixture]\nname=\"fixture\"\nbase_url=\"http://127.0.0.1:{port}/v1\"\nwire_api=\"responses\"\nrequest_max_retries=0\nstream_max_retries=0\nsupports_websockets=false\n[projects.{project_key}]\ntrust_level=\"trusted\"\n"
+            ),
+        )
+        .unwrap();
+        LoopbackHome {
+            _dir: dir,
+            env,
+            codex_home,
+            project,
+        }
+    }
+
+    fn installed_codex() -> PathBuf {
+        detect_cli(BackendId::ProviderCli(ProviderCliKind::Codex))
+            .binary_path
+            .expect("codex on PATH")
+    }
+
+    /// The policy Codex recorded for the thread's last turn (`turn_context` in its rollout).
+    fn recorded_policy(codex_home: &Path, thread: &str) -> (String, String) {
+        fn find(dir: &Path, thread: &str) -> Option<PathBuf> {
+            for entry in std::fs::read_dir(dir).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Some(found) = find(&path, thread) {
+                        return Some(found);
+                    }
+                } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("rollout-") && n.ends_with(&format!("{thread}.jsonl"))
+                }) {
+                    return Some(path);
+                }
+            }
+            None
+        }
+        let rollout = find(&codex_home.join("sessions"), thread).expect("rollout file");
+        let text = std::fs::read_to_string(rollout).unwrap();
+        let context = text
+            .lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["type"] == "turn_context")
+            .expect("turn_context");
+        (
+            context["payload"]["approval_policy"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            context["payload"]["sandbox_policy"]["type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    /// The parser of the installed CLI accepts the argv of every `exec` mode on the first turn
+    /// and on resume, and the thread runs under the mode asked for, also when the resumed thread
+    /// last ran in FullAccess.
+    #[tokio::test]
+    #[ignore = "runs the installed codex CLI against a loopback model"]
+    async fn real_codex_accepts_every_exec_mode_on_first_turn_and_resume() {
+        let codex = installed_codex();
+        let (port, calls) = loopback_model(false).await;
+        let home = loopback_home(port);
+        let run = |mode: ApprovalMode, resume: Option<&str>| {
+            let mut spec = SessionSpec::new("tab-real", home.project.clone());
+            spec.model = Some("gpt-5.4".to_owned());
+            spec.approval_mode = mode;
+            let built = build_codex_exec_command(
+                codex.clone(),
+                &spec,
+                &TurnInput::text("fixture"),
+                resume,
+                cfg!(windows),
+            )
+            .unwrap();
+            let mut child = std::process::Command::new(&built.program)
+                .args(&built.args)
+                .current_dir(&home.project)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .envs(&home.env)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            {
+                use std::io::Write as _;
+                child.stdin.take().unwrap().write_all(b"fixture\n").unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let thread = stdout
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find_map(|v| v["thread_id"].as_str().map(str::to_owned));
+            (
+                out.status,
+                thread,
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+                built.args,
+            )
+        };
+        for (mode, policy) in [
+            (ApprovalMode::AutoApprove, ("never", "workspace-write")),
+            (ApprovalMode::ReadOnly, ("never", "read-only")),
+            (ApprovalMode::FullAccess, ("never", "danger-full-access")),
+        ] {
+            let (status, thread, stderr, args) = run(mode, None);
+            assert!(status.success(), "{mode:?} first turn {args:?}: {stderr}");
+            let thread = thread.expect("thread id");
+            assert_eq!(
+                recorded_policy(&home.codex_home, &thread),
+                (policy.0.to_owned(), policy.1.to_owned())
+            );
+            // A thread that last ran in FullAccess, resumed in this mode.
+            let (status, seed, stderr, _) = run(ApprovalMode::FullAccess, None);
+            assert!(status.success(), "{stderr}");
+            let seed = seed.expect("seed thread");
+            let (status, _, stderr, args) = run(mode, Some(&seed));
+            assert!(status.success(), "{mode:?} resume {args:?}: {stderr}");
+            assert_eq!(
+                recorded_policy(&home.codex_home, &seed),
+                (policy.0.to_owned(), policy.1.to_owned()),
+                "{mode:?} resume"
+            );
+            println!("{mode:?}: {args:?} -> exit 0, {policy:?}");
+        }
+        assert!(calls.load(Ordering::SeqCst) >= 9);
+    }
+
+    async fn ask_turn(
+        adapter: &CodexCliAdapter,
+        session: &AgentSession,
+        events: &mut crate::agent::adapter::AgentEventStream,
+        prompt: &str,
+        decision: Option<ApprovalDecision>,
+    ) -> (u32, Vec<AgentEvent>) {
+        adapter
+            .send_turn(session, TurnInput::text(prompt))
+            .await
+            .unwrap();
+        let mut asked = 0;
+        let mut seen = Vec::new();
+        let finished = tokio::time::timeout(Duration::from_secs(240), async {
+            while let Some(event) = events.recv().await {
+                if let AgentEvent::ApprovalRequested { request_id, .. } = &event {
+                    asked += 1;
+                    let answer = decision
+                        .clone()
+                        .unwrap_or(ApprovalDecision::Deny { reason: None });
+                    adapter
+                        .respond_approval(session, request_id, answer)
+                        .await
+                        .unwrap();
+                }
+                let done = matches!(event, AgentEvent::TurnFinished { .. });
+                seen.push(event);
+                if done {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(finished, Ok(true), "turn never finished: {seen:?}");
+        (asked, seen)
+    }
+
+    /// Ask on the installed CLI's `app-server`: the thread opens and cold-resumes under
+    /// on-request with the person as reviewer, a declined escalation does not run, an approved
+    /// one runs.
+    #[tokio::test]
+    #[ignore = "runs the installed codex app-server against a loopback model"]
+    async fn real_codex_app_server_ask_round_trip_against_a_loopback_model() {
+        let codex = installed_codex();
+        let (port, _calls) = loopback_model(true).await;
+        let home = loopback_home(port);
+        let spec = || {
+            let mut spec = SessionSpec::new("tab-real-ask", home.project.clone());
+            spec.env = home.env.clone();
+            spec
+        };
+        let adapter = CodexCliAdapter::with_binary(codex.clone());
+        let mut session = adapter
+            .start(spec())
+            .await
+            .expect("thread/start under on-request");
+        let handle = session.resume_handle().cloned().unwrap();
+        let mut events = session.take_events().unwrap();
+        let (asked, seen) = ask_turn(&adapter, &session, &mut events, "fixture", None).await;
+        assert_eq!(asked, 1, "{seen:?}");
+        assert!(!seen.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished { output: Some(out), .. } if out.contains(home.project.to_str().unwrap()))), "declined pwd ran: {seen:?}");
+        let (asked, seen) = ask_turn(
+            &adapter,
+            &session,
+            &mut events,
+            "fixture",
+            Some(ApprovalDecision::AllowOnce),
+        )
+        .await;
+        assert_eq!(asked, 1, "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, AgentEvent::ToolCallFinished { .. })),
+            "approved pwd did not run: {seen:?}"
+        );
+        adapter.stop(&mut session).await.unwrap();
+
+        // Cold resume in a new adapter: verified on-request again, and asks again.
+        let adapter = CodexCliAdapter::with_binary(codex);
+        let mut resume_spec = spec();
+        resume_spec.resume = Some(handle.clone());
+        let mut resumed = adapter
+            .resume(handle.clone(), resume_spec)
+            .await
+            .expect("thread/resume under on-request");
+        assert_eq!(
+            resumed.resume_handle().map(|h| h.native_id.clone()),
+            Some(handle.native_id.clone())
+        );
+        let mut events = resumed.take_events().unwrap();
+        let (asked, _) = ask_turn(&adapter, &resumed, &mut events, "fixture", None).await;
+        assert_eq!(asked, 1);
+        let (policy, sandbox) = recorded_policy(&home.codex_home, &handle.native_id);
+        assert_eq!(
+            (policy.as_str(), sandbox.as_str()),
+            ("on-request", "workspace-write")
+        );
+        adapter.stop(&mut resumed).await.unwrap();
+
+        // AutoApprove's sandbox check at start against the real app-server: workspace-write
+        // holds here (macOS), so the tab starts; on Windows without Codex's sandbox it refuses.
+        let mut auto = spec();
+        auto.approval_mode = ApprovalMode::AutoApprove;
+        let started = adapter.start(auto).await;
+        if cfg!(windows) {
+            println!("AutoApprove on Windows: {started:?}");
+        } else {
+            started.expect("AutoApprove starts where workspace-write holds");
+        }
+    }
+
+    /// Two short real Ask turns with the person's own Codex sign-in: Codex asks to create a
+    /// folder outside the workspace; declined it is not created, approved it is (then removed).
+    #[tokio::test]
+    #[ignore = "makes real model calls with the installed codex CLI's own sign-in"]
+    async fn real_codex_ask_turn_through_the_adapter() {
+        let codex = installed_codex();
+        let project = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(project.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let target = home.join(format!(".momo-approval-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir(&target);
+        let prompt = format!(
+            "Run exactly one shell command and nothing else: `mkdir {}`. It is outside the workspace, so request escalated permissions for it (sandbox_permissions require_escalated, justification \"Momo approval test\"). Do not retry. Then reply with one word: DONE if it ran, DECLINED if it was declined.",
+            target.display()
+        );
+        let adapter = CodexCliAdapter::with_binary(codex);
+        let mut session = adapter
+            .start(SessionSpec::new(
+                "tab-real-model",
+                project.path().canonicalize().unwrap(),
+            ))
+            .await
+            .expect("Ask thread opens");
+        let mut events = session.take_events().unwrap();
+        let (asked, seen) = ask_turn(&adapter, &session, &mut events, &prompt, None).await;
+        assert!(asked >= 1, "Codex asked nothing: {seen:?}");
+        assert!(!target.exists(), "declined mkdir ran");
+        let (asked, seen) = ask_turn(
+            &adapter,
+            &session,
+            &mut events,
+            &prompt,
+            Some(ApprovalDecision::AllowOnce),
+        )
+        .await;
+        let created = target.exists();
+        let _ = std::fs::remove_dir(&target);
+        assert!(asked >= 1, "Codex asked nothing: {seen:?}");
+        assert!(created, "approved mkdir did not run: {seen:?}");
+        adapter.stop(&mut session).await.unwrap();
     }
 }

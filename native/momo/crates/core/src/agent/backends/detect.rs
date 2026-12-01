@@ -916,38 +916,57 @@ pub(crate) async fn finish_cli_child(
     (interrupted, exit_status, stderr_tail)
 }
 
-/// Runs the version probe on a discovered [`InstalledBackendInfo`] with a strict timeout.
-pub async fn probe_cli_version(info: &mut InstalledBackendInfo, timeout: Duration) {
-    let Some(spec) = info.version_probe.as_ref() else {
-        return;
-    };
-    let mut cmd = build_tokio_command(spec, None, &BTreeMap::new(), &[]);
+/// Runs `spec` (a `--version` call) with `env` and a strict timeout, returning the first
+/// non-empty output line, or why it gave none.
+pub(crate) async fn run_version_probe(
+    spec: &CliCommandSpec,
+    env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<Option<String>, VersionProbeError> {
+    let mut cmd = build_tokio_command(spec, None, env, &[]);
     cmd.stdin(Stdio::null());
     match tokio::time::timeout(timeout, cmd.output()).await {
         Ok(Ok(output)) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let line = stdout
+            Ok(stdout
                 .lines()
                 .chain(stderr.lines())
                 .map(str::trim)
-                .find(|line| !line.is_empty());
-            if let Some(version) = line {
-                info.version = Some(version.to_owned());
-            }
+                .find(|line| !line.is_empty())
+                .map(str::to_owned))
         }
-        Ok(Ok(output)) => {
+        Ok(Ok(output)) => Err(VersionProbeError::Exited(output.status.code())),
+        Ok(Err(error)) => Err(VersionProbeError::Spawn(error.to_string())),
+        Err(_) => Err(VersionProbeError::TimedOut),
+    }
+}
+
+/// Why [`run_version_probe`] read no version.
+#[derive(Debug)]
+pub(crate) enum VersionProbeError {
+    Exited(Option<i32>),
+    Spawn(String),
+    TimedOut,
+}
+
+/// Runs the version probe on a discovered [`InstalledBackendInfo`] with a strict timeout.
+pub async fn probe_cli_version(info: &mut InstalledBackendInfo, timeout: Duration) {
+    let Some(spec) = info.version_probe.as_ref() else {
+        return;
+    };
+    match run_version_probe(spec, &BTreeMap::new(), timeout).await {
+        Ok(Some(version)) => info.version = Some(version),
+        Ok(None) => {}
+        Err(VersionProbeError::Exited(code)) => {
             info.status = InstallStatus::Broken;
-            info.detail = Some(format!(
-                "version probe exited with status {:?}",
-                output.status.code()
-            ));
+            info.detail = Some(format!("version probe exited with status {code:?}"));
         }
-        Ok(Err(error)) => {
+        Err(VersionProbeError::Spawn(error)) => {
             info.status = InstallStatus::Broken;
             info.detail = Some(format!("version probe spawn failed: {error}"));
         }
-        Err(_) => {
+        Err(VersionProbeError::TimedOut) => {
             info.detail = Some("version probe timed out".to_owned());
         }
     }

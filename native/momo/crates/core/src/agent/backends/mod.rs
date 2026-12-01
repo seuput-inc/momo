@@ -14,10 +14,13 @@ pub use claude_cli::{
     ClaudeCliAdapter, build_claude_command, claude_permission_mode, pump_claude_stream,
 };
 pub use codex_cli::{
-    CodexCliAdapter, CodexTransportMode, app_server_approval_response_frame,
-    app_server_initialize_frame, app_server_thread_resume_frame, app_server_thread_start_frame,
-    app_server_turn_interrupt_frame, app_server_turn_start_frame, build_codex_app_server_command,
-    build_codex_exec_command, build_codex_resume_command, codex_approval_args, pump_codex_stream,
+    AppServerThread, CODEX_VERIFIED_VERSIONS, CodexCliAdapter, CodexExecPolicy, CodexThreadPolicy,
+    CodexTransportMode, app_server_approval_response_frame, app_server_initialize_frame,
+    app_server_initialized_frame, app_server_refusal_frame, app_server_thread_resume_frame,
+    app_server_thread_start_frame, app_server_turn_interrupt_frame, app_server_turn_start_frame,
+    build_codex_app_server_command, build_codex_exec_command, codex_exec_policy_args,
+    codex_thread_policy, describe_codex_exit, parse_codex_version, pump_codex_stream,
+    verify_thread_policy,
 };
 pub use detect::{
     CliCommandSpec, CliDescriptor, DiscoveryEnv, InstalledBackendInfo, cli_descriptor,

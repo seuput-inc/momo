@@ -84,42 +84,17 @@ impl CodexStreamParser {
         params: Option<&Value>,
         events: &mut Vec<AgentEvent>,
     ) {
-        let request_id = match id_val {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
+        let request = CodexServerRequest::from_method(method);
+        let Some(kind) = request.approval_kind() else {
+            // Not an approval: the adapter answers it itself (`CodexServerRequest::refusal`).
+            return;
         };
+        let request_id = codex_request_key(id_val);
         let params_obj = params.and_then(Value::as_object);
-        let lower = method.to_ascii_lowercase();
-        let kind = if lower.contains("command") || lower.contains("exec") {
-            ApprovalKind::CommandExecution
-        } else if lower.contains("file") || lower.contains("patch") {
-            ApprovalKind::FileEdit
-        } else if lower.contains("userinput") || lower.contains("question") {
-            ApprovalKind::UserQuestion
-        } else {
-            ApprovalKind::ToolExecution
-        };
-
-        let tool_name = params_obj
-            .and_then(|map| {
-                non_empty_str(map, "toolName")
-                    .or_else(|| non_empty_str(map, "tool"))
-                    .or_else(|| non_empty_str(map, "command"))
-            })
-            .map(str::to_owned);
-        let summary = params_obj
-            .and_then(|map| {
-                non_empty_str(map, "reason")
-                    .or_else(|| non_empty_str(map, "prompt"))
-                    .or_else(|| non_empty_str(map, "command"))
-                    .or_else(|| non_empty_str(map, "description"))
-            })
-            .unwrap_or(method)
-            .to_owned();
-
+        let (tool_name, summary) = request.describe(params_obj);
         events.push(AgentEvent::ApprovalRequested {
             request_id,
-            tool_name,
+            tool_name: Some(tool_name.to_owned()),
             summary,
             kind,
             payload: params.cloned().map(Box::new),
@@ -550,6 +525,131 @@ impl CodexStreamParser {
     }
 }
 
+/// The `request_id` of an `app-server` request id (a string as is, a number as its digits), the
+/// key both the event and the adapter's held request use.
+pub fn codex_request_key(id: &Value) -> String {
+    match id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Every request `codex app-server` 0.172.0 can send to its client (`ServerRequest` in
+/// `codex app-server generate-ts`). The five approvals wait for the person's answer on Momo's
+/// approval card; the rest are refused at once (`CodexServerRequest::refusal` in the adapter),
+/// because Momo offers no surface for them and a request left unanswered would hold the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexServerRequest {
+    /// `item/commandExecution/requestApproval`: run a command (or escalate one) outside the sandbox.
+    CommandApproval,
+    /// `item/fileChange/requestApproval`: apply a patch (or write outside the writable roots).
+    FileChangeApproval,
+    /// `item/permissions/requestApproval`: grant extra filesystem or network permissions.
+    PermissionsApproval,
+    /// `execCommandApproval`: the v1 form of a command approval.
+    LegacyExecApproval,
+    /// `applyPatchApproval`: the v1 form of a patch approval.
+    LegacyPatchApproval,
+    /// `item/tool/requestUserInput`: the model's question form (experimental).
+    UserInput,
+    /// `mcpServer/elicitation/request`: an MCP server's form or link.
+    McpElicitation,
+    /// `item/tool/call`: a client-registered dynamic tool (Momo registers none).
+    DynamicToolCall,
+    /// `account/chatgptAuthTokens/refresh`: only for clients that manage ChatGPT tokens.
+    AuthTokensRefresh,
+    /// `attestation/generate`: only for clients that opted into attestation.
+    Attestation,
+    /// A method this list does not know (a newer Codex).
+    Unknown,
+}
+
+impl CodexServerRequest {
+    pub fn from_method(method: &str) -> Self {
+        match method {
+            "item/commandExecution/requestApproval" => Self::CommandApproval,
+            "item/fileChange/requestApproval" => Self::FileChangeApproval,
+            "item/permissions/requestApproval" => Self::PermissionsApproval,
+            "execCommandApproval" => Self::LegacyExecApproval,
+            "applyPatchApproval" => Self::LegacyPatchApproval,
+            "item/tool/requestUserInput" => Self::UserInput,
+            "mcpServer/elicitation/request" => Self::McpElicitation,
+            "item/tool/call" => Self::DynamicToolCall,
+            "account/chatgptAuthTokens/refresh" => Self::AuthTokensRefresh,
+            "attestation/generate" => Self::Attestation,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The approval card kind, or `None` for a request that is no approval.
+    pub fn approval_kind(self) -> Option<ApprovalKind> {
+        match self {
+            Self::CommandApproval | Self::LegacyExecApproval => {
+                Some(ApprovalKind::CommandExecution)
+            }
+            Self::FileChangeApproval | Self::LegacyPatchApproval => Some(ApprovalKind::FileEdit),
+            Self::PermissionsApproval => Some(ApprovalKind::ToolExecution),
+            _ => None,
+        }
+    }
+
+    /// The card's tool name and body: what would run or change, where, and Codex's reason.
+    pub fn describe(self, params: Option<&Map<String, Value>>) -> (&'static str, String) {
+        let text = |key: &str| params.and_then(|map| non_empty_str(map, key));
+        let mut lines: Vec<String> = Vec::new();
+        let tool = match self {
+            Self::CommandApproval => {
+                lines.extend(text("command").map(str::to_owned));
+                lines.extend(text("cwd").map(|cwd| format!("in {cwd}")));
+                "command"
+            }
+            Self::LegacyExecApproval => {
+                let command = params
+                    .and_then(|map| map.get("command"))
+                    .and_then(Value::as_array)
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|line| !line.is_empty());
+                lines.extend(command);
+                lines.extend(text("cwd").map(|cwd| format!("in {cwd}")));
+                "command"
+            }
+            Self::FileChangeApproval => {
+                lines.extend(text("grantRoot").map(|root| format!("write access to {root}")));
+                "apply_patch"
+            }
+            Self::LegacyPatchApproval => {
+                if let Some(files) = params
+                    .and_then(|map| map.get("fileChanges"))
+                    .and_then(Value::as_object)
+                {
+                    lines.extend(files.keys().cloned());
+                }
+                lines.extend(text("grantRoot").map(|root| format!("write access to {root}")));
+                "apply_patch"
+            }
+            Self::PermissionsApproval => {
+                if let Some(permissions) = params
+                    .and_then(|map| map.get("permissions"))
+                    .filter(|value| !value.is_null())
+                {
+                    lines.push(permissions.to_string());
+                }
+                lines.extend(text("cwd").map(|cwd| format!("in {cwd}")));
+                "permissions"
+            }
+            _ => "codex",
+        };
+        lines.extend(text("reason").map(str::to_owned));
+        (tool, lines.join("\n"))
+    }
+}
+
 fn is_codex_tool_item(item_type: &str) -> bool {
     matches!(
         item_type,
@@ -663,6 +763,7 @@ fn compute_suffix_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parses_codex_exec_jsonl_lifecycle_and_incremental_updates() {
@@ -770,7 +871,7 @@ mod tests {
         let completed = r#"{"method":"item/completed","params":{"item":{"id":"m1","type":"agentMessage","text":"Hi!"}}}"#;
         assert!(parser.parse_line(completed).unwrap().is_empty());
 
-        let approval = r#"{"id":14,"method":"item/commandExecution/requestApproval","params":{"command":"rm -rf target","reason":"Clean build dir"}}"#;
+        let approval = r#"{"id":14,"method":"item/commandExecution/requestApproval","params":{"command":"rm -rf target","cwd":"/repo","reason":"Clean build dir"}}"#;
         let evs = parser.parse_line(approval).unwrap();
         assert_eq!(evs.len(), 2);
         assert!(matches!(
@@ -778,9 +879,39 @@ mod tests {
             AgentEvent::ApprovalRequested {
                 request_id,
                 kind: ApprovalKind::CommandExecution,
+                tool_name: Some(tool),
                 summary,
                 ..
-            } if request_id == "14" && summary == "Clean build dir"
+            } if request_id == "14" && tool == "command" && summary == "rm -rf target\nin /repo\nClean build dir"
         ));
+
+        // Every approval kind of 0.172.0 reaches the card; every other server request does not.
+        for (method, kind) in [
+            ("item/fileChange/requestApproval", ApprovalKind::FileEdit),
+            (
+                "item/permissions/requestApproval",
+                ApprovalKind::ToolExecution,
+            ),
+            ("execCommandApproval", ApprovalKind::CommandExecution),
+            ("applyPatchApproval", ApprovalKind::FileEdit),
+        ] {
+            let line = json!({"id": 15, "method": method, "params": {"reason": "why"}}).to_string();
+            let evs = parser.parse_line(&line).unwrap();
+            assert!(
+                matches!(&evs[0], AgentEvent::ApprovalRequested { kind: k, .. } if *k == kind),
+                "{method}: {evs:?}"
+            );
+        }
+        for method in [
+            "item/tool/requestUserInput",
+            "mcpServer/elicitation/request",
+            "item/tool/call",
+            "account/chatgptAuthTokens/refresh",
+            "attestation/generate",
+            "some/future/request",
+        ] {
+            let line = json!({"id": 16, "method": method, "params": {}}).to_string();
+            assert!(parser.parse_line(&line).unwrap().is_empty(), "{method}");
+        }
     }
 }
