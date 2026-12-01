@@ -147,6 +147,19 @@ export interface LocalSidecarDeps {
 		  }
 		| undefined;
 	/**
+	 * The OMP account a local tab that is not new (a stored conversation, a folder Momo was opened on, a saved tab with
+	 * no account of its own) runs under, with no model named so a conversation keeps its own.
+	 */
+	defaultOmpSelection?: () =>
+		| {
+				accountId: string;
+				backend: IpcAgentBackendId;
+				modelSpec: string;
+				subProvider: string | null;
+				env: Record<string, string>;
+		  }
+		| undefined;
+	/**
 	 * Resolves specialist orchestration role selections (`worker`, `review`, `fastHelper`, `defaultCoordinator`)
 	 * from Rust Core's `OrchestrationConfig` for spawned worker/child sessions.
 	 */
@@ -312,7 +325,9 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
 					: fresh || web || origin
 						? deps.defaultCoordinatorSelection?.()
-						: undefined;
+						: // R15: An existing conversation or a folder opened in a window is an OMP tab too: without an
+							// account the core holds it at "No account configured" although accounts exist.
+							deps.defaultOmpSelection?.();
 		const activeSelection = restoredSelection ?? explicitRoleSelection ?? roleSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount

@@ -298,6 +298,28 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 		expect(bridge.getOrchestration().revision).toBe(3);
 	});
 
+	it("R15: binds a tab that is not new to the coordinator's OMP account, else the first enabled OMP account", () => {
+		const dir = makeTempDir();
+		const claude = sampleAccount("acc_claude", { kind: "provider_cli", provider: "claude_code" });
+		const ompOff = sampleAccount("acc_omp_off", { kind: "omp" }, { enabled: false });
+		const omp = sampleAccount("acc_omp", { kind: "omp" });
+		const bridge = new AccountsCoreBridge(dir);
+		const config = (accountId: string) => ({
+			defaultCoordinator: { accountId, modelId: "claude-sonnet-4-6", subProvider: null },
+			worker: null,
+			review: null,
+			fastHelper: null,
+			fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+		});
+		bridge.applySnapshotForTest(
+			{ accounts: [claude, ompOff, omp], revision: 1 },
+			{ config: config("acc_claude"), revision: 1 },
+		);
+		expect(bridge.defaultOmpSelection()).toMatchObject({ accountId: "acc_omp", modelSpec: "" });
+		bridge.applySnapshotForTest({ accounts: [claude], revision: 2 }, { config: config("acc_claude"), revision: 2 });
+		expect(bridge.defaultOmpSelection()).toBeUndefined();
+	});
+
 	it("resolves specialist orchestration roles (worker/review/fastHelper) and fallback chains cleanly", () => {
 		const dir = makeTempDir();
 		const coord = sampleAccount("acc_coord", { kind: "direct_api", provider: "anthropic" });

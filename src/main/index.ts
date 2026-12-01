@@ -1179,6 +1179,7 @@ const appStartup = app.whenReady().then(async () => {
 		bridgeDir,
 		hasRegisteredAccounts: () => accountsBridge.hasEnabledAccounts(),
 		defaultCoordinatorSelection: () => accountsBridge.defaultCoordinatorSelection(),
+		defaultOmpSelection: () => accountsBridge.defaultOmpSelection(),
 		resolveRoleSelection: role => accountsBridge.resolveRoleSelection(role),
 		resolveAccountSelection: ref => accountsBridge.resolveAccountSelection(ref),
 		defaultBackend: () =>

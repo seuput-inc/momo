@@ -443,6 +443,48 @@ describe("localSidecarFactory", () => {
 		expect(wakes).toEqual(["pass", "pass"]);
 	});
 
+	it("R15: a tab that is not new (a stored conversation, a folder opened on Momo) runs under the OMP account", () => {
+		const ompSel = {
+			accountId: "acc_omp",
+			backend: { kind: "omp" as const },
+			modelSpec: "",
+			subProvider: null,
+			env: {},
+		};
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r15.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => ({
+				accountId: "acc_claude",
+				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+				modelSpec: "claude-sonnet-4-6",
+				subProvider: null,
+				env: {},
+			}),
+			defaultOmpSelection: () => ompSel,
+		});
+		create("/w/opened-folder", "agent", false);
+		const opened = created.at(-1);
+		expect(opened?.accountId).toBe("acc_omp");
+		// The conversation keeps its own model.
+		expect(opened?.model).toBeUndefined();
+		create("/w/new-tab", "agent", true);
+		expect(created.at(-1)?.accountId).toBe("acc_claude");
+	});
+
 	it("codex R8: normal user tabs use coordinator (never worker from tabId) and paired-device tabs bind a host account or fail closed at 0 accounts", () => {
 		const coordinatorSel = {
 			accountId: "acc_coord",
