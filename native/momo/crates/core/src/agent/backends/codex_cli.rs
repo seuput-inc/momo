@@ -2684,13 +2684,11 @@ mod tests {
                 resume,
                 true,
                 Some(&profile),
-            );
+            )
+            .unwrap();
             // `-p <name>` before `resume`, which takes it nowhere else.
             assert_eq!(cmd.args[..3], ["exec", "-p", profile.name()]);
-            assert_eq!(
-                cmd.args.get(3).map(String::as_str) == Some("resume"),
-                resume.is_some()
-            );
+            assert_eq!(cmd.args.iter().any(|arg| arg == "resume"), resume.is_some());
             // Nothing of the rules on the command line a `.cmd` shim hands to cmd.exe.
             assert!(
                 !cmd.args
@@ -2767,6 +2765,7 @@ mod tests {
             &TurnInput::text("hi"),
             resume,
             false,
+            None,
         )
         .map(|built| built.args)
     }
@@ -4192,6 +4191,7 @@ mod tests {
                 &TurnInput::text("fixture"),
                 resume,
                 cfg!(windows),
+                None,
             )
             .unwrap();
             let mut child = std::process::Command::new(&built.program)

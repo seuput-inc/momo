@@ -2686,6 +2686,7 @@ mod tests {
         backend.start_in_flight = false;
         backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: started.adapter,
             session: Arc::new(AsyncMutex::new(started.session)),
             pid: None,
