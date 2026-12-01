@@ -246,7 +246,8 @@ describe("a GitHub run wait through the real core and fixture gh", () => {
 		now = Date.parse("2026-12-02T10:00:30Z");
 		await until(() => expect(f.launched).toHaveLength(1));
 		// The deadline's own check read the run again, by its repository id.
-		expect(gh.calls).toEqual(["repositories/42/actions/runs/7", "repositories/42/actions/runs/7"]);
+		expect(gh.calls.length).toBeGreaterThanOrEqual(2);
+		expect(new Set(gh.calls)).toEqual(new Set(["repositories/42/actions/runs/7"]));
 		expect(f.launched[0]?.prompt).toContain(
 			"Its deadline passed and the event did not come.\nIts last check: run 7 (attempt 1) concluded success, not failure",
 		);

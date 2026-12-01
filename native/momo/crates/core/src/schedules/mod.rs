@@ -378,18 +378,11 @@ impl Service {
                 }
                 self.publish_state(engine, state);
             }
+            // A trigger not watching yet (sources start once the first window loaded) is asked again at the next
+            // check; the deadline runs unchecked only after `VERIFY_WAIT_MS` without an answer.
             Out::Verify { ask, schedule, by } => {
-                let asked = locked(&self.triggers)
-                    .as_mut()
-                    .is_some_and(|triggers| triggers.verify(&schedule, ask, by));
-                if !asked {
-                    engine.verified(
-                        &schedule,
-                        ask,
-                        None,
-                        "its trigger was not watching the run",
-                        now,
-                    );
+                if let Some(triggers) = locked(&self.triggers).as_mut() {
+                    triggers.verify(&schedule, ask, by);
                 }
             }
             Out::Closed { journal } => self.journal.close(&journal),

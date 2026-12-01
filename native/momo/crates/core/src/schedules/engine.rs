@@ -2181,8 +2181,16 @@ impl Engine {
                 .deadline(at)
                 .filter(|_| github_run(&self.schedules[at]).is_some())
             {
-                match self.verifying.get(&id) {
-                    Some((_, asked)) if now - asked < VERIFY_WAIT_MS => {}
+                match self.verifying.get(&id).copied() {
+                    // Asked again at each check until answered: a trigger that was not watching yet (just launched,
+                    // restarting) gets it once it is; the first answer to the ask is the one taken.
+                    Some((ask, asked)) if now - asked < VERIFY_WAIT_MS => {
+                        self.outs.push(Out::Verify {
+                            ask,
+                            schedule: id,
+                            by,
+                        });
+                    }
                     Some(_) => {
                         self.verifying.remove(&id);
                         changed = true;

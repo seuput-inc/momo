@@ -1835,9 +1835,11 @@ fn a_run_waits_deadline_asks_its_trigger_and_never_claims_a_match_it_did_not_see
     assert_eq!(play.verifies.len(), 1);
     let (ask, schedule, by) = play.verifies[0].clone();
     assert_eq!((schedule.as_str(), by), (id.as_str(), HOUR));
-    // The check is asked once, however many ticks come before its answer.
+    // Asked again at the next check while unanswered (a trigger not watching yet gets it then), with the same ask.
     play.step(&serde_json::json!({"op": "advance", "ms": TICK_MS}), &[]);
-    assert_eq!(play.verifies.len(), 1);
+    assert_eq!(play.verifies.len(), 2);
+    assert_eq!(play.verifies[1].0, ask);
+    assert!(play.launches.is_empty());
     // An event after the deadline is not the wait's match.
     assert!(!play.engine.fire(&id, MATCHED, play.now));
     play.engine.verified(
@@ -1905,7 +1907,8 @@ fn a_run_waits_deadline_asks_its_trigger_and_never_claims_a_match_it_did_not_see
             .1
             .ends_with("Its trigger could not check the run in time.")
     );
-    assert_eq!(play.verifies.len(), 1);
+    let asks: std::collections::HashSet<u64> = play.verifies.iter().map(|(ask, ..)| *ask).collect();
+    assert_eq!(asks.len(), 1, "one ask, asked again until its time ran out");
     assert_eq!(play.runs()[0]["outcome"], "deadline_expired");
 }
 

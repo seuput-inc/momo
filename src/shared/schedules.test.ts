@@ -38,3 +38,30 @@ describe("scheduleDraftProblem", () => {
 		}
 	});
 });
+
+describe("a GitHub run wait", () => {
+	const wait = (event: Record<string, unknown>) =>
+		({
+			...draft,
+			frequency: {
+				kind: "event",
+				event: { source: "github", repo: "o/r", events: ["workflow_finished"], ...event },
+			},
+		}) as ScheduleDraft;
+
+	it("is one exact run, as the core's github_run_sound keeps it", () => {
+		expect(scheduleDraftProblem(wait({ run: { id: 7, repoId: 42 }, conclusion: "failure" }))).toBeNull();
+		expect(scheduleDraftProblem(wait({ run: { id: 7 } }))).toBeNull();
+		for (const bad of [
+			{ run: { id: 0 } },
+			{ run: { id: 7.5 } },
+			{ run: { id: 7, repoId: -1 } },
+			{ run: { id: 7, name: "CI" } },
+			{ run: { id: 7 }, conclusion: "red" },
+			{ conclusion: "failure" },
+			{ run: { id: 7 }, from: ["bob"] },
+			{ run: { id: 7 }, events: ["ci_failure"] },
+		])
+			expect(scheduleDraftProblem(wait(bad)), JSON.stringify(bad)).toBe("event");
+	});
+});
