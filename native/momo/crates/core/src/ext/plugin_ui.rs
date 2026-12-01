@@ -22,6 +22,7 @@
 //!   one, so a window holding a stale list can never load what was not consented.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -679,7 +680,12 @@ pub fn surface(file: &Path, plugins: &[Plugin], plugin: &str, id: &str) -> Resul
     }
     let path = surface_path(&found.root, &declared.surface, declared.kind)
         .map_err(|problem| Fault::new("invalid_contribution", problem))?;
-    let bytes = std::fs::read(&path).map_err(|error| Fault::new("io", error.to_string()))?;
+    // At most one byte past the cap: a file swapped for a larger one after `surface_path` measured it is never read
+    // whole.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(SURFACE_MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| Fault::new("io", error.to_string()))?;
     if bytes.len() as u64 > SURFACE_MAX_BYTES {
         return Err(Fault::new(
             "invalid_contribution",

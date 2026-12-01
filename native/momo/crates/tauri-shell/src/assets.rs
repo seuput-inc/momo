@@ -93,6 +93,14 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
+/// The plugin editor's frame (`src/renderer/public/plugin-frame.html`, `PLUGIN_FRAME_URL` in `src/shared/plugin-ui.ts`):
+/// the one renderer file the page may frame, served with `PLUGIN_FRAME_POLICY` instead of the page's policy.
+const PLUGIN_FRAME_FILE: &str = "plugin-frame.html";
+/// The editor frame's policy as a header: `PLUGIN_FRAME_CSP` (`src/shared/plugin-ui.ts`) and a sandbox of scripts
+/// alone, so the document is an opaque origin however it is opened. A header, unlike the `about:srcdoc` frame's
+/// `<meta>`, is not intersected with the page's `script-src 'self'`, so the plugin's inline scripts run.
+const PLUGIN_FRAME_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
+
 /// Whether `uri` asks for the profile-migration page (`/__profile/migrate`), whichever form of the app origin it has.
 pub fn is_bootstrap(uri: &tauri::http::Uri) -> bool {
     path_from_uri(uri).is_some_and(|path| path == Path::new("__profile/migrate"))
@@ -141,11 +149,12 @@ pub fn serve(root: &Path, request: Request<Vec<u8>>, policy: &str) -> Response<V
     if !metadata.is_file() {
         return empty(StatusCode::NOT_FOUND);
     }
+    let frame = relative == Path::new(PLUGIN_FRAME_FILE);
     // The document's own `<meta>` policy narrows the header's (a page answers to both). Its connect, image and media
     // sources are the Electron page's: they leave out the host's IPC endpoint and the app-media origins the header
     // names, so the header alone speaks for those three.
     let mut page = None;
-    let size = if mime(&relative) == "text/html" {
+    let size = if mime(&relative) == "text/html" && !frame {
         let mut raw = Vec::new();
         if file.read_to_end(&mut raw).is_err() {
             return empty(StatusCode::INTERNAL_SERVER_ERROR);
@@ -188,8 +197,12 @@ pub fn serve(root: &Path, request: Request<Vec<u8>>, policy: &str) -> Response<V
         .header(header::CONTENT_TYPE, mime(&relative))
         .header(header::CONTENT_LENGTH, length.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "no-cache");
-    if mime(&relative) == "text/html" {
+        .header(header::CACHE_CONTROL, if frame { "no-store" } else { "no-cache" });
+    if frame {
+        builder = builder
+            .header(header::CONTENT_SECURITY_POLICY, PLUGIN_FRAME_POLICY)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    } else if mime(&relative) == "text/html" {
         builder = builder.header(header::CONTENT_SECURITY_POLICY, policy);
     }
     if let Some((start, end)) = selected {
@@ -263,8 +276,14 @@ pub fn content_policy(media_origin: Option<&str>) -> Result<String, String> {
     } else {
         ""
     };
+    // The page frames the plugin editor's file alone, at the app origin this platform's webview uses.
+    let frame = if cfg!(windows) {
+        "http://app.localhost"
+    } else {
+        "app://momo"
+    };
     Ok(format!(
-        "default-src 'self' app: http://app.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media: {registered_media} {media_origin}; media-src 'self' blob: momo-media: {registered_media} {media_origin}; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'self'"
+        "default-src 'self' app: http://app.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media: {registered_media} {media_origin}; media-src 'self' blob: momo-media: {registered_media} {media_origin}; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src {frame}/{PLUGIN_FRAME_FILE}; object-src 'none'; base-uri 'self'"
     ))
 }
 #[cfg(test)]
@@ -391,6 +410,51 @@ mod tests {
         assert!(!connections.contains(&initial.as_str()));
         assert!(!connections.contains(&redirect));
     }
+    #[test]
+    fn the_page_frames_the_plugin_editor_file_alone_which_answers_with_its_own_policy() {
+        let policy = content_policy(None).unwrap();
+        let frames: Vec<_> = policy
+            .split(';')
+            .filter(|directive| directive.trim_start().starts_with("frame-src "))
+            .collect();
+        let origin = if cfg!(windows) {
+            "http://app.localhost"
+        } else {
+            "app://momo"
+        };
+        assert_eq!(
+            frames,
+            [format!(" frame-src {origin}/plugin-frame.html").as_str()]
+        );
+        let shared = include_str!("../../../../../src/shared/plugin-ui.ts");
+        let csp = PLUGIN_FRAME_POLICY
+            .strip_suffix("; sandbox allow-scripts")
+            .unwrap();
+        assert!(
+            shared.contains(&format!("export const PLUGIN_FRAME_CSP =\n\t\"{csp}\";")),
+            "PLUGIN_FRAME_CSP in src/shared/plugin-ui.ts must equal the policy the shell sends"
+        );
+        let fixture = Fixture::new();
+        let page = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; connect-src 'none'\"><script>1</script>";
+        fs::write(fixture.0.join("plugin-frame.html"), page).unwrap();
+        let frame = fixture.get(&format!("{origin}/plugin-frame.html"));
+        assert_eq!(frame.status(), StatusCode::OK);
+        assert_eq!(frame.body(), page.as_bytes(), "the frame's own meta is kept");
+        assert_eq!(
+            frame.headers()[header::CONTENT_SECURITY_POLICY],
+            PLUGIN_FRAME_POLICY
+        );
+        assert_eq!(frame.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(frame.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        // Any other page keeps the app's policy.
+        fs::write(fixture.0.join("other.html"), page).unwrap();
+        let other = fixture.get(&format!("{origin}/other.html"));
+        assert_eq!(
+            other.headers()[header::CONTENT_SECURITY_POLICY],
+            content_policy(None).unwrap()
+        );
+    }
+
     #[test]
     fn media_policy_rejects_wildcards_and_unrelated_or_injected_origins() {
         for origin in [

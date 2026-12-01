@@ -4,11 +4,14 @@
  *
  * The plugin's page runs in an iframe sandboxed to scripts alone (an opaque origin: no access to Momo's document,
  * storage or `window.omp`; no top navigation, popups, forms or modals) under a policy that allows no network, and
- * talks to the host only through `postMessage` in the bounded protocol: the host sends the file's name and text, the
- * frame may send `ready` and, with the `edit` permission, edited text up to the write cap, at most
- * `PLUGIN_FRAME_RATE` messages a second. The frame never writes: the host's Save does, against the modification time
- * it read. A frame that navigates itself away is closed. Its unsaved text lives in the plugin UI store, so when the
- * listing stops approving the editor the file falls back to Momo's own view with nothing lost.
+ * talks to the host only through `postMessage` in the bounded protocol. The frame is `PLUGIN_FRAME_URL`, served with
+ * that policy as its header (an `about:srcdoc` frame would inherit the page's `script-src 'self'` and run nothing);
+ * its first load takes the page (`page`), its second is the page written in place, and the host then sends the file's
+ * name and text (`init`, again at each `ready`). The frame may send `ready` and, with the `edit` permission, edited
+ * text up to the write cap, at most `PLUGIN_FRAME_RATE` messages a second. The frame never writes: the host's Save
+ * does, against the modification time it read. A frame that navigates itself away is closed. Its unsaved text lives
+ * in the plugin UI store, so when the listing stops approving the editor the file falls back to Momo's own view with
+ * nothing lost.
  */
 import { Puzzle, Save } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -17,8 +20,10 @@ import {
 	PLUGIN_FRAME_SANDBOX,
 	PLUGIN_FRAME_TAG,
 	PLUGIN_FRAME_TEXT_MAX,
+	PLUGIN_FRAME_URL,
 	PLUGIN_FRAME_VERSION,
 	type PluginFrameHostMessage,
+	type PluginFrameInit,
 	type PluginUiContribution,
 	type PluginUiSurface,
 	parsePluginFrameMessage,
@@ -27,7 +32,13 @@ import {
 import { inlineFailure } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
-import { pluginDraftKey, refreshPluginUi, savePluginDraft, usePluginUiStore } from "../../stores/plugin-ui";
+import {
+	pluginDraftKey,
+	refreshPluginUi,
+	savePluginDraft,
+	settlePluginDraft,
+	usePluginUiStore,
+} from "../../stores/plugin-ui";
 import { toastError } from "../../stores/toast";
 import { Banner, Button, InlineNotice } from "../common";
 import { useReportFileInfo, ViewerLoading } from "../panels/viewers/viewer-chrome";
@@ -124,7 +135,7 @@ export default function PluginEditorFrame({
 	const post = useCallback(() => {
 		const target = frameRef.current?.contentWindow;
 		if (!target || file.status !== "ready") return;
-		const message: PluginFrameHostMessage = {
+		const message: PluginFrameInit = {
 			tag: PLUGIN_FRAME_TAG,
 			v: PLUGIN_FRAME_VERSION,
 			type: "init",
@@ -168,10 +179,21 @@ export default function PluginEditorFrame({
 	}, [post, canEdit, file, key, contribution.title]);
 
 	const onLoad = () => {
-		// The first load is the page; any later one is the frame navigating itself away, which is closed.
+		// The first load is the frame's own document, which takes the page; the second is the page written in place;
+		// any later one is the frame navigating itself away, which is closed.
 		loads.current += 1;
-		if (loads.current > 1) setClosed(true);
-		else post();
+		if (loads.current === 1) {
+			if (surface.status !== "ready") return;
+			const page: PluginFrameHostMessage = {
+				tag: PLUGIN_FRAME_TAG,
+				v: PLUGIN_FRAME_VERSION,
+				type: "page",
+				html: pluginFrameDocument(surface.page),
+			};
+			// The frame's origin is opaque: "*" is the only target that reaches it.
+			frameRef.current?.contentWindow?.postMessage(page, "*");
+		} else if (loads.current === 2) post();
+		else setClosed(true);
 	};
 
 	const save = async (force: boolean) => {
@@ -180,9 +202,12 @@ export default function PluginEditorFrame({
 		const result = await savePluginDraft(path, tabId, draft, force);
 		setSaving(false);
 		if (result.ok) {
-			usePluginUiStore.getState().setDraft(key, null);
+			// An edit that came while the write was in flight stays unsaved.
+			settlePluginDraft(key, draft, result.mtimeMs);
 			setConflict(false);
-			if (file.status === "ready") setFile({ ...file, text: draft.text, mtimeMs: result.mtimeMs });
+			setFile(current =>
+				current.status === "ready" ? { ...current, text: draft.text, mtimeMs: result.mtimeMs } : current,
+			);
 		} else if (result.conflict) setConflict(true);
 		else toastError({ title: t("fileViewer.saveFailed"), error: result.error });
 	};
@@ -248,7 +273,7 @@ export default function PluginEditorFrame({
 				ref={frameRef}
 				referrerPolicy="no-referrer"
 				sandbox={PLUGIN_FRAME_SANDBOX}
-				srcDoc={pluginFrameDocument(surface.page)}
+				src={PLUGIN_FRAME_URL}
 				title={t("pluginUi.editor.frameTitle", { title: contribution.title })}
 			/>
 		);

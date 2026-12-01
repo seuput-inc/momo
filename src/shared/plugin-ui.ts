@@ -5,8 +5,8 @@
  * `components/plugins/`).
  *
  * A panel's surface is an A2UI v1.0 message list drawn by the catalog-only A2UI views, inert; an editor's surface is
- * an HTML page run in a script-only sandboxed frame under {@link PLUGIN_FRAME_CSP}, which talks to the host only
- * through the bounded {@link PluginFrameMessage} protocol.
+ * an HTML page run in a script-only sandboxed frame ({@link PLUGIN_FRAME_URL}) under {@link PLUGIN_FRAME_CSP}, which
+ * talks to the host only through the bounded {@link PluginFrameMessage} protocol.
  */
 
 export type PluginUiKind = "panel" | "editor";
@@ -133,9 +133,20 @@ export function pluginPanels(contributions: readonly PluginUiContribution[]): Pl
 /**
  * The policy every editor frame starts with, ahead of the plugin's page (a later policy can only narrow it): inline
  * script and style only, pictures and fonts from `data:`/`blob:`, no network, no forms, no nested frames, no base URL.
+ * The desktop shell and the paired page's server send it as {@link PLUGIN_FRAME_URL}'s header with `sandbox
+ * allow-scripts` added (`PLUGIN_FRAME_POLICY` in `tauri-shell/src/assets.rs` and `core/src/web/assets.rs`, whose
+ * tests hold them to this string).
  */
 export const PLUGIN_FRAME_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+
+/**
+ * The editor frame's own document (`src/renderer/public/plugin-frame.html`), the one file the page's `frame-src`
+ * allows. It is served with the frame's policy as a header, so it never inherits the page's `script-src 'self'`, which
+ * an `about:srcdoc` (or `blob:`/`data:`) frame does and which, met with this policy, lets no script run at all. It
+ * takes the {@link pluginFrameDocument} from its parent once (a `page` message) and writes it in place.
+ */
+export const PLUGIN_FRAME_URL = "/plugin-frame.html";
 
 /** The frame's sandbox: scripts in an opaque origin, nothing else (no same-origin, top navigation, popups, forms or modals). */
 export const PLUGIN_FRAME_SANDBOX = "allow-scripts";
@@ -148,8 +159,15 @@ export const PLUGIN_FRAME_TEXT_MAX = 2 * 1024 * 1024;
 /** Messages the host takes from one frame per second; more are dropped. */
 export const PLUGIN_FRAME_RATE = 30;
 
-/** What the host sends the frame. */
-export type PluginFrameHostMessage = {
+/**
+ * What the host sends the frame: once, the document to write (`page`, taken by {@link PLUGIN_FRAME_URL} alone); then
+ * the file (`init`) when the page has loaded and again at each `ready`.
+ */
+export type PluginFrameHostMessage =
+	| { tag: typeof PLUGIN_FRAME_TAG; v: typeof PLUGIN_FRAME_VERSION; type: "page"; html: string }
+	| PluginFrameInit;
+
+export type PluginFrameInit = {
 	tag: typeof PLUGIN_FRAME_TAG;
 	v: typeof PLUGIN_FRAME_VERSION;
 	type: "init";

@@ -21,7 +21,7 @@ import {
 	FileType,
 	FileVideo,
 } from "lucide-react";
-import { type ReactNode, Suspense } from "react";
+import { type ReactNode, Suspense, useState } from "react";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { pluginDraftKey, usePluginEditor, usePluginUiStore } from "../../../stores/plugin-ui";
@@ -63,6 +63,8 @@ export function FileViewer({
 	const editor = usePluginEditor(rpc, tabId ?? "active", path);
 	const builtIn = usePluginUiStore(state => state.builtIn[path] === true);
 	const draft = usePluginUiStore(state => state.drafts[pluginDraftKey(tabId, path)]);
+	// Bumped when the notice saved a plugin editor's text: the view reads the file again.
+	const [revision, setRevision] = useState(0);
 	if (editor && !builtIn) {
 		return (
 			<FileInfoContext.Provider value={onInfo}>
@@ -100,7 +102,7 @@ export function FileViewer({
 	const view = (
 		// A new file starts unzoomed: the key remounts the area with it.
 		<PinchZoomArea className="h-full" key={path}>
-			<div className="h-full min-h-0" data-viewer-kind={kind}>
+			<div className="h-full min-h-0" data-viewer-kind={kind} key={revision}>
 				{views[kind]}
 			</div>
 		</PinchZoomArea>
@@ -110,7 +112,14 @@ export function FileViewer({
 			{draft || editor ? (
 				<div className="flex h-full min-h-0 flex-col">
 					<div className="flex shrink-0 flex-col gap-2 px-3 pt-2" data-plugin-fallback="">
-						{draft && <PluginDraftNotice draft={draft} path={path} tabId={tabId} />}
+						{draft && (
+							<PluginDraftNotice
+								draft={draft}
+								onSaved={() => setRevision(n => n + 1)}
+								path={path}
+								tabId={tabId}
+							/>
+						)}
 						{editor && <PluginEditorChoice contribution={editor} path={path} />}
 					</div>
 					<div className="min-h-0 flex-1">{view}</div>

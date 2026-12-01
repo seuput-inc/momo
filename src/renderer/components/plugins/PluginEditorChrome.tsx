@@ -7,7 +7,13 @@ import { Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { PluginUiContribution } from "../../../shared/plugin-ui";
 import { useT } from "../../lib/i18n";
-import { type PluginEditorDraft, pluginDraftKey, savePluginDraft, usePluginUiStore } from "../../stores/plugin-ui";
+import {
+	type PluginEditorDraft,
+	pluginDraftKey,
+	savePluginDraft,
+	settlePluginDraft,
+	usePluginUiStore,
+} from "../../stores/plugin-ui";
 import { toastError } from "../../stores/toast";
 import { Banner, Button } from "../common";
 
@@ -15,10 +21,13 @@ export function PluginDraftNotice({
 	draft,
 	path,
 	tabId,
+	onSaved,
 }: {
 	draft: PluginEditorDraft;
 	path: string;
 	tabId: string | undefined;
+	/** The text is on disk: the view under the notice reads the file again. */
+	onSaved: () => void;
 }) {
 	const t = useT();
 	const [saving, setSaving] = useState(false);
@@ -29,8 +38,9 @@ export function PluginDraftNotice({
 		const result = await savePluginDraft(path, tabId, draft, force);
 		setSaving(false);
 		if (result.ok) {
-			usePluginUiStore.getState().setDraft(key, null);
+			settlePluginDraft(key, draft, result.mtimeMs);
 			setConflict(false);
+			onSaved();
 		} else if (result.conflict) setConflict(true);
 		else toastError({ title: t("fileViewer.saveFailed"), error: result.error });
 	};

@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
+		/>
+		<meta name="referrer" content="no-referrer" />
+		<!--
+			The plugin editor's frame (src/shared/plugin-ui.ts `PLUGIN_FRAME_URL`). The desktop shell and the paired page's
+			server answer this file alone with the frame's policy as a header (`sandbox allow-scripts` with it), so its
+			document never inherits Momo's `script-src 'self'` the way an `about:srcdoc` frame does. The approved page
+			comes from the parent window only, once, and is written in place: its inline scripts then run in this opaque
+			origin under the same policy. A copy loaded anywhere but a sandboxed child frame writes nothing.
+		-->
+		<script>
+			(function () {
+				if (window.origin !== "null" || window.parent === window) return;
+				function take(event) {
+					var data = event.data;
+					if (event.source !== window.parent || !data || data.tag !== "momo-plugin-ui" || data.v !== 1) return;
+					if (data.type !== "page" || typeof data.html !== "string") return;
+					window.removeEventListener("message", take);
+					document.open();
+					document.write(data.html);
+					document.close();
+				}
+				window.addEventListener("message", take);
+			})();
+		</script>
+	</head>
+	<body></body>
+</html>

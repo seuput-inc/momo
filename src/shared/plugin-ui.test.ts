@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
 	matchesPluginPattern,
@@ -5,6 +6,7 @@ import {
 	PLUGIN_FRAME_SANDBOX,
 	PLUGIN_FRAME_TAG,
 	PLUGIN_FRAME_TEXT_MAX,
+	PLUGIN_FRAME_URL,
 	type PluginUiContribution,
 	parsePluginFrameMessage,
 	pluginEditorFor,
@@ -65,6 +67,15 @@ describe("the editor frame", () => {
 		expect(PLUGIN_FRAME_CSP).not.toContain('"');
 		// Scripts only: no same origin, top navigation, popups, forms or modals.
 		expect(PLUGIN_FRAME_SANDBOX).toBe("allow-scripts");
+	});
+
+	it("is its own file, carrying the same policy, that writes a page only from its parent in an opaque origin", () => {
+		expect(PLUGIN_FRAME_URL).toBe("/plugin-frame.html");
+		const file = readFileSync(new URL(`../renderer/public${PLUGIN_FRAME_URL}`, import.meta.url), "utf8");
+		expect(file).toContain(`content="${PLUGIN_FRAME_CSP}"`);
+		expect(file).toContain(`if (window.origin !== "null" || window.parent === window) return;`);
+		expect(file).toContain("event.source !== window.parent");
+		expect(file).toContain(`data.type !== "page"`);
 	});
 
 	it("takes only the protocol's messages, edited text up to the cap", () => {

@@ -32,6 +32,13 @@ const STATIC_FILES: [&str; 5] = [
     "/favicon.ico",
     "/apple-touch-icon.png",
 ];
+/// The plugin editor's frame (`src/renderer/public/plugin-frame.html`, `PLUGIN_FRAME_URL` in `src/shared/plugin-ui.ts`):
+/// served with `PLUGIN_FRAME_POLICY` as its header, not the page's policy, and framed by this origin only.
+pub const PLUGIN_FRAME_ROUTE: &str = "/plugin-frame.html";
+/// The editor frame's policy as a header: `PLUGIN_FRAME_CSP` (`src/shared/plugin-ui.ts`) and a sandbox of scripts
+/// alone, so the document is an opaque origin however it is opened. A header, unlike the `about:srcdoc` frame's
+/// `<meta>`, is not intersected with the page's `script-src 'self'`, so the plugin's inline scripts run.
+pub const PLUGIN_FRAME_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
 /// Pages of the single-page app: both are `web.html`.
 pub const PAGE_ROUTES: [&str; 2] = ["/", "/pair"];
 pub const PAGE_FILE: &str = "web.html";
@@ -50,6 +57,7 @@ pub fn is_page(pathname: &str) -> bool {
 
 pub fn is_allowed(pathname: &str) -> bool {
     is_page(pathname)
+        || pathname == PLUGIN_FRAME_ROUTE
         || STATIC_FILES.contains(&pathname)
         || STATIC_DIRS.iter().any(|dir| pathname.starts_with(dir))
 }
@@ -206,10 +214,19 @@ mod tests {
             "/assets/a.js",
             "/icons/x.png",
             "/favicon.ico",
+            "/plugin-frame.html",
         ] {
             assert!(is_allowed(ok), "{ok}");
         }
-        for no in ["/secret.txt", "/assets", "/api/x", "/Sw.js", "/pair/"] {
+        for no in [
+            "/secret.txt",
+            "/assets",
+            "/api/x",
+            "/Sw.js",
+            "/pair/",
+            "/web.html",
+            "/plugin-frame.htm",
+        ] {
             assert!(!is_allowed(no), "{no}");
         }
         for bad in [
@@ -224,6 +241,18 @@ mod tests {
             assert!(is_bad_path(bad), "{bad}");
         }
         assert!(!is_bad_path("/assets/a..b.js") && !is_bad_path("/assets/a%20b.js"));
+    }
+
+    #[test]
+    fn the_frame_policy_is_the_renderers_with_a_scripts_only_sandbox() {
+        let shared = include_str!("../../../../../../src/shared/plugin-ui.ts");
+        let csp = PLUGIN_FRAME_POLICY
+            .strip_suffix("; sandbox allow-scripts")
+            .unwrap();
+        assert!(
+            shared.contains(&format!("export const PLUGIN_FRAME_CSP =\n\t\"{csp}\";")),
+            "PLUGIN_FRAME_CSP in src/shared/plugin-ui.ts must equal the policy the server sends"
+        );
     }
 
     #[test]

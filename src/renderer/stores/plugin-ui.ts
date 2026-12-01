@@ -140,6 +140,17 @@ export function isApproved(contributions: readonly PluginUiContribution[], ref: 
 	return contributions.some(c => c.state === "approved" && pluginUiKey(c) === key);
 }
 
+/**
+ * After `saved` was written (the file now at `mtimeMs`): the draft goes, unless a newer edit replaced it while the write
+ * was in flight; that one stays unsaved, against the new modification time.
+ */
+export function settlePluginDraft(key: string, saved: PluginEditorDraft, mtimeMs: number): void {
+	const store = usePluginUiStore.getState();
+	const latest = store.drafts[key];
+	if (!latest) return;
+	store.setDraft(key, latest.text === saved.text ? null : { ...latest, mtimeMs });
+}
+
 export type DraftSave = { ok: true; mtimeMs: number } | { ok: false; conflict: boolean; error: unknown };
 
 /** Writes a draft through the confined `fs.mutate` write, against the modification time it was read at. */

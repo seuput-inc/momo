@@ -14,6 +14,7 @@ import {
 	PLUGIN_FRAME_CSP,
 	PLUGIN_FRAME_RATE,
 	PLUGIN_FRAME_TAG,
+	PLUGIN_FRAME_URL,
 	type PluginUiContribution,
 } from "../../../shared/plugin-ui";
 import { I18nProvider } from "../../lib/i18n";
@@ -239,7 +240,16 @@ describe("a plugin editor in the Files viewer", () => {
 			},
 			system: { openPath: vi.fn(async () => ({ ok: true })) },
 		};
-		return { getPluginUi, readPluginUiSurface, mutate };
+		return { getPluginUi, readPluginUiSurface, mutate, read };
+	}
+
+	/** The frame element's load event, as the browser fires it (React listens on the element itself). */
+	function frameLoad(frame: TestElement): Promise<void> {
+		const event = new Event("load");
+		Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
+		return act(async () => {
+			frame.dispatchEvent(event);
+		});
 	}
 
 	function frameMessage(source: unknown, data: unknown, timeStamp = 5000): Promise<void> {
@@ -259,16 +269,25 @@ describe("a plugin editor in the Files viewer", () => {
 		const frame = container?.querySelector("iframe[data-plugin-frame]");
 		if (!frame) throw new Error("no plugin frame");
 		expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-		// React writes `srcdoc`; linkedom keeps the prop's spelling.
-		const doc = frame.getAttribute("srcdoc") ?? frame.getAttribute("srcDoc") ?? "";
-		expect(doc.indexOf(PLUGIN_FRAME_CSP)).toBeGreaterThan(0);
-		expect(doc.indexOf(PLUGIN_FRAME_CSP)).toBeLessThan(doc.indexOf("<script>"));
-		const posted: unknown[] = [];
-		const frameWindow = { postMessage: (message: unknown) => posted.push(message) };
+		// Its own document, served with the frame's policy as a header: never an `about:srcdoc` frame, which would
+		// inherit the page's `script-src 'self'` (plugin-frame-csp.test.ts runs it in real browsers).
+		expect(frame.getAttribute("src")).toBe(PLUGIN_FRAME_URL);
+		expect(frame.getAttribute("srcdoc") ?? frame.getAttribute("srcDoc")).toBeNull();
+		const posted: { type?: string; html?: string }[] = [];
+		const frameWindow = { postMessage: (message: { type?: string }) => posted.push(message) };
 		Object.defineProperty(frame, "contentWindow", { value: frameWindow, configurable: true });
 
+		// The frame's document loads and takes the page, policy first.
+		await frameLoad(frame);
+		expect(posted.map(message => message.type)).toEqual(["page"]);
+		const doc = posted[0]?.html ?? "";
+		expect(doc.indexOf(PLUGIN_FRAME_CSP)).toBeGreaterThan(0);
+		expect(doc.indexOf(PLUGIN_FRAME_CSP)).toBeLessThan(doc.indexOf("<script>"));
+		// The page written in place loads: the file follows, and again at each `ready`.
+		await frameLoad(frame);
 		await frameMessage(frameWindow, { tag: PLUGIN_FRAME_TAG, v: 1, type: "ready" });
-		expect(posted).toEqual([
+		expect(posted.slice(1)).toEqual([
+			expect.objectContaining({ type: "init", name: "sales.csvx", text, readOnly: false, theme: "dark" }),
 			expect.objectContaining({ type: "init", name: "sales.csvx", text, readOnly: false, theme: "dark" }),
 		]);
 		// Another window's message, an unknown type and a message past the rate are dropped.
@@ -282,6 +301,34 @@ describe("a plugin editor in the Files viewer", () => {
 		expect(usePluginUiStore.getState().drafts[pluginDraftKey(undefined, "data/sales.csvx")]?.text).toBe(
 			`flood ${PLUGIN_FRAME_RATE - 1}`,
 		);
+
+		// Any later load is the frame navigating itself away: it is closed.
+		await frameLoad(frame);
+		expect(container?.querySelector("iframe")).toBeNull();
+		expect(document.body.textContent).toContain("The plugin editor tried to leave its page");
+	});
+
+	it("keeps an edit that came while Save was writing, against the new modification time", async () => {
+		const rpc = install(() => [contribution()]);
+		const write = Promise.withResolvers<{ ok: true; mtimeMs: number }>();
+		rpc.mutate.mockImplementationOnce(() => write.promise);
+		await mount(<FileViewer onInfo={() => {}} path="data/sales.csvx" tabId={undefined} />);
+		await flush(6);
+		const frame = container?.querySelector("iframe[data-plugin-frame]");
+		if (!frame) throw new Error("no plugin frame");
+		const frameWindow = { postMessage: () => {} };
+		Object.defineProperty(frame, "contentWindow", { value: frameWindow, configurable: true });
+		const key = pluginDraftKey(undefined, "data/sales.csvx");
+		await frameMessage(frameWindow, { tag: PLUGIN_FRAME_TAG, v: 1, type: "edit", text: "first" });
+		await click(button("Save"));
+		await frameMessage(frameWindow, { tag: PLUGIN_FRAME_TAG, v: 1, type: "edit", text: "second" }, 6000);
+		await act(async () => write.resolve({ ok: true, mtimeMs: 2000 }));
+		await flush();
+		expect(rpc.mutate).toHaveBeenCalledWith(
+			{ op: "write", path: "data/sales.csvx", content: "first", expectedMtimeMs: 1000 },
+			undefined,
+		);
+		expect(usePluginUiStore.getState().drafts[key]).toEqual({ text: "second", mtimeMs: 2000, title: "CSVX editor" });
 	});
 
 	for (const [why, after] of [
@@ -309,6 +356,7 @@ describe("a plugin editor in the Files viewer", () => {
 			expect(container?.querySelector("[data-plugin-draft]")?.textContent).toContain(
 				"Unsaved changes from CSVX editor are kept.",
 			);
+			const reads = rpc.read.mock.calls.length;
 			await click(button("Save"));
 			await flush();
 			expect(rpc.mutate).toHaveBeenCalledWith(
@@ -316,6 +364,9 @@ describe("a plugin editor in the Files viewer", () => {
 				undefined,
 			);
 			expect(container?.querySelector("[data-plugin-draft]")).toBeNull();
+			// Momo's view under the notice reads the saved file again.
+			await until(() => rpc.read.mock.calls.length > reads);
+			expect(rpc.read.mock.calls.length).toBeGreaterThan(reads);
 		});
 	}
 
@@ -340,9 +391,9 @@ describe("a plugin editor in the Files viewer", () => {
 			code: "not_approved",
 		} as never);
 		listing[0] = contribution({ state: "held" });
-		usePluginUiStore.getState().setBuiltIn("data/sales.csvx", true);
+		await act(async () => usePluginUiStore.getState().setBuiltIn("data/sales.csvx", true));
 		await flush();
-		usePluginUiStore.getState().setBuiltIn("data/sales.csvx", false);
+		await act(async () => usePluginUiStore.getState().setBuiltIn("data/sales.csvx", false));
 		await flush(8);
 		expect(rpc.getPluginUi.mock.calls.length).toBeGreaterThan(1);
 		expect(container?.querySelector("iframe")).toBeNull();

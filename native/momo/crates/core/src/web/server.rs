@@ -1184,9 +1184,11 @@ impl Edge {
         })
     }
 
-    /// The `Content-Security-Policy` of a page: this origin only, `connect-src` naming the WebSocket address.
+    /// The `Content-Security-Policy` of a page: this origin only, `connect-src` naming the WebSocket address and
+    /// `frame-src` the plugin editor's frame alone.
     fn csp(policy: &Policy) -> String {
-        let socket = auth::origin_of(policy).replacen("http", "ws", 1);
+        let origin = auth::origin_of(policy);
+        let socket = origin.replacen("http", "ws", 1);
         [
             "default-src 'self'".to_owned(),
             "script-src 'self'".to_owned(),
@@ -1196,6 +1198,7 @@ impl Edge {
             "media-src 'self' blob:".to_owned(),
             format!("connect-src 'self' {socket}"),
             "worker-src 'self' blob:".to_owned(),
+            format!("frame-src {origin}{}", assets::PLUGIN_FRAME_ROUTE),
             "manifest-src 'self'".to_owned(),
             "base-uri 'none'".to_owned(),
             "form-action 'self'".to_owned(),
@@ -1272,12 +1275,15 @@ impl Edge {
         let Some((content_type, packed, size, plain)) = loaded else {
             return Err(fail(404, "not found"));
         };
+        let frame = pathname == assets::PLUGIN_FRAME_ROUTE;
         let mut headers = vec![
             ("content-type", content_type.to_owned()),
             (
                 "cache-control",
                 if pathname.starts_with("/assets/") {
                     "public, max-age=31536000, immutable"
+                } else if frame {
+                    "no-store"
                 } else {
                     "no-cache"
                 }
@@ -1291,6 +1297,15 @@ impl Edge {
         ];
         if page {
             headers.push(("content-security-policy", Self::csp(policy)));
+        }
+        // The plugin editor's frame: its own policy, never the page's, and framed by the page alone (every other file
+        // refuses to be framed at all).
+        if frame {
+            headers.retain(|(name, _)| *name != "x-frame-options");
+            headers.push((
+                "content-security-policy",
+                format!("{}; frame-ancestors 'self'", assets::PLUGIN_FRAME_POLICY),
+            ));
         }
         if pathname == "/sw.js" {
             headers.push(("service-worker-allowed", "/".to_owned()));
