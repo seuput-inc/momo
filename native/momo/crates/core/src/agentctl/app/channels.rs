@@ -377,6 +377,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("updater:status", Risk::Never(PUSH)),
     ("bridge-health:changed", Risk::Never(PUSH)),
     ("disk-full:state", Risk::Never(PUSH)),
+    ("fs:changed", Risk::Never(PUSH)),
     ("remote:state", Risk::Never(PUSH)),
     ("remote:tailnet", Risk::Never(PUSH)),
     ("worktree-lifecycle:prompts", Risk::Never(PUSH)),
