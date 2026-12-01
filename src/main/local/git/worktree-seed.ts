@@ -104,11 +104,11 @@ export async function setupQuestionsSettled(): Promise<void> {
  * Resolves once the question `worktree`'s setup script waits on is answered and, after an Allow, its run there ended
  * (ran, failed or refused), including any question that run opened about content changed meanwhile; at once when it
  * waits on none. A restore waits on it before it puts its archive back (`restoreSavedWorktree`), so the archived files
- * go over what the script made and are never lost to it. `except`: the question whose Allow is asking again.
+ * go over what the script made and are never lost to it.
  */
-export function setupDecided(worktree: string, except?: string): Promise<void> {
-	for (const [key, open] of asking) {
-		const waiting = key === except ? undefined : open.worktrees.get(worktree);
+export function setupDecided(worktree: string): Promise<void> {
+	for (const open of asking.values()) {
+		const waiting = open.worktrees.get(worktree);
 		if (waiting) return waiting.decided.promise;
 	}
 	return Promise.resolve();
@@ -218,42 +218,49 @@ function askSetupApproval(
 		return;
 	}
 	const worktrees = new Map([[where.worktree, waiting()]]);
-	const settled = (async () => {
-		const ask = askOnHost;
-		if (!ask) return;
-		const allowed = await ask({ script, repo: where.primary, worktree: where.worktree, text }).catch(() => false);
-		if (!allowed) return;
+	const entry = { worktrees, settled: Promise.resolve() };
+	// Listed before the body starts and taken off in its own `finally`, before its promise settles: a worktree arriving
+	// later never joins a question whose runs are over (the cross-review of 2820b8d, follow-up 3).
+	asking.set(key, entry);
+	entry.settled = (async () => {
 		try {
-			await approveSetupHook(where.primary, sha256);
-		} catch (error) {
-			// The yes could not be recorded (a full or read-only disk): nothing runs, and each worktree that waited is
-			// told so on the host instead of hearing nothing (the re-review of 1 Dec 2026, defect 19).
-			const why = error instanceof Error ? error.message : String(error);
-			for (const worktree of worktrees.values()) tellOnHost?.(worktree.worktree, null, why);
-			return;
-		}
-		for (const worktree of worktrees.values()) {
+			const ask = askOnHost;
+			if (!ask) return;
+			const allowed = await ask({ script, repo: where.primary, worktree: where.worktree, text }).catch(() => false);
+			if (!allowed) return;
 			try {
-				// Exactly the content the dialog showed (blocker 2), never what the file holds by now.
-				const report = await runWorktreeHook("setup", { ...worktree, approved: sha256 });
-				// Held again (the script changed since it was read): its new question is the news, not a failure, and
-				// this worktree is decided only with that question's answer and run (the delta review's B1). Resolving
-				// with that promise locks this one to it, so the resolves below cannot end the wait early.
-				if (report?.held === "ask") worktree.decided.resolve(setupDecided(worktree.worktree, key));
-				else if (!report?.held) tellOnHost?.(worktree.worktree, report);
+				await approveSetupHook(where.primary, sha256);
 			} catch (error) {
-				tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
-			} finally {
-				worktree.decided.resolve();
+				// The yes could not be recorded (a full or read-only disk): nothing runs, and each worktree that waited is
+				// told so on the host instead of hearing nothing (the re-review of 1 Dec 2026, defect 19).
+				const why = error instanceof Error ? error.message : String(error);
+				for (const worktree of worktrees.values()) tellOnHost?.(worktree.worktree, null, why);
+				return;
 			}
-		}
-	})()
-		.catch(() => undefined)
-		.finally(() => {
+			for (const worktree of worktrees.values()) {
+				try {
+					// Exactly the content the dialog showed (blocker 2), never what the file holds by now.
+					const report = await runWorktreeHook("setup", { ...worktree, approved: sha256 });
+					// Held again (the script changed since it was read): its new question is the news, not a failure, and
+					// this worktree is decided only with that question's answer and run (the delta review's B1). It leaves
+					// this question first, so a later look for its wait never finds this one again: resolving with the new
+					// question's promise locks this one to it, and that one to this one would be a cycle that never
+					// settles (the cross-review of 2820b8d, blocker 2).
+					if (report?.held === "ask") {
+						worktrees.delete(worktree.worktree);
+						worktree.decided.resolve(setupDecided(worktree.worktree));
+					} else if (!report?.held) tellOnHost?.(worktree.worktree, report);
+				} catch (error) {
+					tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
+				} finally {
+					worktree.decided.resolve();
+				}
+			}
+		} finally {
+			if (asking.get(key) === entry) asking.delete(key);
 			for (const worktree of worktrees.values()) worktree.decided.resolve();
-			if (asking.get(key)?.settled === settled) asking.delete(key);
-		});
-	asking.set(key, { worktrees, settled });
+		}
+	})().catch(() => undefined);
 }
 
 /** Whether the repository has a script for `hook` (the worktree's own or the main checkout's); runs nothing. */

@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError, CoreProcess } from "../core/process";
 import { coreGit } from "../local/git/exec";
 import { gitSync } from "../local/git/test-repos";
-import { setSetupApproval, setupQuestionsSettled, WORKTREE_HOOK_SCRIPTS } from "../local/git/worktree-seed";
+import {
+	prepareWorktree,
+	setSetupApproval,
+	setupQuestionsSettled,
+	WORKTREE_HOOK_SCRIPTS,
+} from "../local/git/worktree-seed";
 import { DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS } from "./care";
 import { DAY_MS, diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 import { listSavedWorktrees, restoreSavedWorktree } from "./saved-worktrees";
@@ -332,6 +337,159 @@ describe("disk care", () => {
 			const again = await restoreSavedWorktree(record.id, w.saved);
 			expect(again).toMatchObject({ path: dir, archive: { restored: 1, skipped: 0 } });
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+		},
+		SLOW,
+	);
+
+	it(
+		"refuses a checkout at the path someone worked in, touching nothing, and finishes one the restore left untouched",
+		async () => {
+			// The cross-review of 2820b8d, blocker 1: a linked worktree on the saved branch and HEAD was taken up whatever
+			// it held. The restore wiped its staged index, skipped the saved work, wrote the archive over the person's
+			// edited `credentials.json` (a tracked secret, archived to overwrite) and dropped the record and archive.
+			await write(w.repo, "credentials.json", "CRED=committed\n");
+			gitSync(w.repo, "add", "credentials.json");
+			gitSync(w.repo, "commit", "-q", "-m", "credentials");
+			const dir = await w.worktree("restore-worked-in");
+			const branch = "omp/agent/restore-worked-in";
+			await write(dir, "README.md", "saved-readme-edit\n");
+			await write(dir, "saved-new.txt", "saved-untracked\n");
+			await write(dir, "credentials.json", "CRED=saved-version\n");
+			await write(dir, ".env", "TOKEN=saved-env\n");
+			await w.care().run("user");
+			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			expect(record).toMatchObject({ path: dir, archivedFiles: 2 });
+			if (!record) return;
+			expect(record.savedBranch).toMatch(/^momo\/saved\//);
+			const archive = path.join(w.saved.dir, "saved", record.id);
+			const restore = () =>
+				restoreSavedWorktree(record.id, w.saved).then(
+					() => "restored",
+					(error: { code?: string }) => error.code,
+				);
+			const untouched = async () => {
+				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record.id]);
+				expect(await fs.readFile(path.join(archive, "files", "credentials.json"), "utf8")).toBe(
+					"CRED=saved-version\n",
+				);
+				expect(await exists(path.join(dir, "saved-new.txt"))).toBe(false);
+				expect(await exists(path.join(dir, ".env"))).toBe(false);
+				expect(await exists(path.join(dir, "credentials.json.momo-before-restore"))).toBe(false);
+			};
+
+			// Recreated at the path on the same branch and HEAD: a staged edit, an edited secret, a file of their own.
+			gitSync(w.repo, "worktree", "add", "-q", dir, branch);
+			await write(dir, "README.md", "my-new-readme\n");
+			gitSync(dir, "add", "README.md");
+			await write(dir, "credentials.json", "CRED=my-new-production-key\n");
+			await write(dir, "user-notes.txt", "mine\n");
+			expect(await restore()).toBe("path_exists");
+			expect(gitSync(dir, "diff", "--cached", "--name-only")).toBe("README.md");
+			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("my-new-readme\n");
+			expect(await fs.readFile(path.join(dir, "credentials.json"), "utf8")).toBe("CRED=my-new-production-key\n");
+			expect(await fs.readFile(path.join(dir, "user-notes.txt"), "utf8")).toBe("mine\n");
+			await untouched();
+			gitSync(w.repo, "worktree", "remove", "--force", dir);
+
+			// Detached at the saved HEAD while the branch is free (the restore would have put it on the branch), dirty.
+			gitSync(w.repo, "worktree", "add", "-q", "--detach", dir, record.head);
+			await write(dir, "mine.txt", "kept\n");
+			expect(await restore()).toBe("path_exists");
+			expect(await fs.readFile(path.join(dir, "mine.txt"), "utf8")).toBe("kept\n");
+			await untouched();
+			gitSync(w.repo, "worktree", "remove", "--force", dir);
+
+			// What a quit while the setup question waited leaves: the restore's checkout with the saved work, untouched.
+			await coreGit(
+				"disk.restoreCheckout",
+				{
+					path: record.path,
+					repo: record.repo,
+					branch: record.branch,
+					head: record.head,
+					savedBranch: record.savedBranch,
+					staged: record.staged ?? null,
+				},
+				6,
+			);
+			expect(await fs.readFile(path.join(dir, "saved-new.txt"), "utf8")).toBe("saved-untracked\n");
+			const again = await restoreSavedWorktree(record.id, w.saved);
+			expect(again).toMatchObject({ path: dir, branch, archive: { restored: 2, skipped: 0 } });
+			expect(await fs.readFile(path.join(dir, "README.md"), "utf8")).toBe("saved-readme-edit\n");
+			expect(await fs.readFile(path.join(dir, "saved-new.txt"), "utf8")).toBe("saved-untracked\n");
+			expect(await fs.readFile(path.join(dir, "credentials.json"), "utf8")).toBe("CRED=saved-version\n");
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=saved-env\n");
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+			expect(await exists(archive)).toBe(false);
+		},
+		SLOW,
+	);
+
+	it.each([
+		["Allow", true],
+		["Don't allow", false],
+	])(
+		"finishes a restore whose question chains A → B → C while A's Allow still runs another worktree (%s on C)",
+		async (_answer, allowLast) => {
+			// The cross-review of 2820b8d, blocker 2: A's Allow handed the restored worktree to question B and moved on to a
+			// second worktree that waited on A; B's Allow then found the restored worktree still listed under A and tied
+			// the two waits to each other, so the restore never ended.
+			const dir = await w.worktree("restore-chain");
+			await write(dir, ".env", "TOKEN=only-here\n");
+			await w.care(Date.now()).run("user");
+			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
+			const win = process.platform === "win32";
+			const hook = (value: string, slow = false) =>
+				win
+					? `${slow ? "@ping -n 3 127.0.0.1 > nul\r\n" : ""}@echo TOKEN=${value}> .env\r\n`
+					: `${slow ? "sleep 2\n" : ""}printf 'TOKEN=${value}\\n' > .env\n`;
+			// A takes a while to run, so B is answered (and C asked) while A's Allow still runs it in the other worktree.
+			const scriptA = hook("first-default", true);
+			await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, scriptA);
+			const other = await w.worktree("restore-chain-other");
+			await write(other, WORKTREE_HOOK_SCRIPTS.setup, scriptA);
+			const asked: string[] = [];
+			setSetupApproval({
+				file: path.join(w.root, "approvals.json"),
+				askOnHost: async question => {
+					asked.push(question.text);
+					if (asked.length === 1) {
+						// The other worktree's setup waits on the same question A.
+						expect((await prepareWorktree(w.repo, other)).setup?.held).toBe("ask");
+						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("second-default"));
+						return true;
+					}
+					if (asked.length === 2) {
+						await new Promise(resolve => setTimeout(resolve, 300));
+						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("third-default"));
+						return true;
+					}
+					return allowLast;
+				},
+			});
+			let outcome: string;
+			try {
+				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved).then(() => "restored");
+				await vi.waitFor(() => expect(asked.length).toBe(3), { timeout: 20_000, interval: 50 });
+				await setupQuestionsSettled();
+				outcome = await Promise.race([
+					restoring,
+					new Promise<string>(resolve => setTimeout(() => resolve("still waiting"), 15_000)),
+				]);
+			} finally {
+				setSetupApproval({ file: null, askOnHost: null });
+			}
+			expect(outcome).toBe("restored");
+			expect(asked).toEqual([scriptA, hook("second-default"), hook("third-default")]);
+			expect(await fs.readFile(path.join(other, ".env"), "utf8")).toMatch(/^TOKEN=first-default\r?\n$/);
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+			if (allowLast)
+				expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe(
+					"TOKEN=third-default",
+				);
+			else expect(await exists(path.join(dir, ".env.momo-before-restore"))).toBe(false);
 			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 		},
 		SLOW,
