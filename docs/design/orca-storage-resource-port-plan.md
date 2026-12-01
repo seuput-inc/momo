@@ -252,8 +252,10 @@ removal, `.omp/rules/native-rust.md`).
   worker's precache excludes lazy chunks already; bump its cache version if a cached static asset changes.
 - **macOS permissions.** Walking a worktree under Desktop, Documents or Downloads can raise a TCC prompt; scan only
   known worktree roots, read `permission-denied` as a status, and reuse the shell's folder-prompt watcher
-  (`folder_prompts.rs`) so one denied folder never prompts in a loop. `lsof` for process folders stays bounded (30 s,
-  64 MiB).
+  (`folder_prompts.rs`) so one denied folder never prompts in a loop. Process folders come from the kernel
+  (`proc_listallpids`, `PROC_PIDVNODEPATHINFO`), not `lsof`: without a UTF-8 locale (an app started from Finder)
+  `lsof` wrote a Korean or emoji folder name as `\xNN` escapes, so "a process is inside" missed such a workspace
+  (fixed 1 Dec 2026, `disk::facts` test).
 - **Windows permissions.** Elevated or other users' processes are unreadable (406 of 624 readable in the measurement):
   never a target, shown as "other". Process folders cannot be read on Windows, so every rule that needs "no process
   inside" keeps the worktree there (today's rule), unless a session tag proves the process belongs to a closed session.

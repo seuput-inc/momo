@@ -51,7 +51,7 @@ export interface WorktreeFiles {
  */
 const FILES_ROUNDS = 3;
 const ACTIVITY_ROUNDS = 3;
-/** `lsof` over every process. */
+/** Every process's working folder, read from the kernel by the core. */
 const PROCESS_LIST_MS = 30_000;
 
 export function readWorktreeFiles(worktree: string): Promise<WorktreeFiles> {
@@ -95,7 +95,8 @@ export async function lastActivity(worktree: string, files: WorktreeFiles): Prom
 
 /**
  * The working folders of this user's running processes, as real paths; null when this platform cannot tell
- * (Windows), and every caller then keeps what it would have touched.
+ * (Windows, or a folder name that is not UTF-8), and every caller then keeps what it would have touched. The core
+ * reads them from the kernel, never through `lsof`, whose output depends on the locale (crates/core `disk::facts`).
  */
 export function processWorkingFolders(): Promise<string[] | null> {
 	// A core that cannot answer cannot tell either; a stopped lock step still hears of its stop.

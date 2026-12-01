@@ -584,6 +584,14 @@ pub fn started_ms(pid: u32) -> Option<u64> {
 /// `pid`'s working folder (`PROC_PIDVNODEPATHINFO`).
 #[cfg(target_os = "macos")]
 pub fn cwd(pid: u32) -> Option<String> {
+    cwd_bytes(pid).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `pid`'s working folder as the kernel holds its name (`PROC_PIDVNODEPATHINFO`): the file system's own bytes, whatever
+/// the locale (`lsof` writes a non-ASCII name as `\xNN` escapes without a UTF-8 one). None for a process this user may
+/// not read or one that is gone.
+#[cfg(target_os = "macos")]
+pub fn cwd_bytes(pid: u32) -> Option<Vec<u8>> {
     let info: libc::proc_vnodepathinfo = pid_info(pid, libc::PROC_PIDVNODEPATHINFO)?;
     let bytes: Vec<u8> = info
         .pvi_cdir
@@ -593,7 +601,32 @@ pub fn cwd(pid: u32) -> Option<String> {
         .map(|&unit| unit as u8)
         .take_while(|&byte| byte != 0)
         .collect();
-    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Every process id the kernel lists now (`proc_listallpids`); none when the list cannot be read.
+#[cfg(target_os = "macos")]
+pub fn pids() -> Option<Vec<u32>> {
+    // SAFETY: a null buffer only asks how many there are.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut room = usize::try_from(count).ok().filter(|&count| count > 0)? + 64;
+    loop {
+        let mut pids: Vec<libc::pid_t> = vec![0; room];
+        let bytes = libc::c_int::try_from(room * size_of::<libc::pid_t>()).ok()?;
+        // SAFETY: `pids` is valid for writes of `bytes` bytes, the most the call writes.
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        let listed = usize::try_from(listed).ok().filter(|&listed| listed > 0)?;
+        if listed < room {
+            pids.truncate(listed);
+            return Some(
+                pids.into_iter()
+                    .filter_map(|pid| u32::try_from(pid).ok())
+                    .collect(),
+            );
+        }
+        // Full: processes started meanwhile may be missing, so read again with more room.
+        room = room.checked_mul(2)?;
+    }
 }
 
 /// The TCP ports each of `pids` listens on, as `lsof` reads them (macOS has no other public way to a socket's port

@@ -13,7 +13,6 @@ use crate::fs::disk::{self, mtime_ms};
 use crate::fs::order::js_trim;
 use crate::git::read::{blocking, resolve};
 use crate::git::run::Git;
-use crate::run::{Exec, Opts, Runner};
 use crate::server::{Fault, Scope};
 
 /// git's output kept for a worktree's status and file lists.
@@ -428,59 +427,49 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
 }
 
 /// The working folders of this user's running processes; none where this platform cannot tell (Windows), and every
-/// caller then keeps what it would have touched. macOS: `lsof -d cwd` over every process, run with this process's
-/// environment, 30 s and 64 MiB at most; output with a failing exit is lsof complaining about processes it may not
-/// read, and the ones it lists are the ones that count. Linux: each `/proc/<pid>/cwd`.
+/// caller then keeps what it would have touched. Read from the kernel, never through a tool whose output depends on
+/// the locale: `lsof` without a UTF-8 locale (an app started from Finder) writes a folder named in Korean or with emoji
+/// as `\xNN` escapes, which match no workspace, so a process inside one went unseen. macOS: every process id
+/// (`proc_listallpids`) and its working folder (`PROC_PIDVNODEPATHINFO`); Linux: each `/proc/<pid>/cwd`. A process
+/// that is gone or not this user's has no folder to read and is passed over, as before. A folder whose name is not
+/// UTF-8 cannot be compared with a workspace's path: the whole answer is then none (cannot tell, keep).
 pub async fn process_folders(scope: &Scope) -> Result<Option<Vec<String>>, Fault> {
-    if cfg!(target_os = "macos") {
-        let runner = Runner {
-            bin: "lsof".into(),
-            args: Vec::new(),
-            env: std::env::vars().collect(),
-            timeout_ms: 30_000,
-            max_bytes: LIST_MAX_BYTES,
-        };
-        let exec = Exec::new(runner, scope.clone(), "lsof");
-        let output = match exec
-            .run("/", &["-a", "-d", "cwd", "-Fn", "-w"], Opts::default())
-            .await
-        {
-            Ok(output) => output,
-            Err(fault) if fault == Fault::cancelled() => return Err(fault),
-            Err(_) => return Ok(None),
-        };
-        if output.truncated || (output.code != 0 && output.stdout.is_empty()) {
-            return Ok(None);
+    super::tree::live(scope)?;
+    blocking(read_process_folders).await
+}
+
+#[cfg(target_os = "macos")]
+fn read_process_folders() -> Option<Vec<String>> {
+    let mut folders = Vec::new();
+    for pid in crate::sys::pids()? {
+        if let Some(bytes) = crate::sys::cwd_bytes(pid) {
+            folders.push(String::from_utf8(bytes).ok()?);
         }
-        return Ok(Some(
-            output
-                .text()
-                .split('\n')
-                .filter(|line| line.starts_with("n/"))
-                .map(|line| line[1..].to_owned())
-                .collect(),
-        ));
     }
-    if cfg!(target_os = "linux") {
-        return blocking(|| {
-            let mut folders = Vec::new();
-            for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                if !name
-                    .to_str()
-                    .is_some_and(|pid| pid.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    continue;
-                }
-                if let Ok(cwd) = std::fs::read_link(entry.path().join("cwd")) {
-                    folders.push(cwd.to_string_lossy().into_owned());
-                }
-            }
-            Some(folders)
-        })
-        .await;
+    Some(folders)
+}
+
+#[cfg(target_os = "linux")]
+fn read_process_folders() -> Option<Vec<String>> {
+    let mut folders = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .is_some_and(|pid| pid.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
+        if let Ok(cwd) = std::fs::read_link(entry.path().join("cwd")) {
+            folders.push(cwd.into_os_string().into_string().ok()?);
+        }
     }
-    Ok(None)
+    Some(folders)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn read_process_folders() -> Option<Vec<String>> {
+    None
 }
 
 #[cfg(test)]
