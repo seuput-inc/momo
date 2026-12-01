@@ -3,7 +3,8 @@
  *
  *   bun scripts/skill-packs.ts check [<name>] [--github-output]  pin vs newest eligible upstream (no files written)
  *   bun scripts/skill-packs.ts bump <name>    move <name>'s pin to its newest eligible upstream, resync, regenerate
- *                                             the notices and verify; exits 0 with nothing written when it is current
+ *                                             the notices and verify; exits 0 with nothing written when it is current,
+ *                                             and a failed step puts every file it wrote back (skill-pack-rollback.ts)
  *   bun scripts/skill-packs.ts version <name> the pinned version
  *
  * Eligible = the newest descendant of the pin touching the pack's upstream paths, taken as soon as it is public.
@@ -14,6 +15,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { z } from "zod";
+import { withRollback } from "./skill-pack-rollback";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const WINDOWS = process.platform === "win32";
@@ -30,6 +32,8 @@ interface Pack {
 	paths: string[];
 	/** Upstream JSON file whose `version` names the release at a commit. */
 	versionFile: string;
+	/** What its sync writes besides its folder and `THIRD_PARTY_NOTICES.txt` (its license copy, a generated module). */
+	writes: string[];
 }
 
 const PACKAGING_TESTS = ["src/main/packaging-config.test.ts", "src/renderer/lib/command-registry-coverage.test.ts"];
@@ -43,6 +47,7 @@ const FORMAL_TESTS = ["src/main/formal/pack-guard.test.ts", "src/main/formal/for
 const PACKS: Pack[] = [
 	{
 		name: "pstack",
+		writes: ["LICENSES/MIT-pstack.txt", "resources/gui-bridge/modes/pstack-text.ts"],
 		config: "resources/omp-builtin/pstack/pstack-config.json",
 		repo: "cursor/plugins",
 		paths: ["pstack"],
@@ -57,6 +62,7 @@ const PACKS: Pack[] = [
 	},
 	{
 		name: "ecc",
+		writes: ["LICENSES/MIT-ecc.txt"],
 		config: "resources/omp-builtin/ecc/ecc-config.json",
 		repo: "affaan-m/ECC",
 		paths: ["pi/core"],
@@ -66,6 +72,7 @@ const PACKS: Pack[] = [
 	},
 	{
 		name: "ponytail",
+		writes: ["LICENSES/MIT-ponytail.txt"],
 		config: "resources/omp-builtin/ponytail/ponytail-config.json",
 		repo: "DietrichGebert/ponytail",
 		paths: ["skills", "LICENSE", "package.json"],
@@ -80,6 +87,7 @@ const PACKS: Pack[] = [
 	},
 	{
 		name: "interfaces",
+		writes: ["LICENSES/MIT-interfaces.txt"],
 		config: "resources/omp-builtin/interfaces/interfaces-config.json",
 		repo: "jakubkrehel/skills",
 		paths: ["skills", "LICENSE", ".claude-plugin/plugin.json"],
@@ -94,6 +102,7 @@ const PACKS: Pack[] = [
 	},
 	{
 		name: "matt",
+		writes: ["LICENSES/MIT-matt.txt"],
 		config: "resources/omp-builtin/matt/matt-config.json",
 		repo: "mattpocock/skills",
 		paths: ["skills/engineering", "skills/productivity", "package.json", "LICENSE"],
@@ -199,13 +208,16 @@ function bump(pack: Pack): void {
 	if (!Bun.which("omp")) throw new Error(`${pack.name}'s stock tests need an installed omp`);
 	const status = packStatus(pack);
 	console.log(statusLine(status));
-	if (!status.eligible) return;
-	writePin(pack, status.eligible);
-	run("bun", ["run", pack.sync]);
-	run("bun", ["run", "gen:licenses"]);
-	run("bunx", ["vitest", "run", ...pack.tests]);
-	run("bun", ["run", "licenses:check"]);
-	console.log(`bumped ${pack.name} to ${status.eligible.version}`);
+	const eligible = status.eligible;
+	if (!eligible) return;
+	withRollback(ROOT, [path.dirname(pack.config), "THIRD_PARTY_NOTICES.txt", ...pack.writes], () => {
+		writePin(pack, eligible);
+		run("bun", ["run", pack.sync]);
+		run("bun", ["run", "gen:licenses"]);
+		run("bunx", ["vitest", "run", ...pack.tests]);
+		run("bun", ["run", "licenses:check"]);
+	});
+	console.log(`bumped ${pack.name} to ${eligible.version}`);
 }
 
 const [command, name] = process.argv.slice(2);
