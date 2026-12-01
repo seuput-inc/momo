@@ -69,18 +69,23 @@ async function answer(state: string, frames: unknown[] = []): Promise<void> {
 	await settle();
 }
 
-async function mount(tabId: string | undefined, onChange = vi.fn()): Promise<void> {
-	root = createRoot(document.body as unknown as Element);
+async function mount(
+	tabId: string | undefined,
+	onChange = vi.fn(),
+	{ text = NOTEBOOK, generation = 1 }: { text?: string; generation?: number } = {},
+): Promise<void> {
+	root ??= createRoot(document.body as unknown as Element);
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
 				<NotebookEditor
 					fallback={null}
+					generation={generation}
 					onChange={onChange}
 					onSave={() => {}}
 					path="nb/a.ipynb"
 					tabId={tabId}
-					text={NOTEBOOK}
+					text={text}
 				/>
 			</I18nProvider>,
 		),
@@ -137,6 +142,43 @@ describe("NotebookEditor", () => {
 		root = null;
 		await settle();
 		expect(calls.at(-1)).toEqual({ action: "stop", id: ID });
+	});
+
+	it("writes the notebook's text once for a poll's many frames", async () => {
+		const onChange = vi.fn();
+		await mount("tab-1", onChange);
+		await press("Run cell");
+		await answer("ready");
+		onChange.mockClear();
+		const frames = Array.from({ length: 200 }, (_, i) => ({
+			type: "stream",
+			run: 1,
+			content: { name: "stdout", text: `${i}\n` },
+		}));
+		await answer("ready", frames);
+		expect(onChange).toHaveBeenCalledTimes(1);
+		const saved = JSON.parse(onChange.mock.calls[0]?.[0] ?? "{}");
+		expect(saved.cells[0].outputs[0].text).toHaveLength(200);
+		expect(document.body.querySelector('[data-cell-output="text"]')?.textContent?.endsWith("199\n")).toBe(true);
+	});
+
+	it("takes the disk's version in place and keeps the kernel", async () => {
+		await mount("tab-1");
+		await press("Run cell");
+		await answer("ready");
+		await answer("ready", [{ type: "done", run: 1, status: "ok", execution_count: 1 }]);
+		const disk = JSON.stringify({
+			cells: [{ cell_type: "code", execution_count: null, metadata: {}, source: "print('disk')", outputs: [] }],
+			metadata: {},
+			nbformat: 4,
+			nbformat_minor: 4,
+		});
+		await mount("tab-1", vi.fn(), { text: disk, generation: 2 });
+		expect(document.body.querySelectorAll("[data-cell]")).toHaveLength(1);
+		await press("Run cell");
+		expect(calls.some(call => call.action === "stop")).toBe(false);
+		expect(calls.filter(call => call.action === "start")).toHaveLength(1);
+		expect(calls.filter(call => call.action === "execute").at(-1)).toMatchObject({ run: 2, code: "print('disk')" });
 	});
 
 	it("sends Interrupt to the kernel for the cell running", async () => {

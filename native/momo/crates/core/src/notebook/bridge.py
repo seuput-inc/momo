@@ -8,12 +8,17 @@ Protocol: one JSON object per line. Momo writes {"op": "execute", "run": n, "cod
 outlives Momo; when the kernel dies this process exits, and that exit is the one death signal.
 """
 
-import json
-import os
-import queue
 import sys
-import threading
-import time
+
+# `-c` puts the notebook's folder (the working directory) first on the path: a `json.py` or `queue.py` beside the
+# notebook would replace the modules below. The kernel itself still finds the folder's modules, as Jupyter's does.
+sys.path[:] = [entry for entry in sys.path if entry not in ("", ".")]
+
+import json  # noqa: E402
+import os  # noqa: E402
+import queue  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
 
 # Frames own the real stdout; anything else writing to fd 1 (imports, C code) lands on stderr.
 _frames = os.fdopen(os.dup(1), "wb", buffering=0)

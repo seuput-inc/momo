@@ -21,7 +21,12 @@ function fakeKernel(startResult: NotebookResult = { ok: true, id: ID, python: "/
 		waiting.shift()?.({ ok: true, state: state as never, python: "/usr/bin/python3", frames, next, lost: false });
 		await new Promise(resolve => setTimeout(resolve, 0));
 	};
-	return { calls, request, answer };
+	const fail = async (code: "failed" | "not_found") => {
+		while (waiting.length === 0) await new Promise(resolve => setTimeout(resolve, 0));
+		waiting.shift()?.({ ok: false, code, error: code });
+		await new Promise(resolve => setTimeout(resolve, 0));
+	};
+	return { calls, request, answer, fail };
 }
 
 function session(kernel: ReturnType<typeof fakeKernel>) {
@@ -105,11 +110,62 @@ describe("notebook kernel session", () => {
 		expect(events).toEqual(["done a null aborted"]);
 	});
 
-	it("says ipykernel is missing when the kernel reports it", async () => {
+	it("says ipykernel is missing when the kernel reports it, and frees the core's entry", async () => {
 		const kernel = fakeKernel();
 		const { s } = session(kernel);
 		s.run("a", "1");
 		await kernel.answer("missing");
 		expect(s.view).toMatchObject({ status: "missing", python: "/usr/bin/python3", running: null, queued: [] });
+		expect(kernel.calls.at(-1)).toEqual({ action: "stop", id: ID });
+	});
+
+	it("stops a kernel the core may still run when its polls keep failing, and ends the cell running", async () => {
+		const kernel = fakeKernel();
+		const { s, events } = session(kernel);
+		s.run("a", "while True: pass");
+		await kernel.answer("ready");
+		for (let i = 0; i < 5; i++) await kernel.fail("failed");
+		expect(kernel.calls.at(-1)).toEqual({ action: "stop", id: ID });
+		expect(s.view).toMatchObject({ status: "exited", running: null });
+		expect(events).toContain("done a null aborted");
+		// A run later starts a new kernel.
+		s.run("a", "1");
+		expect(kernel.calls.at(-1)).toEqual({ action: "start", path: "nb/a.ipynb" });
+	});
+
+	it("does not stop a kernel the core no longer has", async () => {
+		const kernel = fakeKernel();
+		const { s } = session(kernel);
+		s.run("a", "1");
+		await kernel.answer("ready");
+		await kernel.fail("not_found");
+		expect(kernel.calls.filter(call => call.action === "stop")).toEqual([]);
+		expect(s.view.status).toBe("exited");
+	});
+
+	it("stops a kernel whose start answered after the view closed", async () => {
+		let started: ((result: NotebookResult) => void) | undefined;
+		const calls: NotebookOperation[] = [];
+		const s = new NotebookKernelSession(
+			{
+				request: operation => {
+					calls.push(operation);
+					return operation.action === "start"
+						? new Promise(resolve => (started = resolve))
+						: Promise.resolve({ ok: true });
+				},
+				changed: () => {},
+				started: () => {},
+				output: () => {},
+				done: () => {},
+			},
+			"a.ipynb",
+		);
+		s.run("a", "1");
+		s.close();
+		started?.({ ok: true, id: ID });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(calls.at(-1)).toEqual({ action: "stop", id: ID });
+		expect(calls.some(call => call.action === "poll")).toBe(false);
 	});
 });

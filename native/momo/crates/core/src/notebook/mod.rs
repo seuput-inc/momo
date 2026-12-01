@@ -6,10 +6,13 @@
 //!
 //! The bridge speaks JSON lines: `{"op":"execute","run":n,"code":…}` and `{"op":"interrupt"}` in, `{"type":…}`
 //! frames out. The frames wait here until the view's next `notebook.poll` acknowledges them (a long poll, as the
-//! terminal's), bounded in count of bytes, so a cell that prints without end costs at most that. A stop closes the
-//! bridge's stdin, which shuts the kernel down, and kills the bridge if it is still there after `STOP_GRACE`; the
-//! kernel (ipykernel) leaves when its parent does. The bridge stays in the core's process group, so the core's end
-//! ends it too.
+//! terminal's), bounded in bytes, so a cell that prints without end costs at most that; one poll answers at most
+//! `POLL_MAX_BYTES` of them. A stop closes the bridge's stdin, which shuts the kernel down, and kills the bridge if it
+//! is still there after `STOP_GRACE`. The kernel (ipykernel, started by jupyter_client in a session of its own) polls
+//! its parent and leaves when the bridge is gone (`JPY_PARENT_PID`). The core's own end closes the bridge's stdin as
+//! a stop does, and its owner ends what is left of its process group (POSIX) or job (Windows), the bridge with it.
+//! Nothing of a kernel survives the app: a restart starts a new one on the next run; outputs already shown are in the
+//! notebook's text and saved with it.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,6 +38,8 @@ const MAX_FRAME_BYTES: usize = 64 << 20;
 const MAX_BUFFERED_BYTES: usize = 128 << 20;
 /// The longest a poll waits for a frame.
 const POLL_MAX_WAIT_MS: u64 = 1000;
+/// Frames one poll answers with at most (always at least one): the rest wait for the next.
+const POLL_MAX_BYTES: usize = 16 << 20;
 /// A cell's code at most.
 const MAX_CODE_BYTES: usize = 4 << 20;
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -499,6 +504,21 @@ pub fn stop_owner(owner: &str) -> usize {
     ids.len()
 }
 
+/// The frames waiting, oldest first, while they fit in `cap` bytes (the first always), and the `after` that
+/// acknowledges exactly them.
+fn answer_frames(inner: &Inner, cap: usize) -> (Vec<Value>, u64) {
+    let mut frames = Vec::new();
+    let mut bytes = 0usize;
+    for (seq, size, frame) in &inner.frames {
+        if !frames.is_empty() && bytes + size > cap {
+            return (frames, *seq);
+        }
+        bytes += size;
+        frames.push(frame.clone());
+    }
+    (frames, inner.next)
+}
+
 /// The frames from `after` on, waiting up to `waitMs` for one; frames before `after` were seen and go.
 async fn poll(params: KernelParams) -> Result<Value, Fault> {
     let shared = with_kernel(&params, |kernel| Ok(kernel.shared.clone()))?;
@@ -523,12 +543,7 @@ async fn poll(params: KernelParams) -> Result<Value, Fault> {
             let now = tokio::time::Instant::now();
             if !inner.frames.is_empty() || !live || now >= deadline || inner.lost {
                 let lost = std::mem::take(&mut inner.lost);
-                let frames: Vec<Value> = inner
-                    .frames
-                    .iter()
-                    .map(|(_, _, frame)| frame.clone())
-                    .collect();
-                let next = inner.next;
+                let (frames, next) = answer_frames(&inner, POLL_MAX_BYTES);
                 return Ok(json!({
                     "state": inner.state,
                     "python": inner.python,

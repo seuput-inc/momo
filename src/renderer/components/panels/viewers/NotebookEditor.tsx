@@ -4,7 +4,8 @@
  * the toolbar runs them all, interrupts the one running and restarts the kernel. Its outputs replace the cell's as
  * they arrive and are saved with the notebook through the editor's one save path (FileEditor's `FileEditorSaves`:
  * the Save button, ⌘S, autosave and the conflict rules). The kernel starts on the first run and stops when this view
- * goes (notebook-kernel.ts); a tab of a paired host has none.
+ * goes (notebook-kernel.ts); a tab of a paired host has none. A load of the disk's version (`generation`) replaces the
+ * cells and keeps the kernel, as Jupyter's "Revert" does: what the cells ran stays defined.
  */
 import { CirclePlay, Plus, RotateCcw, Square } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -35,14 +36,17 @@ export function NotebookEditor({
 	path,
 	tabId,
 	text,
+	generation,
 	onChange,
 	onSave,
 	fallback,
 }: {
 	path: string;
 	tabId: string | undefined;
-	/** The notebook as the editor holds it; read once, then this view's own edits and runs write it. */
+	/** The notebook as the editor holds it; read when `generation` changes, else this view's edits and runs write it. */
 	text: string;
+	/** Bumped when the editor's text was replaced from disk. */
+	generation: number;
 	onChange: (text: string) => void;
 	onSave: () => void;
 	/** What shows a file that is not a notebook (the plain text editor). */
@@ -56,6 +60,16 @@ export function NotebookEditor({
 	const [kernel, setKernel] = useState<KernelView>({ status: "off", running: null, queued: [], lost: false });
 	const [session, setSession] = useState<NotebookKernelSession | null>(null);
 
+	/** The draft's text waits for the end of this turn: a poll's many frames write the notebook's JSON once. */
+	const pending = useRef(false);
+	const alive = useRef(true);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
+
 	/** The one way the notebook changes: the view and the editor's draft follow. */
 	const change = (edit: (current: NotebookDoc) => NotebookDoc) => {
 		const current = docRef.current;
@@ -63,10 +77,25 @@ export function NotebookEditor({
 		const next = edit(current);
 		docRef.current = next;
 		setDoc(next);
-		onChangeRef.current(notebookText(next));
+		if (pending.current) return;
+		pending.current = true;
+		queueMicrotask(() => {
+			pending.current = false;
+			// A view replaced (the disk's version loaded) hands nothing to the editor that replaced it.
+			if (alive.current && docRef.current) onChangeRef.current(notebookText(docRef.current));
+		});
 	};
 	const changeRef = useRef(change);
 	changeRef.current = change;
+
+	const shownGeneration = useRef(generation);
+	useEffect(() => {
+		if (generation === shownGeneration.current) return;
+		shownGeneration.current = generation;
+		const next = readNotebookDoc(text);
+		docRef.current = next;
+		setDoc(next);
+	}, [generation, text]);
 
 	useEffect(() => {
 		if (!tabId) return;

@@ -128,6 +128,8 @@ export class NotebookKernelSession {
 			if (this.#closed || generation !== this.#generation) return;
 			if (!answer.ok) {
 				if (answer.code === "not_found" || ++failures >= MAX_POLL_FAILURES) {
+					// A kernel the core may still run (the polls failed, not the kernel) is not left behind.
+					if (answer.code !== "not_found") this.#release(id);
 					this.#abandon("exited", answer);
 					return;
 				}
@@ -141,6 +143,8 @@ export class NotebookKernelSession {
 			const state = answer.state ?? "starting";
 			if (state !== this.#view.status) {
 				if (state === "missing" || state === "failed" || state === "exited") {
+					// The core keeps an ended kernel's entry until it is stopped: this view frees it now.
+					this.#release(id);
 					this.#abandon(state);
 					this.#set({ detail: answer.detail ?? undefined, python: answer.python ?? this.#view.python });
 					return;
@@ -149,6 +153,10 @@ export class NotebookKernelSession {
 			}
 			if (state === "ready") void this.#pump();
 		}
+	}
+
+	#release(id: string): void {
+		this.#deps.request({ action: "stop", id }).catch(() => {});
 	}
 
 	#frame(frame: NotebookFrame): void {

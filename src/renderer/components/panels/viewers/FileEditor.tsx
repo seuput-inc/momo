@@ -210,7 +210,7 @@ export function FileEditor({
 				<div className="min-h-0 flex-1">
 					<NotebookEditor
 						fallback={<div className="h-full p-2">{text}</div>}
-						key={saves.generation}
+						generation={saves.generation}
 						// The notebook view writes LF; a CRLF file keeps its line endings (F01).
 						onChange={value =>
 							saves.edit(saves.lineBreak === "\r\n" ? value.replace(/\r?\n/g, "\r\n") : value)

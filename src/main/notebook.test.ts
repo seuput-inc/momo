@@ -34,6 +34,8 @@ describe("notebook requests", () => {
 		expect(notebookPlace(root, "nb/a.ipynb")).toEqual({ root, path: path.join(root, "nb/a.ipynb") });
 		expect(notebookPlace(root, "../other/a.ipynb")).toBeNull();
 		expect(notebookPlace(null, "a.ipynb")).toBeNull();
+		// No tab of this computer: not even an absolute notebook runs.
+		expect(notebookPlace(null, path.resolve("/elsewhere/b.ipynb"))).toBeNull();
 		// An absolute notebook outside the folder looks for its environment beside itself.
 		const outside = path.resolve("/elsewhere/b.ipynb");
 		expect(notebookPlace(root, outside)).toEqual({ root: path.dirname(outside), path: outside });
@@ -60,9 +62,34 @@ describe("notebook requests", () => {
 
 		pool.onTabReleased?.("tab-1", Promise.resolve());
 		expect(call).toHaveBeenLastCalledWith("notebook.stopOwner", { owner: "7:tab-1" });
-		// Released once: the page's end later finds nothing more of it.
+		// Released once: the page's end later finds nothing more of that tab, only the tab started since.
+		await ipc.request(sender, "tab-2", { action: "start", path: "a.ipynb" }, { root, remote: false });
 		call.mockClear();
 		destroyed?.();
-		expect(call).toHaveBeenCalledWith("notebook.stopOwner", { owner: "7:tab-1" });
+		expect(call).toHaveBeenCalledTimes(1);
+		expect(call).toHaveBeenCalledWith("notebook.stopOwner", { owner: "7:tab-2" });
+	});
+
+	it("watches a page's end once however many kernels its tabs start", async () => {
+		const ipc = createNotebookIpc({ onTabReleased: null } as never);
+		const once = vi.fn();
+		const sender = { id: 8, once };
+		const root = path.resolve("/work/project");
+		for (const tab of ["a", "b", "a", "c"])
+			await ipc.request(sender, tab, { action: "start", path: "a.ipynb" }, { root, remote: false });
+		expect(once).toHaveBeenCalledTimes(1);
+	});
+
+	it("starts nothing for a tab with no folder on this computer", async () => {
+		const ipc = createNotebookIpc({ onTabReleased: null } as never);
+		call.mockClear();
+		const answer = await ipc.request(
+			{ id: 9, once: vi.fn() },
+			"tab-x",
+			{ action: "start", path: path.resolve("/elsewhere/b.ipynb") },
+			{ root: null, remote: false },
+		);
+		expect(answer).toMatchObject({ ok: false, code: "no_workspace" });
+		expect(call).not.toHaveBeenCalled();
 	});
 });

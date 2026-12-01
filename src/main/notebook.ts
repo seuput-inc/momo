@@ -57,13 +57,14 @@ export function validNotebookOperation(value: unknown): value is NotebookOperati
 /**
  * The notebook `rel` names for a tab whose folder is `root`, and the folder a virtual environment is looked for in:
  * the tab's folder for a notebook inside it, the notebook's own for one outside (an absolute path the person opened).
+ * No tab of this computer (`root` null: no such tab, a paired host's, a page with no window) runs no kernel.
  */
 export function notebookPlace(root: string | null, rel: string): { root: string; path: string } | null {
+	if (!root) return null;
 	if (path.isAbsolute(rel)) {
 		const abs = path.normalize(rel);
-		return root && resolveWithin(root, abs) ? { root, path: abs } : { root: path.dirname(abs), path: abs };
+		return resolveWithin(root, abs) ? { root, path: abs } : { root: path.dirname(abs), path: abs };
 	}
-	if (!root) return null;
 	const abs = resolveWithin(root, rel.replace(/\\/g, "/"));
 	return abs ? { root, path: abs } : null;
 }
@@ -90,6 +91,8 @@ export interface NotebookIpc {
 
 export function createNotebookIpc(pool: Pick<SidecarPool, "onTabReleased">): NotebookIpc {
 	const owners = new Set<string>();
+	/** Pages whose end is watched: one listener each, however often their tabs start kernels. */
+	const pages = new Set<IpcSender["id"]>();
 	const stopOwner = (owner: string) => {
 		owners.delete(owner);
 		void core()
@@ -111,9 +114,13 @@ export function createNotebookIpc(pool: Pick<SidecarPool, "onTabReleased">): Not
 				case "start": {
 					const where = notebookPlace(place.root, operation.path);
 					if (!where) return failure("no_workspace", "The notebook is not in this tab's folder");
-					if (!owners.has(owner)) {
-						owners.add(owner);
-						sender.once("destroyed", () => stopOwner(owner));
+					owners.add(owner);
+					if (!pages.has(sender.id)) {
+						pages.add(sender.id);
+						sender.once("destroyed", () => {
+							pages.delete(sender.id);
+							for (const each of [...owners]) if (each.startsWith(`${sender.id}:`)) stopOwner(each);
+						});
 					}
 					return ask("notebook.start", {
 						owner,
