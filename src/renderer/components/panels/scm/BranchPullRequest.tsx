@@ -62,7 +62,8 @@ function Checks({ number }: { number: number }) {
 	}, [number]);
 	if (error) return <ErrorDetail error={error} />;
 	if (!detail) return <SkeletonRows label={t("common.loading")} widths={[70, 56, 64]} />;
-	return <PrChecks detail={detail} />;
+	// The branch's pull request is the one gh found: GitHub's.
+	return <PrChecks detail={detail} github />;
 }
 
 /**

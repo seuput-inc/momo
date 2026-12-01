@@ -3,7 +3,9 @@
  * `pull-request-page/checks/{details,row,rerun,toolbar}.tsx`): a one-line triage of what fails, still runs and waits
  * on an answer (Orca `checks-panel/presentation/triage-strip.tsx`), rerun of the failed checks' runs or of every run,
  * and each GitHub Actions check opening in place to its run (jobs, their annotations, the failed log with a copy
- * button: the GitHub center's `RunDetail`). Another CI's check opens its own page.
+ * button: the GitHub center's `RunDetail`). Another CI's check opens its own page, and so does every check of a
+ * repository on another host (`github` false): a Gitea or Forgejo Actions run has the same `/actions/runs/<id>` path,
+ * and GitHub's API must never be asked about it or told to rerun it.
  */
 import { CheckCircle2, Circle, ExternalLink, RotateCcw, Sparkles, XCircle } from "lucide-react";
 import { useState } from "react";
@@ -79,10 +81,10 @@ function CheckRun({ runId }: { runId: number }) {
 	);
 }
 
-function CheckRow({ check }: { check: RpcPrCheck }) {
+function CheckRow({ check, github }: { check: RpcPrCheck; github: boolean }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
-	const runId = checkRunId(check.url);
+	const runId = github ? checkRunId(check.url) : null;
 	const label = (
 		<>
 			<CheckIcon check={check} />
@@ -126,13 +128,25 @@ function CheckRow({ check }: { check: RpcPrCheck }) {
 	);
 }
 
-/** The PR's checks with their runs; `agentFix` offers to hand the failed ones to a session on the PR's checkout. */
-export function PrChecks({ detail, agentFix = false }: { detail: RpcPrDetail; agentFix?: boolean }) {
+/**
+ * The PR's checks with their runs; `agentFix` offers to hand the failed ones to a session on the PR's checkout.
+ * `github`: the repository is on GitHub, so an Actions check opens in place and its runs can be rerun.
+ */
+export function PrChecks({
+	detail,
+	github: onGithub,
+	agentFix = false,
+}: {
+	detail: RpcPrDetail;
+	github: boolean;
+	agentFix?: boolean;
+}) {
 	const t = useT();
 	const [busy, setBusy] = useState<"failed" | "all" | "agent" | null>(null);
-	const runs = (checks: readonly RpcPrCheck[]) => [
-		...new Set(checks.map(check => checkRunId(check.url)).filter((id): id is number => id !== null)),
-	];
+	const runs = (checks: readonly RpcPrCheck[]) =>
+		onGithub
+			? [...new Set(checks.map(check => checkRunId(check.url)).filter((id): id is number => id !== null))]
+			: [];
 	const failedRuns = runs(detail.checks.filter(failing));
 	const finishedRuns = runs(detail.checks.filter(check => !running(check)));
 	const rerun = async (which: "failed" | "all") => {
@@ -208,7 +222,7 @@ export function PrChecks({ detail, agentFix = false }: { detail: RpcPrDetail; ag
 				<ul className="flex flex-col divide-y divide-(--sc-divider)">
 					{detail.checks.map((check, index) => (
 						// One rollup can hold two checks of one name (a `check` job in two workflows).
-						<CheckRow check={check} key={`${index}:${check.name}`} />
+						<CheckRow check={check} github={onGithub} key={`${index}:${check.name}`} />
 					))}
 				</ul>
 			</Card>

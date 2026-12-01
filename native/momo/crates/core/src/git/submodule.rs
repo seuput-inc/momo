@@ -454,6 +454,35 @@ mod tests {
             .collect()
     }
 
+    /// A submodule whose only change is a new file inside is still a change: `git diff HEAD` names no such gitlink, so
+    /// the net-change filter must not drop it.
+    #[tokio::test]
+    async fn lists_a_submodule_whose_only_change_is_a_new_file_inside() {
+        let (parent, _, new) = superproject("untracked");
+        let cwd = parent.to_str().unwrap();
+        let git = git();
+        std::fs::write(parent.join("other/brand-new.txt"), "hello\n").unwrap();
+        let listed = changed(&read::changes(&git, cwd).await.unwrap());
+        assert_eq!(
+            listed,
+            [(
+                "other".to_owned(),
+                Some(Mark {
+                    from: Some(new.clone()),
+                    to: Some(new.clone()),
+                    modified: false,
+                    untracked: true,
+                    initialized: true,
+                })
+            )]
+        );
+        let inside = serde_json::to_value(expand(&git, cwd, "other", None).await.unwrap()).unwrap();
+        assert_eq!(inside["pointer"], serde_json::json!([]));
+        assert_eq!(inside["files"][0]["path"], "brand-new.txt");
+        assert_eq!(inside["files"][0]["status"], "??");
+        let _ = std::fs::remove_dir_all(parent.parent().unwrap());
+    }
+
     #[tokio::test]
     async fn tells_a_moved_pointer_from_dirty_files_and_an_uninitialized_submodule() {
         let (parent, old, new) = superproject("states");

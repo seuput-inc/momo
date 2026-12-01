@@ -404,7 +404,8 @@ pub async fn changes(git: &Git, cwd: &str) -> Result<Changes, Fault> {
     )?;
     let counts = parse::numstat(&numstat);
     // Net change vs HEAD: a file edited then reverted in the worktree shows in status but not here. A staged path
-    // stays: the next commit would record it.
+    // stays: the next commit would record it. A submodule stays too: status lists one only when it changed, and a
+    // submodule with nothing but new files inside is no name `git diff HEAD` prints.
     let net: Option<HashSet<&str>> = changed
         .as_deref()
         .map(|names| names.split('\0').filter(|name| !name.is_empty()).collect());
@@ -415,6 +416,7 @@ pub async fn changes(git: &Git, cwd: &str) -> Result<Changes, Fault> {
         .filter(|entry| {
             entry.index != ' '
                 || entry.old_path.is_some()
+                || entry.gitlink.is_some()
                 || net.as_ref().map_or(entry.worktree != 'D', |net| {
                     net.contains(entry.path.as_str())
                 })

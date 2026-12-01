@@ -1165,4 +1165,71 @@ mod tests {
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_file(started);
     }
+
+    /// A GitLab token in glab's environment never rides `glab api` to a port of a trusted host that is not its
+    /// own: `https://<GITLAB_HOST>:9/…` is no GitLab of `GITLAB_HOST`'s, while `https://<GITLAB_HOST>/…` is read
+    /// through glab.
+    #[tokio::test]
+    async fn glab_never_carries_a_gitlab_token_to_another_port_of_a_trusted_host() {
+        use crate::git::{repo_at, sh};
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("momo-core-gh-glab-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("glab.log");
+        let script = dir.join("glab");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$* token=${{GITLAB_TOKEN:+yes}}\" >> \"{log}\"\nprintf 'HTTP/2.0 200 OK\\r\\n\\r\\n{{\"id\":1,\"default_branch\":\"main\"}}'\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let checkout = dir.join("repo");
+        repo_at(&checkout);
+        async fn reach(script: &std::path::Path, checkout: &std::path::Path, origin: &str) {
+            let _ = std::process::Command::new("git")
+                .args(["remote", "remove", "origin"])
+                .current_dir(checkout)
+                .output();
+            sh(checkout, &["remote", "add", "origin", origin]);
+            let mut git = crate::git::run::tests::runner();
+            git.env.insert("GITLAB_HOST".into(), "127.0.0.1".into());
+            git.env
+                .insert("GITLAB_TOKEN".into(), "glpat-gitlab-secret-9999".into());
+            let mut glab = git.clone();
+            glab.bin = script.to_string_lossy().into_owned();
+            glab.args = Vec::new();
+            let scope = Scope::detached();
+            let tools = Tools::new(
+                Runners {
+                    gh: None,
+                    git: Some(git),
+                    glab: Some(glab.clone()),
+                    background: false,
+                },
+                scope.clone(),
+            );
+            let cwd = checkout.to_str().unwrap();
+            if let Some(repo) = forge_repo(&tools, cwd, Some(glab), &scope, true)
+                .await
+                .unwrap()
+            {
+                let _ = repo.availability().await;
+            }
+        }
+        reach(&script, &checkout, "https://127.0.0.1:9/team/repo.git").await;
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(!ran.contains("api"), "{ran}");
+        reach(&script, &checkout, "https://127.0.0.1/team/repo.git").await;
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            ran.contains("api -i --hostname 127.0.0.1 projects/team%2Frepo token=yes"),
+            "{ran}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

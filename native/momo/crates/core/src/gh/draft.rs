@@ -66,6 +66,8 @@ async fn draft(
     base: Option<String>,
     head: Option<String>,
 ) -> Result<Reply, Fault> {
+    // A draft is for a GitHub pull request, like the PR Center's other writes.
+    super::github_only(tools, cwd).await?;
     let found = pr::repo(tools, cwd).await?;
     let git = tools.git()?;
     let root = found.root;
@@ -166,5 +168,40 @@ mod tests {
             prompt("m", "h", "\n", "", "").unwrap_err(),
             Fault::new("pr_draft_failed", "No changes between m and h")
         );
+    }
+
+    /// A draft is GitHub's like the PR Center's other writes: another host's checkout answers `pr_host_unsupported`,
+    /// never gh's "no GitHub remote".
+    #[tokio::test]
+    async fn another_host_s_checkout_gets_no_draft() {
+        use crate::git::{repo_at, sh};
+        let checkout =
+            std::env::temp_dir().join(format!("momo-core-draft-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&checkout);
+        repo_at(&checkout);
+        sh(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://codeberg.org/owner/repo.git",
+            ],
+        );
+        let tools = Tools::new(
+            Runners {
+                gh: None,
+                git: Some(crate::git::run::tests::runner()),
+                glab: None,
+                background: false,
+            },
+            crate::server::Scope::detached(),
+        );
+        let fault = draft(&tools, checkout.to_str().unwrap(), None, None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(fault.code, "pr_host_unsupported", "{}", fault.message);
+        let _ = std::fs::remove_dir_all(&checkout);
     }
 }

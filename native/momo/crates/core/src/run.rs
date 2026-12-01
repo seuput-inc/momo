@@ -93,6 +93,11 @@ impl Exec {
         self.runner.env.get(name).map(String::as_str)
     }
 
+    /// `env` by a name in any case, as the program reads it on Windows ([`env_any_case`]).
+    pub fn env_any_case(&self, name: &str) -> Option<&str> {
+        env_any_case(&self.runner.env, name)
+    }
+
     /// Answers whatever the exit code; fails only when the process could not run, ran past its timeout or the request
     /// was cancelled.
     pub async fn run(&self, cwd: &str, args: &[&str], opts: Opts<'_>) -> Result<Output, Fault> {
@@ -211,6 +216,18 @@ impl Exec {
             Err(_) => Err(Fault::new("internal", "the process's supervisor failed")),
         }
     }
+}
+
+/// A variable by a name in any case: Windows names are case-insensitive, and a spawn keeps the first spelling in
+/// sorted order ([`Runner::apply_environment`]), which is the upper-case one when it is there.
+pub(crate) fn env_any_case<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    env.get(name)
+        .or_else(|| {
+            env.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        })
+        .map(String::as_str)
 }
 
 impl Runner {

@@ -202,14 +202,15 @@ impl Glab {
         let exec = Exec::new(runner, scope, "glab");
         let secrets: Vec<String> = TOKEN_VARIABLES
             .iter()
-            .filter_map(|name| exec.env(name))
+            .filter_map(|name| exec.env_any_case(name))
             .filter(|value| value.len() >= SHORTEST_SECRET)
             .map(str::to_owned)
             .collect();
         Glab {
-            env_token: TOKEN_VARIABLES
-                .iter()
-                .any(|name| exec.env(name).is_some_and(|value| !value.is_empty())),
+            env_token: TOKEN_VARIABLES.iter().any(|name| {
+                exec.env_any_case(name)
+                    .is_some_and(|value| !value.is_empty())
+            }),
             exec,
             cwd,
             secrets,
@@ -315,7 +316,7 @@ impl Glab {
             for name in HOST_VARIABLES {
                 if let Some(value) = self
                     .exec
-                    .env(name)
+                    .env_any_case(name)
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                 {
@@ -459,7 +460,7 @@ async fn command(glab: &Glab, request: &Value) -> Result<Reply, Fault> {
                 "hosts": hosts,
                 "signedIn": signed_in,
                 "project": glab.checkout_project().await,
-                "envToken": TOKEN_VARIABLES.iter().find(|name| glab.exec.env(name).is_some_and(|value| !value.is_empty())),
+                "envToken": TOKEN_VARIABLES.iter().find(|name| glab.exec.env_any_case(name).is_some_and(|value| !value.is_empty())),
             }))
         }
         Op::Login { host, token } => {

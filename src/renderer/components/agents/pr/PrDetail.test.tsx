@@ -1,6 +1,7 @@
 /**
  * PR Center detail (linkedom): the checks list follows GitHub's rollup row for row, including two checks that
- * share a name (one workflow's `check` job beside another's).
+ * share a name (one workflow's `check` job beside another's). An Actions run opens in place and reruns on GitHub only:
+ * a Gitea or Forgejo run at the same `/actions/runs/<id>` path opens its own page and GitHub's API is never asked.
  */
 
 import { parseHTML } from "linkedom";
@@ -150,5 +151,50 @@ describe("PR detail checks", () => {
 		});
 		await mount();
 		expect(checkRows()).toEqual(["a시간 초과", "b진행 중", "c보류 중", "dbrand new state"]);
+	});
+
+	it("opens and reruns an Actions run in place on GitHub only, never another host's at the same path", async () => {
+		const buttons = () =>
+			(Array.from(document.querySelectorAll("button")) as unknown as HTMLButtonElement[]).map(button => ({
+				text: button.textContent ?? "",
+				label: button.getAttribute("aria-label"),
+				expands: button.hasAttribute("aria-expanded"),
+			}));
+		const failed = {
+			name: "ci",
+			status: "COMPLETED",
+			conclusion: "FAILURE",
+			url: "https://codeberg.org/o/r/actions/runs/5/jobs/0",
+		};
+		install();
+		usePrCenterStore.setState({
+			repo: { available: true, repo: "o/r", defaultBranch: "main", provider: "gitea" },
+			selected: 7,
+			detail: { ...DETAIL, url: "https://codeberg.org/o/r/pulls/7", checks: [failed] },
+		});
+		await mount();
+		const hosted = buttons();
+		expect(hosted.some(button => /Rerun/.test(button.text))).toBe(false);
+		expect(hosted.some(button => button.expands)).toBe(false);
+		expect(hosted.some(button => button.label === "Show the run of ci")).toBe(true);
+		const command = (window as unknown as { omp: { rpc: { command: ReturnType<typeof vi.fn> } } }).omp.rpc.command;
+		expect(command.mock.calls.some(([cmd]) => cmd.type === "github")).toBe(false);
+
+		await act(async () => {
+			root.unmount();
+		});
+		container.remove();
+		usePrCenterStore.getState().reset();
+		usePrCenterStore.setState({
+			selected: 7,
+			detail: { ...DETAIL, checks: [{ ...failed, url: "https://github.com/o/r/actions/runs/5/job/9" }] },
+		});
+		await mount();
+		const own = buttons();
+		expect(own.filter(button => /Rerun/.test(button.text)).map(button => button.text)).toEqual([
+			"Rerun failed jobs",
+			"Rerun all",
+		]);
+		expect(own.some(button => button.expands && button.text.includes("ci"))).toBe(true);
 	});
 });

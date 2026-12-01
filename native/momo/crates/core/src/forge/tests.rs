@@ -216,6 +216,219 @@ fn a_sign_in_goes_to_its_own_host_only() {
     );
 }
 
+/// A configured Azure DevOps Server keeps its token: never to dev.azure.com or `*.visualstudio.com`, and a cloud host
+/// at a port of its own is no cloud host.
+#[test]
+fn an_azure_server_token_never_goes_to_the_cloud() {
+    for pat in ["MOMO_AZURE_DEVOPS_TOKEN", "AZURE_DEVOPS_EXT_PAT"] {
+        let server = Env::from_pairs(&[
+            (pat, AZURE_TOKEN),
+            ("MOMO_AZURE_DEVOPS_URL", "https://tfs.corp.example/tfs"),
+        ]);
+        for url in [
+            "https://dev.azure.com/public-org/proj/_git/repo",
+            "https://other.visualstudio.com/proj/_git/repo",
+            "git@ssh.dev.azure.com:v3/public-org/proj/repo",
+            "git@vs-ssh.visualstudio.com:v3/other/proj/repo",
+        ] {
+            assert!(
+                credential(&known(url, &server), &server).is_none(),
+                "{pat} {url}"
+            );
+        }
+        let own = known("https://tfs.corp.example/tfs/C/p/_git/r", &server);
+        assert!(credential(&own, &server).is_some(), "{pat}");
+        assert!(
+            credential(
+                &known("https://tfs.corp.example:8443/tfs/C/p/_git/r", &server),
+                &server
+            )
+            .is_none(),
+            "{pat}: another port of the Server's host"
+        );
+    }
+    let cloud_only = Env::from_pairs(&[("MOMO_AZURE_DEVOPS_TOKEN", AZURE_TOKEN)]);
+    for url in [
+        "https://dev.azure.com:8443/org/p/_git/r",
+        "https://acme.visualstudio.com:8443/proj/_git/r",
+    ] {
+        match classify(url, &cloud_only) {
+            Place::Known(remote @ Remote::Azure { cloud: false, .. }) => {
+                assert!(credential(&remote, &cloud_only).is_none(), "{url}");
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+    }
+}
+
+/// A GitLab token rides glab to the trusted host at its own port only: a web remote at another port of
+/// gitlab.com or `GITLAB_HOST` is not that host's, and an SSH remote reaches the configured web port.
+#[test]
+fn a_gitlab_host_is_trusted_at_its_own_port_only() {
+    let corp = Env::from_pairs(&[
+        ("GITLAB_HOST", "gitlab.corp.example"),
+        ("GITLAB_TOKEN", "glpat-gitlab-secret-9999"),
+    ]);
+    for url in [
+        "https://gitlab.corp.example:9999/team/repo.git",
+        "https://gitlab.com:9999/team/repo.git",
+        "http://gitlab.com:8080/team/repo.git",
+    ] {
+        assert!(
+            !matches!(classify(url, &corp), Place::Known(Remote::Gitlab { .. })),
+            "{url}: {:?}",
+            classify(url, &corp)
+        );
+    }
+    assert_eq!(
+        known("https://gitlab.corp.example/team/repo.git", &corp),
+        Remote::Gitlab {
+            host: "gitlab.corp.example".into(),
+            path: "team/repo".into()
+        }
+    );
+    let ported = Env::from_pairs(&[("GITLAB_HOST", "https://gitlab.corp.example:8443")]);
+    assert_eq!(
+        known("https://gitlab.corp.example:8443/team/repo.git", &ported),
+        Remote::Gitlab {
+            host: "gitlab.corp.example:8443".into(),
+            path: "team/repo".into()
+        }
+    );
+    for url in [
+        "git@gitlab.corp.example:team/repo.git",
+        "ssh://git@gitlab.corp.example:2222/team/repo.git",
+    ] {
+        assert_eq!(
+            known(url, &ported),
+            Remote::Gitlab {
+                host: "gitlab.corp.example:8443".into(),
+                path: "team/repo".into()
+            },
+            "{url}"
+        );
+    }
+    assert!(
+        !matches!(
+            classify("https://gitlab.corp.example/team/repo.git", &ported),
+            Place::Known(_)
+        ),
+        "the default port is not the configured one"
+    );
+}
+
+/// A configured Gitea's port is its own: only an SSH remote (which names no web port) takes the configured address;
+/// a web remote at another port of the host, or at codeberg.org's host on a port, is not that server's.
+#[test]
+fn a_gitea_server_is_its_host_at_its_own_port() {
+    let env = env();
+    for url in [
+        "https://git.example.com:4000/owner/repo.git",
+        "https://git.example.com/owner/repo.git",
+        "https://codeberg.org:8443/owner/repo.git",
+    ] {
+        match classify(url, &env) {
+            Place::Unknown {
+                gitea: Some(remote @ Remote::Gitea { .. }),
+                ..
+            } => {
+                let Remote::Gitea { web, .. } = &remote else {
+                    unreachable!()
+                };
+                assert!(!web.contains(":3000"), "{url}: {web}");
+                assert!(credential(&remote, &env).is_none(), "{url}");
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+    }
+    let unconfigured = Env::from_pairs(&[("MOMO_GITEA_TOKEN", GITEA_TOKEN)]);
+    if let Place::Unknown {
+        gitea: Some(remote),
+        ..
+    } = classify("https://codeberg.org:8443/owner/repo.git", &unconfigured)
+    {
+        assert!(credential(&remote, &unconfigured).is_none());
+    } else {
+        panic!("codeberg at another port");
+    }
+    match known("https://git.example.com:3000/owner/repo.git", &env) {
+        remote @ Remote::Gitea { .. } => {
+            let bound = credential(&remote, &env).unwrap();
+            assert!(bound.allows("https://git.example.com:3000/api/v1/repos/owner/repo"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `vs-ssh.visualstudio.com`'s organization becomes a host name: one DNS label, or the remote is nobody's.
+#[test]
+fn a_visualstudio_ssh_organization_is_one_dns_label() {
+    let env = env();
+    for url in [
+        "git@vs-ssh.visualstudio.com:v3/attacker.example%23/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/attacker.example/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/a%3Fb/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/a%40b/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/a%3A1/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/-acme/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/acme-/proj/repo",
+        "git@vs-ssh.visualstudio.com:v3/ac_me/proj/repo",
+    ] {
+        assert!(
+            matches!(classify(url, &env), Place::Github),
+            "{url}: {:?}",
+            classify(url, &env)
+        );
+    }
+    match known("git@vs-ssh.visualstudio.com:v3/Acme-1/proj/repo", &env) {
+        Remote::Azure { host, api, .. } => {
+            assert_eq!(host, "acme-1.visualstudio.com");
+            assert_eq!(api, "https://acme-1.visualstudio.com/proj");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Windows reads a variable's name in any case, so a differently cased name binds as the usual one does.
+#[test]
+fn a_variable_reads_in_any_case() {
+    let server = Env::from_pairs(&[
+        ("Momo_Azure_DevOps_Token", AZURE_TOKEN),
+        ("momo_azure_devops_url", "https://tfs.corp.example/tfs"),
+    ]);
+    assert!(
+        credential(
+            &known("https://dev.azure.com/org/p/_git/r", &server),
+            &server
+        )
+        .is_none(),
+        "the Server URL binds the token in any case"
+    );
+    assert!(
+        credential(
+            &known("https://tfs.corp.example/tfs/C/p/_git/r", &server),
+            &server
+        )
+        .is_some()
+    );
+    let gitlab = Env::from_pairs(&[("GitLab_Host", "gitlab.corp.example")]);
+    assert!(matches!(
+        known("https://gitlab.corp.example/a/b.git", &gitlab),
+        Remote::Gitlab { .. }
+    ));
+    let gitea = Env::from_pairs(&[
+        ("momo_gitea_url", "https://git.example.com:3000"),
+        ("Momo_Gitea_Token", GITEA_TOKEN),
+    ]);
+    assert!(
+        credential(&known("https://codeberg.org/o/r", &gitea), &gitea).is_none(),
+        "the configured server binds the token in any case"
+    );
+    let first = Env::from_pairs(&[("GITLAB_TOKEN", "upper"), ("gitlab_token", "lower")]);
+    assert_eq!(first.get("GITLAB_TOKEN"), Some("upper"));
+    assert_eq!(first.get("Gitlab_Token"), Some("upper"));
+}
+
 fn assert_clean(fault: &Fault) {
     for secret in [GITEA_TOKEN, BITBUCKET_TOKEN, AZURE_TOKEN, GITHUB_TOKEN] {
         assert!(

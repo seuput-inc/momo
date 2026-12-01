@@ -17,9 +17,11 @@
 //! never a GitHub token and never to a host a remote merely names: `MOMO_GITEA_TOKEN` to the host of
 //! `MOMO_GITEA_URL` (codeberg.org without it); `MOMO_BITBUCKET_TOKEN`, or `MOMO_BITBUCKET_EMAIL` with
 //! `MOMO_BITBUCKET_API_TOKEN`, to api.bitbucket.org; `MOMO_AZURE_DEVOPS_TOKEN` (or the Azure CLI's
-//! `AZURE_DEVOPS_EXT_PAT`) to dev.azure.com and `*.visualstudio.com`, or to the host of `MOMO_AZURE_DEVOPS_URL` for a
-//! Server. [`Credential`] checks the host of every request it signs, the HTTP client drops `authorization` at a
-//! redirect to another origin, and no fault carries a header, a body or a token.
+//! `AZURE_DEVOPS_EXT_PAT`) to the host of `MOMO_AZURE_DEVOPS_URL` when a Server is configured, else to
+//! dev.azure.com and `*.visualstudio.com` at their own port. A host is its exact host and port: only an SSH remote,
+//! which names no web port, takes a configured server's (`GITLAB_HOST`, `MOMO_GITEA_URL`). Variables are read by name
+//! in any case, as Windows reads them. [`Credential`] checks the host of every request it signs, the HTTP client drops
+//! `authorization` at a redirect to another origin, and no fault carries a header, a body or a token.
 
 mod azure;
 mod bitbucket;
@@ -96,12 +98,13 @@ impl Provider {
 /// A repository on a host other than GitHub, as its remote names it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Remote {
-    /// `host` keeps a port; `path` is the project's namespace path.
+    /// `host` keeps a port (a configured one for an SSH remote); `path` is the project's namespace path.
     Gitlab {
         host: String,
         path: String,
     },
-    /// `web`: the server's web address (`https://host[:port][/base]`), the API at `<web>/api/v1`.
+    /// `web`: the server's web address (`https://host[:port][/base]`), the API at `<web>/api/v1`; `host` is that
+    /// address's host and port, the one requests go to.
     Gitea {
         host: String,
         web: String,
@@ -275,7 +278,8 @@ fn configured_host(value: Option<&str>) -> Option<String> {
     )
 }
 
-/// The environment main handed over (the login shell's), read by name; empty values are none.
+/// The environment main handed over (the login shell's), read by name in any case (Windows', `run::env_any_case`);
+/// empty values are none.
 pub(crate) struct Env(BTreeMap<String, String>);
 
 impl Env {
@@ -292,8 +296,7 @@ impl Env {
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.0
-            .get(name)
+        crate::run::env_any_case(&self.0, name)
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
     }
@@ -321,6 +324,15 @@ fn is_github(host: &str) -> bool {
         || host.ends_with(".ghe.com")
 }
 
+/// Whether a configured `host[:port]` is `host` at whatever port: only an SSH remote asks, since it names no web port
+/// and the configured one is the server's. A web remote names its port and must match it exactly.
+fn names_host(configured: &str, host: &str) -> bool {
+    configured == host
+        || configured
+            .strip_prefix(host)
+            .is_some_and(|port| port.starts_with(':'))
+}
+
 fn gitlab_hosts(env: &Env) -> Vec<String> {
     let mut hosts = vec!["gitlab.com".to_owned()];
     for name in ["GITLAB_HOST", "GITLAB_URI", "GL_HOST"] {
@@ -342,30 +354,30 @@ fn gitea_remote(address: &Address, env: &Env) -> Option<Remote> {
     if address.segments.len() < 2 {
         return None;
     }
-    let host = host_with_port(address);
     let owner = address.segments[address.segments.len() - 2].clone();
     let repo = address.segments[address.segments.len() - 1].clone();
     let base = address.segments[..address.segments.len() - 2].join("/");
-    // A configured server names its own web address (a port, a subpath an SSH remote cannot say).
-    let configured = env
-        .get("MOMO_GITEA_URL")
-        .filter(|url| {
-            configured_host(Some(url)).is_some_and(|configured| {
-                configured == host || configured.split(':').next() == Some(address.host.as_str())
-            })
-        })
-        .map(|url| {
-            url.trim()
-                .trim_end_matches('/')
-                .trim_end_matches("/api/v1")
-                .to_owned()
-        });
-    let web = configured.unwrap_or_else(|| {
-        if base.is_empty() {
+    // A configured server names its own web address (a port, a subpath an SSH remote cannot say); a web remote is
+    // that server only at its exact host and port.
+    let with_port = host_with_port(address);
+    let configured = env.get("MOMO_GITEA_URL").and_then(|url| {
+        let configured = configured_host(Some(url))?;
+        let named =
+            configured == with_port || (!address.web && names_host(&configured, &address.host));
+        let web = url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches("/api/v1")
+            .to_owned();
+        named.then_some((configured, web))
+    });
+    let (host, web) = configured.unwrap_or_else(|| {
+        let web = if base.is_empty() {
             address.origin.clone()
         } else {
             format!("{}/{base}", address.origin)
-        }
+        };
+        (with_port, web)
     });
     Some(Remote::Gitea {
         host,
@@ -373,6 +385,17 @@ fn gitea_remote(address: &Address, env: &Env) -> Option<Remote> {
         owner,
         repo,
     })
+}
+
+/// One DNS label: letters, digits and `-`, not at either end.
+fn dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 fn azure_remote(address: &Address, env: &Env) -> Option<Remote> {
@@ -388,6 +411,11 @@ fn azure_remote(address: &Address, env: &Env) -> Option<Remote> {
             return None;
         };
         if !v3.eq_ignore_ascii_case("v3") {
+            return None;
+        }
+        // `vs-ssh`'s organization becomes the host name `<organization>.visualstudio.com`: one DNS label, so a decoded
+        // `#`, `?`, `@`, `:` or `.` never names another host.
+        if host == "vs-ssh.visualstudio.com" && !dns_label(organization) {
             return None;
         }
         let origin = if host == "ssh.dev.azure.com" {
@@ -430,7 +458,9 @@ fn azure_remote(address: &Address, env: &Env) -> Option<Remote> {
     let project = &parts[at - 1];
     let repository = &parts[at + 1];
     let prefix: Vec<&str> = parts[..at - 1].iter().map(String::as_str).collect();
-    let cloud = host == "dev.azure.com" || host.ends_with(".visualstudio.com");
+    // The cloud at its own port only: `dev.azure.com:8443` is no Azure DevOps Services.
+    let cloud =
+        address.port.is_none() && (host == "dev.azure.com" || host.ends_with(".visualstudio.com"));
     if host == "dev.azure.com" && prefix.is_empty() {
         return None;
     }
@@ -488,25 +518,34 @@ pub(crate) fn classify(remote: &str, env: &Env) -> Place {
         return Place::Github;
     }
     let with_port = host_with_port(&address);
-    let gitlab = (address.segments.len() >= 2).then(|| Remote::Gitlab {
-        host: with_port.clone(),
-        path: address.segments.join("/"),
+    let gitlab_at = |host: String| {
+        (address.segments.len() >= 2).then(|| Remote::Gitlab {
+            host,
+            path: address.segments.join("/"),
+        })
+    };
+    // glab gets the person's GitLab token for gitlab.com and `GITLAB_HOST` at their own port only: a web remote must
+    // name that port, an SSH remote (no web port) reaches the configured one.
+    let hosts = gitlab_hosts(env);
+    let trusted = hosts.iter().find(|known| **known == with_port).or_else(|| {
+        (!address.web)
+            .then(|| hosts.iter().find(|known| names_host(known, host)))
+            .flatten()
     });
-    if gitlab_hosts(env).contains(&with_port) || gitlab_hosts(env).iter().any(|known| known == host)
-    {
-        return gitlab.map_or(Place::Github, Place::Known);
+    if let Some(known) = trusted {
+        return gitlab_at(known.clone()).map_or(Place::Github, Place::Known);
     }
     let gitea_host = configured_host(env.get("MOMO_GITEA_URL"));
-    if host == "codeberg.org"
+    if with_port == "codeberg.org"
         || gitea_host
             .as_deref()
-            .is_some_and(|known| known == with_port || known.split(':').next() == Some(host))
+            .is_some_and(|known| known == with_port || (!address.web && names_host(known, host)))
     {
         return gitea_remote(&address, env).map_or(Place::Github, Place::Known);
     }
     Place::Unknown {
         gitea: gitea_remote(&address, env),
-        gitlab,
+        gitlab: gitlab_at(with_port),
     }
 }
 
@@ -549,13 +588,8 @@ fn credential(remote: &Remote, env: &Env) -> Option<Credential> {
             let token = env.get("MOMO_GITEA_TOKEN")?;
             let bound = configured_host(env.get("MOMO_GITEA_URL"))
                 .unwrap_or_else(|| "codeberg.org".to_owned());
-            let host = if bound == *host || bound.split(':').next() == host.split(':').next() {
-                bound
-            } else {
-                return None;
-            };
-            Some(Credential {
-                host,
+            (bound == *host).then(|| Credential {
+                host: bound,
                 header: format!("token {token}"),
             })
         }
@@ -578,13 +612,12 @@ fn credential(remote: &Remote, env: &Env) -> Option<Credential> {
             let token = env
                 .get("MOMO_AZURE_DEVOPS_TOKEN")
                 .or_else(|| env.get("AZURE_DEVOPS_EXT_PAT"))?;
-            if !cloud
-                && configured_host(env.get("MOMO_AZURE_DEVOPS_URL")).as_deref()
-                    != Some(host.as_str())
-            {
-                return None;
-            }
-            Some(Credential {
+            // A configured Server keeps the token: never to the cloud then. Without one, the cloud's hosts alone.
+            let bound = match configured_host(env.get("MOMO_AZURE_DEVOPS_URL")) {
+                Some(server) => server == *host,
+                None => *cloud,
+            };
+            bound.then(|| Credential {
                 host: host.clone(),
                 header: basic("", token),
             })

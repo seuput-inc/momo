@@ -285,7 +285,7 @@ function HostedLoaded({ detail }: { detail: RpcPrDetail }) {
 					</div>
 				</Section>
 			)}
-			{detail.checks.length > 0 && <PrChecks detail={detail} />}
+			{detail.checks.length > 0 && <PrChecks detail={detail} github={false} />}
 			<Section
 				actions={
 					detail.files.length > 1 && (
@@ -399,7 +399,7 @@ function Loaded({ detail }: { detail: RpcPrDetail }) {
 
 			<Body body={detail.body} images={conversation.data?.bodyImages} />
 			<PrStack number={detail.number} />
-			{detail.checks.length > 0 && <PrChecks agentFix detail={detail} />}
+			{detail.checks.length > 0 && <PrChecks agentFix detail={detail} github />}
 			<Files detail={detail} />
 			<PrConversation detail={detail} load={conversation} />
 		</article>
