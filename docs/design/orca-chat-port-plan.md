@@ -399,6 +399,21 @@ kept); the extra frame cost is the corrections as those guesses meet measured ro
   render 138 → 148 ms, frames 19.2/28.8/37 → 19.1/30.1/35 ms (mean/p95/worst); 50,000 rows 515 → 569 ms, frames
   22.7/34.5/38 → 19.1/29.4/32 ms, retained heap 33.4 → 39.0 MiB.
 
+**Round 5 review (2026-12-01, 05f0194: 2 blockers, 5 follow-ups).**
+- Blocker 1: find read every line through the preview's Markdown stripper, code included, so "# build_marker" in a
+  code block (and `__init__`, `**kwargs` in inline code) counted nothing while its characters were marked. Fenced,
+  indented and inline code and escaped punctuation now keep what they show (`find-match.ts`), and a code block's head
+  (its language) is chrome the marks skip.
+- Blocker 2: folding one character at a time made a capital sigma "σ" where the word ends, so "φως" missed "ΦΩΣ". The
+  fold treats "ς" as "σ" and folds in the page's locale, as the whole-text fold before it did.
+- Checked against b928ec6 over code, five scripts and case folds (48 queries): every count that differs either is
+  b928ec6's again or is Markdown syntax a reader never sees (`**mixed**`, `## Heading`, a link's address, the code
+  language). `transcript-find.rendered.test.tsx` renders the rows and asserts the count equals the marks for each.
+- F1 taken: a folded prompt's matching runs in the row's render; a failure there leaves it folded and logs.
+- Left as follow-ups, unchanged: F2 a folded question card is not kept across a reload; F3 the Windows split-drop
+  spec never reaches the split on this line (start stall, see the report); F4 an Escape that cancels the ring's
+  pending hover also reaches the composer's Stop; F5 software compositing shows the earlier-page note at once.
+
 ### 3.2.4 First-screen budget (before 1e)
 
 Step 1d left 2,923 B under the 2,260,334 B budget; every step from here ends with at least 8 KB under it.
