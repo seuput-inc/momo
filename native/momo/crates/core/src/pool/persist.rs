@@ -157,7 +157,7 @@ impl Ctx {
             layout.insert("tabs".into(), Value::Array(descriptors));
             if let Some(split) = split {
                 let mapped = map_split_leaves(&SplitNode::Split(Box::new(split)), &mut |tab| {
-                    index_of(tab).map(|index| SplitNode::Leaf(index.to_string()))
+                    index_of(tab).map(|index| index.to_string())
                 });
                 if let Some(split) = as_split_layout(mapped) {
                     layout.insert("split".into(), split.to_value());

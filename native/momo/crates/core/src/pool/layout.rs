@@ -14,8 +14,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use super::split::{
-    SplitNode, as_split_layout, map_split_leaves, read_remembered_splits, read_split_node,
-    split_tab_ids,
+    as_split_layout, map_split_leaves, read_remembered_splits, read_split_node, split_tab_ids,
 };
 use crate::fs::order::js_trim;
 use crate::hub::{self, Kind, Out, Outcome};
@@ -430,7 +429,7 @@ async fn sanitize(
         };
         if let Some(parsed) = read_split_node(&migrated, 0) {
             let layout = as_split_layout(map_split_leaves(&parsed, &mut |source| {
-                index_of_source(js_number(source)).map(|index| SplitNode::Leaf(index.to_string()))
+                index_of_source(js_number(source)).map(|index| index.to_string())
             }));
             if let Some(layout) = &layout {
                 let ids = layout.tab_ids();

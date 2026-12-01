@@ -1,6 +1,7 @@
 import { type ComponentType, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { IpcWorktreeNotice, IpcWorktreePrompt, MenuAction, RunProgressState } from "../shared/ipc-types";
 import type { WebPairingRequest } from "../shared/mobile-web";
+import { leafKey, splitLeaves } from "../shared/split-layout";
 import type { SshPrompt } from "../shared/ssh-tools";
 import { TRANSCRIPT_FIND_EVENT } from "./components/chat/viewport/TranscriptFind";
 import { Button, InlineNotice, Modal, ToastStack } from "./components/common";
@@ -11,6 +12,7 @@ import { WebDeviceNotice } from "./components/dialogs/WebDeviceNotice";
 import { AppShell } from "./components/layout/AppShell";
 import { FirstRunGate } from "./components/onboarding/FirstRunGate";
 import { SetupTakeoverHost } from "./components/onboarding/SetupTakeoverHost";
+import { isDrawerMode } from "./hooks/shell-queries";
 import { useExtensionUi } from "./hooks/use-extension-ui";
 import { useHostAppearance } from "./hooks/use-host-appearance";
 import { useIdleCompactionDraft } from "./hooks/use-idle-compaction-draft";
@@ -19,6 +21,7 @@ import { useOutputStyle } from "./hooks/use-output-style";
 import { useRpcEvents } from "./hooks/use-rpc-events";
 import { useSessionAttention } from "./hooks/use-session-attention";
 import { newSessionNow, requestSessionSwitch } from "./hooks/use-session-switch";
+import { currentShellMode } from "./hooks/use-shell-mode";
 import { useFocusedRun } from "./hooks/use-tab-run";
 import { useTraySync } from "./hooks/use-tray-sync";
 import { useWorkspaceRecency } from "./hooks/use-workspace-recency";
@@ -83,7 +86,14 @@ import { useSessionStore } from "./stores/session";
 import { focusedRuntimeTabId } from "./stores/session-runtime-context";
 import { useSettingsStore } from "./stores/settings";
 import { useStarterGuideStore } from "./stores/starter-guide";
-import { steppingFromTabId, useActiveTabKind, useSessionTabs, useTabsStore, visibleTabIds } from "./stores/tabs";
+import {
+	focusedPaneKey,
+	steppingFromTabId,
+	useActiveTabKind,
+	useSessionTabs,
+	useTabsStore,
+	visibleTabIds,
+} from "./stores/tabs";
 import { toast, toastError } from "./stores/toast";
 import { isSidebarDrawerMode, migrateDefaultPanelTab, useUiStore } from "./stores/ui";
 import { checkForUpdatesInPlace, subscribeUpdaterStatus } from "./stores/updater";
@@ -733,14 +743,27 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				case "tab.prev":
 				case "pane.next":
 				case "pane.prev": {
-					// ⇧⌘] steps the strip (the panes while a split shows); ⌥⌘] the panes only.
+					// ⇧⌘] steps the strip (the panes while a split shows: chats and views in reading order); ⌥⌘] the
+					// panes only.
 					const state = useTabsStore.getState();
 					if (actionId.startsWith("pane") && !state.split) return;
-					const ids = state.split ? visibleTabIds(state) : state.tabs.map(tab => tab.id);
+					const step = actionId.endsWith("next") ? 1 : -1;
+					if (state.split) {
+						// A drawer layout (a phone, a portrait tablet) shows a split's chats only.
+						const drawer = isDrawerMode(currentShellMode());
+						const keys = splitLeaves(state.split)
+							.filter(leaf => !drawer || !leaf.view)
+							.map(leafKey);
+						if (keys.length < 2) return;
+						const from = focusedPaneKey(state);
+						const index = from ? keys.indexOf(from) : -1;
+						void state.focusPane(keys[(index + step + keys.length) % keys.length]!);
+						return;
+					}
+					const ids = state.tabs.map(tab => tab.id);
 					if (ids.length < 2) return;
 					const from = steppingFromTabId(state);
 					const index = from ? ids.indexOf(from) : -1;
-					const step = actionId.endsWith("next") ? 1 : -1;
 					void state.switchTab(ids[(index + step + ids.length) % ids.length]);
 					return;
 				}
@@ -764,10 +787,11 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				case "pane.focusLeft":
 				case "pane.focusRight": {
 					const state = useTabsStore.getState();
-					if (!state.split || !state.activeTabId) return;
+					const from = focusedPaneKey(state);
+					if (!state.split || !from) return;
 					const direction = PANE_DIRECTION[actionId];
-					const target = paneInDirection(renderedPaneBoxes(), state.activeTabId, direction);
-					if (target) void state.switchTab(target);
+					const target = paneInDirection(renderedPaneBoxes(), from, direction);
+					if (target) void state.focusPane(target);
 					return;
 				}
 				case "tab.goto1":

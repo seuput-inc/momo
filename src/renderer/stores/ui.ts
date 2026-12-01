@@ -30,6 +30,16 @@ export interface MissingFolderRequest {
 	saved?: IpcSavedFolder;
 }
 /** The Files view with nothing open: what a session switch (or the end of edits that outlived one) leaves. */
+/** The side panel draws the Files editor and it holds unsaved edits: a panel change would draw it anew. */
+export function panelEditorDirty(state: Pick<UiStore, "fileEditDirty" | "filesPaneTabId">): boolean {
+	return state.fileEditDirty && state.filesPaneTabId === null;
+}
+
+/** Where a file opens: the Files pane of a split shows it where there is one, else the side panel's Files view. */
+function filesShown(state: Pick<UiStore, "filesPaneTabId">): Partial<Pick<UiStore, "panelTab" | "panelVisible">> {
+	return state.filesPaneTabId === null ? { panelTab: "files", panelVisible: true } : {};
+}
+
 export const CLOSED_FILE_VIEW: Pick<
 	UiStore,
 	"filePreviewPath" | "filePreviewLine" | "fileTabs" | "filesRevealPath" | "filePreviewExpanded"
@@ -175,6 +185,17 @@ interface UiStore {
 	resolveFileSwitch: (proceed: boolean) => void;
 	/** A tab whose close waits for "Discard": it owns the Files editor's unsaved edits. Set by `holdTabClose`. */
 	holdTabClose: (tabId: string) => void;
+	/**
+	 * Split panes (`leafKey`s) whose close waits for "Discard": the Files editor's pane goes with them. SplitWorkspace
+	 * takes them out once the edits are discarded.
+	 */
+	holdPaneClose: (keys: readonly string[]) => void;
+	discardedForPaneClose: string[] | null;
+	/**
+	 * The tab whose Files view is a pane of this window's splits (SplitWorkspace keeps it): the editor lives there, not
+	 * in the side panel, so opening a file shows it in that pane and a panel switch never draws the editor anew.
+	 */
+	filesPaneTabId: string | null;
 	/** The tab to close now that its edits were discarded; the side panel takes it and calls `closeTab`. */
 	discardedForTabClose: string | null;
 	/** Terminal session the Terminal panel selects once it lists it ("Run in terminal", /cleanse); cleared then. */
@@ -504,6 +525,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	fileEditTabId: null,
 	pendingFileSwitch: null,
 	discardedForTabClose: null,
+	discardedForPaneClose: null,
+	filesPaneTabId: null,
 	terminalFocusId: null,
 	terminalNew: { seq: 0 },
 	quickTerminalOpen: false,
@@ -544,7 +567,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	// The editor's own dialog (Files view) asks first, so a switch that would unmount it waits in `pendingFileSwitch`.
 	togglePanel: () => {
 		const next = { panelVisible: !get().panelVisible };
-		if (get().fileEditDirty && get().panelVisible) set({ pendingFileSwitch: next });
+		if (panelEditorDirty(get()) && get().panelVisible) set({ pendingFileSwitch: next });
 		else set(next);
 	},
 	toolsExpandAll: { expanded: false, seq: 0 },
@@ -552,7 +575,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		set({ toolsExpandAll: { expanded: !get().toolsExpandAll.expanded, seq: get().toolsExpandAll.seq + 1 } }),
 	setPanelTab: tab => {
 		const next = { panelTab: tab, panelVisible: true };
-		if (get().fileEditDirty && tab !== get().panelTab) set({ pendingFileSwitch: next });
+		if (panelEditorDirty(get()) && tab !== get().panelTab) set({ pendingFileSwitch: next });
 		else set(next);
 	},
 	newTerminal: options => {
@@ -562,12 +585,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	},
 	openSubagentPanel: subagent => {
 		const next = { panelSubagent: subagent, panelTab: "subagent" as const, panelVisible: true };
-		if (get().fileEditDirty) set({ pendingFileSwitch: next });
+		if (panelEditorDirty(get())) set({ pendingFileSwitch: next });
 		else set(next);
 	},
 	openPreview: url => {
 		const next = { previewUrl: url, panelTab: "preview" as const, panelVisible: true };
-		if (get().fileEditDirty) set({ pendingFileSwitch: next });
+		if (panelEditorDirty(get())) set({ pendingFileSwitch: next });
 		else set(next);
 	},
 	openFilePreview: (path, options) => {
@@ -576,9 +599,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			filePreviewLine: options?.line ?? null,
 			fileTabs: withFileTab(get().fileTabs, path, options?.keep === true),
 		};
-		if (get().fileEditDirty && path !== get().filePreviewPath)
-			set({ pendingFileSwitch: next, panelTab: "files", panelVisible: true });
-		else set({ ...next, panelTab: "files", panelVisible: true });
+		const shown = filesShown(get());
+		if (get().fileEditDirty && path !== get().filePreviewPath) set({ pendingFileSwitch: next, ...shown });
+		else set({ ...next, ...shown });
 	},
 	keepFileOpen: path =>
 		set({ fileTabs: get().fileTabs.map(tab => (tab.path === path ? { path, preview: false } : tab)) }),
@@ -598,16 +621,19 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	},
 	revealInFiles: path => {
 		const next = { filesRevealPath: path, filePreviewPath: null, filePreviewLine: null };
-		if (get().fileEditDirty) set({ pendingFileSwitch: next, panelTab: "files", panelVisible: true });
-		else set({ ...next, panelTab: "files", panelVisible: true });
+		const shown = filesShown(get());
+		if (get().fileEditDirty) set({ pendingFileSwitch: next, ...shown });
+		else set({ ...next, ...shown });
 	},
 	openFilesSearch: () => {
 		const next = { filesSearchSeq: get().filesSearchSeq + 1, filePreviewPath: null, filePreviewLine: null };
-		if (get().fileEditDirty) set({ pendingFileSwitch: next, panelTab: "files", panelVisible: true });
-		else set({ ...next, panelTab: "files", panelVisible: true });
+		const shown = filesShown(get());
+		if (get().fileEditDirty) set({ pendingFileSwitch: next, ...shown });
+		else set({ ...next, ...shown });
 	},
 	setFileEditDirty: dirty => set({ fileEditDirty: dirty }),
 	holdTabClose: tabId => set({ pendingFileSwitch: { discardedForTabClose: tabId } }),
+	holdPaneClose: keys => set({ pendingFileSwitch: { discardedForPaneClose: [...keys] } }),
 	setFileEditTabId: fileEditTabId => set({ fileEditTabId }),
 	resolveFileSwitch: proceed => {
 		const pending = get().pendingFileSwitch;
@@ -823,8 +849,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			worktreeDialog: null,
 			worktreeClosePrompt: null,
 			armedCloseTab: null,
-			// An editor with unsaved edits stays: the panel pins to the tab that owns it (PanelContainer).
-			...(get().fileEditDirty ? {} : CLOSED_FILE_VIEW),
+			// An editor with unsaved edits stays: the panel pins to the tab that owns it (PanelContainer). The Files editor
+			// laid out as a split pane keeps its file too: the file is that pane's tab's, whatever the window focuses.
+			...(get().fileEditDirty || get().filesPaneTabId !== null ? {} : CLOSED_FILE_VIEW),
 			terminalExpanded: false,
 			sessionPickerOpen: false,
 			branchPickerOpen: false,

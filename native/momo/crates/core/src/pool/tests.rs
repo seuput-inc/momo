@@ -476,6 +476,72 @@ async fn a_saved_layout_restores_its_tabs_and_splits_and_what_is_saved_matches_w
 }
 
 #[tokio::test]
+async fn a_split_of_more_than_four_panes_with_view_leaves_restores_and_saves_as_it_was() {
+    let mut main = Main::start(opts()).await;
+    let mut snowflake = 0;
+    main.answer = Box::new(move |q, item| {
+        if q == "snowflake" {
+            snowflake += 1;
+            return json!(format!("t{snowflake}"));
+        }
+        default_answer(q, item)
+    });
+    let leaf = |index: &str| json!({"tabId": index});
+    let view = |index: &str, view: &str| json!({"tabId": index, "view": view});
+    let pair = |axis: &str, first: Value, second: Value| json!({"axis": axis, "ratio": 0.5, "first": first, "second": second});
+    // Six sessions and three views of the first one: nine panes, nested both ways.
+    let split = pair(
+        "columns",
+        pair(
+            "rows",
+            pair("columns", leaf("0"), view("0", "files")),
+            pair("columns", leaf("1"), view("0", "terminal")),
+        ),
+        pair(
+            "rows",
+            pair("columns", leaf("2"), leaf("3")),
+            pair(
+                "columns",
+                leaf("4"),
+                pair("rows", leaf("5"), view("0", "preview")),
+            ),
+        ),
+    );
+    let tabs: Vec<Value> = (0..6)
+        .map(|index| json!({"cwd": "/work", "kind": "agent", "sessionPath": format!("/s/{index}.jsonl")}))
+        .collect();
+    let layout = json!({"version": 1, "activeIndex": 0, "tabs": tabs, "split": split});
+    assert_eq!(
+        main.call("restoreLayout", json!({"win": 1, "layout": layout}))
+            .await,
+        6
+    );
+    let listed = main.call("tabsForWindow", json!({"win": 1})).await;
+    for index in 0..6 {
+        assert_eq!(listed[index]["visible"], true, "tab {index} is a pane");
+    }
+    assert_eq!(
+        listed[0]["split"]["first"]["first"]["second"],
+        json!({"tabId": "t1", "view": "files"})
+    );
+    let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+    assert_eq!(saved["split"], layout["split"]);
+    // A view the build does not know, or a pane twice, is refused whole: the window shows its tab alone.
+    for broken in [
+        pair("columns", leaf("0"), view("1", "sketch")),
+        pair("columns", view("0", "files"), view("0", "files")),
+    ] {
+        let mut main = Main::start(opts()).await;
+        let layout =
+            json!({"version": 1, "activeIndex": 0, "tabs": [tabs[0], tabs[1]], "split": broken});
+        main.call("restoreLayout", json!({"win": 1, "layout": layout}))
+            .await;
+        let saved = main.call("tabLayoutForWindow", json!({"win": 1})).await;
+        assert!(saved.get("split").is_none(), "{broken}");
+    }
+}
+
+#[tokio::test]
 async fn a_pending_wsl_tab_recovers_its_reservation_without_its_old_live_tab_id() {
     let mut main = Main::start(opts()).await;
     let tag = "0123456789abcdef0123456789abcdef";

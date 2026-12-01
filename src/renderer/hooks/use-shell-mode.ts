@@ -141,9 +141,13 @@ export function currentShellInput(): ShellInput | null {
 	return snapshot().input;
 }
 
-/** Most panes a split view may hold: a docked tablet fits two (each ≥ 480 px), a desktop window four. */
+/**
+ * Most panes a split view may hold: a docked tablet fits two (each ≥ 480 px); a desktop window has no cap of its own
+ * (the owner's decision, 1 Dec 2026, as Orca's split tree): where a pane would have less than its 320 px the window
+ * shows one pane and the switcher (`useSinglePane`).
+ */
 export function maxSplitPanes(): number {
-	return currentShellMode() === "tablet-landscape" ? 2 : 4;
+	return currentShellMode() === "tablet-landscape" ? 2 : Number.POSITIVE_INFINITY;
 }
 
 /** The shell's mode, live; null in an Electron window (desktop layout). */

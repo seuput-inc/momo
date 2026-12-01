@@ -95,6 +95,7 @@ import {
 } from "../../lib/terminal-panes";
 import { pollTerminal } from "../../lib/terminal-poll";
 import { chromePlatform } from "../../lib/window-chrome";
+import { useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { ensureTerminalCommands, useTerminalCommandsStore } from "../../stores/terminal-commands";
 import { toast } from "../../stores/toast";
@@ -983,6 +984,8 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a request is answered once, when the set can start a shell.
 	useEffect(() => {
 		if (loading || Boolean(asked.scratch) !== scratch || asked.seq <= terminalNewSeen[set]) return;
+		// With a split pane showing another tab's terminals, the focused tab's set answers (split-panes.tsx).
+		if (!scratch && tabId !== useTabsStore.getState().activeTabId) return;
 		terminalNewSeen[set] = asked.seq;
 		void add(undefined, undefined, asked.ssh ? { ssh: asked.ssh } : {});
 	}, [asked, loading]);
@@ -1498,7 +1501,10 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 }
 export function TerminalPanel() {
 	const t = useT();
-	const tabId = useTabsStore(state => state.activeTabId);
+	// The tab of the view: the panel's (the focused tab) or a split pane's (split-panes.tsx `ViewPane`).
+	const runtime = useSessionRuntime();
+	const activeTabId = useTabsStore(state => state.activeTabId);
+	const tabId = runtime?.tabId ?? activeTabId;
 	// A paired host's tab gets the host's terminals, in the tab's folder there (C114).
 	if (!tabId) return <EmptyState icon={<TerminalIcon />} size="sm" title={t("panel.terminal.noTab")} />;
 	return <TerminalSet key={tabId} tabId={tabId} />;

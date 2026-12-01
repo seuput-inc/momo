@@ -13,42 +13,29 @@ import {
 	Terminal,
 	X,
 } from "lucide-react";
-import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RAIL_PX } from "../../../shared/boot-shell-geometry";
+import type { SplitLeaf } from "../../../shared/split-layout";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
 import { useCompactShell, useDrawerMode, useShellInput, useShellMode } from "../../hooks/use-shell-mode";
-import { lazyChunk } from "../../lib/chunk-load";
+import { useShownSplit } from "../../hooks/use-shown-split";
 import { activeComposerInput } from "../../lib/composer-focus";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { actionShortcut } from "../../lib/keymap";
 import { SessionRuntimeProvider, sessionRuntime } from "../../stores/session-runtime-context";
-import { useTabsStore } from "../../stores/tabs";
+import { type PaneView, paneViewLeaf, useTabsStore } from "../../stores/tabs";
 import { CLOSED_FILE_VIEW, type InspectorTab, useUiStore } from "../../stores/ui";
 import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { DockedPanelShown } from "./DockedPanel";
-import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
 import { PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, panelWidthBesideSession } from "./panel-dock-width";
+import { PanelViewSlot } from "./panel-view-slot";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
+import { PaneViewElsewhere, usePaneViewsActive } from "./split-panes";
 
-/** The views' chunk: one import site, so the bundle names its files once. */
-const loadPanelViews = () => import("./PanelViews");
-const LazyPanelView = lazyChunk(() => loadPanelViews().then(module => ({ default: module.PanelView })));
-/** The views once their chunk has loaded: rendered directly, never through lazy()'s suspend and its ~300 ms throttle. */
-let loadedPanelView: typeof LoadedPanelView | undefined;
-
-/** Load the views' chunk (PanelViews.tsx); the same specifier as the lazy() above, so one module record. */
-export function preloadPanelViews(): Promise<void> {
-	return loadPanelViews().then(module => {
-		loadedPanelView = module.PanelView;
-	});
-}
-
-// The desktop reads its chunks from disk: load the views at once, so a panel open at launch never suspends.
-// A paired web page loads them in an idle moment after its first screen (AppShell).
-if (typeof document === "undefined" || document.documentElement.dataset.platform !== "web") void preloadPanelViews();
+export { preloadPanelViews } from "./panel-view-slot";
 
 /** The panel closed with the focus inside it (its own close, a shortcut): the focus goes back to what opens it. */
 function returnFocus(aside: HTMLElement | null): void {
@@ -110,16 +97,6 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 			{children}
 			{Dock && <Dock show={setShown} />}
 		</aside>
-	);
-}
-
-/** The panel's view: the loaded module when there is one, picked once per mount. */
-function PanelViewSlot(props: PanelViewProps) {
-	const [View] = useState(() => loadedPanelView ?? LazyPanelView);
-	return (
-		<Suspense fallback={null}>
-			<View {...props} />
-		</Suspense>
 	);
 }
 
@@ -252,6 +229,35 @@ function PanelTabBar() {
 	);
 }
 
+const PANE_VIEWS_IN_PANEL: readonly string[] = ["files", "terminal", "preview"];
+type ViewLeaf = SplitLeaf & { view: PaneView };
+
+/**
+ * The split pane that draws the panel's view instead of it: the Files editor while any split of the window holds it
+ * (its draft lives in that pane, retained off screen), the Preview while a split on screen shows it (one native view
+ * per window), the focused tab's terminals while a split on screen shows them. Null where pane views are off (a
+ * phone, a portrait tablet: the panel's sheet shows every view, as before).
+ */
+function usePaneViewElsewhere(panelTab: string, tabId: string | null): ViewLeaf | null {
+	const active = usePaneViewsActive();
+	const split = useTabsStore(s => s.split);
+	const rememberedSplits = useTabsStore(s => s.rememberedSplits);
+	const shown = useShownSplit();
+	if (!active || !PANE_VIEWS_IN_PANEL.includes(panelTab)) return null;
+	const view = panelTab as PaneView;
+	const leaf =
+		view === "files"
+			? paneViewLeaf({ split, rememberedSplits }, "files")
+			: shown
+				? paneViewLeaf(
+						{ split: shown, rememberedSplits: [] },
+						view,
+						view === "terminal" ? (tabId ?? "") : undefined,
+					)
+				: undefined;
+	return leaf?.view ? (leaf as ViewLeaf) : null;
+}
+
 function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | null) => void }) {
 	const panelTab = useUiStore(s => s.panelTab);
 	const panelSubagent = useUiStore(s => s.panelSubagent);
@@ -269,20 +275,16 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 		}
 		const owner = ui.fileEditTabId;
 		if (owner === null) return;
+		// The Files editor laid out as a split pane keeps its own file and owner (split-panes.tsx).
+		if (ui.filesPaneTabId !== null) return;
 		ui.setFileEditTabId(null);
 		if (owner !== activeTabId) useUiStore.setState(CLOSED_FILE_VIEW);
 	}, [fileEditDirty, activeTabId]);
-	// "Discard" on the confirm a tab close raised (`holdTabClose`): the edits are gone, so the close goes ahead.
-	const discardedForTabClose = useUiStore(s => s.discardedForTabClose);
-	useEffect(() => {
-		if (discardedForTabClose === null) return;
-		useUiStore.setState({ discardedForTabClose: null });
-		void useTabsStore.getState().closeTab(discardedForTabClose);
-	}, [discardedForTabClose]);
-	const pinned = fileEditDirty && panelTab === "files" ? sessionRuntime(fileEditTabId) : null;
+	const elsewhere = usePaneViewElsewhere(panelTab, activeTabId);
+	const pinned = fileEditDirty && panelTab === "files" && !elsewhere ? sessionRuntime(fileEditTabId) : null;
 	const views = (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-			{panelTab !== "terminal" && panelTab !== "preview" && (
+			{panelTab !== "terminal" && panelTab !== "preview" && !elsewhere && (
 				<div
 					className="flex min-h-(--sc-control-md) shrink-0 items-center justify-end gap-1 border-b border-(--sc-divider) px-2 py-1 empty:hidden"
 					data-panel-actions
@@ -296,7 +298,11 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 						: `${pinned?.tabId ?? activeTabId ?? "no-tab"}:${panelTab}`
 				}
 			>
-				<PanelViewSlot panelTab={panelTab} subagent={panelSubagent} />
+				{elsewhere ? (
+					<PaneViewElsewhere leaf={elsewhere} />
+				) : (
+					<PanelViewSlot panelTab={panelTab} subagent={panelSubagent} />
+				)}
 			</PanelErrorBoundary>
 		</div>
 	);

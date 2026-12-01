@@ -1,42 +1,143 @@
+/**
+ * A window's split: a binary tree of panes (Orca's tab-group split tree, stablyai/orca d75eb51
+ * `TabGroupSplitNodeTree.tsx`, MIT). A leaf is a session tab's chat, or one of that tab's views (its Files document,
+ * its terminals, its Preview) laid out beside the chats. The tree has no product cap on its panes: a window shows one
+ * pane with the switcher where a pane would have less than its 320 px (`session-room.ts` `splitFits`).
+ * `MAX_SPLIT_LEAVES` only bounds what a stored or sent record may hold.
+ */
 export type SplitAxis = "columns" | "rows";
 export type SplitPlacement = "left" | "right" | "top" | "bottom";
-export type SplitNode = { tabId: string } | SplitLayout;
+/** A tab's view shown as a pane of the split; absent on a leaf = the tab's chat. */
+export type PaneView = "files" | "terminal" | "preview";
+export const PANE_VIEWS: readonly PaneView[] = ["files", "terminal", "preview"];
+/**
+ * Views drawn by one surface per window (the Files editor's state, the native Preview view): a split holds at most one
+ * leaf of each, and while it does the side panel does not draw that view.
+ */
+export const WINDOW_SINGLE_VIEWS: ReadonlySet<PaneView> = new Set(["files", "preview"]);
+export interface SplitLeaf {
+	tabId: string;
+	view?: PaneView;
+}
+export type SplitNode = SplitLeaf | SplitLayout;
 export interface SplitLayout {
 	axis: SplitAxis;
 	ratio: number;
 	first: SplitNode;
 	second: SplitNode;
 }
+export type SplitPath = readonly ("first" | "second")[];
 
-export function splitTabIds(node: SplitNode): string[] {
-	return "tabId" in node ? [node.tabId] : [...splitTabIds(node.first), ...splitTabIds(node.second)];
+/** Bound on the leaves a stored or sent split may hold (a malformed or hostile record), not a product cap. */
+export const MAX_SPLIT_LEAVES = 64;
+
+export function isSplitLeaf(node: SplitNode): node is SplitLeaf {
+	return "tabId" in node;
 }
 
-export function mapSplitLeaves(node: SplitNode, map: (tabId: string) => SplitNode | null): SplitNode | null {
-	if ("tabId" in node) return map(node.tabId);
+/** A pane's identity in its split: the tab's id for its chat, the tab's id and the view's for a view. */
+export function leafKey(leaf: SplitLeaf): string {
+	return leaf.view ? `${leaf.tabId}#${leaf.view}` : leaf.tabId;
+}
+
+function asLeaf(value: string | SplitLeaf): SplitLeaf {
+	return typeof value === "string" ? { tabId: value } : value;
+}
+
+/** The panes in reading order (left before right, top before bottom). */
+export function splitLeaves(node: SplitNode): SplitLeaf[] {
+	return isSplitLeaf(node) ? [node] : [...splitLeaves(node.first), ...splitLeaves(node.second)];
+}
+
+/** The sessions a split shows, each once, in the order of their first pane. */
+export function splitTabIds(node: SplitNode): string[] {
+	return [...new Set(splitLeaves(node).map(leaf => leaf.tabId))];
+}
+
+export function findSplitLeaf(node: SplitNode, key: string): SplitLeaf | undefined {
+	return splitLeaves(node).find(leaf => leafKey(leaf) === key);
+}
+
+/** Each leaf becomes what `map` says (null drops it); a split that loses one side is the other. */
+export function mapSplitLeaves(node: SplitNode, map: (leaf: SplitLeaf) => SplitNode | null): SplitNode | null {
+	if (isSplitLeaf(node)) return map(node);
 	const first = mapSplitLeaves(node.first, map);
 	const second = mapSplitLeaves(node.second, map);
 	return first && second ? { ...node, first, second } : (first ?? second);
 }
 
-export function asSplitLayout(node: SplitNode | null): SplitLayout | null {
-	return node && !("tabId" in node) ? node : null;
+/** Each leaf's session renamed by `resolve` (null drops the leaf); its view stays. */
+export function mapSplitTabs(node: SplitNode, resolve: (tabId: string) => string | null): SplitNode | null {
+	return mapSplitLeaves(node, leaf => {
+		const tabId = resolve(leaf.tabId);
+		return tabId === null ? null : leaf.view ? { tabId, view: leaf.view } : { tabId };
+	});
 }
 
-export function splitForPlacement(tabId: string, nextTabId: string, placement: SplitPlacement): SplitLayout {
+export function asSplitLayout(node: SplitNode | null): SplitLayout | null {
+	return node && !isSplitLeaf(node) ? node : null;
+}
+
+export function splitForPlacement(
+	target: string | SplitLeaf,
+	next: string | SplitLeaf,
+	placement: SplitPlacement,
+): SplitLayout {
 	const before = placement === "left" || placement === "top";
+	const kept = asLeaf(target);
+	const added = asLeaf(next);
 	return {
 		axis: placement === "left" || placement === "right" ? "columns" : "rows",
 		ratio: 0.5,
-		first: { tabId: before ? nextTabId : tabId },
-		second: { tabId: before ? tabId : nextTabId },
+		first: before ? added : kept,
+		second: before ? kept : added,
 	};
 }
 
-/** Read-only boundary validation; legacy two-pane records migrate here once. */
+/** `node` with the pane `key` taken out; a split left with one pane is that pane (null: nothing left). */
+export function removeSplitLeaf(node: SplitNode, key: string): SplitNode | null {
+	return mapSplitLeaves(node, leaf => (leafKey(leaf) === key ? null : leaf));
+}
+
+/**
+ * `leaf` placed beside the pane `targetKey` on its `placement` side, the target's track split in half. A pane already
+ * in the tree moves there (the same pane, never a copy); a window-single view's other leaf leaves first. Unchanged
+ * when the target is not a pane of `node` or is the leaf itself.
+ */
+export function placeSplitLeaf(
+	node: SplitNode,
+	targetKey: string,
+	leaf: SplitLeaf,
+	placement: SplitPlacement,
+): SplitNode {
+	const key = leafKey(leaf);
+	if (key === targetKey || !findSplitLeaf(node, targetKey)) return node;
+	const single = leaf.view && WINDOW_SINGLE_VIEWS.has(leaf.view) ? leaf.view : null;
+	const rest = mapSplitLeaves(node, candidate =>
+		leafKey(candidate) === key || (single !== null && candidate.view === single) ? null : candidate,
+	);
+	if (!rest || !findSplitLeaf(rest, targetKey)) return node;
+	return (
+		mapSplitLeaves(rest, candidate =>
+			leafKey(candidate) === targetKey ? splitForPlacement(candidate, leaf, placement) : candidate,
+		) ?? node
+	);
+}
+
+/** Boundary validation of a leaf: a session id and, for a view, a known one. */
+function readSplitLeaf(value: { tabId: string }): SplitLeaf | null {
+	if (!("view" in value) || value.view === undefined) return { tabId: value.tabId };
+	return PANE_VIEWS.includes(value.view as PaneView) ? { tabId: value.tabId, view: value.view as PaneView } : null;
+}
+
+/**
+ * Read-only boundary validation; legacy two-pane records migrate here once. A record is refused whole (null) when a
+ * pane repeats, a view is unknown, or it holds more than `MAX_SPLIT_LEAVES` panes: the window then shows its focused
+ * session alone, never a half-read layout.
+ */
 export function readSplitNode(value: unknown, depth = 0): SplitNode | null {
-	if (!value || typeof value !== "object" || depth > 3) return null;
-	if ("tabId" in value && typeof value.tabId === "string") return { tabId: value.tabId };
+	if (!value || typeof value !== "object" || depth > MAX_SPLIT_LEAVES) return null;
+	if ("tabId" in value && typeof value.tabId === "string") return readSplitLeaf(value as { tabId: string });
 	if (!("axis" in value) || (value.axis !== "columns" && value.axis !== "rows")) return null;
 	if (!("ratio" in value) || typeof value.ratio !== "number" || !Number.isFinite(value.ratio)) return null;
 	const first =
@@ -53,26 +154,40 @@ export function readSplitNode(value: unknown, depth = 0): SplitNode | null {
 				: null;
 	if (!first || !second) return null;
 	const node: SplitLayout = { axis: value.axis, ratio: Math.min(0.8, Math.max(0.2, value.ratio)), first, second };
-	const ids = splitTabIds(node);
-	return ids.length <= 4 && new Set(ids).size === ids.length ? node : null;
+	const keys = splitLeaves(node).map(leafKey);
+	return keys.length <= MAX_SPLIT_LEAVES && new Set(keys).size === keys.length ? node : null;
 }
 
-export function updateSplitRatio(node: SplitLayout, path: readonly ("first" | "second")[], ratio: number): SplitLayout {
+export function updateSplitRatio(node: SplitLayout, path: SplitPath, ratio: number): SplitLayout {
 	const [side, ...rest] = path;
 	if (!side) return { ...node, ratio: Math.min(0.8, Math.max(0.2, ratio)) };
 	const child = node[side];
-	return "tabId" in child ? node : { ...node, [side]: updateSplitRatio(child, rest, ratio) };
+	return isSplitLeaf(child) ? node : { ...node, [side]: updateSplitRatio(child, rest, ratio) };
+}
+
+/** Which panes a close-scope command closes (Orca's `useTabGroupCloseScopeCommands`). */
+export type CloseScope = "others" | "left" | "right";
+
+/**
+ * The keys a close of `scope` around `key` takes, from `order` (the panes or tabs as they are drawn): every other one,
+ * or those before or after it. Empty when `key` is not in `order`.
+ */
+export function closeScopeKeys(order: readonly string[], key: string, scope: CloseScope): string[] {
+	const at = order.indexOf(key);
+	if (at < 0) return [];
+	if (scope === "others") return order.filter(candidate => candidate !== key);
+	return scope === "left" ? order.slice(0, at) : order.slice(at + 1);
 }
 
 /** Cap on remembered splits per window (a split holds at least two of the window's tabs). */
 const MAX_REMEMBERED_SPLITS = 16;
 
 /**
- * Take `tabId` out of `split`; a split left with one session dissolves (null).
+ * Take `tabId` (its chat and its views) out of `split`; a split left with one pane dissolves (null).
  * Sizes of the surviving panes keep their ratios.
  */
 export function withoutSplitTab(split: SplitLayout, tabId: string): SplitLayout | null {
-	return asSplitLayout(mapSplitLeaves(split, id => (id === tabId ? null : { tabId: id })));
+	return asSplitLayout(mapSplitLeaves(split, leaf => (leaf.tabId === tabId ? null : leaf)));
 }
 
 /** The remembered split `tabId` belongs to (a session is in at most one). */
@@ -122,15 +237,15 @@ export function readRememberedSplits(
 		const parsed = readSplitNode(candidate);
 		if (!parsed) continue;
 		const split = asSplitLayout(
-			mapSplitLeaves(parsed, source => {
+			mapSplitTabs(parsed, source => {
 				const id = resolve(source);
-				return id !== null && !claimed.has(id) ? { tabId: id } : null;
+				return id !== null && !claimed.has(id) ? id : null;
 			}),
 		);
 		if (!split) continue;
-		const ids = splitTabIds(split);
-		if (new Set(ids).size !== ids.length) continue;
-		for (const id of ids) claimed.add(id);
+		const keys = splitLeaves(split).map(leafKey);
+		if (new Set(keys).size !== keys.length) continue;
+		for (const id of splitTabIds(split)) claimed.add(id);
 		kept.push(split);
 	}
 	return kept;

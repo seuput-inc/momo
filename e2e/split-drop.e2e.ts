@@ -168,7 +168,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			.toEqual([{ type: "extension_ui_response", id: "fixture-confirm", confirmed: true, recordedBy: owner }]);
 		await expect(page.locator(`[data-session-path="tab:${unfocused}"]`)).not.toContainText("Needs input");
 		// Background spawns leave the visible tree intact while providing sidebar
-		// rows for the third, fourth and replacement sessions.
+		// rows for the third, fourth and fifth sessions.
 		const addSession = async (title: string) => {
 			const spawned = await page.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), project);
 			if (!spawned?.tabId) throw new Error("expected a background tab");
@@ -246,19 +246,17 @@ test("dragging a session previews and splits on the hovered side", async () => {
 		expect(paneBoxes[2]?.x).toBe(paneBoxes[3]?.x);
 		expect(paneBoxes[0]?.y).toBe(paneBoxes[2]?.y);
 		await capture("two-by-two");
-		const replaced = await dragToPane(await addSession("Replacement session"), 1);
-		const replacementGhost = await ghost.boundingBox();
-		if (!replacementGhost) throw new Error("expected replacement preview");
-		expect(replacementGhost.width).toBeGreaterThan(replaced.width * 0.8);
-		expect(replacementGhost.height).toBeGreaterThan(replaced.height * 0.8);
+		// No four-pane cap (the owner's decision, 1 Dec 2026): a fifth session splits the pane under the pointer, its
+		// ghost the lower half of it, never the whole pane.
+		const halved = await dragToPane(await addSession("Fifth session"), 1);
+		const fifthGhost = await ghost.boundingBox();
+		if (!fifthGhost) throw new Error("expected the fifth pane's preview");
+		expect(fifthGhost.height).toBeLessThan(halved.height * 0.6);
 		await page.mouse.up();
-		await expect(page.locator("[data-split]")).toHaveCount(4);
-		await expect(page.locator(".omp-session-pane").nth(1)).toHaveAttribute(
-			"aria-label",
-			"Session: Replacement session",
-		);
+		await expect(page.locator("[data-split]")).toHaveCount(5);
+		await expect(page.locator('.omp-session-pane[aria-label="Session: Fifth session"]')).toHaveCount(1);
 
-		// Welcome panes own their scroll: shrinking a four-pane workspace must
+		// Welcome panes own their scroll: shrinking a five-pane workspace must
 		// keep the heading at the top instead of tail-pinning to its last card.
 		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1000, 720));
 		await expect

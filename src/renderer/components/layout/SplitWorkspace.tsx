@@ -2,7 +2,16 @@ import { ChevronRight, Rocket, X, XCircle } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { worktreeLabel } from "../../../shared/project-origin";
-import { type SplitNode, splitTabIds } from "../../../shared/split-layout";
+import {
+	findSplitLeaf,
+	leafKey,
+	MAX_SPLIT_LEAVES,
+	type PaneView,
+	type SplitLeaf,
+	type SplitNode,
+	splitLeaves,
+	splitTabIds,
+} from "../../../shared/split-layout";
 import { useSessionList } from "../../hooks/use-session-list";
 import { maxSplitPanes } from "../../hooks/use-shell-mode";
 import { useShownSplit, useSinglePane } from "../../hooks/use-shown-split";
@@ -15,7 +24,14 @@ import { combinedTitle, type TitleParts } from "../../lib/session-title";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
-import { type SessionTab, type SplitPlacement, tabDisplayParts, useTabsStore } from "../../stores/tabs";
+import {
+	focusedPaneKey,
+	paneViewLeaf,
+	type SessionTab,
+	type SplitPlacement,
+	tabDisplayParts,
+	useTabsStore,
+} from "../../stores/tabs";
 import { type PanelSubagent, useUiStore } from "../../stores/ui";
 import { ChatStream } from "../chat/ChatStream";
 import { WorkspaceDock } from "../chat/dock/WorkspaceDock";
@@ -27,6 +43,17 @@ import { useTabLive } from "./SessionLiveTitle";
 import { SidecarBanner } from "./SidecarBanner";
 import { DIVIDER_SIZE, setSessionRoom, splitGrid, useSessionRoom } from "./session-room";
 import { useSplitDivider } from "./sidebar-chunk";
+import {
+	type PaneDrag,
+	PaneMenuButton,
+	PaneSlot,
+	paneDragProps,
+	paneTitleParts,
+	useDiscardFollowUps,
+	usePaneViewsActive,
+	useRetainedHosts,
+	ViewPane,
+} from "./split-panes";
 import { WorkBoardHost } from "./work-board/WorkBoard";
 
 /** `omp:subagent-drag` detail (SidebarSubagents rows); null when the drag ends. */
@@ -178,6 +205,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 		<header
 			className="relative flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-divider) pr-1 pl-3 text-sc-sm"
 			data-pane-running={(run.running && !run.settling) || undefined}
+			{...paneDragProps(tab.id, combinedTitle(parts))}
 		>
 			{busy ? (
 				<span aria-hidden className="inline-flex">
@@ -223,6 +251,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 				<SessionTitle live={live} parts={parts} titleClassName="font-medium text-(--sc-text)" />
 			</span>
 			{tab.device !== undefined && <DeviceChip deviceId={tab.device} />}
+			<PaneMenuButton leaf={{ tabId: tab.id }} />
 			<IconButton icon={<X />} label={t("split.removePane")} onClick={() => void removePane(tab.id)} size="sm" />
 		</header>
 	);
@@ -232,8 +261,7 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 	const t = useT();
 	const runtime = ensureTabRuntime(tabId);
 	const tab = useTabsStore(state => state.tabs.find(entry => entry.id === tabId));
-	const active = useTabsStore(state => state.activeTabId === tabId);
-	const switchTab = useTabsStore(state => state.switchTab);
+	const active = useTabsStore(state => focusedPaneKey(state) === tabId);
 	if (!tab) return null;
 
 	return (
@@ -241,9 +269,10 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 			<section
 				aria-label={t("split.paneLabel", { title: combinedTitle(parts) })}
 				data-tab-id={tabId}
+				data-pane-key={tabId}
 				data-active={active ? "true" : "false"}
 				onPointerDownCapture={() => {
-					if (!active) void switchTab(tabId);
+					if (!active) void useTabsStore.getState().focusPane(tabId);
 				}}
 				className={cx(
 					"omp-session-pane relative flex min-h-0 min-w-0 flex-col overflow-hidden",
@@ -276,13 +305,13 @@ export function SplitBranch({
 }: {
 	node: SplitNode;
 	path: ("first" | "second")[];
-	renderPane: (tabId: string) => ReactNode;
+	renderPane: (leaf: SplitLeaf) => ReactNode;
 	/** The width it is drawn at: the sessions' measured room for the whole split (unmeasured: any ratio fits). */
 	width: number;
 }) {
 	const root = useRef<HTMLDivElement>(null);
 	const Divider = useSplitDivider();
-	if ("tabId" in node) return renderPane(node.tabId);
+	if ("tabId" in node) return renderPane(node);
 	// Each side's width by the tracks `splitGrid` draws: side by side, the width less the divider at the ratio;
 	// stacked, the whole width.
 	const side = (share: number) => (node.axis === "columns" ? (width - DIVIDER_SIZE) * share : width);
@@ -369,10 +398,14 @@ export function SplitWorkspace() {
 	const tabs = useTabsStore(state => state.tabs);
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const split = useTabsStore(state => state.split);
+	const rememberedSplits = useTabsStore(state => state.rememberedSplits);
+	const focusKey = useTabsStore(focusedPaneKey);
 	// What the window shows of it (the focused tab alone in a drawer shell): the sidebar marks the same panes selected.
 	const shownSplit = useShownSplit();
 	// One pane and the switcher: a drawer shell, or a window too narrow for every pane's 320 px (side-widths.ts).
 	const single = useSinglePane();
+	// A split holds a tab's views wherever the list docks; a phone or a portrait tablet shows its chats only, as before.
+	const paneViews = usePaneViewsActive();
 	const room = useSessionRoom();
 	useComposerKeptAcross(single, activeTabId);
 	const splitTab = useTabsStore(state => state.splitTab);
@@ -380,8 +413,10 @@ export function SplitWorkspace() {
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
 	// A sidebar subagent row in flight: dropping it on any pane opens it in the side panel.
 	const [dragSubagent, setDragSubagent] = useState<SubagentDrag | null>(null);
+	// A pane's header in flight: dropped on another pane's edge, the pane moves there.
+	const [dragPane, setDragPane] = useState<PaneDrag | null>(null);
 	// Null until the drag is over the workspace: the ghost shows only where a drop would land.
-	const [dropTarget, setDropTarget] = useState<{ tabId: string; placement: SplitPlacement } | null>(null);
+	const [dropTarget, setDropTarget] = useState<{ key: string; placement: SplitPlacement } | null>(null);
 	const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
 	const sessionsByPath = useMemo(() => new Map(sessions.map(session => [session.path, session])), [sessions]);
 	const labelFor = (tabId: string) => {
@@ -395,10 +430,14 @@ export function SplitWorkspace() {
 					(tab.sessionId ? sessionsById.get(tab.sessionId) : undefined));
 		return tabDisplayParts(tab, tabs, indexedSession, t("sidebar.untitled"), listedRowOf(tab));
 	};
-	const pane = (tabId: string, isSplit: boolean) => {
-		const parts = labelFor(tabId);
-		return parts === null ? null : <SessionPane parts={parts} split={isSplit} tabId={tabId} />;
-	};
+	// The Files editor is retained while any split of the window holds it (its draft lives in its pane, on screen or
+	// not); the side panel points to it meanwhile (PanelContainer).
+	const filesLeaf = paneViews ? paneViewLeaf({ split, rememberedSplits }, "files") : undefined;
+	useEffect(() => {
+		useUiStore.setState({ filesPaneTabId: filesLeaf?.tabId ?? null });
+	}, [filesLeaf?.tabId]);
+	useEffect(() => () => useUiStore.setState({ filesPaneTabId: null }), []);
+	useDiscardFollowUps();
 
 	useEffect(() => {
 		const onTabDrag = (event: Event) => {
@@ -409,90 +448,153 @@ export function SplitWorkspace() {
 			setDragSubagent((event as CustomEvent<SubagentDrag | null>).detail);
 			setDropTarget(null);
 		};
+		const onPaneDrag = (event: Event) => {
+			setDragPane((event as CustomEvent<PaneDrag | null>).detail);
+			setDropTarget(null);
+		};
 		window.addEventListener("omp:tab-drag", onTabDrag);
 		window.addEventListener("omp:subagent-drag", onSubagentDrag);
+		window.addEventListener("omp:pane-drag", onPaneDrag);
 		return () => {
 			window.removeEventListener("omp:tab-drag", onTabDrag);
 			window.removeEventListener("omp:subagent-drag", onSubagentDrag);
+			window.removeEventListener("omp:pane-drag", onPaneDrag);
 		};
 	}, []);
 
-	if (!activeTabId) return null;
+	// One pane at a time (a narrow window, a phone): the pane in focus, which a phone reads as its tab's chat.
+	const focusedLeaf = paneViews && split && focusKey ? findSplitLeaf(split, focusKey) : undefined;
+	const drawn: SplitNode | null = shownSplit ?? focusedLeaf ?? (activeTabId ? { tabId: activeTabId } : null);
+	const drawnLeaves = drawn ? splitLeaves(drawn).filter(leaf => paneViews || !leaf.view) : [];
+	const retained = filesLeaf && !drawnLeaves.some(leaf => leafKey(leaf) === leafKey(filesLeaf)) ? [filesLeaf] : [];
+	const mounted = [...drawnLeaves, ...retained];
+	const hostFor = useRetainedHosts(mounted.map(leafKey));
+	if (!activeTabId || !drawn) return null;
 	const visible = split ? splitTabIds(split) : [activeTabId];
+	const paneCount = split ? splitLeaves(split).length : 1;
+	const isSplit = split !== null && !single;
 	// A finger cannot drag a session onto a pane, and a window with no room for another pane makes none: no split is
 	// made on a phone, a portrait tablet or a window showing one pane.
 	const canDrop = !single && dragTabId !== null && !visible.includes(dragTabId);
+	const replaces = paneCount >= Math.min(maxSplitPanes(), MAX_SPLIT_LEAVES);
+	const content = (leaf: SplitLeaf) => {
+		const parts = labelFor(leaf.tabId);
+		if (parts === null) return null;
+		if (!leaf.view) return <SessionPane parts={parts} split={isSplit} tabId={leaf.tabId} />;
+		return (
+			<ViewPane
+				focused={focusKey === leafKey(leaf)}
+				leaf={leaf as SplitLeaf & { view: PaneView }}
+				parts={parts}
+				split={isSplit}
+			/>
+		);
+	};
 	// Every grid around a pane has definite tracks: the pane is a size container
 	// (`omp-workspace`), and an auto track laid it out at an indefinite height to
 	// size itself first. Its height queries then matched a short pane and unmatched
 	// again in the same layout, so every work card in the transcript was restyled
 	// twice per frame.
-	const renderPane = (tabId: string) => (
-		<div
-			key={tabId}
-			data-split={split && !single ? "pane" : undefined}
-			className="relative grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
-			onDragOver={event => {
-				if (!canDrop && !dragSubagent) return;
-				event.preventDefault();
-				event.stopPropagation();
-				event.dataTransfer.dropEffect = "move";
-				setDropTarget({ tabId, placement: placementFromPointer(event) });
-			}}
-			onDragLeave={event => {
-				const bounds = event.currentTarget.getBoundingClientRect();
-				if (
-					event.clientX <= bounds.left ||
-					event.clientX >= bounds.right ||
-					event.clientY <= bounds.top ||
-					event.clientY >= bounds.bottom
-				)
-					setDropTarget(current => (current?.tabId === tabId ? null : current));
-			}}
-			onDrop={event => {
-				if (dragSubagent) {
+	const renderPane = (leaf: SplitLeaf) => {
+		const key = leafKey(leaf);
+		// A drag in flight covers the pane with its drop zone: the pane's content lives in a retained host, whose
+		// events reach the workspace and not this slot.
+		const movable = dragPane !== null && dragPane.key !== key && isSplit;
+		const dropping = canDrop || dragSubagent !== null || movable;
+		const zone = dropTarget?.key === key ? dropTarget : null;
+		return (
+			<div
+				key={key}
+				data-split={isSplit ? "pane" : undefined}
+				data-pane-slot={key}
+				className="relative grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
+				onDragOver={event => {
+					if (!dropping) return;
 					event.preventDefault();
 					event.stopPropagation();
-					useUiStore.getState().openSubagentPanel({ tabId: dragSubagent.tabId, agentId: dragSubagent.agentId });
-					setDragSubagent(null);
+					event.dataTransfer.dropEffect = "move";
+					setDropTarget({ key, placement: placementFromPointer(event) });
+				}}
+				onDragLeave={event => {
+					const bounds = event.currentTarget.getBoundingClientRect();
+					if (
+						event.clientX <= bounds.left ||
+						event.clientX >= bounds.right ||
+						event.clientY <= bounds.top ||
+						event.clientY >= bounds.bottom
+					)
+						setDropTarget(current => (current?.key === key ? null : current));
+				}}
+				onDrop={event => {
+					if (dragSubagent) {
+						event.preventDefault();
+						event.stopPropagation();
+						useUiStore.getState().openSubagentPanel({ tabId: dragSubagent.tabId, agentId: dragSubagent.agentId });
+						setDragSubagent(null);
+						setDropTarget(null);
+						return;
+					}
+					if (movable && dragPane) {
+						event.preventDefault();
+						event.stopPropagation();
+						void useTabsStore.getState().movePane(dragPane.key, key, placementFromPointer(event));
+						setDragPane(null);
+						setDropTarget(null);
+						return;
+					}
+					if (!canDrop || !dragTabId) return;
+					event.preventDefault();
+					event.stopPropagation();
+					void splitTab(dragTabId, placementFromPointer(event), key);
+					setDragTabId(null);
 					setDropTarget(null);
-					return;
-				}
-				if (!canDrop || !dragTabId) return;
-				event.preventDefault();
-				event.stopPropagation();
-				void splitTab(dragTabId, placementFromPointer(event), tabId);
-				setDragTabId(null);
-				setDropTarget(null);
-			}}
-		>
-			{pane(tabId, split !== null && !single)}
-			{dragSubagent && dropTarget?.tabId === tabId && <SubagentDropPreview name={dragSubagent.label} />}
-			{canDrop && dropTarget?.tabId === tabId && (
-				<SplitDropPreview placement={dropTarget.placement} replace={visible.length >= maxSplitPanes()} />
-			)}
-		</div>
-	);
+				}}
+			>
+				<PaneSlot host={hostFor(key)}>
+					{dropping && <div aria-hidden className="absolute inset-0 z-(--sc-z-drawer)" data-pane-drop-zone="" />}
+					{dragSubagent && zone && <SubagentDropPreview name={dragSubagent.label} />}
+					{(canDrop || movable) && zone && (
+						<SplitDropPreview placement={zone.placement} replace={canDrop && replaces} />
+					)}
+				</PaneSlot>
+			</div>
+		);
+	};
 	const dragParts = dragTabId ? labelFor(dragTabId) : null;
-	const dragLabel = dragSubagent ? dragSubagent.label : dragParts ? combinedTitle(dragParts) : null;
+	const dragLabel = dragSubagent
+		? dragSubagent.label
+		: dragPane
+			? dragPane.label
+			: dragParts
+				? combinedTitle(dragParts)
+				: null;
 	const workspace = (
 		<div
 			className="omp-split-workspace relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]"
 			ref={measureSessionRoom}
 		>
-			<SplitBranch node={shownSplit ?? { tabId: activeTabId }} path={[]} renderPane={renderPane} width={room} />
+			<SplitBranch node={drawn} path={[]} renderPane={renderPane} width={room} />
+			{/* After the tree: each slot has placed its host before the content's own layout effects measure it. */}
+			{mounted.map(leaf => createPortal(content(leaf), hostFor(leafKey(leaf)), leafKey(leaf)))}
 			{dragLabel !== null && <DragChip title={dragLabel} />}
 		</div>
 	);
 	// One pane at a time, whatever split view the window holds: a switcher names the others.
 	if (!single || !split) return workspace;
+	const switcherLeaves = splitLeaves(split).filter(leaf => paneViews || !leaf.view);
+	const panes = paneViews ? switcherLeaves.map(leafKey) : splitTabIds(split);
+	const paneLabel = (key: string) => {
+		const leaf = findSplitLeaf(split, key) ?? { tabId: key };
+		const parts = labelFor(leaf.tabId);
+		return parts && paneTitleParts(t, leaf, parts);
+	};
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 			<PaneSwitcher
-				activeTabId={activeTabId}
-				ids={splitTabIds(split)}
-				labelFor={labelFor}
-				onPick={id => void switchTab(id)}
+				activeTabId={paneViews ? focusKey : activeTabId}
+				ids={panes}
+				labelFor={paneLabel}
+				onPick={id => void (paneViews ? useTabsStore.getState().focusPane(id) : switchTab(id))}
 			/>
 			{workspace}
 		</div>

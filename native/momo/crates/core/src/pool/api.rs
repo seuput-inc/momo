@@ -6,7 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::AutoCloseTurn;
 use super::split::{
-    SplitNode, as_split_layout, read_remembered_splits, read_split_node, split_tab_ids,
+    MAX_SPLIT_LEAVES, SplitNode, as_split_layout, read_remembered_splits, read_split_node,
+    split_tab_ids,
 };
 use super::state::{Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level};
 use super::windows::FileEditGuard;
@@ -2337,7 +2338,7 @@ impl Ctx {
         Ok(true)
     }
 
-    /// `setTabView`: atomically focus one tab and wire full streams for up to four visible tabs.
+    /// `setTabView`: atomically focus one tab and wire full streams for every visible tab (a split's sessions).
     pub(super) async fn set_tab_view(
         &self,
         win: i64,
@@ -2352,7 +2353,7 @@ impl Ctx {
                 ids.push(id.clone());
             }
         }
-        if ids.is_empty() || ids.len() > 4 || !ids.iter().any(|id| id == focused) {
+        if ids.is_empty() || ids.len() > MAX_SPLIT_LEAVES || !ids.iter().any(|id| id == focused) {
             return Ok(false);
         }
         let truthy_split = !split.is_null() && split.as_bool() != Some(false);
@@ -2885,10 +2886,7 @@ impl Ctx {
         let split_value = layout.get("split").filter(|split| !split.is_null());
         let restored = split_value.and_then(|split| {
             super::split::map_split_leaves(&raw_node(split), &mut |index| {
-                restored_ids
-                    .get(js_index(index)?)
-                    .and_then(|id| id.clone())
-                    .map(SplitNode::Leaf)
+                restored_ids.get(js_index(index)?).and_then(|id| id.clone())
             })
         });
         let split = as_split_layout(restored.clone());
@@ -2935,7 +2933,10 @@ pub(super) fn js_index(index: &str) -> Option<usize> {
 pub(super) fn raw_node(value: &Value) -> SplitNode {
     use super::split::{Axis, SplitLayout};
     if let Some(tab_id) = value["tabId"].as_str() {
-        return SplitNode::Leaf(tab_id.to_string());
+        return SplitNode::Leaf(super::split::SplitLeaf {
+            tab_id: tab_id.to_string(),
+            view: value["view"].as_str().map(str::to_string),
+        });
     }
     SplitNode::Split(Box::new(SplitLayout {
         axis: if value["axis"] == "columns" {

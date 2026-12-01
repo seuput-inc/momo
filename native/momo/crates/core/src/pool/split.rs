@@ -3,7 +3,9 @@
 //! pinned to one table captured from the TypeScript (`split-captured.json`, the `captured` test below): every
 //! function here gives the answer the TypeScript gave for the same input.
 //!
-//! A split is a tree of at most four leaves (tab ids), `{axis, ratio, first, second}`; a leaf is `{tabId}`.
+//! A split is a binary tree, `{axis, ratio, first, second}`; a leaf is a tab's chat `{tabId}` or one of its views
+//! `{tabId, view}` (`files`, `terminal`, `preview`). It has no product cap on its panes; `MAX_SPLIT_LEAVES` only bounds
+//! what a stored or sent record may hold.
 
 use std::collections::HashSet;
 
@@ -24,9 +26,39 @@ impl Axis {
     }
 }
 
+/// `MAX_SPLIT_LEAVES`: the most panes a stored or sent split may hold (a malformed record), not a product cap.
+pub(crate) const MAX_SPLIT_LEAVES: usize = 64;
+
+/// `PANE_VIEWS`: the views of a tab a pane can show beside its chat.
+const PANE_VIEWS: [&str; 3] = ["files", "terminal", "preview"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitLeaf {
+    pub tab_id: String,
+    /// The tab's view this pane shows; `None` = the tab's chat.
+    pub view: Option<String>,
+}
+
+impl SplitLeaf {
+    pub(crate) fn chat(tab_id: impl Into<String>) -> Self {
+        SplitLeaf {
+            tab_id: tab_id.into(),
+            view: None,
+        }
+    }
+
+    /// `leafKey`: the pane's identity in its split.
+    fn key(&self) -> String {
+        match &self.view {
+            Some(view) => format!("{}#{view}", self.tab_id),
+            None => self.tab_id.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SplitNode {
-    Leaf(String),
+    Leaf(SplitLeaf),
     Split(Box<SplitLayout>),
 }
 
@@ -41,7 +73,11 @@ pub(crate) struct SplitLayout {
 impl SplitNode {
     pub(crate) fn to_value(&self) -> Value {
         match self {
-            SplitNode::Leaf(tab_id) => json!({ "tabId": tab_id }),
+            SplitNode::Leaf(SplitLeaf { tab_id, view: None }) => json!({ "tabId": tab_id }),
+            SplitNode::Leaf(SplitLeaf {
+                tab_id,
+                view: Some(view),
+            }) => json!({ "tabId": tab_id, "view": view }),
             SplitNode::Split(split) => split.to_value(),
         }
     }
@@ -57,10 +93,22 @@ impl SplitLayout {
         Value::Object(map)
     }
 
+    /// `splitTabIds`: the sessions the split shows, each once, in the order of their first pane.
     pub(crate) fn tab_ids(&self) -> Vec<String> {
-        let mut ids = split_tab_ids(&self.first);
-        ids.extend(split_tab_ids(&self.second));
+        let mut ids: Vec<String> = Vec::new();
+        for leaf in self.leaves() {
+            if !ids.contains(&leaf.tab_id) {
+                ids.push(leaf.tab_id.clone());
+            }
+        }
         ids
+    }
+
+    /// `splitLeaves`: the panes in reading order.
+    pub(crate) fn leaves(&self) -> Vec<&SplitLeaf> {
+        let mut leaves = node_leaves(&self.first);
+        leaves.extend(node_leaves(&self.second));
+        leaves
     }
 
     pub(crate) fn contains(&self, tab_id: &str) -> bool {
@@ -78,25 +126,38 @@ impl SplitLayout {
 
 fn node_has(node: &SplitNode, tab_id: &str) -> bool {
     match node {
-        SplitNode::Leaf(id) => id == tab_id,
+        SplitNode::Leaf(leaf) => leaf.tab_id == tab_id,
         SplitNode::Split(split) => split.contains(tab_id),
+    }
+}
+
+fn node_leaves(node: &SplitNode) -> Vec<&SplitLeaf> {
+    match node {
+        SplitNode::Leaf(leaf) => vec![leaf],
+        SplitNode::Split(split) => split.leaves(),
     }
 }
 
 pub(crate) fn split_tab_ids(node: &SplitNode) -> Vec<String> {
     match node {
-        SplitNode::Leaf(id) => vec![id.clone()],
+        SplitNode::Leaf(leaf) => vec![leaf.tab_id.clone()],
         SplitNode::Split(split) => split.tab_ids(),
     }
 }
 
-/// `mapSplitLeaves`: each leaf becomes what `map` says (`None` drops it); a split that loses one side is the other.
+/// `mapSplitTabs`: each leaf's session renamed by `map` (`None` drops the leaf), its view kept; a split that loses one
+/// side is the other.
 pub(crate) fn map_split_leaves(
     node: &SplitNode,
-    map: &mut dyn FnMut(&str) -> Option<SplitNode>,
+    map: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Option<SplitNode> {
     match node {
-        SplitNode::Leaf(id) => map(id),
+        SplitNode::Leaf(leaf) => map(&leaf.tab_id).map(|tab_id| {
+            SplitNode::Leaf(SplitLeaf {
+                tab_id,
+                view: leaf.view.clone(),
+            })
+        }),
         SplitNode::Split(split) => {
             let first = map_split_leaves(&split.first, map);
             let second = map_split_leaves(&split.second, map);
@@ -121,11 +182,25 @@ pub(crate) fn as_split_layout(node: Option<SplitNode>) -> Option<SplitLayout> {
     }
 }
 
-/// `withoutSplitTab`: the split with `tab_id` taken out, or nothing once it holds fewer than two tabs.
+/// `withoutSplitTab`: the split with `tab_id` (its chat and its views) taken out, or nothing once one pane is left.
 pub(crate) fn without_split_tab(split: &SplitLayout, tab_id: &str) -> Option<SplitLayout> {
     let node = SplitNode::Split(Box::new(split.clone()));
     as_split_layout(map_split_leaves(&node, &mut |id| {
-        (id != tab_id).then(|| SplitNode::Leaf(id.to_string()))
+        (id != tab_id).then(|| id.to_string())
+    }))
+}
+
+/// `readSplitLeaf`: a session id and, for a view, a known one.
+fn read_split_leaf(object: &Map<String, Value>) -> Option<SplitNode> {
+    let tab_id = string_field(object, "tabId")?;
+    let view = match object.get("view") {
+        None => None,
+        Some(Value::String(view)) if PANE_VIEWS.contains(&view.as_str()) => Some(view.clone()),
+        Some(_) => return None,
+    };
+    Some(SplitNode::Leaf(SplitLeaf {
+        tab_id: tab_id.to_string(),
+        view,
     }))
 }
 
@@ -137,11 +212,11 @@ fn string_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str
 pub(crate) fn read_split_node(value: &Value, depth: u32) -> Option<SplitNode> {
     // `!value || typeof value !== "object"`: an array is an object to JavaScript, and has none of the keys below.
     let object = value.as_object()?;
-    if depth > 3 {
+    if depth > MAX_SPLIT_LEAVES as u32 {
         return None;
     }
-    if let Some(tab_id) = string_field(object, "tabId") {
-        return Some(SplitNode::Leaf(tab_id.to_string()));
+    if string_field(object, "tabId").is_some() {
+        return read_split_leaf(object);
     }
     let axis = match string_field(object, "axis")? {
         "columns" => Axis::Columns,
@@ -154,7 +229,7 @@ pub(crate) fn read_split_node(value: &Value, depth: u32) -> Option<SplitNode> {
         .filter(|ratio| ratio.is_finite())?;
     let side = |tab_key: &str, key: &str| -> Option<SplitNode> {
         if let Some(tab_id) = string_field(object, tab_key) {
-            return Some(SplitNode::Leaf(tab_id.to_string()));
+            return Some(SplitNode::Leaf(SplitLeaf::chat(tab_id)));
         }
         read_split_node(object.get(key)?, depth + 1)
     };
@@ -166,9 +241,10 @@ pub(crate) fn read_split_node(value: &Value, depth: u32) -> Option<SplitNode> {
         first,
         second,
     };
-    let ids = layout.tab_ids();
-    let unique: HashSet<&String> = ids.iter().collect();
-    (ids.len() <= 4 && unique.len() == ids.len()).then(|| SplitNode::Split(Box::new(layout)))
+    let keys: Vec<String> = layout.leaves().iter().map(|leaf| leaf.key()).collect();
+    let unique: HashSet<&String> = keys.iter().collect();
+    (keys.len() <= MAX_SPLIT_LEAVES && unique.len() == keys.len())
+        .then(|| SplitNode::Split(Box::new(layout)))
 }
 
 /// `rememberedSplitOf`: the remembered split `tab_id` belongs to (a session is in at most one).
@@ -222,17 +298,17 @@ pub(crate) fn read_remembered_splits(
         };
         let mapped = map_split_leaves(&parsed, &mut |source| {
             let id = resolve(source)?;
-            (!claimed.contains(&id)).then_some(SplitNode::Leaf(id))
+            (!claimed.contains(&id)).then_some(id)
         });
         let Some(split) = as_split_layout(mapped) else {
             continue;
         };
-        let ids = split.tab_ids();
-        let unique: HashSet<&String> = ids.iter().collect();
-        if unique.len() != ids.len() {
+        let keys: Vec<String> = split.leaves().iter().map(|leaf| leaf.key()).collect();
+        let unique: HashSet<&String> = keys.iter().collect();
+        if unique.len() != keys.len() {
             continue;
         }
-        claimed.extend(ids);
+        claimed.extend(split.tab_ids());
         kept.push(split);
     }
     kept
@@ -256,7 +332,10 @@ mod tests {
     /// The captured layouts as the TypeScript held them, ratios as written (`readSplitNode` would clamp them).
     fn raw_node(value: &Value) -> SplitNode {
         if let Some(tab_id) = value["tabId"].as_str() {
-            return SplitNode::Leaf(tab_id.to_string());
+            return SplitNode::Leaf(SplitLeaf {
+                tab_id: tab_id.to_string(),
+                view: value["view"].as_str().map(str::to_string),
+            });
         }
         SplitNode::Split(Box::new(SplitLayout {
             axis: if value["axis"] == "columns" {
@@ -344,7 +423,7 @@ mod tests {
             let mapping = row["mapping"].as_object().expect("mapping");
             let node = SplitNode::Split(Box::new(split));
             let mapped = map_split_leaves(&node, &mut |id| match mapping.get(id) {
-                Some(Value::String(to)) => Some(SplitNode::Leaf(to.clone())),
+                Some(Value::String(to)) => Some(to.clone()),
                 _ => None,
             });
             let ids = split_tab_ids(&node);

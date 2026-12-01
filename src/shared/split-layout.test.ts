@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+	closeScopeKeys,
 	forgetSplitTab,
+	leafKey,
+	MAX_SPLIT_LEAVES,
+	mapSplitTabs,
+	placeSplitLeaf,
 	readRememberedSplits,
+	readSplitNode,
 	recallSplit,
 	rememberedSplitOf,
 	rememberSplit,
+	removeSplitLeaf,
 	type SplitLayout,
+	type SplitLeaf,
+	splitLeaves,
 	splitTabIds,
 	viewAfterPick,
 	withoutSplitTab,
@@ -96,5 +105,85 @@ describe("readRememberedSplits", () => {
 	it("bounds the list", () => {
 		const many = Array.from({ length: 40 }, (_, index) => pair(`l${index}`, `r${index}`));
 		expect(readRememberedSplits(many, identity, new Set())).toHaveLength(16);
+	});
+});
+
+describe("a split past four panes, with a tab's views as panes", () => {
+	const chain = (ids: string[]): SplitLayout =>
+		ids.slice(2).reduce<SplitLayout>(
+			(node, id, index) => ({
+				axis: index % 2 ? "columns" : "rows",
+				ratio: 0.5,
+				first: node,
+				second: { tabId: id },
+			}),
+			pair(ids[0]!, ids[1]!),
+		);
+	const files: SplitLeaf = { tabId: "a", view: "files" };
+
+	it("reads a record of any number of panes up to the record's bound, nested both ways", () => {
+		const eight = chain(["a", "b", "c", "d", "e", "f", "g", "h"]);
+		expect(readSplitNode(eight)).toEqual(eight);
+		const bound = chain(Array.from({ length: MAX_SPLIT_LEAVES }, (_, index) => `p${index}`));
+		expect(readSplitNode(bound)).toEqual(bound);
+		const past = chain(Array.from({ length: MAX_SPLIT_LEAVES + 1 }, (_, index) => `p${index}`));
+		expect(readSplitNode(past)).toBeNull();
+	});
+
+	it("keeps a view leaf beside its tab's chat, and refuses an unknown view or a pane twice", () => {
+		const mixed = { axis: "columns", ratio: 0.5, first: { tabId: "a" }, second: files };
+		expect(readSplitNode(mixed)).toEqual(mixed);
+		expect(splitTabIds(mixed as SplitLayout)).toEqual(["a"]);
+		expect(readSplitNode({ ...mixed, second: { tabId: "a", view: "sketch" } })).toBeNull();
+		expect(readSplitNode({ ...mixed, second: { tabId: "a", view: 3 } })).toBeNull();
+		expect(readSplitNode({ ...mixed, first: files })).toBeNull();
+	});
+
+	it("moves a pane beside another (the same leaf, never a copy) and keeps one Files or Preview per split", () => {
+		const three: SplitLayout = { axis: "columns", ratio: 0.5, first: pair("a", "b"), second: files };
+		const moved = placeSplitLeaf(three, "a", files, "top");
+		expect(splitLeaves(moved).map(leafKey)).toEqual(["a#files", "a", "b"]);
+		const other: SplitLeaf = { tabId: "b", view: "files" };
+		const handed = placeSplitLeaf(three, "b", other, "right");
+		expect(splitLeaves(handed).map(leafKey)).toEqual(["a", "b", "b#files"]);
+		// Unchanged when the target is not a pane or is the leaf itself.
+		expect(placeSplitLeaf(three, "zz", files, "left")).toBe(three);
+		expect(placeSplitLeaf(three, "a#files", files, "left")).toBe(three);
+		const terminals = placeSplitLeaf(three, "b", { tabId: "b", view: "terminal" }, "bottom");
+		expect(
+			splitLeaves(placeSplitLeaf(terminals, "a", { tabId: "a", view: "terminal" }, "bottom")).map(leafKey),
+		).toEqual(["a", "a#terminal", "b", "b#terminal", "a#files"]);
+	});
+
+	it("takes a pane out, and a tab out with every pane of it", () => {
+		const node: SplitLayout = { axis: "columns", ratio: 0.5, first: pair("a", "b"), second: files };
+		expect(removeSplitLeaf(node, "a")).toEqual({ axis: "columns", ratio: 0.5, first: { tabId: "b" }, second: files });
+		expect(withoutSplitTab(node, "a")).toBeNull();
+		expect(forgetSplitTab([node], "a")).toEqual([]);
+	});
+
+	it("names the panes a close scope takes in reading order", () => {
+		const order = ["a", "a#files", "b", "c"];
+		expect(closeScopeKeys(order, "b", "others")).toEqual(["a", "a#files", "c"]);
+		expect(closeScopeKeys(order, "b", "left")).toEqual(["a", "a#files"]);
+		expect(closeScopeKeys(order, "b", "right")).toEqual(["c"]);
+		expect(closeScopeKeys(order, "a", "left")).toEqual([]);
+		expect(closeScopeKeys(order, "zz", "others")).toEqual([]);
+	});
+
+	it("renames a remembered split's sessions with their views and keeps each session in one split", () => {
+		const node: SplitLayout = { axis: "rows", ratio: 0.4, first: pair("a", "b"), second: files };
+		const claimed = new Set<string>();
+		const kept = readRememberedSplits([node], id => id.toUpperCase(), claimed);
+		expect(kept).toEqual([
+			{ axis: "rows", ratio: 0.4, first: pair("A", "B"), second: { tabId: "A", view: "files" } },
+		]);
+		expect([...claimed]).toEqual(["A", "B"]);
+		expect(mapSplitTabs(node, id => (id === "b" ? null : id))).toEqual({
+			axis: "rows",
+			ratio: 0.4,
+			first: { tabId: "a" },
+			second: files,
+		});
 	});
 });

@@ -1,20 +1,60 @@
-import { FolderOpen, Info, MoreHorizontal } from "lucide-react";
+import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
+import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useT } from "../../lib/i18n";
 import { combinedTitle } from "../../lib/session-title";
-import { closeSessionTab } from "../../lib/tab-close";
+import { closeSessionTab, closeTabsInScope } from "../../lib/tab-close";
 import { useSessionStore } from "../../stores/session";
 import { focusSessionTab, tabChipParts, useTabsStore } from "../../stores/tabs";
+import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { ContextMenu, type ContextMenuAnchor, IconButton, Popover, SessionTitle, type TabItem, Tabs } from "../common";
+import {
+	ContextMenu,
+	type ContextMenuAnchor,
+	type ContextMenuItem,
+	IconButton,
+	Popover,
+	SessionTitle,
+	type TabItem,
+	Tabs,
+} from "../common";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusIcon, useSessionStatus } from "./SessionStatus";
+import { OPENABLE_VIEWS, openViewBeside, PANE_VIEW_LABEL } from "./split-panes";
+
+/**
+ * The focused tab's close-scope items (Orca's tab bar: `useTabGroupCloseScopeCommands`): the other tabs, or those to
+ * its left or right in the strip. A tab that needs its own decision (a live run, a worktree, unsent notes, unsaved Files
+ * edits) stays, and a toast says how many did (`closeTabsInScope`).
+ */
+function closeScopeItems(t: ReturnType<typeof useT>, tabId: string): ContextMenuItem[] {
+	const order = useTabsStore
+		.getState()
+		.tabs.filter(tab => !tab.ghost)
+		.map(tab => tab.id);
+	const item = (id: string, scope: CloseScope, labelKey: string, separatorBefore = false): ContextMenuItem => ({
+		id,
+		label: t(labelKey),
+		separatorBefore,
+		disabled: closeScopeKeys(order, tabId, scope).length === 0,
+		onSelect: () =>
+			void closeTabsInScope(tabId, scope).then(kept => {
+				if (kept > 0) toast({ variant: "info", message: t("tabs.closeOthersKept", { count: kept }) });
+			}),
+	});
+	return [
+		item("close-others", "others", "tabs.menu.closeOthers", true),
+		item("close-left", "left", "tabs.menu.closeLeft"),
+		item("close-right", "right", "tabs.menu.closeRight"),
+	];
+}
 
 function ActiveSessionActions({ trigger }: { trigger: RefObject<HTMLButtonElement | null> }) {
 	const t = useT();
 	const streaming = useSessionStore(s => s.isStreaming);
+	const activeTabId = useTabsStore(s => s.activeTabId);
 	const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
 	const [panel, setPanel] = useState<"rename" | "details" | null>(null);
 	const closePanel = () => setPanel(null);
@@ -59,6 +99,14 @@ function ActiveSessionActions({ trigger }: { trigger: RefObject<HTMLButtonElemen
 							onSelect: () => useUiStore.getState().openProjectPicker(),
 						},
 						{ id: "details", icon: Info, label: t("titlebar.details"), onSelect: () => setPanel("details") },
+						...OPENABLE_VIEWS.map((view, index) => ({
+							id: `open-beside-${view}`,
+							icon: Columns2,
+							label: t("split.openBeside", { view: t(PANE_VIEW_LABEL[view]) }),
+							separatorBefore: index === 0,
+							onSelect: () => void openViewBeside(view),
+						})),
+						...(activeTabId ? closeScopeItems(t, activeTabId) : []),
 					].map(item => ({
 						...item,
 						onSelect: () => {

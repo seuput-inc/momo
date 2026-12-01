@@ -17,7 +17,7 @@ import { currentShellMode } from "../hooks/use-shell-mode";
 import type { SessionStore } from "../stores/session";
 import { sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
-import { type PanelView, useUiStore } from "../stores/ui";
+import { type PanelView, panelEditorDirty, useUiStore } from "../stores/ui";
 import { resultText } from "./format";
 import { detectLocalPreviewUrls } from "./preview-browser";
 
@@ -107,7 +107,7 @@ function gate(): PanelGate {
 	return {
 		visible: ui.panelVisible,
 		tab: ui.panelTab,
-		dirty: ui.fileEditDirty,
+		dirty: panelEditorDirty(ui),
 		pendingSwitch: ui.pendingFileSwitch !== null,
 		idleMs: Date.now() - panelTouchedAt,
 	};

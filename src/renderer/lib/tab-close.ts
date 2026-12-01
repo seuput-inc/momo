@@ -12,9 +12,10 @@
  * tab that never had a session loses them, and its close clears them.
  */
 
+import { type CloseScope, closeScopeKeys } from "../../shared/split-layout";
 import { notesOf, notesOwner, useReviewNotesStore } from "../stores/review-notes";
 import { useSessionStore } from "../stores/session";
-import { type SessionTab, useTabsStore } from "../stores/tabs";
+import { type SessionTab, tabOwnsUnsavedEdits, useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { translate } from "./i18n";
@@ -107,7 +108,17 @@ export function closeSessionTab(tabId: string): TabCloseOutcome {
  * without asking. A live run or a worktree checkout needs its own decision, so
  * those tabs stay open; returns how many stayed.
  */
-export async function closeOtherTabs(keepId: string): Promise<number> {
+export function closeOtherTabs(keepId: string): Promise<number> {
+	return closeTabsInScope(keepId, "others");
+}
+
+/**
+ * Close the tabs a scope names around `keepId` in the strip's order (Orca's `useTabGroupCloseScopeCommands`): every
+ * other one, or those to its left or right. `keepId` takes the focus first. A tab that needs its own decision stays:
+ * a live run, a worktree checkout, unsent review notes, the Files editor's unsaved edits (its discard confirm is for one
+ * close at a time). Returns how many stayed.
+ */
+export async function closeTabsInScope(keepId: string, scope: CloseScope): Promise<number> {
 	const store = useTabsStore.getState();
 	if (!store.tabs.some(tab => tab.id === keepId)) return 0;
 	const session = useSessionStore.getState();
@@ -116,12 +127,20 @@ export async function closeOtherTabs(keepId: string): Promise<number> {
 		streaming: session.isStreaming,
 		compacting: session.isCompacting,
 	};
-	const others = store.tabs.filter(tab => tab.id !== keepId);
+	const named = new Set(
+		closeScopeKeys(
+			store.tabs.filter(tab => !tab.ghost).map(tab => tab.id),
+			keepId,
+			scope,
+		),
+	);
+	const others = store.tabs.filter(tab => named.has(tab.id));
 	const closable = others.filter(
 		tab =>
 			!tabNeedsCloseConfirm(tab, live) &&
 			!(tab.worktree && !tab.worktree.lifecycle) &&
-			unsentNotes(tab).length === 0,
+			unsentNotes(tab).length === 0 &&
+			!tabOwnsUnsavedEdits(tab.id),
 	);
 	if (store.activeTabId !== keepId) await store.switchTab(keepId);
 	for (const tab of closable) await useTabsStore.getState().closeTab(tab.id);

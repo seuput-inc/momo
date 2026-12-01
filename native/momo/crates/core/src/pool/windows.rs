@@ -759,7 +759,7 @@ impl Ctx {
             {
                 let node = SplitNode::Split(Box::new(split));
                 let remaining = as_split_layout(map_split_leaves(&node, &mut |id| {
-                    (id != tab).then(|| SplitNode::Leaf(id.to_string()))
+                    (id != tab).then(|| id.to_string())
                 }));
                 match remaining {
                     Some(remaining) => pool.split_by_window.insert(win, remaining),

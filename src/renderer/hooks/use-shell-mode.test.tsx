@@ -88,7 +88,7 @@ describe("shell mode breakpoints", () => {
 		expect(currentShellInput()).toBeNull();
 		applyShellAttributes();
 		expect(document.documentElement.dataset.shell).toBeUndefined();
-		expect(maxSplitPanes()).toBe(4);
+		expect(maxSplitPanes()).toBe(Number.POSITIVE_INFINITY);
 	});
 
 	it("reads a mouse as input mouse and a landscape tablet as two panes at most", () => {
