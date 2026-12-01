@@ -196,3 +196,33 @@ test("a page widened out of the drawer before the list's chunk holds the rail's 
 		await page.context().close();
 	}
 });
+
+test("a panel opened before the list's chunk leaves the session its 320 px beside the held rail when the page widens out of the drawer", async () => {
+	const { page, release } = await openHeld(750, true);
+	try {
+		await page.evaluate(() => {
+			const ui = window.__stores?.ui?.getState() as unknown as { setPanelTab: (tab: string) => void };
+			ui.setPanelTab("diff");
+		});
+		await expect(page.locator("aside.omp-inspector[data-dock-pending]")).toBeVisible();
+		const held = () =>
+			page.evaluate(() => ({
+				rail: Math.round(
+					document.querySelector(".omp-app-rail[data-rail-pending]")?.getBoundingClientRect().width ?? 0,
+				),
+				panel: Math.round(document.querySelector("aside.omp-inspector")?.getBoundingClientRect().width ?? 0),
+				main: Math.round(document.querySelector("main.omp-workspace-main")?.getBoundingClientRect().width ?? 0),
+			}));
+		// Out of the drawer the rail's 40 px are held left of the sessions: the panel's 840 fits beside them and the
+		// session's 320 (the review saw 480, 514 and 680 at 800, 834 and 1000, the chat at 280 each time).
+		for (const width of [800, 834, 1000]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect.poll(held).toEqual({ rail: 40, panel: width - 40 - 320, main: 320 });
+		}
+		await release();
+		await expect(page.locator("aside.omp-inspector[data-dock-pending]")).toHaveCount(0, { timeout: 30_000 });
+		expect((await held()).main).toBeGreaterThanOrEqual(320);
+	} finally {
+		await page.context().close();
+	}
+});
