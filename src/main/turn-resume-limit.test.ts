@@ -476,14 +476,70 @@ describe("a limit wait across a relaunch", () => {
 		const w = world({ peer: "desktop" });
 		await w.fail(WEEKLY_LIMIT);
 		expect(w.state.markers).toEqual([
-			expect.objectContaining({ tab: TAB, sessionPath: "/s/a.jsonl", reason: "limit", peer: "desktop" }),
+			expect.objectContaining({
+				tab: TAB,
+				sessionPath: "/s/a.jsonl",
+				reason: "limit",
+				peer: "desktop",
+				until: Date.now() + WEEKLY_LIMIT_MS,
+			}),
 		]);
 		await advance(WEEKLY_LIMIT_MS);
 		w.start();
 		expect(w.markers()).toEqual(["running"]);
 	});
 
-	it("is taken up by the relaunch with stock retry, and waits again when the provider still refuses", async () => {
+	it("holds through a clean relaunch until the reset the last process recorded, and retries only then", async () => {
+		// Re-review W2-2: the process that armed the wait wrote its time in the marker; the next one never retries early.
+		const first = world();
+		await first.fail(WEEKLY_LIMIT);
+		const [marker] = first.state.markers;
+		expect(marker).toMatchObject({ reason: "limit", until: Date.now() + WEEKLY_LIMIT_MS });
+		// The first process quits (a quit underway sends nothing more).
+		first.state.frozen = true;
+		await advance(HOUR);
+		const w = world({}, { marker: { ...(marker as ResumeMarker), tab: "old" } });
+		await advance(0);
+		expect(w.sent("retry")).toBe(0);
+		expect(w.shown.at(-1)).toMatchObject({ at: (marker as ResumeMarker).until, limit: true });
+		expect(w.markers()).toEqual(["limit"]);
+		// A relaunch during the wait still finds its time.
+		expect(w.state.markers[0]).toMatchObject({ until: (marker as ResumeMarker).until });
+		await advance(WEEKLY_LIMIT_MS - HOUR - 1000);
+		expect(w.sent("retry")).toBe(0);
+		await advance(1000);
+		expect(w.sent("retry")).toBe(1);
+		expect(w.shown.at(-1)).toBeUndefined();
+	});
+
+	it("is called off by the person's Cancel while the relaunch holds it", async () => {
+		const until = Date.now() + 2 * HOUR;
+		const w = world(
+			{},
+			{
+				marker: {
+					window: 1,
+					tab: "old",
+					sessionPath: "/s/a.jsonl",
+					cwd: "/work",
+					kind: "agent",
+					startedAt: 1,
+					reason: "limit",
+					until,
+				},
+			},
+		);
+		await advance(0);
+		expect(w.shown.at(-1)).toMatchObject({ at: until, limit: true });
+		w.resume.cancelWait(TAB);
+		await advance(0);
+		expect(w.shown.at(-1)).toBeUndefined();
+		expect(w.markers()).toEqual([]);
+		await advance(2 * HOUR);
+		expect(w.sent("retry")).toBe(0);
+	});
+
+	it("is taken up by the relaunch with stock retry when its marker names no time or one past, and waits again when the provider still refuses", async () => {
 		const w = world(
 			{},
 			{

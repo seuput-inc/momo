@@ -110,6 +110,10 @@ pub struct MarkerData {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// A `limit` wait's time (epoch ms), when the provider's limit is expected gone: a relaunch before it waits until
+    /// then and never retries the turn early (re-review W2-2). None in a marker an older version wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -184,6 +188,7 @@ pub fn derive_markers(
             background: (fact.settling
                 || (!fact.running && (fact.goal_active || fact.autopilot_active)))
                 && reason != Reason::Network,
+            until: None,
         });
     }
     markers
@@ -468,6 +473,7 @@ mod tests {
             peer: None,
             prompt: None,
             background,
+            until: None,
         };
         assert_eq!(
             launch_action(&marker(Reason::Running, false)),

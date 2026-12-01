@@ -82,6 +82,11 @@ export interface ResumeMarker {
 	 * names that work through stock's restore and never retries the ended turn.
 	 */
 	background?: true;
+	/**
+	 * A `limit` wait's time (epoch ms): when the provider's limit is expected gone. A relaunch before it waits until then
+	 * instead of retrying at once; a marker without one (an older version's) is retried at launch.
+	 */
+	until?: number;
 }
 
 /** What the pool knows about one tab, the only input of the marker rules. */
@@ -356,7 +361,7 @@ export class InterruptedTurnStore {
 function sanitizeMarker(value: unknown): ResumeMarker | null {
 	if (typeof value !== "object" || value === null) return null;
 	const record = value as Record<string, unknown>;
-	const { window, tab, device, peer, sessionPath, cwd, kind, startedAt, reason, prompt, background } = record;
+	const { window, tab, device, peer, sessionPath, cwd, kind, startedAt, reason, prompt, background, until } = record;
 	if (
 		typeof window !== "number" ||
 		typeof tab !== "string" ||
@@ -377,6 +382,7 @@ function sanitizeMarker(value: unknown): ResumeMarker | null {
 	if (typeof peer === "string" && peer) marker.peer = peer;
 	if (typeof prompt === "string" && prompt) marker.prompt = prompt;
 	if (background === true) marker.background = true;
+	if (reason === "limit" && typeof until === "number" && Number.isFinite(until)) marker.until = until;
 	return marker;
 }
 

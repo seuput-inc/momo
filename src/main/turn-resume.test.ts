@@ -181,10 +181,11 @@ describe("InterruptedTurnStore", () => {
 	it("round-trips markers and replaces the file atomically (no temp file left)", () => {
 		const file = join(dir, "interrupted-turns.json");
 		const store = new InterruptedTurnStore(file);
-		store.write([marker(), marker({ tab: "t2", reason: "limit", peer: "device-a" })]);
+		store.write([marker(), marker({ tab: "t2", reason: "limit", peer: "device-a", until: 1_800_000_000_000 })]);
+		// A limit wait's time comes back with it, so a relaunch waits until then (re-review W2-2).
 		expect(new InterruptedTurnStore(file).read()).toEqual([
 			marker(),
-			marker({ tab: "t2", reason: "limit", peer: "device-a" }),
+			marker({ tab: "t2", reason: "limit", peer: "device-a", until: 1_800_000_000_000 }),
 		]);
 		expect(() => readFileSync(`${file}.tmp`)).toThrow();
 	});

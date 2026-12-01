@@ -162,6 +162,8 @@ struct Retrying {
 enum Timer {
     Fire(String, Ar),
     Look(String, Ar),
+    /// A relaunch's continuation of a turn that waited for a provider's limit, due at the time its marker recorded.
+    Launch(String, Action, HeldFor),
 }
 
 /// How many continuations after its omp died one tab gets within `EXIT_WINDOW_MS`; past that a cut turn waits for the
@@ -232,6 +234,8 @@ struct State {
     exit_runs: HashMap<String, Vec<(f64, String)>>,
     /// Cut-off turns that wait for the person's Continue or Dismiss.
     offers: OrdMap<Offer>,
+    /// Launch continuations of limit waits held until their marker's time, by the timer that starts each.
+    deferred: OrdMap<u64>,
     timers: HashMap<u64, Timer>,
     listeners: HashMap<u64, Listener>,
     next: u64,
@@ -662,8 +666,14 @@ impl Inst {
             (limited, previous, marked)
         };
         let live: Vec<Mk> = {
-            let derived = derive_markers(&marked, &previous, self.now(), &limited);
+            let mut derived = derive_markers(&marked, &previous, self.now(), &limited);
             let st = self.st.borrow();
+            // A limit wait's time goes with its marker, so a relaunch before it waits until then (re-review W2-2).
+            for marker in &mut derived {
+                if marker.reason == Reason::Limit {
+                    marker.until = st.scheduled.get(&marker.tab).map(|armed| armed.borrow().at);
+                }
+            }
             let fresh: Vec<MarkerData> = derived
                 .into_iter()
                 .filter(|m| !st.pending.contains(&m.tab))
@@ -860,7 +870,9 @@ impl Inst {
                 .values()
                 .map(|marker| marker.borrow())
                 .filter(|marker| {
-                    marker.d.reason != Reason::Asking && !st.abandoned.contains(&marker.serial)
+                    marker.d.reason != Reason::Asking
+                        && !st.abandoned.contains(&marker.serial)
+                        && !st.deferred.contains(&marker.d.tab)
                 })
                 .map(|marker| marker.d.tab.clone())
                 .collect()
@@ -2336,6 +2348,9 @@ impl Inst {
             Some(Timer::Look(tab, armed)) => start(async move {
                 let _ = me.look_task(tab, armed).await;
             }),
+            Some(Timer::Launch(tab, action, since)) => start(async move {
+                let _ = me.launch_due(tab, action, since).await;
+            }),
             None => {}
         }
     }
@@ -2359,8 +2374,16 @@ impl Inst {
         }
         let held_launch = {
             let st = self.st.borrow();
-            (st.waiting.contains(tab) || retry.is_some()) && st.pending.contains(tab)
+            (st.waiting.contains(tab) || retry.is_some() || st.deferred.contains(tab))
+                && st.pending.contains(tab)
         };
+        // A relaunch's continuation held for its limit's time: its timer and its row go.
+        let deferred = self.st.borrow_mut().deferred.remove(tab);
+        if let Some(timer) = deferred {
+            self.st.borrow_mut().timers.remove(&timer);
+            self.push(json!({"k": "cancelTimer", "timer": timer}));
+            self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
+        }
         self.bump_cancel(tab);
         self.end_ready_waits(tab);
         {
@@ -2711,8 +2734,9 @@ impl Inst {
         for (_, tab, action) in ordered {
             // The continuation holds for the session the tab shows now (the marker's file; none yet for a first turn
             // stock never wrote) and its `touched`, so a session or branch change before the connection is back, or
-            // while the omp comes up and the restore runs, ends it as it ends a failed turn's wait.
-            let env = self.look(Some(&tab), &["fact", "network"]).await?;
+            // while the omp comes up and the restore runs, ends it as it ends a failed turn's wait. `now` for a limit wait's
+            // time (`limit_due`).
+            let env = self.look(Some(&tab), &["fact", "network", "now"]).await?;
             self.stretch(env, |me| {
                 let fact = me.fact_for(&tab);
                 let since = HeldFor {
@@ -2728,13 +2752,72 @@ impl Inst {
                     touched: fact.as_ref().map_or(0, Fact::touched),
                     ..HeldFor::default()
                 };
-                if me.should_wait() {
+                if let Some(until) = me.limit_due(&tab) {
+                    me.defer_launch(&tab, action, since, until);
+                } else if me.should_wait() {
                     me.hold(&tab, action, since);
                 } else {
                     me.start_run(tab.clone(), action, since);
                 }
             });
         }
+        Ok(())
+    }
+
+    /// The future time the tab's launch marker waits for when it is a limit wait the last process armed; None when it
+    /// is no limit wait, names no time (an older version's marker) or its time has come.
+    fn limit_due(&self, tab: &str) -> Option<f64> {
+        let st = self.st.borrow();
+        let marker = st.pending.get(tab)?.borrow();
+        (marker.d.reason == Reason::Limit)
+            .then_some(marker.d.until)
+            .flatten()
+            .filter(|until| *until > self.now())
+    }
+
+    /// Holds a relaunch's continuation of a limit wait until `until` (re-review W2-2: a retry before the provider's reset
+    /// only meets the limit again): shown as the limit wait it was, its marker kept in the file with its time, and
+    /// called off as any held continuation is (`drop_wait`).
+    fn defer_launch(&self, tab: &str, action: Action, since: HeldFor, until: f64) {
+        let ms = until - self.now();
+        let timer = self.schedule(ms, Timer::Launch(tab.to_owned(), action, since));
+        self.st.borrow_mut().deferred.insert(tab.to_owned(), timer);
+        self.show_resuming();
+        self.push(json!({"k": "setScheduled", "tab": tab, "retry": {"at": until, "attempt": 1, "limit": true}}));
+        let mut details = Map::new();
+        details.insert("tab".into(), json!(tab));
+        if let Some(marker) = self.st.borrow().pending.get(tab) {
+            details.insert("session".into(), json!(marker.borrow().d.session_path));
+        }
+        details.insert("wait".into(), json!("armed"));
+        details.insert("by".into(), json!("relaunch"));
+        details.insert("ms".into(), json!(ms));
+        self.log("limit", details);
+    }
+
+    /// A held relaunch continuation's time came: it goes on as the launch would have, unless it was called off.
+    async fn launch_due(self: Rc<Self>, tab: String, action: Action, since: HeldFor) -> R<()> {
+        if self.st.borrow_mut().deferred.remove(&tab).is_none() {
+            return Ok(());
+        }
+        self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
+        if !self.st.borrow().pending.contains(&tab) || self.frozen() {
+            return Ok(());
+        }
+        let mut details = Map::new();
+        details.insert("tab".into(), json!(tab));
+        details.insert("wait".into(), json!("due"));
+        details.insert("by".into(), json!("relaunch"));
+        self.log("limit", details);
+        self.show_resuming();
+        let env = self.look(Some(&tab), &["fact", "network"]).await?;
+        self.stretch(env, |me| {
+            if me.should_wait() {
+                me.hold(&tab, action, since);
+            } else {
+                me.start_run(tab.clone(), action, since);
+            }
+        });
         Ok(())
     }
 
