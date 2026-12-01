@@ -851,6 +851,49 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// Review rows 01 and 02: merged and unchanged are measured against the repository's default branch, never what
+    /// the main checkout has checked out; a worktree made from a feature commit the default branch lacks is neither.
+    #[tokio::test]
+    async fn merged_and_unchanged_follow_the_default_branch_not_the_checked_out_one() {
+        use super::super::cleanup::merge_evidence;
+        let root = temp("evidence");
+        let (repo, topic) = repo_with(&root, "topic", "topic");
+        commit(&topic, "t.txt", "topic\n");
+        // The main checkout works on an integration branch that took the topic; main itself never did.
+        run(&repo, &["checkout", "-q", "-b", "integration"]);
+        run(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "take topic", "topic"],
+        );
+        let git = git();
+        let evidence = merge_evidence(&git, &s(&topic), Some("topic"), &s(&repo))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(evidence.ahead, 1);
+        assert!(!evidence.merged() && !evidence.unchanged());
+        // A worktree made from that feature commit, with no commit of its own since: not unchanged either.
+        let from_feature = root.join("from-feature");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                from_feature.to_str().unwrap(),
+                "topic",
+            ],
+        );
+        let evidence = merge_evidence(&git, &s(&real(&from_feature)), None, &s(&repo))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(evidence.ahead > 0);
+        assert!(!evidence.merged() && !evidence.unchanged());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[tokio::test]
     async fn keeps_a_detached_head_whose_commits_nothing_else_holds() {
         let root = temp("detached");

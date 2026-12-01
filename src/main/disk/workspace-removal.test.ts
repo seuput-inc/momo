@@ -206,6 +206,8 @@ describe("Delete workspace by hand", () => {
 			const lib = path.join(w.root, "lib");
 			await fs.mkdir(lib, { recursive: true });
 			gitSync(lib, "init", "-q", "-b", "main");
+			gitSync(lib, "config", "user.name", "t");
+			gitSync(lib, "config", "user.email", "t@t");
 			await write(lib, "lib.txt", "lib\n");
 			gitSync(lib, "add", "lib.txt");
 			gitSync(lib, "commit", "-q", "-m", "lib");

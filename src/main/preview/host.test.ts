@@ -1069,7 +1069,12 @@ describe("Preview Memory Saver in the host", () => {
 	}
 
 	/** Memory Saver can read the page: its page tools answer `facts`, its own DevTools session its history. */
-	function readable(contents: FakeContents, facts: Partial<typeof QUIET> = {}, transitionType = "typed") {
+	function readable(
+		contents: FakeContents,
+		facts: Partial<typeof QUIET> = {},
+		transitionType = "typed",
+		webAudio: unknown = false,
+	) {
 		contents.executeJavaScriptInIsolatedWorld.mockImplementation(async (_world, [script]) =>
 			script?.code.includes('__momo["memoryFacts"]') ? { ...QUIET, ...facts } : null,
 		);
@@ -1078,7 +1083,9 @@ describe("Preview Memory Saver in the host", () => {
 			cdp: vi.fn(async (method: string) =>
 				method === "Page.getNavigationHistory"
 					? { currentIndex: 0, entries: [{ url: contents.getURL(), transitionType }] }
-					: {},
+					: method === "Runtime.evaluate"
+						? { result: { value: webAudio } }
+						: {},
 			),
 		});
 	}
@@ -1137,16 +1144,21 @@ describe("Preview Memory Saver in the host", () => {
 	});
 
 	it.each([
-		["an edit", { edited: true }, "typed"],
-		["child frames", { frames: true }, "typed"],
-		["picture-in-picture", { pictureInPicture: true }, "typed"],
-		["a PDF", { pdf: true }, "typed"],
-		["sound", { audible: true }, "typed"],
-		["a form's result", {}, "form_submit"],
-	])("keeps a hidden page with %s", async (_what, facts, transition) => {
+		["an edit", { edited: true }, "typed", false],
+		["child frames", { frames: true }, "typed", false],
+		["picture-in-picture", { pictureInPicture: true }, "typed", false],
+		["a PDF", { pdf: true }, "typed", false],
+		["sound", { audible: true }, "typed", false],
+		["a form's result", {}, "form_submit", false],
+		// Review row 24: a reloaded POST result reads `reload`; only its address would come back, as a GET.
+		["a reloaded form's result", {}, "reload", false],
+		// Review row 25: Web Audio playing, or a document that began before Momo's wrapper (cannot be told).
+		["Web Audio playing", {}, "typed", true],
+		["Web Audio it cannot tell", {}, "typed", null],
+	])("keeps a hidden page with %s", async (_what, facts, transition, webAudio) => {
 		const { advance } = saverRig();
 		const { first } = await hiddenPage();
-		readable(first, facts, transition);
+		readable(first, facts, transition, webAudio);
 		advance(4 * HOUR);
 		await new Promise(resolve => setTimeout(resolve, 10));
 		expect(first.closed).toBe(false);

@@ -1146,7 +1146,9 @@ pub fn register(registry: &mut Registry) {
                 include_locked,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&orphans::candidates(&git, &primary, root, open, only, include_locked).await?)
+            Reply::json(
+                &orphans::candidates(&git, &primary, root, open, only, include_locked).await?,
+            )
         })
     });
     registry.add("git.orphanInspect", |call| {

@@ -590,6 +590,11 @@ describe("disk care", () => {
 			// An unreadable session list keeps everything.
 			await w.care(undefined, { sessionFiles: async () => null }).run("user");
 			expect(await exists(gone)).toBe(true);
+			// Review row 36: before the person has seen the automatic cleanup's first preview, nothing goes.
+			await w
+				.care(undefined, { sessionFiles: async () => ["/sessions/live.jsonl"], sweepsAllowed: async () => false })
+				.run("user");
+			expect(await exists(gone)).toBe(true);
 			const state = await w.care(undefined, { sessionFiles: async () => ["/sessions/live.jsonl"] }).run("user");
 			expect(await exists(gone)).toBe(false);
 			expect(await exists(live)).toBe(true);

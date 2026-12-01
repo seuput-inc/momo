@@ -175,9 +175,13 @@ describe("automatic cleanup runner", () => {
 			const { instance, notices } = runner([merged]);
 			const preview = await instance.run("startup");
 			expect(preview?.preview).toBe(true);
-			expect(rowOf(preview, merged.path)).toMatchObject({ outcome: "would-remove", reason: "merged" });
+			expect(rowOf(preview, merged.path)).toMatchObject(
+				PROCESSES_KNOWN
+					? { outcome: "would-remove", reason: "merged" }
+					: { outcome: "kept", keepCause: "process-unknown" },
+			);
 			expect(await exists(merged.path)).toBe(true);
-			expect(notices).toHaveLength(1);
+			expect(notices).toHaveLength(PROCESSES_KNOWN ? 1 : 0);
 			// Another run before the person looked: still a preview.
 			expect((await instance.run("hourly"))?.preview).toBe(true);
 			expect(await exists(merged.path)).toBe(true);
@@ -189,7 +193,7 @@ describe("automatic cleanup runner", () => {
 			expect(run?.preview).toBe(false);
 			expect(rowOf(run, merged.path)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "merged" });
 			expect(await exists(merged.path)).toBe(!PROCESSES_KNOWN);
-			expect(w.listed()).not.toContain(merged.path);
+			if (PROCESSES_KNOWN) expect(w.listed()).not.toContain(merged.path);
 			// A merged branch goes with its workspace; nothing is saved.
 			if (PROCESSES_KNOWN) expect(gitSync(w.repo, "branch", "--list", merged.branch)).toBe("");
 			await nothingSavedSince([]);
