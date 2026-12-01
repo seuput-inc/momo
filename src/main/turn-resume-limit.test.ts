@@ -604,16 +604,15 @@ describe("a limit wait across a relaunch", () => {
 		expect(limitLogs(w).at(-1)).toEqual({ tab: TAB, wait: "lifted", by: "setup" });
 	});
 
-	it.each<[string, number | undefined]>([
-		["looking every ten minutes", undefined],
+	it.each<[string, number]>([
+		// Six-hourly looks keep this to 120 of them (every ten minutes, 4,320 ran past a slow runner's 5 s); the
+		// ten-minute looks after a relaunch are the test above.
+		["looking every six hours", 6 * HOUR],
 		["with looks rarer than a timer can run", 40 * 24 * HOUR],
 	])("holds a 30-day wait through a relaunch for all of it, %s", async (_name, limitLookMs) => {
 		// Re-review W2-B2: Node runs a timer past 2^31 - 1 ms after 1 ms; the wait must still hold until its time.
 		const until = Date.now() + 2_592_000_000;
-		const w = world(
-			{},
-			{ marker: limitMarker(until), usage: () => [report(until)], ...(limitLookMs ? { limitLookMs } : {}) },
-		);
+		const w = world({}, { marker: limitMarker(until), usage: () => [report(until)], limitLookMs });
 		await advance(10);
 		expect(w.sent("retry")).toBe(0);
 		await advance(until - Date.now() - 1000);
