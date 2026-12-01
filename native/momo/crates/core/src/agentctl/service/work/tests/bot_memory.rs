@@ -414,12 +414,10 @@ async fn a_tidy_up_changes_no_owner_rule_no_fenced_line_and_no_file_it_cannot_re
     );
     assert_eq!(read(&folder, "MEMORY.md"), start);
     // memory/ as a link to a folder outside the bot's: nothing there is written.
-    #[cfg(unix)]
-    {
-        let outside = root.0.join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::remove_dir_all(Path::new(&folder).join("memory")).unwrap();
-        std::os::unix::fs::symlink(&outside, Path::new(&folder).join("memory")).unwrap();
+    let outside = root.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::remove_dir_all(Path::new(&folder).join("memory")).unwrap();
+    if crate::fs::disk::test_symlink(&outside, &Path::new(&folder).join("memory")) {
         let linked = tidy(
             &control,
             json!([{ "op": "archive", "line": "- 2026-11-02 a" }]),

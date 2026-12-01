@@ -321,11 +321,10 @@ mod tests {
         std::fs::write(&outside, "secret plans").unwrap();
         let folder = dir.join("ada");
         std::fs::create_dir(&folder).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, folder.join("SOUL.md")).unwrap();
         let bot = ada(&folder.to_string_lossy(), false);
-        #[cfg(unix)]
-        assert_eq!(bot.soul(), None);
+        if crate::fs::disk::test_symlink(&outside, &folder.join("SOUL.md")) {
+            assert_eq!(bot.soul(), None);
+        }
         std::fs::remove_file(folder.join("SOUL.md")).ok();
         std::fs::write(folder.join("SOUL.md"), "I build.").unwrap();
         assert_eq!(bot.soul().as_deref(), Some("I build."));

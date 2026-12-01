@@ -224,6 +224,27 @@ pub fn same_entry(a: &Metadata, b: &Metadata, a_path: &str, b_path: &str) -> boo
     same_file::is_same_file(a_path, b_path).unwrap_or(false)
 }
 
+/// A test's symbolic link at `at` to `target` (a file or a folder); false where this account may not make one
+/// (Windows without Developer Mode or the privilege), so a test checks what links do wherever they can exist.
+#[cfg(test)]
+pub(crate) fn test_symlink(target: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, at);
+    #[cfg(windows)]
+    let made = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    };
+    match made {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("no symbolic link here ({error}): the link case is skipped");
+            false
+        }
+    }
+}
+
 /// A fresh folder `<temp>/<prefix>XXXXXX`, only the user's (node's `fs.mkdtemp` in `os.tmpdir()`).
 pub fn make_temp_dir(prefix: &str) -> Result<PathBuf, NodeError> {
     const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
