@@ -67,13 +67,17 @@ fn asked_in(handle: &str, run: &ScheduleRun) -> bool {
         return asked.iter().any(|place| place == handle);
     }
     let named = format!("reply with momo_bot reply to {handle}");
-    run.detail.as_deref().unwrap_or_default().lines().any(|line| {
-        let line = line.trim_end();
-        ["Slack · ", "GitHub · ", "Linear · "]
-            .iter()
-            .any(|service| line.starts_with(service))
-            && line.ends_with(&named)
-    })
+    run.detail
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .any(|line| {
+            let line = line.trim_end();
+            ["Slack · ", "GitHub · ", "Linear · "]
+                .iter()
+                .any(|service| line.starts_with(service))
+                && line.ends_with(&named)
+        })
 }
 
 fn lock_replies(control: &AgentControl) -> std::sync::MutexGuard<'_, ConnectorReplies> {
@@ -462,7 +466,10 @@ mod tests {
         // A run recorded before the places were kept: its header lines.
         let old = run(&detail, None);
         assert!(asked_in("github:o/r#12", &old));
-        assert!(!asked_in("github:o/r#1", &old), "a prefix of the place is not it");
+        assert!(
+            !asked_in("github:o/r#1", &old),
+            "a prefix of the place is not it"
+        );
         assert!(!asked_in("github:o/r#13", &old));
         assert!(!asked_in("linear:l/i1", &run("", None)));
     }

@@ -437,7 +437,7 @@ fn event_sound(event: Option<&Value>) -> bool {
 /// GitHub's (`RUN_CONCLUSIONS`, case aside), only with a run. A trigger without `run` is as it always was.
 fn github_run_sound(event: &serde_json::Map<String, Value>) -> bool {
     let id = |value: Option<&Value>| {
-        integer(value).is_some_and(|id| id >= 1.0 && id <= MAX_SAFE_INTEGER)
+        integer(value).is_some_and(|id| (1.0..=MAX_SAFE_INTEGER).contains(&id))
     };
     let Some(run) = event.get("run") else {
         return !event.contains_key("conclusion");

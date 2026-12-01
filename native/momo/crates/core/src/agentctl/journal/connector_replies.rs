@@ -148,13 +148,22 @@ mod tests {
         let at = Arc::new(AtomicU64::new(1_000));
         let key = ReplyReceipts::key("bot-ada", "github:o/r#4", "Fixed in #5.");
         // The same words from another bot or to another place are another reply.
-        assert_ne!(key, ReplyReceipts::key("bot-bob", "github:o/r#4", "Fixed in #5."));
-        assert_ne!(key, ReplyReceipts::key("bot-ada", "github:o/r#5", "Fixed in #5."));
+        assert_ne!(
+            key,
+            ReplyReceipts::key("bot-bob", "github:o/r#4", "Fixed in #5.")
+        );
+        assert_ne!(
+            key,
+            ReplyReceipts::key("bot-ada", "github:o/r#5", "Fixed in #5.")
+        );
         let mut receipts = ReplyReceipts::with_clock(Some(file.clone()), clock(&at));
         assert_eq!(receipts.begin(&key, "github:o/r#4"), Ok(Begun::Fresh));
         receipts.posted(&key).unwrap();
         let written = std::fs::read_to_string(&file).unwrap();
-        assert!(!written.contains("Fixed"), "no words of the reply: {written}");
+        assert!(
+            !written.contains("Fixed"),
+            "no words of the reply: {written}"
+        );
         // A retried call after a relaunch finds it posted.
         let mut receipts = ReplyReceipts::with_clock(Some(file.clone()), clock(&at));
         assert_eq!(receipts.begin(&key, "github:o/r#4"), Ok(Begun::Posted));

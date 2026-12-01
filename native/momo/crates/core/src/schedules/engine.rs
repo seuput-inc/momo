@@ -918,7 +918,7 @@ impl Engine {
             && !self.paused
             && !self.closed
             && !self.wait_over(at))
-            .then_some(at)
+        .then_some(at)
     }
 
     /// Whether a wait takes no more events: its receipt says it fired, or its deadline came (the deadline's own start,

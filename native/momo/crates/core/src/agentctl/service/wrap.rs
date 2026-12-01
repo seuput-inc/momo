@@ -279,7 +279,9 @@ pub fn describe_frequency(frequency: &ScheduleFrequency) -> String {
                     ..
                 } => format!(
                     "when GitHub Actions run {} in {repo} finishes{}",
-                    run.get("id").map(serde_json::Value::to_string).unwrap_or_default(),
+                    run.get("id")
+                        .map(serde_json::Value::to_string)
+                        .unwrap_or_default(),
                     conclusion
                         .as_ref()
                         .map(|conclusion| format!(" with {conclusion}"))

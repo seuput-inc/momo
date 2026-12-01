@@ -149,10 +149,7 @@ pub(super) async fn run_wait(
                     ),
                 ),
                 Ok(seen) => (None, seen.why_not(&wait)),
-                Err(error) => (
-                    None,
-                    format!("could not read run {}: {error}", wait.run_id),
-                ),
+                Err(error) => (None, format!("could not read run {}: {error}", wait.run_id)),
             };
             if !context.verified(ask, state.mark(), matched, &note) {
                 return;

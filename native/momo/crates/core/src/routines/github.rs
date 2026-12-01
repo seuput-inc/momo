@@ -1040,7 +1040,10 @@ pub async fn read_run(
         .unwrap_or(&wait.repo)
         .to_owned();
     let state = if status == "completed" {
-        format!("completed: {}", conclusion.as_deref().unwrap_or("no conclusion"))
+        format!(
+            "completed: {}",
+            conclusion.as_deref().unwrap_or("no conclusion")
+        )
     } else {
         format!("is {status}")
     };
@@ -1316,13 +1319,18 @@ mod tests {
             "repositories/42/actions/runs/7": workflow_run(7, 42, "completed", json!("failure"), 1),
             "repos/o/r/actions/runs": {"workflow_runs": [workflow_run(8, 42, "completed", json!("success"), 1)]},
         }));
-        let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7}, "conclusion": "FAILURE"})).unwrap();
+        let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7}, "conclusion": "FAILURE"}))
+            .unwrap();
         assert_eq!(wait.conclusion.as_deref(), Some("failure"));
         let mut mark = RunMark::default();
         let seen = read_run(&api, &wait, &mut mark).await.unwrap();
         assert!(seen.matched);
         assert_eq!(mark.repo_id, Some(42));
-        assert!(seen.line.contains("run 7 of workflow \"CI\""), "{}", seen.line);
+        assert!(
+            seen.line.contains("run 7 of workflow \"CI\""),
+            "{}",
+            seen.line
+        );
         assert!(seen.line.contains("(repository id 42)"));
         // From then on, by the repository's id only.
         let mark = RunMark::restore(Some(&mark.mark()));
@@ -1333,10 +1341,16 @@ mod tests {
             ["repos/o/r/actions/runs/7", "repositories/42/actions/runs/7"]
         );
         // The other run of the same workflow concluded success: a wait on it with failure is not matched.
-        let other = RunWait::of(&json!({"repo": "o/r", "run": {"id": 8}, "conclusion": "failure"})).unwrap();
-        let seen = read_run(&api, &other, &mut RunMark::default()).await.unwrap();
+        let other = RunWait::of(&json!({"repo": "o/r", "run": {"id": 8}, "conclusion": "failure"}))
+            .unwrap();
+        let seen = read_run(&api, &other, &mut RunMark::default())
+            .await
+            .unwrap();
         assert!(!seen.matched);
-        assert_eq!(seen.why_not(&other), "run 8 (attempt 1) concluded success, not failure");
+        assert_eq!(
+            seen.why_not(&other),
+            "run 8 (attempt 1) concluded success, not failure"
+        );
     }
 
     /// GitHub answering for another run or another repository (a renamed repository's old name now another one's)
@@ -1351,14 +1365,25 @@ mod tests {
         let bound = |repo: u64| {
             RunWait::of(&json!({"repo": "o/r", "run": {"id": 7, "repoId": repo}})).unwrap()
         };
-        let error = read_run(&api, &bound(42), &mut RunMark::default()).await.unwrap_err();
-        assert_eq!(error, "GitHub answered run 7 of repository 99, not of repository 42");
-        let error = read_run(&api, &bound(43), &mut RunMark::default()).await.unwrap_err();
+        let error = read_run(&api, &bound(42), &mut RunMark::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "GitHub answered run 7 of repository 99, not of repository 42"
+        );
+        let error = read_run(&api, &bound(43), &mut RunMark::default())
+            .await
+            .unwrap_err();
         assert_eq!(error, "GitHub answered for another run than 7");
-        let error = read_run(&api, &bound(44), &mut RunMark::default()).await.unwrap_err();
+        let error = read_run(&api, &bound(44), &mut RunMark::default())
+            .await
+            .unwrap_err();
         assert_eq!(error, "GitHub named no repository for the run");
         // A mark bound to one repository refuses an unbound wait's answer from another.
-        let api = fake(json!({"repositories/42/actions/runs/7": workflow_run(7, 5, "completed", json!("failure"), 1)}));
+        let api = fake(
+            json!({"repositories/42/actions/runs/7": workflow_run(7, 5, "completed", json!("failure"), 1)}),
+        );
         let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7}})).unwrap();
         let mut mark = RunMark {
             repo_id: Some(42),
@@ -1380,7 +1405,9 @@ mod tests {
             ("queued", json!(null), None, false),
         ];
         for (status, conclusion, wanted, matched) in cases {
-            let api = fake(json!({"repositories/42/actions/runs/7": workflow_run(7, 42, status, conclusion.clone(), 2)}));
+            let api = fake(
+                json!({"repositories/42/actions/runs/7": workflow_run(7, 42, status, conclusion.clone(), 2)}),
+            );
             let mut event = json!({"repo": "o/r", "run": {"id": 7, "repoId": 42}});
             if let Some(wanted) = wanted {
                 event["conclusion"] = wanted.into();

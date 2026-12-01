@@ -35,7 +35,14 @@ fn as_fenced(launch: &Value) -> Value {
 
 /// Run fields the core added after the TypeScript: left out of what is held to the capture, and pinned by the
 /// hand-written tests below.
-const CORE_RUN_FIELDS: [&str; 6] = ["notStarted", "repeats", "resentAs", "usage", "outcome", "asked"];
+const CORE_RUN_FIELDS: [&str; 6] = [
+    "notStarted",
+    "repeats",
+    "resentAs",
+    "usage",
+    "outcome",
+    "asked",
+];
 
 /// A state or a journal (`pretty`) as the TypeScript would have had it: without `CORE_RUN_FIELDS`, and without the
 /// webhook routines' recent calls (`calls`), which the core added too.
@@ -1852,7 +1859,10 @@ fn a_run_waits_deadline_asks_its_trigger_and_never_claims_a_match_it_did_not_see
     let state = play.engine.state();
     assert_eq!(state["runs"][0]["outcome"], "deadline_expired");
     assert_eq!(state["runs"][0]["trigger"], "schedule");
-    assert_eq!(state["schedules"][0]["fired"]["outcome"], "deadline_expired");
+    assert_eq!(
+        state["schedules"][0]["fired"]["outcome"],
+        "deadline_expired"
+    );
     // A late answer to the same ask changes nothing.
     play.engine
         .verified(&id, ask, Some(MATCHED.into()), "", play.now);
@@ -2007,7 +2017,10 @@ fn a_journal_from_before_receipts_and_run_waits_loads_as_it_was() {
     assert_eq!(state["schedules"].as_array().unwrap().len(), 3);
     assert_eq!(state["runs"].as_array().unwrap().len(), 1);
     assert_eq!(state["calls"]["hook"][0]["verdict"], "started");
-    assert_eq!(state["nextRuns"]["wait"], Value::String(rules_iso(2 * HOUR)));
+    assert_eq!(
+        state["nextRuns"]["wait"],
+        Value::String(rules_iso(2 * HOUR))
+    );
     assert!(state["schedules"][0].get("fired").is_none());
     // The plain GitHub trigger still fires per event, unspent.
     assert!(engine.fire("gh", "CI failure", HOUR));
