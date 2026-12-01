@@ -320,6 +320,23 @@ describe("the bot's MEMORY.md in its turns (Orca's memory index and turn update)
 		expect(added).not.toContain("Its current text follows.");
 	});
 
+	it("says the heading each changed line sits under, so a line edited while it moved says where it went", () => {
+		// Re-review W2-B4: alpha moved from Active to Retired and edited to v2 must not read as an edit in place.
+		const before = "# Active\n- server alpha (v1)\n\n# Retired\n- server beta";
+		const digest = note([], "")?.digest ?? "";
+		const held = { ...told(before), details: { digest, memory: before } };
+		const inPlace = note([held], "# Active\n- server alpha (v2)\n\n# Retired\n- server beta\n")?.content ?? "";
+		const moved = note([held], "# Active\n\n# Retired\n- server beta\n- server alpha (v2)\n")?.content ?? "";
+		expect(moved).not.toBe(inPlace);
+		expect(moved).toContain(`Added:\n${fenceQuoted("# Retired\n- server alpha (v2)")}`);
+		expect(moved).toContain(`Removed:\n${fenceQuoted("# Active\n- server alpha (v1)")}`);
+		expect(inPlace).toContain(`Added:\n${fenceQuoted("# Active\n- server alpha (v2)")}`);
+		expect(moved).toContain("heading");
+		// Lines above the first heading say so; a file with no heading keeps its bare lists.
+		const top = note([held], `- server gamma\n${before}\n`)?.content ?? "";
+		expect(top).toContain(fenceQuoted("(above the first heading)\n- server gamma"));
+	});
+
 	it("loads its first 200 lines and says how many more stay on disk", () => {
 		const lines = Array.from({ length: 205 }, (_, index) => `- fact ${index}`).join("\n");
 		const first = note([], lines);

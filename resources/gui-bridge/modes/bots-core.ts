@@ -209,34 +209,78 @@ export function quotedMemory(loaded: string): string {
 }
 
 const listLine = (line: string): boolean => /^\s*[-*+]\s+\S/.test(line);
+const headingLine = (line: string): boolean => /^ {0,3}#{1,6}(?:\s|$)/.test(line);
+
+/**
+ * The lines of `lines` the other text does not hold (each as often as it holds them more), by index: the first
+ * occurrences are the shared ones.
+ */
+function unmatched(lines: readonly string[], other: readonly string[]): number[] {
+	const left = new Map<string, number>();
+	for (const line of other) left.set(line, (left.get(line) ?? 0) + 1);
+	const out: number[] = [];
+	lines.forEach((line, index) => {
+		const count = left.get(line) ?? 0;
+		if (count > 0) left.set(line, count - 1);
+		else out.push(index);
+	});
+	return out;
+}
+
+/**
+ * The changed lines `at` of `lines`, each group under the heading it sits beneath in that text (re-review W2-B4: a
+ * line edited and moved under another heading reads as such), or bare when the text has no heading.
+ */
+function underHeadings(lines: readonly string[], at: readonly number[]): string[] {
+	if (!lines.some(headingLine)) return at.map(index => lines[index] ?? "");
+	const out: string[] = [];
+	let shown: number | undefined;
+	for (const index of at) {
+		let heading = -1;
+		for (let above = index - 1; above >= 0; above--) {
+			if (headingLine(lines[above] ?? "")) {
+				heading = above;
+				break;
+			}
+		}
+		if (heading !== shown) {
+			out.push(heading < 0 ? SECTION.memoryNoHeading : (lines[heading] ?? ""));
+			shown = heading;
+		}
+		out.push(lines[index] ?? "");
+	}
+	return out;
+}
 
 /**
  * What the bot is told of MEMORY.md this turn (Orca's `botMemoryUpdateText`): the whole loaded file first (a fresh
  * branch, after a compaction), then only when it changed since the branch last told it: its added and removed list
  * lines when only those changed, they are fewer than the file's and the lines both hold keep their order, else the file
- * again (a moved line is in neither list). Null when nothing changed.
+ * again (a moved line is in neither list). In a file with headings each added line comes under the heading it now sits
+ * beneath and each removed one under the heading it sat beneath, so a line edited while it moved says where it went.
+ * Null when nothing changed.
  */
 export function memoryUpdate(held: string | undefined, loaded: string): string | null {
 	if (held === loaded) return null;
 	if (held === undefined) return quotedMemory(loaded);
 	const before = held.split("\n");
 	const after = loaded.split("\n");
-	const left = new Map<string, number>();
-	for (const line of before) left.set(line, (left.get(line) ?? 0) + 1);
-	const added: string[] = [];
-	for (const line of after) {
-		const count = left.get(line) ?? 0;
-		if (count > 0) left.set(line, count - 1);
-		else added.push(line);
-	}
-	const removed = [...left].flatMap(([line, count]) => Array.from({ length: count }, () => line));
+	const addedAt = unmatched(after, before);
+	const removedAt = unmatched(before, after);
+	const added = addedAt.map(index => after[index] ?? "");
+	const removed = removedAt.map(index => before[index] ?? "");
 	const facts = [...added, ...removed].every(line => listLine(line) || line.trim() === "");
 	// The lines both texts hold must stay in their order: a line moved (to another heading, or within a list) is in
 	// neither list, so only the file again says where it went.
 	if (!facts || added.length + removed.length > after.length || !sameOrder(before, after))
 		return `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
+	const headed = before.some(headingLine) || after.some(headingLine);
 	const block = (label: string, lines: string[]) => (lines.length ? [`${label}:`, fenceQuoted(lines.join("\n"))] : []);
-	return [SECTION.memoryChange, ...block("Added", added), ...block("Removed", removed)].join("\n");
+	return [
+		headed ? `${SECTION.memoryChange} ${SECTION.memoryUnderHeading}` : SECTION.memoryChange,
+		...block("Added", underHeadings(after, addedAt)),
+		...block("Removed", underHeadings(before, removedAt)),
+	].join("\n");
 }
 
 /** Whether the lines `before` and `after` share (each as often as both hold it) come in the same order in both. */
