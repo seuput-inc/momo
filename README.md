@@ -63,7 +63,11 @@ Momo's Rust core (`trait AgentAdapter`) runs three runtime families side by side
 1. **Download** the installer above. macOS: drag **Momo** to Applications. Windows: run `momo-windows-setup.exe`.
 2. **Launch** Momo and pick a runtime — sign in to a Provider CLI, add a Direct API key, or let Momo install stock `omp` on demand.
 
-macOS first launch (signed, not notarized): right-click **Momo.app** → **Open** once. Windows SmartScreen: **More info → Run anyway**.  
+**First launch.** Momo is signed with its own certificate but not notarized by Apple, and the Windows installer is unsigned, so each system warns once ([why, and how to check your download](SECURITY.md#signing-and-first-launch)):
+
+- **macOS:** open Momo, close the warning (don't move it to the Trash), then in **System Settings → Privacy & Security** click **Open Anyway** within about an hour, enter your password and click **Open**. Right-click → Open no longer skips this on macOS 15 and later.
+- **Windows:** if the browser says the file isn't commonly downloaded, keep it. At **Windows protected your PC**, click **More info → Run anyway**. With **Smart App Control** on, Windows blocks unsigned installers and has no per-app exception.
+
 Requires **macOS 14+** (Apple Silicon) or **Windows 10/11 x64**.
 
 **Clean-start data paths:** Momo keeps its own fresh directories, completely separate from stock `omp` (`~/.omp`):

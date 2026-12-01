@@ -236,7 +236,7 @@ Highest-impact scripts to update carefully (do not miss hidden hardcoded paths):
 |---|---|---|---|
 | `MAC_SIGNING_P12_BASE64` | `.github/workflows/release.yml:340` | Base64-encoded PKCS#12 self-signed macOS code-signing identity (`CN=Momo Code Signing`) | **REQUIRED** — Generate fresh cert, base64-encode `.p12`, add as Actions secret |
 | `MAC_SIGNING_PASSWORD` | `.github/workflows/release.yml:341` | Password protecting the `.p12` above | **REQUIRED** — Add matching password as Actions secret |
-| *(macOS Notarization)* | *None* | Not used (`codesign --timestamp=none`; `SECURITY.md` & `README` document first-launch right-click → Open) | None required |
+| *(macOS Notarization)* | *None* | Not used (`codesign --timestamp=none`; `SECURITY.md` & `README` document first-launch Privacy & Security → Open Anyway) | None required |
 | *(Windows Authenticode)* | *None* | Currently unsigned (`verifyUpdateCodeSignature: false` in `electron-builder.win.yml`; no Windows signing secrets in `release.yml`) | None required unless Windows signing is introduced later |
 | *(Repository Variables `vars.*`)* | *None* | Zero repository variables referenced in `.github/` | None required |
 
@@ -515,7 +515,7 @@ All three machines start fresh with Momo's own data paths while **preserving `~/
   - Place `momo-signing.p12` and `password` in `~/.momo-signing/` (`chmod 700 ~/.momo-signing && chmod 600 ~/.momo-signing/*`).
   - Verify `scripts/mac-signing.json` `certificateSha1` matches `openssl pkcs12 -in ~/.momo-signing/momo-signing.p12 -nokeys -clcerts | openssl x509 -noout -fingerprint -sha1`.
 - [ ] **Installed app & fresh data paths**:
-  - Install `/Applications/Momo.app` from `momo-mac-arm64.dmg` (first launch: right-click → Open for self-signed Gatekeeper prompt).
+  - Install `/Applications/Momo.app` from `momo-mac-arm64.dmg` (first launch: System Settings → Privacy & Security → Open Anyway for the self-signed Gatekeeper block).
   - Confirm fresh profile creation at `~/Library/Application Support/momo/` (dev: `momo-dev`), caches at `~/.cache/momo/`, keychain entry `momo Safe Storage`, and CLI launcher at `~/.bun/bin/momo`.
   - Confirm `~/.omp/` is untouched and stock `omp` sessions appear normally.
 - [ ] **Side-by-side / retirement**:
