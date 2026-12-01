@@ -4,9 +4,9 @@
 //! overwritten; a write whose file changed since the editor loaded it is `changed_on_disk` unless forced. A move
 //! answers each entry on its own, so the panel's undo moves back exactly the entries that moved (F02).
 
+use std::path::MAIN_SEPARATOR;
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::path::{MAIN_SEPARATOR, Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -379,18 +379,19 @@ fn move_into(
             return Err(Fault::new("exists", "A file with that name already exists"));
         }
         // MoveFileExW without MOVEFILE_REPLACE_EXISTING: an entry there is refused, never replaced.
-        crate::sys::rename_no_replace(Path::new(source), Path::new(&target)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                Fault::new("exists", "A file with that name already exists")
-            } else {
-                fs_fault(NodeError::with_dest(
-                    &error,
-                    "rename",
-                    Some(source),
-                    Some(&target),
-                ))
-            }
-        })?;
+        crate::sys::rename_no_replace(std::path::Path::new(source), std::path::Path::new(&target))
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Fault::new("exists", "A file with that name already exists")
+                } else {
+                    fs_fault(NodeError::with_dest(
+                        &error,
+                        "rename",
+                        Some(source),
+                        Some(&target),
+                    ))
+                }
+            })?;
         Ok((target, Some(id)))
     }
 }
