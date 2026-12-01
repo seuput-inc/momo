@@ -5,11 +5,15 @@
  * the virtualizer has not mounted is drawn off screen with the same component, once per message, and read the same
  * way, so the count is exactly what the marks find once the row is on screen. Reasoning, tool rows, times and
  * buttons are not a prompt's or a reply's text and are never searched (`.omp/rules/composer.md` › Find).
+ *
+ * This module is the index: a message is drawn and folded once (`indexRow`) and kept while the message object lives,
+ * so a changed message is drawn again and an unchanged one never. The Find bar builds it in short slices
+ * (TranscriptFindBar.tsx), never in a keystroke's render.
  */
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createElement, type ReactElement } from "react";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
+import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import type { Row } from "../chat-stream-utils";
 import { MessageBubble } from "../MessageBubble";
 import { type FoldedText, findMatches, foldQuery, foldText, matchFolded } from "./find-match";
@@ -24,10 +28,37 @@ export interface FindHit {
 /** At most this many matches are counted: past it a one-letter query would only cost time. */
 export const FIND_MAX_HITS = 5000;
 
-/** Each message's visible text parts, read once from the message drawn off screen. */
-const drawn = new WeakMap<AgentMessage, string[]>();
-/** The same parts folded for matching (find-match.ts), once per message. */
-const foldedParts = new WeakMap<AgentMessage, FoldedText[]>();
+/** Each message's visible text parts, folded for matching (find-match.ts), once per message. */
+const indexed = new WeakMap<AgentMessage, FoldedText[]>();
+
+let renderStatic: ((element: ReactElement) => string) | undefined;
+let preparing: Promise<void> | undefined;
+
+/**
+ * Loads what drawing a row off screen needs before any row is drawn: React's server renderer (its own chunk) and
+ * every lazy step of the Markdown pipeline (raw HTML, math), which a mounted row loads in an effect that a row drawn
+ * off screen never runs. A row is never indexed without them, so its text reads as the mounted row's does.
+ */
+export function prepareFind(): Promise<void> {
+	preparing ??= Promise.all([
+		import("react-dom/server").then(module => {
+			renderStatic = module.renderToStaticMarkup;
+		}),
+		preloadMarkdownPipeline(),
+	]).then(
+		() => {},
+		(error: unknown) => {
+			preparing = undefined;
+			throw error;
+		},
+	);
+	return preparing;
+}
+
+/** Whether rows can be indexed now ({@link prepareFind} finished). */
+export function findPrepared(): boolean {
+	return renderStatic !== undefined;
+}
 
 /** The message as find draws it: its text blocks only (a reply's reasoning and tool rows are never searched). */
 function textOnly(message: AgentMessage): AgentMessage {
@@ -36,13 +67,9 @@ function textOnly(message: AgentMessage): AgentMessage {
 }
 
 /** The text of a message's prompt or reply as the row draws it, one string per part (find-text.ts). */
-export function messageFindTexts(message: AgentMessage): string[] {
-	if (message.role !== "user" && message.role !== "assistant") return [];
-	const known = drawn.get(message);
-	if (known) return known;
-	let texts: string[];
+function drawTexts(message: AgentMessage, render: (element: ReactElement) => string): string[] {
 	try {
-		const html = renderToStaticMarkup(
+		const html = render(
 			createElement(I18nProvider, null, createElement(MessageBubble, { message: textOnly(message) })),
 		);
 		// A parsed document of its own: nothing in it loads or runs.
@@ -50,30 +77,50 @@ export function messageFindTexts(message: AgentMessage): string[] {
 			`<!doctype html><html><head></head><body>${html}</body></html>`,
 			"text/html",
 		);
-		texts = visibleParts(page.body).map(part => part.text);
+		return visibleParts(page.body).map(part => part.text);
 	} catch (error) {
 		// Never "No results" for words on screen: the message's own text stands in if it cannot be drawn.
 		console.warn("[find] drawing a row off screen failed; its own text is searched", error);
 		const content = message.content;
-		texts =
-			typeof content === "string"
-				? [content]
-				: Array.isArray(content)
-					? content.flatMap(block => (block.type === "text" ? [block.text] : []))
-					: [];
+		return typeof content === "string"
+			? [content]
+			: Array.isArray(content)
+				? content.flatMap(block => (block.type === "text" ? [block.text] : []))
+				: [];
 	}
-	drawn.set(message, texts);
-	return texts;
 }
 
-/** The text parts of a row a reader can find: a prompt's or a reply's, as drawn. */
-export function rowFindTexts(row: Row): string[] {
-	return row.kind === "message" ? messageFindTexts(row.message) : [];
+/** Whether a row needs no drawing: it is indexed, or it is not a prompt or a reply. */
+export function rowIndexed(row: Row): boolean {
+	return (
+		row.kind !== "message" ||
+		(row.message.role !== "user" && row.message.role !== "assistant") ||
+		indexed.has(row.message)
+	);
 }
 
-/** Draws and folds a row ahead of a query (the bar warms its rows up in idle moments). */
-export function prepareRow(row: Row): void {
-	rowFolded(row);
+/** Draws and folds a row once (its cost is one row's drawing); undefined until {@link prepareFind} finished. */
+function indexRow(row: Row): FoldedText[] | undefined {
+	if (row.kind !== "message") return [];
+	const message = row.message;
+	if (message.role !== "user" && message.role !== "assistant") return [];
+	const known = indexed.get(message);
+	if (known) return known;
+	if (!renderStatic) return undefined;
+	const parts = drawTexts(message, renderStatic).map(foldText);
+	indexed.set(message, parts);
+	return parts;
+}
+
+/** The text parts of a row a reader can find, as drawn; undefined until {@link prepareFind} finished. */
+export function rowFindTexts(row: Row): string[] | undefined {
+	return indexRow(row)?.map(part => part.text);
+}
+
+/** How many times a folded query occurs in a row, indexing it first; undefined until {@link prepareFind} finished. */
+export function rowMatchCount(row: Row, needle: string): number | undefined {
+	const parts = indexRow(row);
+	return parts?.reduce((sum, part) => sum + matchFolded(part, needle).length, 0);
 }
 
 /** Non-overlapping occurrences of `query` in `text`, compared as find compares (find-match.ts). */
@@ -81,27 +128,31 @@ export function countOccurrences(text: string, query: string): number {
 	return findMatches(text, query).length;
 }
 
-/** A row's parts folded for matching, once per message. */
-function rowFolded(row: Row): FoldedText[] {
-	if (row.kind !== "message") return [];
-	const known = foldedParts.get(row.message);
-	if (known) return known;
-	const parts = messageFindTexts(row.message).map(foldText);
-	foldedParts.set(row.message, parts);
-	return parts;
+/**
+ * The hits in row order from each row's count (undefined: not counted yet), at most {@link FIND_MAX_HITS}, and how
+ * many prompts and replies are still to count.
+ */
+export function collectHits(
+	rows: readonly Row[],
+	countOf: (row: Row) => number | undefined,
+): { hits: FindHit[]; pending: number } {
+	const hits: FindHit[] = [];
+	let pending = 0;
+	for (const [row, entry] of rows.entries()) {
+		const count = countOf(entry);
+		if (count === undefined) {
+			pending++;
+			continue;
+		}
+		for (let nth = 0; nth < count && hits.length < FIND_MAX_HITS; nth++) hits.push({ row, nth });
+	}
+	return { hits, pending };
 }
 
-/** Every occurrence of `query` in the rows, top to bottom, at most {@link FIND_MAX_HITS}. */
+/** Every occurrence of `query` in the rows, indexing each now (tests; the bar indexes in slices). */
 export function findHits(rows: readonly Row[], query: string): FindHit[] {
-	const hits: FindHit[] = [];
 	const needle = foldQuery(query);
-	if (!needle) return hits;
-	for (const [row, entry] of rows.entries()) {
-		const count = rowFolded(entry).reduce((sum, part) => sum + matchFolded(part, needle).length, 0);
-		for (let nth = 0; nth < count && hits.length < FIND_MAX_HITS; nth++) hits.push({ row, nth });
-		if (hits.length >= FIND_MAX_HITS) break;
-	}
-	return hits;
+	return needle ? collectHits(rows, row => rowMatchCount(row, needle)).hits : [];
 }
 
 /** The current match by its row's key and its place in that row: indexes shift as rows arrive above, keys don't. */

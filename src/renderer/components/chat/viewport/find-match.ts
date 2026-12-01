@@ -69,10 +69,10 @@ export function foldForFind(text: string): { folded: string; from: number[]; to:
 }
 
 /** Text folded once by {@link foldForFind}, to search for many queries. */
-export type FoldedText = ReturnType<typeof foldForFind> & { length: number };
+export type FoldedText = ReturnType<typeof foldForFind> & { text: string; length: number };
 
 export function foldText(text: string): FoldedText {
-	return { ...foldForFind(text), length: text.length };
+	return { ...foldForFind(text), text, length: text.length };
 }
 
 /** The folded form of a query, or "" for a query of white space only. */

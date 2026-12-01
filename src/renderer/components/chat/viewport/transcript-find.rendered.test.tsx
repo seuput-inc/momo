@@ -12,11 +12,10 @@ import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
-import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import type { Row } from "../chat-stream-utils";
 import { MessageBubble } from "../MessageBubble";
 import { partSpans, type VisiblePart, visibleParts } from "./find-text";
-import { findHits, rowFindTexts } from "./transcript-find";
+import { findHits, prepareFind, rowFindTexts } from "./transcript-find";
 
 const { document, window, Event, HTMLElement, Element, Node, Text } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, {
@@ -31,7 +30,7 @@ Object.assign(globalThis, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
-beforeAll(() => preloadMarkdownPipeline());
+beforeAll(() => prepareFind());
 
 // ── The reference: an independent statement of what a reader would call an occurrence ──────────────────────────────
 
@@ -280,6 +279,39 @@ const FIXED: Case[] = [
 	},
 ];
 
+/** The round-5 delta check on 9b1b25d: a reply's raw HTML, and a closed <details> (counted, opened on a step to it). */
+const HTML_CASES: Case[] = [
+	{
+		name: "an HTML block in a reply",
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text: "SpringAnchorHere\n\n<div><strong>springtide</strong> chart</div>" }],
+			stopReason: "stop",
+			timestamp: 7,
+		},
+		visible: "SpringAnchorHere\nspringtide chart",
+		queries: [
+			["springtide", 1],
+			["springtide chart", 1],
+			["<strong>", 0],
+		],
+	},
+	{
+		name: "a closed details element in a reply",
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text: "<details><summary>PublicHeader</summary><p>orchidHiddenBody</p></details>" }],
+			stopReason: "stop",
+			timestamp: 8,
+		},
+		visible: "PublicHeader\norchidHiddenBody",
+		queries: [
+			["orchidHiddenBody", 1],
+			["PublicHeader", 1],
+		],
+	},
+];
+
 const FOLD_LINES = Array.from({ length: 30 }, (_, i) => `line ${i + 1} 검색 Café`);
 
 const SPECIAL: Case[] = [
@@ -312,6 +344,7 @@ const SPECIAL: Case[] = [
 
 const CASES: Case[] = [
 	...FIXED,
+	...HTML_CASES,
 	...SPECIAL,
 	...Array.from({ length: 80 }, (_, i) => generated(1000 + i, i % 2 === 0 ? "user" : "assistant")),
 ];
@@ -396,7 +429,7 @@ describe("find matches exactly the text a reader sees", () => {
 	}
 
 	it("checked every query of the corpus", () => {
-		expect(CASES.length).toBe(86);
+		expect(CASES.length).toBe(88);
 		expect(checked).toBeGreaterThan(4000);
 		expect([...drawnKinds].sort()).toEqual(
 			[

@@ -96,7 +96,9 @@ export function TranscriptFind(props: TranscriptFindProps) {
 		if (back?.isConnected) back.focus({ preventScroll: true });
 		else scrollerRef.current?.focus({ preventScroll: true });
 	}, [scrollerRef]);
-	const TranscriptFindBar = loadedFindBar ?? LazyFindBar;
+	// Chosen once: switching from the lazy component to the loaded one when the preload lands would remount the bar
+	// and drop the query typed into it.
+	const TranscriptFindBar = useRef(loadedFindBar ?? LazyFindBar).current;
 	const failed = useCallback(
 		(error: unknown) => {
 			console.warn("[find] the Find bar failed and was closed", error);

@@ -3911,6 +3911,7 @@ export const en: Record<string, string> = {
 	"hotkeys.row.find": "Find in this conversation or the focused terminal",
 	"chat.find.label": "Find in conversation",
 	"chat.find.none": "No results",
+	"chat.find.searching": "Searching…",
 	"chat.find.previous": "Previous match",
 	"chat.find.next": "Next match",
 	"chat.find.close": "Close find",

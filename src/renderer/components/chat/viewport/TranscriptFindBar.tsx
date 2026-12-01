@@ -5,22 +5,43 @@
  */
 import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
-import { whenIdle } from "../../../lib/idle";
 import { FindBar } from "../../common";
 import { clearBarMarks, setBarMarks } from "./find-marks";
+import { foldQuery } from "./find-match";
 import { setFindQuery } from "./find-query";
 import { revealInNestedBoxes } from "./find-reveal";
 import type { TranscriptFindProps } from "./TranscriptFind";
 import {
+	collectHits,
 	type FindHit,
-	findHits,
+	findPrepared,
 	findScrollDelta,
 	type KeptHit,
 	keptHitIndex,
-	prepareRow,
+	prepareFind,
+	rowMatchCount,
 	rowRanges,
 	startingHit,
 } from "./transcript-find";
+
+/**
+ * The main-thread budget find keeps: one slice of indexing and counting runs at most this long (a single row's drawing
+ * is the only step that can run past it, once per message), then yields to input, scrolling and painting.
+ */
+export const SLICE_MS = 8;
+/** How often a growing count is shown while rows are read. */
+const SHOW_EVERY_MS = 100;
+
+/** Row indexes ordered by distance from `anchor`: the rows nearest the reader are read first. */
+export function nearestFirst(count: number, anchor: number): number[] {
+	const order: number[] = [];
+	const start = Math.min(Math.max(anchor, 0), Math.max(count - 1, 0));
+	for (let distance = 0; order.length < count; distance++) {
+		if (start + distance < count) order.push(start + distance);
+		if (distance > 0 && start - distance >= 0) order.push(start - distance);
+	}
+	return order;
+}
 
 export default function TranscriptFindBar({
 	tabId,
@@ -41,28 +62,70 @@ export default function TranscriptFindBar({
 	const [active, setActive] = useState(-1);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const barRef = useRef<HTMLDivElement>(null);
-	const hits = useMemo(() => findHits(rows, query), [rows, query]);
+	const needle = useMemo(() => foldQuery(query), [query]);
+	// This query's count per message: filled in slices below, never in a keystroke's render.
+	const counts = useMemo(() => (needle ? new WeakMap<object, number>() : null), [needle]);
+	const [counted, setCounted] = useState(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `counted` says the counts grew
+	const { hits, pending } = useMemo(
+		() =>
+			counts
+				? collectHits(rows, row => (row.kind === "message" ? counts.get(row.message) : 0))
+				: { hits: [] as FindHit[], pending: 0 },
+		[rows, counts, counted],
+	);
+	const searching = counts !== null && pending > 0;
 	const hitsRef = useRef<readonly FindHit[]>(hits);
 	hitsRef.current = hits;
 	/** A step asked for its match to be brought mid-view once its row is mounted. */
 	const placeRef = useRef(false);
+	const firstRowRef = useRef(firstRowInView);
+	firstRowRef.current = firstRowInView;
 
-	// Rows the virtualizer has not mounted are read drawn off screen, once each (transcript-find.ts): draw them in idle
-	// moments while the bar is open, newest first, so the first query rarely waits for them.
+	// What drawing a row off screen needs loads when the bar opens (transcript-find.ts `prepareFind`).
+	const [prepared, setPrepared] = useState(findPrepared);
 	useEffect(() => {
-		let next = rows.length - 1;
-		let cancel = () => {};
-		const step = () => {
-			const until = performance.now() + 8;
-			while (next >= 0 && performance.now() < until) {
-				const row = rows[next--];
-				if (row) prepareRow(row);
-			}
-			if (next >= 0) cancel = whenIdle(step, 500);
+		if (prepared) return;
+		let live = true;
+		prepareFind().then(
+			() => live && setPrepared(true),
+			error => console.warn("[find] could not load what drawing rows off screen needs", error),
+		);
+		return () => {
+			live = false;
 		};
-		cancel = whenIdle(step, 500);
-		return () => cancel();
-	}, [rows]);
+	}, [prepared]);
+
+	// The index and this query's counts are built in slices of at most SLICE_MS between which input, scrolling and
+	// painting run: rows nearest the reader first, a row already drawn costs only its matching, and a new query or a
+	// new row list drops the work in flight (the drawn rows stay indexed). The count shown grows as slices finish.
+	useEffect(() => {
+		if (!counts || !prepared) return;
+		const order = nearestFirst(rows.length, firstRowRef.current());
+		let at = 0;
+		let changed = false;
+		let shown = performance.now();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const slice = () => {
+			const until = performance.now() + SLICE_MS;
+			while (at < order.length) {
+				const row = rows[order[at++] ?? -1];
+				if (!row || row.kind !== "message" || counts.has(row.message)) continue;
+				counts.set(row.message, rowMatchCount(row, needle) ?? 0);
+				changed = true;
+				if (performance.now() >= until) break;
+			}
+			const done = at >= order.length;
+			if (changed && (done || performance.now() - shown >= SHOW_EVERY_MS)) {
+				changed = false;
+				shown = performance.now();
+				setCounted(value => value + 1);
+			}
+			if (!done) timer = setTimeout(slice, 0);
+		};
+		timer = setTimeout(slice, 0);
+		return () => clearTimeout(timer);
+	}, [rows, counts, needle, prepared]);
 
 	useEffect(() => {
 		const focus = () => {
@@ -87,15 +150,19 @@ export default function TranscriptFindBar({
 			setActive(index);
 			keptRef.current = hit ? { key: rowKeysRef.current[hit.row] ?? "", nth: hit.nth } : null;
 			if (!hit) return;
+			takeArrivalRef.current = false;
 			placeRef.current = true;
 			showRow(hit.row);
 		},
 		[showRow],
 	);
 
-	// A new query starts from the reader's place; the same query keeps its match while rows come and go.
+	// A new query starts from the reader's place; the same query keeps its match while rows come and go. Its first
+	// match is taken to as it arrives (the count grows in slices).
+	const takeArrivalRef = useRef(false);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only a new query restarts the search
 	useEffect(() => {
+		takeArrivalRef.current = true;
 		go(startingHit(hitsRef.current, firstRowInView()));
 	}, [query]);
 	// Rows came or went: the kept match is found again by its key; a search that had none takes the first match that
@@ -115,6 +182,11 @@ export default function TranscriptFindBar({
 			return;
 		}
 		const next = active < 0 || active >= hits.length ? startingHit(hits, firstRowInView()) : active;
+		// The new query's first match to arrive: taken to, as a query whose matches were all counted at once was.
+		if (takeArrivalRef.current) {
+			go(next);
+			return;
+		}
 		const hit = hits[next];
 		keptRef.current = hit ? { key: rowKeys[hit.row] ?? "", nth: hit.nth } : null;
 		if (next !== active) setActive(next);
@@ -146,6 +218,10 @@ export default function TranscriptFindBar({
 		setBarMarks(barId, all, activeRange);
 		if (placeRef.current && activeRange) {
 			placeRef.current = false;
+			// A counted match is one the reader is taken to and sees: a closed <details> around it opens, as a folded
+			// prompt does (find-text.ts counts what such a box holds).
+			for (let box = activeRange.startContainer.parentElement; box && box !== scroller; box = box.parentElement)
+				if (box.tagName === "DETAILS" && !(box as HTMLDetailsElement).open) (box as HTMLDetailsElement).open = true;
 			revealInNestedBoxes(activeRange, scroller);
 			const delta = findScrollDelta(
 				activeRange.getBoundingClientRect(),
@@ -162,7 +238,14 @@ export default function TranscriptFindBar({
 		return () => setFindQuery(tabId, "");
 	}, [tabId, query]);
 
-	const status = !query.trim() ? "" : hits.length === 0 ? t("chat.find.none") : `${active + 1}/${hits.length}`;
+	// While rows are still being read the count grows and says so; "No results" only once every row was read.
+	const status = !query.trim()
+		? ""
+		: hits.length === 0
+			? searching
+				? t("chat.find.searching")
+				: t("chat.find.none")
+			: `${active + 1}/${hits.length}${searching ? "…" : ""}`;
 	return (
 		<FindBar
 			canStep={hits.length > 0}

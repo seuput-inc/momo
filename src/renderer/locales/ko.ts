@@ -3900,6 +3900,7 @@ export const ko: Record<string, string> = {
 	"hotkeys.row.find": "이 대화나 포커스된 터미널에서 찾기",
 	"chat.find.label": "대화에서 찾기",
 	"chat.find.none": "결과 없음",
+	"chat.find.searching": "찾는 중…",
 	"chat.find.previous": "이전 결과",
 	"chat.find.next": "다음 결과",
 	"chat.find.close": "찾기 닫기",

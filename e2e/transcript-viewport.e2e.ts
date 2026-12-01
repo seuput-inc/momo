@@ -578,6 +578,18 @@ test("find counts what each prompt and reply shows: code, wrapped inline code, a
 			const state = store?.getState() as { messages: unknown[] } | undefined;
 			store?.setState({
 				messages: [
+					// At the top, out of view: a reply's raw HTML and a closed <details> (the round-5 check on 9b1b25d).
+					{
+						role: "assistant",
+						content: [
+							{
+								type: "text",
+								text: "SpringAnchorHere\n\n<div><strong>springtide</strong> chart</div>\n\n<details><summary>PublicHeader</summary><p>orchidHiddenBody</p></details>",
+							},
+						],
+						stopReason: "stop",
+						timestamp: 1,
+					},
 					...(state?.messages ?? []),
 					{
 						role: "user",
@@ -626,6 +638,8 @@ test("find counts what each prompt and reply shows: code, wrapped inline code, a
 			["release notes", 1],
 			["test again", 1],
 			["İzmir", 1],
+			["springtide", 1],
+			["orchidHiddenBody", 1],
 		] as const) {
 			await field.fill(query);
 			await page.keyboard.press("Enter");
@@ -634,6 +648,28 @@ test("find counts what each prompt and reply shows: code, wrapped inline code, a
 			expect(await activeMatchShown(page), query).toBe("shown");
 			expect(await marked(), query).toBe(count);
 		}
+		// The match in the closed <details> was taken to: the box is open and the match has a place on screen.
+		expect(
+			await page.evaluate(() => {
+				const details = [...document.querySelectorAll("details")].find(box =>
+					box.textContent?.includes("orchidHiddenBody"),
+				);
+				const highlight = (CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights?.get(
+					"omp-find-active",
+				);
+				const range = highlight ? [...highlight][0] : undefined;
+				return { open: details?.open ?? null, height: range?.getBoundingClientRect().height ?? 0 };
+			}),
+		).toMatchObject({ open: true, height: expect.any(Number) });
+		expect(
+			await page.evaluate(
+				() =>
+					[
+						...((CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights?.get("omp-find-active") ??
+							[]),
+					][0]?.getBoundingClientRect().height ?? 0,
+			),
+		).toBeGreaterThan(0);
 	} finally {
 		await context.close();
 	}

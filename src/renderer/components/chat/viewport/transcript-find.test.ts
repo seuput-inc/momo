@@ -1,17 +1,16 @@
 import { DOMParser, parseHTML } from "linkedom";
 import { beforeAll, describe, expect, it } from "vitest";
-import { preloadMarkdownPipeline } from "../../../lib/markdown";
 import type { Row } from "../chat-stream-utils";
 import { findMatches } from "./find-match";
-import { countOccurrences, findHits, findScrollDelta, rowFindTexts, startingHit } from "./transcript-find";
+import { countOccurrences, findHits, findScrollDelta, prepareFind, rowFindTexts, startingHit } from "./transcript-find";
 
 // Rows are read as drawn (find-text.ts): a DOM to draw them in.
 const { document, window, Event, HTMLElement, Element, Node, Text } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, Text, DOMParser });
-beforeAll(() => preloadMarkdownPipeline());
+beforeAll(() => prepareFind());
 
 const rowCount = (row: Row, query: string) =>
-	rowFindTexts(row).reduce((sum, text) => sum + countOccurrences(text, query), 0);
+	(rowFindTexts(row) ?? []).reduce((sum, text) => sum + countOccurrences(text, query), 0);
 
 const prompt = (text: string): Row => ({ kind: "message", message: { role: "user", content: text, timestamp: 1 } });
 const reply = (text: string): Row => ({
@@ -41,7 +40,7 @@ describe("transcript find", () => {
 		]);
 		expect(findHits(rows, "  ")).toEqual([]);
 		// A reply's thinking is folded away: never counted.
-		expect(rowFindTexts(rows[2] as Row).join(" ")).not.toContain("hidden");
+		expect(rowFindTexts(rows[2] as Row)?.join(" ")).not.toContain("hidden");
 		expect(countOccurrences("aaaa", "aa")).toBe(2);
 	});
 
