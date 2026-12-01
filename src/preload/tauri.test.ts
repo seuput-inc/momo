@@ -36,7 +36,9 @@ const preloadScriptPromise = buildPreloadScript();
 
 interface PreloadHarnessOptions {
 	initialWidth?: number;
+	platform?: string;
 	onRegions?: (payload: { width: number; height: number; cells: unknown[] }) => unknown | Promise<unknown>;
+	onWindowControl?: (payload: Record<string, unknown>) => unknown | Promise<unknown>;
 	onInvoke?: (channel: string, args: unknown[]) => unknown | Promise<unknown>;
 }
 
@@ -73,6 +75,7 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 	};
 
 	const regionPayloads: Array<{ width: number; height: number; cells: unknown[] }> = [];
+	const windowControls: Array<Record<string, unknown>> = [];
 	const resizeListeners: Array<() => void> = [];
 	const context: Record<string, unknown> = {
 		console,
@@ -92,7 +95,7 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 		atob,
 		Element: dom.Element,
 		document: dom.document,
-		navigator: { userAgent: "test", platform: "Win32" },
+		navigator: { userAgent: "test", platform: options.platform ?? "Win32" },
 		location: { protocol: "http:", host: "app.localhost", pathname: "/index.html" },
 		devicePixelRatio: 1,
 		setTimeout: globalThis.setTimeout,
@@ -123,10 +126,14 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 			invoke: async (_command: string, args: { kind: string; payload: string }) => {
 				const payload = JSON.parse(args.payload);
 				if (args.kind === "ready") return { generation: 1 };
-				if (args.kind === "windowControl" && payload.action === "regions") {
-					const entry = { width: payload.width, height: payload.height, cells: payload.cells };
-					regionPayloads.push(entry);
-					return options.onRegions ? await options.onRegions(entry) : null;
+				if (args.kind === "windowControl") {
+					windowControls.push(payload);
+					if (payload.action === "regions") {
+						const entry = { width: payload.width, height: payload.height, cells: payload.cells };
+						regionPayloads.push(entry);
+						return options.onRegions ? await options.onRegions(entry) : null;
+					}
+					return options.onWindowControl ? await options.onWindowControl(payload) : null;
 				}
 				if (args.kind === "invoke" && options.onInvoke) {
 					return { value: await options.onInvoke(payload.channel, payload.args) };
@@ -146,8 +153,11 @@ async function createPreloadHarness(options: PreloadHarnessOptions = {}) {
 	const push = context.__ompTauriPush as (gen: number, msg: unknown) => Promise<void>;
 	return {
 		context,
+		dom,
+		bar,
 		frames,
 		regionPayloads,
+		windowControls,
 		resizeListeners,
 		runFrames,
 		flushMicrotasks,
@@ -380,5 +390,94 @@ describe("tauri preload watchCaptionRegions resize coalescing & deduplication", 
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("tauri preload macOS watchMacDrag double-click and drag routing", () => {
+	function makeMouse(
+		DomEvent: typeof Event,
+		type: "mousedown" | "mousemove" | "mouseup",
+		detail: number,
+		clientX: number,
+		clientY: number,
+	) {
+		const event = new DomEvent(type, { bubbles: true, cancelable: true }) as Event & {
+			isTrusted: boolean;
+			button: number;
+			ctrlKey: boolean;
+			detail: number;
+			clientX: number;
+			clientY: number;
+		};
+		Object.defineProperties(event, {
+			isTrusted: { value: true },
+			button: { value: 0 },
+			ctrlKey: { value: false },
+			detail: { value: detail },
+			clientX: { value: clientX },
+			clientY: { value: clientY },
+		});
+		return event;
+	}
+
+	it("sends drag only on detail=1, prevents default on detail=2, tolerates <=4px trackpad jitter, and rejects >4px drag", async () => {
+		const h = await createPreloadHarness({ platform: "MacIntel" });
+		await h.flushMicrotasks();
+
+		// Click 1: mousedown(detail=1) triggers drag; mouseup(detail=1) does not trigger doubleClick.
+		const down1 = makeMouse(h.dom.Event, "mousedown", 1, 240, 18);
+		h.bar.dispatchEvent(down1);
+		expect(down1.defaultPrevented).toBe(true);
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 1, 240, 18));
+		await h.flushMicrotasks();
+		expect(h.windowControls.map(c => c.action)).toEqual(["drag"]);
+
+		// Click 2 with 3px jitter: mousedown(detail=2) prevents default and does NOT send drag;
+		// mouseup(detail=2) sends doubleClick with mouseup coordinates.
+		const down2 = makeMouse(h.dom.Event, "mousedown", 2, 240, 18);
+		h.bar.dispatchEvent(down2);
+		expect(down2.defaultPrevented).toBe(true);
+		await h.flushMicrotasks();
+		expect(h.windowControls.map(c => c.action)).toEqual(["drag"]);
+
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 243, 20));
+		await h.flushMicrotasks();
+		expect(h.windowControls.map(c => ({ action: c.action, x: c.x, y: c.y }))).toEqual([
+			{ action: "drag", x: 240, y: 18 },
+			{ action: "doubleClick", x: 243, y: 20 },
+		]);
+
+		// Click 2 moved >4px between down and up: treated as drag/cancel, not doubleClick.
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 250, 18));
+		await h.flushMicrotasks();
+		expect(h.windowControls).toHaveLength(2);
+	});
+
+	it("cancels doubleClick when pointer moves >4px away and returns near start (x=240 -> 265 -> 243)", async () => {
+		const h = await createPreloadHarness({ platform: "MacIntel" });
+		await h.flushMicrotasks();
+
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 265, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 243, 18));
+		await h.flushMicrotasks();
+		expect(h.windowControls).toHaveLength(0);
+
+		// Also rejects vertical excursion >4px that returns within tolerance.
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 240, 25));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 240, 19));
+		await h.flushMicrotasks();
+		expect(h.windowControls).toHaveLength(0);
+
+		// Movement staying within <=4px still fires doubleClick.
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousedown", 2, 240, 18));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mousemove", 0, 244, 21));
+		h.bar.dispatchEvent(makeMouse(h.dom.Event, "mouseup", 2, 242, 19));
+		await h.flushMicrotasks();
+		expect(h.windowControls.map(c => ({ action: c.action, x: c.x, y: c.y }))).toEqual([
+			{ action: "doubleClick", x: 242, y: 19 },
+		]);
 	});
 });
