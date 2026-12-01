@@ -107,7 +107,8 @@ fn ready_and_missing_set_the_state_and_outputs_wait_for_the_view() {
     assert!(inner.lost);
 }
 
-/// A stand-in for Python: it ignores the bridge it is handed and speaks the bridge's protocol.
+/// A stand-in for Python: it ignores the bridge it is handed and speaks the bridge's protocol. The core runs it with
+/// `PATH` set to its own folder alone (the kernel gets main's PATH), so it uses the shell's builtins only.
 #[cfg(unix)]
 fn fake_python(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -116,7 +117,8 @@ echo '{"type":"ready","python":"fake"}'
 while IFS= read -r line; do
   case "$line" in
     *'"op":"execute"'*)
-      run=$(printf '%s' "$line" | sed 's/.*"run":\([0-9]*\).*/\1/')
+      run=${line#*\"run\":}
+      run=${run%%[!0-9]*}
       echo "{\"type\":\"stream\",\"run\":$run,\"content\":{\"name\":\"stdout\",\"text\":\"hi\"}}"
       echo "{\"type\":\"done\",\"run\":$run,\"status\":\"ok\",\"execution_count\":$run}";;
     *'"op":"interrupt"'*)
