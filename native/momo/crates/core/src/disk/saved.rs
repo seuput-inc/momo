@@ -1530,6 +1530,8 @@ mod tests {
             &[
                 "clone",
                 "-q",
+                "-c",
+                "core.autocrlf=false",
                 &repo.to_string_lossy(),
                 &clone.to_string_lossy(),
             ],
