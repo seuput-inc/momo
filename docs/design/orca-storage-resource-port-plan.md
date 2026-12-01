@@ -663,3 +663,34 @@ Each blocker has a test that failed at `fb676b0` and passes after its fix (Rust:
   process group a tab's omp leads (registered when the core starts the omp), or of an earlier scan by id and start,
   and ends it only while its id still names a process with that start.
 
+## 14. After the delta review of `f273c05` (1 Dec 2026, blockers 1–7)
+
+Each blocker has a test that failed at `f273c05` and passes after its fix (Rust: `git::worktree::exit_and_close_tests`,
+`disk::removal`, `disk::saved`, `procs::leftovers`; TypeScript: `worktree`, `WorktreeCloseDialog`, `workspace-removal`,
+`disk-care-artifacts`).
+
+- **1, a session's exit**: the snapshot and the removal both check the checkout at the path is the session's own: on
+  the recorded branch and in the recorded repository by common git dir, as `remove_clean` does for B5. Another branch
+  at the same commit or another clone's worktree at the path is kept without a prompt, and no branch is deleted.
+- **2, a tab's close**: the dialog pins the identity and work (`worktree_removal_preview`) when it opens and lists the
+  files; Force delete sends them back (`approvedIdentity`, `approvedWork`) and main and the core approve exactly them.
+  A force without them, or anything that changed since, refuses with `approval_changed`, and the dialog reads again.
+- **3, merge evidence**: `merge_at` (the rules, Delete and the removal's own check) counts content only when
+  `git merge-tree --write-tree` gives the default branch's tree (`branches::merged_by_tree`); patch ids no longer let
+  unpushed work go. `landed_by_content` (the review list, a landed branch's origin copy) is unchanged.
+- **4, Delete anyway**: a second confirm whose identity is not the workspace's now returns the fresh preview and
+  deletes nothing, even when what is there has nothing to warn of.
+- **5, the index**: every listed or sealed file carries its staged entries (`staged`: mode, blob, stage from
+  `git ls-files --stage`), so an index-only change since the approval refuses it.
+- **6, node_modules**: the install is dated only by the project's receipt at the top of `node_modules` (an install
+  marker, or bun's `.bin`), never a package's own `package.json`; no receipt keeps it.
+- **7, detached system programs**: macOS refuses `NOTE_TRACK` (`ENOTSUP`, measured on macOS 27.2.1), so
+  `procs/hidden.rs` watches every tagged process with a kqueue `EVFILT_PROC` `NOTE_FORK | NOTE_EXIT`; at each fork it
+  lists the parent's children (`proc_listchildpids`) at once, records each of this user's that started no earlier
+  than the parent by id and start under the tag, and watches it in turn. Each watched process's kernel unique id is
+  kept too (`sys::unique_ids`, `PROC_PIDUNIQIDENTIFIERINFO`): a process keeps its starter's unique id after launchd
+  takes it over, so a scan tags a hidden program whose starter ended before the watcher listed the program. End all
+  then finds a `/bin/sleep` a short child started detached after the child and the leader ended, and ends it only
+  while that id still has that start. Still missed: a starter that itself lives shorter than the watcher takes to
+  list it (it is never recorded, so neither is what it started).
+
