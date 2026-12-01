@@ -567,6 +567,60 @@ test("find counts what a reply shows: a phrase across bold steps to its mark, a 
 	}
 });
 
+test("find counts a code comment and a word ending in a final sigma as typed, and marks what it counts", async () => {
+	const context = await desktop();
+	const page = await open(context, 400);
+	try {
+		await page.evaluate(() => {
+			const store = window.__stores?.messages;
+			const state = store?.getState() as { messages: unknown[] } | undefined;
+			store?.setState({
+				messages: [
+					...(state?.messages ?? []),
+					{
+						role: "user",
+						content: [{ type: "text", text: "```python\n# build_marker\n```\nΤο ΦΩΣ." }],
+						timestamp: Date.now(),
+					},
+					{
+						role: "assistant",
+						content: [
+							{ type: "text", text: "Here:\n\n```python\n# build_marker\nx = 1\n```\n\nCall `__init__` first." },
+						],
+						stopReason: "stop",
+						timestamp: Date.now(),
+					},
+				],
+			});
+		});
+		await frames(page, 6);
+		await page.evaluate(() =>
+			window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } })),
+		);
+		const bar = page.locator("[data-transcript-find]");
+		const field = bar.locator("input").first();
+		const marked = () =>
+			page.evaluate(
+				() => (CSS as unknown as { highlights?: Map<string, Set<unknown>> }).highlights?.get("omp-find")?.size ?? 0,
+			);
+		for (const [query, count] of [
+			["# build_marker", 2],
+			["__init__", 1],
+			["φως", 1],
+			["ΦΩΣ", 1],
+		] as const) {
+			await field.fill(query);
+			await page.keyboard.press("Enter");
+			await page.waitForTimeout(400);
+			await expect(bar, query).toContainText(`/${count}`);
+			expect(await activeMatchShown(page), query).toBe("shown");
+			expect(await marked(), query).toBe(count);
+		}
+	} finally {
+		await context.close();
+	}
+});
+
 test("Shift+Space pages up and leaves the tail; streaming never pulls the reader back", async () => {
 	const context = await desktop();
 	const page = await open(context, 400);

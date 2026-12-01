@@ -97,20 +97,33 @@ export function matchSpans(texts: readonly string[], query: string): TextSpan[] 
 	return findMatches(text, query).map(([start, end]) => ({ start: locate(start), end: locate(end) }));
 }
 
-/** DOM ranges of every occurrence of `query` inside the text a mounted row shows, in document order. */
-export function rowRanges(rowElement: Element, query: string): Range[] {
-	const ranges: Range[] = [];
-	const document = rowElement.ownerDocument;
+/** The text nodes a mounted row shows, one run per part a find marks (a prompt's text, a reply's Markdown). */
+export function rowTextParts(rowElement: Element): Text[][] {
+	const parts: Text[][] = [];
 	for (const part of rowElement.querySelectorAll(FIND_TEXT_SELECTOR)) {
 		// One text per part, so a match across inline elements (bold, code, a link) is found as the reader sees it.
 		const nodes: Text[] = [];
 		// NodeFilter.SHOW_TEXT, written out: a DOM without the NodeFilter global walks the same.
-		const walker = document.createTreeWalker(part, 0x4);
+		const walker = rowElement.ownerDocument.createTreeWalker(part, 0x4);
 		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			if (!(node instanceof Text) || node.parentElement?.closest(".sr-only, [hidden], [aria-hidden='true'], button"))
+			// A code block's head (its language, its buttons) is chrome, never text the row's author wrote.
+			if (
+				!(node instanceof Text) ||
+				node.parentElement?.closest(".sr-only, [hidden], [aria-hidden='true'], button, [data-figure-header]")
+			)
 				continue;
 			nodes.push(node);
 		}
+		parts.push(nodes);
+	}
+	return parts;
+}
+
+/** DOM ranges of every occurrence of `query` inside the text a mounted row shows, in document order. */
+export function rowRanges(rowElement: Element, query: string): Range[] {
+	const ranges: Range[] = [];
+	const document = rowElement.ownerDocument;
+	for (const nodes of rowTextParts(rowElement)) {
 		for (const { start, end } of matchSpans(
 			nodes.map(node => node.data),
 			query,
