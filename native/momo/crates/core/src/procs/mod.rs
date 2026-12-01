@@ -165,8 +165,9 @@ struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
     /// The tag was not read but found (`hidden.rs`): the process is that tag's only while its id names a process that
-    /// started at this time (ms, to the microsecond the kernel keeps).
+    /// started at this time (ms, to the microsecond the kernel keeps). Read only where Unix signals by tag.
     #[serde(skip)]
+    #[cfg_attr(windows, allow(dead_code))]
     pinned_start: Option<u64>,
     /// Its command line's arguments, read only where `keepArg` is checked. Never answered: they can hold secrets.
     #[serde(skip)]
