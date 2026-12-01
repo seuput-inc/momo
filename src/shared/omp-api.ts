@@ -266,6 +266,7 @@ import {
 } from "./ssh-tools";
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "./tracker-channels";
 import type { TrackersApi } from "./trackers";
+import { TRANSCRIPTION_TARGET_COMMAND, type TranscriptionTargetApi } from "./transcription-target";
 
 /** How `window.omp` reaches main: Electron's `ipcRenderer`, or a web device's socket. */
 export interface OmpTransport {
@@ -419,6 +420,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			command: request => transport.invoke(TRACKERS_COMMAND, request),
 			accounts: request => transport.invoke(TRACKERS_ACCOUNTS, request),
 		} satisfies TrackersApi,
+		transcriptionTarget: {
+			command: request => transport.invoke(TRANSCRIPTION_TARGET_COMMAND, request),
+		} satisfies TranscriptionTargetApi,
 		wslHost: {
 			get: cwd => transport.invoke(IPC_COMMANDS.WSL_PROJECT_GET, cwd),
 			set: (cwd, id) => transport.invoke(IPC_COMMANDS.WSL_PROJECT_SET, cwd, id),

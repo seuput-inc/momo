@@ -10,14 +10,17 @@ import { captureContext, METER_BARS, STT_SAMPLE_RATE } from "./dictation-capture
 import { translate } from "./i18n";
 import {
 	type ActiveTake,
+	beginTranscription,
 	classifyTranscribeError,
 	type DictationFailure,
 	type DictationListener,
 	type DictationResult,
 	dropStream,
+	endTranscription,
 	type KeptRecording,
 	SILENCE_STOP_MS,
 	STOP_TAIL_MS,
+	unlessCancelled,
 } from "./voice";
 
 /** How often the meter publishes a level (ms): smooth enough, without a render per frame. */
@@ -343,12 +346,17 @@ export async function runTake(
 	listener.onTranscribing?.();
 	await send();
 	if (id && !streamLost) {
+		const signal = beginTranscription();
 		try {
-			const response = await window.omp.rpc.sttStreamStop(id);
-			if (!response.success) return failed(response.error, classifyTranscribeError(response.error), kept);
+			const response = await unlessCancelled(window.omp.rpc.sttStreamStop(id), signal);
+			if (!response) return { error: "" };
+			if (!response.success)
+				return failed(response.error, classifyTranscribeError(response.error, response.code), kept);
 			return { ...heard(response.data), endedBy };
 		} catch (cause) {
 			return failed(cause instanceof Error ? cause.message : String(cause), "failed", kept);
+		} finally {
+			endTranscription(signal);
 		}
 	}
 	dropStream(id);
@@ -356,9 +364,16 @@ export async function runTake(
 	return "text" in result ? { ...result, endedBy } : result;
 }
 
+/** Names a take for its cancel; `crypto.randomUUID` is missing on a paired page served over plain http. */
+function takeRequestId(): string {
+	return `take-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * A take transcribed whole (`transcribe_audio`): it waits for the language's model to download, and meanwhile
- * `onPreparing` says how far it got (the prepare loop loads on the first wait, off the phone's first screen).
+ * `onPreparing` says how far it got (the prepare loop loads on the first wait, off the phone's first screen). A cancel
+ * (`cancelTranscription`) answers at once with nothing: the request to a transcription service ends
+ * (`transcribe_cancel`) and words that come later are dropped. The kept audio stays with a failure for Retry.
  */
 export async function transcribeKept(
 	kept: KeptRecording,
@@ -380,14 +395,25 @@ export async function transcribeKept(
 				if (!transcribed) onPreparing(null);
 			})
 			.catch(() => {});
+	const signal = beginTranscription();
+	const requestId = takeRequestId();
 	try {
 		const wav = encodeWavPcm16(joinSamples(kept.chunks), STT_SAMPLE_RATE);
-		const response = await window.omp.rpc.transcribeAudio(bytesToBase64(wav), "audio/wav");
-		if (!response.success) return failed(response.error, classifyTranscribeError(response.error), kept);
+		const response = await unlessCancelled(
+			window.omp.rpc.transcribeAudio(bytesToBase64(wav), "audio/wav", requestId),
+			signal,
+		);
+		if (!response) {
+			window.omp.rpc.transcribeCancel(requestId).catch(() => {});
+			return { error: "" };
+		}
+		if (!response.success)
+			return failed(response.error, classifyTranscribeError(response.error, response.code), kept);
 		return heard(response.data);
 	} catch (cause) {
 		return failed(cause instanceof Error ? cause.message : String(cause), "failed", kept);
 	} finally {
 		transcribed = true;
+		endTranscription(signal);
 	}
 }

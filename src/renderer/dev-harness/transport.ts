@@ -817,6 +817,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return respond(command, { text: "Dictated in the harness." });
 			case "stt_stream_cancel":
 				return respond(command, {});
+			case "transcribe_cancel":
+				return respond(command, { cancelled: false });
 			default:
 				note(`rpc:${command.type}`);
 				return respond(command);

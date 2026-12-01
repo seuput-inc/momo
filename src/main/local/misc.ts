@@ -8,6 +8,7 @@ import { clearAgentWorktrees, listAgentWorktrees, type OmpCliLaunch } from "../a
 import { CoreError, core } from "../core/process";
 import { ompRunEnv, ompUpdateEnv } from "../omp-runtime";
 import { spawnPath } from "../shell-env";
+import { TranscriptionError, transcriptionTargets } from "../transcription-target";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
 function ompLaunch({ omp }: LocalCommandContext, action: string, env?: Record<string, string>): OmpCliLaunch {
@@ -39,13 +40,52 @@ function viaBridge(method: string): LocalHandler {
 	return ({ type: _type, id: _id, ...params }, ctx) => ctx.bridge.request(method, params);
 }
 
+/**
+ * A dictation command: the bridge's (stock's speech model on this computer, the default), or, while the person chose
+ * an OpenAI-compatible service (`transcription-target.ts`), `external`'s answer. Nothing leaves the computer otherwise.
+ */
+function dictation(method: string, external: LocalHandler): LocalHandler {
+	const local = viaBridge(method);
+	return (command, ctx) => (transcriptionTargets()?.external() ? external(command, ctx) : local(command, ctx));
+}
+
+/** A take sent whole to the service; its failures keep their `transcription_*` code for the composer. */
+const transcribeExternally: LocalHandler = async command => {
+	const targets = transcriptionTargets();
+	if (!targets) throw new LocalCommandError("Dictation is not available yet", "transcription_not_set_up");
+	const audio = typeof command.audioBase64 === "string" ? Buffer.from(command.audioBase64, "base64") : null;
+	if (!audio || audio.length === 0) throw new LocalCommandError("No audio to transcribe", "invalid_params");
+	try {
+		return await targets.transcribe(
+			audio,
+			typeof command.mimeType === "string" ? command.mimeType : "audio/wav",
+			typeof command.requestId === "string" ? command.requestId : undefined,
+		);
+	} catch (error) {
+		if (error instanceof TranscriptionError || error instanceof CoreError)
+			throw new LocalCommandError(error.message, error.code);
+		throw error;
+	}
+};
+
 export const handlers: Record<string, LocalHandler> = {
 	project_ask_form: viaBridge("project_ask_form"),
-	transcribe_audio: viaBridge("transcribe_audio"),
+	transcribe_audio: dictation("transcribe_audio", transcribeExternally),
+	// A take's cancel: the service's request ends at once. Stock's own transcription has no cancel; the page drops its
+	// late words either way.
+	transcribe_cancel: async command => {
+		const id = typeof command.requestId === "string" ? command.requestId : "";
+		return transcriptionTargets()?.cancel(id) ?? { cancelled: false };
+	},
 	synthesize_speech: viaBridge("synthesize_speech"),
-	stt_prepare: viaBridge("stt_prepare"),
-	stt_warm: viaBridge("stt_warm"),
-	stt_stream_start: viaBridge("stt_stream_start"),
+	// The service needs no model here: nothing to download or warm, and no live take (the take goes whole).
+	stt_prepare: dictation("stt_prepare", async () => ({
+		language: null,
+		modelKey: "openai-compatible",
+		state: "ready",
+	})),
+	stt_warm: dictation("stt_warm", async () => ({ warmed: false })),
+	stt_stream_start: dictation("stt_stream_start", async () => ({ streamId: null })),
 	stt_stream_audio: viaBridge("stt_stream_audio"),
 	stt_stream_stop: viaBridge("stt_stream_stop"),
 	stt_stream_cancel: viaBridge("stt_stream_cancel"),

@@ -1865,6 +1865,25 @@ describe("InputArea dictation", () => {
 		await vi.waitFor(() => expect(useComposerStore.getState().draft).toBe("안녕하세요 "));
 	});
 
+	it("cancels a take on Esc while it is transcribed: the request ends and the late words never land", async () => {
+		await mountWithMic();
+		await typeInto(findTextarea(), "keep me");
+		const transcribed = Promise.withResolvers<unknown>();
+		transcribeAudio.mockImplementationOnce(() => transcribed.promise);
+		const transcribeCancel = vi.fn(async () => ok({ cancelled: true }));
+		Object.assign(window.omp.rpc, { transcribeCancel });
+		await startTake();
+		await endTake();
+		expect(phase()).toBe("transcribing");
+		await windowKey("Escape");
+		expect(phase()).toBeNull();
+		expect(transcribeCancel).toHaveBeenCalledWith(transcribeAudio.mock.calls[0]?.[2]);
+		await act(async () => transcribed.resolve(ok({ text: "stale words" })));
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("keep me");
+		expect(document.querySelector("[data-dictation-failure]")).toBeNull();
+	});
+
 	it("discards the take on Esc and keeps the draft", async () => {
 		await mountWithMic();
 		await typeInto(findTextarea(), "keep me");

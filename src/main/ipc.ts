@@ -279,6 +279,7 @@ import { type SessionFolderState, type SpawnTabRemote, sessionFolderState, spawn
 import { TERMINAL_READ_TOOL } from "./terminal/agent-tool";
 import { closeTabTerminals, readTabTerminals, registerTerminalIpc } from "./terminal/ipc";
 import { parseTrackersAccountsRequest, parseTrackersRequest, type TrackerAccounts } from "./tracker-accounts";
+import { transcriptionTargets } from "./transcription-target";
 import { personsPrompt, type RelaunchContinuation, trackMove } from "./turn-resume";
 import { dispatchedCommand, STOP_COMMANDS } from "./turn-stop-log";
 import { appVersion } from "./updater";
@@ -3696,6 +3697,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const [request, device] = call.args ?? [];
 			const params = ProjectsCommandParams.parse({ request });
 			return machineFor(callerFromPort(call), device).sidebarProjects(params.request);
+		},
+	});
+
+	// Settings › Dictation's transcription service: this computer's own (a key goes in and never comes back out).
+	bindCorePort("transcription.ipcPort", {
+		command: (call: CoreIpcPortCall) => {
+			const targets = transcriptionTargets();
+			if (!targets) throw new Error("Dictation settings are not available yet");
+			return targets.command(call.args?.[0]);
 		},
 	});
 

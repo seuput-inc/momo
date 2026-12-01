@@ -18,6 +18,7 @@
  */
 import type { SttStreamStart } from "../../../resources/gui-bridge/stt-language-contracts";
 import type { SynthesizeSpeechResult } from "../../shared/rpc-types";
+import { TRANSCRIPTION_FAILURE_CODES } from "../../shared/transcription-target";
 import { useMessagesStore } from "../stores/messages";
 import { useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
@@ -124,8 +125,58 @@ export function cancelVoiceRecording(): void {
 	else if (startPending) cancelBeforeStart = true;
 }
 
-/** Why a take failed, as far as the browser and the sidecar say; the composer maps each to its own message and next step. */
-export type DictationFailure = "denied" | "no-device" | "in-use" | "busy" | "empty" | "no-model" | "failed";
+/** The take being transcribed: its cancel (Esc on "Transcribing…") ends the request and its words never land. */
+let transcribing: AbortController | null = null;
+
+/** A take's transcription starts: the signal aborts on {@link cancelTranscription}. */
+export function beginTranscription(): AbortSignal {
+	transcribing?.abort();
+	const controller = new AbortController();
+	transcribing = controller;
+	return controller.signal;
+}
+
+export function endTranscription(signal: AbortSignal): void {
+	if (transcribing?.signal === signal) transcribing = null;
+}
+
+/** Cancel the transcription in flight; false when none runs. */
+export function cancelTranscription(): boolean {
+	const running = transcribing;
+	transcribing = null;
+	running?.abort();
+	return running !== null;
+}
+
+/** `work`'s answer, or `null` once `signal` aborts first (the late answer is then dropped, never delivered). */
+export function unlessCancelled<T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> {
+	if (signal.aborted) {
+		work.catch(() => {});
+		return Promise.resolve(null);
+	}
+	const { promise, resolve, reject } = Promise.withResolvers<T | null>();
+	const onAbort = () => resolve(null);
+	signal.addEventListener("abort", onAbort, { once: true });
+	work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+	return promise;
+}
+
+/**
+ * Why a take failed, as far as the browser and the sidecar say; the composer maps each to its own message and next step.
+ * The `service-*` kinds and `nothing-heard` come from the person's transcription service (Settings › Dictation).
+ */
+export type DictationFailure =
+	| "denied"
+	| "no-device"
+	| "in-use"
+	| "busy"
+	| "empty"
+	| "no-model"
+	| "failed"
+	| "service-key"
+	| "service-busy"
+	| "service-unreachable"
+	| "nothing-heard";
 
 export type DictationResult =
 	/** `endedBy: "silence"`: nobody spoke for {@link SILENCE_STOP_MS} and the take ended itself. */
@@ -142,8 +193,16 @@ export function classifyMicError(cause: unknown): DictationFailure {
 	return "failed";
 }
 
-/** The sidecar's failure text: only a missing or unknown dictation model is told apart ("No stt model devices configured", "Unknown stt model: x" in stock); the rest stays "failed". */
-export function classifyTranscribeError(message: string): DictationFailure {
+/**
+ * The sidecar's failure: the transcription service's by its `code`; of stock's text only a missing or unknown dictation
+ * model is told apart ("No stt model devices configured", "Unknown stt model: x" in stock); the rest stays "failed".
+ */
+export function classifyTranscribeError(message: string, code?: string): DictationFailure {
+	const C = TRANSCRIPTION_FAILURE_CODES;
+	if (code === C.auth || code === C.notSetUp) return "service-key";
+	if (code === C.rateLimited) return "service-busy";
+	if (code === C.unavailable || code === C.network || code === C.timeout) return "service-unreachable";
+	if (code === C.empty) return "nothing-heard";
 	if (
 		/\bunknown (stt|dictation|speech) model\b|\b(no|missing|unset)\b[^.]*\b(dictation|stt|transcription)\b[^.]*\b(model|role)\b|\b(dictation|stt|transcription)\s+(model|role)\b[^.]*\b(not|unset|missing|configured|found|available)\b/i.test(
 			message,

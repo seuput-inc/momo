@@ -292,7 +292,8 @@ export interface SessionRpcClient {
 	getSubagents(): Promise<RpcResponse>;
 	getSubagentMessages(subagentId?: string, sessionFile?: string, fromByte?: number): Promise<RpcResponse>;
 	// Voice (speech in/out): audio is canonical PCM16 mono 16 kHz WAV, base64.
-	transcribeAudio(audioBase64: string, mimeType: string): Promise<RpcResponse>;
+	transcribeAudio(audioBase64: string, mimeType: string, requestId?: string): Promise<RpcResponse>;
+	transcribeCancel(requestId: string): Promise<RpcResponse>;
 	synthesizeSpeech(text: string): Promise<RpcResponse>;
 	// The model the speech's language needs: starts its download without waiting; the caller asks again.
 	sttPrepare(language?: string): Promise<RpcResponse>;
@@ -669,8 +670,13 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 			rpcCommand({ type: "get_subagent_messages", subagentId, sessionFile, fromByte }),
 		// Voice — AgentVoice region; keep at the end of the rpc object. Generous timeouts: the first call
 		// on a fresh sidecar loads the STT/TTS model into the worker, far beyond the default 8s RPC timeout.
-		transcribeAudio: (audioBase64, mimeType) =>
-			rpcCommand({ type: "transcribe_audio", audioBase64, mimeType }, 120_000),
+		// A take sent to the person's service waits a minute plus its length (`transcribeDeadlineMs`): up to 11 minutes.
+		transcribeAudio: (audioBase64, mimeType, requestId) =>
+			rpcCommand(
+				{ type: "transcribe_audio", audioBase64, mimeType, ...(requestId ? { requestId } : {}) },
+				requestId ? 12 * 60_000 : 120_000,
+			),
+		transcribeCancel: requestId => rpcCommand({ type: "transcribe_cancel", requestId }),
 		synthesizeSpeech: text => rpcCommand({ type: "synthesize_speech", text }, 60_000),
 		// The language's model download is polled while it runs.
 		sttPrepare: language => rpcCommand({ type: "stt_prepare", language }, 15_000),

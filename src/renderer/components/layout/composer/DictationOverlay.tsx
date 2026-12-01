@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { TRANSCRIPTION_TARGET_ROW_ID } from "../../../../shared/transcription-target";
 import type { DictationFailureView } from "../../../hooks/use-dictation-take";
 import { languageName } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -117,11 +118,15 @@ export function DictationFailureNotice({
 								{t("voice.fail.retry")}
 							</Button>
 						)}
-						{failure.kind === "no-model" && (
+						{(failure.kind === "no-model" || failure.kind === "service-key") && (
 							<Button
 								onClick={() => {
 									onDismiss();
-									useUiStore.getState().openSettings("models:roles");
+									useUiStore
+										.getState()
+										.openSettings(
+											failure.kind === "no-model" ? "models:roles" : `agent:${TRANSCRIPTION_TARGET_ROW_ID}`,
+										);
 								}}
 								size="sm"
 								variant="secondary"
@@ -157,4 +162,8 @@ const FAILURE_MESSAGE = {
 	empty: "voice.mic.empty",
 	"no-model": "voice.fail.noModel",
 	failed: "voice.fail.failed",
+	"service-key": "voice.fail.serviceKey",
+	"service-busy": "voice.fail.serviceBusy",
+	"service-unreachable": "voice.fail.serviceUnreachable",
+	"nothing-heard": "voice.fail.nothingHeard",
 } as const;

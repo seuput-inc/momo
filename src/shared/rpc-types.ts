@@ -458,8 +458,10 @@ export type RpcCommand =
 
 	// Voice (speech in/out). `transcribe_audio.audioBase64` carries a canonical
 	// RIFF/WAVE buffer — PCM16, mono, 16 kHz (the STT pipeline's native rate);
-	// `mimeType` is informational ("audio/wav").
-	| { id?: string; type: "transcribe_audio"; audioBase64: string; mimeType: string }
+	// `mimeType` is informational ("audio/wav"). `requestId` names the take for `transcribe_cancel`, which ends its
+	// request to the person's transcription service at once (stock's own transcription has no cancel).
+	| { id?: string; type: "transcribe_audio"; audioBase64: string; mimeType: string; requestId?: string }
+	| { id?: string; type: "transcribe_cancel"; requestId: string }
 	| { id?: string; type: "synthesize_speech"; text: string }
 	// The model the speech's language needs (`language`: a tag; default the conversation language): starts its download
 	// into omp's model cache without waiting, so the call asks again until it answers `ready` or `failed`.

@@ -2,7 +2,8 @@
  * One dictation take's state for whatever surface shows it (the composer's bar, the pill over another field): its
  * phase, the meter, the words while speaking, the model download it waits on, and the failure it ended in, with
  * Retry from the kept audio. The text, tidied (`lib/dictation-text.ts`), goes to `deliver`; where it lands is the
- * surface's business.
+ * surface's business. Esc on "Transcribing…" cancels the take (its words never land; while they are being tidied it
+ * skips the cleanup instead), and only the newest take's answer is ever delivered.
  */
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DictationPhase } from "../components/layout/composer/DictationOverlay";
@@ -10,6 +11,7 @@ import { DictationPress } from "../lib/dictation-press";
 import { translate } from "../lib/i18n";
 import { isImeKeyEvent } from "../lib/ime";
 import {
+	cancelTranscription,
 	cancelVoiceRecording,
 	type DictationFailure,
 	type DictationListener,
@@ -80,10 +82,15 @@ export function useDictationTake({
 	const ownsTake = useRef(false);
 	const phaseRef = useRef(phase);
 	phaseRef.current = phase;
+	/** Counts takes and retries: an answer of an older one (cancelled, superseded) is dropped. */
+	const generation = useRef(0);
 
 	useEffect(
 		() => () => {
-			if (ownsTake.current) cancelVoiceRecording();
+			generation.current += 1;
+			if (!ownsTake.current) return;
+			cancelVoiceRecording();
+			cancelTranscription();
 		},
 		[],
 	);
@@ -156,18 +163,44 @@ export function useDictationTake({
 		[deliver, mountedRef],
 	);
 
+	/** `result` lands only when it is the newest take's. */
+	const settle = useCallback(
+		(take: number) => (result: DictationResult) => {
+			if (take === generation.current) void finish(result);
+		},
+		[finish],
+	);
+
 	const retryRef = useRef((kept: KeptRecording) => {
 		setFailure(null);
 		setPhase("transcribing");
-		void retryTranscription(kept, listenerRef.current).then(finish);
+		ownsTake.current = true;
+		const take = ++generation.current;
+		void retryTranscription(kept, listenerRef.current).then(settleRef.current(take));
 	});
+	const settleRef = useRef(settle);
+	settleRef.current = settle;
 
 	const start = useCallback(() => {
 		setFailure(null);
 		setPhase("starting");
 		ownsTake.current = true;
-		void recordAndTranscribe(listenerRef.current).then(finish);
-	}, [finish]);
+		const take = ++generation.current;
+		void recordAndTranscribe(listenerRef.current).then(settle(take));
+	}, [settle]);
+
+	/** Esc on "Transcribing…": the request ends, the bar goes, nothing lands and nothing is kept. */
+	const cancelTake = useCallback(() => {
+		if (!cancelTranscription()) return false;
+		generation.current += 1;
+		ownsTake.current = false;
+		setPreparing(null);
+		setWords(null);
+		setLevels(SILENT);
+		setPhase("idle");
+		setStartedAt(null);
+		return true;
+	}, []);
 
 	const stop = useCallback(() => {
 		if (phaseRef.current === "starting") cancelVoiceRecording();
@@ -211,14 +244,15 @@ export function useDictationTake({
 	useEffect(() => {
 		if (phase !== "transcribing") return;
 		const onKey = (event: globalThis.KeyboardEvent) => {
-			if (event.key !== "Escape" || isImeKeyEvent(event) || !polishing.current) return;
+			if (event.key !== "Escape" || isImeKeyEvent(event)) return;
+			if (polishing.current) polishing.current.abort();
+			else if (!cancelTake()) return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
-			polishing.current.abort();
 		};
 		window.addEventListener("keydown", onKey, true);
 		return () => window.removeEventListener("keydown", onKey, true);
-	}, [phase]);
+	}, [phase, cancelTake]);
 
 	return {
 		phase,

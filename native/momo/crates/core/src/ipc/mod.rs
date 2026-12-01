@@ -1031,6 +1031,10 @@ const OWNED: &[Owned] = &[
         handler: crate::routines::ipc::ipc_trackers_command,
     },
     Owned {
+        channel: "transcription-target:command",
+        handler: crate::transcription::ipc_command,
+    },
+    Owned {
         channel: "updater:apply",
         handler: updater::ipc_apply,
     },

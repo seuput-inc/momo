@@ -82,6 +82,7 @@ import {
 	SSH_TOOLS_STATE,
 } from "../../shared/ssh-tools";
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "../../shared/tracker-channels";
+import { TRANSCRIPTION_TARGET_COMMAND } from "../../shared/transcription-target";
 import type { WebPermission } from "../../shared/web-protocol";
 
 /** Every channel between a page and main. */
@@ -108,6 +109,7 @@ export type IpcChannel =
 	| typeof MAIL_ACCOUNTS_COMMAND
 	| typeof TRACKERS_COMMAND
 	| typeof TRACKERS_ACCOUNTS
+	| typeof TRANSCRIPTION_TARGET_COMMAND
 	| typeof SCHEDULES_LOG
 	| typeof SCHEDULES_STATE
 	| typeof BOTS_COMMAND
@@ -595,6 +597,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	// Linear and Jira: a paired page reads the host's lists (its token stays on the host); connecting is an account's.
 	[TRACKERS_COMMAND]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[TRACKERS_ACCOUNTS]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
+	// Dictation's transcription service: its API key is sent to main only, never read back.
+	[TRANSCRIPTION_TARGET_COMMAND]: { dir: "invoke", permission: "accounts-admin", mode: "pass" },
 	[SCHEDULES_LOG]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[SIDEBAR_PROJECTS_COMMAND]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[SSH_TOOLS_COMMAND]: { dir: "invoke", permission: "extensions-admin", mode: "pass" },

@@ -347,6 +347,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"stt_stream_stop",
 	"stt_warm",
 	"switch_session",
+	// A take's cancel ends the request `transcribe_audio` counted.
+	"transcribe_cancel",
 	"typed_prompt",
 	// A conversation link's hover card: one bounded read of a public web page in the core, no model.
 	"web_peek",

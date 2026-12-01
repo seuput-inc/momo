@@ -6426,6 +6426,27 @@ export const ko: Record<string, string> = {
 	"settings.dictation.cleanup": "작은 모델로 다듬기",
 	"settings.dictation.cleanupDesc":
 		'tiny 또는 smol 모델 역할로 문장부호와 말로 한 정정("scratch that")을 고쳐요. 받아쓴 말이 그 모델로 보내져요. 기본은 꺼져 있어요.',
+	"settings.dictation.target": "받아쓰기 처리",
+	"settings.dictation.targetDesc":
+		"녹음을 글로 바꾸는 곳이에요. 이 컴퓨터에서는 아무것도 밖으로 나가지 않고, 서비스를 고르면 녹음한 소리가 그 서비스로 보내져요.",
+	"settings.dictation.targetLocal": "이 컴퓨터",
+	"settings.dictation.targetService": "OpenAI 호환 서비스",
+	"settings.dictation.baseUrl": "기본 URL",
+	"settings.dictation.baseUrlPlaceholder": "https://api.groq.com/openai/v1",
+	"settings.dictation.model": "모델",
+	"settings.dictation.modelPlaceholder": "whisper-large-v3-turbo",
+	"settings.dictation.apiKey": "API 키",
+	"settings.dictation.apiKeyOptional": "로컬 서버라면 비워도 돼요",
+	"settings.dictation.apiKeyKept": "저장한 키를 그대로 써요",
+	"settings.dictation.apiKeyReentry": "저장한 키를 이 컴퓨터에서 읽을 수 없어요. 다시 입력해 주세요.",
+	"settings.dictation.keyNote": "키는 이 컴퓨터에 암호화해 저장하고 다시 보여 주지 않아요.",
+	"settings.dictation.serviceSave": "저장하고 사용",
+	"settings.dictation.serviceRemove": "서비스 삭제",
+	"settings.dictation.serviceSaveFailed": "서비스를 저장하지 못했어요",
+	"voice.fail.serviceKey": "받아쓰기 서비스가 API 키를 거부했어요. 설정에서 확인해 주세요.",
+	"voice.fail.serviceBusy": "받아쓰기 서비스가 요청을 제한하고 있어요. 잠시 뒤 다시 시도해 주세요.",
+	"voice.fail.serviceUnreachable": "받아쓰기 서비스에 연결하지 못했어요. 다시 시도해 주세요.",
+	"voice.fail.nothingHeard": "받아쓰기 서비스가 말소리를 듣지 못했어요. 다시 시도해 주세요.",
 	"voice.speak.failed": "음성을 재생하지 못했어요",
 
 	// MCP server management (C1: add wizard, test connection, re-authorize)

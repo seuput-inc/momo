@@ -282,7 +282,7 @@ pub(crate) async fn send(ctx: &Ctx, call: Exchange<'_>) -> Result<Answer, Fault>
     }
 }
 
-/// The app's proxy (`proxy.rs`), picked once a minute per preference.
+/// The app's proxy (`proxy.rs`), picked once a minute per preference (dictation's service requests use it too).
 pub(crate) async fn proxy(pref: &Value) -> Option<String> {
     let key = pref.to_string();
     if let Some((at, when, url)) = PROXY

@@ -115,6 +115,7 @@ import type { SshToolsApi } from "./ssh-tools";
 import type { StartupMark } from "./startup-timing";
 import type { TerminalApi } from "./terminal-types";
 import type { TrackersApi } from "./trackers";
+import type { TranscriptionTargetApi } from "./transcription-target";
 import type { UiLanguage } from "./ui-language";
 
 // ============================================================================
@@ -2942,6 +2943,8 @@ export interface OmpApi {
 	mailAccounts: MailAccountsApi;
 	/** This computer's Linear and Jira connections and their work items (Agents › GitHub's source bar); tokens go one way. */
 	trackers: TrackersApi;
+	/** Where this computer transcribes dictation (Settings › Dictation); the service's key goes one way. */
+	transcriptionTarget: TranscriptionTargetApi;
 	/** The sidebar's project list of this computer or a paired host (src/main/sidebar-projects.ts). */
 	sidebarProjects: SidebarProjectsApi;
 	wslHost: {

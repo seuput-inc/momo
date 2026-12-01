@@ -6446,6 +6446,27 @@ export const en: Record<string, string> = {
 	"settings.dictation.cleanup": "Tidy with a small model",
 	"settings.dictation.cleanupDesc":
 		'Fixes punctuation and spoken corrections ("scratch that") on the tiny or smol model role. Your dictated words are sent to that model. Off by default.',
+	"settings.dictation.target": "Transcription",
+	"settings.dictation.targetDesc":
+		"Where a take becomes text. On this computer, nothing leaves it; a service you choose gets each take's audio.",
+	"settings.dictation.targetLocal": "On this computer",
+	"settings.dictation.targetService": "OpenAI-compatible service",
+	"settings.dictation.baseUrl": "Base URL",
+	"settings.dictation.baseUrlPlaceholder": "https://api.groq.com/openai/v1",
+	"settings.dictation.model": "Model",
+	"settings.dictation.modelPlaceholder": "whisper-large-v3-turbo",
+	"settings.dictation.apiKey": "API key",
+	"settings.dictation.apiKeyOptional": "Optional for local servers",
+	"settings.dictation.apiKeyKept": "Saved key kept",
+	"settings.dictation.apiKeyReentry": "This computer can't read the saved key. Enter it again.",
+	"settings.dictation.keyNote": "The key is stored encrypted on this computer and never shown again.",
+	"settings.dictation.serviceSave": "Save and use",
+	"settings.dictation.serviceRemove": "Remove service",
+	"settings.dictation.serviceSaveFailed": "Couldn't save the service",
+	"voice.fail.serviceKey": "The transcription service refused its API key. Check it in Settings.",
+	"voice.fail.serviceBusy": "The transcription service is limiting requests. Try again in a moment.",
+	"voice.fail.serviceUnreachable": "Couldn't reach the transcription service. Try again.",
+	"voice.fail.nothingHeard": "The transcription service heard no words. Try again.",
 	"voice.speak.failed": "Couldn't play speech",
 
 	// MCP server management (C1: add wizard, test connection, re-authorize)

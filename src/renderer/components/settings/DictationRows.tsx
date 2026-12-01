@@ -1,7 +1,8 @@
 /**
  * Settings › Agent behavior › Dictation, below stock's switch and send rule: the microphone (kept per device; a
  * paired phone keeps its own, `DEVICE_LOCAL_PREF_KEYS`) with a level test (Orca's microphone row and test panel,
- * `VoiceMicrophoneSetting.tsx`, `use-voice-microphone-test.ts`), the terms dictation spells your way, and the opt-in
+ * `VoiceMicrophoneSetting.tsx`, `use-voice-microphone-test.ts`), where a take is transcribed (this computer, or an
+ * OpenAI-compatible service: `TranscriptionTargetRow.tsx`), the terms dictation spells your way, and the opt-in
  * cleanup on a small model. Shown while dictation is on.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -12,6 +13,7 @@ import { useT } from "../../lib/i18n";
 import { useSettingsStore } from "../../stores/settings";
 import { Button, ProgressBar, Select, TextArea } from "../common";
 import { SettingsRow, SettingsSwitchRow } from "./SettingsLayout";
+import { TranscriptionTargetRow } from "./TranscriptionTargetRow";
 
 /** How long a level test listens before it lets the microphone go (Orca's `MICROPHONE_TEST_MAX_SECONDS`). */
 const TEST_MS = 10_000;
@@ -151,6 +153,7 @@ export function DictationRows() {
 				id="setting-gui-dictationMicrophone"
 				label={t("settings.dictation.microphone")}
 			/>
+			<TranscriptionTargetRow />
 			<SettingsRow
 				description={t("settings.dictation.termsDesc")}
 				htmlFor={termsId}

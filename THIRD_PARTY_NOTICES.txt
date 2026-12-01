@@ -6681,6 +6681,16 @@ Preview inspection and navigation adapted from the same Orca commit (d75eb51c), 
 - the refused schemes of previewAddress in src/shared/preview.ts, from
   src/shared/browser/navigation/browser-url.ts (normalizeBrowserNavigationUrl)
 
+Dictation transcription target code adapted from the same Orca commit (d75eb51c), with changes:
+
+- src/shared/transcription-target.ts (the endpoint URL rules and the same-endpoint key rule), from
+  src/shared/speech/openai-compatible-endpoint.ts
+- src/main/transcription-target.ts and native/momo/crates/core/src/transcription.rs (one saved
+  OpenAI-compatible service, its key in the OS keystore, the take sent by the core with a deadline
+  and a cancel), from src/main/speech/cloud-transcription-target.ts
+- src/renderer/components/settings/TranscriptionTargetRow.tsx (a settings row in place of a dialog),
+  from src/renderer/src/components/settings/voice/OpenAiCompatibleProviderDialog.tsx
+
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 
 MIT License

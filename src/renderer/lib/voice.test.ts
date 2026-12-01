@@ -11,6 +11,7 @@ import {
 import { resamplerTo16k } from "./dictation-live";
 import { translate } from "./i18n";
 import {
+	cancelTranscription,
 	cancelVoiceRecording,
 	classifyTranscribeError,
 	METER_BARS,
@@ -184,6 +185,51 @@ describe("a live take", () => {
 	});
 });
 
+describe("a take sent whole to the transcription service", () => {
+	/** A take transcribed whole (the service has no live stream): its transcription waits on `answer`. */
+	async function wholeTake(answer: Promise<RpcReply>) {
+		rpc.sttStreamStart = vi.fn(async () => ({ success: true, data: { streamId: null } }));
+		rpc.transcribeAudio = vi.fn(() => answer);
+		rpc.transcribeCancel = vi.fn(async () => ({ success: true, data: { cancelled: true } }));
+		const take = recordAndTranscribe();
+		await flush();
+		mic.context().feed(SOUND());
+		stopVoiceRecording();
+		await vi.advanceTimersByTimeAsync(STOP_TAIL_MS);
+		return take;
+	}
+
+	it("names each take for its cancel; a cancel answers at once, ends the request and drops the late words", async () => {
+		const answer = Promise.withResolvers<RpcReply>();
+		const take = wholeTake(answer.promise);
+		await vi.waitFor(() => expect(rpc.transcribeAudio).toHaveBeenCalledTimes(1));
+		const requestId = rpc.transcribeAudio.mock.calls[0]?.[2] as string;
+		expect(requestId).toMatch(/^take-/);
+		expect(cancelTranscription()).toBe(true);
+		await expect(take).resolves.toEqual({ error: "" });
+		expect(rpc.transcribeCancel).toHaveBeenCalledWith(requestId);
+		// The service's words arrive after the cancel: nothing is delivered, nothing throws.
+		answer.resolve({ success: true, data: { text: "stale words" } });
+		await flush();
+		expect(cancelTranscription()).toBe(false);
+	});
+
+	it("keeps the take through a network failure, and Retry sends the same audio again", async () => {
+		const take = await wholeTake(
+			Promise.resolve({ success: false, error: "Could not connect to 127.0.0.1", code: "transcription_network" }),
+		);
+		expect(take).toMatchObject({ failure: "service-unreachable" });
+		const kept = "kept" in take ? take.kept : undefined;
+		if (!kept) throw new Error("no kept take");
+		const first = rpc.transcribeAudio.mock.calls[0]?.[0];
+		rpc.transcribeAudio = vi.fn(async () => ({ success: true, data: { text: "second try" } }));
+		await expect(retryTranscription(kept)).resolves.toEqual({ text: "second try" });
+		expect(rpc.transcribeAudio.mock.calls[0]?.[0]).toBe(first);
+		// Each try is its own request.
+		expect(rpc.transcribeAudio.mock.calls[0]?.[2]).toMatch(/^take-/);
+	});
+});
+
 describe("a take's edges", () => {
 	it("discards a take cancelled while recording, without transcribing, and drops its stream", async () => {
 		const onTranscribing = vi.fn();
@@ -297,6 +343,16 @@ describe("a take's edges", () => {
 		for (let press = 0; press < 2; press++)
 			await expect(recordAndTranscribe()).resolves.toMatchObject({ failure: "failed" });
 		expect(mic.getUserMedia).not.toHaveBeenCalled();
+	});
+
+	it("tells the transcription service's failures apart by their code", () => {
+		expect(classifyTranscribeError("x refused the API key (HTTP 401)", "transcription_auth")).toBe("service-key");
+		expect(classifyTranscribeError("Choose a transcription service", "transcription_not_set_up")).toBe("service-key");
+		expect(classifyTranscribeError("x is limiting requests", "transcription_rate_limited")).toBe("service-busy");
+		for (const code of ["transcription_unavailable", "transcription_network", "transcription_timeout"])
+			expect(classifyTranscribeError("x", code)).toBe("service-unreachable");
+		expect(classifyTranscribeError("x heard no words", "transcription_empty")).toBe("nothing-heard");
+		expect(classifyTranscribeError("x answered without a transcript", "transcription_malformed")).toBe("failed");
 	});
 
 	it("names a missing dictation model, and nothing else, as no-model", () => {

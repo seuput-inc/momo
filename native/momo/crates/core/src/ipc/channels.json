@@ -227,6 +227,7 @@
 		"terminal:shells",
 		"trackers:accounts",
 		"trackers:command",
+		"transcription-target:command",
 		"updater:apply",
 		"updater:authClear",
 		"updater:authInfo",
