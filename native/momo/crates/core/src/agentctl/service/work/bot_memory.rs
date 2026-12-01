@@ -101,9 +101,9 @@ pub(crate) struct Fact<'a> {
 
 /// The facts of MEMORY.md by place.
 pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
-    // The open fence: its character and length (CommonMark: it closes on a line of the same character, at least as
-    // long, indented at most three columns, with nothing after it; a shorter or other fence inside, or one indented
-    // four columns or more, is part of the block).
+    // The open fence: its character and length (CommonMark: it opens on a line indented at most three columns and
+    // closes on a line of the same character, at least as long, indented at most three columns, with nothing after it;
+    // a shorter or other fence inside, or one indented four columns or more, is part of the block).
     let mut open: Option<(char, usize)> = None;
     let mut out = Vec::new();
     for (index, raw) in text.lines().enumerate() {
@@ -112,10 +112,13 @@ pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
             let run = plain.chars().take_while(|c| *c == mark).count();
             if run >= 3 {
                 match open {
-                    None => {
+                    // A fence opens only indented at most three columns too (re-review W1-B3): one indented four or more
+                    // is an indented line of text, never a fact, and the real fence below it still opens.
+                    None if indent(raw) <= 3 => {
                         open = Some((mark, run));
                         continue;
                     }
+                    None => continue,
                     Some((at, len))
                         if at == mark
                             && run >= len
@@ -190,17 +193,74 @@ pub(crate) fn fact_text(line: &str) -> String {
     fact_parts(line).1
 }
 
-/// The line ranges of `lines` a multi-line PEM private key spans: its BEGIN line to its END line (or the text's end).
+/// Whether a line is a PEM private key's BEGIN or END line.
+fn key_marks(line: &str) -> (bool, bool) {
+    let key = line.contains("PRIVATE KEY");
+    (
+        key && line.contains("-----BEGIN "),
+        key && line.contains("-----END "),
+    )
+}
+
+/// The line ranges of `lines` a multi-line PEM private key spans: its BEGIN line to its END line (or the text's end
+/// when it never ends), and for an END line with no BEGIN (one deleted) the body lines right above it (lines with no
+/// white space, as a key's base64 is) down to that END line.
 fn key_blocks(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
     let mut blocks = Vec::new();
     let mut start = None;
     for (index, line) in lines.iter().enumerate() {
-        let begins = line.contains("-----BEGIN ") && line.contains("PRIVATE KEY");
-        let ends = line.contains("-----END ") && line.contains("PRIVATE KEY");
+        let (begins, ends) = key_marks(line);
         match start {
             None if begins && !ends => start = Some(index),
             Some(from) if ends => {
                 blocks.push(from..index + 1);
+                start = None;
+            }
+            None if ends && !begins => {
+                let floor = blocks
+                    .last()
+                    .map_or(0, |block: &std::ops::Range<usize>| block.end);
+                let mut from = index;
+                while from > floor && {
+                    let body = lines[from - 1].trim();
+                    !body.is_empty() && !body.contains(char::is_whitespace)
+                } {
+                    from -= 1;
+                }
+                blocks.push(from..index + 1);
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        blocks.push(from..lines.len());
+    }
+    blocks
+}
+
+/// The lines of a text that are part of a key: those of its own key blocks, and any line that reads as one of a key
+/// line of `other` (the counterpart version), so a key partly deleted or partly added shows no line of it, old or new
+/// (re-review W1-B1); runs of such lines are one block each.
+fn secret_blocks(lines: &[&str], other: &[&str]) -> Vec<std::ops::Range<usize>> {
+    let theirs: std::collections::HashSet<&str> = key_blocks(other)
+        .into_iter()
+        .flat_map(|block| other[block].iter().map(|line| line.trim()))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut marked = vec![false; lines.len()];
+    for block in key_blocks(lines) {
+        marked[block].fill(true);
+    }
+    for (index, line) in lines.iter().enumerate() {
+        marked[index] |= theirs.contains(line.trim());
+    }
+    let mut blocks = Vec::new();
+    let mut start = None;
+    for (index, secret) in marked.iter().enumerate() {
+        match (start, *secret) {
+            (None, true) => start = Some(index),
+            (Some(from), false) => {
+                blocks.push(from..index);
                 start = None;
             }
             _ => {}
@@ -213,7 +273,8 @@ fn key_blocks(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
 }
 
 /// A text's facts for a change: each fact line by its words, except that the facts of a multi-line private key are one
-/// unit keyed by the whole key and shown masked, so no part of a key, old or new, reaches a change (re-review W1-2).
+/// unit keyed by the whole key and shown masked, so no part of a key, old or new, reaches a change (re-review W1-2,
+/// W1-B1).
 struct Units<'a> {
     lines: Vec<&'a str>,
     blocks: Vec<std::ops::Range<usize>>,
@@ -222,9 +283,9 @@ struct Units<'a> {
 }
 
 impl<'a> Units<'a> {
-    fn of(text: &'a str) -> Self {
+    fn of(text: &'a str, other: &str) -> Self {
         let lines: Vec<&str> = text.lines().collect();
-        let blocks = key_blocks(&lines);
+        let blocks = secret_blocks(&lines, &other.lines().collect::<Vec<_>>());
         let mut units = Vec::new();
         let mut taken: BTreeSet<usize> = BTreeSet::new();
         for fact in facts(text) {
@@ -274,8 +335,7 @@ impl<'a> Units<'a> {
 /// each removed one followed in `before` (its anchor for an Undo). A multi-line private key counts as one line, shown
 /// masked; a change that holds one cannot be undone.
 pub(crate) fn memory_change(before: &str, after: &str, by: MemoryAuthor) -> MemoryChange {
-    let before = Units::of(before);
-    let after = Units::of(after);
+    let (before, after) = (Units::of(before, after), Units::of(after, before));
     let mut left: HashMap<&str, usize> = HashMap::new();
     for (key, _, _) in &before.units {
         *left.entry(key.as_str()).or_default() += 1;
@@ -474,19 +534,94 @@ fn turned_down(words: &str, at: usize, end: usize) -> bool {
     NOT_AFTER.iter().any(|ending| after.contains(ending))
 }
 
-/// Whether the owner's words ask to keep or restore a line: an ask that nothing turns down, and no ask turned down.
-fn asks_for_memory(owner_words: &str) -> bool {
-    let words = owner_words.to_lowercase();
+/// Words that, anywhere in the clause that names the line, forbid bringing it back ("복원 금지", "restoring it is
+/// forbidden", "no restore"): English ones as whole words, Korean ones as written.
+const FORBIDS: &[&str] = &[
+    "금지",
+    "불가",
+    "하지 마",
+    "하지마",
+    "말아",
+    "안됨",
+    "안 됨",
+    "forbidden",
+    "forbid",
+    "prohibit",
+    "prohibited",
+    "don't",
+    "dont",
+    "don\u{2019}t",
+    "do not",
+    "never",
+    "no restore",
+    "not restore",
+];
+
+/// The owner's words as clauses: split at `.`, `!`, `?`, `;` and line ends.
+fn clauses(words: &str) -> impl Iterator<Item = &str> {
+    words
+        .split(['\n', '.', '!', '?', ';'])
+        .map(str::trim)
+        .filter(|clause| !clause.is_empty())
+}
+
+/// Whether one clause (lowercase) asks for memory (`Some(true)`), turns an ask down or forbids it (`Some(false)`), or
+/// does neither (`None`). A forbidding word that is one of the line's own words (`own`) is the line's, not the owner's.
+fn clause_asks(clause: &str, own: &str) -> Option<bool> {
+    let forbids = FORBIDS.iter().any(|word| {
+        let english = word.is_ascii();
+        let found = if english {
+            has_phrase(clause, word)
+        } else {
+            clause.contains(word)
+        };
+        found
+            && !(if english {
+                has_phrase(own, word)
+            } else {
+                own.contains(word)
+            })
+    });
     let mut asked = false;
     for ask in MEMORY_ASKS {
-        for (at, _) in words.match_indices(ask) {
-            if turned_down(&words, at, at + ask.len()) {
-                return false;
+        for (at, _) in clause.match_indices(ask) {
+            if turned_down(clause, at, at + ask.len()) {
+                return Some(false);
             }
             asked = true;
         }
     }
-    asked
+    if forbids && (asked || clause.contains("restor") || clause.contains("복원")) {
+        return Some(false);
+    }
+    asked.then_some(true)
+}
+
+/// Whether the owner's words ask to keep or restore `line` (re-review W1-B2): read clause by clause, a clause that
+/// names the line and turns an ask down or forbids it says no, whatever another clause asks; one that names it and asks
+/// says yes. When no single clause names it, an ask nothing turns down, with the line's words across the text, does.
+fn owner_asks_for(line: &str, owner_words: &str) -> bool {
+    let words = owner_words.to_lowercase();
+    let own = line.to_lowercase();
+    let mut named = false;
+    let mut asked = false;
+    for clause in clauses(&words) {
+        if coverage(line, clause) < OWNER_ASKED {
+            continue;
+        }
+        named = true;
+        match clause_asks(clause, &own) {
+            Some(false) => return false,
+            Some(true) => asked = true,
+            None => {}
+        }
+    }
+    if named {
+        return asked;
+    }
+    coverage(line, &words) >= OWNER_ASKED
+        && clauses(&words).any(|clause| clause_asks(clause, &own) == Some(true))
+        && clauses(&words).all(|clause| clause_asks(clause, &own) != Some(false))
 }
 
 /// The lines of `added` a tidy-up moved out (`moved`), by their words or near enough, that `owner_words` does not ask
@@ -508,8 +643,7 @@ pub(crate) fn keep_out(added: &[String], moved: &[String], owner_words: &str) ->
                 || moved_words
                     .iter()
                     .any(|old| similarity(old, &mine) >= SAME_LINE))
-                && !(asks_for_memory(owner_words)
-                    && coverage(&fact_text(line), owner_words) >= OWNER_ASKED)
+                && !owner_asks_for(&fact_text(line), owner_words)
         })
         .cloned()
         .collect()
@@ -1744,5 +1878,102 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Re-review W1-B1: taking out only part of a multi-line key (its BEGIN line, its END line or its body) leaves no
+    /// line of it, old or new, in what the history keeps, either way round.
+    #[test]
+    fn a_partly_deleted_key_shows_no_part_of_it() {
+        let before = "# Memory\n- 2026-11-01 kept\n-----BEGIN PRIVATE KEY-----\nQUJDRA==\n-----END PRIVATE KEY-----\n- 2026-11-02 after\n";
+        let afters = [
+            before.replace("-----BEGIN PRIVATE KEY-----\n", ""),
+            before.replace("-----END PRIVATE KEY-----\n", ""),
+            before.replace("QUJDRA==\n", ""),
+            before
+                .replace("-----BEGIN PRIVATE KEY-----\n", "")
+                .replace("-----END PRIVATE KEY-----\n", ""),
+        ];
+        for after in &afters {
+            for (from, to) in [(before, after.as_str()), (after.as_str(), before)] {
+                let change = memory_change(from, to, MemoryAuthor::default());
+                assert!(!change.is_empty(), "{from:?} -> {to:?}");
+                assert!(!change.undoable, "{from:?} -> {to:?}");
+                let kept = serde_json::to_string(&change.masked()).unwrap();
+                for part in ["QUJDRA", "BEGIN", "END"] {
+                    assert!(!kept.contains(part), "{part} in {kept}");
+                }
+                assert!(
+                    !change
+                        .added
+                        .iter()
+                        .chain(&change.removed)
+                        .any(|line| line.contains("2026-11-01")),
+                    "an untouched line is no change: {kept}"
+                );
+            }
+        }
+        // An END line left alone takes the body lines right above it with it.
+        let orphan = memory_change(
+            "# Memory\n- 2026-11-01 kept\n",
+            "# Memory\n- 2026-11-01 kept\nQUJDRA==\n-----END PRIVATE KEY-----\n",
+            MemoryAuthor::default(),
+        );
+        let kept = serde_json::to_string(&orphan.masked()).unwrap();
+        assert!(!kept.contains("QUJDRA"), "{kept}");
+        assert_eq!(orphan.added, [crate::redact::REDACTED_SECRET]);
+    }
+
+    /// Re-review W1-B2: an ask is read clause by clause, and only in the clause that names the line: one turned down
+    /// for another line leaves this one's ask standing, and a prohibition in its own clause turns it down.
+    #[test]
+    fn a_restore_ask_counts_only_in_the_clause_that_names_the_line() {
+        let moved = vec!["- 2026-11-01 staging endpoint retired".to_owned()];
+        let added = moved.clone();
+        for words in [
+            "Do not restore old docs. Restore staging endpoint retired.",
+            "Never keep the old docs; keep staging endpoint retired",
+            "옛 문서는 복원하지 마. staging endpoint retired 복원해 줘",
+        ] {
+            assert!(keep_out(&added, &moved, words).is_empty(), "{words}");
+        }
+        for words in [
+            "staging endpoint retired 복원 금지",
+            "staging endpoint retired 복원 불가",
+            "staging endpoint retired 복원 안 됨",
+            "staging endpoint retired 복원 안됨",
+            "staging endpoint retired 는 복원하지 마세요",
+            "Restoring staging endpoint retired is forbidden",
+            "We prohibit restoring staging endpoint retired",
+            "No restore for staging endpoint retired",
+            "Restore staging endpoint retired. No wait, do not restore staging endpoint retired.",
+            "Restore old docs. staging endpoint retired 복원 금지",
+        ] {
+            assert_eq!(keep_out(&added, &moved, words), added, "{words}");
+        }
+        // A prohibition word that is the line's own words does not turn the ask down.
+        let never = vec!["- 2026-11-01 never deploy on fridays".to_owned()];
+        assert!(keep_out(&never, &never, "restore never deploy on fridays").is_empty());
+    }
+
+    /// Re-review W1-B3: an opening fence indented four columns or more is text, not a fence, so it never turns the real
+    /// block below it inside out.
+    #[test]
+    fn a_fence_indented_four_columns_does_not_open_a_block() {
+        let text = "    ~~~\n\n~~~\n- 2026-11-01 Example\n~~~\n";
+        assert!(facts(text).iter().all(|fact| !fact.raw.contains("Example")));
+        let (plan, skipped) = plan_tidy(
+            text,
+            &[TidyOp::Archive {
+                line: "- 2026-11-01 Example".into(),
+            }],
+            "s",
+            "2026-12-01",
+        )
+        .unwrap();
+        assert!(plan.is_none(), "{skipped:?}");
+        // The real fence after it still opens and closes.
+        let after = format!("{text}- 2026-11-05 after\n");
+        let all: Vec<&str> = facts(&after).iter().map(|fact| fact.raw).collect();
+        assert_eq!(all, ["- 2026-11-05 after"]);
     }
 }
