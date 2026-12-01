@@ -106,6 +106,7 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 
 	it("looks anything that is not a matching CLI handle up as a stock file, which refuses a non-file id", async () => {
 		const outside = path.join(agent, "elsewhere", "x.jsonl");
+		const recordedCwd = vi.spyOn(index, "recordedCwd");
 		for (const payload of [
 			// The handle belongs to another backend.
 			{ ...reopen(CLAUDE, "claude-sess-3"), resumeHandle: { backend: CODEX, nativeId: "claude-sess-3" } },
@@ -117,7 +118,12 @@ describe("Reopen Closed Tab of a CLI tab with the product's session index", () =
 			// A path is never a conversation id, even with a CLI backend and a handle naming it.
 			reopen(CLAUDE, outside),
 		] satisfies IpcSpawnTabPayload[]) {
-			await expect(spawnTabForWindow(deps, win, payload)).rejects.toThrow("Invalid session path");
+			recordedCwd.mockClear();
+			// The stock worker refuses it ("Invalid session path"), or there is no omp to ask (a runner without one).
+			await expect(spawnTabForWindow(deps, win, payload)).rejects.toThrow(
+				ompPackageRoot(INSTALLED_OMP) ? "Invalid session path" : /./,
+			);
+			expect(recordedCwd).toHaveBeenCalledWith(payload.sessionPath);
 		}
 		expect(acquire).not.toHaveBeenCalled();
 	});
