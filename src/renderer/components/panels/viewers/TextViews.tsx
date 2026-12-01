@@ -15,12 +15,13 @@ import { useUiStore } from "../../../stores/ui";
 import { CodeBlock } from "../../chat/CodeBlock";
 import { FigureModeToggle } from "../../chat/Figure";
 import { MermaidBlock } from "../../chat/MermaidBlock";
-import { IconButton, ListRow, ZoomableImage } from "../../common";
+import { IconButton, ListRow } from "../../common";
 import { FileSelectionActions } from "../notes/FileSelection";
 import { CodeView, useBlameToggle, useWrapToggle } from "./CodeView";
 import { parseDelimited } from "./delimited";
 import { fileExtension } from "./file-kind";
 import { HexView } from "./HexView";
+import { NotebookOutputs } from "./NotebookOutputs";
 import { parseNotebook, prettyJson } from "./parse";
 import { TEXT_FULL_BYTES, useTextFile } from "./use-file-read";
 import {
@@ -439,25 +440,7 @@ function NotebookBody({ content }: { content: string }) {
 					<div className="flex min-w-0 flex-col gap-1.5" data-cell="code" key={index}>
 						<span className="font-mono text-sc-xs text-(--sc-text-muted)">{`In [${cell.executionCount ?? " "}]`}</span>
 						<CodeBlock code={cell.source} language={notebook.language} showLanguage={false} />
-						{cell.outputs.map((output, k) =>
-							output.kind === "image" ? (
-								<div data-cell-output="image" key={k}>
-									<ZoomableImage
-										alt={t("fileViewer.notebookOutputImage", { cell: index + 1 })}
-										className="max-w-full"
-										src={`data:${output.mime};base64,${output.base64}`}
-									/>
-								</div>
-							) : (
-								<pre
-									className="overflow-x-auto px-1 font-mono text-sc-sm leading-(--sc-leading-normal) whitespace-pre-wrap break-words text-(--sc-text)"
-									data-cell-output="text"
-									key={k}
-								>
-									<AnsiText text={output.text} />
-								</pre>
-							),
-						)}
+						<NotebookOutputs cell={index + 1} outputs={cell.outputs} />
 					</div>
 				) : (
 					<pre

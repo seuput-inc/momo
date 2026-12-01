@@ -1,0 +1,225 @@
+/**
+ * The Files panel's notebook in Edit (unit 5, F03; Orca's `IpynbKernelToolbar.tsx` and `useIpynbCellExecution.ts`,
+ * MIT): every cell's source is editable, a code cell runs in the notebook's kernel (Run, or Shift+Enter in it), and
+ * the toolbar runs them all, interrupts the one running and restarts the kernel. Its outputs replace the cell's as
+ * they arrive and are saved with the notebook through the editor's one save path (FileEditor's `FileEditorSaves`:
+ * the Save button, ⌘S, autosave and the conflict rules). The kernel starts on the first run and stops when this view
+ * goes (notebook-kernel.ts); a tab of a paired host has none.
+ */
+import { CirclePlay, Plus, RotateCcw, Square } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../../../lib/i18n";
+import { isImeKeyEvent } from "../../../lib/ime";
+import { Banner, Button, IconButton } from "../../common";
+import { NotebookOutputs } from "./NotebookOutputs";
+import {
+	addCell,
+	applyFrame,
+	type DocCell,
+	editCell,
+	type NotebookDoc,
+	notebookText,
+	type RunOutputs,
+	readNotebookDoc,
+	startRun,
+} from "./notebook-document";
+import { type KernelView, NotebookKernelSession } from "./notebook-kernel";
+import { parseOutput } from "./parse";
+
+function CellOutputs({ cell, index }: { cell: DocCell; index: number }) {
+	const shown = useMemo(() => cell.outputs.flatMap(parseOutput), [cell.outputs]);
+	return <NotebookOutputs cell={index + 1} outputs={shown} />;
+}
+
+export function NotebookEditor({
+	path,
+	tabId,
+	text,
+	onChange,
+	onSave,
+	fallback,
+}: {
+	path: string;
+	tabId: string | undefined;
+	/** The notebook as the editor holds it; read once, then this view's own edits and runs write it. */
+	text: string;
+	onChange: (text: string) => void;
+	onSave: () => void;
+	/** What shows a file that is not a notebook (the plain text editor). */
+	fallback: ReactNode;
+}) {
+	const t = useT();
+	const [doc, setDoc] = useState<NotebookDoc | null>(() => readNotebookDoc(text));
+	const docRef = useRef(doc);
+	const onChangeRef = useRef(onChange);
+	onChangeRef.current = onChange;
+	const [kernel, setKernel] = useState<KernelView>({ status: "off", running: null, queued: [], lost: false });
+	const [session, setSession] = useState<NotebookKernelSession | null>(null);
+
+	/** The one way the notebook changes: the view and the editor's draft follow. */
+	const change = (edit: (current: NotebookDoc) => NotebookDoc) => {
+		const current = docRef.current;
+		if (!current) return;
+		const next = edit(current);
+		docRef.current = next;
+		setDoc(next);
+		onChangeRef.current(notebookText(next));
+	};
+	const changeRef = useRef(change);
+	changeRef.current = change;
+
+	useEffect(() => {
+		if (!tabId) return;
+		const runs = new Map<string, RunOutputs>();
+		const session = new NotebookKernelSession(
+			{
+				request: operation => window.omp.notebook.request(tabId, operation),
+				changed: setKernel,
+				started: key => {
+					runs.set(key, startRun());
+					changeRef.current(current => editCell(current, key, { outputs: [], executionCount: null }));
+				},
+				output: (key, frame) => {
+					const run = applyFrame(runs.get(key) ?? startRun(), frame);
+					runs.set(key, run);
+					changeRef.current(current => editCell(current, key, { outputs: run.outputs }));
+				},
+				done: (key, count) => {
+					runs.delete(key);
+					if (count !== null) changeRef.current(current => editCell(current, key, { executionCount: count }));
+				},
+			},
+			path,
+		);
+		setSession(session);
+		return () => session.close();
+	}, [path, tabId]);
+
+	if (!doc) return <>{fallback}</>;
+
+	const runCell = (cell: DocCell) => {
+		if (cell.kind === "code" && session) session.run(cell.key, cell.source);
+	};
+	const busy = kernel.running !== null || kernel.queued.length > 0;
+	const status =
+		kernel.status === "missing"
+			? kernel.failure === "no_python"
+				? t("notebook.noPython")
+				: t("notebook.noKernel", { python: kernel.python ?? "python" })
+			: kernel.status === "unavailable" || kernel.status === "exited" || kernel.status === "failed"
+				? t(`notebook.status.${kernel.status}`)
+				: null;
+
+	return (
+		<div className="flex h-full min-h-0 flex-col" data-notebook-editor>
+			<div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-(--sc-divider) px-3 py-1.5">
+				<Button
+					disabled={!tabId}
+					icon={<CirclePlay />}
+					onClick={() => {
+						for (const cell of docRef.current?.cells ?? []) runCell(cell);
+					}}
+					size="sm"
+					variant="secondary"
+				>
+					{t("notebook.runAll")}
+				</Button>
+				<IconButton
+					disabled={!busy}
+					icon={<Square />}
+					label={t("notebook.interrupt")}
+					onClick={() => session?.interrupt()}
+					size="sm"
+				/>
+				<IconButton
+					disabled={!tabId || kernel.status === "off"}
+					icon={<RotateCcw />}
+					label={t("notebook.restart")}
+					onClick={() => void session?.restart()}
+					size="sm"
+				/>
+				<IconButton
+					icon={<Plus />}
+					label={t("notebook.addCell")}
+					onClick={() => change(current => addCell(current, null).doc)}
+					size="sm"
+				/>
+				<span className="ms-auto truncate text-sc-xs text-(--sc-text-muted)" data-kernel-status={kernel.status}>
+					{t(busy && kernel.status === "ready" ? "notebook.kernel.busy" : `notebook.kernel.${kernel.status}`)}
+				</span>
+			</div>
+			{(!tabId || status) && (
+				<div className="shrink-0 px-3 pt-2">
+					<Banner live variant="warning">
+						{tabId ? status : t("notebook.status.unavailable")}
+						{kernel.detail && kernel.status !== "missing" ? (
+							<pre className="mt-1 max-h-24 overflow-auto font-mono text-sc-xs whitespace-pre-wrap">
+								{kernel.detail}
+							</pre>
+						) : null}
+					</Banner>
+				</div>
+			)}
+			{kernel.lost && (
+				<div className="shrink-0 px-3 pt-2">
+					<Banner variant="info">{t("notebook.lost")}</Banner>
+				</div>
+			)}
+			<div className="min-h-0 flex-1 overflow-auto p-3">
+				<div className="flex flex-col gap-3">
+					{doc.cells.map((cell, index) => {
+						const running = kernel.running === cell.key;
+						const queued = kernel.queued.includes(cell.key);
+						return (
+							<div className="flex min-w-0 flex-col gap-1.5" data-cell={cell.kind} key={cell.key}>
+								<div className="flex items-center gap-1">
+									{cell.kind === "code" && (
+										<>
+											<IconButton
+												disabled={!tabId}
+												icon={<CirclePlay />}
+												label={t("notebook.run")}
+												onClick={() => runCell(cell)}
+												size="sm"
+											/>
+											<span className="font-mono text-sc-xs text-(--sc-text-muted)" data-cell-count>
+												{running || queued ? "In [*]" : `In [${cell.executionCount ?? " "}]`}
+											</span>
+										</>
+									)}
+									{cell.kind !== "code" && (
+										<span className="text-sc-xs text-(--sc-text-muted)">
+											{t(`notebook.cell.${cell.kind}`)}
+										</span>
+									)}
+								</div>
+								<textarea
+									aria-label={t("notebook.cellLabel", { cell: index + 1 })}
+									className="min-h-10 w-full resize-y rounded-(--sc-radius-md) border border-(--sc-divider) bg-(--sc-surface-2) p-2 font-mono text-sc-sm text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring)"
+									onChange={event => {
+										const source = event.target.value;
+										change(current => editCell(current, cell.key, { source }));
+									}}
+									onKeyDown={event => {
+										if (isImeKeyEvent(event)) return;
+										if (event.key === "Enter" && event.shiftKey) {
+											event.preventDefault();
+											runCell(cell);
+										} else if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
+											event.preventDefault();
+											onSave();
+										}
+									}}
+									rows={Math.min(30, Math.max(2, cell.source.split("\n").length))}
+									spellCheck={false}
+									value={cell.source}
+								/>
+								{cell.kind === "code" && <CellOutputs cell={cell} index={index} />}
+							</div>
+						);
+					})}
+				</div>
+			</div>
+		</div>
+	);
+}

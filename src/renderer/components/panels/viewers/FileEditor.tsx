@@ -20,6 +20,7 @@ import { Banner, Button, InlineNotice, TextEditor, type TextEditorLanguage } fro
 import { FileEditorSaves } from "./file-editor-saves";
 import type { ViewerKind } from "./file-kind";
 import { keptDrafts } from "./kept-drafts";
+import { NotebookEditor } from "./NotebookEditor";
 import { offerUnsavedDraft } from "./unsaved-draft";
 import { ViewerLoading } from "./viewer-chrome";
 
@@ -40,6 +41,8 @@ export const EDITABLE_KINDS: Partial<Record<ViewerKind, true>> = {
 	html: true,
 	mermaid: true,
 	csv: true,
+	// Cells edited and run in the notebook's kernel (NotebookEditor); the file's text when it is not a notebook.
+	notebook: true,
 };
 
 export function FileEditor({
@@ -149,7 +152,23 @@ export function FileEditor({
 	}
 	if (!saves) return <ViewerLoading />;
 	const saving = saves.saving;
-	const language: TextEditorLanguage = kind === "markdown" ? "markdown" : kind === "json" ? "json" : "text";
+	const language: TextEditorLanguage =
+		kind === "markdown" ? "markdown" : kind === "json" || kind === "notebook" ? "json" : "text";
+	const text = (
+		<TextEditor
+			ariaLabel={t("fileViewer.editorLabel", { name })}
+			autoFocus
+			className="h-full"
+			key={saves.generation}
+			language={language}
+			lineBreak={saves.lineBreak}
+			lineNumbers
+			onChange={value => saves.edit(value)}
+			onSave={() => void saves.save()}
+			readOnly={saves.reloading}
+			value={saves.draft}
+		/>
+	);
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-file-editor>
 			<div className="flex shrink-0 items-center gap-2 border-b border-(--sc-divider) px-3 py-1.5">
@@ -187,21 +206,24 @@ export function FileEditor({
 					</Banner>
 				</div>
 			)}
-			<div className="min-h-0 flex-1 p-2">
-				<TextEditor
-					ariaLabel={t("fileViewer.editorLabel", { name })}
-					autoFocus
-					className="h-full"
-					key={saves.generation}
-					language={language}
-					lineBreak={saves.lineBreak}
-					lineNumbers
-					onChange={text => saves.edit(text)}
-					onSave={() => void saves.save()}
-					readOnly={saves.reloading}
-					value={saves.draft}
-				/>
-			</div>
+			{kind === "notebook" ? (
+				<div className="min-h-0 flex-1">
+					<NotebookEditor
+						fallback={<div className="h-full p-2">{text}</div>}
+						key={saves.generation}
+						// The notebook view writes LF; a CRLF file keeps its line endings (F01).
+						onChange={value =>
+							saves.edit(saves.lineBreak === "\r\n" ? value.replace(/\r?\n/g, "\r\n") : value)
+						}
+						onSave={() => void saves.save()}
+						path={path}
+						tabId={tabId}
+						text={saves.draft}
+					/>
+				</div>
+			) : (
+				<div className="min-h-0 flex-1 p-2">{text}</div>
+			)}
 		</div>
 	);
 }

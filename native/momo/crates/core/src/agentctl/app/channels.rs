@@ -200,6 +200,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("fs:reveal-copy", Risk::Never(OWN_TOOLS)),
     ("terminal:shells", Risk::Never(OWN_TOOLS)),
     ("terminal:request", Risk::Never(OWN_TOOLS)),
+    ("notebook:request", Risk::Never(OWN_TOOLS)),
     ("preview:command", Risk::Never(OWN_TOOLS)),
     ("preview:save-pdf", Risk::Never(OWN_TOOLS)),
     ("preview:page", Risk::Never(OWN_TOOLS)),

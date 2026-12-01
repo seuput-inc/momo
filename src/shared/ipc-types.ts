@@ -69,6 +69,7 @@ import type { MacPermission, MacPermissionStatus } from "./mac-permissions";
 import type { MailAccountsApi } from "./mail-accounts";
 import type { MobileWebApi } from "./mobile-web";
 import type { ModelSetupPlan, ModelSetupRequest, ModelSetupResearchPick, ModelSetupStatus } from "./model-setup";
+import type { NotebookApi } from "./notebook-types";
 import type { OmpUpdatedNotice, OmpUpdateState } from "./omp-update";
 import type {
 	OrchestrationGetResponse,
@@ -2928,6 +2929,8 @@ export interface NativeWindowChrome {
 
 export interface OmpApi {
 	terminal: TerminalApi;
+	/** The Files panel's notebook kernels (unit 5; src/shared/notebook-types.ts). */
+	notebook: NotebookApi;
 	preview: PreviewApi;
 	/** Scheduled `omp -p` runs on this machine (Settings › Schedules). */
 	schedules: SchedulesApi;

@@ -337,6 +337,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			request: (tabId, operation) => transport.invoke("terminal:request", tabId, operation),
 			shells: tabId => transport.invoke("terminal:shells", tabId),
 		},
+		notebook: {
+			request: (tabId, operation) => transport.invoke("notebook:request", tabId, operation),
+		},
 		preview: {
 			command: request => transport.invoke(PREVIEW_COMMAND, request),
 			savePdf: () => transport.invoke(PREVIEW_SAVE_PDF),

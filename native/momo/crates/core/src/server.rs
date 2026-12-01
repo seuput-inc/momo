@@ -257,6 +257,7 @@ pub fn registry() -> Registry {
     crate::gh::register(&mut registry);
     crate::glab::register(&mut registry);
     crate::keepawake::register(&mut registry);
+    crate::notebook::register(&mut registry);
     crate::notify_focus::register(&mut registry);
     crate::logs::register(&mut registry);
     crate::mcp_hub::register(&mut registry);

@@ -370,6 +370,39 @@ describe("notebook view", () => {
 	});
 });
 
+describe("notebook HTML output", () => {
+	it("shows a cell's HTML only in a frame that runs no script", async () => {
+		const notebook = {
+			cells: [
+				{
+					cell_type: "code",
+					execution_count: 1,
+					source: "df",
+					outputs: [
+						{
+							output_type: "execute_result",
+							data: {
+								"text/html": ["<table><tr><td>1</td></tr></table>", "<script>alert(1)</script>"],
+								"text/plain": "df",
+							},
+						},
+					],
+				},
+			],
+			metadata: {},
+		};
+		installFs({ read: async () => textResult(JSON.stringify(notebook)) });
+		await mount(view("frame.ipynb"));
+		const frame = container.querySelector('[data-cell-output="html"]');
+		expect(frame?.tagName).toBe("IFRAME");
+		expect(frame?.getAttribute("sandbox")).toBe("");
+		// A browser reads attribute names in any case; linkedom keeps React's `srcDoc`.
+		expect(frame?.getAttribute("srcdoc") ?? frame?.getAttribute("srcDoc")).toContain("<table>");
+		// The markup never enters this page.
+		expect(container.querySelector("script, table")).toBeNull();
+	});
+});
+
 describe("binary fallback", () => {
 	it("hex-dumps an unknown binary with file info and an open button", async () => {
 		const bytes = new TextEncoder().encode("Hello, binary!\u0000\u0001");

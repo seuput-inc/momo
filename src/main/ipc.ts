@@ -143,6 +143,7 @@ import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
 import { isMacPermission } from "../shared/mac-permissions";
 import type { MailAccountDraft } from "../shared/mail-accounts";
 import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
+import type { NotebookResult } from "../shared/notebook-types";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
 import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
@@ -206,6 +207,7 @@ import { type LocalMachine, type MachineServices, machineFor as pickMachine } fr
 import type { MailAccounts } from "./mail-accounts";
 import type { MediaStreams } from "./media-stream";
 import { modelsPath } from "./models-config";
+import { createNotebookIpc } from "./notebook";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "./notification-batch";
 import { type AdmitNotification, createNotifyHandler } from "./notify-triage";
 import { systemOmp } from "./omp-runtime";
@@ -3719,10 +3721,21 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// toast shows them whatever tab is in front (shared with `FS_SAVE_COPY` below).
 	const savedCopies = new Set<string>();
 	const streamOwners = new Set<number>();
+	const notebooks = createNotebookIpc(deps.sidecarPool);
 
 	// All 13 workspace filesystem channels (including binary `Uint8Array` channels `fs:read-binary`, `fs:save-copy`,
-	// `fs:upload-to-host`) and `image:to-model` route directly from tauri-shell to momo-core (`crates/core/src/fs/ipc.rs`).
+	// `fs:upload-to-host`), `image:to-model` and `notebook:request` route directly from tauri-shell to momo-core
+	// (`crates/core/src/fs/ipc.rs`).
 	bindCorePort("fs.ipcPort", {
+		notebook: async (call: CoreIpcPortCall): Promise<NotebookResult> => {
+			const caller = callerFromPort(call);
+			const [tabId, operation] = call.args ?? [];
+			const target = targetFor(deps, caller, typeof tabId === "string" ? tabId : undefined);
+			return notebooks.request(caller.sender, tabId, operation, {
+				root: typeof tabId === "string" ? cwdFor(deps, caller, tabId) : null,
+				remote: Boolean(target?.device),
+			});
+		},
 		list: async (call: CoreIpcPortCall): Promise<IpcFsListResult> => {
 			const caller = callerFromPort(call);
 			const payload = call.args?.[0] as IpcFsListPayload;

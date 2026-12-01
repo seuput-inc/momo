@@ -1,0 +1,576 @@
+//! Notebook kernels (unit 5, F03; Orca's `src/main/notebook/notebook-kernel.ts` and
+//! `resources/notebook/kernel-bridge.py`, MIT): the core runs one Jupyter kernel per open notebook through `bridge.py`
+//! in the notebook's Python, and the Files panel's notebook view runs its cells there. Main asks (`notebook.*`) after
+//! it resolved the notebook inside its tab's folder; every kernel belongs to the page and tab that started it
+//! (`owner`), and only that owner reaches it.
+//!
+//! The bridge speaks JSON lines: `{"op":"execute","run":n,"code":…}` and `{"op":"interrupt"}` in, `{"type":…}`
+//! frames out. The frames wait here until the view's next `notebook.poll` acknowledges them (a long poll, as the
+//! terminal's), bounded in count of bytes, so a cell that prints without end costs at most that. A stop closes the
+//! bridge's stdin, which shuts the kernel down, and kills the bridge if it is still there after `STOP_GRACE`; the
+//! kernel (ipykernel) leaves when its parent does. The bridge stays in the core's process group, so the core's end
+//! ends it too.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{Notify, mpsc};
+
+use crate::server::{Fault, Registry, Reply};
+
+/// The bridge, run with `python -u -c`: nothing to unpack or keep on disk.
+const BRIDGE: &str = include_str!("bridge.py");
+/// Kernels at once on this computer: each is a Python process with the notebook's data in memory.
+const MAX_KERNELS: usize = 8;
+/// One frame (a line): a large image output fits; a line past it is dropped and said so.
+const MAX_FRAME_BYTES: usize = 64 << 20;
+/// Frames waiting for the view: past this the oldest go and the next poll says some were lost.
+const MAX_BUFFERED_BYTES: usize = 128 << 20;
+/// The longest a poll waits for a frame.
+const POLL_MAX_WAIT_MS: u64 = 1000;
+/// A cell's code at most.
+const MAX_CODE_BYTES: usize = 4 << 20;
+const STOP_GRACE: Duration = Duration::from_secs(5);
+const STDERR_TAIL: usize = 4000;
+const OUTPUT_TYPES: [&str; 7] = [
+    "stream",
+    "display_data",
+    "execute_result",
+    "update_display_data",
+    "clear_output",
+    "error",
+    "done",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    Starting,
+    Ready,
+    /// The Python has no ipykernel (or jupyter_client).
+    Missing,
+    /// The bridge ended before its kernel was ready.
+    Failed,
+    /// The kernel ended after it was ready.
+    Exited,
+}
+
+struct Inner {
+    state: State,
+    python: String,
+    detail: Option<String>,
+    /// Each frame with its sequence number and its line's size.
+    frames: VecDeque<(u64, usize, Value)>,
+    next: u64,
+    bytes: usize,
+    lost: bool,
+    stderr: String,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    changed: Notify,
+    kill: Notify,
+}
+
+impl Shared {
+    fn update(&self, change: impl FnOnce(&mut Inner)) {
+        if let Ok(mut inner) = self.inner.lock() {
+            change(&mut inner);
+        }
+        self.changed.notify_waiters();
+    }
+}
+
+enum Input {
+    Line(String),
+    Stop,
+}
+
+struct Kernel {
+    owner: String,
+    input: mpsc::UnboundedSender<Input>,
+    shared: Arc<Shared>,
+}
+
+static KERNELS: LazyLock<Mutex<HashMap<String, Kernel>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn kernels() -> Result<std::sync::MutexGuard<'static, HashMap<String, Kernel>>, Fault> {
+    KERNELS
+        .lock()
+        .map_err(|_| Fault::new("internal", "The notebook kernels' table is unavailable"))
+}
+
+fn not_found() -> Fault {
+    Fault::new("notebook_not_found", "That notebook kernel is not running")
+}
+
+/// The interpreter a notebook runs in: a virtual environment (`.venv`, `venv`) in its folder or one above it inside
+/// `root`, else the first Python on `path_env`. A Windows Store alias (`WindowsApps`) only opens the Store.
+pub fn find_python(notebook: &Path, root: &Path, path_env: &str) -> Option<PathBuf> {
+    let windows = cfg!(windows);
+    let relative: &[&str] = if windows {
+        &[".venv/Scripts/python.exe", "venv/Scripts/python.exe"]
+    } else {
+        &[".venv/bin/python", "venv/bin/python"]
+    };
+    let mut dir = notebook.parent();
+    while let Some(folder) = dir {
+        if !folder.starts_with(root) {
+            break;
+        }
+        for name in relative {
+            let candidate = folder.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        dir = folder.parent();
+    }
+    let names: &[&str] = if windows {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    std::env::split_paths(path_env)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|dir| !dir.to_string_lossy().contains("WindowsApps"))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|file| file.is_file())
+}
+
+/// Reads one line into `line`, at most `cap` bytes of it: `Some(true)` for a whole line, `Some(false)` for one that was
+/// longer (the rest skipped to its end), `None` at the end of the stream.
+async fn read_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    cap: usize,
+) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let mut fits = true;
+    loop {
+        let buffer = reader.fill_buf().await?;
+        if buffer.is_empty() {
+            return Ok(if line.is_empty() && fits {
+                None
+            } else {
+                Some(fits)
+            });
+        }
+        let (taken, end) = match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buffer.len(), false),
+        };
+        if fits && line.len() + taken <= cap {
+            line.extend_from_slice(&buffer[..taken]);
+        } else {
+            fits = false;
+            line.clear();
+        }
+        reader.consume(taken);
+        if end {
+            return Ok(Some(fits));
+        }
+    }
+}
+
+/// One bridge line into the kernel's state: `ready` and `missing` set it, an output or a run's end waits for the view.
+fn take_frame(shared: &Shared, line: &[u8], fits: bool) {
+    if !fits {
+        shared.update(|inner| inner.lost = true);
+        return;
+    }
+    let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    let kind = frame
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    match kind.as_str() {
+        "ready" => shared.update(|inner| inner.state = State::Ready),
+        "missing" => shared.update(|inner| inner.state = State::Missing),
+        other if OUTPUT_TYPES.contains(&other) => shared.update(|inner| {
+            let size = line.len();
+            let seq = inner.next;
+            inner.frames.push_back((seq, size, frame));
+            inner.next += 1;
+            inner.bytes += size;
+            while inner.bytes > MAX_BUFFERED_BYTES {
+                let Some((_, dropped, _)) = inner.frames.pop_front() else {
+                    break;
+                };
+                inner.bytes = inner.bytes.saturating_sub(dropped);
+                inner.lost = true;
+            }
+        }),
+        _ => {}
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartParams {
+    owner: String,
+    /// The tab's folder; a virtual environment is looked for no higher.
+    root: String,
+    /// The notebook, inside `root` (main resolved it).
+    path: String,
+    /// Main's PATH, the person's shell's.
+    #[serde(default)]
+    path_env: String,
+}
+
+fn start(params: StartParams) -> Result<Value, Fault> {
+    let notebook = PathBuf::from(&params.path);
+    let root = PathBuf::from(&params.root);
+    let Some(python) = find_python(&notebook, &root, &params.path_env) else {
+        return Err(Fault::new(
+            "notebook_no_python",
+            "No Python was found for this notebook",
+        ));
+    };
+    let cwd = notebook.parent().unwrap_or(&root).to_path_buf();
+    let mut table = kernels()?;
+    // Kernels that ended stay listed for their last poll only while there is room.
+    if table.len() >= MAX_KERNELS {
+        table.retain(|_, kernel| {
+            kernel
+                .shared
+                .inner
+                .lock()
+                .is_ok_and(|inner| matches!(inner.state, State::Starting | State::Ready))
+        });
+    }
+    if table.len() >= MAX_KERNELS {
+        return Err(Fault::new(
+            "notebook_limit",
+            "Too many notebook kernels are running",
+        ));
+    }
+    let mut command = Command::new(&python);
+    command
+        .arg("-u")
+        .arg("-c")
+        .arg(BRIDGE)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if !params.path_env.is_empty() {
+        command.env("PATH", params.path_env.as_str());
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| Fault::new("notebook_spawn", format!("{}: {error}", python.display())))?;
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(Fault::new("internal", "The kernel's pipes were not open"));
+    };
+    let shared = Arc::new(Shared {
+        inner: Mutex::new(Inner {
+            state: State::Starting,
+            python: python.to_string_lossy().into_owned(),
+            detail: None,
+            frames: VecDeque::new(),
+            next: 0,
+            bytes: 0,
+            lost: false,
+            stderr: String::new(),
+        }),
+        changed: Notify::new(),
+        kill: Notify::new(),
+    });
+    let (input, mut inputs) = mpsc::unbounded_channel::<Input>();
+
+    // stdin: commands in order; a stop closes it, and kills the bridge if it is still there after the grace.
+    let writer = shared.clone();
+    tokio::spawn(async move {
+        while let Some(item) = inputs.recv().await {
+            match item {
+                Input::Line(line) => {
+                    if stdin.write_all(line.as_bytes()).await.is_err()
+                        || stdin.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Input::Stop => break,
+            }
+        }
+        drop(stdin);
+        tokio::time::sleep(STOP_GRACE).await;
+        writer.kill.notify_one();
+    });
+
+    let reader = shared.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout);
+        let mut line = Vec::new();
+        while let Ok(Some(fits)) = read_line(&mut lines, &mut line, MAX_FRAME_BYTES).await {
+            take_frame(&reader, &line, fits);
+        }
+    });
+
+    let errors = shared.clone();
+    tokio::spawn(async move {
+        let mut chunk = [0u8; 4096];
+        while let Ok(read) = stderr.read(&mut chunk).await {
+            if read == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&chunk[..read]).into_owned();
+            if let Ok(mut inner) = errors.inner.lock() {
+                inner.stderr.push_str(&text);
+                if inner.stderr.len() > STDERR_TAIL * 2 {
+                    let cut = inner.stderr.len() - STDERR_TAIL;
+                    let at = (cut..inner.stderr.len())
+                        .find(|at| inner.stderr.is_char_boundary(*at))
+                        .unwrap_or(inner.stderr.len());
+                    inner.stderr.drain(..at);
+                }
+            }
+        }
+    });
+
+    let waiter = shared.clone();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            status = child.wait() => status,
+            () = waiter.kill.notified() => {
+                let _ = child.start_kill();
+                child.wait().await
+            }
+        };
+        waiter.update(|inner| {
+            let detail = inner.stderr.trim().to_owned();
+            inner.detail = Some(if detail.is_empty() {
+                match status {
+                    Ok(status) => format!("Python exited ({status})"),
+                    Err(error) => error.to_string(),
+                }
+            } else {
+                detail
+            });
+            inner.state = match inner.state {
+                State::Starting => State::Failed,
+                State::Ready => State::Exited,
+                other => other,
+            };
+        });
+    });
+
+    let id = format!("nb-{}", uuid_like());
+    table.insert(
+        id.clone(),
+        Kernel {
+            owner: params.owner,
+            input,
+            shared,
+        },
+    );
+    Ok(json!({ "id": id, "python": python.to_string_lossy() }))
+}
+
+/// A kernel id no one guesses: the core hands it only to the owner that started it.
+fn uuid_like() -> String {
+    let mut bytes = [0u8; 12];
+    if crate::sys::random(&mut bytes).is_err() {
+        // No OS randomness: the time still keeps two kernels apart; the owner check still guards each.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        bytes.copy_from_slice(&nanos.to_le_bytes()[..12]);
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KernelParams {
+    owner: String,
+    id: String,
+    #[serde(default)]
+    run: Option<u64>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    after: Option<u64>,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+fn with_kernel<T>(
+    params: &KernelParams,
+    act: impl FnOnce(&Kernel) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    let table = kernels()?;
+    match table.get(&params.id) {
+        Some(kernel) if kernel.owner == params.owner => act(kernel),
+        _ => Err(not_found()),
+    }
+}
+
+fn send(kernel: &Kernel, command: Value) -> Result<(), Fault> {
+    let ready = kernel
+        .shared
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.state == State::Ready);
+    if !ready {
+        return Err(Fault::new("notebook_not_ready", "The kernel is not ready"));
+    }
+    kernel
+        .input
+        .send(Input::Line(format!("{command}\n")))
+        .map_err(|_| not_found())
+}
+
+fn execute(params: &KernelParams) -> Result<Value, Fault> {
+    let code = params.code.as_deref().unwrap_or_default();
+    if code.len() > MAX_CODE_BYTES {
+        return Err(Fault::new(
+            "notebook_code_too_large",
+            "The cell is too large to run",
+        ));
+    }
+    let run = params
+        .run
+        .ok_or_else(|| Fault::new("invalid_params", "run is required"))?;
+    with_kernel(params, |kernel| {
+        send(kernel, json!({ "op": "execute", "run": run, "code": code }))
+    })?;
+    Ok(json!({}))
+}
+
+fn interrupt(params: &KernelParams) -> Result<Value, Fault> {
+    with_kernel(params, |kernel| send(kernel, json!({ "op": "interrupt" })))?;
+    Ok(json!({}))
+}
+
+fn stop_kernel(kernel: Kernel) {
+    let _ = kernel.input.send(Input::Stop);
+}
+
+fn stop(params: &KernelParams) -> Result<Value, Fault> {
+    let mut table = kernels()?;
+    match table.get(&params.id) {
+        Some(kernel) if kernel.owner == params.owner => {}
+        _ => return Err(not_found()),
+    }
+    if let Some(kernel) = table.remove(&params.id) {
+        stop_kernel(kernel);
+    }
+    Ok(json!({}))
+}
+
+/// Every kernel of `owner` (a tab released, a page gone): how many were stopped.
+pub fn stop_owner(owner: &str) -> usize {
+    let Ok(mut table) = KERNELS.lock() else {
+        return 0;
+    };
+    let ids: Vec<String> = table
+        .iter()
+        .filter(|(_, kernel)| kernel.owner == owner)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &ids {
+        if let Some(kernel) = table.remove(id) {
+            stop_kernel(kernel);
+        }
+    }
+    ids.len()
+}
+
+/// The frames from `after` on, waiting up to `waitMs` for one; frames before `after` were seen and go.
+async fn poll(params: KernelParams) -> Result<Value, Fault> {
+    let shared = with_kernel(&params, |kernel| Ok(kernel.shared.clone()))?;
+    let after = params.after.unwrap_or(0);
+    let wait = Duration::from_millis(params.wait_ms.unwrap_or(0).min(POLL_MAX_WAIT_MS));
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let notified = shared.changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut inner = shared
+                .inner
+                .lock()
+                .map_err(|_| Fault::new("internal", "The kernel's state is unavailable"))?;
+            while inner.frames.front().is_some_and(|(seq, _, _)| *seq < after) {
+                if let Some((_, size, _)) = inner.frames.pop_front() {
+                    inner.bytes = inner.bytes.saturating_sub(size);
+                }
+            }
+            let live = matches!(inner.state, State::Starting | State::Ready);
+            let now = tokio::time::Instant::now();
+            if !inner.frames.is_empty() || !live || now >= deadline || inner.lost {
+                let lost = std::mem::take(&mut inner.lost);
+                let frames: Vec<Value> = inner
+                    .frames
+                    .iter()
+                    .map(|(_, _, frame)| frame.clone())
+                    .collect();
+                let next = inner.next;
+                return Ok(json!({
+                    "state": inner.state,
+                    "python": inner.python,
+                    "detail": if live { None } else { inner.detail.clone() },
+                    "frames": frames,
+                    "next": next,
+                    "lost": lost,
+                }));
+            }
+        }
+        let _ = tokio::time::timeout_at(deadline, notified).await;
+    }
+}
+
+#[derive(Deserialize)]
+struct OwnerParams {
+    owner: String,
+}
+
+pub fn register(registry: &mut Registry) {
+    registry.add("notebook.start", |call| {
+        Box::pin(async move { Reply::json(&start(call.params()?)?) })
+    });
+    registry.add("notebook.execute", |call| {
+        Box::pin(async move { Reply::json(&execute(&call.params()?)?) })
+    });
+    registry.add("notebook.interrupt", |call| {
+        Box::pin(async move { Reply::json(&interrupt(&call.params()?)?) })
+    });
+    registry.add("notebook.stop", |call| {
+        Box::pin(async move { Reply::json(&stop(&call.params()?)?) })
+    });
+    registry.add("notebook.stopOwner", |call| {
+        Box::pin(async move {
+            let params: OwnerParams = call.params()?;
+            Reply::json(&json!({ "stopped": stop_owner(&params.owner) }))
+        })
+    });
+    registry.add("notebook.poll", |call| {
+        Box::pin(async move { Reply::json(&poll(call.params()?).await?) })
+    });
+}
+
+#[cfg(test)]
+mod tests;

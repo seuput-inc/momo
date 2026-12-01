@@ -19,7 +19,9 @@ export function prettyJson(text: string, lines: boolean): string | null {
 
 export type NotebookOutput =
 	| { kind: "text"; text: string }
-	| { kind: "image"; mime: "image/png" | "image/jpeg" | "image/gif"; base64: string };
+	| { kind: "image"; mime: "image/png" | "image/jpeg" | "image/gif"; base64: string }
+	/** Untrusted markup from the notebook or its kernel: shown only in a sandboxed frame with no script. */
+	| { kind: "html"; html: string };
 
 export type NotebookCell =
 	| { kind: "markdown"; source: string }
@@ -64,7 +66,8 @@ const NotebookSchema = z.object({
 
 const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif"] as const;
 
-function parseOutput(raw: unknown): NotebookOutput[] {
+/** One nbformat output as the viewers show it: HTML, then an image, then text, as Jupyter prefers them. */
+export function parseOutput(raw: unknown): NotebookOutput[] {
 	const parsed = NotebookOutputSchema.safeParse(raw);
 	if (!parsed.success) return [];
 	const output = parsed.data;
@@ -81,6 +84,8 @@ function parseOutput(raw: unknown): NotebookOutput[] {
 		case "execute_result":
 		case "display_data": {
 			const data = output.data ?? {};
+			const html = MultilineText.safeParse(data["text/html"]);
+			if (html.success && html.data.trim()) return [{ kind: "html", html: html.data }];
 			for (const mime of IMAGE_MIMES) {
 				const value = MultilineText.safeParse(data[mime]);
 				// Base64 alphabet only: the payload becomes a data: URL.

@@ -119,6 +119,7 @@
 		"models:provider-upsert",
 		"models:providers-list",
 		"models:signed-in",
+		"notebook:request",
 		"omp-update:get-state",
 		"omp-update:now",
 		"orchestration:get",

@@ -1,6 +1,6 @@
 //! Direct core IPC handlers for all 13 workspace filesystem channels (including binary `Uint8Array`
-//! channels `fs:read-binary`, `fs:save-copy`, `fs:upload-to-host`) and `image:to-model`
-//! (14 channels, H(c), routed `tauri-shell -> momo-core`).
+//! channels `fs:read-binary`, `fs:save-copy`, `fs:upload-to-host`), `image:to-model` and the notebook kernels'
+//! `notebook:request` (15 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -31,6 +31,12 @@ pub(crate) fn ipc_stat(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub(crate) fn ipc_mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("mutate", ctx, args)
+}
+
+/// `notebook:request (tabId, operation)` (unit 5): main resolves the notebook in the tab's folder and asks
+/// `notebook.*` (`crate::notebook`), so a kernel only ever runs a file of the calling tab.
+pub(crate) fn ipc_notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_value("notebook", ctx, args)
 }
 
 pub(crate) fn ipc_search(ctx: IpcContext, args: Vec<Value>) -> Handled {

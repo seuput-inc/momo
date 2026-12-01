@@ -138,6 +138,7 @@ export type IpcChannel =
 	| typeof WEB_PAIRING_RESPOND
 	| "terminal:shells"
 	| "terminal:request"
+	| "notebook:request"
 	| typeof AGENT_CONTROL_VIEW
 	| typeof AGENT_CONTROL_APP
 	| typeof AGENT_CONTROL_REVIEW
@@ -467,6 +468,7 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 		mode: "web",
 		web: "Long-polled output with the mobile key bar and a size lease",
 	},
+	"notebook:request": { dir: "invoke", permission: "workspace", mode: "pass" },
 	[PREVIEW_COMMAND]: {
 		dir: "invoke",
 		permission: "workspace",

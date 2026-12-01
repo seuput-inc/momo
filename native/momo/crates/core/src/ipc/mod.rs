@@ -591,6 +591,10 @@ const OWNED: &[Owned] = &[
         handler: crate::models::ipc::ipc_signed_in,
     },
     Owned {
+        channel: "notebook:request",
+        handler: crate::fs::ipc::ipc_notebook,
+    },
+    Owned {
         channel: "omp-update:get-state",
         handler: crate::tools::ipc::ipc_omp_update_get_state,
     },
