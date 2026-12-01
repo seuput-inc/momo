@@ -2,6 +2,7 @@
 
 mod browser;
 mod initialization;
+pub mod profiles;
 mod request;
 mod sys;
 mod transport;

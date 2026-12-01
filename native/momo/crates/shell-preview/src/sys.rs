@@ -51,6 +51,7 @@ pub(crate) fn test_child(mut process: tokio::process::Child) -> Child {
 pub(crate) fn spawn(
     executable: &std::path::Path,
     profile: &std::path::Path,
+    storage: crate::transport::Storage,
 ) -> std::io::Result<(
     Child,
     tokio::net::unix::OwnedReadHalf,
@@ -73,7 +74,7 @@ pub(crate) fn spawn(
     let fd = child_fd.as_raw_fd();
     let stream = tokio::net::UnixStream::from_std(parent)?;
     let mut command = tokio::process::Command::new(executable);
-    command.args(super::transport::arguments(profile));
+    command.args(super::transport::arguments(profile, storage));
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -398,6 +399,7 @@ mod windows {
     pub(crate) fn spawn(
         executable: &Path,
         profile: &Path,
+        mode: crate::transport::Storage,
     ) -> io::Result<(Child, tokio::fs::File, tokio::fs::File)> {
         let (child_read, parent_write) = pipe()?;
         let (parent_read, child_write) = pipe()?;
@@ -493,7 +495,7 @@ mod windows {
             .collect();
         let mut command = Vec::new();
         quote(executable.as_os_str(), &mut command);
-        let mut args = crate::transport::arguments(profile);
+        let mut args = crate::transport::arguments(profile, mode);
         args.insert(
             args.len() - 1,
             OsString::from(format!(

@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 
 use crate::initialization::Initializations;
 use crate::request::Requests;
-use crate::transport::Transport;
+use crate::transport::{Storage, Transport};
 use crate::{Error, Event, PageInitializer, RequestDisposition, RequestHandler, Result};
 
 pub struct LaunchConfig {
@@ -99,6 +99,9 @@ pub struct Partition {
 pub struct Browser {
     transport: Transport,
     profile: PathBuf,
+    storage: Storage,
+    /// A persistent profile's own default BrowserContext: the only context that keeps what it stores on disk.
+    default_context: std::sync::OnceLock<String>,
     policy: Mutex<Option<JoinHandle<()>>>,
     shutdown: Mutex<()>,
     cleaned: AtomicBool,
@@ -122,14 +125,14 @@ static PROFILE_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Browser {
     pub async fn launch(config: LaunchConfig) -> Result<Self> {
-        Self::launch_inner(config, None, None, None).await
+        Self::launch_inner(config, None, None, None, None).await
     }
 
     pub async fn launch_with_navigation(
         config: LaunchConfig,
         handler: Arc<dyn NavigationHandler>,
     ) -> Result<Self> {
-        Self::launch_inner(config, Some(handler), None, None).await
+        Self::launch_inner(config, None, Some(handler), None, None).await
     }
 
     pub async fn launch_with_hooks(
@@ -137,7 +140,7 @@ impl Browser {
         navigation: Arc<dyn NavigationHandler>,
         initializer: Arc<dyn PageInitializer>,
     ) -> Result<Self> {
-        Self::launch_inner(config, Some(navigation), Some(initializer), None).await
+        Self::launch_inner(config, None, Some(navigation), Some(initializer), None).await
     }
 
     pub async fn launch_with_request_handler(
@@ -146,17 +149,45 @@ impl Browser {
         initializer: Arc<dyn PageInitializer>,
         requests: Arc<dyn RequestHandler>,
     ) -> Result<Self> {
-        Self::launch_inner(config, Some(navigation), Some(initializer), Some(requests)).await
+        Self::launch_inner(
+            config,
+            None,
+            Some(navigation),
+            Some(initializer),
+            Some(requests),
+        )
+        .await
+    }
+
+    /// One opt-in persistent Preview profile's own browser. `directory` (a `profiles::Store` profile's browser folder,
+    /// which no shutdown or drop removes) is its user-data directory; its pages live in its default BrowserContext,
+    /// and only such a browser may load the person's unpacked extensions. `config.profile_root` is not used.
+    pub async fn launch_persistent(
+        config: LaunchConfig,
+        directory: PathBuf,
+        navigation: Arc<dyn NavigationHandler>,
+        initializer: Arc<dyn PageInitializer>,
+    ) -> Result<Self> {
+        Self::launch_inner(
+            config,
+            Some(directory),
+            Some(navigation),
+            Some(initializer),
+            None,
+        )
+        .await
     }
 
     async fn launch_inner(
         config: LaunchConfig,
+        persistent: Option<PathBuf>,
         handler: Option<Arc<dyn NavigationHandler>>,
         initializer: Option<Arc<dyn PageInitializer>>,
         requests: Option<Arc<dyn RequestHandler>>,
     ) -> Result<Self> {
         if !config.executable.is_absolute()
             || !config.profile_root.is_absolute()
+            || persistent.as_ref().is_some_and(|dir| !dir.is_absolute())
             || config.command_timeout.is_zero()
             || config.command_timeout > Duration::from_secs(120)
         {
@@ -169,35 +200,38 @@ impl Browser {
         if !tokio::fs::metadata(&executable).await?.is_file() {
             return Err(Error::new("invalid", "Preview executable is not a file"));
         }
-        tokio::fs::create_dir_all(&config.profile_root).await?;
-        let profile = loop {
-            let id = PROFILE_ID.fetch_add(1, Ordering::Relaxed);
-            let path = config
-                .profile_root
-                .join(format!("preview-{}-{id}", std::process::id()));
-            let directory = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            let directory = {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut directory = directory;
-                directory.mode(0o700);
+        let storage = if persistent.is_some() {
+            Storage::Persistent
+        } else {
+            Storage::Disposable
+        };
+        let profile = match persistent {
+            Some(directory) => {
+                // The store made it; a link here could send the profile's cookies anywhere.
+                let meta = tokio::fs::symlink_metadata(&directory).await?;
+                if !meta.is_dir() || crate::profiles::is_link(&meta) {
+                    return Err(Error::new(
+                        "invalid",
+                        "a persistent Preview profile must be a real folder",
+                    ));
+                }
                 directory
+            }
+            None => {
+                tokio::fs::create_dir_all(&config.profile_root).await?;
+                disposable_profile(&config.profile_root)?
+            }
+        };
+        let transport =
+            match Transport::launch(&executable, &profile, storage, config.command_timeout).await {
+                Ok(transport) => transport,
+                Err(error) => {
+                    if storage == Storage::Disposable {
+                        let _ = tokio::fs::remove_dir_all(&profile).await;
+                    }
+                    return Err(error);
+                }
             };
-            // Creation cannot yield before ownership is recorded, and the profile is private from its first inode.
-            match directory.create(&path) {
-                Ok(()) => break path,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let transport = match Transport::launch(&executable, &profile, config.command_timeout).await
-        {
-            Ok(transport) => transport,
-            Err(error) => {
-                let _ = tokio::fs::remove_dir_all(&profile).await;
-                return Err(error);
-            }
-        };
         let events = transport.subscribe_policy();
         let initializations = Arc::new(Initializations::new(initializer, config.command_timeout));
         let requests =
@@ -212,13 +246,22 @@ impl Browser {
         let browser = Self {
             transport,
             profile,
+            storage,
+            default_context: std::sync::OnceLock::new(),
             policy: Mutex::new(Some(policy)),
             shutdown: Mutex::new(()),
-            cleaned: AtomicBool::new(false),
+            // A persistent profile's folder belongs to its store: this browser never removes it.
+            cleaned: AtomicBool::new(storage == Storage::Persistent),
             initializations,
         };
         let initialized = browser.command("Browser.getVersion", json!({}), None).await;
         if let Err(error) = initialized {
+            let _ = browser.shutdown().await;
+            return Err(error);
+        }
+        if storage == Storage::Persistent
+            && let Err(error) = browser.adopt_default_context().await
+        {
             let _ = browser.shutdown().await;
             return Err(error);
         }
@@ -230,6 +273,86 @@ impl Browser {
             return Err(error);
         }
         Ok(browser)
+    }
+
+    /// Learns a persistent profile's default BrowserContext (CDP names it only on a target) before any page is
+    /// attached, and gives it the deny-all permissions and downloads every Preview context has.
+    async fn adopt_default_context(&self) -> Result<()> {
+        let target = self
+            .command("Target.createTarget", json!({"url":"about:blank"}), None)
+            .await?;
+        let target_id = string_field(&target, "targetId")?;
+        let info = self
+            .command("Target.getTargetInfo", json!({"targetId":target_id}), None)
+            .await;
+        let closed = self
+            .command("Target.closeTarget", json!({"targetId":target_id}), None)
+            .await;
+        let context = info?
+            .pointer("/targetInfo/browserContextId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::new("cdp", "Chromium named no default BrowserContext"))?;
+        closed?;
+        self.command("Browser.grantPermissions", json!({"permissions":[]}), None)
+            .await?;
+        self.command(
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"deny","eventsEnabled":true}),
+            None,
+        )
+        .await?;
+        let _ = self.default_context.set(context);
+        Ok(())
+    }
+
+    /// The context a persistent profile's pages live in; `None` for the disposable Preview browser.
+    pub fn default_partition(&self) -> Option<Partition> {
+        self.default_context.get().map(|context_id| Partition {
+            context_id: context_id.clone(),
+        })
+    }
+
+    /// Whether this browser keeps an opt-in persistent profile.
+    pub fn is_persistent(&self) -> bool {
+        self.storage == Storage::Persistent
+    }
+
+    /// Whether the browser process still runs and its pipe has not failed.
+    pub fn is_alive(&self) -> bool {
+        self.transport.is_alive()
+    }
+
+    /// Loads one validated unpacked extension (a `profiles::Store` copy inside this profile) and answers its id.
+    pub async fn load_extension(&self, path: &std::path::Path) -> Result<String> {
+        self.extensions_allowed()?;
+        let path = path
+            .to_str()
+            .ok_or_else(|| Error::new("invalid", "extension path is not UTF-8"))?;
+        let loaded = self
+            .command_settled("Extensions.loadUnpacked", json!({"path":path}), None)
+            .await?;
+        string_field(&loaded, "id")
+    }
+
+    /// Removes an extension from this profile's browser at once (`Extensions.uninstall`).
+    pub async fn uninstall_extension(&self, id: &str) -> Result<()> {
+        self.extensions_allowed()?;
+        self.command_settled("Extensions.uninstall", json!({"id":id}), None)
+            .await?;
+        Ok(())
+    }
+
+    fn extensions_allowed(&self) -> Result<()> {
+        if self.storage == Storage::Persistent {
+            Ok(())
+        } else {
+            Err(Error::new(
+                "denied",
+                "only a persistent Preview profile runs extensions",
+            ))
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -323,12 +446,14 @@ impl Browser {
     pub async fn create_page(&self, partition: &Partition, viewport: Viewport) -> Result<Page> {
         let metrics = viewport.params()?;
         let mut transaction = Creation::new(&self.transport);
+        // A persistent profile's default context has no id CDP accepts back: its pages are made without one.
+        let params = if self.default_context.get() == Some(&partition.context_id) {
+            json!({"url":"about:blank"})
+        } else {
+            json!({"url":"about:blank","browserContextId":partition.context_id})
+        };
         let target = self
-            .command(
-                "Target.createTarget",
-                json!({"url":"about:blank","browserContextId":partition.context_id}),
-                None,
-            )
+            .command("Target.createTarget", params, None)
             .await
             .map_err(|error| {
                 Error::new(
@@ -736,6 +861,28 @@ fn decoded(result: &Value) -> Result<Vec<u8>> {
     STANDARD
         .decode(data)
         .map_err(|_| Error::new("cdp", "Chromium returned invalid encoded bytes"))
+}
+
+/// A new private folder for one disposable Preview browser under `root`.
+fn disposable_profile(root: &std::path::Path) -> Result<PathBuf> {
+    loop {
+        let id = PROFILE_ID.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("preview-{}-{id}", std::process::id()));
+        let directory = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let directory = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut directory = directory;
+            directory.mode(0o700);
+            directory
+        };
+        // Creation cannot yield before ownership is recorded, and the profile is private from its first inode.
+        match directory.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn string_field(value: &Value, key: &str) -> Result<String> {

@@ -212,7 +212,15 @@ fn net_log_argument(file: Option<std::ffi::OsString>) -> Option<std::ffi::OsStri
     Some(argument)
 }
 
-pub(crate) fn arguments(profile: &Path) -> Vec<std::ffi::OsString> {
+/// What a launched browser's user-data directory is: the disposable profile every ephemeral Preview context lives
+/// in, or one opt-in persistent Preview profile (its own directory, which alone may run the person's extensions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Storage {
+    Disposable,
+    Persistent,
+}
+
+pub(crate) fn arguments(profile: &Path, storage: Storage) -> Vec<std::ffi::OsString> {
     let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
     profile_arg.push(profile);
     let mut arguments: Vec<std::ffi::OsString> = [
@@ -224,7 +232,6 @@ pub(crate) fn arguments(profile: &Path) -> Vec<std::ffi::OsString> {
         "--disable-background-networking",
         "--disable-component-update",
         "--disable-default-apps",
-        "--disable-extensions",
         "--disable-sync",
         "--disable-features=MediaRouter,OptimizationHints,AutofillServerCommunication",
         // WebRTC over UDP (STUN, TURN) would leave a page beside the context's proxy. Each runtime reads its own
@@ -242,6 +249,18 @@ pub(crate) fn arguments(profile: &Path) -> Vec<std::ffi::OsString> {
     .into_iter()
     .map(Into::into)
     .collect();
+    match storage {
+        // The ephemeral Preview never runs an extension.
+        Storage::Disposable => arguments.push("--disable-extensions".into()),
+        // Only the pipe's owner may load or remove an unpacked extension (`Extensions.loadUnpacked`); nothing is
+        // installed from a store or a command line, and a persistent profile never asks the macOS keychain (its
+        // directory is Momo's own, 0700).
+        Storage::Persistent => {
+            arguments.push("--enable-unsafe-extension-debugging".into());
+            #[cfg(target_os = "macos")]
+            arguments.push("--use-mock-keychain".into());
+        }
+    }
     #[cfg(feature = "test-automation")]
     arguments.extend(net_log_argument(std::env::var_os(NET_LOG_ENV)));
     // The Windows launcher inserts its pipe arguments before the last one.
@@ -250,8 +269,13 @@ pub(crate) fn arguments(profile: &Path) -> Vec<std::ffi::OsString> {
 }
 
 impl Transport {
-    pub async fn launch(executable: &Path, profile: &Path, timeout: Duration) -> Result<Self> {
-        let (child, read, write) = crate::sys::spawn(executable, profile)?;
+    pub async fn launch(
+        executable: &Path,
+        profile: &Path,
+        storage: Storage,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let (child, read, write) = crate::sys::spawn(executable, profile, storage)?;
         let pid = child
             .id()
             .ok_or_else(|| Error::new("launch", "Chromium has no process ID"))?;
@@ -460,6 +484,19 @@ impl Transport {
 
     pub fn pid(&self) -> u32 {
         self.owner.pid
+    }
+
+    /// Whether the process still runs and its pipe has not failed.
+    pub fn is_alive(&self) -> bool {
+        self.owner.status.borrow().is_none()
+            && self
+                .owner
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .failure
+                .is_none()
     }
 }
 
@@ -766,7 +803,7 @@ mod tests {
 
     #[test]
     fn preview_pages_never_prefetch_dns() {
-        let arguments = arguments(Path::new("profile"));
+        let arguments = arguments(Path::new("profile"), Storage::Disposable);
         assert!(
             arguments
                 .iter()
@@ -1513,12 +1550,34 @@ mod argument_tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::arguments;
+    use super::{Storage, arguments};
+
+    #[test]
+    fn only_a_persistent_profile_may_run_extensions() {
+        let disposable = arguments(Path::new("profile"), Storage::Disposable);
+        assert!(disposable.iter().any(|a| a == "--disable-extensions"));
+        assert!(
+            !disposable
+                .iter()
+                .any(|a| a == "--enable-unsafe-extension-debugging")
+        );
+        let persistent = arguments(Path::new("profile"), Storage::Persistent);
+        assert!(!persistent.iter().any(|a| a == "--disable-extensions"));
+        assert!(
+            persistent
+                .iter()
+                .any(|a| a == "--enable-unsafe-extension-debugging")
+        );
+        assert_eq!(
+            persistent.last(),
+            Some(&OsString::from("--user-data-dir=profile"))
+        );
+    }
 
     #[test]
     fn the_profile_stays_the_last_argument() {
         assert_eq!(
-            arguments(Path::new("profile")).last(),
+            arguments(Path::new("profile"), Storage::Disposable).last(),
             Some(&OsString::from("--user-data-dir=profile"))
         );
     }
@@ -1527,7 +1586,7 @@ mod argument_tests {
     #[test]
     fn a_build_without_test_automation_ignores_the_net_log_variable() {
         assert!(
-            !arguments(Path::new("profile"))
+            !arguments(Path::new("profile"), Storage::Disposable)
                 .iter()
                 .any(|argument| argument.to_string_lossy().contains("net-log"))
         );
