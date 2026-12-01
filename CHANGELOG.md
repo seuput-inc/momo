@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.2.0] - 2026-12-02
+
+이번 업데이트는 여러 계정을 직접 추가해 나눠 쓰는 계정 관리, 역할별 모델을 정하는 설정 → 오케스트레이션 메뉴, 그리고 Orca 방식으로 새로 만든 채팅 화면을 담습니다.
+
+### 추가
+
+- **여러 계정 관리(1:N)**: 설정 → 계정에서 Claude Code, Codex, Antigravity, OMP, 직접 LLM API 계정을 여러 개 추가하고 이름 바꾸기, 확인, 사용 중지, 제거를 할 수 있습니다. 자동 로그인은 없어서 사용자가 추가한 계정만 보이며, 각 계정은 따로 격리된 CLI 홈·OMP 프로필·암호화된 API 키로 저장됩니다.
+- **설정 → 오케스트레이션**: 조율(Coordinator), 워커, 리뷰, 빠른 보조 역할마다 쓸 계정과 모델을 정하고, 속도 제한·한도 소진·인증 오류·과부하·사용 불가 때 차례로 넘어갈 자동 폴백 순서를 만들 수 있습니다. 정하지 않은 역할은 조율 모델을 따릅니다.
+- **채팅 입력란의 조율 모델 선택**: 입력란의 모델 선택 하나로 조율 계정과 모델을 바꿉니다. 계정을 바꾸거나 계정이 중지·제거되어도 이전 대화를 그대로 이어받고, 재시작 뒤에도 유지됩니다.
+- **Orca 방식 채팅 화면**: 작업 카드와 구분선, 접고 펼치는 추론·도구 행(종료 코드, MCP 서버/도구 표시), 재시작·CI·컴퓨터 사용 안내를 담은 이벤트 행, 새 코드 블록, 대화의 이미지를 넘겨 보는 갤러리, 스트리밍 답변의 단어가 제자리에서 떠오르는 표시를 더했습니다.
+- **승인·질문 카드와 입력란 메뉴**: 승인 카드는 첫 Tab으로 기본 답을 고르고 긴 인수를 세 줄과 "자세히"로 보여 줍니다. 질문 카드는 접을 수 있고 단계를 알려 주며, ↑/↓로 답을 고르고 ←/→로 질문을 넘깁니다. `/`와 `@` 메뉴는 그룹 제목과 두 줄 행으로, 컨텍스트 링은 고리 모양으로 바뀌었습니다.
+
+### 변경
+
+- **대화 찾기**: 찾기가 화면에 보이는 글 그대로를 세고, 접힌 프롬프트·닫힌 상세·코드 블록 안의 일치도 펼쳐 보여 줍니다. 색인은 조금씩 나눠 읽어 5만 개 메시지에서도 입력이 막히지 않습니다.
+- **읽던 자리 유지**: 탭 전환, 메시지 도착, 화면 분할에도 읽던 행이 제자리에 남고, 돌아오면 첫 새 행으로 이동합니다. 최신 출력이 가까우면 "최신으로" 버튼을 띄우지 않습니다.
+- **더 가벼운 첫 화면**: 열 때만 그리는 도구 본문과 단어 페이드를 나중에 불러와 첫 화면 번들을 약 33 KB 줄였습니다.
+
+### 수정
+
+- **계정 전환과 대화 이어받기**: 진행 중인 턴, 저장된 대화, 폴더로 연 창, 슬래시 입력, WSL 탭에서 계정을 바꿔도 이전 대화가 끊기지 않습니다.
+- **채팅 표시**: 높이가 정해진 카드가 동작 줄을 가리지 않고, 터치에서도 메시지 시각이 보이며, 답변 목록이 입력한 번호를 지킵니다.
+
+<!-- en -->
+
+This update brings multi-account management where you add each account yourself, a Settings → Orchestration menu for per-role models, and a chat view rebuilt in the Orca style.
+
+### Added
+
+- **Multiple accounts (1:N)**: in Settings → Accounts you can add several Claude Code, Codex, Antigravity, OMP and direct LLM API accounts, and rename, verify, disable or remove them. There is no automatic sign-in: only accounts you add appear, and each is kept in its own isolated CLI home, OMP profile or encrypted API key.
+- **Settings → Orchestration**: choose the account and model for the Coordinator, Worker, Review and Fast helper roles, and build an automatic failover order that steps through backups on rate limits, exhausted quota, auth errors, overload or unavailability. A role left unset follows the Coordinator.
+- **Coordinator model in the chat composer**: one model picker in the composer switches the Coordinator account and model. Switching accounts, or an account being disabled or removed, carries the earlier conversation over, and it survives a restart.
+- **Orca-style chat view**: work cards and dividers, collapsible reasoning and tool rows (with exit codes and MCP server / tool), event rows for restart, CI and computer-use notices, new code blocks, an image gallery to page through a conversation's pictures, and new words of a streaming reply fading in where they land.
+- **Approval and question cards, composer menus**: the approval card picks its default answer on the first Tab and shows long arguments as three lines with "Details". The question card folds, shows its step, moves between answers with ↑/↓ and between questions with ←/→. The `/` and `@` menus use group titles and two-line rows, and the context ring is drawn as a ring.
+
+### Changed
+
+- **Find in conversation**: Find counts the text as it appears on screen and opens folded prompts, closed details and code blocks to show a match. The index is read in small slices, so typing stays responsive even with 50,000 messages.
+- **Keeping your place**: the row you were reading stays put across tab switches, new messages and splits, and coming back takes you to the first new row. "Jump to latest" stays hidden while the latest output is close.
+- **Lighter first screen**: tool bodies drawn only when opened and the word fade now load later, cutting about 33 KB from the first-screen bundle.
+
+### Fixed
+
+- **Account switching and conversation carryover**: switching accounts during a running turn, in a saved conversation, a window opened on a folder, a slash command or a WSL tab no longer drops the earlier conversation.
+- **Chat display**: fixed-height cards no longer hide their action row, message times show on touch, and reply lists keep the numbers you typed.
+
 ## [0.1.3] - 2026-12-01
 
 이번 업데이트는 왼쪽 사이드바를 레일과 목록 2단으로 나누고, 분할한 터미널이 원래 셸의 현재 폴더에서 시작하게 하며, Codex 탭의 Ask·승인 모드와 Antigravity 1.5.20 연동을 고칩니다.
