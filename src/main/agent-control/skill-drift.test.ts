@@ -81,3 +81,67 @@ describe("momo skill matches the host tools", () => {
 		expect(kernel.split("\n").length).toBeLessThanOrEqual(60);
 	});
 });
+
+/**
+ * The real `momo` CLI's command table (native/momo/crates/cli/src/args.rs: one `Spec` per command, its parsed flags),
+ * read from the source the binary is built from, so a guide never teaches a command or a flag the CLI refuses.
+ */
+const ARGS = readFileSync(path.join(__dirname, "../../../native/momo/crates/cli/src/args.rs"), "utf8");
+const GLOBAL_FLAGS = new Set(["json", "socket", "caller"]);
+const cli = new Map<string, Set<string>>(
+	[...ARGS.matchAll(/Spec \{\s*name: "([a-z-]+)",[\s\S]*?flags: &\[([\s\S]*?)\],\s*min:/g)].map(([, name, flags]) => [
+		name ?? "",
+		new Set([...(flags ?? "").matchAll(/\("([a-z-]+)", [SBNM]\)/g)].map(match => match[1] ?? "")),
+	]),
+);
+
+/** Every `momo …` invocation the skill shows: in inline code and in code-block lines. */
+function invocations(text: string): string[] {
+	const spans = [
+		...[...text.matchAll(/```[a-z]*\n([\s\S]*?)```/g)].flatMap(match => (match[1] ?? "").split("\n")),
+		...[...text.replace(/```[\s\S]*?```/g, "").matchAll(/`([^`\n]+)`/g)].map(match => match[1] ?? ""),
+	];
+	return spans.flatMap(span => {
+		const at = span.search(/(^|[\s|])momo [a-z]/);
+		return at < 0 ? [] : [span.slice(at).trim()];
+	});
+}
+
+describe("the CLI the momo skill teaches is the real one", () => {
+	it("reads the command table", () => {
+		expect(cli.size).toBeGreaterThan(15);
+		expect(cli.get("send")).toEqual(new Set(["request-id", "force", "wait", "until", "timeout"]));
+	});
+
+	it("names only real commands, each with only its own flags", () => {
+		const wrong: string[] = [];
+		for (const line of invocations(all)) {
+			const [, command, ...rest] = line.split(/\s+/);
+			if (command === undefined) continue;
+			if (command === "help") continue;
+			const flags = cli.get(command);
+			if (!flags) {
+				wrong.push(`${line}: no command ${command}`);
+				continue;
+			}
+			for (const word of rest) {
+				const flag = /^--([a-z-]+)/.exec(word)?.[1];
+				if (flag && !flags.has(flag) && !GLOBAL_FLAGS.has(flag)) wrong.push(`${line}: ${command} has no --${flag}`);
+			}
+		}
+		expect(wrong).toEqual([]);
+		// The guides show the CLI at work (a regression guard for the parser above).
+		expect(invocations(all).length).toBeGreaterThan(8);
+	});
+
+	it("lists every command in cli.md, and its standalone flags exist", () => {
+		const cliGuide = readFileSync(path.join(ROOT, "references", "cli.md"), "utf8");
+		const listed = /^Commands: (.*)$/m.exec(cliGuide)?.[1] ?? "";
+		expect([...cli.keys()].filter(command => !listed.includes(`\`${command}`))).toEqual([]);
+		const every = new Set([...GLOBAL_FLAGS, ...[...cli.values()].flatMap(flags => [...flags])]);
+		const unknown = [...cliGuide.matchAll(/`--([a-z-]+)/g)]
+			.map(match => match[1] ?? "")
+			.filter(flag => !every.has(flag));
+		expect(unknown).toEqual([]);
+	});
+});

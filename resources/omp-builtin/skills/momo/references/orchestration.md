@@ -1,5 +1,7 @@
 # Running parallel sessions
 
+The coordinator's and the child's rules, and the turnaround defaults every brief carries: skill://momo/references/coordinator.md
+
 ## Open
 
 `momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each: `message`, `folder`, `model` (`provider/id`), `mode` (`goal` only, and it needs a `message`, which becomes the goal; leave it out for a plain first message), `worktree` (`true`, or `{branch, base}` where `base` is `HEAD` (default), `default` (the remote's default branch) or any branch, tag or commit the repo resolves). Shared: `show` (`background` default, `focus`, `split-right`, `split-down`). It returns the ids. On a paired host's tab it opens on that host.
