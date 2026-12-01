@@ -414,6 +414,35 @@ kept); the extra frame cost is the corrections as those guesses meet measured ro
   spec never reaches the split on this line (start stall, see the report); F4 an Escape that cancels the ring's
   pending hover also reaches the composer's Stop; F5 software compositing shows the earlier-page note at once.
 
+**Find's rule (round 5 delta check, 00cdea9: three searches that found 1/1 at 05f0194 found nothing).** Three rounds
+in a row a find fix broke another find case, because the count read the message's Markdown source through rules of
+its own while the marks read the page. The method changed instead of the cases:
+
+> Find matches against the text the reader sees in each prompt and reply: the row's drawn text, in reading order,
+> with a line break at each block's edge (`chat/viewport/find-text.ts`). A row's chrome (buttons, a code block's head,
+> line numbers, anything hidden) and its reasoning and tool rows are not its text. A row the virtualizer has not
+> mounted is drawn off screen with the same component and read the same way (`transcript-find.ts`,
+> `messageFindTexts`, once per message). The query and the text go through ONE normalisation (`find-match.ts`
+> `foldForFind`: NFKD, case folded without the page's locale, ς as σ, dotted and dotless i as one letter, any run of
+> white space as one space), a match covers whole characters (grapheme clusters), and every match maps back to the
+> text nodes it marks. Nothing else decides what is findable. Where a locale rule would make text on screen unfindable,
+> the lenient fold wins: a reader never gets "No results" for text in front of them.
+
+Enforced by `transcript-find.rendered.test.tsx`: 86 conversations (40 prompts and 40 replies generated from a seed,
+plus fixed cases), every block kind the chat draws (paragraphs, nested lists, code blocks inside lists, fenced code,
+inline code and inline code that wraps, tables, quotes, headings, links, a folded prompt, a reply with reasoning and a
+tool row) in Korean, Latin with case folds and composed and decomposed diacritics, Greek, Turkish and emoji; 5,481
+queries (every visible word, its upper case, NFC and NFD forms, and each pair and triple of neighbouring words, so
+every inline and block boundary is crossed). For each, the count over the row drawn off screen and the marks in the
+mounted row must equal the occurrences an independent reference finds in the visible text, each mark must cover
+exactly the query, and the off-screen text must equal the mounted row's. The three delta cases and a tr-TR case
+mapping are in it; the corpus fails 84 of 87 tests on 00cdea9.
+
+Cost: each message is drawn off screen once (React's server renderer, in the Find bar's own chunk; a vendor rule in
+`electron.vite.config.ts` keeps it off the first screen) and its parts folded once; the bar draws them in idle moments
+while it is open. Measured on the harness (200 messages, headless Chromium): the first query right after opening
+about 0.5 s, every later one 23–38 ms. First screen 2,231,066 B (+481 over 00cdea9).
+
 ### 3.2.4 First-screen budget (before 1e)
 
 Step 1d left 2,923 B under the 2,260,334 B budget; every step from here ends with at least 8 KB under it.
