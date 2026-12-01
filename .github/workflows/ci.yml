@@ -504,7 +504,10 @@ jobs:
           set -euo pipefail
           cp "dist/momo-$(node -p 'require("./package.json").version')-setup.exe" momo-windows-setup.exe
           if [ "$LEGACY_TAG" = fixture ]; then
-            cp "dist/momo-$(node -p 'require("./package.json").version')-setup.exe" legacy-setup.exe
+            # The same payload in the assisted installer (scripts/windows-assisted-fixture.yml): a copy of the
+            # one-click setup ignores /allusers and never makes the all-users install the legacy mode removes.
+            bunx electron-builder --config scripts/windows-assisted-fixture.yml --prepackaged dist/win-unpacked --win --x64 --publish never
+            cp dist/assisted-fixture/legacy-assisted-fixture.exe legacy-setup.exe
             echo "All-users seed: real candidate payload with v0.26.0 assisted NSIS options, not an old released application"
           else
             gh release download "$LEGACY_TAG" --pattern momo-windows-setup.exe --output legacy-setup.exe

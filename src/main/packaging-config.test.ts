@@ -1548,6 +1548,21 @@ describe("workflows", () => {
 		expect(install?.if).toBeUndefined();
 		expect(install?.run).toContain("-Setup installer-inputs/momo-windows-setup.exe -Mode ${{ matrix.mode }}");
 		expect(install?.run).toContain("-LegacySetup installer-inputs/legacy-setup.exe");
+		// The fixture seed is the candidate's payload in the assisted installer: a copy of the one-click setup ignores
+		// /allusers, so the legacy mode never got its all-users install ("0 entries").
+		const stage = pkg?.steps.find(s => s.run?.includes("legacy-setup.exe"));
+		expect(stage?.run).toContain(
+			"bunx electron-builder --config scripts/windows-assisted-fixture.yml --prepackaged dist/win-unpacked --win --x64 --publish never",
+		);
+		expect(stage?.run).toContain("cp dist/assisted-fixture/legacy-assisted-fixture.exe legacy-setup.exe");
+		const fixture = parse(
+			fs.readFileSync(path.join(PACKAGE_ROOT, "scripts/windows-assisted-fixture.yml"), "utf8"),
+		) as BuilderConfig & { extends?: string };
+		expect(fixture.extends).toBe("electron-builder.win.yml");
+		expect(fixture).not.toHaveProperty("appId");
+		expect(fixture).not.toHaveProperty("productName");
+		expect(fixture.nsis).toMatchObject({ oneClick: false, perMachine: false, allowElevation: true });
+		expect(fixture.nsis).not.toHaveProperty("guid");
 		expect(install?.run).toContain("-Captures installer-captures");
 		const captures = proof?.steps.find(s => s.with?.path === "installer-captures/");
 		expect(captures?.if).toBe("always() && matrix.mode == 'ui'");

@@ -1,0 +1,16 @@
+# The all-users seed of ci.yml's installer check (`installer_check=true`, `legacy_tag=fixture`, the `legacy` mode of
+# scripts/windows-installer-check.ps1): the candidate's own packaged payload (`--prepackaged dist/win-unpacked`) in
+# electron-builder's assisted installer, the setup builds before the switch to one click shipped (v0.26.0's options).
+# `setup /S /allusers` with it installs Momo for all users under Program Files with an HKLM uninstall entry, the copy
+# resources/installer.nsh must remove before the one-click, per-user setup installs. Same identity as the release
+# (appId, productName, no `guid`), so both use one uninstall registry key. Never shipped.
+extends: electron-builder.win.yml
+directories:
+  output: dist/assisted-fixture
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  runAfterFinish: false
+  artifactName: legacy-assisted-fixture.${ext}
