@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.1.3] - 2026-12-01
+
+이번 업데이트는 왼쪽 사이드바를 레일과 목록 2단으로 나누고, 분할한 터미널이 원래 셸의 현재 폴더에서 시작하게 하며, Codex 탭의 Ask·승인 모드와 Antigravity 1.5.20 연동을 고칩니다.
+
+### 추가
+
+- **2단 왼쪽 사이드바**: 왼쪽에 좁은 레일이 생겨 세션, 모든 세션, 질문함, 에이전트, 예약, 통계, 휴대폰, 설정, 도움말로 바로 이동합니다. 목록을 숨겨도 레일은 남고, 질문함의 답하지 않은 질문 수와 확인이 필요한 세션 수를 배지로 보여 줍니다. 좁은 창과 860px보다 좁은 터치 태블릿에서는 기존처럼 목록을 드로어로 엽니다.
+- **터미널 분할 폴더 이어받기**: 터미널을 오른쪽이나 아래로 나누면 새 터미널이 원래 셸의 지금 폴더에서 시작합니다. 셸이 끝났거나 그 폴더가 사라지거나 바뀌었으면, 그리고 Windows에서는 탭의 폴더에서 시작합니다.
+
+### 수정
+
+- **Codex 탭 승인 모드**: Codex CLI 0.171·0.172에서 Ask, 자동 승인, 읽기 전용 모드가 첫 메시지나 재개에서 실패하던 문제를 고쳤습니다. Ask는 모든 명령과 파일 변경을 승인 카드로 묻고, 쓰기는 작업 폴더 안으로 한정합니다. Stop, 재시작, "이 세션 동안" 승인도 바르게 동작하며, Windows에서는 세션 승인을 지원하지 않으면 이번 1회 승인으로 보냅니다.
+- **Antigravity 1.5.20 연동**: agy 1.5.20에서 Antigravity 탭의 모든 턴이 실패하던 문제를 고쳤습니다. Ask와 읽기 전용은 agy가 엄격한 권한을 확인한 뒤에만 메시지를 보내고, 도구 실행을 카드로 보여 주며, 보내지 못한 첫 메시지는 재시작 뒤에도 남습니다.
+- **닫은 탭 다시 열기**: 닫은 Antigravity, Claude, Codex 탭을 다시 열면 "Invalid session path" 없이 원래 백엔드와 대화로 이어집니다.
+- **좁은 창 레이아웃**: 800px 창의 PR 페이지에서 목록이 상세를 좁히지 않고, 넓힌 창의 임시 패널이 채팅 폭을 지킵니다.
+
+<!-- en -->
+
+This update splits the left sidebar into a rail and a list, starts a split terminal in the original shell's current folder, and fixes Codex tab Ask/approval modes and Antigravity 1.5.20 support.
+
+### Added
+
+- **Two-column left sidebar**: a narrow rail on the left takes you straight to Sessions, All sessions, Questions, Agents, Schedules, Stats, Phone, Settings and Help. It stays when you hide the list, and badges show unanswered questions and sessions that need your attention. Narrow windows and touch tablets under 860px still open the list as a drawer.
+- **Split terminal keeps its folder**: splitting a terminal right or down starts the new terminal in the original shell's current folder. If the shell has ended or its folder is gone or replaced, and on Windows, it starts in the tab's folder.
+
+### Fixed
+
+- **Codex tab approval modes**: Ask, auto-approve and read-only no longer fail on the first message or on resume with Codex CLI 0.171 and 0.172. Ask now asks about every command and file change with an approval card and keeps writes inside the working folder. Stop, restart and "for this session" approvals work, and on Windows a session approval that Codex does not offer is sent as a one-time approval.
+- **Antigravity 1.5.20**: every turn in an Antigravity tab no longer fails with agy 1.5.20. Ask and read-only send your message only after agy confirms strict permissions, tool runs show as cards, and an unsent first message survives a restart.
+- **Reopening closed tabs**: reopening a closed Antigravity, Claude or Codex tab resumes its original backend and conversation instead of failing with "Invalid session path".
+- **Narrow window layout**: on an 800px window the PR page list no longer squeezes the details, and a temporary panel in a widened window keeps the chat's width.
+
 ## [0.1.2] - 2026-12-01
 
 이번 업데이트는 설정 화면에서 이미 열린 세션으로 돌아가지 못하던 문제와 제목 표시줄을 두 번 클릭하면 앱이 멈추던 문제를 고치고, 좁은 창에서 오른쪽 패널이 채팅을 가리지 않게 합니다.
