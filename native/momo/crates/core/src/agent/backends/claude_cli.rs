@@ -6,7 +6,7 @@
 //! `interrupt`, `hibernate`, or `stop`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::Value;
@@ -39,13 +39,50 @@ pub const fn claude_permission_mode(mode: ApprovalMode) -> &'static str {
     }
 }
 
-/// Builds the exact `claude` CLI invocation spec for a print/stream-json turn or persistent stream.
+/// The standing instructions of a turn (or of the persistent stream): the turn's own, else the session's.
+pub fn claude_instructions<'a>(
+    spec: &'a SessionSpec,
+    turn: Option<&'a TurnInput>,
+) -> Option<&'a str> {
+    turn.and_then(|input| input.system_prompt.as_deref())
+        .or(spec.system_prompt.as_deref())
+        .filter(|prompt| !prompt.is_empty())
+}
+
+/// A turn's instructions as the file `--append-system-prompt-file` names, removed when dropped (after the turn's
+/// process ends). The text never rides the command line: Windows starts an npm `claude.cmd` through cmd.exe, which
+/// ends the command at the first line break and expands `%NAME%`, so the rules arrived cut to their first line
+/// (measured with Claude Code 2.1.333 against a loopback endpoint, 1 Dec 2026). The file is the user's own temp
+/// file: owner-only (0600) on macOS, and on Windows under `%TEMP%`, whose ACL lets only the user, SYSTEM and
+/// administrators in.
+pub struct InstructionsFile(tempfile::NamedTempFile);
+
+impl InstructionsFile {
+    pub fn write(text: &str) -> std::io::Result<Self> {
+        use std::io::Write as _;
+        let mut file = tempfile::Builder::new()
+            .prefix("momo-instructions-")
+            .suffix(".md")
+            .tempfile()?;
+        file.write_all(text.as_bytes())?;
+        file.flush()?;
+        Ok(Self(file))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Builds the exact `claude` CLI invocation spec for a print/stream-json turn or persistent stream; `instructions`
+/// is the file holding [`claude_instructions`].
 pub fn build_claude_command(
     binary: PathBuf,
     spec: &SessionSpec,
     turn: Option<&TurnInput>,
     resume_id: Option<&str>,
     is_windows: bool,
+    instructions: Option<&Path>,
 ) -> CliCommandSpec {
     let mut args = vec![
         "-p".to_owned(),
@@ -81,13 +118,9 @@ pub fn build_claude_command(
     args.push("--permission-mode".to_owned());
     args.push(claude_permission_mode(spec.approval_mode).to_owned());
 
-    if let Some(system_prompt) = turn
-        .and_then(|input| input.system_prompt.as_deref())
-        .or(spec.system_prompt.as_deref())
-        .filter(|prompt| !prompt.is_empty())
-    {
-        args.push("--append-system-prompt".to_owned());
-        args.push(system_prompt.to_owned());
+    if let Some(file) = instructions {
+        args.push("--append-system-prompt-file".to_owned());
+        args.push(file.to_string_lossy().into_owned());
     }
 
     args.extend(spec.extra_args.iter().cloned());
@@ -482,12 +515,16 @@ impl AgentAdapter for ClaudeCliAdapter {
             let resume_id = runtime
                 .current_resume_handle()
                 .map(|handle| handle.native_id);
+            let instructions = claude_instructions(&runtime.spec, Some(&input))
+                .map(InstructionsFile::write)
+                .transpose()?;
             let cmd_spec = build_claude_command(
                 runtime.binary.clone(),
                 &runtime.spec,
                 Some(&input),
                 resume_id.as_deref(),
                 runtime.is_windows,
+                instructions.as_ref().map(InstructionsFile::path),
             );
             let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
             let mut cmd = build_tokio_command(
@@ -524,6 +561,8 @@ impl AgentAdapter for ClaudeCliAdapter {
 
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
+                // Held until the turn's process has ended, then removed.
+                let _instructions = instructions;
                 let mut parser = ClaudeStreamParser::new();
                 let reader = BufReader::new(stdout);
                 let tx = runtime_bg.event_tx.clone();
@@ -790,6 +829,7 @@ mod tests {
             Some(&turn),
             Some("sess-999"),
             true,
+            Some(Path::new("C:\\Temp\\momo-instructions-1.md")),
         );
 
         assert!(cmd.use_cmd_shim);
@@ -807,8 +847,8 @@ mod tests {
                 "claude-opus-4-6",
                 "--permission-mode",
                 "acceptEdits",
-                "--append-system-prompt",
-                "Be concise.",
+                "--append-system-prompt-file",
+                "C:\\Temp\\momo-instructions-1.md",
                 "--max-turns",
                 "12",
             ]
@@ -820,16 +860,40 @@ mod tests {
         let mut spec = SessionSpec::new("tab-claude", "/repo");
         spec.system_prompt = Some("Be concise.".to_owned());
         let mut turn = TurnInput::text("/review hello");
-        turn.system_prompt = Some("<momo-bot>rules</momo-bot>".to_owned());
-        let cmd = build_claude_command(PathBuf::from("claude"), &spec, Some(&turn), None, false);
+        let rules = "<momo-bot>\n첫 줄 \"인용\" \\ 100% & | ^ !x! %PATH%\n</momo-bot>";
+        turn.system_prompt = Some(rules.to_owned());
+        assert_eq!(claude_instructions(&spec, Some(&turn)), Some(rules));
+        assert_eq!(
+            claude_instructions(&spec, Some(&TurnInput::text("hi"))),
+            Some("Be concise.")
+        );
+        let file =
+            InstructionsFile::write(claude_instructions(&spec, Some(&turn)).unwrap()).unwrap();
+        let path = file.path().to_path_buf();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), rules);
+        let cmd = build_claude_command(
+            PathBuf::from("claude.cmd"),
+            &spec,
+            Some(&turn),
+            None,
+            true,
+            Some(file.path()),
+        );
         let at = cmd
             .args
             .iter()
-            .position(|arg| arg == "--append-system-prompt")
+            .position(|arg| arg == "--append-system-prompt-file")
             .unwrap();
-        assert_eq!(cmd.args[at + 1], "<momo-bot>rules</momo-bot>");
-        assert!(!cmd.args.iter().any(|arg| arg.contains("/review")));
+        assert_eq!(Path::new(&cmd.args[at + 1]), path);
+        // Nothing of the rules rides the command line a Windows `.cmd` shim hands to cmd.exe.
+        assert!(
+            !cmd.args.iter().any(|arg| arg.contains("momo-bot")
+                || arg.contains('\n')
+                || arg.contains("/review"))
+        );
         assert_eq!(turn.prompt, "/review hello");
+        drop(file);
+        assert!(!path.exists(), "the file goes with the turn");
     }
 
     #[tokio::test]

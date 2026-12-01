@@ -285,18 +285,20 @@ pub fn build_codex_exec_command(
     Ok(CliCommandSpec::new(binary, args, is_windows))
 }
 
-/// `text` as a TOML basic string, so `-c` reads it as that string whatever it holds.
+/// `text` as a TOML basic string, so `-c` reads it as that string whatever it holds, and so the argument holds no
+/// character that a Windows `.cmd` shim (an npm `codex.cmd`, started through cmd.exe) or a command-line parser reads:
+/// line breaks, quotes, backslashes, spaces and cmd's `% ! ^ & | < > ( )` travel as escapes, letters of any script
+/// as they are. Written plainly, cmd.exe expanded `%PATH%` into the instructions and the quotes broke the TOML, so
+/// Codex took the raw text (measured with Codex 0.172 through npm's `codex.cmd`, 1 Dec 2026).
 fn toml_basic_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
         match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            ch if ch < ' ' || ch == '\u{7f}' => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch if ch.is_ascii_alphanumeric() || "_-.,:;/+=@#~*?'[]{}$".contains(ch) => out.push(ch),
+            ch if ch.is_ascii() => out.push_str(&format!("\\u{:04X}", ch as u32)),
             ch => out.push(ch),
         }
     }
@@ -2481,8 +2483,10 @@ mod tests {
         let mut spec = SessionSpec::new("tab-codex", "/repo");
         spec.approval_mode = ApprovalMode::AutoApprove;
         let mut turn = TurnInput::text("/review hello");
-        turn.system_prompt =
-            Some("<momo-bot>\nSay \"hi\" \\ then\ttab\u{7f}</momo-bot>".to_owned());
+        turn.system_prompt = Some(
+            "<momo-bot>\n첫 줄 \"hi\" \\ 100% & | ^ (x) !y! %PATH%\ttab\u{7f}</momo-bot>"
+                .to_owned(),
+        );
         for resume in [None, Some("thr-1")] {
             let cmd = build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, resume, false)
                 .unwrap();
@@ -2494,7 +2498,16 @@ mod tests {
             assert_eq!(cmd.args[at - 1], "-c");
             assert_eq!(
                 cmd.args[at],
-                r#"developer_instructions="<momo-bot>\nSay \"hi\" \\ then\ttab\u007F</momo-bot>""#
+                r#"developer_instructions="~3Cmomo-bot~3E\n첫~20줄~20~22hi~22~20~5C~20100~25~20~26~20~7C~20~5E~20~28x~29~20~21y~21~20~25PATH~25\ttab~7F~3C/momo-bot~3E""#
+                    .replace('~', "\\u00")
+            );
+            // The two quotes around the TOML string are the only characters a `.cmd` shim's cmd.exe or a
+            // command-line parser reads; the rest is letters, digits and escapes.
+            let value = &cmd.args[at]["developer_instructions=".len()..];
+            let inner = &value[1..value.len() - 1];
+            assert!(
+                !inner.chars().any(|ch| " \t\r\n\"%!^&|<>()".contains(ch)),
+                "{inner}"
             );
             assert_eq!(
                 cmd.args.last().unwrap(),

@@ -2,6 +2,8 @@
 
 pub mod antigravity;
 pub mod claude_cli;
+#[cfg(test)]
+mod cli_probe;
 pub mod codex_cli;
 pub mod detect;
 pub mod direct_api;

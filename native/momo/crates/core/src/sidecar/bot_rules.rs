@@ -5,12 +5,14 @@
 //! (checked on this Mac, 1 Dec 2026, with short real calls where a call was needed):
 //! - a direct API (Anthropic, OpenAI, Google, OpenRouter, OpenAI-compatible): the request's own `system` /
 //!   instructions field, built for every request, so a change reaches the next turn;
-//! - Claude Code: `--append-system-prompt` of the turn's invocation, which Claude keeps from a conversation's first
-//!   turn only: a `--resume`d (or `--fork-session`ed) conversation answered from its first instructions when a later
-//!   call appended others, so a change takes effect in the chat's next conversation;
-//! - Codex CLI (`codex exec`, 0.172): `-c developer_instructions=…` of the turn's invocation, which Codex keeps in the
-//!   thread as a developer message, never a user one; like Claude Code, an `exec resume`d thread answered from its
-//!   first instructions when a later call gave others;
+//! - Claude Code: `--append-system-prompt-file` of the turn's invocation (never the text on the command line, which
+//!   a Windows `claude.cmd` shim cut at its first line break), which Claude keeps from a conversation's first turn
+//!   only: a `--resume`d (or `--fork-session`ed) conversation answered from its first instructions when a later call
+//!   appended others, so a change takes effect in the chat's next conversation;
+//! - Codex CLI (`codex exec`, 0.172): `-c developer_instructions=…` of the turn's invocation, which Codex keeps in
+//!   the thread as a developer message, never a user one; like Claude Code, an `exec resume`d thread answered from
+//!   its first instructions when a later call gave others. Its `app-server` transport (Ask), whose thread opens with
+//!   the session before any turn, refuses a turn that brings instructions;
 //! - Antigravity (`agy --help` lists no system-prompt flag) and a generic PTY: no channel apart from the message, so a
 //!   bot chat there is refused.
 //!
