@@ -3,9 +3,9 @@
  * THIRD_PARTY_NOTICES.txt): a row that keeps text out of view while folded (a long prompt) reads it to open on a
  * match, so the bar can show the match it steps to.
  */
-import { useMemo, useSyncExternalStore } from "react";
+import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
-import { findableText, findMatches } from "./find-match";
+import { countIn } from "./find-text";
 
 /** Each tab's query: a split window can have a Find bar open in every pane. */
 const queries = new Map<string | null, string>();
@@ -28,24 +28,33 @@ function subscribe(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
-/** Whether this tab's open Find bar finds its query in `text`, as the bar counts matches. */
-export function useFindMatches(text: string): boolean {
+/**
+ * Whether this tab's open Find bar finds its query in the prompt drawn under `root`: read from the drawn text and
+ * compared exactly as the bar counts (find-text.ts, find-match.ts), so the prompt opens exactly on a match. `text`
+ * changes with what is drawn.
+ */
+export function useFindMatches(root: RefObject<HTMLElement | null>, text: string): boolean {
 	const tabId = useRuntimeTabId();
 	const query = useSyncExternalStore(
 		subscribe,
 		() => tabFindQuery(tabId),
 		() => "",
 	);
-	// The same words and the same matching as the bar's count (find-match.ts), so the prompt opens exactly on a match.
-	return useMemo(() => {
-		if (!query.trim()) return false;
-		// This runs in the row's render, outside the bar's error boundary: a failure leaves the prompt folded, never
-		// takes the transcript down.
-		try {
-			return findMatches(findableText(text), query).length > 0;
-		} catch (error) {
-			console.warn("[find] matching a folded prompt failed", error);
-			return false;
+	const [found, setFound] = useState(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `text` stands for what is drawn under `root`
+	useLayoutEffect(() => {
+		const element = root.current;
+		let next = false;
+		if (element && query.trim()) {
+			// This runs in the row, outside the bar's error boundary: a failure leaves the prompt folded, never takes the
+			// transcript down.
+			try {
+				next = countIn(element, query) > 0;
+			} catch (error) {
+				console.warn("[find] matching a folded prompt failed", error);
+			}
 		}
-	}, [text, query]);
+		setFound(next);
+	}, [query, root, text]);
+	return found;
 }

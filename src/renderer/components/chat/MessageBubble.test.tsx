@@ -1110,7 +1110,7 @@ describe("MessageBubble long prompts and find: a failure stays inside find", () 
 		document.body.appendChild(container);
 		const root = createRoot(container);
 		const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n");
-		const original = String.prototype.toLocaleLowerCase;
+		const original = String.prototype.normalize;
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			await act(async () => {
@@ -1120,10 +1120,13 @@ describe("MessageBubble long prompts and find: a failure stays inside find", () 
 					</I18nProvider>,
 				);
 			});
-			// Find folds text one character at a time: make exactly that throw.
-			const lower = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
+			// Find normalises the text it compares (find-match.ts): make exactly that throw.
+			const lower = vi.spyOn(String.prototype, "normalize").mockImplementation(function (
+				this: string,
+				form?: string,
+			) {
 				if (this.length <= 2) throw new Error("injected find failure");
-				return original.call(this);
+				return original.call(this, form);
 			});
 			try {
 				await act(async () => setFindQuery(null, "line 11"));

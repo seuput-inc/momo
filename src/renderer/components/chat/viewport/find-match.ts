@@ -1,153 +1,103 @@
 /**
- * How Find matches text, shared by the Find bar's count and marks (`transcript-find.ts`, in the bar's own chunk) and
- * the folded prompt that opens on a match (`find-query.ts`, on the first screen), so a prompt opens exactly when the
- * bar counts a match in it.
+ * Find's one rule for comparing text (Orca's find, MIT, re-implemented; see find-text.ts for what text is compared):
+ * the query and the text go through the same normalisation, {@link foldForFind}, and a match is a run of whole
+ * characters the reader sees (grapheme clusters), located in the original text so it can be marked.
+ *
+ * The normalisation is deliberately lenient where two spellings look the same on screen, so a reader never gets
+ * "No results" for text in front of them: compatibility forms and composed or decomposed letters compare equal
+ * (NFKD: "é" and "e"+U+0301, "ﬁ" and "fi"), case is folded without the page's locale, a final "ς" is "σ", dotted and
+ * dotless i are one letter ("İzmir", "I"+U+0307+"zmir", "izmir" and "ızmir" all match), and any run of white space
+ * (a space, a line break, a block's edge) is one space. A match never starts or ends inside a character ("e" does not
+ * match the "é" of "café", "가" does not match "강").
  */
-import { markdownPlainText } from "../../../lib/markdown-plain";
 
-/** A fence line: up to three spaces, then three or more backticks or tildes, then the info string. */
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-/** Inside a list a fence sits under its item, as deep as the item is nested. */
-const FENCE_IN_LIST = /^\s*(`{3,}|~{3,})(.*)$/;
-/** An indented code block's indent: four spaces or a tab. */
-const INDENT = /^(?: {4}|\t)/;
-/** A list item's marker, whose indented lines continue the item (not code). */
-const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
-/** A backslash escape: Markdown shows the punctuation alone. */
-const ESCAPE = /\\([!-/:-@[-`{-~])/g;
-/** Stands in for text that must pass `markdownPlainText` untouched (private-use characters a reply never shows). */
-const HELD = /\uE000(\d+)\uE001/g;
+/** Grapheme clusters: what a reader sees as one character. */
+const graphemes =
+	typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter("en", { granularity: "grapheme" }) : null;
 
-/**
- * The words a text shows, line by line, as the rendered row shows them: Markdown's syntax (emphasis, a link's address,
- * list and heading markers) is not text a reader sees, but code is shown as typed, so a fenced or indented block's
- * lines and an inline code span keep every character ("# comment", "__init__", "**kwargs"). Not a parser: the
- * blocks a quote nests (a fence after "> ") read as prose.
- */
-export function findableText(text: string): string {
-	const lines: string[] = [];
-	let fence: { mark: string; length: number } | null = null;
-	// An indented code block opens after a blank line (or at the start) outside a list, and runs over blank lines.
-	let indentedCode = false;
-	let inList = false;
-	let afterBlank = true;
-	for (const line of text.split("\n")) {
-		const marker = (inList ? FENCE_IN_LIST : FENCE).exec(line);
-		const run = marker?.[1] ?? "";
-		if (fence) {
-			// The closing fence: the same character, at least as long, nothing after it.
-			if (run[0] === fence.mark && run.length >= fence.length && !marker?.[2]?.trim()) {
-				fence = null;
-				lines.push("");
-			} else lines.push(line);
-			continue;
-		}
-		if (!line.trim()) {
-			afterBlank = true;
-			lines.push("");
-			continue;
-		}
-		const indented = INDENT.test(line);
-		if (indented && !inList && (afterBlank || indentedCode)) {
-			indentedCode = true;
-			afterBlank = false;
-			lines.push(line.replace(INDENT, ""));
-			continue;
-		}
-		indentedCode = false;
-		// A backtick fence's info string has no backtick (else the line is inline code).
-		if (marker && !(run[0] === "`" && marker[2]?.includes("`"))) {
-			fence = { mark: run[0] ?? "`", length: run.length };
-			afterBlank = false;
-			lines.push("");
-			continue;
-		}
-		if (LIST_ITEM.test(line)) inList = true;
-		else if (!indented && afterBlank) inList = false;
-		afterBlank = false;
-		lines.push(proseText(line));
-	}
-	return lines.join("\n");
-}
+const ASCII = /^[\x00-\x7f]*$/;
 
-/** One prose line's shown words: inline code spans and escaped punctuation held as typed while the syntax goes. */
-function proseText(line: string): string {
-	const held: string[] = [];
-	const hold = (shown: string) => `\uE000${held.push(shown) - 1}\uE001`;
-	let out = "";
-	let at = 0;
-	while (at < line.length) {
-		const open = line.indexOf("`", at);
-		if (open === -1) break;
-		const width = runLength(line, open);
-		// The span closes at the next run of exactly as many backticks; an unmatched run is literal.
-		let close = -1;
-		for (let next = line.indexOf("`", open + width); next !== -1; ) {
-			const length = runLength(line, next);
-			if (length === width) {
-				close = next;
-				break;
+function* clusters(text: string): Generator<[string, number]> {
+	// ASCII text needs no segmenter: each character is one cluster, but for a CRLF line break.
+	if (ASCII.test(text)) {
+		for (let at = 0; at < text.length; at++) {
+			if (text[at] === "\r" && text[at + 1] === "\n") {
+				yield ["\r\n", at++];
+				continue;
 			}
-			next = line.indexOf("`", next + length);
+			yield [text[at] ?? "", at];
 		}
-		if (close === -1) {
-			out += line.slice(at, open + width).replace(ESCAPE, (_, mark: string) => hold(mark));
-			at = open + width;
-			continue;
-		}
-		let code = line.slice(open + width, close);
-		// One space on each side is stripped when both are there and the span is not all spaces (CommonMark).
-		if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) code = code.slice(1, -1);
-		out += line.slice(at, open).replace(ESCAPE, (_, mark: string) => hold(mark)) + hold(code);
-		at = close + width;
+		return;
 	}
-	out += line.slice(at).replace(ESCAPE, (_, mark: string) => hold(mark));
-	return markdownPlainText(out).replace(HELD, (whole, index: string) => held[Number(index)] ?? whole);
+	if (graphemes) {
+		for (const { segment, index } of graphemes.segment(text)) yield [segment, index];
+		return;
+	}
+	// Without Intl.Segmenter: a code point and the combining marks after it.
+	const pattern = /[\s\S]\p{M}*/gu;
+	for (let match = pattern.exec(text); match; match = pattern.exec(text)) yield [match[0], match.index];
+}
+
+const WHITE = /^\s+$/u;
+
+/** One cluster, normalised: the same function serves the query and the text. */
+function foldCluster(cluster: string): string {
+	if (WHITE.test(cluster)) return " ";
+	return cluster.normalize("NFKD").toLowerCase().replace(/ς/g, "σ").replace(/ı/g, "i").replace(/i̇/g, "i");
 }
 
 /**
- * `text` lower-cased one character at a time, with the offset in `text` of the character each folded code unit came
- * from (and `text.length` after the last). Lower-casing can change a character's length ("İ" becomes "i" and a
- * combining dot), so a match found in the folded text is located in the original by these offsets, never by its own.
+ * `text` normalised for find, with, for each unit of the result, the offsets in `text` of the cluster it came from
+ * (`from`, `to`) and whether it is that cluster's first unit (`starts`). Runs of white space fold to one space.
  */
-function fold(text: string): { folded: string; from: number[] } {
+export function foldForFind(text: string): { folded: string; from: number[]; to: number[]; starts: boolean[] } {
 	let folded = "";
 	const from: number[] = [];
-	for (let at = 0; at < text.length; ) {
-		const point = text.codePointAt(at) ?? 0;
-		const width = point > 0xffff ? 2 : 1;
-		// One character at a time in the page's locale (as Find did on the whole text), and a final sigma as a sigma:
-		// alone, a capital sigma lower-cases to "σ" even where the word ends, while a reader types "ς" there.
-		const lower = text
-			.slice(at, at + width)
-			.toLocaleLowerCase()
-			.replace("ς", "σ");
-		for (let unit = 0; unit < lower.length; unit++) from.push(at);
-		folded += lower;
-		at += width;
+	const to: number[] = [];
+	const starts: boolean[] = [];
+	for (const [cluster, at] of clusters(text)) {
+		const units = foldCluster(cluster);
+		if (units === " " && folded.endsWith(" ")) continue;
+		for (let unit = 0; unit < units.length; unit++) {
+			from.push(at);
+			to.push(at + cluster.length);
+			starts.push(unit === 0);
+		}
+		folded += units;
 	}
-	from.push(text.length);
-	return { folded, from };
+	return { folded, from, to, starts };
 }
 
-/** Case-insensitive, non-overlapping matches of `query` in `text`, as [start, end) offsets of whole characters of `text`. */
-export function findMatches(text: string, query: string): [number, number][] {
-	const needle = fold(query).folded;
+/** Text folded once by {@link foldForFind}, to search for many queries. */
+export type FoldedText = ReturnType<typeof foldForFind> & { length: number };
+
+export function foldText(text: string): FoldedText {
+	return { ...foldForFind(text), length: text.length };
+}
+
+/** The folded form of a query, or "" for a query of white space only. */
+export function foldQuery(query: string): string {
+	const needle = foldForFind(query).folded;
+	return needle.trim() ? needle : "";
+}
+
+/** Non-overlapping matches of a folded query in folded text, as [start, end) offsets of whole clusters of the text. */
+export function matchFolded(text: FoldedText, needle: string): [number, number][] {
 	if (!needle) return [];
-	const { folded, from } = fold(text);
+	const { folded, from, to, starts } = text;
 	const matches: [number, number][] = [];
-	for (let at = folded.indexOf(needle); at !== -1; at = folded.indexOf(needle, at + needle.length)) {
-		// A match that ends inside a character's folded units takes the whole character.
-		let end = at + needle.length;
-		while (end < folded.length && from[end] === from[end - 1]) end++;
-		matches.push([from[at] ?? 0, from[end] ?? text.length]);
+	for (let at = folded.indexOf(needle); at !== -1; ) {
+		const end = at + needle.length;
+		// Whole clusters only: the match starts at a cluster's first unit and ends where the next cluster starts.
+		if (starts[at] && (end === folded.length || starts[end])) {
+			matches.push([from[at] ?? 0, to[end - 1] ?? text.length]);
+			at = folded.indexOf(needle, end);
+		} else at = folded.indexOf(needle, at + 1);
 	}
 	return matches;
 }
 
-/** How many backticks run from `at`. */
-function runLength(line: string, at: number): number {
-	let end = at;
-	while (line[end] === "`") end++;
-	return end - at;
+/** Non-overlapping matches of `query` in `text`, as [start, end) offsets of whole clusters of `text`. */
+export function findMatches(text: string, query: string): [number, number][] {
+	return matchFolded(foldText(text), foldQuery(query));
 }

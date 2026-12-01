@@ -1,13 +1,19 @@
 /**
  * Find in the conversation (⌘F; Orca's `viewport/find`, MIT, re-implemented). The transcript is virtualized, so the
- * count and the steps come from the rows' own text, not the DOM: every loaded prompt and reply is searched, mounted
- * or not, and a step scrolls its row into view before the mounted text is marked. Only what a person wrote and the
- * replies' text count (Orca's rule: message text, never timestamps, buttons or folded tool output).
+ * count and the steps cover every loaded prompt and reply, mounted or not, and a step scrolls its row into view
+ * before the mounted text is marked. What is searched is the text each prompt and reply shows (find-text.ts): a row
+ * the virtualizer has not mounted is drawn off screen with the same component, once per message, and read the same
+ * way, so the count is exactly what the marks find once the row is on screen. Reasoning, tool rows, times and
+ * buttons are not a prompt's or a reply's text and are never searched (`.omp/rules/composer.md` › Find).
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentMessage } from "../../../../shared/rpc-types";
-import { promptDisplayText } from "../../../lib/prompt-text";
+import { I18nProvider } from "../../../lib/i18n";
 import type { Row } from "../chat-stream-utils";
-import { findableText, findMatches } from "./find-match";
+import { MessageBubble } from "../MessageBubble";
+import { type FoldedText, findMatches, foldQuery, foldText, matchFolded } from "./find-match";
+import { partSpans, visibleParts } from "./find-text";
 
 /** One occurrence: its row, and which occurrence of the query it is inside that row's text. */
 export interface FindHit {
@@ -18,35 +24,80 @@ export interface FindHit {
 /** At most this many matches are counted: past it a one-letter query would only cost time. */
 export const FIND_MAX_HITS = 5000;
 
-/** The text of a row a reader can find: a prompt's or a reply's text blocks, in order. */
-export function rowFindText(row: Row): string {
-	if (row.kind !== "message") return "";
-	return messageFindText(row.message);
+/** Each message's visible text parts, read once from the message drawn off screen. */
+const drawn = new WeakMap<AgentMessage, string[]>();
+/** The same parts folded for matching (find-match.ts), once per message. */
+const foldedParts = new WeakMap<AgentMessage, FoldedText[]>();
+
+/** The message as find draws it: its text blocks only (a reply's reasoning and tool rows are never searched). */
+function textOnly(message: AgentMessage): AgentMessage {
+	if (typeof message.content === "string" || !Array.isArray(message.content)) return message;
+	return { ...message, content: message.content.filter(block => block.type === "text") } as AgentMessage;
 }
 
-function messageFindText(message: AgentMessage): string {
-	if (message.role !== "user" && message.role !== "assistant") return "";
-	const content =
-		typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
-	if (!Array.isArray(content)) return "";
-	const texts: string[] = [];
-	for (const block of content)
-		if (block.type === "text") texts.push(message.role === "user" ? promptDisplayText(block.text) : block.text);
-	// The words a row shows, as the marks find them in it.
-	return findableText(texts.join("\n"));
+/** The text of a message's prompt or reply as the row draws it, one string per part (find-text.ts). */
+export function messageFindTexts(message: AgentMessage): string[] {
+	if (message.role !== "user" && message.role !== "assistant") return [];
+	const known = drawn.get(message);
+	if (known) return known;
+	let texts: string[];
+	try {
+		const html = renderToStaticMarkup(
+			createElement(I18nProvider, null, createElement(MessageBubble, { message: textOnly(message) })),
+		);
+		// A parsed document of its own: nothing in it loads or runs.
+		const page = new DOMParser().parseFromString(
+			`<!doctype html><html><head></head><body>${html}</body></html>`,
+			"text/html",
+		);
+		texts = visibleParts(page.body).map(part => part.text);
+	} catch (error) {
+		// Never "No results" for words on screen: the message's own text stands in if it cannot be drawn.
+		console.warn("[find] drawing a row off screen failed; its own text is searched", error);
+		const content = message.content;
+		texts =
+			typeof content === "string"
+				? [content]
+				: Array.isArray(content)
+					? content.flatMap(block => (block.type === "text" ? [block.text] : []))
+					: [];
+	}
+	drawn.set(message, texts);
+	return texts;
 }
 
-/** Case-insensitive, non-overlapping occurrences of `query` in `text`. */
+/** The text parts of a row a reader can find: a prompt's or a reply's, as drawn. */
+export function rowFindTexts(row: Row): string[] {
+	return row.kind === "message" ? messageFindTexts(row.message) : [];
+}
+
+/** Draws and folds a row ahead of a query (the bar warms its rows up in idle moments). */
+export function prepareRow(row: Row): void {
+	rowFolded(row);
+}
+
+/** Non-overlapping occurrences of `query` in `text`, compared as find compares (find-match.ts). */
 export function countOccurrences(text: string, query: string): number {
 	return findMatches(text, query).length;
+}
+
+/** A row's parts folded for matching, once per message. */
+function rowFolded(row: Row): FoldedText[] {
+	if (row.kind !== "message") return [];
+	const known = foldedParts.get(row.message);
+	if (known) return known;
+	const parts = messageFindTexts(row.message).map(foldText);
+	foldedParts.set(row.message, parts);
+	return parts;
 }
 
 /** Every occurrence of `query` in the rows, top to bottom, at most {@link FIND_MAX_HITS}. */
 export function findHits(rows: readonly Row[], query: string): FindHit[] {
 	const hits: FindHit[] = [];
-	if (!query.trim()) return hits;
+	const needle = foldQuery(query);
+	if (!needle) return hits;
 	for (const [row, entry] of rows.entries()) {
-		const count = countOccurrences(rowFindText(entry), query);
+		const count = rowFolded(entry).reduce((sum, part) => sum + matchFolded(part, needle).length, 0);
 		for (let nth = 0; nth < count && hits.length < FIND_MAX_HITS; nth++) hits.push({ row, nth });
 		if (hits.length >= FIND_MAX_HITS) break;
 	}
@@ -71,72 +122,16 @@ export function startingHit(hits: readonly FindHit[], firstRowInView: number): n
 	return below === -1 ? hits.length - 1 : below;
 }
 
-/** The parts of a mounted row whose text the find marks: a prompt's text and a reply's own Markdown. */
-const FIND_TEXT_SELECTOR = ".omp-user-text, .omp-transcript-content > .markdown-body";
-
-/** A match across a run of text nodes: where it starts and ends, as [node index, offset in that node]. */
-export interface TextSpan {
-	start: [number, number];
-	end: [number, number];
-}
-
-/** Every case-insensitive occurrence of `query` in the text the nodes make together, located in the nodes. */
-export function matchSpans(texts: readonly string[], query: string): TextSpan[] {
-	if (!query) return [];
-	const starts: number[] = [];
-	let text = "";
-	for (const part of texts) {
-		starts.push(text.length);
-		text += part;
-	}
-	const locate = (at: number): [number, number] => {
-		let index = texts.length - 1;
-		while (index > 0 && (starts[index] ?? 0) > at) index--;
-		return [index, at - (starts[index] ?? 0)];
-	};
-	return findMatches(text, query).map(([start, end]) => ({ start: locate(start), end: locate(end) }));
-}
-
-/** The text nodes a mounted row shows, one run per part a find marks (a prompt's text, a reply's Markdown). */
-export function rowTextParts(rowElement: Element): Text[][] {
-	const parts: Text[][] = [];
-	for (const part of rowElement.querySelectorAll(FIND_TEXT_SELECTOR)) {
-		// One text per part, so a match across inline elements (bold, code, a link) is found as the reader sees it.
-		const nodes: Text[] = [];
-		// NodeFilter.SHOW_TEXT, written out: a DOM without the NodeFilter global walks the same.
-		const walker = rowElement.ownerDocument.createTreeWalker(part, 0x4);
-		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			// A code block's head (its language, its buttons) is chrome, never text the row's author wrote.
-			if (
-				!(node instanceof Text) ||
-				node.parentElement?.closest(".sr-only, [hidden], [aria-hidden='true'], button, [data-figure-header]")
-			)
-				continue;
-			nodes.push(node);
-		}
-		parts.push(nodes);
-	}
-	return parts;
-}
-
-/** DOM ranges of every occurrence of `query` inside the text a mounted row shows, in document order. */
+/** DOM ranges of every occurrence of `query` inside the text a mounted row shows, in reading order. */
 export function rowRanges(rowElement: Element, query: string): Range[] {
 	const ranges: Range[] = [];
-	const document = rowElement.ownerDocument;
-	for (const nodes of rowTextParts(rowElement)) {
-		for (const { start, end } of matchSpans(
-			nodes.map(node => node.data),
-			query,
-		)) {
-			const from = nodes[start[0]];
-			const to = nodes[end[0]];
-			if (!from || !to) continue;
-			const range = document.createRange();
-			range.setStart(from, start[1]);
-			range.setEnd(to, end[1]);
+	for (const part of visibleParts(rowElement))
+		for (const { start, end } of partSpans(part, query)) {
+			const range = rowElement.ownerDocument.createRange();
+			range.setStart(start[0], start[1]);
+			range.setEnd(end[0], end[1]);
 			ranges.push(range);
 		}
-	}
 	return ranges;
 }
 

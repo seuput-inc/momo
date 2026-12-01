@@ -5,6 +5,7 @@
  */
 import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
+import { whenIdle } from "../../../lib/idle";
 import { FindBar } from "../../common";
 import { clearBarMarks, setBarMarks } from "./find-marks";
 import { setFindQuery } from "./find-query";
@@ -16,6 +17,7 @@ import {
 	findScrollDelta,
 	type KeptHit,
 	keptHitIndex,
+	prepareRow,
 	rowRanges,
 	startingHit,
 } from "./transcript-find";
@@ -44,6 +46,23 @@ export default function TranscriptFindBar({
 	hitsRef.current = hits;
 	/** A step asked for its match to be brought mid-view once its row is mounted. */
 	const placeRef = useRef(false);
+
+	// Rows the virtualizer has not mounted are read drawn off screen, once each (transcript-find.ts): draw them in idle
+	// moments while the bar is open, newest first, so the first query rarely waits for them.
+	useEffect(() => {
+		let next = rows.length - 1;
+		let cancel = () => {};
+		const step = () => {
+			const until = performance.now() + 8;
+			while (next >= 0 && performance.now() < until) {
+				const row = rows[next--];
+				if (row) prepareRow(row);
+			}
+			if (next >= 0) cancel = whenIdle(step, 500);
+		};
+		cancel = whenIdle(step, 500);
+		return () => cancel();
+	}, [rows]);
 
 	useEffect(() => {
 		const focus = () => {

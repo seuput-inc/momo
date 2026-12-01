@@ -274,7 +274,7 @@ function PromptFold({ foldKey, text, children }: { foldKey: string; text: string
 	const clipId = useId();
 	// The Find bar's match inside the fold opens it while the bar looks for it (Orca's find query), until the reader
 	// folds it again; the toggle says what is drawn either way.
-	const found = useFindMatches(text);
+	const found = useFindMatches(clipRef, text);
 	const [refolded, setRefolded] = useState(false);
 	useEffect(() => {
 		if (!found) setRefolded(false);

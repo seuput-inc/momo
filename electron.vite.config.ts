@@ -106,6 +106,9 @@ const MAIN_DEFINES = {
  * an eager chunk.
  */
 const VENDOR_CHUNK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+	// React's server renderer, imported only by the transcript's Find bar (its own chunk) to read a row it has not
+	// mounted (chat/viewport/transcript-find.ts): named above React core, whose prefix would carry it onto the first screen.
+	[/[\\/]node_modules[\\/]react-dom[\\/](server|cjs[\\/]react-dom-server)/, "react-dom-server"],
 	// React core: every chunk depends on it, so shared interop helpers land
 	// here — keeping cross-chunk imports one-way (no circular chunks).
 	[/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, "react"],

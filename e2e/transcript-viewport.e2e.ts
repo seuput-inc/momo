@@ -259,6 +259,8 @@ test("find counts a match in a row the virtualizer has not mounted and brings it
 		await field.waitFor();
 		expect(await page.getByText(/^Turn 101: /).count()).toBe(0);
 		await field.fill("Turn 101:");
+		// The first query reads the rows the virtualizer has not mounted (drawn off screen once each): wait for its count.
+		await expect(page.locator("[data-transcript-find]")).toContainText("/");
 		await page.keyboard.press("Enter");
 		await page.waitForTimeout(800);
 		const row = page.getByText(/^Turn 101: /).first();
@@ -567,7 +569,7 @@ test("find counts what a reply shows: a phrase across bold steps to its mark, a 
 	}
 });
 
-test("find counts a code comment and a word ending in a final sigma as typed, and marks what it counts", async () => {
+test("find counts what each prompt and reply shows: code, wrapped inline code, a final sigma, a decomposed İ", async () => {
 	const context = await desktop();
 	const page = await open(context, 400);
 	try {
@@ -590,6 +592,19 @@ test("find counts a code comment and a word ending in a final sigma as typed, an
 						stopReason: "stop",
 						timestamp: Date.now(),
 					},
+					// The round-5 delta check: a sentence after a code block in a list item, a phrase after inline code
+					// that wraps, a city name whose İ is decomposed.
+					{
+						role: "user",
+						content: [{ type: "text", text: "- ```sh\n  echo hello\n  ```\n\nShip **release** notes today." }],
+						timestamp: Date.now(),
+					},
+					{
+						role: "user",
+						content: [{ type: "text", text: "Use `run\ntest` again, and `id`." }],
+						timestamp: Date.now(),
+					},
+					{ role: "user", content: [{ type: "text", text: "I\u0307zmir" }], timestamp: Date.now() },
 				],
 			});
 		});
@@ -608,6 +623,9 @@ test("find counts a code comment and a word ending in a final sigma as typed, an
 			["__init__", 1],
 			["φως", 1],
 			["ΦΩΣ", 1],
+			["release notes", 1],
+			["test again", 1],
+			["İzmir", 1],
 		] as const) {
 			await field.fill(query);
 			await page.keyboard.press("Enter");
