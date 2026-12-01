@@ -49,6 +49,8 @@ pub(super) enum Key {
     Stock { spawn: u64, id: String },
     /// A WSL guest prompt, by main's `seq`.
     Guest(u64),
+    /// A bridge method that starts a turn of its own (`modes.guided_goal`), by main's `seq`.
+    Bridge(u64),
 }
 
 /// What the request that carried the handoff turned out to be.
@@ -92,6 +94,21 @@ pub(super) fn ran(answer: &Value) -> bool {
         && answer["data"]["agentInvoked"] != false
 }
 
+/// Whether an input carries the handoff: a slash command (stock reads `text.startsWith("/")` for its built-ins, skills,
+/// prompt templates and extension commands) goes as typed, and the handoff waits for the next input.
+pub(super) fn carries(message: &str) -> bool {
+    !message.starts_with('/')
+}
+
+/// The bridge method that starts a turn of its own and takes the handoff as `context` (`modes/goal.ts`).
+pub(super) const GUIDED_GOAL: &str = "modes.guided_goal";
+
+/// The text a turn started outside stock's `prompt` puts in front of its own message: `prefix + message` is what
+/// [`crate::agent::types::format_history_handoff_prompt`] makes of `message`.
+pub(super) fn prefix(history: &[HistoryMessage]) -> String {
+    crate::agent::types::format_history_handoff_prompt(history, "")
+}
+
 /// The turn activity that shows an input reached the agent.
 pub(super) fn is_turn_evidence(ty: &str) -> bool {
     matches!(
@@ -119,6 +136,18 @@ impl Handoff {
 
     pub fn staged(&self) -> &[HistoryMessage] {
         &self.staged
+    }
+
+    /// The prior conversation not yet delivered: staged, or held by a request whose outcome is not known yet. A
+    /// snapshot for another switch reads it, so a switch made while the first input is in flight keeps it.
+    pub fn pending(&self) -> &[HistoryMessage] {
+        if !self.staged.is_empty() {
+            return &self.staged;
+        }
+        self.owner
+            .as_ref()
+            .or_else(|| self.verify.as_ref().and_then(|v| v.owner.as_ref()))
+            .map_or(&[], |o| o.history.as_slice())
     }
 
     /// Staged, owned or under verification: a raw input or session change must not bypass it.

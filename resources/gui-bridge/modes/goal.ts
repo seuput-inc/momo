@@ -97,7 +97,15 @@ function activeGoal(session: AgentSession) {
 	return state;
 }
 
-async function guidedGoal(session: AgentSession, initial: string | undefined): Promise<{ started: true }> {
+/**
+ * `context`: the prior conversation of an account or backend switch, put in front of the kickoff by the core (its
+ * handoff, `sidecar/handoff.rs`), as a first prompt carries it.
+ */
+async function guidedGoal(
+	session: AgentSession,
+	initial: string | undefined,
+	context = "",
+): Promise<{ started: true }> {
 	const { lookup } = await import("../omp/pi-coding-agent/config/registry");
 	if (lookup("goal.enabled")?.get(session.settings) !== true) {
 		throw new Error("Goal mode is disabled. Enable it in settings (goal.enabled).");
@@ -117,7 +125,7 @@ async function guidedGoal(session: AgentSession, initial: string | undefined): P
 	const addedGoalTool = !enabled.includes("goal");
 	if (addedGoalTool) await session.setActiveToolsByName([...enabled, "goal"]);
 	// Not awaited: `prompt` settles with the whole turn, the command answers on dispatch.
-	void submitTurn(session, kickoff, true).catch(async error => {
+	void submitTurn(session, context + kickoff, true).catch(async error => {
 		if (addedGoalTool) await session.setActiveToolsByName(enabled).catch(() => {});
 		emit({ type: "notice", level: "error", message: `Guided goal failed: ${errorMessage(error)}` });
 	});
@@ -128,8 +136,12 @@ async function guidedGoal(session: AgentSession, initial: string | undefined): P
 export const methods: BridgeMethods = {
 	...guard("guidedGoal", {
 		"modes.guided_goal": async (params, env) => {
-			const initial = record(params).initial;
-			return guidedGoal(attach(env), typeof initial === "string" ? initial : undefined);
+			const { initial, context } = record(params);
+			return guidedGoal(
+				attach(env),
+				typeof initial === "string" ? initial : undefined,
+				typeof context === "string" ? context : "",
+			);
 		},
 	}),
 	...guard("goalReplace", {

@@ -1844,8 +1844,43 @@ impl Lane {
                 ) {
                     self.revoke_bot();
                 }
+                // R15-1: A guided goal starts its turn in the bridge, not through stock's `prompt`: it carries the handoff
+                // as `context` in front of its kickoff, and owns it until the bridge says whether the turn started.
+                let mut params = params;
+                let mut carried = None;
+                if method == handoff::GUIDED_GOAL
+                    && !self.handoff.staged().is_empty()
+                    && let Some(mut object) =
+                        params
+                            .as_deref()
+                            .map_or(Some(serde_json::Map::new()), |raw| {
+                                serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())
+                                    .ok()
+                            })
+                {
+                    object.insert(
+                        "context".into(),
+                        handoff::prefix(self.handoff.staged()).into(),
+                    );
+                    if let Ok(raw) = serde_json::value::to_raw_value(&object)
+                        && let Some(history) = self.handoff.take()
+                    {
+                        params = Some(raw);
+                        let key = handoff::Key::Bridge(self.applied);
+                        self.handoff.own(key.clone(), history, None);
+                        carried = Some(key);
+                    }
+                }
+                let inbox = self.inbox.clone();
                 tokio::spawn(async move {
-                    let _ = reply.send(bridge.request(&method, params, timeout).await);
+                    let answer = bridge.request(&method, params, timeout).await;
+                    if let Some(key) = carried {
+                        let _ = inbox.send(Msg::HandoffResolved {
+                            key,
+                            ran: answer.is_ok(),
+                        });
+                    }
+                    let _ = reply.send(answer);
                 });
             }
             Command::Barrier(seq, reply) => {
@@ -3278,14 +3313,15 @@ impl Lane {
             return;
         }
         // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
-        // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context.
-        if !self.handoff.staged().is_empty()
+        // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context. R15-4: also while the first input that
+        // carries it is in flight (sent, not yet admitted), when another switch can still be made.
+        if !self.handoff.pending().is_empty()
             && let Ok(request) = serde_json::from_str::<Value>(command.get())
             && request["type"] == "get_messages"
         {
             let messages: Vec<Value> = self
                 .handoff
-                .staged()
+                .pending()
                 .iter()
                 .filter(|m| !m.content.trim().is_empty())
                 .map(|m| json!({"role": m.role, "content": [{"type": "text", "text": m.content}]}))
@@ -3341,6 +3377,7 @@ impl Lane {
                 && let Some(msg) = map
                     .get("message")
                     .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
+                && handoff::carries(&msg)
             {
                 let augmented =
                     crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);
@@ -3409,6 +3446,7 @@ impl Lane {
         if INPUT_COMMANDS.contains(&info.ty.as_str())
             && !self.handoff.staged().is_empty()
             && let Some(msg) = text("message")
+            && handoff::carries(&msg)
         {
             let augmented =
                 crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);

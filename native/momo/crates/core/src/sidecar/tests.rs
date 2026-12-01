@@ -424,6 +424,9 @@ async fn bridge_connection(stream: BoxedIo) {
         line.clear();
         let method = request["method"].as_str().unwrap_or("");
         note(&format!("bridge {method}"));
+        if method == "modes.guided_goal" {
+            note(&format!("guided {}", request["params"]));
+        }
         if method == "fixture.queueTail" {
             let tag = &request["params"]["tag"];
             let end = json!({"type":"agent_end","messages":[{"role":"assistant","content":tag,"timestamp":1}]});
@@ -2598,7 +2601,11 @@ async fn codex_r13_a_session_switch_an_extension_cancelled_keeps_the_handoff() {
 }
 
 async fn handoff_rig(name: &str) -> Rig {
-    let mut rig = Rig::new(name, "ok").await;
+    handoff_rig_in(name, "ok").await
+}
+
+async fn handoff_rig_in(name: &str, mode: &str) -> Rig {
+    let mut rig = Rig::new(name, mode).await;
     let params = handoff_rig_params(&mut rig);
     let _open = rig.post("sidecar.open", params);
     rig.tab_call("sidecar.start", json!({})).await.unwrap();
@@ -2869,5 +2876,80 @@ async fn codex_r10_stock_omp_prepends_initial_history_on_first_prompt_only() {
         prompt_lines[1]
     );
 
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r15_a_slash_command_goes_as_typed_and_the_next_input_carries_the_handoff() {
+    // R15-2: Stock reads a slash command by its first character (built-ins, skills, prompt templates): the first input
+    // after a switch that is one goes as typed, and A waits for the next input.
+    let mut rig = handoff_rig("r15-slash").await;
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "/skill:review the diff" } }),
+    )
+    .await
+    .unwrap();
+    let slash = logged_prompt(&rig, "/skill:review the diff");
+    assert!(
+        slash.contains(r#""message":"/skill:review the diff""#),
+        "the slash command must reach stock as typed: {slash}"
+    );
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),
+    )
+    .await
+    .unwrap();
+    assert!(logged_prompt(&rig, "What is the codename?").contains("Remember codename ORION"));
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r15_a_switch_while_the_first_input_is_in_flight_reads_the_handoff() {
+    // R15-4: The first input carries A and is still in flight (stock has not admitted it) when the person switches
+    // again: the switch's snapshot must read A, not stock's still-empty session.
+    let mut rig = handoff_rig("r15-in-flight").await;
+    let seq = rig.seq();
+    let (_id, first) = rig.post_cancellable(
+        "sidecar.command",
+        json!({"tab": rig.tab, "seq": seq, "command": {"type": "prompt", "message": "LATE-REJECT first"}}),
+    );
+    assert!(
+        snapshot_holds_a(&mut rig).await,
+        "a snapshot while the first input is in flight must hold A"
+    );
+    let _ = settle(first).await;
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r15_a_guided_goal_carries_the_handoff_once() {
+    // R15-1: A guided goal starts its turn in the bridge, not through stock's `prompt`: it must carry A in front of its
+    // kickoff, and the next input must not carry A again.
+    let mut rig = handoff_rig_in("r15-guided-goal", "ok+bridge").await;
+    let spawn = rig.spawn_id();
+    rig.tab_call(
+        "sidecar.bridge",
+        json!({"spawnId": spawn, "method": "modes.guided_goal", "params": {"initial": "ship it"}}),
+    )
+    .await
+    .unwrap();
+    let log = std::fs::read_to_string(rig.dir.join("omp.log")).unwrap();
+    let guided = log
+        .lines()
+        .find(|line| line.starts_with("guided "))
+        .expect("the bridge got the guided goal");
+    assert!(
+        guided.contains("Remember codename ORION") && guided.contains(r#""initial":"ship it""#),
+        "the guided goal must carry A as its context: {guided}"
+    );
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "Second input" } }),
+    )
+    .await
+    .unwrap();
+    assert!(!logged_prompt(&rig, "Second input").contains("Remember codename ORION"));
     finish(rig).await;
 }
