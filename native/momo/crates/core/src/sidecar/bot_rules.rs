@@ -8,8 +8,11 @@
 //! - Claude Code: `--append-system-prompt` of the turn's invocation, which Claude keeps from a conversation's first
 //!   turn only: a `--resume`d (or `--fork-session`ed) conversation answered from its first instructions when a later
 //!   call appended others, so a change takes effect in the chat's next conversation;
-//! - Antigravity (`agy --help` lists no system-prompt flag), Codex CLI and a generic PTY: no channel apart from the
-//!   message, so a bot chat there is refused.
+//! - Codex CLI (`codex exec`, 0.172): `-c developer_instructions=…` of the turn's invocation, which Codex keeps in the
+//!   thread as a developer message, never a user one; like Claude Code, an `exec resume`d thread answered from its
+//!   first instructions when a later call gave others;
+//! - Antigravity (`agy --help` lists no system-prompt flag) and a generic PTY: no channel apart from the message, so a
+//!   bot chat there is refused.
 //!
 //! The words are `resources/gui-bridge/modes/bot-section.json`, which the bridge renders too (byte-equal). After
 //! Orca's bot session instructions (stablyai/orca `d75eb51c`, MIT: `src/main/bots/bot-session-instructions.ts`), which
@@ -154,17 +157,15 @@ pub(super) fn takes_instructions(backend: BackendId) -> bool {
     match backend {
         BackendId::Omp
         | BackendId::DirectApi(_)
-        | BackendId::ProviderCli(ProviderCliKind::ClaudeCode) => true,
-        BackendId::ProviderCli(
-            ProviderCliKind::Codex | ProviderCliKind::Antigravity | ProviderCliKind::GenericPty,
-        ) => false,
+        | BackendId::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Codex) => true,
+        BackendId::ProviderCli(ProviderCliKind::Antigravity | ProviderCliKind::GenericPty) => false,
     }
 }
 
 /// Why a bot chat does not run on `backend`.
 pub(super) fn refusal(backend: &str) -> String {
     format!(
-        "A bot's chat cannot run on {backend}: it takes no standing instructions apart from your message. Switch this chat to omp, Claude Code or a direct API."
+        "A bot's chat cannot run on {backend}: it takes no standing instructions apart from your message. Switch this chat to omp, Claude Code, Codex CLI or a direct API."
     )
 }
 
@@ -295,8 +296,11 @@ mod tests {
         assert!(takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::ClaudeCode
         )));
-        assert!(!takes_instructions(BackendId::ProviderCli(
+        assert!(takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::Codex
+        )));
+        assert!(!takes_instructions(BackendId::ProviderCli(
+            ProviderCliKind::Antigravity
         )));
         assert_eq!(js_slice("a😀b", 2), "a");
         assert_eq!(

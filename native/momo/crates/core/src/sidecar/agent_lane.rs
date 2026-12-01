@@ -1785,8 +1785,8 @@ impl AgentBackend {
                 },
             }))),
             "prompt" => {
-                // A bot's chat needs a backend that takes standing instructions per turn; one without (Codex) is
-                // refused rather than run without its rules or with them in the owner's words.
+                // A bot's chat needs a backend that takes standing instructions per turn; one without
+                // (Antigravity) is refused rather than run without its rules or with them in the owner's words.
                 if self.bot.is_some() && !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
@@ -2829,9 +2829,9 @@ mod tests {
 
     #[test]
     fn a_bot_chat_is_refused_on_a_backend_without_an_instruction_channel() {
-        let folder = crate::fs::disk::make_temp_dir("momo-bot-codex-").unwrap();
+        let folder = crate::fs::disk::make_temp_dir("momo-bot-agy-").unwrap();
         let mut backend = AgentBackend::new(
-            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
             None,
             None,
             None,
@@ -2852,7 +2852,7 @@ mod tests {
             )
             .expect_err("refused");
         assert!(
-            refused.message.contains("cannot run on Codex CLI"),
+            refused.message.contains("cannot run on Antigravity CLI"),
             "{}",
             refused.message
         );
@@ -2869,7 +2869,7 @@ mod tests {
             )
             .expect_err("refused");
         assert!(
-            prompt.message.contains("cannot run on Codex CLI"),
+            prompt.message.contains("cannot run on Antigravity CLI"),
             "{}",
             prompt.message
         );

@@ -256,6 +256,20 @@ pub fn build_codex_exec_command(
 
     args.extend(policy.child.iter().map(|s| (*s).to_owned()));
 
+    // The turn's standing instructions ride Codex's own channel, its `developer_instructions` setting (a developer
+    // message in the thread, never the user's): like Claude Code, a resumed thread keeps the ones it started with.
+    if let Some(instructions) = turn
+        .system_prompt
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        args.push("-c".to_owned());
+        args.push(format!(
+            "developer_instructions={}",
+            toml_basic_string(instructions)
+        ));
+    }
+
     if effective_resume.is_none() {
         args.push("-C".to_owned());
         args.push(spec.cwd.to_string_lossy().into_owned());
@@ -269,6 +283,25 @@ pub fn build_codex_exec_command(
     args.push("-".to_owned());
 
     Ok(CliCommandSpec::new(binary, args, is_windows))
+}
+
+/// `text` as a TOML basic string, so `-c` reads it as that string whatever it holds.
+fn toml_basic_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch < ' ' || ch == '\u{7f}' => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Builds the persistent `codex app-server` command spec.
@@ -2060,6 +2093,14 @@ impl AgentAdapter for CodexCliAdapter {
                 });
             }
             let runtime = runtime?;
+            // A thread of `app-server` takes its instructions when it starts, none per turn: refused rather than run
+            // without them.
+            if runtime.mode == CodexTransportMode::AppServer && input.system_prompt.is_some() {
+                return Err(AgentError::UnsupportedCapability {
+                    backend,
+                    capability: "turn instructions".to_owned(),
+                });
+            }
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
             let handoff = std::mem::take(
@@ -2434,6 +2475,50 @@ mod tests {
     use super::*;
 
     use tokio::io::DuplexStream;
+
+    #[test]
+    fn a_turns_instructions_go_in_codexs_developer_instructions_never_in_the_prompt() {
+        let mut spec = SessionSpec::new("tab-codex", "/repo");
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        let mut turn = TurnInput::text("/review hello");
+        turn.system_prompt =
+            Some("<momo-bot>\nSay \"hi\" \\ then\ttab\u{7f}</momo-bot>".to_owned());
+        for resume in [None, Some("thr-1")] {
+            let cmd = build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, resume, false)
+                .unwrap();
+            let at = cmd
+                .args
+                .iter()
+                .position(|arg| arg.starts_with("developer_instructions="))
+                .unwrap();
+            assert_eq!(cmd.args[at - 1], "-c");
+            assert_eq!(
+                cmd.args[at],
+                r#"developer_instructions="<momo-bot>\nSay \"hi\" \\ then\ttab\u007F</momo-bot>""#
+            );
+            assert_eq!(
+                cmd.args.last().unwrap(),
+                "-",
+                "the owner's words go on stdin as typed"
+            );
+            assert!(!cmd.args.iter().any(|arg| arg.contains("/review")));
+        }
+        let plain = build_codex_exec_command(
+            PathBuf::from("codex"),
+            &spec,
+            &TurnInput::text("hi"),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(
+            !plain
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("developer_instructions="))
+        );
+    }
+
 
     fn app_server_runtime(
         tab: &str,
