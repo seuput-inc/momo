@@ -480,6 +480,7 @@ src/main/test-hold-open.ts	tooling	-	holdOpen launches a child to keep a file op
 src/main/test-launcher-exit.ts	tooling	-	exitWithLauncher is wired through index.ts for test launches; watches OMP_GUI_TEST_LAUNCHER_PID so apps do not outlive their test launcher.
 src/main/test-mojibake.ts	tooling	-	garbled reinterprets UTF-8 bytes with the fixture's Windows-1252 table.
 src/main/test-npm-registry.ts	tooling	-	npmRegistry serves mutable package tags and installer-compatible tarballs for tests.
+src/main/test-omp-account.ts	tooling	-	Test helper: registers one isolated OMP account in the running core (and names its profile to later cores) so tests can start omp tabs under explicit account binding.
 src/main/test-omp-registry.ts	tooling	-	ompRegistry serves fake stock omp releases with changing latest tags and real tarballs.
 src/main/test-skills-registry.ts	tooling	-	skillsRegistry serves Skillshare manifests, package tarballs and integrity metadata for installer tests.
 src/main/test-stock-browser-session.ts	tooling	-	Starts isolated stock browser relay sessions for tests.
