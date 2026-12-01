@@ -26,21 +26,21 @@ import {
 	SHELL_MODES,
 	type ShellMode,
 	shellModeFor,
-	TABLET_DOCK_QUERY,
+	TABLET_DRAWER_QUERY,
 	TABLET_PORTRAIT_QUERY,
 	TOUCH_QUERY,
 } from "./shell-queries";
 
 export type ShellInput = "touch" | "mouse";
 
-const QUERIES = [PHONE_QUERY, TABLET_PORTRAIT_QUERY, TOUCH_QUERY, TABLET_DOCK_QUERY] as const;
+const QUERIES = [PHONE_QUERY, TABLET_PORTRAIT_QUERY, TOUCH_QUERY, TABLET_DRAWER_QUERY] as const;
 
 const DEV_KEY = "omp.shell";
 
 interface Snapshot {
 	mode: ShellMode | null;
 	input: ShellInput | null;
-	/** A portrait tablet wide enough to dock the session list (`TABLET_DOCK_QUERY`). */
+	/** A portrait tablet wide enough to dock the session list (not `TABLET_DRAWER_QUERY`). */
 	listDocked: boolean;
 	/** The compact chrome (the panel's short view names, stacked terminal panes, the Preview's folded toolbar): an
 	 *  Electron window under 1000 px, or any web mode but tablet-landscape. The panel docks either way (side-widths.ts). */
@@ -83,7 +83,7 @@ function compute(): Snapshot {
 	return {
 		mode,
 		input: input === "touch" || input === "mouse" ? input : matches(TOUCH_QUERY) ? "touch" : "mouse",
-		listDocked: mode === "tablet-portrait" && matches(TABLET_DOCK_QUERY),
+		listDocked: mode === "tablet-portrait" && !matches(TABLET_DRAWER_QUERY),
 		compact: mode !== "tablet-landscape",
 	};
 }
@@ -172,9 +172,10 @@ export function useCompactShell(): boolean {
 }
 
 /**
- * Whether the session list lives in a drawer: the phone and a narrow portrait tablet. A portrait tablet from
- * 800 px (iPad Air and Pro) docks it as a second pane (two panes, list and transcript), so the page never
- * waits behind a menu button while there is room.
+ * Whether the session list lives in a drawer: the phone and a narrow portrait tablet (shell-queries.ts
+ * `TABLET_DRAWER_QUERY`). A portrait tablet from 800 px, from 860 px under a finger (the rail, both sides at their
+ * touch minimums and the session's 320 px), docks it beside the sessions, so the page never waits behind a menu
+ * button while there is room; a touch iPad Pro 11 in portrait (834 px) keeps the drawer.
  */
 export function drawerModeNow(): boolean {
 	return isDrawerMode(currentShellMode()) && !snapshot().listDocked;

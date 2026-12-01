@@ -1,5 +1,5 @@
 /**
- * The session list (sidebar/Sidebar.tsx with the docked side panel's column, a split's divider, its device sections, subagents, update card, the icons only it draws and
+ * The session list (sidebar/Sidebar.tsx with the rail beside it, the docked side panel's column, a split's divider, its device sections, subagents, update card, the icons only it draws and
  * dnd-kit) is one chunk of its own (electron.vite.config.ts `session-list`; its stylesheet stays on the first screen,
  * AppShell): a phone keeps it in a closed drawer, so a phone's first screen never draws it, and it was 194 KB of that
  * screen's JavaScript (3 Nov 2026). Rendered from the loaded module, never through lazy() and its Suspense throttle.
@@ -69,4 +69,18 @@ const currentDivider = () => loaded?.SplitDivider ?? null;
 /** A split's divider (SplitDivider.tsx), from the same chunk, once it is here; else null. */
 export function useSplitDivider(): ListChunk["SplitDivider"] | null {
 	return useSyncExternalStore(subscribe, currentDivider, currentDivider);
+}
+
+const currentRail = () => loaded?.SidebarRail ?? null;
+
+/** The rail beside a docked list (sidebar/SidebarRail.tsx), from the same chunk, once it is here; else null. */
+export function useSidebarRail(): ListChunk["SidebarRail"] | null {
+	return useSyncExternalStore(subscribe, currentRail, currentRail);
+}
+
+const currentCustomize = () => loaded?.SidebarCustomizeHost ?? null;
+
+/** Customize sidebar's sheet host (sidebar/sidebar-customize.tsx), from the same chunk, once it is here; else null. */
+export function useSidebarCustomizeHost(): ListChunk["SidebarCustomizeHost"] | null {
+	return useSyncExternalStore(subscribe, currentCustomize, currentCustomize);
 }

@@ -14,9 +14,10 @@ import {
 	X,
 } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { RAIL_PX } from "../../../shared/boot-shell-geometry";
 import { useActiveTabRouteReady } from "../../hooks/use-active-tab-route";
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
-import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
+import { useCompactShell, useDrawerMode, useShellInput, useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
 import { activeComposerInput } from "../../lib/composer-focus";
 import { cx } from "../../lib/format";
@@ -29,7 +30,7 @@ import { Button, IconButton, PanelErrorBoundary, Sheet } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
 import type { DockedPanelShown } from "./DockedPanel";
 import type { PanelView as LoadedPanelView, PanelViewProps } from "./PanelViews";
-import { panelWidthBesideSession } from "./panel-dock-width";
+import { PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, panelWidthBesideSession } from "./panel-dock-width";
 import { loadSidebar, useDockedPanel } from "./sidebar-chunk";
 
 /** The views' chunk: one import site, so the bundle names its files once. */
@@ -62,7 +63,7 @@ function returnFocus(aside: HTMLElement | null): void {
  * (layout/DockedPanel.tsx) ride in the session list's chunk, which every layout that docks the list has before its
  * first frame (sidebar-chunk.ts); a phone, which never docks the panel, never loads it on its first screen. A drawer
  * layout that opens the panel before that chunk is here draws the column at its last width beside the session's
- * 320 px, following the window (`panelWidthBesideSession`), and asks for the chunk; the rule then joins the same
+ * 320 px and the rail held left of it, following the window (`panelWidthBesideSession`), and asks for the chunk; the rule then joins the same
  * column, so its header and views (a focused button, an unsaved edit) are never drawn anew. Closing with the focus
  * inside gives it to the toggle (else the composer), at the start of the exit and, where reduced motion skips the
  * exit, as the column leaves.
@@ -74,6 +75,9 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 	const routeReady = useActiveTabRouteReady();
 	const [shown, setShown] = useState<DockedPanelShown | null>(null);
 	const asideRef = useRef<HTMLElement>(null);
+	const min = useShellInput() === "touch" ? PANEL_MIN_WIDTH_TOUCH : PANEL_MIN_WIDTH;
+	// Out of the drawer's layout the rail's 40 px stand left of the sessions (AppShell holds them until its chunk).
+	const leftFixed = useDrawerMode() ? 0 : RAIL_PX;
 	useEffect(() => {
 		if (!Dock) loadSidebar().catch(() => {});
 	}, [Dock]);
@@ -101,7 +105,7 @@ function DockSlot({ closing, children }: { closing: boolean; children: ReactNode
 			data-docked="docked"
 			data-expanded={shown?.expanded || undefined}
 			data-side={panelSide}
-			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession() }}
+			style={{ width: Dock && shown ? shown.width : panelWidthBesideSession(min, leftFixed) }}
 		>
 			{children}
 			{Dock && <Dock show={setShown} />}

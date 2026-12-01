@@ -171,10 +171,12 @@ for (const look of DESKTOP_LOOKS) {
  * (`workBoardDocks`): an iPad Pro 12.9" and an iPad mini with their sidebars open; a 1024 px tablet with its sidebar
  * open keeps the strip. The matrix covers the strip at every phone and tablet width.
  */
+// 1133 px beside the 40 px rail and the 280 px list leaves the sessions 813 px, under the narrowed dock's 503 px of
+// transcript beside the board (work-board.ts `workBoardFitsNarrowed`): the strip there, docked from the 1366 px look.
 const BOARD_LOOKS: readonly (Look & { form: "docked" | "strip" })[] = [
 	{ width: 1600, height: 1000, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "docked" },
 	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "docked" },
-	{ width: 1133, height: 744, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "docked" },
+	{ width: 1133, height: 744, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "strip" },
 	{ width: 1024, height: 768, dpr: 2, orientation: "landscape", theme: "light", lang: "ko", form: "strip" },
 	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko", form: "strip" },
 ];
@@ -208,8 +210,9 @@ for (const look of BOARD_LOOKS) {
  * did, by 2 px) and each of its controls is a 36 px target that takes only its own taps (24 to 28 px before 22 Oct
  * 2026). Beside it the goal dock bar, whose Pause handed its right edge's taps to Edit on that iPad.
  */
+// The docked board at the smallest landscape tablet that docks it beside the rail and the list (see BOARD_LOOKS).
 const AUTOPILOT_LOOKS: readonly (Look & { form: "docked" | "strip" })[] = [
-	{ width: 1133, height: 744, dpr: 2, orientation: "landscape", theme: "light", lang: "en", form: "docked" },
+	{ width: 1366, height: 1024, dpr: 2, orientation: "landscape", theme: "light", lang: "en", form: "docked" },
 	{ width: 390, height: 844, dpr: 3, orientation: "portrait", theme: "light", lang: "ko", form: "strip" },
 ];
 const AUTOPILOT_PARTS = ["omp-work-board", "data-autopilot", "data-goal-dock"];

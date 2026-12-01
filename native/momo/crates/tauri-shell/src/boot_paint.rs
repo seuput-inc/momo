@@ -10,7 +10,8 @@
 //!
 //! What is drawn, in the page's colours (src/shared/window-background.json `bootShell`, pinned to the stylesheet by
 //! tokens.test.ts) and geometry (src/shared/boot-shell-geometry.json, pinned by boot-shell-geometry.test.ts): the
-//! sidebar band at the width and visibility the `sidebarWidth`/`sidebarVisible` prefs left it, the composer box, and
+//! rail and sidebar band (the list at the width and visibility the `sidebarWidth`/`sidebarVisible` prefs left it, the
+//! rail always), the composer box, and
 //! the Momo Peach-Orb mark between the top bar and the composer. The skeleton bars inside them are left out: they
 //! shimmer in the page.
 #![allow(unsafe_code)]
@@ -76,6 +77,8 @@ struct Mark {
 #[serde(rename_all = "camelCase")]
 struct Geometry {
     sidebar_width: SidebarWidth,
+    rail_px: f64,
+    session_min_px: f64,
     composer_box_px: ComposerBox,
     topbar_px: f64,
     composer_gap_px: f64,
@@ -136,23 +139,42 @@ struct Scene {
     mark: Option<Vec<(f64, f64)>>,
 }
 
-/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. `sidebar` is the docked sidebar's
-/// width, `None` when it was left collapsed.
+/// The boot shell's shapes for a `width` × `height` DIP client area, back to front. `sidebar` is the docked list's
+/// width, `None` when it was left collapsed; the 40 DIP rail (`railPx`, layout/sidebar/SidebarRail.tsx) is drawn
+/// either way, in the same band as the list, each with its `border-r`.
 fn layout(g: &Geometry, width: f64, height: f64, sidebar: Option<f64>) -> Scene {
     let mut shapes = vec![Shape::rect(0.0, 0.0, width, height, Fill::Background)];
     let top = g.topbar_px.min(height);
     shapes.push(Shape::rect(0.0, 0.0, width, top, Fill::TitleBar));
     shapes.push(Shape::rect(0.0, top - 1.0, width, 1.0, Fill::Border));
-    let main_x = match sidebar {
-        Some(w) => {
-            let w = w.clamp(g.sidebar_width.min, g.sidebar_width.max).min(width);
-            shapes.push(Shape::rect(0.0, top, w, height - top, Fill::Surface));
-            // `border-r` inside the sidebar's width (border-box).
-            shapes.push(Shape::rect(w - 1.0, top, 1.0, height - top, Fill::Border));
-            w
-        }
-        None => 0.0,
-    };
+    let rail = g.rail_px.min(width);
+    // The list as the app fits it with the panel closed (layout/side-widths.ts): its chosen width in its range, no
+    // wider than leaves the session `sessionMinPx` beside the rail, never under its minimum, never past the window.
+    let list = sidebar.map_or(0.0, |w| {
+        w.clamp(g.sidebar_width.min, g.sidebar_width.max)
+            .min(width - rail - g.session_min_px)
+            .max(g.sidebar_width.min)
+            .min(width - rail)
+    });
+    let main_x = rail + list;
+    // One band (the Mica tint finds it as the first Surface), then each column's `border-r` inside its width.
+    shapes.push(Shape::rect(0.0, top, main_x, height - top, Fill::Surface));
+    shapes.push(Shape::rect(
+        rail - 1.0,
+        top,
+        1.0,
+        height - top,
+        Fill::Border,
+    ));
+    if list > 0.0 {
+        shapes.push(Shape::rect(
+            main_x - 1.0,
+            top,
+            1.0,
+            height - top,
+            Fill::Border,
+        ));
+    }
     let main_w = width - main_x;
     // .omp-composer-region keeps the scrollbar's width free on its right; .omp-composer-shell is the reading column
     // plus its pad on each side, centred in what is left, and the box fills the shell inside the pad.
@@ -624,6 +646,42 @@ fn hold_as_a_cold_start() {
 /// Draws the shell over `hwnd`'s whole client area into `dc`: off screen first, then in one blit, so a resize never
 /// shows a half-drawn frame.
 ///
+/// The device-pixel columns of each row (from `top_row` down) the Mica tint makes translucent: the band's (the first
+/// `Surface`), less the columns its borders take, so the rail's and the list's `border-r` stay opaque as the page draws
+/// them over the tint. None where the scene has no band.
+fn translucent_columns(scene: &Scene, scale: f64) -> Option<(Vec<std::ops::Range<usize>>, usize)> {
+    let px = |v: f64| (v * scale).round().max(0.0) as usize;
+    let band = scene
+        .shapes
+        .iter()
+        .find(|shape| shape.fill == Fill::Surface)?;
+    let (start, end) = (px(band.x), px(band.x + band.w));
+    let mut cuts: Vec<(usize, usize)> = scene
+        .shapes
+        .iter()
+        .filter(|shape| {
+            shape.fill == Fill::Border
+                && shape.y >= band.y
+                && shape.x >= band.x
+                && shape.x < band.x + band.w
+        })
+        .map(|shape| (px(shape.x), px(shape.x + shape.w)))
+        .collect();
+    cuts.sort_unstable();
+    let mut spans = Vec::new();
+    let mut from = start;
+    for (cut_start, cut_end) in cuts {
+        if cut_start > from {
+            spans.push(from..cut_start.min(end));
+        }
+        from = from.max(cut_end);
+    }
+    if from < end {
+        spans.push(from..end);
+    }
+    Some((spans, px(band.y)))
+}
+
 /// # Safety
 /// `dc` is a live device context of `hwnd`, a window of this thread.
 unsafe fn render(
@@ -683,37 +741,27 @@ unsafe fn render(
             draw_polygon(memory, points, palette.mark, scale);
         }
         GdiFlush();
-        let band = scene
-            .shapes
-            .iter()
-            .find(|shape| shape.fill == Fill::Surface)
-            .map(|shape| {
-                let px = |v: f64| (v * scale).round() as usize;
-                (px(shape.x)..px(shape.x + shape.w - 1.0), px(shape.y))
-            });
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-        if palette.sidebar_alpha == 255 || band.is_none() {
-            for pixel in pixels.iter_mut() {
+        let stride = w as usize;
+        // Opaque everywhere but the band's surface under the Mica tint: its columns' borders stay opaque, as the page
+        // draws each `border-r` over the tinted background.
+        let tint = if palette.sidebar_alpha == 255 {
+            None
+        } else {
+            translucent_columns(&scene, scale)
+        };
+        for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+            for pixel in row.iter_mut() {
                 *pixel |= 0xff00_0000;
             }
-        } else if let Some((band_cols, top_row)) = band {
-            let stride = w as usize;
-            let start_col = band_cols.start.min(stride);
-            let end_col = band_cols.end.min(stride);
-            for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
-                if y < top_row || start_col >= end_col {
-                    for pixel in row.iter_mut() {
-                        *pixel |= 0xff00_0000;
-                    }
-                } else {
-                    for pixel in &mut row[..start_col] {
-                        *pixel |= 0xff00_0000;
-                    }
-                    for pixel in &mut row[start_col..end_col] {
+            if let Some((spans, top_row)) = &tint {
+                if y < *top_row {
+                    continue;
+                }
+                for span in spans {
+                    let (start, end) = (span.start.min(stride), span.end.min(stride));
+                    for pixel in &mut row[start..end] {
                         *pixel = premultiplied(*pixel, palette.sidebar_alpha);
-                    }
-                    for pixel in &mut row[end_col..] {
-                        *pixel |= 0xff00_0000;
                     }
                 }
             }
@@ -829,14 +877,67 @@ mod tests {
             None
         );
         let scene = layout(&g, 1400.0, 900.0, Some(9999.0));
-        assert_eq!(find(&scene.shapes, Fill::Surface)[0].w, g.sidebar_width.max);
+        // The rail and the list share one band: the rail's 40 DIP, then the list at its widest.
+        assert_eq!(g.rail_px, 40.0);
+        assert_eq!(
+            find(&scene.shapes, Fill::Surface)[0].w,
+            g.rail_px + g.sidebar_width.max
+        );
         assert_eq!(find(&scene.shapes, Fill::Surface)[0].y, 36.0);
         let lines = find(&scene.shapes, Fill::Border);
         assert_eq!((lines[0].x, lines[0].w, lines[0].y), (0.0, 1400.0, 35.0));
-        assert_eq!((lines[1].x, lines[1].y), (g.sidebar_width.max - 1.0, 36.0));
+        assert_eq!((lines[1].x, lines[1].y), (g.rail_px - 1.0, 36.0));
+        assert_eq!(
+            (lines[2].x, lines[2].y),
+            (g.rail_px + g.sidebar_width.max - 1.0, 36.0)
+        );
         assert_eq!(find(&scene.shapes, Fill::TitleBar)[0].w, 1400.0);
+        // window-before-paint.e2e.ts's window (1400 DIP, the list's 320): the main pane starts past the rail, at 360,
+        // the list's border its last pixel before it.
+        let e2e = layout(&g, 1400.0, 900.0, Some(320.0));
+        assert_eq!(find(&e2e.shapes, Fill::Surface)[0].w, g.rail_px + 320.0);
+        assert_eq!(
+            find(&e2e.shapes, Fill::Border)[2].x,
+            g.rail_px + 320.0 - 1.0
+        );
+        // An 800 DIP window with a saved 500: the list leaves the session its 320 beside the rail, as the page does.
+        let fitted = layout(&g, 800.0, 900.0, Some(500.0));
+        assert_eq!(g.session_min_px, 320.0);
+        assert_eq!(
+            find(&fitted.shapes, Fill::Surface)[0].w,
+            800.0 - g.session_min_px
+        );
+        // Narrower than rail, list minimum and session: the list keeps its minimum.
+        let floor = layout(&g, 500.0, 900.0, Some(500.0));
+        assert_eq!(
+            find(&floor.shapes, Fill::Surface)[0].w,
+            g.rail_px + g.sidebar_width.min
+        );
+        // A list left collapsed keeps the rail.
         let collapsed = layout(&g, 1400.0, 900.0, None);
-        assert!(find(&collapsed.shapes, Fill::Surface).is_empty());
+        assert_eq!(find(&collapsed.shapes, Fill::Surface)[0].w, g.rail_px);
+        assert_eq!(find(&collapsed.shapes, Fill::Border).len(), 2);
+    }
+
+    #[test]
+    fn the_mica_tint_leaves_each_columns_border_opaque() {
+        let g = geometry();
+        // window-before-paint.e2e.ts's window: the rail's border (x 39) and the list's (x 359) stay opaque, the
+        // surfaces either side of them take the tint, the title bar above the band none of it.
+        let scene = layout(&g, 1400.0, 900.0, Some(320.0));
+        assert_eq!(
+            translucent_columns(&scene, 1.0),
+            Some((vec![0..39, 40..359], 36))
+        );
+        // At 150 % the border columns are as GDI fills them: 39 DIP is 58.5 → 59, 40 is 60.
+        assert_eq!(
+            translucent_columns(&scene, 1.5),
+            Some((vec![0..59, 60..539], 54))
+        );
+        // A list left collapsed: the rail alone, its border opaque.
+        let collapsed = layout(&g, 1400.0, 900.0, None);
+        let rail_only: Vec<std::ops::Range<usize>> = std::iter::once(0..39).collect();
+        assert_eq!(translucent_columns(&collapsed, 1.0), Some((rail_only, 36)));
     }
 
     #[test]
@@ -844,14 +945,14 @@ mod tests {
         let g = geometry();
         let scene = layout(&g, 1400.0, 900.0, Some(280.0));
         let composer = find(&scene.shapes, Fill::Field)[0];
-        // A 1120-wide pane: the 40 px pad caps 3% of it, and the column is narrower than the region.
+        // A 1080-wide pane beside the rail and list: the 40 px pad caps 3% of it, and the column is narrower.
         assert_eq!(composer.w, g.column_reading_px);
-        let region = 1120.0 - g.scrollbar_px;
-        assert_eq!(composer.x, 280.0 + (region - g.column_reading_px) / 2.0);
+        let region = 1080.0 - g.scrollbar_px;
+        assert_eq!(composer.x, 320.0 + (region - g.column_reading_px) / 2.0);
         assert_eq!(composer.y + composer.h, 900.0 - g.composer_bottom_px);
         assert_eq!(composer.outline, Some(Fill::Border));
         // A narrow pane: the box fills the region inside the minimum pad.
-        let narrow = find(&layout(&g, 500.0, 600.0, None).shapes, Fill::Field)[0];
+        let narrow = find(&layout(&g, 540.0, 600.0, None).shapes, Fill::Field)[0];
         assert_eq!(narrow.w, 500.0 - g.scrollbar_px - 2.0 * g.column_pad_px.min);
     }
 
@@ -871,7 +972,7 @@ mod tests {
             .iter()
             .map(|&(_, y)| y)
             .fold(f64::NEG_INFINITY, f64::max);
-        let centre_x = 280.0 + 1120.0 / 2.0;
+        let centre_x = 320.0 + 1080.0 / 2.0;
         assert!(((min_x + max_x) / 2.0 - centre_x).abs() < 1e-9);
         let composer = find(&scene.shapes, Fill::Field)[0];
         let centre_y = (g.topbar_px + composer.y - g.composer_gap_px) / 2.0;

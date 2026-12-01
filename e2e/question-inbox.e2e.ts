@@ -1,10 +1,22 @@
 import * as path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { type Bot, type BotsRequest, type BotsState, ITEMS_V2_CHANGED, type Item } from "../src/shared/bots";
 import { captureTo } from "./harness";
 import { type Look, openLook } from "./responsive-audit";
 import { SURFACES } from "./responsive-surfaces";
+
+/**
+ * The Questions entry's unanswered count: the badge beside the rail's icon where the list docks (the icon itself holds
+ * no text), or a drawer cell's own count.
+ */
+function questionsCount(page: Page): Locator {
+	return page
+		.locator(
+			'[data-rail-badge="questions"]:visible, [data-sidebar-nav-row="questions"]:not([data-app-rail-item]):visible',
+		)
+		.first();
+}
 
 declare global {
 	interface Window {
@@ -158,12 +170,12 @@ for (const lang of ["en", "ko"] as const) {
 				return route.abort("internetdisconnected");
 			});
 			const badge = page.locator('[data-sidebar-nav-row="questions"]:visible');
-			await expect(badge).toContainText("5");
+			await expect(questionsCount(page)).toContainText("5");
 			await badge.click();
 			const alert = page.getByRole("alert").filter({ hasText: ko ? "불러오지 못했어요" : "Couldn't load this" });
 			const retry = alert.getByRole("button", { name: ko ? "다시 시도" : "Retry" });
 			await expect(retry).toBeVisible();
-			await expect(badge).toContainText("5");
+			await expect(questionsCount(page)).toContainText("5");
 			const firstFailures = failures;
 			expect(firstFailures).toBeGreaterThan(0);
 			const gate = Promise.withResolvers<void>();
@@ -291,7 +303,7 @@ for (const lang of ["en", "ko"] as const) {
 					if (views[i]?.width === width) await captureTo(shots, page, `${lang}-${width}-filled`);
 				}
 				const [desktop, phone] = pages as [Page, Page];
-				await expect(desktop.locator('[data-sidebar-nav-row="questions"]:visible')).toContainText("7");
+				await expect(questionsCount(desktop)).toContainText("7");
 				await desktop.locator("[data-sidebar-bots-open]:visible").click();
 				await desktop.locator('[data-bots-page-row="Maple"]').click();
 				const botNeeds = desktop.locator("[data-bot-needs-you]");

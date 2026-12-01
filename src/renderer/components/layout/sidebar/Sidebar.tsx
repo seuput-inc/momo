@@ -7,24 +7,17 @@ import {
 	BellOff,
 	type Bot,
 	CircleHelp,
-	Compass,
-	Download,
 	Folder,
 	FolderOpen,
 	FolderPlus,
 	GitFork,
-	Info,
-	Keyboard,
-	MessageSquareWarning,
 	MoreHorizontal,
-	PanelLeft,
 	PanelLeftClose,
 	Pin,
 	Plus,
 	RefreshCw,
 	Search,
 	Settings,
-	Sparkles,
 	Trash2,
 } from "lucide-react";
 import {
@@ -125,7 +118,6 @@ import { toggleSidebarSubagents, useSidebarSubagentsStore } from "../../../store
 import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tabs";
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
-import { startInstall, useInstallOffered } from "../../../web/install-ui";
 import { webRuntime } from "../../../web/runtime";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
@@ -168,6 +160,8 @@ import { useChosenWidths, useSideFit } from "../side-widths";
 // The docked panel's column and a split's divider travel with the list (sidebar-chunk.ts): never on a phone's first screen.
 export { DockedPanel } from "../DockedPanel";
 export { SplitDivider } from "../SplitDivider";
+// Customize sidebar's sheet, hosted by AppShell beside the list or drawer, so it outlives a switch between them.
+export { SidebarCustomizeHost } from "./sidebar-customize";
 
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
@@ -188,8 +182,13 @@ import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SidebarFolderMissingMark } from "./SidebarFolderMissingMark";
 import { SidebarFoldSummary } from "./SidebarFoldSummary";
 import { SidebarNav } from "./SidebarNav";
+
+// The rail beside the list is part of the list's chunk (sidebar-chunk.ts): never on a phone's first screen.
+export { SidebarRail } from "./SidebarRail";
+
+import { useListFocusHandoff } from "./list-focus-handoff";
 import { SidebarOptions } from "./SidebarOptions";
-import { PinMenu, type PinMenuState, pinMenuHandlers, SidebarPinsSheet } from "./SidebarPinsSheet";
+import { PinMenu, type PinMenuState, pinMenuHandlers } from "./SidebarPinsSheet";
 import { isProjectSectionFold, projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
 import { SidebarRenameField } from "./SidebarRenameField";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
@@ -209,8 +208,11 @@ import {
 	SessionRowLine,
 	targetFromOrigin,
 } from "./session-row-target";
+import { openSidebarCustomize } from "./sidebar-customize";
 import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey } from "./sidebar-family";
+import { useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
+import { SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /**
@@ -303,132 +305,75 @@ const RAIL_PIN_ROWS: Record<Exclude<FooterPin, "usage">, { icon: typeof Bot; ope
 	jobs: { icon: RAIL_PIN_ICONS.jobs, open: () => useUiStore.getState().openJobs() },
 };
 
-function useHelpItems(customizeSidebar: () => void): ContextMenuItem[] {
-	const t = useT();
-	const keymapOverrides = useUiStore(s => s.keymapOverrides);
-	const installOffered = useInstallOffered();
-	return [
-		...(installOffered
-			? [{ id: "help-install", label: t("web.install.menu"), icon: Download, onSelect: startInstall }]
-			: []),
-		{
-			id: "help-shortcuts",
-			label: t("help.shortcuts"),
-			icon: Keyboard,
-			shortcut: actionKbd("hotkeys", keymapOverrides),
-			onSelect: () => useUiStore.getState().openSettings("keyboard"),
-		},
-		{
-			id: "help-palette",
-			label: t("help.palette"),
-			icon: Search,
-			shortcut: actionKbd("palette", keymapOverrides),
-			onSelect: () => useUiStore.getState().openCommandPalette(),
-		},
-		{
-			id: "help-features",
-			label: t("help.features"),
-			icon: Compass,
-			separatorBefore: true,
-			onSelect: () => useUiStore.getState().openCapabilities(),
-		},
-		{
-			id: "help-whats-new",
-			label: t("help.whatsNew"),
-			icon: Sparkles,
-			onSelect: () => useUiStore.getState().openChangelog(),
-		},
-		{
-			id: "help-feedback",
-			label: t("help.feedback"),
-			icon: MessageSquareWarning,
-			separatorBefore: true,
-			onSelect: () => useUiStore.getState().openFeedback(),
-		},
-		{
-			id: "help-about",
-			label: t("help.about"),
-			icon: Info,
-			onSelect: () => useUiStore.getState().openSettings("updates"),
-		},
-		{
-			id: "help-customize-sidebar",
-			label: t("help.customizeSidebar"),
-			icon: PanelLeft,
-			separatorBefore: true,
-			onSelect: customizeSidebar,
-		},
-	];
-}
-
-/** Footer: the pinned shortcuts, then Settings with the help menu closing its row. The pages are the nav rows above. */
-function SidebarFooter() {
+/**
+ * Footer: the pinned shortcuts. Where the rail docks beside the list, Settings and Help are the rail's foot (Orca's
+ * account button); in a phone's drawer, which has no rail, Settings with the Help menu closes the footer's row.
+ */
+function SidebarFooter({ rail }: { rail: boolean }) {
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
-	// Null until the first open: the sheet mounts then and stays, so it can animate out.
-	const [pinsSheet, setPinsSheet] = useState<{ open: boolean } | null>(null);
 	const [pinMenu, setPinMenu] = useState<PinMenuState | null>(null);
-	const helpItems = useHelpItems(() => setPinsSheet({ open: true }));
+	const helpItems = useHelpItems();
 	const railPins = useSidebarPrefs(s => s.railPins);
 	const offeredPins = useOfferedFooterPins();
+	const pins = offeredPins.filter(pin => railPins.includes(pin));
 	const settingsHere = destination === "settings";
+	if (rail && pins.length === 0) return null;
 	return (
 		<nav
 			aria-label={t("sidebar.destinations")}
 			className="flex shrink-0 flex-col gap-px border-t border-(--sc-divider) p-2"
-			data-sidebar-destinations
+			data-sidebar-destinations={rail ? undefined : ""}
+			data-sidebar-footer
 		>
-			{offeredPins
-				.filter(pin => railPins.includes(pin))
-				.map(pin => {
-					if (pin === "usage") return <SidebarUsage key={pin} {...pinMenuHandlers(pin, setPinMenu)} />;
-					const { icon: Icon, open: openPin } = RAIL_PIN_ROWS[pin];
-					return (
-						<Button
-							{...pinMenuHandlers(pin, setPinMenu)}
-							className="omp-sidebar-destination w-full min-w-0 justify-start gap-2.5 px-2.5 text-(--sc-text-secondary)"
-							data-rail-pin={pin}
-							icon={<Icon />}
-							key={pin}
-							onClick={openPin}
-							variant="ghost"
-						>
-							<span className="min-w-0 flex-1 truncate text-left">{t(RAIL_PIN_LABEL_KEYS[pin])}</span>
-						</Button>
-					);
-				})}
-			{/* Help closes the Settings row: one footer, no orphaned icon underneath. */}
-			<div className="flex min-w-0 items-center gap-1">
-				<div className="flex min-w-0 flex-1">
+			{pins.map(pin => {
+				if (pin === "usage") return <SidebarUsage key={pin} {...pinMenuHandlers(pin, setPinMenu)} />;
+				const { icon: Icon, open: openPin } = RAIL_PIN_ROWS[pin];
+				return (
 					<Button
-						aria-current={settingsHere ? "page" : undefined}
-						className={cx(
-							"omp-sidebar-destination w-full min-w-0 justify-start gap-2.5 px-2.5",
-							settingsHere ? "bg-(--sc-selected) text-(--sc-text)" : "text-(--sc-text-secondary)",
-						)}
-						data-destination="settings"
-						icon={<Settings />}
-						onClick={() => useUiStore.getState().openSettings()}
+						{...pinMenuHandlers(pin, setPinMenu)}
+						className="omp-sidebar-destination w-full min-w-0 justify-start gap-2.5 px-2.5 text-(--sc-text-secondary)"
+						data-rail-pin={pin}
+						icon={<Icon />}
+						key={pin}
+						onClick={openPin}
 						variant="ghost"
 					>
-						<span className="min-w-0 flex-1 truncate text-left">{t("destination.settings")}</span>
-						<Kbd className="omp-sidebar-kbd" shortcut={actionKbd("settings", keymapOverrides)} />
+						<span className="min-w-0 flex-1 truncate text-left">{t(RAIL_PIN_LABEL_KEYS[pin])}</span>
 					</Button>
+				);
+			})}
+			{/* Help closes the Settings row: one footer, no orphaned icon underneath. */}
+			{!rail && (
+				<div className="flex min-w-0 items-center gap-1">
+					<div className="flex min-w-0 flex-1">
+						<Button
+							aria-current={settingsHere ? "page" : undefined}
+							className={cx(
+								"omp-sidebar-destination w-full min-w-0 justify-start gap-2.5 px-2.5",
+								settingsHere ? "bg-(--sc-selected) text-(--sc-text)" : "text-(--sc-text-secondary)",
+							)}
+							data-destination="settings"
+							icon={<Settings />}
+							onClick={() => useUiStore.getState().openSettings()}
+							variant="ghost"
+						>
+							<span className="min-w-0 flex-1 truncate text-left">{t("destination.settings")}</span>
+							<Kbd className="omp-sidebar-kbd" shortcut={actionKbd("settings", keymapOverrides)} />
+						</Button>
+					</div>
+					<MenuButton
+						align="end"
+						className="text-(--sc-text-secondary)"
+						icon={<CircleHelp />}
+						items={helpItems}
+						label={t("help.menu")}
+						variant="ghost"
+					/>
 				</div>
-				<MenuButton
-					align="end"
-					className="text-(--sc-text-secondary)"
-					icon={<CircleHelp />}
-					items={helpItems}
-					label={t("help.menu")}
-					variant="ghost"
-				/>
-			</div>
-			{pinMenu && (
-				<PinMenu menu={pinMenu} onClose={() => setPinMenu(null)} onCustomize={() => setPinsSheet({ open: true })} />
 			)}
-			{pinsSheet && <SidebarPinsSheet onClose={() => setPinsSheet({ open: false })} open={pinsSheet.open} />}
+			{pinMenu && <PinMenu menu={pinMenu} onClose={() => setPinMenu(null)} onCustomize={openSidebarCustomize} />}
 		</nav>
 	);
 }
@@ -444,14 +389,17 @@ function focusRovingItem(item: HTMLElement) {
 }
 
 /**
- * Sessions-first sidebar and the app's only session
- * navigator: one search, sessions grouped by project and then the Chats section
- * (oldest first, a new session at the bottom; status as icon + text; every open tab keeps a row),
- * and a footer with the three destinations plus help.
+ * Sessions-first sidebar and the app's only session navigator: the left side's second level, beside the rail
+ * (SidebarRail.tsx) where it docks: one search, sessions grouped by project and then the Chats section (oldest first, a
+ * new session at the bottom; status as icon + text; every open tab keeps a row), and a footer with the pinned shortcuts.
+ * In a drawer (`rail` false) it also holds the nav cells and Settings with Help, the rail's.
  */
-export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } = {}) {
+export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome?: boolean; rail?: boolean } = {}) {
 	const tabRpc = useTabRpc();
 	const t = useT();
+	// The focus across a switch between this list and the drawer's (list-focus-handoff.ts).
+	const listRoot = useRef<HTMLElement>(null);
+	useListFocusHandoff(listRoot);
 	const keymapOverrides = useUiStore(state => state.keymapOverrides);
 	// Hiding the Bots nav row from this device's sidebar hides the Bots section too (Settings › Bots shows it again):
 	// then a bot's chats list under its folder as any project's.
@@ -2978,6 +2926,8 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		<>
 			<aside
 				aria-label={t("sidebar.label")}
+				id={SESSION_LIST_ID}
+				ref={listRoot}
 				className="omp-session-sidebar relative flex h-full min-h-0 shrink-0 flex-col border-r border-(--sc-divider) bg-(--sc-surface-1)"
 				style={{ width: listShown }}
 			>
@@ -3045,7 +2995,8 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 							/>
 						)}
 					</div>
-					<SidebarNav />
+					{/* The pages are the rail's where it docks beside the list; a phone's drawer keeps them here. */}
+					{!rail && <SidebarNav />}
 				</div>
 
 				<div
@@ -3117,7 +3068,7 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 
 				<SidebarUpdateCard />
 				<StarterGuide projectOpened={codeSessions.length > 0} promptSent={listedSessions.length > 0} />
-				<SidebarFooter />
+				<SidebarFooter rail={rail} />
 				<div
 					aria-label={t("sidebar.resize")}
 					aria-orientation="vertical"

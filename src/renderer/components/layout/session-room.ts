@@ -4,10 +4,12 @@
  * (side-widths.ts) is not, nor is the divider and its limits (SplitDivider.tsx).
  */
 import { type CSSProperties, useSyncExternalStore } from "react";
+import { SESSION_MIN_PX } from "../../../shared/boot-shell-geometry";
 import type { SplitAxis, SplitNode } from "../../../shared/split-layout";
 
-/** What the sessions keep beside the sides (Orca's 320 px non-sidebar area), and what each pane of a split needs. */
-export const SESSION_MIN_WIDTH = 320;
+/** What the sessions keep beside the sides (Orca's 320 px non-sidebar area), and what each pane of a split needs; the
+ *  first paints read the same number (boot-shell-geometry.json `sessionMinPx`). */
+export const SESSION_MIN_WIDTH = SESSION_MIN_PX;
 
 /** The split's divider track between two panes (SplitWorkspace `splitGrid`). */
 export const DIVIDER_SIZE = 5;

@@ -196,6 +196,26 @@ describe("controls close enough to take each other's taps", () => {
 		);
 	});
 
+	it("gives each 28 px rail button the rail's whole 40 px across and a 36 px reach down its 10 px gaps", () => {
+		const sidebar = read("./sidebar.css");
+		const block = (selector: string) =>
+			sidebar.slice(sidebar.indexOf(`${selector} {`), sidebar.indexOf("}", sidebar.indexOf(`${selector} {`)));
+		const group = block(".omp-app-rail-group");
+		// No bound across: the 44 px reach, cut by the toolbar at the rail's edges (e2e/sidebar-nav-grid.e2e.ts hit-tests it).
+		expect(group).not.toMatch(/--hit-gap-x/);
+		const gapY = Number(/--hit-gap-y:\s*(\d+)px/.exec(group)?.[1]);
+		expect(28 + gapY).toBeGreaterThanOrEqual(36);
+		const rail = block(".omp-app-rail");
+		expect(rail).toMatch(/--omp-rail-w: 40px/);
+		// The rail's edge is drawn inside its width: a border on the rail would take the toolbar's, and so the reach's,
+		// last pixel. It is a border on a pseudo-element that takes no touches, which forced colours keep (a shadow they drop).
+		expect(rail).not.toMatch(/border(-right)?:/);
+		expect(rail).toMatch(/z-index: 1/);
+		const edge = block(".omp-app-rail::after");
+		expect(edge).toMatch(/border-right: var\(--sc-hairline\) solid var\(--sc-divider\)/);
+		expect(edge).toMatch(/pointer-events: none/);
+	});
+
 	it("bounds a segmented tab bar to its 2 px gap, which Tabs marks", () => {
 		expect(rule('html[data-input="touch"] [role="tablist"][data-segmented]')).toMatch(/--hit-gap-x:\s*2px/);
 		declares("../components/common/Tabs.tsx", "data-segmented={segmented || undefined}");

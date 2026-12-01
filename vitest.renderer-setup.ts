@@ -10,6 +10,22 @@ if (!("compatMode" in documentProto)) {
 	Object.defineProperty(documentProto, "compatMode", { configurable: true, get: () => "CSS1Compat" });
 }
 
+// linkedom's selector engine knows no `:focus-visible` and throws on it. Tooltip asks it of every control that takes
+// the focus, so a test that moves the focus (a roving toolbar's arrow keys) raised it as an unhandled error after its
+// test had passed, and the run failed. Here it is what a keyboard's focus is: the document's focused element (a test
+// that follows the focus defines `document.activeElement`).
+const elementProto = (() => {
+	let proto = Object.getPrototypeOf(parseHTML("<html></html>").document.createElement("div")) as object | null;
+	while (proto && !Object.hasOwn(proto, "matches")) proto = Object.getPrototypeOf(proto) as object | null;
+	return proto as { matches: (this: Element, selector: string) => boolean } | null;
+})();
+if (elementProto) {
+	const matches = elementProto.matches;
+	elementProto.matches = function (this: Element, selector: string) {
+		return selector === ":focus-visible" ? this.ownerDocument?.activeElement === this : matches.call(this, selector);
+	};
+}
+
 // linkedom's window has no viewport size, so a popover or tooltip that clamps itself to the window computed NaN and
 // React warned about a `left: NaN` style in every file that renders one. A test file installs its own window at its
 // top level, which runs before this hook; one that sets a size itself keeps it.

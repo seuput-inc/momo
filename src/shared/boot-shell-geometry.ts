@@ -10,6 +10,13 @@ import geometry from "./boot-shell-geometry.json" with { type: "json" };
 /** The docked sidebar's width range and its first-run width (Sidebar.tsx drags within it): Orca's 280 in 220–500. */
 export const SIDEBAR_WIDTH = geometry.sidebarWidth;
 
+/** The left rail beside the docked list (Orca's 40 px app rail): shown where the list docks, the list shown or not. */
+export const RAIL_PX = geometry.railPx;
+
+/** What the sessions keep beside the docked sides (layout/session-room.ts `SESSION_MIN_WIDTH`): the first paints fit
+ *  the list to it as the app does, the web shell in CSS and the Windows native frame in boot_paint.rs. */
+export const SESSION_MIN_PX = geometry.sessionMinPx;
+
 /** localStorage mirror of the `sidebarWidth` pref: prefs arrive over IPC, this is readable before the first paint. */
 export const SIDEBAR_WIDTH_STORAGE_KEY = "omp.sidebarWidth";
 

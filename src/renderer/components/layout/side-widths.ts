@@ -6,7 +6,8 @@
  * - Each side keeps the width the person chose (the `sidebarWidth` and `gui.panelWidth` prefs); a window resize never
  *   rewrites it, and the chosen width comes back when there is room again. What is drawn is fitted at render.
  * - The sessions keep `SESSION_MIN_WIDTH` (Orca's 320 px non-sidebar area). While both sides fit beside that, the
- *   sessions take every narrowing of the window. Past it the panel gives way first, down to its minimum, then the list,
+ *   sessions take every narrowing of the window. Past it the panel gives way first, down to its minimum (220 px, 280
+ *   under a finger), then the list,
  *   down to its own. Only when both are at their minimums do the sessions get less than 320 (Momo's 800 px window
  *   floor still leaves them 320 beside the 40 px rail and both minimums).
  * - A divider's limit says the same: the list may widen until the panel would be at its minimum, the panel until the
@@ -21,14 +22,14 @@
  */
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
-import { useDrawerMode } from "../../hooks/use-shell-mode";
+import { RAIL_PX, SIDEBAR_WIDTH } from "../../../shared/boot-shell-geometry";
+import { useDrawerMode, useShellInput } from "../../hooks/use-shell-mode";
 import { readSidebarWidth } from "../../lib/sidebar-width";
 import { useUiStore } from "../../stores/ui";
-import { initialPanelWidth, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "./panel-dock-width";
+import { initialPanelWidth, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH } from "./panel-dock-width";
 import { SESSION_MIN_WIDTH } from "./session-room";
 
-export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, SESSION_MIN_WIDTH };
+export { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_MIN_WIDTH_TOUCH, SESSION_MIN_WIDTH };
 
 export interface SideInput {
 	/** The window's width: the shell spans it. */
@@ -39,6 +40,8 @@ export interface SideInput {
 	list: number | null;
 	/** The panel's chosen width, or null while it is closed or a sheet. */
 	panel: number | null;
+	/** The panel's minimum: `PANEL_MIN_WIDTH`, or `PANEL_MIN_WIDTH_TOUCH` under a finger. */
+	panelMin?: number;
 }
 
 export interface SideFit {
@@ -52,6 +55,8 @@ export interface SideFit {
 	panelMax: number;
 	/** How wide an expanded viewer may take the panel (past `PANEL_MAX_WIDTH`, never past the sessions' room). */
 	expandMax: number;
+	/** The panel's minimum in this window (its divider's `aria-valuemin` and Home). */
+	panelMin: number;
 	/** What is left for the sessions between the sides as drawn (an expanded viewer aside). */
 	sessions: number;
 }
@@ -59,14 +64,14 @@ export interface SideFit {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 /** The sides as drawn in this window, and how far each divider may go (the rule above). */
-export function fitSides({ window, leftFixed = 0, list, panel }: SideInput): SideFit {
+export function fitSides({ window, leftFixed = 0, list, panel, panelMin = PANEL_MIN_WIDTH }: SideInput): SideFit {
 	const width = Number.isFinite(window) ? window : Number.POSITIVE_INFINITY;
 	const room = width - leftFixed - SESSION_MIN_WIDTH;
 	let shownList = list === null ? null : clamp(list, SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max);
-	let shownPanel = panel === null ? null : clamp(panel, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH);
+	let shownPanel = panel === null ? null : clamp(panel, panelMin, PANEL_MAX_WIDTH);
 	let overflow = (shownList ?? 0) + (shownPanel ?? 0) - room;
 	if (overflow > 0 && shownPanel !== null) {
-		const give = Math.min(overflow, shownPanel - PANEL_MIN_WIDTH);
+		const give = Math.min(overflow, shownPanel - panelMin);
 		shownPanel -= give;
 		overflow -= give;
 	}
@@ -75,9 +80,10 @@ export function fitSides({ window, leftFixed = 0, list, panel }: SideInput): Sid
 	return {
 		list: shownList,
 		panel: shownPanel,
-		listMax: clamp(room - (shownPanel === null ? 0 : PANEL_MIN_WIDTH), SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max),
-		panelMax: clamp(besideList, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
-		expandMax: Math.max(PANEL_MIN_WIDTH, besideList),
+		listMax: clamp(room - (shownPanel === null ? 0 : panelMin), SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max),
+		panelMax: clamp(besideList, panelMin, PANEL_MAX_WIDTH),
+		expandMax: Math.max(panelMin, besideList),
+		panelMin,
 		sessions: width - leftFixed - (shownList ?? 0) - (shownPanel ?? 0),
 	};
 }
@@ -135,11 +141,15 @@ export function useSideFit(own: { list?: number; panel?: number } = {}): SideFit
 	const chosen = useChosenWidths();
 	const listShown = useUiStore(s => s.sidebarVisible);
 	const drawer = useDrawerMode();
+	const touch = useShellInput() === "touch";
 	const listDocked = listShown && !drawer;
 	return fitSides({
 		window: windowWidth,
+		// The rail (layout/sidebar/SidebarRail.tsx) stands wherever the list docks, shown or hidden; a drawer has none.
+		leftFixed: drawer ? 0 : RAIL_PX,
 		list: listDocked ? (own.list ?? chosen.list) : null,
 		// The panel passing its own width is its column; the list counts the column while it stands, exit included.
 		panel: own.panel ?? (chosen.panelDocked ? (chosen.panel ?? initialPanelWidth()) : null),
+		panelMin: touch ? PANEL_MIN_WIDTH_TOUCH : PANEL_MIN_WIDTH,
 	});
 }

@@ -3,12 +3,15 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { bootShell } from "../../../scripts/boot-shell";
 import { keyboardInset } from "../lib/keyboard-inset";
 import {
 	isDrawerMode,
+	LIST_DRAWER_QUERY,
 	PHONE_QUERY,
+	sessionListInDrawer,
 	shellModeFor,
-	TABLET_DOCK_QUERY,
+	TABLET_DRAWER_QUERY,
 	TABLET_PORTRAIT_QUERY,
 	TOUCH_QUERY,
 } from "./shell-queries";
@@ -35,7 +38,7 @@ function stubViewport(width: number, height: number, coarse: boolean): void {
 		[PHONE_QUERY]: width < 600 || (height < 500 && width > height),
 		[TABLET_PORTRAIT_QUERY]: width < 1000,
 		[TOUCH_QUERY]: coarse,
-		[TABLET_DOCK_QUERY]: width >= 800,
+		[TABLET_DRAWER_QUERY]: width < 800 || (width < 860 && coarse),
 	};
 	Object.assign(window, {
 		matchMedia: (query: string) => ({
@@ -109,19 +112,77 @@ function DrawerProbe() {
 
 describe("the session list's second pane", () => {
 	it.each([
-		[393, 852, true],
-		[744, 1133, true],
-		[834, 1194, false],
-		[1194, 834, false],
-	])("%i×%i keeps the list in a drawer: %s", async (width, height, drawer) => {
+		[393, 852, true, true],
+		[744, 1133, true, true],
+		// A portrait iPad Pro 11 under a finger: rail, list 220, panel 280 and the session's 320 need 860 px.
+		[834, 1194, true, true],
+		[860, 1194, true, false],
+		// The same 834 px under a mouse docks it (the touch minimum is the finger's).
+		[834, 1194, false, false],
+		[800, 1000, false, false],
+		[799, 1000, false, true],
+		[1194, 834, true, false],
+	])("%i×%i (touch %s) keeps the list in a drawer: %s", async (width, height, coarse, drawer) => {
 		setPlatform("web");
-		stubViewport(width, height, true);
+		stubViewport(width, height, coarse);
 		const container = document.createElement("div");
 		document.body.appendChild(container);
 		const root = createRoot(container as unknown as Element);
 		await act(async () => root.render(<DrawerProbe />));
 		expect(container.querySelector("span")?.getAttribute("data-drawer")).toBe(String(drawer));
 		await act(async () => root.unmount());
+	});
+});
+
+/** A media query read as a browser reads it, for the few features the shell's queries use. */
+function evaluate(query: string, width: number, height: number, coarse: boolean): boolean {
+	return query.split(/,\s*/).some(part =>
+		part.split(/\s+and\s+/).every(term => {
+			const [feature, value] = term.replace(/[()]/g, "").split(/:\s*/);
+			const px = Number.parseFloat(value ?? "");
+			switch (feature) {
+				case "max-width":
+					return width <= px;
+				case "min-width":
+					return width >= px;
+				case "max-height":
+					return height <= px;
+				case "orientation":
+					return (value === "landscape") === width > height;
+				case "pointer":
+					return (value === "coarse") === coarse;
+				default:
+					throw new Error(`unread feature ${feature}`);
+			}
+		}),
+	);
+}
+
+describe("LIST_DRAWER_QUERY", () => {
+	it("is the boot shell's one query for the rule sessionListInDrawer asks query by query", () => {
+		for (const width of [320, 390, 599, 600, 744, 799, 800, 834, 859, 860, 999, 1000, 1024, 1366])
+			for (const height of [480, 499, 500, 834, 1194])
+				for (const coarse of [false, true]) {
+					const asked = sessionListInDrawer(query => evaluate(query, width, height, coarse));
+					expect(evaluate(LIST_DRAWER_QUERY, width, height, coarse), `${width}×${height} touch ${coarse}`).toBe(
+						asked,
+					);
+				}
+		// The review's looks: 834×1194 under a finger, a 390 phone and a 1024×480 landscape phone keep a drawer.
+		expect(evaluate(LIST_DRAWER_QUERY, 834, 1194, true)).toBe(true);
+		expect(evaluate(LIST_DRAWER_QUERY, 390, 844, true)).toBe(true);
+		expect(evaluate(LIST_DRAWER_QUERY, 1024, 480, true)).toBe(true);
+		expect(evaluate(LIST_DRAWER_QUERY, 1280, 800, false)).toBe(false);
+	});
+
+	it("is what the web boot shell hides its rail and list by, and its list fits beside the session's 320 px", () => {
+		const { style } = bootShell("web");
+		expect(style).toContain(
+			`@media ${LIST_DRAWER_QUERY}{.boot-shell .boot-sidebar,.boot-shell .boot-rail{display:none}}`,
+		);
+		// The list as the app fits it with the panel closed: 800 px with a saved 500 draws 440 beside the 40 px rail.
+		expect(style).toContain("min(var(--boot-sidebar-w,280px),500px,calc(100vw - 360px))");
+		expect(bootShell("desktop").style).toContain("calc(100vw - 360px)");
 	});
 });
 

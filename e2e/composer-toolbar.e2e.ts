@@ -48,7 +48,8 @@ async function launch(language: string, theme: string) {
 	return { app, page, root };
 }
 
-const toolbar = (page: Page) => page.getByRole("toolbar").first();
+/** The composer's own toolbar: the left rail is a toolbar too (layout/sidebar/SidebarRail.tsx), and comes first. */
+const toolbar = (page: Page) => page.locator(".omp-composer-toolbar[role='toolbar']").first();
 const runChip = (page: Page) => page.locator("[data-run-settings-trigger]").first();
 const field = (page: Page) => page.locator(".omp-composer-input").first();
 const slot = (page: Page, name: string) => page.locator(`[data-slot="${name}"]`).first();
@@ -162,7 +163,7 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(popover).toHaveCount(0);
 				const where = await page.evaluate(() => {
 					const active = document.activeElement;
-					return { inToolbar: !!active?.closest('[role="toolbar"]'), tag: active?.tagName };
+					return { inToolbar: !!active?.closest('.omp-composer-toolbar[role="toolbar"]'), tag: active?.tagName };
 				});
 				expect(where.inToolbar, `focus after Tab out: ${where.tag}`).toBe(true);
 				// Escape after the popover reopened returns to its anchor.

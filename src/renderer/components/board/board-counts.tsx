@@ -81,3 +81,25 @@ export function BoardNavCounts() {
 		</span>
 	);
 }
+
+/**
+ * The rail's All sessions badge (the left rail, `layout/sidebar/SidebarRail.tsx`): how many sessions need the person,
+ * as the attention badge, with both figures said to a screen reader through `id` (the button's `aria-describedby`).
+ */
+export function BoardRailCount({ id }: { id: string }) {
+	const t = useT();
+	const { needs, working } = useBoardCounts();
+	const words = needs === 0 && working === 0 ? "" : t("board.nav.counts", { needs, working });
+	return (
+		<>
+			<span className="sr-only" id={id}>
+				{words}
+			</span>
+			{needs > 0 && (
+				<Badge aria-hidden className="omp-app-rail-badge" data-rail-badge="board" size="xs" variant="attention">
+					{needs}
+				</Badge>
+			)}
+		</>
+	);
+}

@@ -44,7 +44,7 @@ import { focusNear, placeOf } from "./focus-place";
 import { IconButton } from "./IconButton";
 import { Kbd } from "./Kbd";
 import { SheetHandle } from "./Sheet";
-import { Tooltip } from "./Tooltip";
+import { Tooltip, type TooltipSide } from "./Tooltip";
 
 export interface ContextMenuItem {
 	/** Stable id for keyboard focus tracking. */
@@ -428,6 +428,10 @@ export interface MenuButtonProps {
 	/** The trigger and its sheet keep focus where it is (touch): see ContextMenu `keepFocus`. */
 	keepFocus?: boolean;
 	className?: string;
+	/** The trigger's tab stop, for a trigger in a roving group (the left rail's Help). */
+	tabIndex?: number;
+	/** Where an icon-only trigger's tooltip opens. */
+	tooltipSide?: TooltipSide;
 }
 
 /**
@@ -446,6 +450,8 @@ export function MenuButton({
 	disabled,
 	keepFocus = false,
 	className,
+	tabIndex,
+	tooltipSide,
 }: MenuButtonProps) {
 	const [anchor, setAnchor] = useState<(ContextMenuAnchor & { above: number }) | null>(null);
 	// A press on the trigger while open closes the menu (outside press); the
@@ -457,6 +463,7 @@ export function MenuButton({
 		"aria-haspopup": "menu" as const,
 		className,
 		disabled,
+		tabIndex,
 		onMouseDown: keepFocus ? (event: { preventDefault: () => void }) => event.preventDefault() : undefined,
 		onPointerDown: () => {
 			swallowClickRef.current = open;
@@ -473,7 +480,14 @@ export function MenuButton({
 	return (
 		<>
 			{children === undefined ? (
-				<IconButton {...triggerProps} icon={icon} label={label} size={size} variant={variant ?? "ghost"} />
+				<IconButton
+					{...triggerProps}
+					icon={icon}
+					label={label}
+					size={size}
+					tooltipSide={tooltipSide}
+					variant={variant ?? "ghost"}
+				/>
 			) : (
 				<Button {...triggerProps} aria-label={label} icon={icon} size={size} variant={variant ?? "secondary"}>
 					{children}

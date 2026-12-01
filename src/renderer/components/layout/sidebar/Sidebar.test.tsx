@@ -66,6 +66,7 @@ import type { WsConnectionState } from "../../../web/ws-transport";
 import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
 import { Sidebar } from "./Sidebar";
+import { resetSidebarCustomizeForTests, SidebarCustomizeHost } from "./sidebar-customize";
 
 // The list's chunk is here before a docked list's first frame, a split's divider with it (a split waits for it).
 beforeAll(async () => {
@@ -418,6 +419,8 @@ async function commitRenameInput(current: string, name: string): Promise<void> {
 }
 
 afterEach(async () => {
+	// Customize sidebar's sheet is one open state for the whole page (sidebar-customize.tsx): every test starts closed.
+	resetSidebarCustomizeForTests();
 	resetSessionListFeeds();
 	if (root) {
 		await act(async () => {
@@ -541,7 +544,13 @@ describe("Sidebar menus and pinned ordering", () => {
 		useBotsFeature.setState({ available: false });
 		installMockOmp(LIST);
 		seedStores();
-		await mount(<Sidebar />);
+		// AppShell hosts Customize sidebar's sheet beside the list (sidebar-customize.tsx).
+		await mount(
+			<>
+				<Sidebar />
+				<SidebarCustomizeHost />
+			</>,
+		);
 		const nav = container.querySelector("[data-sidebar-nav]");
 		const navRows = () =>
 			[...container.querySelectorAll("[data-sidebar-nav-row]")].map(row => row.getAttribute("data-sidebar-nav-row"));
@@ -670,7 +679,13 @@ describe("Sidebar menus and pinned ordering", () => {
 		const omp = installMockOmp(LIST);
 		seedStores();
 		useSidebarPrefs.setState({ hydrated: true });
-		await mount(<Sidebar />);
+		// AppShell hosts Customize sidebar's sheet beside the list (sidebar-customize.tsx).
+		await mount(
+			<>
+				<Sidebar />
+				<SidebarCustomizeHost />
+			</>,
+		);
 		const footer = container.querySelector("[data-sidebar-destinations]");
 		expect(document.body.querySelector("[data-sidebar-pins]")).toBeNull();
 

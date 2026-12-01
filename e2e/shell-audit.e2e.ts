@@ -156,7 +156,8 @@ for (const language of ["en", "ko"] as const)
 				);
 				await shoot("composer-long-draft");
 				await composer.fill("");
-				const toolbar = page.getByRole("toolbar").first();
+				// The composer's toolbar, not the left rail's (the first toolbar on the page).
+				const toolbar = page.locator(".omp-composer-toolbar[role='toolbar']").first();
 				const triggers = toolbar.locator("button[aria-haspopup], button[data-model-chip]");
 				const count = await triggers.count();
 				for (let i = 0; i < count; i++) {
