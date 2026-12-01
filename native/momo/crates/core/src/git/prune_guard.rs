@@ -148,6 +148,10 @@ mod tests {
             );
         };
         run(&["init", "-q", "-b", "main"]);
+        // git's own background maintenance after a commit (`maintenance run --auto`, whose `worktree-prune` task runs
+        // `git worktree prune`) would prune the entries made below before the guard locks them: it is not Momo's prune.
+        run(&["config", "maintenance.auto", "false"]);
+        run(&["config", "gc.auto", "0"]);
         run(&["commit", "-q", "--allow-empty", "-m", "base"]);
         let admin = repo.join(".git").join("worktrees");
         // The other system's worktree, which this git cannot resolve.
