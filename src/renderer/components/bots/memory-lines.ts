@@ -85,7 +85,45 @@ export function undoMemoryRow(current: string, row: BotMemoryRow, later: readonl
 	return text;
 }
 
+/**
+ * `later` with what an Undo just wrote (MEMORY.md `before` → `after`) as one more later row, the owner's, so the next
+ * Undo of the same review counts the lines it already put back or took out (each line comes back once).
+ */
+export function withUndone(later: readonly BotMemoryRow[], before: string, after: string): BotMemoryRow[] {
+	const was = before.split("\n");
+	const now = after.split("\n");
+	const more = (from: string[], than: string[]): string[] => {
+		const left = [...than];
+		return from.filter(line => {
+			const at = left.indexOf(line);
+			if (at < 0) return true;
+			left.splice(at, 1);
+			return false;
+		});
+	};
+	return [...later, { at: 0, by: { kind: "owner" }, added: more(now, was), removed: more(was, now) }];
+}
+
 // ---- an upkeep an older version ran: its copy of MEMORY.md and its change list in memory/history/ ----
+
+/**
+ * What the review shows of such an upkeep: its change list and its copy against MEMORY.md now. That difference holds
+ * the owner's edits since as well as the upkeep's, and nothing tells them apart, so it is shown and never undone.
+ */
+export function legacyRun(
+	copy: string,
+	current: string,
+	changeList: string,
+): { lines: string[]; changes: MemoryLineChange[]; undoable: false } {
+	return {
+		lines: changeList
+			.split("\n")
+			.map(line => line.trim())
+			.filter(Boolean),
+		changes: legacyLineChanges(copy, current),
+		undoable: false,
+	};
+}
 
 /** The newest such upkeep in `history` (the `.md` files of `memory/history/`): its copy and its change list. */
 export function legacyTidy(history: readonly string[]): { stamp: string; copy: string; changes: string } | null {

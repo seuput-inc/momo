@@ -85,12 +85,13 @@ import { botChatHome } from "./bot-view";
 import { showBotItem } from "./items/item-place";
 import {
 	lastTidy,
-	legacyLineChanges,
+	legacyRun,
 	legacyTidy,
 	type MemoryLineChange,
 	rowLineChanges,
 	undoMemoryLine,
 	undoMemoryRow,
+	withUndone,
 } from "./memory-lines";
 import { useBotFacts } from "./use-bot-facts";
 
@@ -771,13 +772,8 @@ function TidyUp({ bot }: { bot: Bot }) {
 			if (live)
 				setRun({
 					stamp: legacy.stamp,
-					lines: changes.content
-						.split("\n")
-						.map(line => line.trim())
-						.filter(Boolean),
-					changes: copy.exists ? legacyLineChanges(copy.content, read.content) : [],
+					...legacyRun(copy.exists ? copy.content : read.content, read.content, changes.content),
 					later: [],
-					undoable: copy.exists,
 				});
 		};
 		load().catch(() => {});
@@ -803,7 +799,9 @@ function TidyUp({ bot }: { bot: Bot }) {
 	const undoLine = async (change: MemoryLineChange) => {
 		if (!memory || !run) return;
 		try {
-			await write(undoMemoryLine(memory.content, change, run.row, run.later));
+			const next = undoMemoryLine(memory.content, change, run.row, run.later);
+			// What this Undo wrote counts for the next one: a line comes back once.
+			if (await write(next)) setRun({ ...run, later: withUndone(run.later, memory.content, next) });
 		} catch (error) {
 			toastError({ title: t("bots.tidy.undoFailed"), error });
 		}
@@ -815,7 +813,10 @@ function TidyUp({ bot }: { bot: Bot }) {
 			const next = run.row
 				? undoMemoryRow(memory.content, run.row, run.later)
 				: run.changes.reduce((text, change) => undoMemoryLine(text, change), memory.content);
-			if (await write(next)) setUndone(true);
+			if (await write(next)) {
+				setUndone(true);
+				setRun({ ...run, later: withUndone(run.later, memory.content, next) });
+			}
 		} catch (error) {
 			toastError({ title: t("bots.tidy.undoFailed"), error });
 		}

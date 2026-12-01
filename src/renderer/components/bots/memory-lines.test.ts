@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { BotMemoryRow } from "../../../shared/bots";
-import { lastTidy, legacyLineChanges, legacyTidy, rowLineChanges, undoMemoryLine, undoMemoryRow } from "./memory-lines";
+import {
+	lastTidy,
+	legacyLineChanges,
+	legacyRun,
+	legacyTidy,
+	rowLineChanges,
+	undoMemoryLine,
+	undoMemoryRow,
+	withUndone,
+} from "./memory-lines";
 
 const before = "# Memory\n- likes tea\n- repo is o/r\n- standup at 9\n";
 const after = "# Memory\n- likes tea\n";
@@ -77,5 +86,28 @@ describe("an upkeep an older version recorded as files", () => {
 			{ kind: "removed", line: "- repo is o/r", after: "- likes tea" },
 			{ kind: "removed", line: "- standup at 9", after: "- repo is o/r" },
 		]);
+	});
+});
+
+describe("Undo in one review (re-review B5)", () => {
+	it("counts an Undo it just wrote, so a line is never put back twice", () => {
+		const [repo] = rowLineChanges(row);
+		if (!repo) throw new Error("no change");
+		const one = undoMemoryLine(after, repo, row, []);
+		expect(one).toBe("# Memory\n- likes tea\n- repo is o/r\n");
+		const later = withUndone([], after, one);
+		// The same line's Undo again, then the whole Undo: each line is back once.
+		expect(undoMemoryLine(one, repo, row, later)).toBe(one);
+		expect(undoMemoryRow(one, row, later)).toBe(before);
+		expect(undoMemoryRow(before, row, withUndone(later, one, before))).toBe(before);
+	});
+});
+
+describe("an older version's upkeep after an upgrade (re-review B4)", () => {
+	it("is shown but cannot be undone: its copy against MEMORY.md now cannot tell the upkeep from the owner's later lines", () => {
+		const run = legacyRun("- a\n- old\n", "- a\n- the owner's new line\n", "- Archived: - old\n");
+		expect(run.lines).toEqual(["- Archived: - old"]);
+		expect(run.changes).toContainEqual({ kind: "added", line: "- the owner's new line" });
+		expect(run.undoable).toBe(false);
 	});
 });
