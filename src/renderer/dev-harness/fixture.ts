@@ -765,6 +765,8 @@ const PROJECT_FILES = [
 	"docs/images/board.png",
 	"scripts/build-memory.ts",
 	"scripts/parity.ts",
+	// The notebook unit 5's captures edit and run (e2e/notebook-exec-captures.e2e.ts).
+	"docs/analysis.ipynb",
 ];
 
 function nestFiles(paths: string[]): FileTreeNode[] {
@@ -808,6 +810,8 @@ export const FILE_CONTENTS: Record<string, string> = {
 	// A Ghostty config Settings › Appearance › Terminal finds and imports (unit 12; terminal-settings-captures.e2e.ts).
 	"~/.config/ghostty/config":
 		"# Ghostty\nfont-family = JetBrains Mono\nfont-size = 15\ntheme = tokyonight # dark\nbackground = #1a1b26\nforeground = #c0caf5\npalette = 0=#15161e\npalette = 1=#f7768e\npalette = 2=#9ece6a\npalette = 3=#e0af68\npalette = 4=#7aa2f7\npalette = 5=#bb9af7\npalette = 6=#7dcfff\npalette = 7=#a9b1d6\ncursor-style = bar\nkeybind = ctrl+a=select_all\n",
+	"docs/analysis.ipynb":
+		'{\n "cells": [\n  {\n   "cell_type": "markdown",\n   "metadata": {},\n   "source": [\n    "# Weekly numbers\\n",\n    "Sessions and tokens per day."\n   ]\n  },\n  {\n   "cell_type": "code",\n   "execution_count": null,\n   "metadata": {},\n   "outputs": [],\n   "source": [\n    "sessions = [12, 18, 9, 22, 15]\\n",\n    "sum(sessions)"\n   ]\n  },\n  {\n   "cell_type": "code",\n   "execution_count": null,\n   "metadata": {},\n   "outputs": [],\n   "source": [\n    "from IPython.display import HTML\\n",\n    "HTML(\'<table><tr><th>day</th><th>sessions</th></tr><tr><td>Mon</td><td>12</td></tr></table>\')"\n   ]\n  }\n ],\n "metadata": {\n  "kernelspec": {\n   "display_name": "Python 3",\n   "language": "python",\n   "name": "python3"\n  },\n  "language_info": {\n   "name": "python"\n  }\n },\n "nbformat": 4,\n "nbformat_minor": 5\n}\n',
 };
 
 /** The first screen of the harness terminal. */

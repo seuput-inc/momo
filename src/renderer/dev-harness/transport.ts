@@ -69,6 +69,7 @@ import {
 import type { LaunchProfile } from "../../shared/launch-profile";
 import { MAIL_ACCOUNTS_COMMAND } from "../../shared/mail-accounts";
 import { MOBILE_WEB_COMMAND, MOBILE_WEB_GET_STATE, WEB_BLOCKS_LIST, WEB_DEVICES_LIST } from "../../shared/mobile-web";
+import type { NotebookFrame, NotebookOperation, NotebookResult } from "../../shared/notebook-types";
 import type { OmpTransport } from "../../shared/omp-api";
 import {
 	emptyOrchestrationConfig,
@@ -1445,6 +1446,9 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return [];
 			case "terminal:request":
 				return terminalRequest(args[1] as TerminalOperation);
+			// A kernel that answers each cell at once (unit 5's captures): its first frames, then the run's end.
+			case "notebook:request":
+				return notebookRequest(args[1] as NotebookOperation);
 			default:
 				if (EMPTY_LISTS.includes(channel)) return [];
 				note(channel);
@@ -1491,6 +1495,46 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return { frame, dialogs };
 			}
 			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+	};
+	// One harness kernel: an execute queues its frames (a cell's first line printed, its last value as the result)
+	// for the next poll; HTML in the cell comes back as HTML, as IPython's display would give it.
+	const notebookFrames: NotebookFrame[] = [];
+	let notebookSeen = 0;
+	const notebookRequest = async (operation: NotebookOperation): Promise<NotebookResult> => {
+		const python = "/usr/local/bin/python3";
+		switch (operation.action) {
+			case "start":
+				notebookFrames.length = 0;
+				notebookSeen = 0;
+				return { ok: true, id: "nb-000000000000000000000001", python };
+			case "execute": {
+				const html = /HTML\('(.*)'\)/s.exec(operation.code)?.[1];
+				const run = operation.run;
+				notebookFrames.push(
+					html
+						? {
+								type: "display_data",
+								run,
+								content: { data: { "text/html": html, "text/plain": "<HTML>" }, metadata: {} },
+							}
+						: {
+								type: "execute_result",
+								run,
+								content: { data: { "text/plain": "76" }, metadata: {}, execution_count: run },
+							},
+					{ type: "done", run, status: "ok", execution_count: run },
+				);
+				return { ok: true };
+			}
+			case "poll": {
+				if (notebookFrames.length === notebookSeen) await new Promise(resolve => setTimeout(resolve, 200));
+				const frames = notebookFrames.slice(operation.after);
+				notebookSeen = notebookFrames.length;
+				return { ok: true, state: "ready", python, frames, next: notebookFrames.length, lost: false };
+			}
+			default:
+				return { ok: true };
 		}
 	};
 	let terminalSent = false;
