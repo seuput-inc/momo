@@ -439,6 +439,12 @@ pub fn app_server_approval_response_frame(
         }
         _ => match decision {
             ApprovalDecision::AllowOnce => json!({ "decision": "accept" }),
+            // Codex lists the decisions it offers; where it lists no session approval (Windows
+            // 0.172.0), the person's "for this session" is given as this one action only, never
+            // wider. A decline is sent even when unlisted: Codex accepts it (measured on Windows).
+            ApprovalDecision::AllowSession if !offers(params, "acceptForSession") => {
+                json!({ "decision": "accept" })
+            }
             ApprovalDecision::AllowSession => json!({ "decision": "acceptForSession" }),
             ApprovalDecision::Deny { .. } => json!({ "decision": "decline" }),
         },
@@ -448,6 +454,14 @@ pub fn app_server_approval_response_frame(
         "id": request_id,
         "result": result,
     })
+}
+
+/// Whether a request's `availableDecisions` offers `decision` (a request without the list offers
+/// every decision of its method).
+fn offers(params: &Value, decision: &str) -> bool {
+    params["availableDecisions"]
+        .as_array()
+        .is_none_or(|offered| offered.iter().any(|d| d.as_str() == Some(decision)))
 }
 
 /// The permissions a `item/permissions/requestApproval` asked for, granted as asked (its
@@ -2450,6 +2464,20 @@ mod tests {
             )["result"],
             json!({ "decision": "acceptForSession" })
         );
+        // Windows 0.172.0 offers no session approval and lists no decline.
+        let windows_offer = json!({ "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["pwd"]}}, "cancel"] });
+        assert_eq!(
+            frame(
+                CodexServerRequest::CommandApproval,
+                windows_offer.clone(),
+                &ApprovalDecision::AllowSession
+            )["result"],
+            json!({ "decision": "accept" })
+        );
+        assert_eq!(
+            frame(CodexServerRequest::CommandApproval, windows_offer, &deny)["result"],
+            json!({ "decision": "decline" })
+        );
         let asked =
             json!({ "permissions": { "network": { "enabled": true }, "fileSystem": null } });
         assert_eq!(
@@ -3297,7 +3325,11 @@ mod tests {
 
     fn loopback_home(port: u16) -> LoopbackHome {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = plain_path(dir.path().canonicalize().unwrap());
+        // Codex's workspace-write also writes under TMPDIR: keep it apart from the folder the
+        // effect test writes "outside" the project.
+        let tmp = root.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
         let codex_home = root.join("cfg");
         let project = root.join("project");
         std::fs::create_dir_all(&codex_home).unwrap();
@@ -3309,7 +3341,9 @@ mod tests {
             ("CODEX_HOME", codex_home.clone()),
             ("XDG_CONFIG_HOME", root.join("xdg-config")),
             ("XDG_CACHE_HOME", root.join("xdg-cache")),
-            ("TMPDIR", root.clone()),
+            ("TMPDIR", tmp.clone()),
+            ("TEMP", tmp.clone()),
+            ("TMP", tmp.clone()),
         ] {
             env.insert(key.to_owned(), value.to_string_lossy().into_owned());
         }
@@ -3334,6 +3368,16 @@ mod tests {
             env,
             codex_home,
             project,
+        }
+    }
+
+    /// A Windows verbatim path (`\\?\C:\…`, what `canonicalize` returns) as a plain one: shells
+    /// and Codex take the plain form.
+    fn plain_path(path: PathBuf) -> PathBuf {
+        let text = path.to_string_lossy();
+        match text.strip_prefix(r"\\?\") {
+            Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+            _ => path,
         }
     }
 
@@ -3383,7 +3427,7 @@ mod tests {
     /// The parser of the installed CLI accepts the argv of every `exec` mode on the first turn
     /// and on resume, and the thread runs under the mode asked for, also when the resumed thread
     /// last ran in FullAccess.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex CLI against a loopback model"]
     async fn real_codex_accepts_every_exec_mode_on_first_turn_and_resume() {
         let codex = installed_codex();
@@ -3404,8 +3448,6 @@ mod tests {
             let mut child = std::process::Command::new(&built.program)
                 .args(&built.args)
                 .current_dir(&home.project)
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .envs(&home.env)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -3429,8 +3471,15 @@ mod tests {
                 built.args,
             )
         };
+        // Codex 0.172.0 on Windows without its Windows sandbox set up runs workspace-write as
+        // read-only (the start check refuses AutoApprove there; the argv itself still parses).
+        let workspace = if cfg!(windows) {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
         for (mode, policy) in [
-            (ApprovalMode::AutoApprove, ("never", "workspace-write")),
+            (ApprovalMode::AutoApprove, ("never", workspace)),
             (ApprovalMode::ReadOnly, ("never", "read-only")),
             (ApprovalMode::FullAccess, ("never", "danger-full-access")),
         ] {
@@ -3512,7 +3561,7 @@ mod tests {
     /// Ask on the installed CLI's `app-server`: the thread opens and cold-resumes under
     /// on-request with the person as reviewer, a declined escalation does not run, an approved
     /// one runs.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex app-server against a loopback model"]
     async fn real_codex_app_server_ask_round_trip_against_a_loopback_model() {
         let codex = installed_codex();
@@ -3565,9 +3614,14 @@ mod tests {
         let (asked, _) = ask_turn(&adapter, &resumed, &mut events, "fixture", None).await;
         assert_eq!(asked, 1);
         let (policy, sandbox) = recorded_policy(&home.codex_home, &handle.native_id);
+        let workspace = if cfg!(windows) {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
         assert_eq!(
             (policy.as_str(), sandbox.as_str()),
-            ("on-request", "workspace-write")
+            ("on-request", workspace)
         );
         adapter.stop(&mut resumed).await.unwrap();
 
@@ -3588,7 +3642,7 @@ mod tests {
     /// the cold resume of a thread that last ran in FullAccess. Ask also asks for the outside
     /// write with escalation and is answered both ways. AutoApprove is refused at start where
     /// Codex runs `workspace-write` narrower (Windows without Codex's sandbox).
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex CLI against a loopback model"]
     async fn real_codex_modes_by_effect_on_start_and_resume() {
         let codex = installed_codex();
@@ -3740,7 +3794,7 @@ mod tests {
 
     /// Two short real Ask turns with the person's own Codex sign-in: Codex asks to create a
     /// folder outside the workspace; declined it is not created, approved it is (then removed).
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "makes real model calls with the installed codex CLI's own sign-in"]
     async fn real_codex_ask_turn_through_the_adapter() {
         let codex = installed_codex();
