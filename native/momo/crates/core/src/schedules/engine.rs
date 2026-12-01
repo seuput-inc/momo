@@ -2159,6 +2159,9 @@ impl Engine {
             match self.active.get(&id) {
                 // Its charge is still being asked: this start is the one waiting.
                 Some(Active { run: None, .. }) => continue,
+                // A wait's deadline while a test run of it goes: the deadline's own start comes once that run ended,
+                // never skipped (a skip would leave the wait armed with no start to come).
+                Some(_) if self.deadline(at).is_some() => continue,
                 Some(_) => {
                     changed = true;
                     self.skipped(

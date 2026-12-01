@@ -2150,3 +2150,24 @@ fn a_slack_event_over_the_socket_asks_once_across_a_relaunch_and_the_signed_path
     assert_eq!(play.hook(&id, &slack_call("shh", at_s, ask)), "duplicate");
     assert_eq!(play.launches.len(), 1);
 }
+
+#[test]
+fn a_waits_deadline_during_a_test_run_comes_once_that_run_ended() {
+    let mut play = Play::new(0);
+    let id = play.engine.create(&wait(HOUR), None, 0).unwrap();
+    play.settle();
+    play.now = HOUR - 60_000;
+    assert!(
+        play.run(serde_json::json!({"action": "runNow", "id": id}))
+            .is_ok()
+    );
+    assert_eq!(play.launches.len(), 1);
+    play.next_tick = HOUR;
+    play.step(&serde_json::json!({"op": "advance", "ms": 2 * 60_000}), &[]);
+    assert_eq!(play.launches.len(), 1, "held while the test run goes");
+    assert!(play.runs().iter().all(|run| run["status"] != "skipped"));
+    play.end_last(Some(0), None);
+    play.step(&serde_json::json!({"op": "advance", "ms": TICK_MS}), &[]);
+    assert_eq!(play.launches.len(), 2);
+    assert_eq!(play.runs()[0]["outcome"], "deadline_expired");
+}
