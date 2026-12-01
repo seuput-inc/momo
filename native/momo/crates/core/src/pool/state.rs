@@ -584,6 +584,13 @@ impl Pool {
         {
             payload.insert("backend".into(), value);
         }
+        // A closed tab's reopen hands it back (`tabs.spawn`): an Antigravity tab with no conversation id yet has
+        // only this handle to reach its pending journal.
+        if let Some(handle) = &entry.resume_handle
+            && let Ok(value) = serde_json::to_value(handle)
+        {
+            payload.insert("resumeHandle".into(), value);
+        }
         if let Some(title) = &entry.title {
             payload.insert(
                 "title".into(),

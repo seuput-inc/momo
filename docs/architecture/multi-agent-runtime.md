@@ -97,6 +97,7 @@ Once active branches `#12` (`sidecar/lane`, `memory`, `pool`, `procs`), `#11` (`
    - Pump `AgentSession::take_events()` on the lane loop: emit normalized `agent.event` frames to `sidecar::tap` subscribers, remote link encoders, and the IPC bridge, while translating `OmpAdapter` outbound frames through `omp_contract::translate_omp_frame` so legacy renderer consumers keep working during cutover.
 2. **`pool` & Session Lifecycle (`crates/core/src/pool/*`, `src/main/sidecar-pool.ts`, `src/main/sidecar-factory.ts`)**
    - Replace OMP-only `resume_session_path: Option<String>` in tab state and persistence with `ResumeHandle { backend, native_id, cwd, checkpoint_cursor, metadata }`.
+   - The tab status (`IpcTabInfo.resumeHandle`) carries the handle the core holds; a closed tab's entry keeps it with `backend`, and Reopen Closed Tab passes both back through `tabs.spawn` → `acquire` like a layout restore, so a non-OMP session (an Antigravity tab known only by its `momo-pending-<hex>` journal id included) reopens on its own backend, never on omp.
    - Generalize session ownership claims (`pool::claims`) so non-file-backed handles (`claude:<uuid>`, `codex:<thread_id>`, `direct:<journal_id>`) participate in the same single-owner fence as OMP JSONL files.
    - Map `SessionLifecycleState` cleanly to the UI's existing `SidecarStatus` surface via `omp_contract::map_sidecar_status` (and its inverse) so the renderer experiences zero regressions while migrating.
 3. **Bots (`crates/core/src/agentctl/journal/bots.rs`, `service/work/bots.rs`, `src/main/bots.ts`)**

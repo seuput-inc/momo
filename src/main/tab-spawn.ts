@@ -230,6 +230,9 @@ export async function spawnTabForWindow(
 		task || opener ? { task, opener } : undefined,
 		undefined,
 		payload?.backend,
+		payload?.backend && payload.resumeHandle && typeof payload.resumeHandle === "object"
+			? payload.resumeHandle
+			: undefined,
 	)
 		? neutral
 			? { tabId, cwd }

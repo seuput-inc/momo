@@ -112,6 +112,8 @@ export interface SessionTab {
 	kind: SessionKind;
 	/** Execution backend bound to this tab; absent defaults to stock OMP. */
 	backend?: IpcAgentBackendId;
+	/** The core's resume handle for this tab's session (`IpcTabInfo.resumeHandle`): Reopen Closed Tab hands it back. */
+	resumeHandle?: unknown;
 	/** Untargeted startup tab that may be replaced while still truly empty. */
 	placeholder?: boolean;
 	/** A new session with no run yet (`IpcTabInfo.unstarted`): it has no sidebar row until its first run. */
@@ -362,6 +364,8 @@ function projectSessionTab(
 			: previous?.backend !== undefined
 				? { backend: previous.backend }
 				: {}),
+		// The core sends the handle it holds on every snapshot; a backend switch drops it there, so none is kept here.
+		resumeHandle: info.resumeHandle,
 		placeholder: info.placeholder ?? previous?.placeholder,
 		unstarted: info.unstarted === true,
 		worktree: info.worktree ?? previous?.worktree,
@@ -634,6 +638,9 @@ export interface ClosedTab {
 	sessionPath: string;
 	cwd: string;
 	kind: SessionKind;
+	/** The backend and resume handle it ran on: a non-OMP session reopens on its own conversation (or Antigravity journal). */
+	backend?: IpcAgentBackendId;
+	resumeHandle?: unknown;
 	device?: string;
 	title?: string;
 	index?: number;
@@ -691,6 +698,9 @@ export interface TabsStore {
 		placeholder?: boolean;
 		/** The session's folder is gone and disk care saved it: restore that worktree, then open the session there. */
 		restoreSaved?: boolean;
+		/** Reopen Closed Tab: the backend and resume handle the closed tab ran on (`ClosedTab`). */
+		backend?: IpcAgentBackendId;
+		resumeHandle?: unknown;
 	}) => Promise<string | null>;
 	/**
 	 * Focus this tab (the pick rules live in `viewAfterPick`): a pane of the
@@ -1024,6 +1034,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 									...(args?.work ? { defaultWorkspace: true } : {}),
 									...(args?.placeholder ? { placeholder: true } : {}),
 									...(args?.restoreSaved ? { restoreSaved: true } : {}),
+									// Main resumes on the handle only with its backend (`spawnTabForWindow`).
+									backend: args?.backend,
+									resumeHandle: args?.resumeHandle,
 									worktree: args?.worktree,
 									...(device === undefined ? {} : { device }),
 								});
@@ -1342,6 +1355,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 								sessionPath: target.sessionPath,
 								cwd: target.cwd,
 								kind: target.kind,
+								backend: target.backend,
+								resumeHandle: target.resumeHandle,
 								...(target.device === undefined ? {} : { device: target.device }),
 								...(target.title ? { title: target.title } : {}),
 								index: idx,
@@ -1485,12 +1500,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			toast({ variant: "info", message: translate("tabs.reopenNone") });
 			return null;
 		}
-		const tabId = await get().openTab({
-			cwd: entry.cwd || undefined,
-			sessionPath: entry.sessionPath,
-			kind: entry.kind,
-			...(entry.device === undefined ? {} : { device: entry.device }),
-		});
+		// Its session, kind, device, backend and resume handle, as it ran.
+		const tabId = await get().openTab({ ...entry, cwd: entry.cwd || undefined });
 		if (tabId === null) return null;
 		set(current => ({ closedTabs: current.closedTabs.filter(item => item.sessionPath !== entry.sessionPath) }));
 		// Back where it stood when it closed (Orca's `insertTabAtRecentlyClosedPosition`,

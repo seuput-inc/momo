@@ -1145,6 +1145,80 @@ describe("tabs store close", () => {
 		expect(omp.tabs.reorder).toHaveBeenLastCalledWith(["t0", "t8", "t9"]);
 	});
 
+	it("reopens a closed tab on the backend and resume handle it ran on, an Antigravity journal id included", async () => {
+		const agy = { kind: "provider_cli", provider: "antigravity" } as const;
+		const claude = { kind: "provider_cli", provider: "claude_code" } as const;
+		const codex = { kind: "provider_cli", provider: "codex" } as const;
+		const cases = [
+			// A first message agy refused (or Stop before init): the turn end gave the tab only its Momo journal id.
+			{
+				sessionPath: "momo-pending-0a1b",
+				backend: agy,
+				resumeHandle: { backend: agy, nativeId: "momo-pending-0a1b", cwd: "/beta" },
+			},
+			{
+				sessionPath: "conv-agy-7",
+				backend: agy,
+				resumeHandle: { backend: agy, nativeId: "conv-agy-7", cwd: "/beta" },
+			},
+			{
+				sessionPath: "claude-sess-3",
+				backend: claude,
+				resumeHandle: { backend: claude, nativeId: "claude-sess-3", cwd: "/beta" },
+			},
+			{
+				sessionPath: "thread-99",
+				backend: codex,
+				resumeHandle: { backend: codex, nativeId: "thread-99", cwd: "/beta", checkpointCursor: "4" },
+			},
+			// Stock OMP: its session file is all it needs.
+			{ sessionPath: "/s/omp.jsonl" },
+		];
+		for (const [at, { sessionPath, backend, resumeHandle }] of cases.entries()) {
+			seedTabs("t0");
+			useTabsStore.setState({ closedTabs: [] });
+			// A closed id stays closed for this window: each case is its own tab.
+			const closing = `c${at}`;
+			useTabsStore.getState().applyTabStatus({
+				kind: "agent",
+				tabId: closing,
+				cwd: "/beta",
+				status: "ready",
+				sessionPath,
+				...(backend ? { backend } : {}),
+				...(resumeHandle ? { resumeHandle } : {}),
+			});
+			await useTabsStore.getState().closeTab(closing);
+			const tabId = `r${at}`;
+			omp.tabs.spawn.mockResolvedValue({ tabId, cwd: "/beta" });
+			expect(await useTabsStore.getState().reopenClosedTab()).toBe(tabId);
+			expect(omp.tabs.spawn).toHaveBeenLastCalledWith({
+				cwd: "/beta",
+				sessionPath,
+				kind: "agent",
+				...(backend ? { backend } : {}),
+				...(resumeHandle ? { resumeHandle } : {}),
+			});
+		}
+
+		// A backend switch drops the core's handle; the next snapshot has none, so the old one is not reopened.
+		seedTabs("t0");
+		useTabsStore.setState({ closedTabs: [] });
+		const tab = {
+			kind: "agent",
+			tabId: "c-switch",
+			cwd: "/beta",
+			status: "ready",
+			sessionPath: "thread-99",
+		} as const;
+		useTabsStore.getState().applyTabStatus({ ...tab, backend: codex, resumeHandle: cases[3]?.resumeHandle });
+		useTabsStore.getState().applyTabStatus({ ...tab, backend: claude });
+		await useTabsStore.getState().closeTab("c-switch");
+		expect(useTabsStore.getState().closedTabs).toEqual([
+			expect.not.objectContaining({ resumeHandle: expect.anything() }),
+		]);
+	});
+
 	it("forgets an unsaved session on close and says so when nothing is left to reopen", async () => {
 		seedTabs("t0");
 		useToastStore.setState({ toasts: [] });

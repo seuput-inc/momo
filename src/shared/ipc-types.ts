@@ -1941,6 +1941,8 @@ export interface IpcTabInfo {
 	status: TabStatus;
 	/** Execution backend bound to this tab; absent defaults to stock OMP. */
 	backend?: IpcAgentBackendId;
+	/** Backend-neutral resume handle the core holds for this tab (`ResumeHandle`); Reopen Closed Tab hands it back. */
+	resumeHandle?: unknown;
 	/** Present on GET_TABS for the tab main currently routes as active. */
 	active?: boolean;
 	/** Present on GET_TABS for the one or two tabs whose full stream is visible. */
@@ -2087,6 +2089,11 @@ export interface IpcSpawnTabPayload {
 	task?: string;
 	/** Optional execution backend for the new tab; omitted defaults to the saved preference / OMP. */
 	backend?: IpcAgentBackendId;
+	/**
+	 * The closed tab's resume handle (`IpcTabInfo.resumeHandle`), with its `backend`: a non-OMP session reopens on its
+	 * own conversation or journal (an Antigravity tab whose first message never reached agy has only a Momo journal id).
+	 */
+	resumeHandle?: unknown;
 	/**
 	 * A stored session whose folder is gone and was saved by disk care: restore that worktree first, then open the
 	 * session in it (the Restore a `folder-missing` refusal offers).
