@@ -78,12 +78,7 @@ impl MemoryChange {
 
     /// The change as a history row keeps it: every line, anchor, note and source masked; not undoable when any was.
     pub fn masked(&self) -> MemoryChange {
-        let mask = |lines: &[String]| -> Vec<String> {
-            lines
-                .iter()
-                .map(|line| crate::redact::secret_like(line))
-                .collect()
-        };
+        let mask = |lines: &[String]| -> Vec<String> { crate::redact::secret_lines(lines) };
         let mut row = self.clone();
         row.added = mask(&self.added);
         row.removed = mask(&self.removed);

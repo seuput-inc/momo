@@ -51,8 +51,10 @@ fn credential_urls(text: &str) -> String {
                 i += 1;
             }
             if i < chars.len() && chars[i] == ':' {
+                // The password is everything up to the `@` (`!`, `#`, `$`… included), never a space or a path.
                 let mut j = i + 1;
-                while j < chars.len() && part(chars[j]) {
+                while j < chars.len() && !chars[j].is_whitespace() && !matches!(chars[j], '@' | '/')
+                {
                     j += 1;
                 }
                 if j > i + 1
@@ -281,6 +283,44 @@ fn tokens(text: &str) -> String {
 /// `text` with tokens, keys, credentialed URLs and secret-looking assignments masked.
 pub fn secret_like(text: &str) -> String {
     tokens(&assignments(&credential_urls(text)))
+}
+
+/// A line of a PEM key's body or of another long base64 run: 40 or more of `A-Z a-z 0-9 + / =` and nothing else
+/// (after a list marker).
+fn base64_body(line: &str) -> bool {
+    let body = line.trim().trim_start_matches(['-', '*', '+']).trim();
+    body.chars().count() >= 40
+        && body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
+/// `lines` (consecutive lines of a file, as a change lists them) with each masked as [`secret_like`] does, and a PEM
+/// private key that spans lines masked whole: its BEGIN line, every line after it to its END line, and the END line.
+/// A body line seen without its BEGIN (a change inside a key) is masked as a long base64 run.
+pub fn secret_lines(lines: &[String]) -> Vec<String> {
+    let mut in_key = false;
+    lines
+        .iter()
+        .map(|line| {
+            let begins = line.contains("-----BEGIN ") && line.contains("PRIVATE KEY");
+            let ends = line.contains("-----END ") && line.contains("PRIVATE KEY");
+            if begins && !ends {
+                in_key = true;
+                return REDACTED_SECRET.to_owned();
+            }
+            if in_key {
+                if ends {
+                    in_key = false;
+                }
+                return REDACTED_SECRET.to_owned();
+            }
+            if ends || base64_body(line) {
+                return REDACTED_SECRET.to_owned();
+            }
+            secret_like(line)
+        })
+        .collect()
 }
 
 #[cfg(test)]

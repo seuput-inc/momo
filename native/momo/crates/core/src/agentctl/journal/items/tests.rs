@@ -821,6 +821,29 @@ fn a_bots_memory_history_keeps_ninety_days_masks_secrets_and_goes_with_the_bot()
         !rows[0].change.undoable,
         "a masked anchor alone makes the row not undoable"
     );
+    // A key pasted on many lines and a URL whose password has a `!`: no line of either is readable.
+    let mut key = change("- deploy key:");
+    key.added.extend(
+        [
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+            "QyNTUxOQAAACBr5Ik3kQ5kq6kq1ZfaKeYxYJ2pNqv0n9aZgS0dE4ma6wAAAJAvb2x0L29s",
+            "-----END OPENSSH PRIVATE KEY-----",
+            "- staging https://deploy:pa!ss#word@staging.example.com/app",
+        ]
+        .map(str::to_owned),
+    );
+    // A change inside a key lists body lines alone.
+    key.removed =
+        vec!["QyNTUxOQAAACBr5Ik3kQ5kq6kq1ZfaKeYxYJ2pNqv0n9aZgS0dE4ma6wAAAJAvb2x0L29s".into()];
+    items.memory_append("b", &key, 94.0 * day).unwrap();
+    let row = &items.memory_history("b", 94.0 * day).unwrap()[0].change;
+    let said = serde_json::to_string(row).unwrap();
+    for secret in ["b3BlbnNz", "QyNTUxOQ", "pa!ss", "word@"] {
+        assert!(!said.contains(secret), "{secret} in {said}");
+    }
+    assert_eq!(row.added[0], "- deploy key:");
+    assert!(!row.undoable);
     items.remove_bot("b").unwrap();
     assert!(items.memory_history("b", 93.0 * day).unwrap().is_empty());
 }
