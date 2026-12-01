@@ -847,3 +847,29 @@ fn a_bots_memory_history_keeps_ninety_days_masks_secrets_and_goes_with_the_bot()
     items.remove_bot("b").unwrap();
     assert!(items.memory_history("b", 93.0 * day).unwrap().is_empty());
 }
+
+#[test]
+fn an_item_saved_before_predecessors_loads_without_one_and_a_predecessor_survives_a_reload() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    fs::write(
+        &path,
+        json!([
+            {"lastIssued":{"b":1}},
+            {"id":"old", "bot":"b", "number":1, "session":"/b", "title":"old", "status":"planned", "events":[]}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut items = Items::new(Some(path.clone())).unwrap();
+    assert_eq!(items.get("old").unwrap().after, None);
+    let mut later = item("later", "b", 2);
+    later.after = Some("old".into());
+    items.add(later).unwrap();
+    drop(items);
+    let items = Items::new(Some(path)).unwrap();
+    assert_eq!(items.get("later").unwrap().after.as_deref(), Some("old"));
+    assert_eq!(items.get("old").unwrap().after, None);
+    let rows = items.feed_rows(None).to_string();
+    assert!(rows.contains(r#""after":"old","afterNumber":1"#), "{rows}");
+}

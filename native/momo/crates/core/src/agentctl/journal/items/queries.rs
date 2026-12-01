@@ -516,12 +516,12 @@ impl Items {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing current item"))
     }
 
-    /// Bot tools resolve a number (`3`, `#3`) first and then a literal item id.
     /// The number of the item `item` waits for, when that item is on its board.
     fn after_number(&self, item: &ItemRecord) -> Option<u32> {
         self.get(item.after.as_deref()?).map(|first| first.number)
     }
 
+    /// Bot tools resolve a number (`3`, `#3`) first and then a literal item id.
     pub fn find(&self, bot: &str, key: &str) -> io::Result<Option<&ItemRecord>> {
         let key = key.trim();
         if let Ok(number) = key.trim_start_matches('#').parse::<u32>()
