@@ -444,7 +444,8 @@ describe("Files panel writes", () => {
 			ok: true,
 			path: "src/c.ts",
 		});
-		expect(trashed).toEqual([join(root, "src", "c.ts")]);
+		// The trash gets the checked real path; the answer names the entry as it was asked.
+		expect(trashed).toEqual([join(realpathSync.native(root), "src", "c.ts")]);
 		expect((await listWorkspace(root, {})).entries.map(entry => entry.path)).toEqual(["docs", "src"]);
 	});
 	it("moves a selection into a folder, answers each entry, and undoes only what moved (F02)", async () => {
@@ -588,6 +589,49 @@ describe("Files panel writes", () => {
 
 describe("moving and trashing confined to the project (F02, the review of 1 Dec 2026)", () => {
 	const trash = async () => {};
+
+	it("still undoes a move after the file was edited and saved here (defect 12)", async () => {
+		mkdirSync(join(root, "dest"));
+		writeFileSync(join(root, "a.txt"), "A");
+		const moved = await mutateWorkspace(root, { op: "move", items: [{ path: "a.txt", parent: "dest" }] }, trash);
+		const entry = moved.moves?.[0];
+		expect(entry).toMatchObject({ path: "a.txt", to: "dest/a.txt", id: expect.any(String) });
+		const { mtimeMs } = statSync(join(root, "dest", "a.txt"));
+		// The editor's save writes in place: the file keeps its identity, so its undo still names it.
+		expect(
+			await mutateWorkspace(
+				root,
+				{ op: "write", path: "dest/a.txt", content: "edited", expectedMtimeMs: mtimeMs },
+				trash,
+			),
+		).toMatchObject({ ok: true });
+		const undone = await mutateWorkspace(
+			root,
+			{ op: "move", items: [{ path: "dest/a.txt", parent: "", ...(entry?.id ? { id: entry.id } : {}) }] },
+			trash,
+		);
+		expect(undone).toMatchObject({ ok: true, moves: [{ path: "dest/a.txt", to: "a.txt" }] });
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("edited");
+	});
+
+	it("answers a trashed entry by the path it was asked for when the project folder is reached through an alias (defect 25)", async () => {
+		// A short (8.3) or linked spelling of the project folder, as Windows runners' temp folder is: the core checks and
+		// trashes the real path, and the answer still names the entry inside the folder as the caller spelled it.
+		const alias = join(mkdtempSync(join(tmpdir(), "workspace-fs-alias-")), "project");
+		symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+		try {
+			mkdirSync(join(root, "src"));
+			writeFileSync(join(root, "src", "c.ts"), "x");
+			const trashed: string[] = [];
+			const result = await mutateWorkspace(alias, { op: "trash", path: "src/c.ts" }, async abs => {
+				trashed.push(abs);
+			});
+			expect(result).toEqual({ ok: true, path: "src/c.ts" });
+			expect(trashed).toEqual([join(realpathSync.native(root), "src", "c.ts")]);
+		} finally {
+			rmSync(alias, { recursive: false, force: true });
+		}
+	});
 
 	it.skipIf(process.platform === "win32")(
 		"never hands the trash a file whose folder leads out of the project, and trashes by the real folder (F02)",

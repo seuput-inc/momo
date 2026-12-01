@@ -409,11 +409,14 @@ export async function mutateWorkspace(
 	}
 	const { abs, mtimeMs } = done.result;
 	if (done.result.trash) {
+		// The trash gets the real path the core checked; the caller hears the entry as it named it, inside `root` as
+		// `root` is spelled (a short or linked spelling of the folder would make the real path `../…` from it).
 		try {
 			await trash(abs);
 		} catch (err) {
 			return fail(err instanceof Error ? err.message : String(err));
 		}
+		if (resolved) return { ok: true, path: relativeTo(resolved) };
 	}
 	const relative = relativeTo(abs);
 	return mtimeMs === undefined ? { ok: true, path: relative } : { ok: true, path: relative, mtimeMs };
