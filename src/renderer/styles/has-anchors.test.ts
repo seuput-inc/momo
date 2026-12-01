@@ -19,12 +19,13 @@ describe("no :has() anchors on what holds streaming output (perf: a restyle per 
 		expect(css.match(/\.omp-session-pane\[data-work-board-strip\] :is\(/g)).toHaveLength(2);
 	});
 
-	it("finds the side panel's sheet by data-sheet-kind, which both of the panel's sheets set", () => {
+	it("finds the side panel's sheet by data-sheet-kind, which the phone's panel sheet sets", () => {
 		expect(css).not.toContain("[data-sheet-panel]:has(");
 		expect(css).toContain(
 			'html[data-input="touch"]\n\t:is([data-sheet-kind="panel"], [data-view-sheet], .omp-inspector)',
 		);
-		expect(read("../components/layout/PanelContainer.tsx").match(/\bkind="panel"/g)).toHaveLength(2);
+		// One sheet: only a phone shows the panel as one; every wider layout docks it (panels-sidebar.md › Side panel).
+		expect(read("../components/layout/PanelContainer.tsx").match(/\bkind="panel"/g)).toHaveLength(1);
 		expect(read("../components/common/Sheet.tsx")).toContain("data-sheet-kind={kind}");
 	});
 });

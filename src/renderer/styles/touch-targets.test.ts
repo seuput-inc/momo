@@ -461,3 +461,9 @@ describe("chip rows and closable tabs on touch", () => {
 		expect(read("../components/common/Tabs.tsx")).toContain('role="presentation"');
 	});
 });
+
+describe("the side panel's title row on touch", () => {
+	it("stays over the view under it (Files' toolbar took close's bottom at 834)", () => {
+		expect(rule('html[data-input="touch"] .omp-panel-topbar')).toMatch(/position:\s*relative;[^}]*z-index:\s*1/);
+	});
+});

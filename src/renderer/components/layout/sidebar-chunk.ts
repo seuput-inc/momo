@@ -1,5 +1,5 @@
 /**
- * The session list (sidebar/Sidebar.tsx with its device sections, subagents, update card, the icons only it draws and
+ * The session list (sidebar/Sidebar.tsx with the docked side panel's column, a split's divider, its device sections, subagents, update card, the icons only it draws and
  * dnd-kit) is one chunk of its own (electron.vite.config.ts `session-list`; its stylesheet stays on the first screen,
  * AppShell): a phone keeps it in a closed drawer, so a phone's first screen never draws it, and it was 194 KB of that
  * screen's JavaScript (3 Nov 2026). Rendered from the loaded module, never through lazy() and its Suspense throttle.
@@ -22,17 +22,18 @@ export function sessionListBeforeFirstRender(): boolean {
 }
 
 type SidebarComponent = typeof SidebarView;
+type ListChunk = typeof import("./sidebar/Sidebar");
 
-let loaded: SidebarComponent | null = null;
+let loaded: ListChunk | null = null;
 let pending: Promise<SidebarComponent> | null = null;
 const listeners = new Set<() => void>();
 
 /** Load the list's chunk once; a failed load is tried again by the next call. */
 export function loadSidebar(): Promise<SidebarComponent> {
-	if (loaded) return Promise.resolve(loaded);
+	if (loaded) return Promise.resolve(loaded.Sidebar);
 	pending ??= loadChunk(() => import("./sidebar/Sidebar")).then(
 		module => {
-			loaded = module.Sidebar;
+			loaded = module;
 			for (const listener of listeners) listener();
 			return module.Sidebar;
 		},
@@ -49,9 +50,23 @@ function subscribe(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
-const current = () => loaded;
+const current = () => loaded?.Sidebar ?? null;
 
 /** The list's component once its chunk is here, else null. */
 export function useSidebar(): SidebarComponent | null {
 	return useSyncExternalStore(subscribe, current, current);
+}
+
+const currentDock = () => loaded?.DockedPanel ?? null;
+
+/** The docked side panel's column (DockedPanel.tsx), from the same chunk, once it is here; else null. */
+export function useDockedPanel(): ListChunk["DockedPanel"] | null {
+	return useSyncExternalStore(subscribe, currentDock, currentDock);
+}
+
+const currentDivider = () => loaded?.SplitDivider ?? null;
+
+/** A split's divider (SplitDivider.tsx), from the same chunk, once it is here; else null. */
+export function useSplitDivider(): ListChunk["SplitDivider"] | null {
+	return useSyncExternalStore(subscribe, currentDivider, currentDivider);
 }

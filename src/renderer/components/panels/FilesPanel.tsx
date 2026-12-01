@@ -28,7 +28,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { ipcErrorCode } from "../../../shared/ipc-error-codes";
 import type { FsTreeEntry, IpcFsMutation } from "../../../shared/ipc-types";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
-import { useCompactShell } from "../../hooks/use-shell-mode";
+import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
 import { errorMessage } from "../../lib/error-detail";
 import { FILE_DRAG_TYPE } from "../../lib/file-drag";
 import { basename, copyText, formatBytes } from "../../lib/format";
@@ -260,6 +260,8 @@ function FilePreview({
 	const expanded = useUiStore(s => s.filePreviewExpanded);
 	const toggleExpanded = useUiStore(s => s.toggleFilePreviewExpanded);
 	const compact = useCompactShell();
+	// The panel docks wherever the shell is no phone, so Expand is offered there; Restore stays while expanded.
+	const expandable = useShellMode() !== "phone" || expanded;
 	const line = useUiStore(s => s.filePreviewLine);
 	const fileTabs = useUiStore(s => s.fileTabs);
 	const openFilePreview = useUiStore(s => s.openFilePreview);
@@ -450,7 +452,7 @@ function FilePreview({
 							onClick={insertMention}
 							size="sm"
 						/>
-						{!compact && (
+						{expandable && (
 							<IconButton
 								icon={expanded ? <Minimize2 /> : <Maximize2 />}
 								label={t(expanded ? "fileViewer.collapse" : "fileViewer.expand")}

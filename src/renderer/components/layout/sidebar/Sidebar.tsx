@@ -163,6 +163,12 @@ import { StarterGuide } from "../../onboarding/StarterGuide";
 import { ForkParent } from "../ForkParent";
 import { workingAgentCount } from "../live-work";
 import { SessionLiveTitle, sessionLive } from "../SessionLiveTitle";
+import { useChosenWidths, useSideFit } from "../side-widths";
+
+// The docked panel's column and a split's divider travel with the list (sidebar-chunk.ts): never on a phone's first screen.
+export { DockedPanel } from "../DockedPanel";
+export { SplitDivider } from "../SplitDivider";
+
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
 import { looseChildHeld, remoteOpenedTab, rowActivity, rowWorking, summaryRowState } from "./host-row-state";
@@ -476,9 +482,15 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 	);
 	const [filter, setFilter] = useState("");
 	const switchPendingTo = useSessionStore(s => s.switchPending?.toId ?? null);
-	// Resizable docked column; the width persists like every other chrome pref.
+	// Resizable docked column; the width persists like every other chrome pref. What is drawn is that width fitted beside
+	// the side panel and the sessions (side-widths.ts); the panel reads the choice from `useChosenWidths`.
 	const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
 	const sidebarWidthRef = useRef(sidebarWidth);
+	useLayoutEffect(() => useChosenWidths.setState({ list: sidebarWidth }), [sidebarWidth]);
+	const sideFit = useSideFit({ list: sidebarWidth });
+	const listShown = sideFit.list ?? sidebarWidth;
+	const listMaxRef = useRef(sideFit.listMax);
+	listMaxRef.current = sideFit.listMax;
 	useLayoutEffect(() => {
 		if (desktopChrome) document.documentElement.style.setProperty("--boot-sidebar-w", `${sidebarWidth}px`);
 	}, [desktopChrome, sidebarWidth]);
@@ -505,7 +517,7 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		const host = e.currentTarget.parentElement;
 		if (!host) return;
 		const hostRect = host.getBoundingClientRect();
-		const clamped = clampSidebarWidth(e.clientX - hostRect.left);
+		const clamped = Math.min(listMaxRef.current, clampSidebarWidth(e.clientX - hostRect.left));
 		sidebarWidthRef.current = clamped;
 		setSidebarWidth(clamped);
 	}, []);
@@ -2967,7 +2979,7 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 			<aside
 				aria-label={t("sidebar.label")}
 				className="omp-session-sidebar relative flex h-full min-h-0 shrink-0 flex-col border-r border-(--sc-divider) bg-(--sc-surface-1)"
-				style={{ width: sidebarWidth }}
+				style={{ width: listShown }}
 			>
 				{!desktopChrome && (
 					<div className="omp-sidebar-header flex h-(--sc-topbar-h) shrink-0 items-center gap-1 px-3">
@@ -3109,20 +3121,21 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				<div
 					aria-label={t("sidebar.resize")}
 					aria-orientation="vertical"
-					aria-valuemax={SIDEBAR_WIDTH.max}
+					aria-valuemax={sideFit.listMax}
 					aria-valuemin={SIDEBAR_WIDTH.min}
-					aria-valuenow={Math.round(sidebarWidth)}
+					aria-valuenow={Math.round(listShown)}
 					className="absolute inset-y-0 right-0 z-(--sc-z-raised) w-1 translate-x-1/2 cursor-col-resize transition-colors duration-(--sc-duration-fast) ease-(--sc-ease-standard) hover:bg-(--sc-accent-border) focus-visible:bg-(--sc-accent) active:bg-(--sc-accent)"
 					onKeyDown={event => {
 						if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
 						event.preventDefault();
 						const step = event.key === "ArrowRight" ? 24 : event.key === "ArrowLeft" ? -24 : 0;
+						// From what is drawn, never past what leaves the panel its minimum and the sessions theirs.
 						const next =
 							event.key === "Home"
 								? SIDEBAR_WIDTH.min
 								: event.key === "End"
-									? SIDEBAR_WIDTH.max
-									: clampSidebarWidth(sidebarWidthRef.current + step);
+									? sideFit.listMax
+									: Math.min(sideFit.listMax, clampSidebarWidth(listShown + step));
 						sidebarWidthRef.current = next;
 						setSidebarWidth(next);
 						writeSidebarWidth(next);

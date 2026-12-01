@@ -1425,8 +1425,12 @@ html[data-shell] .omp-panel-topbar {
 	--hit-gap-y: 16px;
 }
 
+/* The title row stacks over the view under it: a tap in the row is the row's. The Files view's toolbar sits right under
+   it, and its full 44 px reach up once took the bottom of the close button (responsive-smoke 834P, `stolen-tap`). */
 html[data-input="touch"] .omp-panel-topbar {
 	column-gap: 10px;
+	position: relative;
+	z-index: 1;
 }
 
 html[data-input="touch"] .omp-panel-topbar > div:has(> button) {

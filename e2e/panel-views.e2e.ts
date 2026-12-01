@@ -83,9 +83,11 @@ for (const theme of variants(["light", "dark"] as const)) {
 				await panel.screenshot({ animations: "disabled", path: test.info().outputPath(`${name}-${theme}.png`) });
 			};
 			const selectView = async (panel: Locator, label: "Terminal" | "Changes" | "Preview" | "Files") => {
-				const desktop = (await panel.getAttribute("data-docked")) !== null;
+				// A window under 1000 px heads the panel with the four short view names (PanelContainer `compact`); a wider
+				// one with Orca's, whatever the docking (the panel docks at every width).
+				const wide = await page.evaluate(() => innerWidth >= 1000);
 				const title =
-					desktop && label === "Changes" ? "Source Control" : desktop && label === "Files" ? "Explorer" : label;
+					wide && label === "Changes" ? "Source Control" : wide && label === "Files" ? "Explorer" : label;
 				await selectInspectorView(
 					page,
 					({ Terminal: "terminal", Changes: "diff", Preview: "preview", Files: "files" } as const)[label],
@@ -158,13 +160,16 @@ for (const theme of variants(["light", "dark"] as const)) {
 			await page.locator('[data-lane-clear="steering"]').click();
 			await expect(lanes).toHaveCount(0);
 			await page.evaluate(() => window.omp.rpc.command({ type: "abort" }));
-			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(780, 900));
+			// The window's supported floor (800 px, the Tauri host's min_inner_size). The page's width is what the layout
+			// answers to; `setSize` would be the window with the OS frame around it.
+			await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 900));
 			try {
-				await expect(aside).toHaveCount(0);
+				// The renderer at the floor itself, not merely narrower than before: a width the resize stopped short of
+				// (anything from 800 to 999 px) would pass the room checks below without testing the floor.
+				await expect.poll(() => page.evaluate(() => innerWidth)).toBe(800);
 			} catch (error) {
-				// Nightly 39521754163: the panel stayed docked 10 s after the resize, once. Whether the window resized,
-				// what the page measured and whether it was drawing at all (an occluded window runs no frames, so no media
-				// query change is delivered).
+				// Nightly 39521754163: the window kept its width 10 s after the resize, once. Whether the window resized,
+				// what the page measured and whether it was drawing at all (an occluded window runs no frames).
 				const native = await app.evaluate(({ BrowserWindow }) => {
 					const win = BrowserWindow.getAllWindows()[0];
 					return { bounds: win?.getBounds(), visible: win?.isVisible(), focused: win?.isFocused() };
@@ -177,14 +182,24 @@ for (const theme of variants(["light", "dark"] as const)) {
 				await test.info().attach("resize-state.json", { body: JSON.stringify({ native, measured }, null, 2) });
 				throw error;
 			}
-			const sheet = page.getByRole("dialog", { name: "Side panel", exact: true });
-			await pressShortcutUntilVisible(page, "ControlOrMeta+j", sheet);
-			await expect(sheet).toBeVisible();
+			// A narrow window keeps the panel docked and open beside the sessions (panels-sidebar.md › The panel never
+			// covers a session): no sheet, no scrim, and it ends inside the window with the sessions' 320 px left of it.
+			await expect(aside).toBeVisible();
+			await expect(page.getByRole("dialog", { name: "Side panel", exact: true })).toHaveCount(0);
+			const room = await page.evaluate(() => {
+				const box = document.querySelector("aside.omp-inspector")?.getBoundingClientRect();
+				const main = document.querySelector("main.omp-workspace-main")?.getBoundingClientRect();
+				return { right: box?.right ?? 0, sessions: main?.width ?? 0, window: innerWidth };
+			});
+			// The page as it really is, at the 800 px floor.
+			expect(room.window, "the window's floor").toBe(800);
+			expect(room.right).toBeLessThanOrEqual(room.window);
+			expect(room.sessions).toBeGreaterThanOrEqual(320);
 			for (const label of ["Terminal", "Changes", "Preview", "Files"] as const) {
-				await selectView(sheet, label);
-				await capture(sheet, `${label.toLowerCase()}-sheet`);
+				await selectView(aside, label);
+				await capture(aside, `${label.toLowerCase()}-narrow`);
 			}
-			await expect(sheet.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
+			await expect(aside.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
 		} finally {
 			await exitApp(app);
 			await fs.rm(profile, { recursive: true, force: true });

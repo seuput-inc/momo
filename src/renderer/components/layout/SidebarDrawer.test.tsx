@@ -10,7 +10,7 @@ import { loadSidebar } from "./sidebar-chunk";
 const chunk = vi.hoisted(() => Promise.withResolvers<void>());
 vi.mock("./sidebar/Sidebar", async () => {
 	await chunk.promise;
-	return { Sidebar: () => <nav data-list="">Sessions</nav> };
+	return { Sidebar: () => <nav data-list="">Sessions</nav>, DockedPanel: () => null };
 });
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");

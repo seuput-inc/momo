@@ -14,7 +14,7 @@ import { SURFACES } from "./responsive-surfaces";
 // 보임"). `OMP_GUI_CAPTION_CAPTURES=<dir>` also writes one PNG per surface.
 
 const DESKTOP: Look = { width: 1280, height: 800, dpr: 1, orientation: "landscape", theme: "light", lang: "en" };
-/** A window narrower than 1000 px: the side panel becomes a sheet (useCompactShell). */
+/** A window narrower than 1000 px: the compact chrome, the side panel still docked beside the sessions. */
 const COMPACT: Look = { width: 900, height: 640, dpr: 1, orientation: "landscape", theme: "light", lang: "en" };
 /** A short window: a tall dialog reaches the top edge. */
 const SHORT: Look = { width: 1280, height: 560, dpr: 1, orientation: "landscape", theme: "light", lang: "en" };

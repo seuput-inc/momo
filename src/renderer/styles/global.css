@@ -947,7 +947,7 @@ html[data-gpu="software"] .omp-updating-hint {
 	}
 }
 
-/* Docked side panel. Below 1000px it is a right Sheet instead (PanelContainer). */
+/* Docked side panel, beside the sessions at every width; only a phone shows it as a full-screen Sheet (PanelContainer). */
 .omp-inspector {
 	container: omp-inspector / inline-size;
 	animation: omp-slide-in-right var(--sc-duration-med) var(--sc-ease-enter) both;
