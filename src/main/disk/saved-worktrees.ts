@@ -15,7 +15,7 @@
 import type { SavedWorktree, SavedWorktreeRestore } from "../../shared/disk-care";
 import { discardNewWorktree, type WorktreeRef, type WorktreeRemoval } from "../agent-control/branches";
 import { CoreError } from "../core/process";
-import { coreGit, coreGitAnswer, coreHeld } from "../local/git/exec";
+import { coreGit, coreHeld } from "../local/git/exec";
 import { archiveHookRefusal, prepareWorktree, setupDecided } from "../local/git/worktree-seed";
 import { LocalCommandError } from "../local/types";
 import { ompsExitedIn } from "../omp-exits";

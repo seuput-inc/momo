@@ -146,7 +146,12 @@ export function diskCareWorld(): DiskCareWorld {
 				const bytes = await fs.readFile(path.join(dir, file));
 				await fs.mkdir(path.dirname(path.join(archive, "files", file)), { recursive: true });
 				await fs.writeFile(path.join(archive, "files", file), bytes);
-				files.push({ path: file, mode: 0o600, size: bytes.length, ...(overwrite.includes(file) ? { overwrite: true } : {}) });
+				files.push({
+					path: file,
+					mode: 0o600,
+					size: bytes.length,
+					...(overwrite.includes(file) ? { overwrite: true } : {}),
+				});
 			}
 			await fs.writeFile(path.join(archive, "manifest.json"), JSON.stringify({ worktree: dir, files }));
 			gitSync(world.repo, "worktree", "remove", "--force", dir);
