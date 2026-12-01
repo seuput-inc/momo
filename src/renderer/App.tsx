@@ -301,12 +301,11 @@ function DesktopSlotEffects() {
 	useEffect(() => {
 		void hydrateDesktopSlot();
 	}, []);
-	if (!hasHolder) return null;
-	return (
+	return hasHolder ? (
 		<Suspense fallback={null}>
 			<DesktopSlotIndicator />
 		</Suspense>
-	);
+	) : null;
 }
 
 /**
@@ -1150,15 +1149,13 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 					</Suspense>
 				)}
 				<WhatsNewHost />
+				{webRuntime() === null && <DesktopMobileWebHost />}
 				{webRuntime() === null && (
-					<>
-						<DesktopMobileWebHost />
-						<Suspense fallback={null}>
-							<MacosRequirementNotice />
-							<LaunchIncidentNotice />
-							<PetOverlay />
-						</Suspense>
-					</>
+					<Suspense fallback={null}>
+						<MacosRequirementNotice />
+						<LaunchIncidentNotice />
+						<PetOverlay />
+					</Suspense>
 				)}
 				{starterTouring && (
 					<Suspense fallback={null}>

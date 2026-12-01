@@ -26,8 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::detect::{
     CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
     finish_cli_child, format_nonzero_exit, resolve_effective_cli_env, run_version_probe,
-    spawn_bounded_stderr,
-    spawn_managed_child,
+    spawn_bounded_stderr, spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
