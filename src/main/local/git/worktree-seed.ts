@@ -85,15 +85,32 @@ let approvalsFile: string | null = null;
 let askOnHost: ((question: SetupQuestion) => Promise<boolean>) | null = null;
 /** Tells the person on the host how a run they allowed went (ipc.ts: an OS notification). */
 let tellOnHost: ((worktree: string, report: WorktreeSetupReport | null, error?: string) => void) | null = null;
+/** A worktree whose setup waits for a question; `decided` resolves once the answer and the run it allowed ended. */
+interface Waiting {
+	primary: string;
+	worktree: string;
+	cwd: string;
+	decided: PromiseWithResolvers<void>;
+}
 /** Open questions by repository and content: a second worktree with the same content waits for the same answer. */
-const asking = new Map<
-	string,
-	{ worktrees: Map<string, { primary: string; worktree: string; cwd: string }>; settled: Promise<void> }
->();
+const asking = new Map<string, { worktrees: Map<string, Waiting>; settled: Promise<void> }>();
 
 /** Resolves once every question asked so far is answered and what it allowed has run (tests wait on it). */
 export async function setupQuestionsSettled(): Promise<void> {
 	await Promise.all([...asking.values()].map(open => open.settled));
+}
+
+/**
+ * Resolves once the question `worktree`'s setup script waits on is answered and, after an Allow, its run there ended
+ * (ran, failed or refused); at once when it waits on none. A restore waits on it before it puts its archive back
+ * (`restoreSavedWorktree`), so the archived files go over what the script made and are never lost to it.
+ */
+export function setupDecided(worktree: string): Promise<void> {
+	for (const open of asking.values()) {
+		const waiting = open.worktrees.get(worktree);
+		if (waiting) return waiting.decided.promise;
+	}
+	return Promise.resolve();
 }
 
 /** ipc.ts: the approvals file, the host's question and its report. */
@@ -127,13 +144,15 @@ export function seedWorktree(
 
 /**
  * Runs the repository's script for `hook` in `where.cwd`; null when there is none (the worktree's own file wins over
- * the main checkout's). The log lands in the worktree's git dir.
+ * the main checkout's). The log lands in the worktree's git dir. `approved`: the SHA-256 the host's dialog showed and
+ * the person allowed; the setup script then runs only with exactly that content (down to the supervisor's last check),
+ * never another one approved earlier (the W01 review's blocker 2).
  */
 export async function runWorktreeHook(
 	hook: WorktreeHook,
-	where: { primary: string; worktree: string; cwd: string; timeoutMs?: number },
+	where: { primary: string; worktree: string; cwd: string; timeoutMs?: number; approved?: string },
 ): Promise<WorktreeSetupReport | null> {
-	const { primary, worktree, cwd, timeoutMs = SETUP_TIMEOUT_MS } = where;
+	const { primary, worktree, cwd, timeoutMs = SETUP_TIMEOUT_MS, approved } = where;
 	const found = await coreGit<{
 		script: string;
 		logPath: string;
@@ -152,6 +171,13 @@ export async function runWorktreeHook(
 		1,
 	);
 	if (!found) return null;
+	// Put back meanwhile to an older approved content: not what the person allowed, so it does not run. Content nobody
+	// approved is asked about again below.
+	if (approved !== undefined && found.sha256 !== approved && found.trust !== "ask")
+		throw new LocalCommandError(
+			`${WORKTREE_HOOK_SCRIPTS[hook]} changed after it was shown for approval; it was not run.`,
+			"setup_changed",
+		);
 	if (found.trust === "ask") {
 		// A script that cannot be shown whole (not text, over the core's review cap) is never offered for a yes.
 		if (found.sha256 && found.text !== undefined)
@@ -184,12 +210,13 @@ function askSetupApproval(
 	text: string,
 ): void {
 	const key = `${where.primary}\0${sha256}`;
+	const waiting = (): Waiting => ({ ...where, decided: Promise.withResolvers<void>() });
 	const open = asking.get(key);
 	if (open) {
-		open.worktrees.set(where.worktree, where);
+		if (!open.worktrees.has(where.worktree)) open.worktrees.set(where.worktree, waiting());
 		return;
 	}
-	const worktrees = new Map([[where.worktree, where]]);
+	const worktrees = new Map([[where.worktree, waiting()]]);
 	const settled = (async () => {
 		const ask = askOnHost;
 		if (!ask) return;
@@ -206,16 +233,20 @@ function askSetupApproval(
 		}
 		for (const worktree of worktrees.values()) {
 			try {
-				const report = await runWorktreeHook("setup", worktree);
+				// Exactly the content the dialog showed (blocker 2), never what the file holds by now.
+				const report = await runWorktreeHook("setup", { ...worktree, approved: sha256 });
 				// Held again (the script changed since it was read): its new question is the news, not a failure.
 				if (!report?.held) tellOnHost?.(worktree.worktree, report);
 			} catch (error) {
 				tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
+			} finally {
+				worktree.decided.resolve();
 			}
 		}
 	})()
 		.catch(() => undefined)
 		.finally(() => {
+			for (const worktree of worktrees.values()) worktree.decided.resolve();
 			if (asking.get(key)?.settled === settled) asking.delete(key);
 		});
 	asking.set(key, { worktrees, settled });

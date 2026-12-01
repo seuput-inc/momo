@@ -21,7 +21,7 @@ import type { SavedWorktree, SavedWorktreeRestore } from "../../shared/disk-care
 import { discardNewWorktree, type WorktreeRef, type WorktreeRemoval } from "../agent-control/branches";
 import { CoreError } from "../core/process";
 import { coreGit, coreGitAnswer, coreHeld } from "../local/git/exec";
-import { archiveHookRefusal, prepareWorktree } from "../local/git/worktree-seed";
+import { archiveHookRefusal, prepareWorktree, setupDecided } from "../local/git/worktree-seed";
 import { LocalCommandError } from "../local/types";
 import { ompsExitedIn } from "../omp-exits";
 import type { BeforeRemove } from "../worktree-orphans";
@@ -303,7 +303,9 @@ export function listSavedWorktrees(primary: string, saved: SavedWorktreeStore): 
  * worktree has it checked out, else detached at the saved HEAD; the saved changes as uncommitted work; then the
  * repository's seeding and setup hook; then the archive over whatever those made (the archived bytes win; a file
  * something else made there is set aside as `<name>.momo-before-restore`, never deleted). The record and archive
- * go only when every archived file came back; otherwise both stay.
+ * go only when every archived file came back; otherwise both stay. A setup hook that waits for the person's answer
+ * (W01) is waited for, with the run an Allow starts: the archive goes back over what it made, and stays saved until
+ * then (the W01 review's blocker 1).
  */
 export async function restoreSavedWorktree(id: string, saved: SavedWorktreeStore): Promise<SavedWorktreeRestore> {
 	const record = await saved.find({ id });
@@ -328,7 +330,8 @@ export async function restoreSavedWorktree(id: string, saved: SavedWorktreeStore
 			throw new LocalCommandError(error.message, "path_exists");
 		throw error;
 	}
-	await prepareWorktree(record.repo, record.path);
+	const prepared = await prepareWorktree(record.repo, record.path);
+	if (prepared.setup?.held === "ask") await setupDecided(record.path);
 	const archive = await coreHeld<{ restored: number; skipped: number }>(
 		"disk.finishRestore",
 		{ dir: saved.dir, record, root: checkout.root },

@@ -24,6 +24,9 @@ pub struct MessageBoxSpec {
     pub title: String,
     pub message: String,
     pub detail: String,
+    /// Momo's `scrollText`: text the person must be able to read whole however long it is (a setup script asked about,
+    /// W01). macOS shows it in a fixed-size scrolling box under the detail; Windows appends it to the detail.
+    pub scroll_text: String,
     pub checkbox_label: Option<String>,
     pub checkbox_checked: bool,
     pub no_link: bool,
@@ -102,10 +105,42 @@ impl MessageBoxSpec {
             title: text(options, "title"),
             message: text(options, "message"),
             detail: text(options, "detail"),
+            scroll_text: text(options, "scrollText"),
             checkbox_label: non_empty(options, "checkboxLabel"),
             checkbox_checked: flag(options, "checkboxChecked"),
             no_link: flag(options, "noLink"),
             buttons,
+        }
+    }
+}
+
+/// The most lines and characters of a detail macOS shows as the alert's own text, which grows the window with every
+/// line and has no scroll bar: past them the detail goes into the scrolling box (the W01 review's blocker 3, where a
+/// 150-line script made the alert 2,601 pt tall and put its buttons below the screen).
+pub const INLINE_DETAIL_LINES: usize = 10;
+pub const INLINE_DETAIL_CHARS: usize = 800;
+
+impl MessageBoxSpec {
+    /// The detail with `scrollText` after it: Windows' TaskDialog content.
+    pub fn full_detail(&self) -> String {
+        match (self.detail.is_empty(), self.scroll_text.is_empty()) {
+            (_, true) => self.detail.clone(),
+            (true, false) => self.scroll_text.clone(),
+            (false, false) => format!("{}\n\n{}", self.detail, self.scroll_text),
+        }
+    }
+
+    /// macOS: the alert's own text and what goes into the scrolling box under it. A detail within
+    /// `INLINE_DETAIL_LINES`/`INLINE_DETAIL_CHARS` stays the alert's text and `scrollText` alone scrolls; a longer
+    /// detail scrolls too, ahead of `scrollText`, so no text grows the window past the screen.
+    pub fn mac_text(&self) -> (String, Option<String>) {
+        let fits = self.detail.lines().count() <= INLINE_DETAIL_LINES
+            && self.detail.chars().count() <= INLINE_DETAIL_CHARS;
+        if fits {
+            let boxed = (!self.scroll_text.is_empty()).then(|| self.scroll_text.clone());
+            (self.detail.clone(), boxed)
+        } else {
+            (String::new(), Some(self.full_detail()))
         }
     }
 }
@@ -520,6 +555,26 @@ mod tests {
         }
         second.end();
         assert_eq!(aborted.take(), vec!["second"]);
+    }
+
+    #[test]
+    fn a_long_text_scrolls_on_macos_and_follows_the_detail_on_windows() {
+        let short = spec(json!({ "detail": "Two tabs are working." }));
+        assert_eq!(short.mac_text(), ("Two tabs are working.".into(), None));
+        assert_eq!(short.full_detail(), "Two tabs are working.");
+        let script = "echo one\n".repeat(150);
+        let asked = spec(json!({ "detail": "Run it?", "scrollText": script }));
+        assert_eq!(asked.mac_text(), ("Run it?".into(), Some(script.clone())));
+        assert_eq!(asked.full_detail(), format!("Run it?\n\n{script}"));
+        // A detail past the alert's own text scrolls whole, with what follows it.
+        let long = spec(json!({ "detail": script, "scrollText": "tail" }));
+        assert_eq!(
+            long.mac_text(),
+            (String::new(), Some(format!("{script}\n\ntail")))
+        );
+        let wide = spec(json!({ "detail": "x".repeat(INLINE_DETAIL_CHARS + 1) }));
+        assert_eq!(wide.mac_text().0, "");
+        assert_eq!(spec(json!({ "scrollText": "only" })).full_detail(), "only");
     }
 
     #[test]

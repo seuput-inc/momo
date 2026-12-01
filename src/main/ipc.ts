@@ -615,26 +615,30 @@ app.once("will-quit", () => notificationBatcher.dispose());
 
 /**
  * A `[Momo]` card no session can show: a native question over `win` with Allow and Don't allow; no answer within
- * `CARD_TIMEOUT_MS`, or a window that is gone, is a no.
+ * `CARD_TIMEOUT_MS`, or a window that is gone, is a no. `scrollText` (the shell's own option, PROTOCOL.md §8) is text
+ * to read whole however long: macOS shows it in a fixed-size scrolling box, so the buttons stay on the screen.
  */
 async function nativeCard(
 	win: ClientWindow,
 	title: string,
 	detail: string,
 	buttons: [string, string] = getMainLanguage() === "ko" ? ["허용", "허용 안 함"] : ["Allow", "Don't allow"],
+	scrollText?: string,
 ): Promise<boolean> {
 	const native = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === win.webContents.id);
 	if (!native) return false;
-	const { response } = await dialog.showMessageBox(native, {
+	const options: Electron.MessageBoxOptions & { scrollText?: string } = {
 		type: "question",
 		title,
 		message: title,
 		detail,
+		...(scrollText === undefined ? {} : { scrollText }),
 		buttons,
 		defaultId: 1,
 		cancelId: 1,
 		signal: AbortSignal.timeout(CARD_TIMEOUT_MS),
-	});
+	};
+	const { response } = await dialog.showMessageBox(native, options);
 	return response === 0;
 }
 
@@ -2282,11 +2286,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const win = windowManager.getTargetWindow();
 			if (!win) return false;
 			const words = { script: question.script, repo: question.repo, worktree: question.worktree };
+			// The script in its own scrolling box (the W01 review's blocker 3: as the detail, 150 lines put the buttons
+			// below the screen on macOS).
 			return nativeCard(
 				win,
 				mainT("setupApproval.title"),
-				`${mainT("setupApproval.body", undefined, words)}\n\n${question.text}`,
+				mainT("setupApproval.body", undefined, words),
 				[mainT("setupApproval.allow"), mainT("setupApproval.deny")],
+				question.text,
 			);
 		},
 		tellOnHost: (worktree, report, error) => {

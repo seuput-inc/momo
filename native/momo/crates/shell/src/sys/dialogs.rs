@@ -205,7 +205,9 @@ pub fn message_box(
         &spec.title
     });
     let message = wide(&spec.message);
-    let detail = wide(&spec.detail);
+    // A `scrollText` follows the detail as one content text (macOS alone gives it a scrolling box).
+    let content = spec.full_detail();
+    let detail = wide(&content);
     let checkbox = spec.checkbox_label.as_deref().map(wide);
     let labels: Vec<(i32, Vec<u16>)> = plan
         .custom
@@ -246,7 +248,7 @@ pub fn message_box(
     config.pszWindowTitle = title.as_ptr();
     config.Anonymous1 = TASKDIALOGCONFIG_0 { pszMainIcon: icon };
     config.pszMainInstruction = message.as_ptr();
-    if !spec.detail.is_empty() {
+    if !content.is_empty() {
         config.pszContent = detail.as_ptr();
     }
     config.cButtons = buttons.len() as u32;
