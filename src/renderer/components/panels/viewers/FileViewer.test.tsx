@@ -44,6 +44,7 @@ globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0
 const ompWindow = window as unknown as { omp?: unknown };
 
 interface TestElement {
+	tagName: string;
 	textContent: string | null;
 	remove: () => void;
 	getAttribute: (name: string) => string | null;
