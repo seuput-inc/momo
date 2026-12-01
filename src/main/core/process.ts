@@ -47,7 +47,10 @@ export class CoreError extends Error {
 export interface CoreCallOptions {
 	/** Raw bytes sent after the request's line. */
 	bin?: Uint8Array;
-	/** Replaces the 30 s default. */
+	/**
+	 * Replaces the 30 s default. `Infinity`: no timeout, the call settles with the core's answer or its end (a file
+	 * move, whose late answer main must not drop: B3 of the F02 delta review).
+	 */
 	timeoutMs?: number;
 	/**
 	 * Stops the request in the core when it aborts: what it runs is ended and it starts nothing more. The call still
@@ -141,7 +144,8 @@ interface Pending {
 	core: Running;
 	resolve: (answer: CoreAnswer<unknown>) => void;
 	reject: (error: Error) => void;
-	timer: NodeJS.Timeout;
+	/** Undefined for a call without a timeout. */
+	timer: NodeJS.Timeout | undefined;
 	/** Removes the caller's abort listener. */
 	detach: () => void;
 	onEnded?: () => void;
@@ -516,13 +520,16 @@ export class CoreProcess {
 		const { signal, onEnded } = options;
 		const cancel = () => this.#cancel(core, id);
 		const detach = () => signal?.removeEventListener("abort", cancel);
-		const timer = setTimeout(() => {
-			this.#pending.delete(id);
-			detach();
-			if (onEnded) this.#late.set(id, { core, onEnded });
-			cancel();
-			reject(new CoreError("timeout", `momo-core did not answer ${method} in time`));
-		}, options.timeoutMs ?? this.#timeoutMs);
+		const timeoutMs = options.timeoutMs ?? this.#timeoutMs;
+		const timer = Number.isFinite(timeoutMs)
+			? setTimeout(() => {
+					this.#pending.delete(id);
+					detach();
+					if (onEnded) this.#late.set(id, { core, onEnded });
+					cancel();
+					reject(new CoreError("timeout", `momo-core did not answer ${method} in time`));
+				}, timeoutMs)
+			: undefined;
 		this.#pending.set(id, { method, core, resolve, reject, timer, detach, onEnded });
 		const bin = options.bin ? { bin: options.bin.byteLength } : {};
 		core.link.write(`${JSON.stringify({ id, method, params, ...bin }, wellFormed)}\n`);

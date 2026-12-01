@@ -194,6 +194,21 @@ describe("CoreProcess", () => {
 		await dropped;
 	});
 
+	it("never times out a request given no timeout: its answer comes whenever the core sends it (B3 of the F02 delta review)", async () => {
+		const core = new CoreProcess({ binary: () => nativeBinPath("momo-core"), log, timeoutMs: 50 });
+		cores.push(core);
+		const gate = randomUUID();
+		const held = core.call<{ value: unknown }>(
+			"core.echo",
+			{ value: "moved", waitFor: gate },
+			{ timeoutMs: Number.POSITIVE_INFINITY },
+		);
+		// A request sent after it, on the default timeout, runs out first.
+		await expect(echo(core, { waitFor: randomUUID() })).rejects.toMatchObject({ code: "timeout" });
+		await echo(core, { release: gate }, undefined, 10_000);
+		await expect(held).resolves.toMatchObject({ result: { value: "moved" } });
+	});
+
 	it("stops a request in the core when its signal aborts, and says once the core is done with it", async () => {
 		const core = startCore();
 		const stop = new AbortController();

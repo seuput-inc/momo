@@ -64,9 +64,12 @@ function resolveReadPath(cwd: string | null, target: string): { abs: string } | 
 type Asked<T> = { ok: true; result: T; bin: Uint8Array } | { ok: false; error: string; code?: IpcErrorCode };
 
 /** One core call as the functions here report it: the app's code when the failure has one, and its message. */
-async function ask<T>(method: string, params: unknown, bin?: Uint8Array): Promise<Asked<T>> {
+async function ask<T>(method: string, params: unknown, bin?: Uint8Array, timeoutMs?: number): Promise<Asked<T>> {
 	try {
-		const answer = await core().call<T>(method, params, bin ? { bin } : {});
+		const answer = await core().call<T>(method, params, {
+			...(bin ? { bin } : {}),
+			...(timeoutMs !== undefined ? { timeoutMs } : {}),
+		});
 		return { ok: true, result: answer.result, bin: answer.bin ?? new Uint8Array(0) };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -342,8 +345,8 @@ export async function statWorkspacePath(cwd: string | null, target: unknown): Pr
  * An existing target is `exists`, never overwritten; a write whose file changed since the editor loaded it is
  * `changed_on_disk` unless forced. `path` in the result is the new workspace-relative POSIX path. The core validates
  * the request and does the work; here the request's path is resolved (it gets `resolved`, null for an escape) and a
- * `trash` answer, on the path the core just checked, goes to `trash`. A `move` with an `opId` keeps its answer a
- * while for `moveResult` (`MOVE_RESULT_KEEP_MS`).
+ * `trash` answer, on the path the core just checked, goes to `trash`. A `move` with an `opId` answers within
+ * `MOVE_ANSWER_MS` (else "still running") and keeps its real answer a while for `moveResult` (`MOVE_RESULT_KEEP_MS`).
  */
 export async function mutateWorkspace(
 	root: string | null,
@@ -371,9 +374,24 @@ export async function mutateWorkspace(
 	// A resend of a move already seen answers what that one did and never moves again.
 	if (known) return keptAnswer(known);
 	keepMove(key, { state: "running" });
-	const result = await mutateInCore(root, fields, request, trash);
-	keepMove(key, { state: "done", result });
-	return result;
+	// The core is never given up on: it moves every item whatever main's wait, so its real answer, identities and
+	// all, is what `moveResult` hands back, however long a slow disk takes (B3 of the F02 delta review).
+	const moving = mutateInCore(root, fields, request, trash, Number.POSITIVE_INFINITY)
+		.catch((cause: unknown) => mutateFail(cause instanceof Error ? cause.message : String(cause)))
+		.then(result => {
+			keepMove(key, { state: "done", result });
+			return result;
+		});
+	// The caller hears within `MOVE_ANSWER_MS`; a longer move answers "still running" and `uncertain`, so it asks on.
+	let timer: NodeJS.Timeout | undefined;
+	const waited = new Promise<IpcFsMutateResult>(resolve => {
+		timer = setTimeout(() => resolve({ ...keptAnswer({ state: "running" }), uncertain: true }), MOVE_ANSWER_MS);
+	});
+	try {
+		return await Promise.race([moving, waited]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 function mutateFail(error: string, code?: IpcErrorCode): IpcFsMutateResult {
@@ -390,7 +408,15 @@ export function mutateLinkFailure(error: string, code: IpcErrorCode | undefined)
 	return { ...mutateFail(error, code), ...(uncertain ? { uncertain } : {}) };
 }
 
-/** How long a move's answer is kept for a caller whose answer was lost, and how many are kept at most. */
+/**
+ * How long a move's caller waits for its answer: under the 30 s a paired computer waits for the host's, so a slow move
+ * reaches it as "still running" rather than as a lost answer.
+ */
+export const MOVE_ANSWER_MS = 20_000;
+/**
+ * How long a move's answer is kept once it came, for a caller whose answer was lost, and how many are kept at most.
+ * A move still running is kept until it answers.
+ */
 export const MOVE_RESULT_KEEP_MS = 10 * 60_000;
 const MOVE_RESULTS_MAX = 256;
 /** A caller's operation id: a UUID, or any such token. */
@@ -401,16 +427,17 @@ const keptMoves = new Map<string, { move: KeptMove; at: number }>();
 
 function keptMove(key: string): KeptMove | undefined {
 	const now = Date.now();
-	for (const [kept, { at }] of keptMoves) if (now - at > MOVE_RESULT_KEEP_MS) keptMoves.delete(kept);
+	for (const [kept, { move, at }] of keptMoves)
+		if (move.state !== "running" && now - at > MOVE_RESULT_KEEP_MS) keptMoves.delete(kept);
 	return keptMoves.get(key)?.move;
 }
 
 function keepMove(key: string, move: KeptMove): void {
 	keptMoves.delete(key);
 	keptMoves.set(key, { move, at: Date.now() });
-	for (const oldest of keptMoves.keys()) {
+	for (const [oldest, kept] of keptMoves) {
 		if (keptMoves.size <= MOVE_RESULTS_MAX) break;
-		keptMoves.delete(oldest);
+		if (kept.move.state !== "running") keptMoves.delete(oldest);
 	}
 }
 
@@ -434,6 +461,7 @@ async function mutateInCore(
 	fields: Record<string, unknown> | null,
 	request: unknown,
 	trash: (abs: string) => Promise<void>,
+	timeoutMs?: number,
 ): Promise<IpcFsMutateResult> {
 	const fail = mutateFail;
 	const rel = fields?.op === "createFile" || fields?.op === "createFolder" ? fields.parent : fields?.path;
@@ -469,6 +497,7 @@ async function mutateInCore(
 			maxWriteBytes: FS_WRITE_MAX_BYTES,
 		},
 		content,
+		timeoutMs,
 	);
 	if (!done.ok) return fail(done.error, done.code);
 	const relativeTo = (abs: string) => path.relative(root, abs).split(path.sep).join("/");

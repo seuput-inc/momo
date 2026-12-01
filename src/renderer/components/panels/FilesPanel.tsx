@@ -764,8 +764,24 @@ export function FilesPanel() {
 		setExpanded(prev => new Set([...prev, ...ids]));
 	};
 
+	/**
+	 * Lets go of `paths` and what is inside them, the clicked row and the picked ones: once moved, renamed or trashed,
+	 * an entry made later with one of their names is another one, never still selected or picked (blocker 3 of the
+	 * F02 release review; B1 and B2 of its delta review).
+	 */
+	const letGo = (paths: string[]) => {
+		const gone = (id: string) => paths.some(path => isWithin(entryPath(id), path));
+		setSelection(current => {
+			const picked = new Set([...current.picked].filter(id => !gone(id)));
+			if (picked.size === current.picked.size) return current;
+			return { picked, anchor: current.anchor && picked.has(current.anchor) ? current.anchor : null };
+		});
+		setSelectedId(current => (current && gone(current) ? null : current));
+	};
 	const mutate = async (mutation: IpcFsMutation) => {
 		setEditing(null);
+		// Whatever the answer, the old name may be gone now.
+		if (mutation.op === "rename") letGo([mutation.path]);
 		try {
 			const result = await window.omp.fs.mutate(mutation, tabId ?? undefined);
 			if (!result.ok || !result.path) {
@@ -808,8 +824,10 @@ export function FilesPanel() {
 		const owner = { history: history.current, tabId: tabId ?? undefined };
 		const current = () => owner.history === history.current;
 		setMoving(true);
-		// The picked rows are let go at once: whatever the answer, they may be elsewhere now (blocker 3).
+		// The picked rows and the clicked one inside what moves are let go at once: whatever the answer, they may be
+		// elsewhere now (blocker 3; B1 of the delta review).
 		setSelection(NO_SELECTION);
+		letGo(items.map(item => item.path));
 		try {
 			const opId = crypto.randomUUID();
 			let result: IpcFsMutateResult | null = await window.omp.fs
@@ -853,7 +871,10 @@ export function FilesPanel() {
 		setMoving(true);
 		try {
 			const undone = await owner.history.undo(mutation => window.omp.fs.mutate(mutation, owner.tabId), only);
-			if (current()) setSelection(NO_SELECTION);
+			if (current()) {
+				setSelection(NO_SELECTION);
+				if (undone) letGo(undone.restored.map(item => item.from));
+			}
 			if (undone) reportStayed(undone.failed, t("filesPanel.undoFailed"));
 		} catch (cause) {
 			toastError({ title: t("filesPanel.undoFailed"), error: cause });
@@ -865,14 +886,7 @@ export function FilesPanel() {
 	};
 	/** Each entry to the Trash through the one `trash` write; a failure stops only its own entry. */
 	const trashEntries = async (entries: Entry[]) => {
-		// The picked rows let go of what goes (and what is inside it): a new entry made later with its name is another
-		// one, never still picked (blocker 3 of the F02 release review).
-		const gone = entries.map(entry => entry.path);
-		setSelection(current => {
-			const picked = new Set([...current.picked].filter(id => !gone.some(path => isWithin(entryPath(id), path))));
-			if (picked.size === current.picked.size) return current;
-			return { picked, anchor: current.anchor && picked.has(current.anchor) ? current.anchor : null };
-		});
+		letGo(entries.map(entry => entry.path));
 		if (entries.length === 1) return mutate({ op: "trash", path: entries[0].path });
 		const folders = entries.filter(entry => entry.kind === "dir").map(entry => entry.path);
 		const failed: IpcFsMoved[] = [];

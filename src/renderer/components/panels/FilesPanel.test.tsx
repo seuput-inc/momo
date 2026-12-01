@@ -10,7 +10,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { FsTreeEntry, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -579,4 +579,65 @@ it("asks again while the host still runs the move, and never asks after a host's
 	} finally {
 		vi.useRealTimers();
 	}
+});
+
+it("lets go of a clicked folder once it moved, so a new folder with its name never joins the next pick (delta review, B1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : movedInto(mutation);
+	};
+	const dir = (path: string): FsTreeEntry => ({ kind: "dir", name: path, path, children: [] });
+	// The list still answers A after the move: a new A was made with its name.
+	const container = await mount([dir("A"), dir("B"), dir("src")], false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:A", {});
+	await press(container.querySelector('[data-tree-id="dir:A"]'), "contextmenu");
+	await press(menuItem("Select"), "click");
+	await press(container.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+	await press(menuItem("Move 1 selected here"), "click");
+	await act(async () => {});
+	expect(calls[0]).toMatchObject({ op: "move", items: [{ path: "A", parent: "src" }] });
+	await clickRow(container, "dir:B", { metaKey: true });
+	expect(container.querySelector("[data-files-picked]")?.textContent).toContain("1 selected");
+	await press(button(container, "Move 1 to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("lets go of a picked row once it was renamed, so a new file with its old name is never taken (delta review, B2)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "rename") return { ok: true, path: mutation.name };
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	// The name field focuses itself on the next frame, which linkedom has no clock for.
+	vi.stubGlobal("requestAnimationFrame", () => 0);
+	vi.stubGlobal("cancelAnimationFrame", () => {});
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+	});
+	// The list still answers A after the rename: a new A was made with its old name.
+	const container = await mount([file("A"), file("B")], false, mutate);
+	await act(async () => {});
+	await clickRow(container, "file:A", { metaKey: true });
+	await press(container.querySelector('[data-tree-id="file:A"]'), "contextmenu");
+	await press(menuItem("Rename"), "click");
+	const input = container.querySelector("[data-files-name-field]");
+	expect(input).not.toBeNull();
+	Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(input, "kept");
+	await act(async () => {
+		reactProps(input).onFocus?.({});
+		reactProps(input).onBlur?.({});
+	});
+	await act(async () => {});
+	expect(calls[0]).toEqual({ op: "rename", path: "A", name: "kept" });
+	await clickRow(container, "file:B", { metaKey: true });
+	expect(container.querySelector("[data-files-picked]")?.textContent).toContain("1 selected");
+	await press(button(container, "Move 1 to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls.slice(1)).toEqual([{ op: "trash", path: "B" }]);
 });
