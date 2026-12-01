@@ -2858,6 +2858,21 @@ exit 1"#;
         adapter.stop(&mut session).await.unwrap();
         drop(adapter);
 
+        // Reopen Closed Tab hands back the handle as the tab list carried it (`tab_status`, then the renderer's
+        // `tabs.spawn` → `acquire` with the closed tab's backend): the tab reopens from that JSON, a Momo journal id.
+        let listed = serde_json::to_value(&handle).unwrap();
+        assert_eq!(
+            listed["backend"],
+            serde_json::json!({"kind": "provider_cli", "provider": "antigravity"})
+        );
+        assert!(
+            listed["nativeId"]
+                .as_str()
+                .is_some_and(is_pending_conversation),
+            "{listed}"
+        );
+        let handle: ResumeHandle = serde_json::from_value(listed).unwrap();
+
         // Momo restarts and reopens the tab.
         let second = dir.path().join("second");
         std::fs::create_dir_all(&second).unwrap();

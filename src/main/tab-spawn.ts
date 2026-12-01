@@ -26,6 +26,11 @@
  * kind and the cwd are the host's, so they are looked up there, and the cwd
  * is left for the host to canonicalize.
  *
+ * A closed CLI tab (Claude, Codex, Antigravity, a direct API) reopens on the session its backend keeps, not on a
+ * stock file: its `sessionPath` is the backend's conversation id (an Antigravity journal's `momo-pending-…` id
+ * included), which the stock index cannot read (`localCliResume`). Ownership still applies; its folder is the one
+ * its resume handle records, refused when gone like a stock file's.
+ *
  * A chat tab is a full agent outside any project: whatever the caller's
  * folder, it always runs in the GUI-owned default workspace (the host's for
  * a remote tab), exactly like an explicit `defaultWorkspace` request.
@@ -33,7 +38,13 @@
 
 import type { SavedWorktree } from "../shared/disk-care";
 import { codedError } from "../shared/ipc-error-codes";
-import type { IpcSavedFolder, IpcSpawnTabPayload, IpcSpawnTabResult, SessionKind } from "../shared/ipc-types";
+import type {
+	IpcAgentBackendId,
+	IpcSavedFolder,
+	IpcSpawnTabPayload,
+	IpcSpawnTabResult,
+	SessionKind,
+} from "../shared/ipc-types";
 import { isWslSessionRef, requireFileSession } from "../shared/wsl-session-ref";
 import { canonicalCwd, directoryExists } from "./canonical-cwd";
 import type { SessionIndex } from "./session-index";
@@ -85,6 +96,29 @@ export async function sessionFolderState(
 	};
 }
 
+/**
+ * The resume handle of a closed non-OMP tab reopening on this computer, or null when the payload is not one: an explicit
+ * non-OMP `backend`, a handle of that same backend, and a `sessionPath` that is the handle's id and no path. Anything
+ * else (OMP, an omitted backend, a WSL key, a path, a mismatched handle) is looked up as a stock session file.
+ */
+function localCliResume(
+	payload: IpcSpawnTabPayload,
+	sessionPath: string,
+): { backend: IpcAgentBackendId; nativeId: string; cwd?: string } | null {
+	const backend = payload.backend;
+	const handle = payload.resumeHandle;
+	if (!backend || backend.kind === "omp") return null;
+	if (!handle || typeof handle !== "object") return null;
+	const { backend: own, nativeId, cwd } = handle as Record<string, unknown>;
+	if (!own || typeof own !== "object") return null;
+	const { kind, provider } = own as Record<string, unknown>;
+	if (kind !== backend.kind || provider !== backend.provider) return null;
+	// A conversation id, never a file: no separator, drive, WSL key or dot segment can pass as one.
+	if (nativeId !== sessionPath || /[\\/:]/.test(sessionPath) || sessionPath === "." || sessionPath === "..")
+		return null;
+	return { backend, nativeId, ...(typeof cwd === "string" && cwd ? { cwd } : {}) };
+}
+
 /** Host-side lookups for a tab on a paired device. */
 export interface SpawnTabRemote {
 	kindFor(device: string, sessionPath: string): Promise<SessionKind>;
@@ -134,6 +168,7 @@ export async function spawnTabForWindow(
 	const registeredGuest = sessionPath !== undefined && isWslSessionRef(sessionPath);
 	let kind: SessionKind = payload?.kind === "chat" ? "chat" : "agent";
 	let home: string | undefined;
+	const cliResume = sessionPath && !device ? localCliResume(payload, sessionPath) : null;
 	if (sessionPath) {
 		// F-OWN first: a live owner wins over every other consideration.
 		const owner = deps.sidecarPool.sessionOwner(sessionPath, device);
@@ -157,6 +192,15 @@ export async function spawnTabForWindow(
 			view.dispose();
 			return null;
 		}
+	}
+	if (cliResume) {
+		// Its backend keeps the conversation: no stock file to read a kind or folder from.
+		if (cliResume.cwd) {
+			if (!(await directoryExists(cliResume.cwd)))
+				return { tabId: null, refusal: "folder-missing", folder: cliResume.cwd };
+			if (kind !== "chat") home = cliResume.cwd;
+		}
+	} else if (sessionPath) {
 		// Older peers can interpret a missing file as a new conversation.
 		if (device) requireFileSession(sessionPath);
 		// F-KIND: the file's stamped kind is authoritative. Refuse a mismatched
@@ -230,9 +274,7 @@ export async function spawnTabForWindow(
 		task || opener ? { task, opener } : undefined,
 		undefined,
 		payload?.backend,
-		payload?.backend && payload.resumeHandle && typeof payload.resumeHandle === "object"
-			? payload.resumeHandle
-			: undefined,
+		cliResume ? payload.resumeHandle : undefined,
 	)
 		? neutral
 			? { tabId, cwd }

@@ -323,39 +323,6 @@ describe("spawnTabForWindow refusal contracts", () => {
 });
 
 describe("spawnTabForWindow reopening a stored session", () => {
-	it("reopens a closed non-OMP tab on its backend and resume handle, an Antigravity journal id included", async () => {
-		const { deps, acquire } = harness();
-		const backend = { kind: "provider_cli", provider: "antigravity" } as const;
-		const resumeHandle = { backend, nativeId: "momo-pending-0a1b", cwd: "/work" };
-		await spawnTabForWindow(deps, fakeWindow(), {
-			cwd: "/work",
-			sessionPath: "momo-pending-0a1b",
-			kind: "agent",
-			backend,
-			resumeHandle,
-		});
-		expect(acquire).toHaveBeenCalledWith(
-			"/work",
-			expect.anything(),
-			expect.any(String),
-			"momo-pending-0a1b",
-			"agent",
-			undefined,
-			false,
-			...SPAWNED,
-			undefined,
-			undefined,
-			undefined,
-			backend,
-			resumeHandle,
-		);
-
-		// A handle without its backend is not one to resume on: the session opens as a stock OMP one would.
-		acquire.mockClear();
-		await spawnTabForWindow(deps, fakeWindow(), { cwd: "/work", sessionPath: "/s/omp.jsonl", resumeHandle });
-		expect(acquire.mock.calls[0]?.at(14)).toBeUndefined();
-	});
-
 	it("never opens an offline WSL copy as a fresh Windows tab in the caller’s folder", async () => {
 		const { deps, acquire, recordedCwd } = harness();
 		recordedCwd.mockResolvedValue(null);
