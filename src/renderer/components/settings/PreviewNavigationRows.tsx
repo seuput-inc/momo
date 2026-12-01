@@ -5,8 +5,8 @@
  * page; the engine searches what the address field does not read as an address. A field saves on Enter or when it
  * loses focus, only a value main would keep (`shared/preview-search.ts`), so a bad one stays a red field, never a pref.
  */
-import { House, Search } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { House, Search, UserRound } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useState } from "react";
 import { previewAddress } from "../../../shared/preview";
 import {
 	PREVIEW_HOME_PREF,
@@ -22,8 +22,9 @@ import {
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
+import { chromePlatform } from "../../lib/window-chrome";
 import { ensurePreviewNavigation, usePreviewNavigationStore } from "../../stores/preview-navigation";
-import { Input, Select } from "../common";
+import { Button, Input, Select } from "../common";
 import { SettingsRow } from "./SettingsLayout";
 
 /** A text field that keeps its draft until Enter or leaving it saves, and Escape puts the saved value back. */
@@ -150,5 +151,39 @@ export function PreviewSearchRow() {
 			id="setting-gui-previewSearch"
 			label={t("settings.gui.previewSearch")}
 		/>
+	);
+}
+
+/** Persistent profiles' management (the Preview's Page options › Profiles… too): loaded only when opened. */
+const PreviewProfilesDialog = lazy(() => import("../panels/PreviewProfilesDialog"));
+
+/**
+ * Settings › General › Window › Preview profiles (absorb item 77 unit 19): tabs stay temporary by default; this opens the
+ * persistent profiles and their extensions. This computer's own window only: a paired page has no such row (main
+ * refuses its calls as well).
+ */
+export function PreviewProfilesRow() {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	if (chromePlatform() === "web") return null;
+	return (
+		<>
+			<SettingsRow
+				control={
+					<Button onClick={() => setOpen(true)} size="sm" variant="secondary">
+						{t("settings.gui.previewProfilesManage")}
+					</Button>
+				}
+				description={t("settings.gui.previewProfilesDesc")}
+				icon={<UserRound />}
+				id="setting-gui-previewProfiles"
+				label={t("settings.gui.previewProfiles")}
+			/>
+			{open && (
+				<Suspense fallback={null}>
+					<PreviewProfilesDialog onClose={() => setOpen(false)} open />
+				</Suspense>
+			)}
+		</>
 	);
 }

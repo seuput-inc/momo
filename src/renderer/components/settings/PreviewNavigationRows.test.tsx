@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../../../shared/preview-search";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { usePreviewNavigationStore } from "../../stores/preview-navigation";
-import { PreviewHomePageRow, PreviewSearchRow } from "./PreviewNavigationRows";
+import { PreviewHomePageRow, PreviewProfilesRow, PreviewSearchRow } from "./PreviewNavigationRows";
 
 const { document, window, Event, HTMLElement, HTMLInputElement, HTMLSelectElement, Element, Node } =
 	parseHTML("<html><body></body></html>");
@@ -154,5 +154,33 @@ describe("Preview search engine row", () => {
 			template: "https://s.example/find?q=%s",
 		});
 		expect(usePreviewNavigationStore.getState().search.engine).toBe("custom");
+	});
+});
+
+describe("Settings › Preview profiles", () => {
+	const mountProfiles = async () => {
+		root = createRoot(document.body as unknown as Element);
+		await act(async () => {
+			root?.render(
+				<I18nProvider>
+					<PreviewProfilesRow />
+				</I18nProvider>,
+			);
+		});
+	};
+
+	it("offers the persistent profiles in this computer's own window, never on a paired page", async () => {
+		await mountProfiles();
+		expect(document.body.textContent).toContain(translate("settings.gui.previewProfiles"));
+		expect(document.body.textContent).toContain(translate("settings.gui.previewProfilesManage"));
+		await act(async () => root?.unmount());
+		root = null;
+		document.documentElement.dataset.platform = "web";
+		try {
+			await mountProfiles();
+			expect(document.body.textContent).toBe("");
+		} finally {
+			delete document.documentElement.dataset.platform;
+		}
 	});
 });

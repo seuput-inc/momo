@@ -40,7 +40,7 @@ import { Button, LinkButton, Select } from "../common";
 import { GithubAccountSection } from "./GithubAccountSection";
 import { ProxyRow } from "./LaunchSettings";
 import { OutputStyleRow } from "./OutputStyleRow";
-import { PreviewHomePageRow, PreviewSearchRow } from "./PreviewNavigationRows";
+import { PreviewHomePageRow, PreviewProfilesRow, PreviewSearchRow } from "./PreviewNavigationRows";
 import { ProfileSection } from "./ProfileSection";
 import { ReplyLanguageRow } from "./ReplyLanguageRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
@@ -298,6 +298,7 @@ export function GeneralSection() {
 				/>
 				<PreviewHomePageRow />
 				<PreviewSearchRow />
+				<PreviewProfilesRow />
 				{PLATFORM === "windows" && (
 					<SettingsSwitchRow
 						checked={closeToTray}

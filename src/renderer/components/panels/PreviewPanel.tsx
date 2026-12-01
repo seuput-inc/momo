@@ -25,11 +25,12 @@ import {
 	SquareDashed,
 	Sun,
 	Tablet,
+	UserRound,
 	XCircle,
 	ZoomIn,
 	ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
 	clampPreviewZoom,
 	EMPTY_PREVIEW,
@@ -93,6 +94,9 @@ import { usePreviewLayout } from "./use-preview-layout";
 import { usePreviewShown } from "./view-pane-shown";
 
 const SCHEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
+
+/** Persistent profiles' management: loaded only when the person opens it. */
+const PreviewProfilesDialog = lazy(() => import("./PreviewProfilesDialog"));
 
 /** `host:port` of an address, for the line that says nothing runs there yet; "" when it has none. */
 function addressHost(url: string): string {
@@ -181,9 +185,17 @@ export function PreviewPanel() {
 		setInvalid(false);
 		if (!(remote && hostTabCannotOpen(url))) command({ action: "load", url });
 	};
-	/** A new tab opens the home page when one is set (a paired host's tab only where it can reach it). */
-	const newTab = () =>
-		command({ action: "newTab", ...(home && !(remote && hostTabCannotOpen(home)) ? { url: home } : {}) });
+	/**
+	 * A new tab opens the home page when one is set (a paired host's tab only where it can reach it); with `profile`, in
+	 * that persistent profile instead of the temporary default.
+	 */
+	const newTab = (profile?: string) =>
+		command({
+			action: "newTab",
+			...(home && !(remote && hostTabCannotOpen(home)) ? { url: home } : {}),
+			...(profile ? { profile } : {}),
+		});
+	const [profilesOpen, setProfilesOpen] = useState(false);
 	const suggestions = useAddressSuggestions(input, typing, openUrl);
 	const agentTab = useRef<string | null>(null);
 	agentTab.current = state.agent?.tabId ?? null;
@@ -347,7 +359,7 @@ export function PreviewPanel() {
 			icon: Plus,
 			disabled: state.tabs.length >= PREVIEW_TAB_LIMIT,
 			separatorBefore: true,
-			onSelect: newTab,
+			onSelect: () => newTab(),
 		},
 		{
 			id: "home",
@@ -384,6 +396,13 @@ export function PreviewPanel() {
 						checked: state.devtools,
 						disabled: !pageReady && !state.devtools,
 						onSelect: () => command({ action: "devtools", open: !state.devtools }),
+					} satisfies ContextMenuItem,
+					// Persistent profiles are this computer's own window's (a paired page is refused by main too).
+					{
+						id: "profiles",
+						label: t("panel.preview.profiles.menu"),
+						icon: UserRound,
+						onSelect: () => setProfilesOpen(true),
 					} satisfies ContextMenuItem,
 				]),
 		{
@@ -509,6 +528,17 @@ export function PreviewPanel() {
 					disabled={!state.url || remoteBlocked}
 					onClick={() => command({ action: state.loading ? "stop" : "reload" })}
 				/>
+				{/* The shown page keeps its sign-ins in a persistent profile; a temporary page shows nothing here. */}
+				{state.profile && (
+					<span
+						className="flex max-w-28 min-w-0 shrink-0 items-center gap-1 rounded-(--sc-radius-sm) bg-(--sc-accent-soft) px-1.5 text-sc-xs text-(--sc-text)"
+						data-preview-profile-badge={state.profile.id}
+						title={t("panel.preview.profiles.badge", { name: state.profile.name })}
+					>
+						<UserRound aria-hidden className="size-3.5 shrink-0 text-(--sc-accent)" />
+						<span className="truncate">{state.profile.name}</span>
+					</span>
+				)}
 				<input
 					aria-label={t("panel.preview.url")}
 					aria-invalid={invalid}
@@ -663,11 +693,15 @@ export function PreviewPanel() {
 								label: title,
 								leading: tab.loading ? (
 									<Spinner size="sm" />
+								) : tab.profile ? (
+									<UserRound aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
 								) : (
 									<Globe aria-hidden className="size-(--sc-icon-sm) shrink-0" />
 								),
-								tooltip: tab.url || title,
-								attrs: { "data-preview-tab": tab.id },
+								tooltip: tab.profile
+									? `${t("panel.preview.profiles.badge", { name: tab.profile })} · ${tab.url || title}`
+									: tab.url || title,
+								attrs: { "data-preview-tab": tab.id, ...(tab.profile ? { "data-preview-tab-profile": tab.profile } : {}) },
 								className: "max-w-48 min-w-24",
 								onClose: () => command({ action: "closeTab", id: tab.id }),
 								closeLabel: t("panel.preview.closeTab", { title }),
@@ -680,7 +714,7 @@ export function PreviewPanel() {
 						icon={<Plus />}
 						size="sm"
 						disabled={state.tabs.length >= PREVIEW_TAB_LIMIT}
-						onClick={newTab}
+						onClick={() => newTab()}
 					/>
 				</div>
 			)}
@@ -887,6 +921,18 @@ export function PreviewPanel() {
 				auth={state.auth}
 				onAnswer={(id, answer) => command({ action: "authAnswer", id, ...(answer ?? {}) })}
 			/>
+			{profilesOpen && (
+				<Suspense fallback={null}>
+					<PreviewProfilesDialog
+						onClose={() => setProfilesOpen(false)}
+						onOpenTab={profile => {
+							setProfilesOpen(false);
+							newTab(profile ?? undefined);
+						}}
+						open
+					/>
+				</Suspense>
+			)}
 		</div>
 	);
 }

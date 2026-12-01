@@ -82,6 +82,7 @@ import {
 	PREVIEW_COMMAND,
 	PREVIEW_DEVICE,
 	PREVIEW_HISTORY,
+	PREVIEW_PROFILES,
 	PREVIEW_STATE,
 	PREVIEW_STREAM_COPY,
 	PREVIEW_STREAM_DIALOG,
@@ -330,6 +331,8 @@ const EMPTY_LISTS = [
 	// The Preview start page's recent sites and running devices: none on the harness.
 	PREVIEW_HISTORY,
 	PREVIEW_DEVICE,
+	// No persistent Preview profiles on the harness.
+	PREVIEW_PROFILES,
 ];
 
 /** A stock-shaped settings list (`get_settings_schema`): a few rows so a settings page shows its real layout. */
