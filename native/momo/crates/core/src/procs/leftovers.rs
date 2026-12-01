@@ -356,8 +356,55 @@ mod tests {
 
     /// A picked session's processes are ended by their id and start (`procs.end` `only`), which Linux reads from `ps`'s
     /// elapsed seconds, a different number on every scan; Linux runs tests and CI only, as for
-    /// `procs::tests::ends_only_the_processes_pinned_by_their_start`.
-    #[cfg(any(windows, target_os = "macos"))]
+    /// `procs::tests::ends_only_the_processes_pinned_by_their_start`. On Windows a tab's omp is a launcher whose one
+    /// child is the runtime, kept with it (`windows_launcher_runtime_pid`), so there the omp and what the session
+    /// started are two tagged processes of their own, which Windows reads the environment of.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
+        const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
+        const ENV_TAG: &str = "33333333333333333333333333333333";
+        let long = || {
+            let mut command = Command::new("ping");
+            command
+                .args(["-n", "120", "127.0.0.1"])
+                .env(ENV_PICKED, ENV_TAG)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+            command.spawn().unwrap()
+        };
+        let mut omp = long();
+        let mut child = long();
+        wait_tagged(ENV_PICKED, &[(omp.id(), ENV_TAG), (child.id(), ENV_TAG)]).await;
+        let omp_pid = omp.id();
+        let ask = |picked| SessionParams {
+            env: Some(ENV_PICKED.into()),
+            tag: ENV_TAG.into(),
+            live: vec![ENV_TAG.into()],
+            picked,
+            omp_pid: Some(omp_pid),
+            grace_ms: Some(500),
+            timeout_ms: Some(10_000),
+        };
+        let refused = end_session(ask(false), Scope::detached())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "live_session");
+        assert!(alive(&mut omp) && alive(&mut child));
+        let report = end_session(ask(true), Scope::detached()).await.unwrap();
+        assert!(ended(&report, child.id()), "{report:?}");
+        let _ = child.wait();
+        assert!(alive(&mut omp), "the picked session's omp was ended");
+        let _ = omp.kill();
+        let _ = omp.wait();
+    }
+
+    /// The same on macOS, with the session as Momo starts it: its omp and a system program it started, whose
+    /// environment macOS 27 hides (re-review B12).
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
         const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
