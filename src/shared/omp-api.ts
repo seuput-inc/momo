@@ -97,6 +97,7 @@ import type { CliToolId, CliUpdateState } from "./cli-update";
 import type { CreditSpendState } from "./credit-spend";
 import type { DiagnosticBundleRequest, DiagnosticBundleResult } from "./diagnostic-bundle";
 import type { DiskCareState } from "./disk-care";
+import { VMS_CHANGED, VMS_COMMAND, type VmsApi, type VmsState } from "./ephemeral-vms";
 import type { ExtensionUpdateState } from "./extension-update";
 import type { GithubBranchPr } from "./github";
 import type { GithubAuthState, GithubStarState } from "./github-auth";
@@ -435,6 +436,10 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		profiles: {
 			command: ((request: unknown) => transport.invoke(PROFILES_COMMAND, request)) as ProfilesApi["command"],
 			onChanged: callback => subscribe<ProfilesState>(PROFILES_CHANGED, callback),
+		},
+		vms: {
+			command: ((request: unknown) => transport.invoke(VMS_COMMAND, request)) as VmsApi["command"],
+			onChanged: callback => subscribe<VmsState>(VMS_CHANGED, callback),
 		},
 		mobileWeb: {
 			getState: () => transport.invoke(MOBILE_WEB_GET_STATE),

@@ -49,6 +49,7 @@ import {
 	DEFAULT_BROWSER_PREF,
 	isDefaultBrowserPref,
 } from "../shared/default-browser";
+import { VMS_CHANGED } from "../shared/ephemeral-vms";
 import { codedError, type IpcErrorCode, ipcErrorCode } from "../shared/ipc-error-codes";
 import type {
 	CleanupScan,
@@ -3738,6 +3739,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		profilesChanged: async (call: CoreIpcPortCall) => {
 			await deps.sidebarProjects?.profilesChanged();
 			broadcast(windowManager, PROFILES_CHANGED, call.args?.[0] ?? null);
+		},
+	});
+
+	// `vms:command` is the core's (crates/core/src/vms/ipc.rs): every change, including a step finishing in the
+	// background, is told to every desktop window, so none keeps acting on what it read before.
+	bindCorePort("vms.ipcPort", {
+		vmsChanged: async (call: CoreIpcPortCall) => {
+			broadcast(windowManager, VMS_CHANGED, call.args?.[0] ?? null);
 		},
 	});
 

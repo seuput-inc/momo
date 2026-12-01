@@ -36,6 +36,7 @@ import { AGENT_CONTROL_APP, AGENT_CONTROL_REVIEW, AGENT_CONTROL_VIEW } from "../
 import { BOT_CONNECTORS_COMMAND } from "../../shared/bot-connector-channels";
 import { BOTS_COMMAND, BOTS_STATE, ITEMS_V2_CHANGE, ITEMS_V2_CHANGED, ITEMS_V2_QUERY } from "../../shared/bots";
 import { BRIDGE_HEALTH_GET } from "../../shared/bridge-health";
+import { VMS_CHANGED, VMS_COMMAND } from "../../shared/ephemeral-vms";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import { MAIL_ACCOUNTS_COMMAND } from "../../shared/mail-accounts";
 import {
@@ -124,6 +125,8 @@ export type IpcChannel =
 	| typeof SIDEBAR_PROJECTS_STATE
 	| typeof PROFILES_COMMAND
 	| typeof PROFILES_CHANGED
+	| typeof VMS_COMMAND
+	| typeof VMS_CHANGED
 	| typeof BRIDGE_HEALTH_GET
 	| typeof SSH_TOOLS_COMMAND
 	| typeof SSH_TOOLS_AGENT
@@ -610,6 +613,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[SIDEBAR_PROJECTS_COMMAND]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	// This computer's local profiles and project transfers: its own windows only (the core refuses a paired caller too).
 	[PROFILES_COMMAND]: { dir: "invoke", permission: "workspace", mode: "boundary" },
+	// Local VM recipes run commands on this computer: its own windows only (the core refuses a paired caller too).
+	[VMS_COMMAND]: { dir: "invoke", permission: "workspace", mode: "boundary" },
 	[SSH_TOOLS_COMMAND]: { dir: "invoke", permission: "extensions-admin", mode: "pass" },
 	[SSH_TOOLS_AGENT]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[SSH_TOOLS_PROMPTS]: { dir: "invoke", permission: "workspace", mode: "pass" },
@@ -717,6 +722,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[SIDEBAR_PROJECTS_STATE]: { dir: "push", mode: "pass" },
 	// Sent to desktop windows only: a paired page has no profile channel to act on.
 	[PROFILES_CHANGED]: { dir: "push", mode: "pass" },
+	// Sent to desktop windows only: a paired page has no VM channel to act on.
+	[VMS_CHANGED]: { dir: "push", mode: "pass" },
 	[E.CLI_UPDATE_STATE]: { dir: "push", mode: "pass" },
 	[E.AI_MEMORY_STATE]: { dir: "push", mode: "pass" },
 	[E.EXTENSION_UPDATE_STATE]: { dir: "push", mode: "pass" },

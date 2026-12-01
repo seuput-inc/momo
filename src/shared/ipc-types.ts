@@ -59,6 +59,7 @@ import type { CreditSpendState } from "./credit-spend";
 import type { AgentBrowserStatus, ChromiumBrowserId } from "./default-browser";
 import type { DiagnosticBundleRequest, DiagnosticBundleResult } from "./diagnostic-bundle";
 import type { DiskCareState } from "./disk-care";
+import type { VmsApi } from "./ephemeral-vms";
 import type { ExtensionUpdateState } from "./extension-update";
 import type { GithubBranchPr } from "./github";
 import type { GithubAuthState, GithubStarState } from "./github-auth";
@@ -2995,6 +2996,8 @@ export interface OmpApi {
 	sidebarProjects: SidebarProjectsApi;
 	/** This computer's local profiles and moving a project between them (src/shared/profiles.ts); never a paired page's. */
 	profiles: ProfilesApi;
+	/** This computer's local VM recipes and the VMs they own (src/shared/ephemeral-vms.ts); never a paired page's. */
+	vms: VmsApi;
 	wslHost: {
 		get(cwd: string): Promise<WslProjectHost>;
 		set(cwd: string, id: string | null): Promise<void>;

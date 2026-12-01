@@ -96,6 +96,10 @@ import { WorktreeBranchPrefixRow } from "./WorktreeBranchPrefixRow";
 const LazyAccountsSection = lazy(() =>
 	import("./accounts/AccountsSection").then(module => ({ default: module.AccountsSection })),
 );
+// Local VM recipes: their own chunk, read only when Projects & launch opens.
+const LazyEphemeralVmsSection = lazy(() =>
+	import("./EphemeralVmsSection").then(module => ({ default: module.EphemeralVmsSection })),
+);
 const LazyOrchestrationSection = lazy(() =>
 	import("./orchestration/OrchestrationSection").then(module => ({ default: module.OrchestrationSection })),
 );
@@ -380,6 +384,9 @@ export function SettingsPage() {
 							<WorktreeBranchPrefixRow />
 							<AgentWorktreesRows />
 						</SettingsSection>
+						<Suspense fallback={null}>
+							<LazyEphemeralVmsSection />
+						</Suspense>
 						<AdvancedSchemaSettings section="workspace">
 							<LaunchProfileSection />
 						</AdvancedSchemaSettings>

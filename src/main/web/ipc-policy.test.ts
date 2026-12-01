@@ -9,6 +9,7 @@ import * as accountChannels from "../../shared/account-channels";
 import * as botConnectors from "../../shared/bot-connector-channels";
 import * as bots from "../../shared/bots";
 import * as bridgeHealth from "../../shared/bridge-health";
+import { VMS_COMMAND } from "../../shared/ephemeral-vms";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import * as mailAccounts from "../../shared/mail-accounts";
 import * as mobileWeb from "../../shared/mobile-web";
@@ -144,7 +145,7 @@ describe("IPC channel policy", () => {
 			IPC_COMMANDS.WSL_PROJECT_SET,
 		].sort();
 		expect(boundary.map(([channel]) => channel).sort()).toEqual(
-			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES, PROFILES_COMMAND].sort(),
+			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES, PROFILES_COMMAND, VMS_COMMAND].sort(),
 		);
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",
