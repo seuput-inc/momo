@@ -438,7 +438,19 @@ mounted row must equal the occurrences an independent reference finds in the vis
 exactly the query, and the off-screen text must equal the mounted row's. The three delta cases and a tr-TR case
 mapping are in it; the corpus fails 84 of 87 tests on 00cdea9.
 
-Cost: each message is drawn off screen once (React's server renderer, in the Find bar's own chunk; a vendor rule in
+**Index and budget (delta check on 9b1b25d).** The first query drew every unread row in one keystroke (5,000 rows
+2.4 s, 50,000 rows 22 s with input blocked). Now the Find bar builds the index in slices of at most 8 ms
+(`SLICE_MS`, TranscriptFindBar.tsx) between which input, scrolling and painting run, nearest rows first; a new query
+or row list drops the work in flight, a drawn row stays indexed while its message object lives (a changed message is
+drawn again, an unchanged one never), and the count grows every 0.1 s with "Searching…" / "n/m…" until every row was
+read ("No results" only then). The budget held: no main-thread task of 50 ms or more while typing and reading (only
+one message's own drawing can pass a slice's 8 ms). `e2e/transcript-find-budget.e2e.ts` on 5,000 and 50,000
+messages: no long task, longest key event 16 / 24 ms, Escape 11 / 13 ms (9b1b25d: one 2,893 ms task on 5,000).
+A row is drawn only once React's server renderer and every lazy Markdown step (raw HTML, math) are loaded
+(`prepareFind`), so a reply's HTML is never read empty. A closed `<details>` is counted and opens when a step takes
+the reader to a match in it, as a folded prompt does: every counted match can be shown.
+
+Cost (before slicing): each message is drawn off screen once (React's server renderer, in the Find bar's own chunk; a vendor rule in
 `electron.vite.config.ts` keeps it off the first screen) and its parts folded once; the bar draws them in idle moments
 while it is open. Measured on the harness (200 messages, headless Chromium): the first query right after opening
 about 0.5 s, every later one 23–38 ms. First screen 2,231,066 B (+481 over 00cdea9).
