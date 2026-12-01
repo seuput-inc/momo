@@ -12,8 +12,8 @@
  *    the worktree's own git dir. A failure is reported, never fatal: the worktree stays. The script is the
  *    repository's own, run with the user's rights, as the agent's first `bun install` there would be.
  *    It runs only as the person approved it (W01, Orca's created-worktree setup trust): the core compares the
- *    script's content with the approved ones of its repository (`git/seed.rs` `trust_verdict`; the main checkout's
- *    own script of a repository first seen counts as approved, the one that always ran there), and the supervisor
+ *    script's content with the approved ones of its repository (`git/seed.rs` `trust_verdict`; a repository first
+ *    seen has none, so its main checkout's own script is asked about once too), and the supervisor
  *    hashes the bytes it runs right before it starts them. Content nobody approved does not run: the report says
  *    `held`, and the person is asked on this computer only (a native dialog in the app's language showing the whole
  *    script; never a session card an agent, a paired device or the phone could answer); a yes records the content
@@ -195,7 +195,15 @@ function askSetupApproval(
 		if (!ask) return;
 		const allowed = await ask({ script, repo: where.primary, worktree: where.worktree, text }).catch(() => false);
 		if (!allowed) return;
-		await approveSetupHook(where.primary, sha256);
+		try {
+			await approveSetupHook(where.primary, sha256);
+		} catch (error) {
+			// The yes could not be recorded (a full or read-only disk): nothing runs, and each worktree that waited is
+			// told so on the host instead of hearing nothing (the re-review of 1 Dec 2026, defect 19).
+			const why = error instanceof Error ? error.message : String(error);
+			for (const worktree of worktrees.values()) tellOnHost?.(worktree.worktree, null, why);
+			return;
+		}
 		for (const worktree of worktrees.values()) {
 			try {
 				const report = await runWorktreeHook("setup", worktree);

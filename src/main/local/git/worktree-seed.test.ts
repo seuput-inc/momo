@@ -60,6 +60,12 @@ async function freshWorktree(name: string): Promise<string> {
 	return target;
 }
 
+/** The person's yes to the main checkout's setup script as it is now: a first sight is no approval (defect 22). */
+async function approveMainSetup(): Promise<void> {
+	const bytes = await fs.readFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup));
+	await approveSetupHook(repo, createHash("sha256").update(bytes).digest("hex"));
+}
+
 /** A filesystem without reflinks: every clone is refused, a plain copy works. */
 const noReflink = { pretendClones: 0 };
 
@@ -291,6 +297,8 @@ async function nodeHook(root: string, hook: WorktreeHook, source: string): Promi
 	await fs.writeFile(program, source);
 	const command = `"${process.execPath}" "${program}"`;
 	await fs.writeFile(script, process.platform === "win32" ? `@${command}\r\n` : `exec ${command}\n`);
+	// The main checkout's setup script, as the person said yes to it: a first sight runs nothing (W01, defect 22).
+	if (hook === "setup" && root === repo) await approveMainSetup();
 }
 
 describe("the standalone worktree hook supervisor", () => {
@@ -446,6 +454,8 @@ describe("the standalone worktree hook supervisor", () => {
 		);
 		const core = new cores.CoreProcess({ binary: () => nativeBinPath("momo-core") });
 		const scoped = vi.spyOn(cores, "core").mockReturnValue(core);
+		// This core keeps approvals in its own memory (no file): the person's yes goes to it.
+		await approveMainSetup();
 		const stallLog = vi.spyOn(runtimeLog, "writeRuntimeLog").mockImplementation(() => {});
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		let drained: Promise<unknown> | undefined;
@@ -502,6 +512,13 @@ describe.skipIf(process.platform !== "win32")("worktree hook on Windows", () => 
 		const target = path.join(scratch, "cmd hook");
 		gitSync(repo, "worktree", "add", "-q", "-b", "cmd-hook", target);
 
+		// A repository Momo has not seen: even its main checkout's script waits for a yes (defect 22).
+		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+			held: "ask",
+		});
+		await setupQuestionsSettled();
+		expect(await pathExists(path.join(target, "from-hook.txt"))).toBe(false);
+		await approveMainSetup();
 		const fromPrimary = await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target });
 
 		expect(fromPrimary).toMatchObject({ ok: true, exitCode: 0, script: ".momo\\worktree-setup.cmd" });
@@ -541,6 +558,7 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 		await fs.writeFile(path.join(repo, ".env"), "A=1\n");
 		gitSync(repo, "add", ".momo", ".worktreeinclude");
 		gitSync(repo, "commit", "-q", "-m", "hook");
+		await approveMainSetup();
 
 		const args = { name: "hooked", request: { caller: "local", id: repo } };
 		const [made, repeat] = await Promise.all([
@@ -559,6 +577,7 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 	it("reports a failing hook without failing the worktree", async () => {
 		await fs.mkdir(path.join(repo, ".momo"));
 		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo broken >&2\nexit 3\n");
+		await approveMainSetup();
 
 		const made = await createWorktree(repo, { name: "broken" }, bridge);
 
@@ -570,6 +589,7 @@ describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
 	it("kills a hook past its timeout and never takes its exit code as success", async () => {
 		await fs.mkdir(path.join(repo, ".momo"));
 		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "trap 'exit 0' TERM\nsleep 30\n");
+		await approveMainSetup();
 		const target = await freshWorktree("slow");
 
 		const report = await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target, timeoutMs: 500 });
@@ -668,8 +688,15 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		const long = `echo changed > ran.txt\ntouch "$MOMO_ROOT_PATH/../outside-trace"\n# ${"x".repeat(6000)}\n`;
 		await branchWith("changed", long);
 
+		// The first create in a repository Momo has not seen asks too, on the host (defect 22); Allow runs it there.
 		const approved = await createWorktree(repo, { name: "approved" }, sessionCard);
-		expect(approved.setup).toMatchObject({ ok: true, exitCode: 0 });
+		expect(approved.setup).toMatchObject({ ok: false, held: "ask", exitCode: null });
+		const firstSight = await dialog.question();
+		expect(firstSight.question.text).toBe("echo approved > ran.txt\n");
+		firstSight.answer(true);
+		await setupQuestionsSettled();
+		expect(await fs.readFile(path.join(approved.path, "ran.txt"), "utf8")).toBe("approved\n");
+		dialog.told.length = 0;
 
 		const held = await createWorktree(repo, { name: "held", baseRef: "changed" }, sessionCard);
 		expect(held.setup).toMatchObject({ ok: false, held: "ask", exitCode: null });
@@ -770,5 +797,41 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		expect(report).toMatchObject({ ok: false, exitCode: 127 });
 		expect(report.outputTail).toContain("changed after it was checked");
 		expect(await trace(target)).toBe(false);
+	});
+});
+
+describe("a yes that cannot be recorded (defect 19)", () => {
+	it("tells each worktree that waited that its setup did not run", async () => {
+		await fs.mkdir(path.join(repo, ".momo"));
+		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo main\n");
+		const target = await freshWorktree("unrecorded");
+		// The worktree's own script differs from the main checkout's: it waits for a yes in any case.
+		await fs.mkdir(path.join(target, ".momo"), { recursive: true });
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo own\n");
+		const file = path.join(scratch, "approvals.json");
+		const told: Array<{ worktree: string; report: unknown; error?: string }> = [];
+		try {
+			// Seen once and refused: the repository is on the record.
+			setSetupApproval({ file, askOnHost: async () => false });
+			expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+				held: "ask",
+			});
+			await setupQuestionsSettled();
+			// Then the record cannot be written any more (as on a full or read-only disk), and the person says yes.
+			await fs.rm(file);
+			await fs.mkdir(file);
+			setSetupApproval({
+				file,
+				askOnHost: async () => true,
+				tellOnHost: (worktree, report, error) => told.push({ worktree, report, error }),
+			});
+			expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+				held: "ask",
+			});
+			await setupQuestionsSettled();
+			expect(told).toEqual([{ worktree: target, report: null, error: expect.any(String) }]);
+		} finally {
+			setSetupApproval({ file: null, askOnHost: null });
+		}
 	});
 });
