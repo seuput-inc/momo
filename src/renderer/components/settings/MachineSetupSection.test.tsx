@@ -40,8 +40,10 @@ const cliUpdate = {
 	now: vi.fn(async () => {}),
 	onState: () => () => {},
 };
+// The section holds Automatic cleanup, which reads its last run through `sessions.use`.
+const sessions = { use: async () => null };
 Object.assign(window as unknown as Record<string, unknown>, {
-	omp: { setup: fake.api, system: { openExternal }, diskCare, cliUpdate },
+	omp: { setup: fake.api, system: { openExternal }, diskCare, cliUpdate, sessions },
 });
 let root: Root | null = null;
 async function mount(state: SetupState): Promise<void> {
