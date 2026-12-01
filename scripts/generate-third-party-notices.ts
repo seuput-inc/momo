@@ -200,6 +200,7 @@ function vendoredSections(): string {
 		version: string;
 	};
 	const lobeLicense = read("LICENSES/MIT-lobe-icons.txt");
+	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const cefLicense = read("LICENSES/CEF-LICENSE.txt");
 	return [
 		[
@@ -433,7 +434,46 @@ function vendoredSections(): string {
 			"  src/renderer/src/components/worktree-creation/worktree-setup-steps.ts, worktree-creation-clock.ts and",
 			"  sidebar/worktree-list/rows/PendingWorktreeRow.tsx (a new task's steps on its row)",
 			"",
-			MIT_TEXT,
+			"Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):",
+			"",
+			orcaLicense,
+		].join("\n"),
+		[
+			"Chat components adapted from Orca (https://github.com/stablyai/orca), Copyright (c) 2026 Lovecast Inc., with",
+			"changes (Momo's tokens and components, Momo's stores and transport, English and Korean strings). The Orca commit",
+			"they were first written from is not recorded; they were checked against commit",
+			"d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f (paths below are Orca's at that commit):",
+			"",
+			"- src/renderer/components/chat/inline-visual-directive.ts, from",
+			"  src/shared/native-chat/visuals/native-chat-visual-directive.ts (directive grammar and its limits) and",
+			"  src/renderer/src/components/native-chat/media/visuals/native-chat-visual-markdown-syntax.ts",
+			"- src/renderer/components/chat/inline-visual-shell.ts, from src/shared/native-chat/visuals/native-chat-visual-shell.ts",
+			"  and native-chat-visual-height-governor.ts (sandbox document, CSP and CDN origins, height clamp and governor)",
+			"- src/renderer/components/chat/InlineVisualCard.tsx, from",
+			"  src/renderer/src/components/native-chat/media/visuals/NativeChatInlineVisual.tsx, NativeChatVisualFrame.tsx",
+			"  and use-native-chat-visual-theme.ts, and markdown/code/NativeChatHtmlPreview.tsx (the inert HTML preview)",
+			"- src/renderer/components/chat/ChatCardFrame.tsx, from",
+			"  src/renderer/src/components/native-chat/NativeChatCardFrame.tsx and NativeChatOfferActions.tsx",
+			"- src/renderer/components/chat/ChatDividerRow.tsx, from src/renderer/src/components/native-chat/NativeChatDividerRow.tsx",
+			"- src/renderer/components/chat/SelectionQuotePopover.tsx, from",
+			"  src/renderer/src/components/native-chat/selection-quotes/NativeChatSelectionQuote.tsx,",
+			"  SelectionAddToChatPopover.tsx and native-chat-transcript-selection.ts",
+			"- src/renderer/components/chat/work/SubagentRunCard.tsx, from",
+			"  src/renderer/src/components/native-chat/subagents/NativeChatSubagentRun.tsx",
+			"- src/renderer/components/chat/ConversationNavigatorRail.tsx, from",
+			"  src/renderer/src/components/native-chat/viewport/rail/NativeChatMessageRail.tsx and NativeChatRailMessagePanel.tsx",
+			"- src/renderer/components/chat/ChatJumpPill.tsx, from",
+			"  src/renderer/src/components/native-chat/viewport/scroll/NativeChatJumpToLatest.tsx and",
+			"  viewport/new-rows/NativeChatNewRowsMarker.tsx",
+			"- src/renderer/components/chat/LinkPeekCard.tsx, from",
+			"  src/renderer/src/components/native-chat/links/previews/NativeChatLinkPeek.tsx, NativeChatGitHubLinkPeek.tsx and",
+			"  NativeChatWebLinkPeek.tsx (the card's layout)",
+			"- src/renderer/components/chat/FileLineChip.tsx, from",
+			"  src/renderer/src/components/native-chat/tools/lines/NativeChatToolFileTarget.tsx",
+			"",
+			"Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):",
+			"",
+			orcaLicense,
 		].join("\n"),
 		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",
