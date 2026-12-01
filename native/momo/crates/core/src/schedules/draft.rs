@@ -103,6 +103,22 @@ fn frequency(frequency: Option<&Value>) -> Value {
                             clean[name] = text.into();
                         }
                     }
+                    // A run wait: the run's id and its repository's id as GitHub numbers them, and the conclusion it
+                    // wants in GitHub's lowercase (a run's id given as text is read as its number).
+                    if let Some(run) = field("run").filter(|run| run.is_object()) {
+                        let mut ids = json!({"id": number(run.get("id"))});
+                        if let Some(repo) = run.get("repoId").filter(|repo| !repo.is_null()) {
+                            ids["repoId"] = number(Some(repo));
+                        }
+                        clean["run"] = ids;
+                    }
+                    if let Some(conclusion) = field("conclusion")
+                        .and_then(Value::as_str)
+                        .map(|conclusion| trim(conclusion).to_lowercase())
+                        .filter(|s| !s.is_empty())
+                    {
+                        clean["conclusion"] = conclusion.into();
+                    }
                     clean
                 }
                 Some("files") => json!({"source":"files", "path":string(field("path"))}),

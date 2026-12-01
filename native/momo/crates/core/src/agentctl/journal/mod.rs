@@ -23,6 +23,7 @@
 pub mod attachments;
 pub mod bots;
 pub mod call_journal;
+pub mod connector_replies;
 pub mod items;
 pub mod looks;
 pub mod mail_outbox;

@@ -174,6 +174,18 @@ impl Triggers {
         }
     }
 
+    /// Hands a GitHub run wait's deadline check (`Out::Verify`) to its live trigger; false when none watches it, and
+    /// the deadline then runs unchecked.
+    pub fn verify(&mut self, id: &str, ask: u64, by: i64) -> bool {
+        match self.live.get(id) {
+            Some(Live {
+                source: Source::Poll(poll),
+                ..
+            }) => poll.verify(ask, by),
+            _ => false,
+        }
+    }
+
     fn current(&self, token: &Token) -> bool {
         self.live
             .get(&token.id)
@@ -261,6 +273,16 @@ impl Context {
             for line in lines {
                 engine.fire(id, line, now);
             }
+        })
+        .is_some()
+    }
+
+    /// A GitHub run wait's answer to its deadline's check (`Engine::verified`), with the mark it reached.
+    pub fn verified(&self, ask: u64, mark: Value, matched: Option<String>, note: &str) -> bool {
+        self.enter(|triggers, engine, _, now| {
+            let id = &self.token.id;
+            triggers.marks.set(id, &triggers.live[id].key, mark);
+            engine.verified(id, ask, matched, note, now);
         })
         .is_some()
     }

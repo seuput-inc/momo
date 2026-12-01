@@ -56,9 +56,18 @@ impl Default for Timing {
 pub(crate) struct Poll {
     scope: Scope,
     ended: Option<signal::Sender<u64>>,
+    /// A GitHub run wait's deadline checks (`Out::Verify`): the ask and the deadline.
+    verify: Option<mpsc::UnboundedSender<(u64, i64)>>,
 }
 
 impl Poll {
+    /// Asks a GitHub run wait for its deadline's check; false when this source checks no run.
+    pub fn verify(&self, ask: u64, by: i64) -> bool {
+        self.verify
+            .as_ref()
+            .is_some_and(|verify| verify.send((ask, by)).is_ok())
+    }
+
     pub fn run_ended(&self) {
         if let Some(ended) = &self.ended {
             ended.send_modify(|sequence| *sequence = sequence.wrapping_add(1));
@@ -99,11 +108,22 @@ impl Source {
         } else {
             (None, None)
         };
+        let (verify, checks) = if event["source"] == "github" && event["run"].is_object() {
+            let (tx, rx) = mpsc::unbounded_channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let working = scope.clone();
         tokio::spawn(async move {
             let get = |name: &str| event[name].as_str().unwrap_or_default();
             match get("source") {
-                "github" => github::run(&event, mark, &context, &working, timing).await,
+                "github" => match checks {
+                    Some(checks) => {
+                        github::run_wait(&event, mark, &context, &working, timing, checks).await
+                    }
+                    None => github::run(&event, mark, &context, &working, timing).await,
+                },
                 "git" => {
                     git::run(
                         &event,
@@ -127,7 +147,11 @@ impl Source {
             gone.wait().await;
             drop(drained);
         });
-        Self::Poll(Poll { scope, ended })
+        Self::Poll(Poll {
+            scope,
+            ended,
+            verify,
+        })
     }
 }
 

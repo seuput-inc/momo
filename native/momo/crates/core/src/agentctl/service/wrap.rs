@@ -274,6 +274,19 @@ pub fn describe_frequency(frequency: &ScheduleFrequency) -> String {
                 },
                 ScheduleEvent::Github {
                     repo,
+                    run: Some(run),
+                    conclusion,
+                    ..
+                } => format!(
+                    "when GitHub Actions run {} in {repo} finishes{}",
+                    run.get("id").map(serde_json::Value::to_string).unwrap_or_default(),
+                    conclusion
+                        .as_ref()
+                        .map(|conclusion| format!(" with {conclusion}"))
+                        .unwrap_or_default()
+                ),
+                ScheduleEvent::Github {
+                    repo,
                     events,
                     from,
                     contains,

@@ -525,6 +525,8 @@ impl AgentControl {
                 contains: contains.clone().filter(|text| !text.is_empty()),
                 label: label.clone().filter(|text| !text.is_empty()),
                 ask: None,
+                run: None,
+                conclusion: None,
             },
             ScheduleOn::Files { path } => ScheduleEvent::Files {
                 path: absolute(path, "on.path")?,

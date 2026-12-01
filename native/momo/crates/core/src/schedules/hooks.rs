@@ -425,6 +425,12 @@ pub fn delivery(
         .map(|id| format!("event:{id}"))
 }
 
+/// The delivery of a signed call that names none: its body's hash (`body:<sha-256>`), which the signature covers.
+pub fn content_delivery(body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("body:{}", crate::hex(&Sha256::digest(body)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

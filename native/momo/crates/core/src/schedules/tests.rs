@@ -35,7 +35,7 @@ fn as_fenced(launch: &Value) -> Value {
 
 /// Run fields the core added after the TypeScript: left out of what is held to the capture, and pinned by the
 /// hand-written tests below.
-const CORE_RUN_FIELDS: [&str; 4] = ["notStarted", "repeats", "resentAs", "usage"];
+const CORE_RUN_FIELDS: [&str; 6] = ["notStarted", "repeats", "resentAs", "usage", "outcome", "asked"];
 
 /// A state or a journal (`pretty`) as the TypeScript would have had it: without `CORE_RUN_FIELDS`, and without the
 /// webhook routines' recent calls (`calls`), which the core added too.
@@ -43,12 +43,14 @@ fn ts_view(text: &str, pretty: bool) -> String {
     let Ok(mut value) = serde_json::from_str::<Value>(text) else {
         return text.to_owned();
     };
-    let mut stripped = value
-        .as_object_mut()
-        .is_some_and(|value| value.shift_remove("calls").is_some());
+    let mut stripped = value.as_object_mut().is_some_and(|value| {
+        let calls = value.shift_remove("calls").is_some();
+        value.shift_remove("deliveries").is_some() || calls
+    });
     if let Some(schedules) = value.get_mut("schedules").and_then(Value::as_array_mut) {
         for schedule in schedules.iter_mut().filter_map(Value::as_object_mut) {
             stripped |= schedule.shift_remove("quotaCursor").is_some();
+            stripped |= schedule.shift_remove("fired").is_some();
         }
     }
     if let Some(runs) = value.get_mut("runs").and_then(Value::as_array_mut) {
@@ -118,6 +120,13 @@ struct Play {
     notes: Vec<(String, String)>,
     /// Runs whose result the host was asked to send, and where.
     results: Vec<(String, Value)>,
+    /// GitHub run waits' deadline checks asked (`Out::Verify`): ask, schedule, deadline.
+    verifies: Vec<(u64, String, i64)>,
+    /// The journals written as receipts (`durable`), newest last: what a crash right after leaves on disk.
+    durable_journals: Vec<String>,
+    /// Whether each start was preceded, since the start before it, by a receipt written to disk.
+    starts_after_receipt: Vec<bool>,
+    receipt_since_start: bool,
 }
 
 impl Play {
@@ -141,6 +150,10 @@ impl Play {
             prechecks: Vec::new(),
             notes: Vec::new(),
             results: Vec::new(),
+            verifies: Vec::new(),
+            durable_journals: Vec::new(),
+            starts_after_receipt: Vec::new(),
+            receipt_since_start: false,
         };
         play.engine.load(None, start);
         play.settle();
@@ -185,6 +198,8 @@ impl Play {
                         ..
                     } => {
                         let prompt = schedule["prompt"].as_str().unwrap().to_owned();
+                        self.starts_after_receipt
+                            .push(std::mem::take(&mut self.receipt_since_start));
                         self.launches.push((run.clone(), prompt, wake));
                         self.told.push(schedule.clone());
                         self.engine.started(&run, self.now);
@@ -199,6 +214,15 @@ impl Play {
                     }
                     Out::Note { session, text } => self.notes.push((session, text)),
                     Out::Result { run, to, .. } => self.results.push((run, to)),
+                    Out::Verify { ask, schedule, by } => self.verifies.push((ask, schedule, by)),
+                    Out::Changed {
+                        journal,
+                        durable: true,
+                        ..
+                    } => {
+                        self.durable_journals.push(journal);
+                        self.receipt_since_start = true;
+                    }
                     Out::Changed { .. }
                     | Out::WakeLog { .. }
                     | Out::RemovePrompt { .. }
@@ -1707,4 +1731,387 @@ fn each_slack_thread_asks_in_its_own_chat_kept_by_channel_and_ts_across_a_relaun
     let test = play.told.last().unwrap();
     assert_eq!(test["wakeSession"], "/bot/home.jsonl");
     assert!(test.get("thread").is_none());
+}
+
+// Wave 4 (item 71): events fire once and reply to the right place.
+
+/// A GitHub run wait: run `run` of repository `repo_id`, wanting `conclusion`, with a deadline when `by` is given.
+fn run_wait(run: u64, repo_id: u64, conclusion: Option<&str>, by: Option<i64>) -> Value {
+    let mut event = serde_json::json!({
+        "source": "github", "repo": "o/r", "events": ["workflow_finished"],
+        "run": {"id": run, "repoId": repo_id},
+    });
+    if let Some(conclusion) = conclusion {
+        event["conclusion"] = conclusion.into();
+    }
+    let mut frequency = serde_json::json!({"kind": "event", "event": event});
+    if let Some(by) = by {
+        frequency["by"] = rules_iso(by).into();
+    }
+    draft(frequency)
+}
+
+const MATCHED: &str = "GitHub Actions run 7 of workflow \"CI\" (attempt 2) in o/r (repository id 42) completed: failure: https://github.com/o/r/actions/runs/7";
+
+#[test]
+fn a_github_run_wait_fires_once_with_a_receipt_written_before_its_start() {
+    let mut play = Play::new(0);
+    let id = play
+        .engine
+        .create(&run_wait(7, 42, Some("failure"), None), None, 0)
+        .unwrap();
+    play.settle();
+    // No clock: the wait has no deadline, only its event.
+    assert_eq!(play.engine.state()["nextRuns"][&id], Value::Null);
+    assert!(play.engine.fire(&id, MATCHED, 0));
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    assert_eq!(
+        play.starts_after_receipt,
+        [true],
+        "the receipt is on disk before main is asked to start the run"
+    );
+    let state = play.engine.state();
+    assert_eq!(state["runs"][0]["outcome"], "event_matched");
+    let fired = &state["schedules"][0]["fired"];
+    assert_eq!(fired["outcome"], "event_matched");
+    assert_eq!(fired["run"], play.launches[0].0.as_str());
+    assert_eq!(state["schedules"][0]["enabled"], false);
+    // The same event again, before and after the run ends, starts nothing.
+    assert!(!play.engine.fire(&id, MATCHED, 0));
+    play.end_last(Some(0), None);
+    assert!(!play.engine.fire(&id, MATCHED, 0));
+    // A crash right after the start: what is on disk is the receipt, and a relaunch never starts the wait again.
+    let journal = play.durable_journals.last().unwrap().clone();
+    let mut reopened = engine(std::sync::Arc::clone(&play.ids));
+    reopened.load(Some(&journal), HOUR);
+    reopened.catch_up(HOUR);
+    assert!(!reopened.fire(&id, MATCHED, HOUR));
+    reopened.tick(2 * HOUR);
+    assert!(
+        !reopened
+            .outs
+            .iter()
+            .any(|out| matches!(out, Out::Prepare { .. }))
+    );
+    assert_eq!(
+        reopened.state()["schedules"][0]["fired"]["outcome"],
+        "event_matched"
+    );
+    // Turned on again, it is armed again and its old receipt goes.
+    let mut play = Play::new(0);
+    let id = play
+        .engine
+        .create(&run_wait(7, 42, None, None), None, 0)
+        .unwrap();
+    play.settle();
+    assert!(play.engine.fire(&id, MATCHED, 0));
+    play.settle();
+    play.end_last(Some(0), None);
+    let on = serde_json::json!({"action": "setEnabled", "id": id, "enabled": true});
+    assert!(play.run(on).is_ok());
+    assert!(play.engine.state()["schedules"][0].get("fired").is_none());
+    assert!(play.engine.fire(&id, MATCHED, 0));
+}
+
+#[test]
+fn a_run_waits_deadline_asks_its_trigger_and_never_claims_a_match_it_did_not_see() {
+    // Not matched by the deadline: the deadline runs once, told what the last check saw.
+    let mut play = Play::new(0);
+    let id = play
+        .engine
+        .create(&run_wait(7, 42, Some("failure"), Some(HOUR)), None, 0)
+        .unwrap();
+    play.settle();
+    play.step(&serde_json::json!({"op": "advance", "ms": HOUR}), &[]);
+    assert!(play.launches.is_empty(), "the deadline waits for its check");
+    assert_eq!(play.verifies.len(), 1);
+    let (ask, schedule, by) = play.verifies[0].clone();
+    assert_eq!((schedule.as_str(), by), (id.as_str(), HOUR));
+    // The check is asked once, however many ticks come before its answer.
+    play.step(&serde_json::json!({"op": "advance", "ms": TICK_MS}), &[]);
+    assert_eq!(play.verifies.len(), 1);
+    // An event after the deadline is not the wait's match.
+    assert!(!play.engine.fire(&id, MATCHED, play.now));
+    play.engine.verified(
+        &id,
+        ask,
+        None,
+        "run 7 (attempt 1) concluded success, not failure",
+        play.now,
+    );
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    assert!(
+        play.launches[0].1.ends_with(
+            "Its deadline passed and the event did not come.\nIts last check: run 7 (attempt 1) concluded success, not failure"
+        ),
+        "{}",
+        play.launches[0].1
+    );
+    let state = play.engine.state();
+    assert_eq!(state["runs"][0]["outcome"], "deadline_expired");
+    assert_eq!(state["runs"][0]["trigger"], "schedule");
+    assert_eq!(state["schedules"][0]["fired"]["outcome"], "deadline_expired");
+    // A late answer to the same ask changes nothing.
+    play.engine
+        .verified(&id, ask, Some(MATCHED.into()), "", play.now);
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+
+    // Matched by the deadline (a rerun that concluded failure): the event's run, once.
+    let mut play = Play::new(0);
+    let id = play
+        .engine
+        .create(&run_wait(7, 42, Some("failure"), Some(HOUR)), None, 0)
+        .unwrap();
+    play.settle();
+    play.step(&serde_json::json!({"op": "advance", "ms": HOUR}), &[]);
+    let (ask, ..) = play.verifies[0].clone();
+    play.engine
+        .verified(&id, ask, Some(MATCHED.into()), "", play.now);
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    assert!(play.launches[0].1.contains("What fired this run:"));
+    assert!(play.launches[0].1.contains("(attempt 2)"));
+    let state = play.engine.state();
+    assert_eq!(state["runs"][0]["trigger"], "event");
+    assert_eq!(state["runs"][0]["outcome"], "event_matched");
+    play.step(&serde_json::json!({"op": "advance", "ms": HOUR}), &[]);
+    assert_eq!(play.launches.len(), 1);
+
+    // No answer at all: the deadline runs unchecked after the check's time, and says so.
+    let mut play = Play::new(0);
+    play.engine
+        .create(&run_wait(7, 42, None, Some(HOUR)), None, 0)
+        .unwrap();
+    play.settle();
+    play.step(&serde_json::json!({"op": "advance", "ms": HOUR}), &[]);
+    assert!(play.launches.is_empty());
+    play.step(&serde_json::json!({"op": "advance", "ms": 3 * 60_000}), &[]);
+    assert_eq!(play.launches.len(), 1);
+    assert!(
+        play.launches[0]
+            .1
+            .ends_with("Its trigger could not check the run in time.")
+    );
+    assert_eq!(play.verifies.len(), 1);
+    assert_eq!(play.runs()[0]["outcome"], "deadline_expired");
+}
+
+#[test]
+fn an_event_and_its_deadline_at_the_same_moment_start_one_run() {
+    // The event a moment before the deadline wins; the deadline's check then finds the wait spent.
+    let mut play = Play::new(0);
+    let id = play.engine.create(&wait(HOUR), None, 0).unwrap();
+    play.settle();
+    play.now = HOUR - 1;
+    assert!(play.engine.fire(&id, "ready.txt created", HOUR - 1));
+    play.settle();
+    play.engine.tick(HOUR);
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    assert_eq!(play.runs()[0]["outcome"], "event_matched");
+    // At the deadline itself the deadline wins; the event then starts nothing.
+    let mut play = Play::new(0);
+    let id = play.engine.create(&wait(HOUR), None, 0).unwrap();
+    play.settle();
+    play.now = HOUR;
+    assert!(!play.engine.fire(&id, "ready.txt created", HOUR));
+    play.engine.tick(HOUR);
+    play.settle();
+    assert!(!play.engine.fire(&id, "ready.txt created", HOUR));
+    assert_eq!(play.launches.len(), 1);
+    assert_eq!(play.runs()[0]["outcome"], "deadline_expired");
+    assert_eq!(play.starts_after_receipt, [true]);
+}
+
+#[test]
+fn a_wait_across_sleep_and_a_crash_is_neither_lost_nor_run_twice() {
+    // Asleep over the deadline: held while the computer settles, then the deadline runs once; an event during the
+    // settle comes after the deadline and is not taken.
+    let mut play = Play::new(0);
+    let id = play.engine.create(&wait(HOUR), None, 0).unwrap();
+    play.settle();
+    play.engine.resumed(HOUR + 60_000);
+    play.engine.tick(HOUR + 90_000);
+    play.settle();
+    assert!(play.launches.is_empty(), "held while the computer settles");
+    assert!(!play.engine.fire(&id, "late", HOUR + 100_000));
+    assert_eq!(
+        play.engine.state()["schedules"][0]["enabled"],
+        true,
+        "not lost meanwhile"
+    );
+    play.engine.tick(HOUR + 4 * 60_000);
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    // A crash while the deadline's run goes: the journal on disk holds the receipt, so the relaunch neither runs
+    // the wait again nor records its deadline as missed.
+    let journal = play.durable_journals.last().unwrap().clone();
+    let mut reopened = engine(std::sync::Arc::clone(&play.ids));
+    reopened.load(Some(&journal), 3 * HOUR);
+    reopened.catch_up(3 * HOUR);
+    reopened.tick(3 * HOUR + TICK_MS);
+    let state = reopened.state();
+    assert_eq!(state["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(state["runs"][0]["status"], "stopped");
+    assert_eq!(state["runs"][0]["outcome"], "deadline_expired");
+    // A crash before any receipt: the wait is still armed after the relaunch, its deadline still to come.
+    let mut play = Play::new(0);
+    play.engine.create(&wait(3 * HOUR), None, 0).unwrap();
+    play.settle();
+    play.relaunch(HOUR);
+    assert_eq!(play.engine.state()["schedules"][0]["enabled"], true);
+    assert_eq!(
+        play.engine.state()["nextRuns"][play.schedules_id(0)],
+        Value::String(rules_iso(3 * HOUR))
+    );
+}
+
+impl Play {
+    fn schedules_id(&self, at: usize) -> String {
+        self.engine.state()["schedules"][at]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[test]
+fn a_journal_from_before_receipts_and_run_waits_loads_as_it_was() {
+    let journal = serde_json::json!({
+        "version": 1,
+        "paused": false,
+        "schedules": [
+            {"id": "gh", "name": "PRs", "prompt": "p", "cwd": "/work", "model": null, "autoApprove": false,
+             "enabled": true, "createdAt": rules_iso(0),
+             "frequency": {"kind": "event", "event": {"source": "github", "repo": "o/r", "events": ["ci_failure"]}}},
+            {"id": "hook", "name": "Hook", "prompt": "p", "cwd": "/work", "model": null, "autoApprove": false,
+             "enabled": true, "createdAt": rules_iso(0),
+             "frequency": {"kind": "event", "event": {"source": "webhook", "key": OLD_KEY}}},
+            {"id": "wait", "name": "Wait", "prompt": "p", "cwd": "/work", "model": null, "autoApprove": false,
+             "enabled": true, "createdAt": rules_iso(0),
+             "frequency": {"kind": "event", "event": {"source": "files", "path": "/work"}, "by": rules_iso(2 * HOUR)}}
+        ],
+        "runs": [{"id": "r1", "scheduleId": "gh", "trigger": "event", "startedAt": rules_iso(0),
+                  "endedAt": rules_iso(1), "status": "succeeded", "exitCode": 0, "error": null}],
+        "calls": {"hook": [{"id": "c1", "at": rules_iso(0), "verdict": "started"}]}
+    })
+    .to_string();
+    let ids = std::sync::Arc::default();
+    let mut engine = engine(ids);
+    engine.load(Some(&journal), HOUR);
+    engine.catch_up(HOUR);
+    let state = engine.state();
+    assert_eq!(state["schedules"].as_array().unwrap().len(), 3);
+    assert_eq!(state["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(state["calls"]["hook"][0]["verdict"], "started");
+    assert_eq!(state["nextRuns"]["wait"], Value::String(rules_iso(2 * HOUR)));
+    assert!(state["schedules"][0].get("fired").is_none());
+    // The plain GitHub trigger still fires per event, unspent.
+    assert!(engine.fire("gh", "CI failure", HOUR));
+    let journal = engine.journal();
+    assert!(!journal.contains("\"fired\""), "{journal}");
+    assert!(!journal.contains("deliveries"));
+}
+
+#[test]
+fn a_webhook_delivery_runs_once_across_a_relaunch_and_a_signed_replay_once_by_its_content() {
+    let mut play = Play::new(0);
+    let id = hook_routine(&mut play, serde_json::json!({}));
+    let delivered = call(Some(OLD_KEY), &[("x-github-delivery", "d-1")], "{}");
+    assert_eq!(play.hook(&id, &delivered), "fired");
+    assert_eq!(play.starts_after_receipt, [true]);
+    play.end_last(Some(0), None);
+    // The ledger is in the journal, hashed: no sender's id is written.
+    let journal = play.durable_journals.last().unwrap().clone();
+    assert!(journal.contains("\"deliveries\""));
+    assert!(!journal.contains("d-1"), "{journal}");
+    play.relaunch(HOUR);
+    assert_eq!(play.hook(&id, &delivered), "duplicate");
+    assert_eq!(play.launches.len(), 1);
+    assert_eq!(play.calls(&id)[0]["verdict"], "duplicate");
+    // A crash right after a delivery started its run: the receipt on disk still says it was taken.
+    let fresh = call(Some(OLD_KEY), &[("x-github-delivery", "d-2")], "{}");
+    assert_eq!(play.hook(&id, &fresh), "fired");
+    let journal = play.durable_journals.last().unwrap().clone();
+    let mut reopened = engine(std::sync::Arc::clone(&play.ids));
+    reopened.load(Some(&journal), play.now + 60_000);
+    assert!(matches!(
+        reopened.webhook(&id, &fresh, play.now + 60_000),
+        Hooked::Answer("duplicate")
+    ));
+    play.end_last(Some(0), None);
+    // Past the ledger's week the same delivery id is a new delivery (bounded retention).
+    play.now += 8 * 24 * HOUR;
+    assert_eq!(play.hook(&id, &delivered), "fired");
+    play.end_last(Some(0), None);
+
+    // A signed call that names no delivery: a replay of the same signed body starts nothing, a wrong signature is
+    // refused without a word of the secret, and neither ever starts a run.
+    let mut play = Play::new(0);
+    let id = hook_routine(&mut play, serde_json::json!({}));
+    let set = serde_json::json!({"action": "setSecret", "id": id, "sender": "github", "secret": "s3cret"});
+    assert!(play.run(set).is_ok());
+    let body = r#"{"action":"completed"}"#;
+    let mac = crate::hex(&super::hooks::hmac_sha256(b"s3cret", &[body.as_bytes()]));
+    let signature = format!("sha256={mac}");
+    let signed = call(None, &[("x-hub-signature-256", signature.as_str())], body);
+    assert_eq!(play.hook(&id, &signed), "fired");
+    play.end_last(Some(0), None);
+    assert_eq!(play.hook(&id, &signed), "duplicate");
+    let forged = format!("sha256={}", "0".repeat(64));
+    let forged = call(None, &[("x-hub-signature-256", forged.as_str())], body);
+    assert_eq!(play.hook(&id, &forged), "denied");
+    assert_eq!(play.calls(&id)[0]["reason"], "wrong signature");
+    assert_eq!(play.launches.len(), 1);
+    assert!(!play.engine.state().to_string().contains("s3cret"));
+}
+
+#[test]
+fn a_run_wait_is_one_exact_run_and_nothing_else() {
+    let zone = super::rules::Fixed(0);
+    let problem = |draft: &Value| super::rules::draft_problem(draft, &zone).unwrap();
+    let event = |frequency: Value| draft(serde_json::json!({"kind": "event", "event": frequency}));
+    assert_eq!(problem(&run_wait(7, 42, Some("failure"), None)), None);
+    assert_eq!(problem(&run_wait(7, 42, None, Some(HOUR))), None);
+    // Without a repository id it is resolved through GitHub at its first read.
+    let unbound = event(serde_json::json!({
+        "source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7},
+    }));
+    assert_eq!(problem(&unbound), None);
+    for bad in [
+        // A run wait follows only finished runs.
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["ci_failure"], "run": {"id": 7}}),
+        // Ids are GitHub's positive integers.
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 0}}),
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7.5}}),
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7, "repoId": -1}}),
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7, "name": "CI"}}),
+        // A conclusion GitHub never gives, or one without a run.
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7}, "conclusion": "red"}),
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "conclusion": "failure"}),
+        // No other filter narrows one exact run.
+        serde_json::json!({"source": "github", "repo": "o/r", "events": ["workflow_finished"], "run": {"id": 7}, "from": ["bob"]}),
+    ] {
+        assert!(problem(&event(bad.clone())).is_some(), "{bad}");
+    }
+    // A save normalizes a conclusion to GitHub's lowercase and a run id given as text to its number.
+    let mut play = Play::new(0);
+    let id = play
+        .engine
+        .create(
+            &event(serde_json::json!({
+                "source": "github", "repo": "o/r", "events": ["workflow_finished"],
+                "run": {"id": "7", "repoId": 42}, "conclusion": " FAILURE ",
+            })),
+            None,
+            0,
+        )
+        .unwrap();
+    let saved = &play.engine.state()["schedules"][0]["frequency"]["event"];
+    assert_eq!(saved["run"], serde_json::json!({"id": 7, "repoId": 42}));
+    assert_eq!(saved["conclusion"], "failure");
+    assert!(play.engine.fire(&id, MATCHED, 0));
 }

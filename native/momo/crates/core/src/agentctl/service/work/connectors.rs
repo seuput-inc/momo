@@ -11,8 +11,11 @@ use serde_json::Value;
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::types::{ControlTab, Schedule, ScheduleDraft, ScheduleEvent, ScheduleFrequency};
+use super::super::types::{
+    ControlTab, Schedule, ScheduleDraft, ScheduleEvent, ScheduleFrequency, ScheduleRun,
+};
 use crate::agentctl::journal::bots::BotRecord;
+use crate::agentctl::journal::connector_replies::{Begun, ReplyReceipts as ConnectorReplies};
 use crate::gh::Gh;
 use crate::routines::connectors::{self, Target};
 use crate::run::Runner;
@@ -54,6 +57,30 @@ fn connector_event<'a>(bot: &BotRecord, schedule: &'a Schedule) -> Option<&'a Sc
         return None;
     };
     connector_of(event).map(|_| &**event)
+}
+
+/// Whether a run was asked to answer at `handle`: the places its record keeps from Momo's own headers (`asked`). A
+/// run recorded before those were kept is read by its header lines (`Slack ·`, `GitHub ·`, `Linear ·` … `reply with
+/// momo_bot reply to <handle>`).
+fn asked_in(handle: &str, run: &ScheduleRun) -> bool {
+    if let Some(asked) = &run.asked {
+        return asked.iter().any(|place| place == handle);
+    }
+    let named = format!("reply with momo_bot reply to {handle}");
+    run.detail.as_deref().unwrap_or_default().lines().any(|line| {
+        let line = line.trim_end();
+        ["Slack · ", "GitHub · ", "Linear · "]
+            .iter()
+            .any(|service| line.starts_with(service))
+            && line.ends_with(&named)
+    })
+}
+
+fn lock_replies(control: &AgentControl) -> std::sync::MutexGuard<'_, ConnectorReplies> {
+    control
+        .replies
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl AgentControl {
@@ -175,18 +202,69 @@ impl AgentControl {
                 "to is the handle a connector's run was told: slack:<app>/<channel>/<thread>, github:<owner>/<repo>#<number> or linear:<account>/<issue>.",
             );
         };
-        let through = self.bot_connectors(bot).await?.iter().any(|schedule| {
-            connector_event(bot, schedule)
-                .and_then(|event| serde_json::to_value(event).ok())
-                .is_some_and(|event| target.answers_through(&event))
-        });
-        if !through {
+        let handle = target.handle();
+        let through: Vec<Schedule> = self
+            .bot_connectors(bot)
+            .await?
+            .into_iter()
+            .filter(|schedule| {
+                connector_event(bot, schedule)
+                    .and_then(|event| serde_json::to_value(event).ok())
+                    .is_some_and(|event| target.answers_through(&event))
+            })
+            .collect();
+        // Acting as the bot only where it was asked: a connector of this bot's own, and a run of it whose header (Momo's
+        // line, never the asker's words) named this very place.
+        let mut asked = false;
+        if let Some(source) = self.schedule_source(None) {
+            for schedule in &through {
+                let runs = source.runs(&schedule.id).await?;
+                if runs.iter().any(|run| asked_in(&handle, run)) {
+                    asked = true;
+                    break;
+                }
+            }
+        }
+        if !asked {
             return fail(format!(
                 "{to} is not where one of {}'s connectors was asked: answer only where a run told you to.",
                 bot.name
             ));
         }
-        let body = connectors::reply_text(&target, text, &bot.name);
+        // At most once: the same answer to the same place, asked again (a retried call, the run again after a crash),
+        // posts nothing more.
+        let key = ConnectorReplies::key(&bot.id, &handle, text);
+        let begun = lock_replies(self).begin(&key, &handle);
+        match begun.map_err(|error| Fail::other(format!("Could not record the reply: {error}")))? {
+            Begun::Fresh => {}
+            Begun::Posted => {
+                return Ok(format!(
+                    "Already posted this answer to {to}; it was not posted again."
+                ));
+            }
+            Begun::Unsure => {
+                return fail(format!(
+                    "A post of this same answer to {to} began before and its outcome is unknown (Momo may have stopped during it), so it was not posted again. Look at {to} before you answer there again."
+                ));
+            }
+        }
+        let posted = self.post_reply(bot, &target, text).await;
+        let mut replies = lock_replies(self);
+        let recorded = match &posted {
+            Ok(()) => replies.posted(&key),
+            Err(_) => replies.failed(&key),
+        };
+        drop(replies);
+        if let Err(error) = recorded {
+            eprintln!("momo-core: couldn't save a connector reply's receipt: {error}");
+        }
+        posted.map_err(|error| Fail::other(format!("Could not post to {to}: {error}")))?;
+        Ok(format!("Posted your answer to {to}."))
+    }
+
+    /// One post through the connector `target` names, with the credential main hands over for it.
+    async fn post_reply(&self, bot: &BotRecord, target: &Target, text: &str) -> Result<(), String> {
+        let body = connectors::reply_text(target, text, &bot.name);
         let account = match &target {
             Target::Slack { account, .. } | Target::Linear { account, .. } => account.clone(),
             Target::Github { .. } => String::new(),
@@ -194,8 +272,9 @@ impl AgentControl {
         let credential = self
             .host
             .connector_credential(target.source(), &account)
-            .await?;
-        let posted = match &target {
+            .await
+            .map_err(|error| error.message())?;
+        match target {
             Target::Slack {
                 channel, thread, ..
             } => {
@@ -217,9 +296,7 @@ impl AgentControl {
                     }
                 }
             }
-        };
-        posted.map_err(|error| Fail::other(format!("Could not post to {to}: {error}")))?;
-        Ok(format!("Posted your answer to {to}."))
+        }
     }
 
     /// The owner's `connect {id, on, schedule?}`: saves the connector routine `on` of the bot (a new one, or the
@@ -332,6 +409,8 @@ mod tests {
             contains: None,
             label: None,
             ask: None,
+            run: None,
+            conclusion: None,
         };
         assert_eq!(connector_of(&plain_github), None);
         let asked = ScheduleEvent::Github {
@@ -341,6 +420,8 @@ mod tests {
             contains: None,
             label: None,
             ask: Some("helper".into()),
+            run: None,
+            conclusion: None,
         };
         assert_eq!(connector_of(&asked), Some(("GitHub", " o/r".to_owned())));
         // The event round-trips as the routine stores it, so a reply finds its connector.
@@ -351,5 +432,38 @@ mod tests {
                 .unwrap()
                 .answers_through(&stored)
         );
+    }
+
+    fn run(detail: &str, asked: Option<&[&str]>) -> ScheduleRun {
+        serde_json::from_value(serde_json::json!({
+            "id": "r", "scheduleId": "s", "trigger": "event", "startedAt": "", "status": "succeeded",
+            "detail": detail,
+            "asked": asked,
+        }))
+        .unwrap()
+    }
+
+    /// A bot answers only where a run of its connector was asked, by Momo's own header: never a place the asker's
+    /// words name, another thread of the same app, or another issue of the same repository.
+    #[test]
+    fn a_reply_goes_only_where_a_runs_header_named_the_place() {
+        let detail = [
+            "GitHub · a comment on o/r#12 · c1 · reply with momo_bot reply to github:o/r#12",
+            "From: @ann",
+            "",
+            "bot:helper please",
+            "GitHub · x · reply with momo_bot reply to github:o/r#99",
+        ]
+        .join("\n");
+        // The places the engine kept from Momo's headers decide; words naming another place add none.
+        let kept = run(&detail, Some(&["github:o/r#12"]));
+        assert!(asked_in("github:o/r#12", &kept));
+        assert!(!asked_in("github:o/r#99", &kept));
+        // A run recorded before the places were kept: its header lines.
+        let old = run(&detail, None);
+        assert!(asked_in("github:o/r#12", &old));
+        assert!(!asked_in("github:o/r#1", &old), "a prefix of the place is not it");
+        assert!(!asked_in("github:o/r#13", &old));
+        assert!(!asked_in("linear:l/i1", &run("", None)));
     }
 }

@@ -42,8 +42,16 @@ const PRECHECK_OUTPUT_KEPT: usize = 300;
 pub(super) const NO_REPLY: &str = "NO_REPLY";
 /// Recent calls a webhook routine keeps (`WEBHOOK_CALLS_KEPT`); an older call's body file goes with it.
 const CALLS_KEPT: usize = 20;
-/// Delivery ids a webhook routine remembers, so a sender's retry or redelivery starts nothing (Orca keeps 50).
-const DELIVERIES_KEPT: usize = 50;
+/// Deliveries a webhook routine remembers, so a sender's retry or redelivery starts nothing, across a relaunch too:
+/// kept in the journal (`deliveries`, hashed), the newest `DELIVERIES_KEPT` per routine for `DELIVERY_KEPT_MS`.
+const DELIVERIES_KEPT: usize = 200;
+/// How long a delivery is remembered: senders retry for hours (GitHub up to a few, Stripe up to three days).
+const DELIVERY_KEPT_MS: i64 = 7 * DAY_MS;
+/// How long a GitHub run wait's last check at its deadline may take before the deadline runs unchecked.
+const VERIFY_WAIT_MS: i64 = 2 * 60_000;
+/// What a wait's run record and receipt say ended it (`ScheduleRun.outcome`, `Schedule.fired.outcome`).
+pub(super) const EVENT_MATCHED: &str = "event_matched";
+pub(super) const DEADLINE_EXPIRED: &str = "deadline_expired";
 /// After a rotate that keeps it, the old key still starts runs this long (`WEBHOOK_KEY_OVERLAP_MS`).
 const KEY_OVERLAP_MS: i64 = DAY_MS;
 /// The same refusal or duplicate within this long counts on the newest call's row (Orca groups them per minute).
@@ -133,8 +141,14 @@ impl Trigger {
 /// What the engine leaves for its host to do, in order.
 #[derive(Debug)]
 pub enum Out {
-    /// The state changed: tell main, and keep `journal` as the file.
-    Changed { state: Value, journal: String },
+    /// The state changed: tell main, and keep `journal` as the file. `durable`: a receipt that must be on disk
+    /// before anything after it happens (a one-time start spent, a webhook delivery taken), so a crash right after
+    /// can never start it twice; the host writes it before it carries out the next out.
+    Changed {
+        state: Value,
+        journal: String,
+        durable: bool,
+    },
     /// The service closed: `journal` is the file's last content, written before anything else happens.
     Closed { journal: String },
     /// Ask main whether `device` has a model request left today; answered by `reserved`.
@@ -193,6 +207,10 @@ pub enum Out {
     HookBody { file: String, body: Vec<u8> },
     /// Files of calls that left a routine's recent calls.
     RemoveFiles { files: Vec<String> },
+    /// A GitHub run wait's deadline came: its trigger checks the run once more, the same way it polls (bound to the
+    /// run id and the repository id), and answers `verified`. `by` is the deadline, so a run that concluded after it
+    /// is not taken for the event.
+    Verify { ask: u64, schedule: String, by: i64 },
 }
 
 /// One call of a routine's webhook as the edge read it (`schedules.webhook`): the bearer key it sent, its headers
@@ -235,6 +253,8 @@ enum Held {
     Due {
         schedule: String,
         due: i64,
+        /// A wait's deadline run says so.
+        details: Option<Vec<String>>,
     },
     Event {
         schedule: String,
@@ -298,8 +318,13 @@ pub struct Engine {
     /// A Slack connector's thread chats, by schedule id (`SchedulesState.threads`, `routines/slack_mirror.rs`):
     /// `{key, session?, at, mirror?, chosen?, external?, blocked?, posts?}`, one per (app, channel, root ts).
     threads: HashMap<String, Vec<Object>>,
-    /// The delivery ids each webhook routine took, oldest first (FX4).
-    delivered: HashMap<String, VecDeque<String>>,
+    /// The deliveries each webhook routine took, oldest first (FX4): a hash of the delivery and when it came, kept in
+    /// the journal so a redelivery after a relaunch starts nothing either.
+    delivered: HashMap<String, VecDeque<(String, i64)>>,
+    /// GitHub run waits whose deadline check is out (`Out::Verify`), by schedule id: the ask and when it went.
+    verifying: HashMap<String, (u64, i64)>,
+    /// The next `changed` is a receipt the host writes before it goes on (`Out::Changed::durable`).
+    durable: bool,
     /// Where a firing call's body is saved (the run logs' folder); none in a test.
     hook_dir: Option<PathBuf>,
     /// Tells calls apart within a moment (a call's id; not the runs' ids, which the captured scenarios count).
@@ -343,6 +368,23 @@ fn slack_event(schedule: &Object) -> Option<&Value> {
     let event = frequency.get("event")?;
     (frequency.get("kind")?.as_str()? == "event" && event.get("source")?.as_str()? == "slack")
         .then_some(event)
+}
+
+/// A GitHub trigger that waits for one exact Actions run (`run {id, repoId?}`, `routines/github.rs` `RunWait`): a
+/// one-time trigger, spent by its first event.
+fn github_run(schedule: &Object) -> Option<&Value> {
+    let frequency = schedule.get("frequency")?;
+    let event = frequency.get("event")?;
+    (frequency.get("kind")?.as_str()? == "event"
+        && event.get("source")?.as_str()? == "github"
+        && event.get("run").is_some_and(Value::is_object))
+    .then_some(event)
+}
+
+/// A delivery as the ledger keeps it: hashed, so the journal holds no sender's id or body.
+fn delivery_key(delivery: &str) -> String {
+    let hash = Sha256::digest(delivery.as_bytes());
+    crate::hex(&hash[..16])
 }
 
 fn webhook_event_mut(schedule: &mut Object) -> Option<&mut Object> {
@@ -490,6 +532,8 @@ impl Engine {
             asking: HashMap::new(),
             threads: HashMap::new(),
             delivered: HashMap::new(),
+            verifying: HashMap::new(),
+            durable: false,
             hook_dir: None,
             call_seq: 0,
             outs: Vec::new(),
@@ -545,6 +589,8 @@ impl Engine {
         self.calls = self.read_per_schedule(stored, "calls", CALLS_KEPT);
         self.asking = self.read_per_schedule(stored, "asking", ASKERS_KEPT);
         self.threads = self.read_per_schedule(stored, "threads", THREADS_KEPT);
+        self.delivered = self.read_deliveries(stored, now);
+        self.verifying.clear();
         let ended = Value::String(rules::iso(now));
         for run in &mut self.runs {
             if text(run, "status") == Some("running") {
@@ -579,8 +625,8 @@ impl Engine {
             if let Some(by) = self.deadline(at).filter(|by| *by <= now - MISSED_AFTER_MS) {
                 changed = true;
                 let why = "Its deadline passed while Momo was closed";
-                self.skipped(at, Trigger::Schedule, why, None);
-                self.schedules[at].insert("enabled".into(), false.into());
+                let run = self.skipped(at, Trigger::Schedule, why, None);
+                self.spend_wait(at, &run, DEADLINE_EXPIRED);
                 self.reschedule(at);
                 if let Some(session) = text(&self.schedules[at], "wakeSession").map(str::to_owned) {
                     let name = text(&self.schedules[at], "name").unwrap_or_default();
@@ -783,6 +829,42 @@ impl Engine {
             .collect()
     }
 
+    /// The delivery ledger a journal kept (`deliveries`: `{id: [[hash, at], …]}`, oldest first), for the routines it
+    /// holds, without what is past `DELIVERY_KEPT_MS`. A journal written before the ledger was kept has none.
+    fn read_deliveries(
+        &self,
+        stored: Option<&str>,
+        now: i64,
+    ) -> HashMap<String, VecDeque<(String, i64)>> {
+        let Some(parsed) = stored.and_then(|stored| {
+            serde_json::from_str::<Value>(&crate::json::whole_surrogates(stored)).ok()
+        }) else {
+            return HashMap::new();
+        };
+        let Some(kept) = parsed.get("deliveries").and_then(Value::as_object) else {
+            return HashMap::new();
+        };
+        kept.iter()
+            .filter(|(id, _)| self.find(id).is_some())
+            .map(|(id, rows)| {
+                let mut rows: VecDeque<(String, i64)> = rows
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| {
+                        let key = row.get(0)?.as_str()?.to_owned();
+                        let at = row.get(1)?.as_i64()?;
+                        (now - at < DELIVERY_KEPT_MS).then_some((key, at))
+                    })
+                    .collect();
+                let over = rows.len().saturating_sub(DELIVERIES_KEPT);
+                rows.drain(..over);
+                (id.clone(), rows)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect()
+    }
+
     pub(super) fn journal(&self) -> String {
         let mut stored = json!({
             "version": 1,
@@ -799,6 +881,19 @@ impl Engine {
         if let Some(threads) = self.per_schedule(&self.threads) {
             stored["threads"] = threads;
         }
+        let deliveries: Object = self
+            .schedules
+            .iter()
+            .filter_map(|schedule| {
+                let id = id_of(schedule);
+                let rows = self.delivered.get(id).filter(|rows| !rows.is_empty())?;
+                let rows: Vec<Value> = rows.iter().map(|(key, at)| json!([key, at])).collect();
+                Some((id.to_owned(), Value::Array(rows)))
+            })
+            .collect();
+        if !deliveries.is_empty() {
+            stored["deliveries"] = Value::Object(deliveries);
+        }
         // `JSON.stringify(stored, null, 2)`.
         serde_json::to_string_pretty(&stored).unwrap_or_default()
     }
@@ -807,9 +902,11 @@ impl Engine {
         if self.closed {
             return;
         }
+        let durable = std::mem::take(&mut self.durable);
         self.outs.push(Out::Changed {
             state: self.state(),
             journal: self.journal(),
+            durable,
         });
     }
 
@@ -819,8 +916,19 @@ impl Engine {
         (kind_of(&self.schedules[at]) == Some("event")
             && self.enabled(at)
             && !self.paused
-            && !self.closed)
+            && !self.closed
+            && !self.wait_over(at))
             .then_some(at)
+    }
+
+    /// Whether a wait takes no more events: its receipt says it fired, or its deadline came (the deadline's own start,
+    /// checked for a GitHub run wait, decides it then, so an event after the deadline never counts as its match).
+    fn wait_over(&self, at: usize) -> bool {
+        if !self.one_time(at) || kind_of(&self.schedules[at]) != Some("event") {
+            return false;
+        }
+        self.schedules[at].contains_key("fired")
+            || self.deadline(at).is_some_and(|by| by <= self.now)
     }
 
     /// Someone not in a bot's connector's `from` asked it (`connectors::AccessAsk`): the owner sees them on the bot's
@@ -1067,17 +1175,28 @@ impl Engine {
         self.admit_hook(at, id, event, receipt)
     }
 
+    /// Whether a delivery is new to the routine's ledger; a new one is taken into it, and the journal that holds it is
+    /// written before its run starts (`durable`), so a redelivery after a crash or a relaunch starts nothing.
     fn new_delivery(&mut self, id: &str, delivery: String) -> bool {
+        let key = delivery_key(&delivery);
+        let now = self.now;
         let seen = self.delivered.entry(id.to_owned()).or_default();
-        if seen.contains(&delivery) {
+        while seen
+            .front()
+            .is_some_and(|(_, at)| now - *at >= DELIVERY_KEPT_MS)
+        {
+            seen.pop_front();
+        }
+        if seen.iter().any(|(known, _)| *known == key) {
             self.log_call(id, "duplicate", None, None, false);
             self.changed();
             return false;
         }
-        seen.push_back(delivery);
+        seen.push_back((key, now));
         if seen.len() > DELIVERIES_KEPT {
             seen.pop_front();
         }
+        self.durable = true;
         true
     }
 
@@ -1137,9 +1256,11 @@ impl Engine {
             .get("signedBy")
             .and_then(Value::as_str)
             .and_then(hooks::Sender::parse);
-        if let Some(delivery) =
-            hooks::delivery(&call.headers, &document, sender).filter(|_| !sample)
-        {
+        // A signed call that names no delivery is one by its signed content: a replay of it within the ledger's
+        // time starts nothing (a sender's own retry repeats its body byte for byte).
+        let delivery = hooks::delivery(&call.headers, &document, sender)
+            .or_else(|| sender.map(|_| hooks::content_delivery(&call.body)));
+        if let Some(delivery) = delivery.filter(|_| !sample) {
             receipt = self
                 .charged(at)
                 .map(|device| (device, delivery_id("hook", id, &delivery)));
@@ -1414,7 +1535,11 @@ impl Engine {
                 let at = named(self)?;
                 let enabled = request.get("enabled") == Some(&Value::Bool(true));
                 self.schedules[at].insert("enabled".into(), enabled.into());
+                if enabled {
+                    self.schedules[at].shift_remove("fired");
+                }
                 let id = id_of(&self.schedules[at]).to_owned();
+                self.verifying.remove(&id);
                 self.pending.remove(&id);
                 self.chain.remove(&id);
                 self.reschedule(at);
@@ -1823,6 +1948,12 @@ impl Engine {
             for (name, value) in clean {
                 schedule.insert(name, value);
             }
+            // A wait saved on again is armed again: its old receipt no longer holds it.
+            if rules::truthy(schedule.get("enabled")) {
+                schedule.shift_remove("fired");
+            }
+            let id = id_of(schedule).to_owned();
+            self.verifying.remove(&id);
             match origin {
                 None => {
                     schedule.shift_remove("device");
@@ -1893,9 +2024,12 @@ impl Engine {
         self.parse(schedule.get("frequency")?.get("by"))
     }
 
-    /// A schedule its first timed or event start spends: a one-time start, or a wait.
+    /// A schedule its first timed or event start spends: a one-time start, a wait, or a GitHub run wait (with or
+    /// without a deadline).
     fn one_time(&self, at: usize) -> bool {
-        kind_of(&self.schedules[at]) == Some("once") || self.deadline(at).is_some()
+        kind_of(&self.schedules[at]) == Some("once")
+            || self.deadline(at).is_some()
+            || github_run(&self.schedules[at]).is_some()
     }
 
     fn reschedule_all(&mut self) {
@@ -1910,10 +2044,17 @@ impl Engine {
         self.set_next(at, next);
     }
 
-    fn skipped(&mut self, at: usize, trigger: Trigger, error: &str, detail: Option<String>) {
+    fn skipped(
+        &mut self,
+        at: usize,
+        trigger: Trigger,
+        error: &str,
+        detail: Option<String>,
+    ) -> String {
         let moment = rules::iso(self.now);
+        let id = (self.ids)();
         let mut run = json!({
-            "id": (self.ids)(),
+            "id": id,
             "scheduleId": id_of(&self.schedules[at]),
             "trigger": trigger.name(),
             "startedAt": moment,
@@ -1926,6 +2067,26 @@ impl Engine {
             run["detail"] = detail.into();
         }
         self.record(run);
+        id
+    }
+
+    /// A wait is spent by `run`: its record says what ended it and the schedule keeps the receipt (`fired`), which
+    /// the journal holds before anything else happens (`durable`), so a duplicate event, the deadline racing it, a
+    /// relaunch or a wake never starts it again.
+    fn spend_wait(&mut self, at: usize, run: &str, outcome: &str) {
+        let moment = rules::iso(self.now);
+        if let Some(record) = self.runs.iter_mut().find(|record| id_of(record) == run) {
+            record.insert("outcome".into(), outcome.into());
+        }
+        let schedule = &mut self.schedules[at];
+        schedule.insert("enabled".into(), false.into());
+        schedule.insert(
+            "fired".into(),
+            json!({ "run": run, "at": moment, "outcome": outcome }),
+        );
+        let id = id_of(schedule).to_owned();
+        self.verifying.remove(&id);
+        self.durable = true;
     }
 
     /// Holds the schedule's start and asks main whether `device` may be charged for it.
@@ -1995,29 +2156,113 @@ impl Engine {
                 }
                 None => {}
             }
-            changed = true;
-            if let Some(device) = self.charged(at) {
-                // An interval is relative to the last run (or the initial arm). Catch-up can reconstruct a
-                // different wall-clock due time after a crash, but the predecessor in the journal is unchanged.
-                let token = if kind_of(&self.schedules[at]) == Some("interval") {
-                    let previous = text(&self.schedules[at], "quotaCursor").unwrap_or("initial");
-                    format!("schedule:interval:{id}:{previous}")
-                } else {
-                    format!("schedule:due:{id}:{due}")
-                };
-                let ask = self.reserve(&id, device, token);
-                self.held.insert(ask, Held::Due { schedule: id, due });
+            // A GitHub run wait's deadline: its trigger checks the run once more, as it polls, before the deadline
+            // is taken as the outcome (`verified`); without an answer in time the deadline runs unchecked.
+            if let Some(by) = self
+                .deadline(at)
+                .filter(|_| github_run(&self.schedules[at]).is_some())
+            {
+                match self.verifying.get(&id) {
+                    Some((_, asked)) if now - asked < VERIFY_WAIT_MS => {}
+                    Some(_) => {
+                        self.verifying.remove(&id);
+                        changed = true;
+                        let note = "Its trigger could not check the run in time.";
+                        self.deadline_start(at, due, Some(note));
+                    }
+                    None => {
+                        self.last_ask += 1;
+                        let ask = self.last_ask;
+                        self.verifying.insert(id.clone(), (ask, now));
+                        self.outs.push(Out::Verify {
+                            ask,
+                            schedule: id,
+                            by,
+                        });
+                    }
+                }
                 continue;
             }
-            // A wait's deadline came before its event: it runs once, told so.
-            let deadline = self
-                .deadline(at)
-                .map(|_| vec!["Its deadline passed and the event did not come.".to_owned()]);
-            self.begin(at, Trigger::Schedule, None, deadline, Some(due));
+            changed = true;
+            self.deadline_start(at, due, None);
         }
         if changed {
             self.changed();
         }
+    }
+
+    /// A timed start, or a wait's deadline that came before its event (it runs once, told so, with `note` on how its
+    /// last check went); a paired device's is charged first.
+    fn deadline_start(&mut self, at: usize, due: i64, note: Option<&str>) {
+        let id = id_of(&self.schedules[at]).to_owned();
+        let details = self.deadline(at).map(|_| {
+            let mut lines = vec!["Its deadline passed and the event did not come.".to_owned()];
+            lines.extend(note.map(str::to_owned));
+            lines
+        });
+        if let Some(device) = self.charged(at) {
+            // An interval is relative to the last run (or the initial arm). Catch-up can reconstruct a
+            // different wall-clock due time after a crash, but the predecessor in the journal is unchanged.
+            let token = if kind_of(&self.schedules[at]) == Some("interval") {
+                let previous = text(&self.schedules[at], "quotaCursor").unwrap_or("initial");
+                format!("schedule:interval:{id}:{previous}")
+            } else {
+                format!("schedule:due:{id}:{due}")
+            };
+            let ask = self.reserve(&id, device, token);
+            self.held.insert(
+                ask,
+                Held::Due {
+                    schedule: id,
+                    due,
+                    details,
+                },
+            );
+            return;
+        }
+        self.begin(at, Trigger::Schedule, None, details, Some(due));
+    }
+
+    /// A GitHub run wait's trigger answered the check its deadline asked for (`Out::Verify`): `matched` is the event
+    /// line when the run concluded as the wait wants by the deadline, else `note` says what the check saw. Either way
+    /// the wait runs once, now, with the outcome its receipt keeps.
+    pub(crate) fn verified(
+        &mut self,
+        id: &str,
+        ask: u64,
+        matched: Option<String>,
+        note: &str,
+        now: i64,
+    ) {
+        self.now = now;
+        if self.verifying.get(id).map(|(asked, _)| *asked) != Some(ask) {
+            return;
+        }
+        self.verifying.remove(id);
+        let Some(at) = self.find(id) else {
+            return;
+        };
+        if self.paused
+            || self.closed
+            || !self.enabled(at)
+            || self.schedules[at].contains_key("fired")
+            || self.active.contains_key(id)
+        {
+            return;
+        }
+        let due = self.deadline(at).unwrap_or(now);
+        match matched {
+            Some(line) => {
+                self.chain.remove(id);
+                self.start_event(at, vec![rules::one_line(&line)]);
+            }
+            None => {
+                let note = rules::one_line(note);
+                let note = (!note.is_empty()).then(|| format!("Its last check: {note}"));
+                self.deadline_start(at, due, note.as_deref());
+            }
+        }
+        self.changed();
     }
 
     /// An event run with what fired it; a paired device's routine is charged like any start of its.
@@ -2131,6 +2376,17 @@ impl Engine {
         self.skipped_folding(at, trigger, &why, details.map(|details| details.join("\n")));
         if trigger == Trigger::Schedule && kind_of(&self.schedules[at]) == Some("once") {
             self.schedules[at].insert("enabled".into(), false.into());
+            self.reschedule(at);
+        } else if trigger == Trigger::Schedule && self.deadline(at).is_some() {
+            // A wait's deadline start the precheck refused is its outcome all the same: spent, never left armed with
+            // its deadline gone.
+            let run = self
+                .runs
+                .iter()
+                .find(|run| text(run, "scheduleId") == Some(schedule.as_str()))
+                .map(|run| id_of(run).to_owned())
+                .unwrap_or_default();
+            self.spend_wait(at, &run, DEADLINE_EXPIRED);
             self.reschedule(at);
         } else if let Some(due) = due {
             self.skip_to(at, due);
@@ -2253,17 +2509,19 @@ impl Engine {
                 self.changed();
                 return Some(Ok(()));
             }
-            Held::Due { due, .. } => match refused {
+            Held::Due { due, details, .. } => match refused {
                 Some(reason) => {
                     self.skipped(at, Trigger::Schedule, reason, None);
                     self.skip_to(at, due);
                 }
                 None => {
-                    self.start_run(at, Trigger::Schedule, charge, None);
+                    self.start_run(at, Trigger::Schedule, charge, details);
                 }
             },
             Held::Event { details, .. } => match refused {
-                Some(reason) => self.skipped(at, Trigger::Event, reason, Some(details.join("\n"))),
+                Some(reason) => {
+                    self.skipped(at, Trigger::Event, reason, Some(details.join("\n")));
+                }
                 None => {
                     self.start_run(at, Trigger::Event, charge, Some(details));
                 }
@@ -2294,6 +2552,17 @@ impl Engine {
                     .and_then(|line| slack_mirror::thread_key(line))
             })
             .flatten();
+        // Where a connector's run was asked to answer, from Momo's own headers (an asker's words never carry the
+        // separator, so they can never add a place): `momo_bot reply` answers only there (`asked`).
+        let asked: Vec<String> = details
+            .iter()
+            .flatten()
+            .filter_map(|line| connectors::split(line))
+            .filter_map(|(header, _)| {
+                let (_, handle) = header.rsplit_once("reply with momo_bot reply to ")?;
+                Some(handle.trim().to_owned()).filter(|handle| !handle.is_empty())
+            })
+            .collect();
         let detail = details.map(|details| details.join("\n").replace(connectors::ASKED, "\n"));
         let id = (self.ids)();
         let schedule_id = id_of(&self.schedules[at]).to_owned();
@@ -2309,6 +2578,9 @@ impl Engine {
         });
         if let Some(detail) = &detail {
             run["detail"] = detail.as_str().into();
+        }
+        if !asked.is_empty() {
+            run["asked"] = asked.into();
         }
         let schedule = &self.schedules[at];
         let prompt = text(schedule, "prompt").unwrap_or_default();
@@ -2355,14 +2627,24 @@ impl Engine {
         self.record(run);
         // A one-time start is spent: the schedule is off from now on (a test run leaves it as it was). A wait is spent
         // by its event or its deadline, whichever came first.
-        let spends = match kind_of(&self.schedules[at]) {
-            Some("once") => trigger == Trigger::Schedule,
-            _ => {
-                self.deadline(at).is_some() && matches!(trigger, Trigger::Schedule | Trigger::Event)
-            }
+        let once = kind_of(&self.schedules[at]) == Some("once");
+        let spends = if once {
+            trigger == Trigger::Schedule
+        } else {
+            self.one_time(at) && matches!(trigger, Trigger::Schedule | Trigger::Event)
         };
         if spends {
-            self.schedules[at].insert("enabled".into(), false.into());
+            if once {
+                self.schedules[at].insert("enabled".into(), false.into());
+                self.durable = true;
+            } else {
+                let outcome = if trigger == Trigger::Event {
+                    EVENT_MATCHED
+                } else {
+                    DEADLINE_EXPIRED
+                };
+                self.spend_wait(at, &id, outcome);
+            }
             self.prune_once();
         }
         // Pruning leaves this schedule (it runs), but may have moved it.
@@ -2868,6 +3150,7 @@ impl Engine {
         self.pending.remove(&id);
         self.chain.remove(&id);
         self.delivered.remove(&id);
+        self.verifying.remove(&id);
         self.asking.remove(&id);
         self.threads.remove(&id);
         if let Some(calls) = self.calls.remove(&id) {

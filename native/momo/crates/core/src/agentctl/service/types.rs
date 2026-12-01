@@ -870,6 +870,12 @@ pub enum ScheduleEvent {
         /// A bot's GitHub connector: its handle, asked by `bot:<handle>` (`routines/connectors.rs`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask: Option<String>,
+        /// A wait for one exact Actions run (`{id, repoId?}`) and the conclusion it wants (`routines/github.rs`
+        /// `RunWait`), carried through an update as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conclusion: Option<String>,
     },
     Files {
         path: String,
@@ -982,6 +988,12 @@ pub struct ScheduleRun {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Where a connector's run was asked to answer, from Momo's own headers (`momo_bot reply` answers only there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Vec<String>>,
+    /// What ended a wait: `event_matched` or `deadline_expired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }
 
 /// What a schedule is saved as (`ScheduleDraft`).

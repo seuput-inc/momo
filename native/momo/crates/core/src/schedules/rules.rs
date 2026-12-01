@@ -376,6 +376,7 @@ fn event_sound(event: Option<&Value>) -> bool {
                 && ["contains", "label"]
                     .iter()
                     .all(|name| event.get(*name).is_none_or(short))
+                && github_run_sound(event)
         }
         // A bot's connectors (`routines/connectors.rs`): the account main keeps, who may ask, the bot's keyword.
         Some("slack") => account_sound(event) && askers_sound(event),
@@ -430,6 +431,37 @@ fn event_sound(event: Option<&Value>) -> bool {
         _ => false,
     }
 }
+
+/// A GitHub run wait (`run {id, repoId?}`, `conclusion?`): a run id and an optional repository id, both GitHub's
+/// positive integer ids, the one kind `workflow_finished` and none of the other filters; `conclusion`, one of
+/// GitHub's (`RUN_CONCLUSIONS`, case aside), only with a run. A trigger without `run` is as it always was.
+fn github_run_sound(event: &serde_json::Map<String, Value>) -> bool {
+    let id = |value: Option<&Value>| {
+        integer(value).is_some_and(|id| id >= 1.0 && id <= MAX_SAFE_INTEGER)
+    };
+    let Some(run) = event.get("run") else {
+        return !event.contains_key("conclusion");
+    };
+    let conclusion = event.get("conclusion").is_none_or(|conclusion| {
+        conclusion.as_str().is_some_and(|conclusion| {
+            crate::routines::github::RUN_CONCLUSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(conclusion.trim()))
+        })
+    });
+    run.as_object().is_some_and(|run| {
+        id(run.get("id"))
+            && run.get("repoId").is_none_or(|repo| id(Some(repo)))
+            && run.keys().all(|key| key == "id" || key == "repoId")
+    }) && event.get("events") == Some(&serde_json::json!(["workflow_finished"]))
+        && ["from", "contains", "label", "ask"]
+            .iter()
+            .all(|name| !event.contains_key(*name))
+        && conclusion
+}
+
+/// `Number.MAX_SAFE_INTEGER`: a GitHub id is read as a JavaScript number on the page.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// A connector's `account`: the id of what main keeps for it.
 fn account_sound(event: &serde_json::Map<String, Value>) -> bool {

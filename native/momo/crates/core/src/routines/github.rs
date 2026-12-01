@@ -851,6 +851,217 @@ pub(crate) fn encode_uri_component(text: &str) -> String {
     out
 }
 
+/// GitHub's conclusions of a finished Actions run a wait may want (`GITHUB_RUN_CONCLUSIONS` in
+/// `src/shared/schedules.ts`).
+pub const RUN_CONCLUSIONS: [&str; 9] = [
+    "success",
+    "failure",
+    "cancelled",
+    "timed_out",
+    "action_required",
+    "neutral",
+    "skipped",
+    "stale",
+    "startup_failure",
+];
+
+/// A GitHub trigger that waits for one exact Actions run (`run {id, repoId?}`, `conclusion?`): bound to the run's
+/// id and to the repository's immutable id, never to a workflow's name, the newest run or a local checkout. Without
+/// `repoId` the first read asks by `repo` (`owner/name`), takes the id GitHub answers for the run's repository and
+/// reads by that id from then on (kept in the mark), so a rename or a new repository under the old name can never
+/// answer for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunWait {
+    pub repo: String,
+    pub run_id: u64,
+    pub repo_id: Option<u64>,
+    /// The conclusion wanted (lowercase); none: any finished run.
+    pub conclusion: Option<String>,
+}
+
+impl RunWait {
+    pub fn of(event: &Value) -> Option<RunWait> {
+        let run = event.get("run")?;
+        let positive = |value: Option<&Value>| value?.as_u64().filter(|id| *id > 0);
+        Some(RunWait {
+            repo: event.get("repo")?.as_str()?.to_owned(),
+            run_id: positive(run.get("id"))?,
+            repo_id: positive(run.get("repoId")),
+            conclusion: event
+                .get("conclusion")
+                .and_then(Value::as_str)
+                .map(|wanted| wanted.trim().to_lowercase())
+                .filter(|wanted| !wanted.is_empty()),
+        })
+    }
+
+    fn endpoint(&self, repo_id: Option<u64>) -> String {
+        match repo_id {
+            Some(repo_id) => format!("repositories/{repo_id}/actions/runs/{}", self.run_id),
+            None => format!("repos/{}/actions/runs/{}", self.repo, self.run_id),
+        }
+    }
+}
+
+/// Where a run wait stands between reads (its mark, `{"run": {…}}`): the repository id it is bound to, the run as
+/// last read, and the attempt it fired on (a rerun is a new attempt of the same run id).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunMark {
+    pub repo_id: Option<u64>,
+    pub attempt: Option<u64>,
+    pub status: Option<String>,
+    pub conclusion: Option<String>,
+    pub fired_attempt: Option<u64>,
+}
+
+impl RunMark {
+    pub fn restore(mark: Option<&Value>) -> RunMark {
+        let Some(run) = mark.and_then(|mark| mark.get("run")) else {
+            return RunMark::default();
+        };
+        let number = |key: &str| run.get(key).and_then(Value::as_u64);
+        let text = |key: &str| run.get(key).and_then(Value::as_str).map(str::to_owned);
+        RunMark {
+            repo_id: number("repoId"),
+            attempt: number("attempt"),
+            status: text("status"),
+            conclusion: text("conclusion"),
+            fired_attempt: number("firedAttempt"),
+        }
+    }
+
+    pub fn mark(&self) -> Value {
+        let mut run = Map::new();
+        let numbers = [
+            ("repoId", self.repo_id),
+            ("attempt", self.attempt),
+            ("firedAttempt", self.fired_attempt),
+        ];
+        for (key, value) in numbers {
+            if let Some(value) = value {
+                run.insert(key.into(), value.into());
+            }
+        }
+        for (key, value) in [("status", &self.status), ("conclusion", &self.conclusion)] {
+            if let Some(value) = value {
+                run.insert(key.into(), value.clone().into());
+            }
+        }
+        let mut mark = Map::new();
+        mark.insert("run".into(), Value::Object(run));
+        Value::Object(mark)
+    }
+}
+
+/// One read of a waited run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunSeen {
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub attempt: u64,
+    /// When GitHub last changed the run (its conclusion's moment once it finished), as GitHub wrote it.
+    pub updated_at: Option<String>,
+    /// Finished as the wait wants.
+    pub matched: bool,
+    /// What a run is told of it.
+    pub line: String,
+}
+
+impl RunSeen {
+    /// Why it is not (yet) the wait's event, in the words a deadline's run is told.
+    pub fn why_not(&self, wait: &RunWait) -> String {
+        if self.status != "completed" {
+            return format!(
+                "run {} (attempt {}) is {}",
+                wait.run_id, self.attempt, self.status
+            );
+        }
+        format!(
+            "run {} (attempt {}) concluded {}, not {}",
+            wait.run_id,
+            self.attempt,
+            self.conclusion.as_deref().unwrap_or("with no conclusion"),
+            wait.conclusion.as_deref().unwrap_or("any")
+        )
+    }
+}
+
+/// Reads the waited run by its repository's id (or, the first time without one, by `repo`) and checks that GitHub
+/// answered for exactly that run of exactly that repository; `mark` keeps the repository id from then on.
+pub async fn read_run(
+    api: &impl Api,
+    wait: &RunWait,
+    mark: &mut RunMark,
+) -> Result<RunSeen, String> {
+    let bound = wait.repo_id.or(mark.repo_id);
+    let json = api.get(&wait.endpoint(bound)).await?;
+    let field = |key: &str| json.get(key);
+    if field("id").and_then(Value::as_u64) != Some(wait.run_id) {
+        return Err(format!(
+            "GitHub answered for another run than {}",
+            wait.run_id
+        ));
+    }
+    let repository = field("repository");
+    let Some(repo_id) = repository
+        .and_then(|repository| repository.get("id"))
+        .and_then(Value::as_u64)
+    else {
+        return Err("GitHub named no repository for the run".into());
+    };
+    if let Some(bound) = bound.filter(|bound| *bound != repo_id) {
+        return Err(format!(
+            "GitHub answered run {} of repository {repo_id}, not of repository {bound}",
+            wait.run_id
+        ));
+    }
+    mark.repo_id = Some(repo_id);
+    let text = |key: &str| {
+        field(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let status = text("status")
+        .map(|status| status.to_lowercase())
+        .unwrap_or_else(|| "unknown".into());
+    let conclusion = text("conclusion").map(|conclusion| conclusion.to_lowercase());
+    let attempt = field("run_attempt").and_then(Value::as_u64).unwrap_or(1);
+    let matched = status == "completed"
+        && conclusion.as_ref().is_some_and(|concluded| {
+            wait.conclusion
+                .as_ref()
+                .is_none_or(|wanted| concluded == wanted)
+        });
+    let name = clip(&text("name").unwrap_or_default(), 80);
+    let full_name = repository
+        .and_then(|repository| repository.get("full_name"))
+        .and_then(Value::as_str)
+        .unwrap_or(&wait.repo)
+        .to_owned();
+    let state = if status == "completed" {
+        format!("completed: {}", conclusion.as_deref().unwrap_or("no conclusion"))
+    } else {
+        format!("is {status}")
+    };
+    let line = format!(
+        "GitHub Actions run {} of workflow \"{name}\" (attempt {attempt}) in {full_name} (repository id {repo_id}) {state}: {}",
+        wait.run_id,
+        text("html_url").unwrap_or_default()
+    );
+    mark.attempt = Some(attempt);
+    mark.status = Some(status.clone());
+    mark.conclusion = conclusion.clone();
+    Ok(RunSeen {
+        status,
+        conclusion,
+        attempt,
+        updated_at: text("updated_at"),
+        matched,
+        line,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1077,5 +1288,118 @@ mod tests {
             Filters::default().asked(Kind::Comment, "o/r", rows[0]),
             None
         );
+    }
+
+    fn fake(answers: Value) -> Fake {
+        Fake {
+            answers: answers.as_object().unwrap().clone(),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn workflow_run(id: u64, repo: u64, status: &str, conclusion: Value, attempt: u64) -> Value {
+        json!({
+            "id": id, "name": "CI", "status": status, "conclusion": conclusion, "run_attempt": attempt,
+            "updated_at": "2026-12-02T10:00:00Z",
+            "html_url": format!("https://github.com/o/r/actions/runs/{id}"),
+            "repository": {"id": repo, "full_name": "o/r"},
+        })
+    }
+
+    /// Two runs of the same workflow ("CI") in the same repository: a wait reads only its own run's id, never the
+    /// workflow's newest run, and binds the repository id GitHub answered at its first read.
+    #[tokio::test]
+    async fn a_run_wait_reads_only_its_own_run_bound_to_the_repository_id() {
+        let api = fake(json!({
+            "repos/o/r/actions/runs/7": workflow_run(7, 42, "completed", json!("failure"), 1),
+            "repos/o/r/actions/runs/8": workflow_run(8, 42, "completed", json!("success"), 1),
+            "repositories/42/actions/runs/7": workflow_run(7, 42, "completed", json!("failure"), 1),
+            "repos/o/r/actions/runs": {"workflow_runs": [workflow_run(8, 42, "completed", json!("success"), 1)]},
+        }));
+        let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7}, "conclusion": "FAILURE"})).unwrap();
+        assert_eq!(wait.conclusion.as_deref(), Some("failure"));
+        let mut mark = RunMark::default();
+        let seen = read_run(&api, &wait, &mut mark).await.unwrap();
+        assert!(seen.matched);
+        assert_eq!(mark.repo_id, Some(42));
+        assert!(seen.line.contains("run 7 of workflow \"CI\""), "{}", seen.line);
+        assert!(seen.line.contains("(repository id 42)"));
+        // From then on, by the repository's id only.
+        let mark = RunMark::restore(Some(&mark.mark()));
+        let mut mark = mark;
+        read_run(&api, &wait, &mut mark).await.unwrap();
+        assert_eq!(
+            *api.calls.lock().unwrap(),
+            ["repos/o/r/actions/runs/7", "repositories/42/actions/runs/7"]
+        );
+        // The other run of the same workflow concluded success: a wait on it with failure is not matched.
+        let other = RunWait::of(&json!({"repo": "o/r", "run": {"id": 8}, "conclusion": "failure"})).unwrap();
+        let seen = read_run(&api, &other, &mut RunMark::default()).await.unwrap();
+        assert!(!seen.matched);
+        assert_eq!(seen.why_not(&other), "run 8 (attempt 1) concluded success, not failure");
+    }
+
+    /// GitHub answering for another run or another repository (a renamed repository's old name now another one's)
+    /// is an error, never the wait's event.
+    #[tokio::test]
+    async fn an_answer_for_another_run_or_repository_never_matches() {
+        let api = fake(json!({
+            "repositories/42/actions/runs/7": workflow_run(7, 99, "completed", json!("failure"), 1),
+            "repositories/43/actions/runs/7": workflow_run(70, 43, "completed", json!("failure"), 1),
+            "repositories/44/actions/runs/7": {"id": 7, "status": "completed", "conclusion": "failure"},
+        }));
+        let bound = |repo: u64| {
+            RunWait::of(&json!({"repo": "o/r", "run": {"id": 7, "repoId": repo}})).unwrap()
+        };
+        let error = read_run(&api, &bound(42), &mut RunMark::default()).await.unwrap_err();
+        assert_eq!(error, "GitHub answered run 7 of repository 99, not of repository 42");
+        let error = read_run(&api, &bound(43), &mut RunMark::default()).await.unwrap_err();
+        assert_eq!(error, "GitHub answered for another run than 7");
+        let error = read_run(&api, &bound(44), &mut RunMark::default()).await.unwrap_err();
+        assert_eq!(error, "GitHub named no repository for the run");
+        // A mark bound to one repository refuses an unbound wait's answer from another.
+        let api = fake(json!({"repositories/42/actions/runs/7": workflow_run(7, 5, "completed", json!("failure"), 1)}));
+        let wait = RunWait::of(&json!({"repo": "o/r", "run": {"id": 7}})).unwrap();
+        let mut mark = RunMark {
+            repo_id: Some(42),
+            ..RunMark::default()
+        };
+        assert!(read_run(&api, &wait, &mut mark).await.is_err());
+        assert_eq!(mark.repo_id, Some(42));
+    }
+
+    /// A run still going, or finished as the wait does not want, is not its event; any finish matches a wait with
+    /// no conclusion; a rerun is a new attempt of the same id.
+    #[tokio::test]
+    async fn only_a_finish_the_wait_wants_matches_and_a_rerun_is_a_new_attempt() {
+        let cases = [
+            ("in_progress", json!(null), Some("failure"), false),
+            ("completed", json!("success"), Some("failure"), false),
+            ("completed", json!("Failure"), Some("failure"), true),
+            ("completed", json!("cancelled"), None, true),
+            ("queued", json!(null), None, false),
+        ];
+        for (status, conclusion, wanted, matched) in cases {
+            let api = fake(json!({"repositories/42/actions/runs/7": workflow_run(7, 42, status, conclusion.clone(), 2)}));
+            let mut event = json!({"repo": "o/r", "run": {"id": 7, "repoId": 42}});
+            if let Some(wanted) = wanted {
+                event["conclusion"] = wanted.into();
+            }
+            let wait = RunWait::of(&event).unwrap();
+            let mut mark = RunMark::default();
+            let seen = read_run(&api, &wait, &mut mark).await.unwrap();
+            assert_eq!(seen.matched, matched, "{status} {conclusion} {wanted:?}");
+            assert_eq!(mark.attempt, Some(2));
+        }
+        let mark = RunMark {
+            repo_id: Some(42),
+            attempt: Some(2),
+            status: Some("completed".into()),
+            conclusion: Some("failure".into()),
+            fired_attempt: Some(2),
+        };
+        assert_eq!(RunMark::restore(Some(&mark.mark())), mark);
+        assert_eq!(RunMark::restore(None), RunMark::default());
+        assert_eq!(RunWait::of(&json!({"repo": "o/r", "run": {"id": 0}})), None);
     }
 }

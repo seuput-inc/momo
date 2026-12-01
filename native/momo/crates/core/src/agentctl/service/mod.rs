@@ -60,6 +60,7 @@ use self::util::{Flight, OrderedMap};
 use crate::agentctl::journal::attachments::AttachmentStore;
 use crate::agentctl::journal::bots::Bots;
 use crate::agentctl::journal::call_journal::{CallBegin, CallJournal, CallRecord, CallResult};
+use crate::agentctl::journal::connector_replies::ReplyReceipts as ConnectorReplies;
 use crate::agentctl::journal::items::Items;
 use crate::agentctl::journal::looks::Looks;
 use crate::agentctl::journal::mail_outbox::MailOutbox;
@@ -252,6 +253,9 @@ pub struct Inner {
     across: Mutex<work::bots_share::Across>,
     /// Each bot's Look around suggestions (`looks.json` beside `items.json`); never held with another lock.
     looks: Mutex<Looks>,
+    /// What bots posted through their connectors (`connector-replies.json` beside `items.json`), so a reply posts at
+    /// most once; never held across a post or with another lock.
+    pub(crate) replies: Mutex<ConnectorReplies>,
     /// Where a new bot's folder goes (`~/.omp/bots`); None: a bot needs its folder named.
     pub(crate) bots_root: Option<PathBuf>,
     /// Where each bot's launch settings overlay goes (`bot-config/<id>.yml` beside `items.json`); None: none is kept.
@@ -439,6 +443,13 @@ impl AgentControl {
                     .items
                     .as_ref()
                     .map(|items| items.with_file_name("looks.json")),
+            )),
+            replies: Mutex::new(ConnectorReplies::with_clock(
+                files
+                    .items
+                    .as_ref()
+                    .map(|items| items.with_file_name("connector-replies.json")),
+                clock.clone(),
             )),
             bots_root: files.bots_root.clone(),
             bot_config_dir: files

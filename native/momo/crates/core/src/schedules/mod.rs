@@ -362,9 +362,35 @@ impl Service {
     fn carry_out(&self, engine: &mut Engine, out: Out) {
         let now = engine.now();
         match out {
-            Out::Changed { state, journal } => {
-                self.journal.keep(journal);
+            Out::Changed {
+                state,
+                journal,
+                durable,
+            } => {
+                if durable {
+                    // A receipt (a one-time start spent, a delivery taken): on disk before the start it guards. A
+                    // write that fails leaves the receipt in memory and the journal's own retries (`write_kept`).
+                    if let Err(error) = self.journal.checkpoint(journal) {
+                        eprintln!("momo-core: couldn't save a schedule's receipt: {error}");
+                    }
+                } else {
+                    self.journal.keep(journal);
+                }
                 self.publish_state(engine, state);
+            }
+            Out::Verify { ask, schedule, by } => {
+                let asked = locked(&self.triggers)
+                    .as_mut()
+                    .is_some_and(|triggers| triggers.verify(&schedule, ask, by));
+                if !asked {
+                    engine.verified(
+                        &schedule,
+                        ask,
+                        None,
+                        "its trigger was not watching the run",
+                        now,
+                    );
+                }
             }
             Out::Closed { journal } => self.journal.close(&journal),
             Out::Remember { ask, device, reservation_id } => self.tell(
