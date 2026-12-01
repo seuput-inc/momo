@@ -667,6 +667,10 @@ const OWNED: &[Owned] = &[
         handler: crate::browsing::ipc_page,
     },
     Owned {
+        channel: "preview:profiles",
+        handler: crate::browsing::ipc_profiles,
+    },
+    Owned {
         channel: "preview:save-pdf",
         handler: crate::browsing::ipc_save_pdf,
     },

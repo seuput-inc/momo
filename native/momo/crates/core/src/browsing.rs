@@ -79,6 +79,13 @@ pub(crate) fn ipc_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PREVIEW_HOST_PORT.ask_value("command", ctx, args)
 }
 
+/// Direct core IPC `preview:profiles`: opt-in persistent Preview profiles and their extensions. `IPC_POLICY` makes it a
+/// `boundary` (a paired web device is refused before it gets here); main's host policy answers only this computer's
+/// own app window.
+pub(crate) fn ipc_profiles(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PREVIEW_HOST_PORT.ask_value("profiles", ctx, args)
+}
+
 /// Direct core IPC `preview:save-pdf`.
 pub(crate) fn ipc_save_pdf(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PREVIEW_HOST_PORT.ask_value("savePdf", ctx, args)

@@ -34,9 +34,17 @@ import {
 	previewUrl,
 	VISUAL_SCHEME,
 } from "../../shared/preview";
+import {
+	parsePreviewProfilesRequest,
+	type PreviewProfile,
+	type PreviewProfileRef,
+	type PreviewProfilesResults,
+	previewProfilePartition,
+} from "../../shared/preview-profiles";
 import { core } from "../core/process";
 import { tunnelledLoopback } from "../remote/port-tunnels";
 import { encodeImage, fitImage } from "../shell-host/image";
+import type { PreviewProfileHost } from "../shell-host/shell-calls";
 import { applyAcceptLanguages, seedSpellchecker } from "../system-languages";
 import { type ClientWindow, isWebWindow } from "../web/client-window";
 import type { IpcCaller } from "../web/ipc-registry";
@@ -263,6 +271,10 @@ interface PreviewPage {
 	 * listeners off this page; null when closed.
 	 */
 	devtools: { view: WebContentsView; release: () => void } | null;
+	/** The session the page was made in: its window's web or visual one, or a persistent profile's. */
+	session: Session;
+	/** The opt-in persistent profile the page lives in (`state.profile`); null for the ephemeral default. */
+	profile: PreviewProfileRef | null;
 }
 
 interface AgentLink {
@@ -377,6 +389,7 @@ function windowState(host: PreviewHost): PreviewState {
 			url: page.state.url,
 			loading: page.state.loading,
 			...(page.visual ? { visual: page.visual.id } : {}),
+			...(page.profile ? { profile: page.profile.name } : {}),
 		})),
 		activeTab: host.active.id,
 	};
@@ -462,7 +475,7 @@ export function coreBrowsingHistory(userData: string): BrowsingHistory {
  * Every web page a tab commits goes into `history` (address suggestions, recent sites), never a visual's.
  * Returns what the agent's `gui_visualize` reads and waits on.
  */
-/** Handlers for the 8 preview host/stream channels, bound to `momo-core` via `preview.hostIpcPort`. */
+/** Handlers for the 9 preview host/stream/profile channels, bound to `momo-core` via `preview.hostIpcPort`. */
 export interface PreviewHostHandlers {
 	command(caller: IpcCaller, request: PreviewRequest): Promise<PreviewState>;
 	savePdf(caller: IpcCaller): Promise<string | null>;
@@ -472,6 +485,21 @@ export interface PreviewHostHandlers {
 	streamDialog(caller: IpcCaller, raw: unknown): void;
 	streamCopy(caller: IpcCaller): Promise<string>;
 	streamPdf(caller: IpcCaller): Promise<{ name: string; base64: string }>;
+	/** `preview:profiles`: opt-in persistent profiles and their extensions, for this computer's own app window only. */
+	profiles(caller: IpcCaller, raw: unknown): Promise<unknown>;
+}
+
+/**
+ * The one host policy for everything that reaches a persistent profile's sign-ins or extensions (making, deleting or
+ * listing profiles, adding or revoking an extension, opening a tab in a profile): the caller must be this computer's own
+ * Momo window. A paired phone or web page (a `connId`, no native window), another device's call and anything without
+ * the window's own renderer as its sender are refused.
+ */
+export function previewProfileRefusal(caller: IpcCaller): string | null {
+	const win = caller.browserWindow;
+	if (caller.connId || !win || win.webContents !== caller.sender)
+		return "Persistent Preview profiles are only for this computer's own Momo window";
+	return null;
 }
 
 export function registerPreviewHost(
@@ -481,6 +509,7 @@ export function registerPreviewHost(
 	viewers?: PreviewWebSupport,
 	tunnel?: PreviewRelayTunnel,
 	history?: BrowsingHistory,
+	profileHost?: PreviewProfileHost | null,
 ): VisualPages {
 	const hosts = new Map<number, PreviewHost>();
 	/** One pair of sessions per window; Electron keeps a session for a name until the app quits, so hosts reuse it. */
@@ -647,7 +676,8 @@ export function registerPreviewHost(
 		if (!host.win || !page.view) throw new Error("DevTools dock is for the desktop app");
 		if (page.contents.isDestroyed() || page.state.crashed) throw new Error("No page to inspect");
 		const webPreferences: Electron.WebPreferences & { inspect: number } = {
-			session: host.sessions[page.state.session],
+			// The inspected page's own session: a persistent profile's DevTools live in its own browser.
+			session: page.session,
 			nodeIntegration: false,
 			contextIsolation: true,
 			sandbox: true,
@@ -813,7 +843,15 @@ export function registerPreviewHost(
 	const wake = (host: PreviewHost, freed: PreviewPage): PreviewPage => {
 		const index = host.pages.indexOf(freed);
 		if (index < 0) return freed;
-		const page = createPage(host.win, host.sessions, freed.state.session, () => host, host.nextSeq, freed.id);
+		const page = createPage(
+			host.win,
+			host.sessions,
+			freed.state.session,
+			() => host,
+			host.nextSeq,
+			freed.id,
+			freed.profile,
+		);
 		const { zoom, viewport, colorScheme } = freed.state;
 		page.state = { ...page.state, zoom, viewport, colorScheme, notice: { kind: "freed" } };
 		host.pages.splice(index, 1, page);
@@ -847,9 +885,13 @@ export function registerPreviewHost(
 		owner: () => PreviewHost,
 		nextSeq: (() => number) | null,
 		id: string = randomUUID(),
+		profile: PreviewProfileRef | null = null,
 	): PreviewPage => {
+		// A persistent profile is for this computer's own window and web pages only (never a visual).
+		if (profile && (!win || kind !== "web")) throw new Error("A persistent profile's page is a web page of an app window");
+		const pageSession = profile ? profileSession(profile.id) : sessions[kind];
 		const webPreferences = {
-			session: sessions[kind],
+			session: pageSession,
 			nodeIntegration: false,
 			contextIsolation: true,
 			sandbox: true,
@@ -881,7 +923,7 @@ export function registerPreviewHost(
 			view,
 			osr,
 			contents,
-			state: { ...EMPTY_PREVIEW_PAGE, session: kind },
+			state: { ...EMPTY_PREVIEW_PAGE, session: kind, profile },
 			factor: 1,
 			visual: null,
 			lastInput: 0,
@@ -896,6 +938,8 @@ export function registerPreviewHost(
 			freed: null,
 			backgroundActivity: false,
 			devtools: null,
+			session: pageSession,
+			profile,
 		};
 		if (stream) {
 			// The page's dialogs wait for the viewer (preview-dialog.ts); leaving a page is never a question.
@@ -958,7 +1002,8 @@ export function registerPreviewHost(
 				host.pageOpens = host.pageOpens.filter(at => now - at < PAGE_OPENS_WINDOW_MS);
 				if (safe && host.pages.length < PREVIEW_TAB_LIMIT && host.pageOpens.length < PAGE_OPENS_PER_WINDOW) {
 					host.pageOpens.push(now);
-					loadInto(host, openPage(host, "web", !host.agent), safe);
+					// A popup stays in its opener's profile (a sign-in window must reach the same cookies).
+					loadInto(host, openPage(host, "web", !host.agent, page.profile), safe);
 				}
 			}
 			return { action: "deny" };
@@ -1136,8 +1181,13 @@ export function registerPreviewHost(
 		});
 		return page;
 	};
-	function openPage(host: PreviewHost, kind: PreviewPageState["session"], show: boolean): PreviewPage {
-		const page = createPage(host.win, host.sessions, kind, () => host, host.nextSeq);
+	function openPage(
+		host: PreviewHost,
+		kind: PreviewPageState["session"],
+		show: boolean,
+		profile: PreviewProfileRef | null = null,
+	): PreviewPage {
+		const page = createPage(host.win, host.sessions, kind, () => host, host.nextSeq, undefined, profile);
 		host.pages.push(page);
 		if (show) select(host, page);
 		else {
@@ -1190,8 +1240,11 @@ export function registerPreviewHost(
 		const url = wanted === undefined ? null : visuals.url(visualId, wanted);
 		if (wanted === undefined || !url) return;
 		const kind = visuals.parse(url) ? "visual" : "web";
+		// A persistent profile's page is never taken for a visual: the visual would see the profile's sign-ins.
 		const inSession = (page: PreviewPage) =>
-			page.state.session === kind && !(kind === "visual" && page.visual && page.visual.id !== visualId)
+			page.state.session === kind &&
+			!page.profile &&
+			!(kind === "visual" && page.visual && page.visual.id !== visualId)
 				? page
 				: replacePage(host, page, kind);
 		const shown = host.pages.find(candidate => candidate.visual?.id === visualId);
@@ -1259,6 +1312,87 @@ export function registerPreviewHost(
 		sessions.ready.catch(() => {});
 		windowSessions.set(keyed, sessions);
 		return sessions;
+	};
+	/** Each persistent profile's session: one for every window (the profile is the person's), set up once. */
+	const profileSessions = new Map<string, Session>();
+	const profileSession = (id: string): Session => {
+		const known = profileSessions.get(id);
+		if (known) return known;
+		const kept = session.fromPartition(previewProfilePartition(id));
+		kept.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+		kept.setPermissionCheckHandler(() => false);
+		applyAcceptLanguages(kept, app.getPreferredSystemLanguages());
+		// It saves no file either: the page's tab may offer the address to the system browser, as a web tab does.
+		kept.on("will-download", (download, item, contents) => {
+			download.preventDefault();
+			for (const host of hosts.values()) {
+				const page = host.pages.find(candidate => candidate.contents === contents);
+				const url = page ? allowed(host, item.getURL()) : null;
+				if (page && url) publish(host, page, { notice: { kind: "download", url, filename: item.getFilename() } });
+			}
+		});
+		profileSessions.set(id, kept);
+		return kept;
+	};
+	const shellProfiles = (): PreviewProfileHost => {
+		if (!profileHost) throw new Error("Persistent Preview profiles need Momo's shell");
+		return profileHost;
+	};
+	const listProfiles = async (): Promise<PreviewProfile[]> => (await shellProfiles().list()).profiles;
+	/** The profile `id` a tab of `caller`'s may open in, under the one host policy. */
+	const profileRef = async (caller: IpcCaller, id: string): Promise<PreviewProfileRef> => {
+		const refusal = previewProfileRefusal(caller);
+		if (refusal) throw new Error(refusal);
+		const found = (await listProfiles()).find(profile => profile.id === id && !profile.deleting);
+		if (!found) throw new Error("Unknown Preview profile");
+		return { id: found.id, name: found.name };
+	};
+	/** `preview:profiles`, under the one host policy (`previewProfileRefusal`). */
+	const profiles = async (caller: IpcCaller, raw: unknown): Promise<unknown> => {
+		const refusal = previewProfileRefusal(caller);
+		if (refusal) throw new Error(refusal);
+		const request = parsePreviewProfilesRequest(raw);
+		if (!request) throw new Error("Invalid Preview profiles request");
+		const shell = shellProfiles();
+		const known = async (id: string) => {
+			if (!(await listProfiles()).some(profile => profile.id === id && !profile.deleting))
+				throw new Error("Unknown Preview profile");
+		};
+		switch (request.action) {
+			case "list":
+				return listProfiles() satisfies Promise<PreviewProfilesResults["list"]>;
+			case "create":
+				await shell.create(request.name);
+				return listProfiles();
+			case "delete": {
+				// Its tabs close in every window first, each one's DevTools before its page (`closePage`); the shell then
+				// closes whatever is left the same way, ends the profile's browser and removes its folder for good.
+				for (const host of [...hosts.values()])
+					for (const page of host.pages.filter(candidate => candidate.profile?.id === request.id))
+						removePage(host, page);
+				profileSessions.delete(request.id);
+				await shell.delete(request.id);
+				return listProfiles();
+			}
+			case "pickExtension": {
+				await known(request.profile);
+				const win = caller.browserWindow;
+				if (!win) throw new Error("Persistent Preview profiles are only for this computer's own Momo window");
+				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
+				const folder = picked.canceled ? undefined : picked.filePaths[0];
+				if (!folder) return null;
+				return (await shell.stageExtension(request.profile, folder)).review satisfies PreviewProfilesResults["pickExtension"];
+			}
+			case "addExtension":
+				await shell.commitExtension(request.profile, request.token, request.consent);
+				return listProfiles();
+			case "discardExtension":
+				await shell.discardExtension(request.profile, request.token);
+				return listProfiles();
+			case "revokeExtension":
+				await shell.revokeExtension(request.profile, request.key);
+				return listProfiles();
+		}
 	};
 	/** Who a preview call is for: the app window that asked, or a paired viewer's virtual window. */
 	const previewOwner = (caller: IpcCaller): PreviewOwner => {
@@ -1404,8 +1538,9 @@ export function registerPreviewHost(
 					}
 					return hold;
 				},
-				// This computer's own addresses are never the host agent's to open (the Preview's rule for a host's tab).
-				{ blockLoopback: remote },
+				// This computer's own addresses are never the host agent's to open (the Preview's rule for a host's tab); a
+				// persistent profile's cookies (its sign-ins) are never the agent's to read or change.
+				{ blockLoopback: remote, persistentProfile: page.profile !== null },
 			);
 			current.agent = { socket, extension, page };
 			socket.onMessage(data => extension.handle(data));
@@ -1433,7 +1568,8 @@ export function registerPreviewHost(
 			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
 			const url = request.url === undefined ? null : allowed(current, request.url);
 			if (request.url !== undefined && !url) throw new Error("Preview URL unavailable");
-			const opened = openPage(current, "web", true);
+			const profile = request.profile === undefined ? null : await profileRef(caller, request.profile);
+			const opened = openPage(current, "web", true, profile);
 			if (url) loadInto(current, opened, url);
 		} else if (request.action === "selectTab" || request.action === "closeTab") {
 			const target = current.pages.find(candidate => candidate.id === request.id);
@@ -1656,7 +1792,7 @@ export function registerPreviewHost(
 		if (pdf.length > PDF_MAX_BYTES) throw new Error("The page's PDF is too large to send over this link");
 		return { name: `${pdfName(page.contents.getTitle())}.pdf`, base64: pdf.toString("base64") };
 	};
-	bind({ command, savePdf, page, streamPoll, streamInput, streamDialog, streamCopy, streamPdf });
+	bind({ command, savePdf, page, streamPoll, streamInput, streamDialog, streamCopy, streamPdf, profiles });
 	if (viewers) {
 		// A viewer's page opens `alert`, `confirm` and `prompt` in the Preview browser, which blocks the page; its
 		// shell owner asks here (preview-dialog.ts) and answers the dialog with the viewer's answer. A sender that

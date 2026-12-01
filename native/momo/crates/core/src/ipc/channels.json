@@ -139,6 +139,7 @@
 		"preview:host-port",
 		"preview:open-file",
 		"preview:page",
+		"preview:profiles",
 		"preview:save-pdf",
 		"preview:stream-copy",
 		"preview:stream-dialog",

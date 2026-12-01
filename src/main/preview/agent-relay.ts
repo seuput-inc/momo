@@ -122,6 +122,26 @@ const REFUSED_METHODS: ReadonlySet<string> = new Set([
 	"Security.setOverrideCertificateErrors",
 ]);
 
+/**
+ * On a persistent Preview profile's page its cookies are the person's sign-ins: no CDP method hands them to the agent or
+ * changes them (the page's own scripts still see what the page sees). An ephemeral page keeps the full Network and
+ * Storage domains.
+ */
+const PROFILE_COOKIE_METHODS: ReadonlySet<string> = new Set([
+	"Network.getAllCookies",
+	"Network.getCookies",
+	"Network.setCookie",
+	"Network.setCookies",
+	"Network.deleteCookies",
+	"Network.clearBrowserCookies",
+	"Network.getResponseBodyForInterception",
+	"Storage.getCookies",
+	"Storage.setCookies",
+	"Storage.clearCookies",
+	"Storage.clearDataForOrigin",
+	"Storage.clearDataForStorageKey",
+]);
+
 /** Domains refused with their own reason instead of the generic one, so the agent's tool error says why. */
 const DOMAIN_REASONS: Readonly<Record<string, string>> = {
 	Tracing:
@@ -166,8 +186,16 @@ const FOREIGN_TARGET_TYPES: ReadonlySet<string> = new Set(["page", "tab", "brows
  * and skips the preview's `will-frame-navigate` guard. Which session a command
  * addresses is checked by `PreviewRelayExtension`, which sees the page's events.
  */
-export function refusedCommand(method: string, params: unknown, blockLoopback = false): string | null {
+export function refusedCommand(
+	method: string,
+	params: unknown,
+	blockLoopback = false,
+	persistentProfile = false,
+): string | null {
 	const domain = method.slice(0, Math.max(method.indexOf("."), 0));
+	if (persistentProfile && PROFILE_COOKIE_METHODS.has(method)) {
+		return `Momo's preview does not allow ${method} on a persistent profile's page: its cookies are the person's sign-ins`;
+	}
 	const allowed = domain === "Target" ? ALLOWED_TARGET_METHODS.has(method) : ALLOWED_DOMAINS.has(domain);
 	if (!allowed || REFUSED_METHODS.has(method)) {
 		return Object.hasOwn(DOMAIN_REASONS, domain)
@@ -208,6 +236,7 @@ export class PreviewRelayExtension {
 	readonly #post: (message: object) => void;
 	readonly #onActivity: RelayActivity;
 	readonly #blockLoopback: boolean;
+	readonly #persistentProfile: boolean;
 	#relayDetaching = false;
 	#disposed = false;
 	/** Sessions this page's own debugger announced (its frames and workers); nothing else is addressable. */
@@ -229,17 +258,19 @@ export class PreviewRelayExtension {
 	/**
 	 * `blockLoopback`: the agent is a paired host's, so this computer's own addresses (localhost) are not its to open
 	 * (the Preview's rule for a host's tab; a page's own navigations are held to it by `will-frame-navigate`).
+	 * `persistentProfile`: the page keeps a persistent profile's sign-ins, whose cookies no CDP method reads or changes.
 	 */
 	constructor(
 		page: RelayPage,
 		post: (message: object) => void,
 		onActivity: RelayActivity,
-		options: { blockLoopback?: boolean } = {},
+		options: { blockLoopback?: boolean; persistentProfile?: boolean } = {},
 	) {
 		this.#page = page;
 		this.#post = post;
 		this.#onActivity = onActivity;
 		this.#blockLoopback = options.blockLoopback === true;
+		this.#persistentProfile = options.persistentProfile === true;
 		page.debugger.on("message", this.#onMessage);
 		page.debugger.on("detach", this.#onDetach);
 	}
@@ -368,7 +399,7 @@ export class PreviewRelayExtension {
 			case "send": {
 				const method = rpc.method ?? "";
 				const refused =
-					refusedCommand(method, rpc.params, this.#blockLoopback) ??
+					refusedCommand(method, rpc.params, this.#blockLoopback, this.#persistentProfile) ??
 					this.#refusedSession(method, rpc.params, rpc.sessionId);
 				if (refused) throw new Error(refused);
 				if (method === "Page.navigateToHistoryEntry") {

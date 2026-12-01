@@ -16,7 +16,7 @@ import { appendRuntimeLogAtPath, type RuntimeLogReport, runtimeLogFile } from ".
 import type { IpcShell } from "../../web/ipc-registry";
 import { ShellClient } from "../client";
 import type { HostFacts } from "../facts";
-import type { InstallerStartReceipt, UpdateHost } from "../shell-calls";
+import type { InstallerStartReceipt, PreviewProfileHost, UpdateHost } from "../shell-calls";
 import { decodeBin, encodeBin } from "./binary-json";
 import { createElectron } from "./create";
 
@@ -177,6 +177,17 @@ export const updateHost: UpdateHost = {
 	saveUpdateTokenCiphertext: bytes => client.call("updateAuth.save", {}, { bin: bytes }),
 	dropUpdateTokenFile: () => client.call("updateAuth.drop"),
 	clearUpdateTokenFiles: () => client.call("updateAuth.clear"),
+};
+
+export const previewProfileHost: PreviewProfileHost = {
+	list: () => client.call("previewProfile.list"),
+	create: name => client.call("previewProfile.create", { name }),
+	delete: id => client.call("previewProfile.delete", { id }),
+	stageExtension: (profile, path) => client.call("previewProfile.stageExtension", { profile, path }),
+	commitExtension: (profile, token, consent) =>
+		client.call("previewProfile.commitExtension", { profile, token, consent }),
+	discardExtension: (profile, token) => client.call("previewProfile.discardExtension", { profile, token }),
+	revokeExtension: (profile, key) => client.call("previewProfile.revokeExtension", { profile, key }),
 };
 
 export function openPageExternal(url: string): Promise<void> {

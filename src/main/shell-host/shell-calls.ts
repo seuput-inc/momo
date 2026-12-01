@@ -4,6 +4,7 @@
  * What each one changed is in INVENTORY.md.
  */
 import * as electron from "electron";
+import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from "../../shared/preview-profiles";
 import type { StageBundleReply, StageBundleRequest } from "../updater-state";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
@@ -44,6 +45,26 @@ const shim = (): AsyncForms => electron as unknown as AsyncForms;
 
 export function updateHost(): UpdateHost {
 	return shim().updateHost;
+}
+
+/**
+ * The shell's opt-in persistent Preview profiles (`previewProfile.*`, crates/shell/PROTOCOL.md §6a): it owns their
+ * folders, their browsers and the checks on an extension. Main calls it only for its own app window's person.
+ */
+export interface PreviewProfileHost {
+	list(): Promise<{ profiles: PreviewProfile[] }>;
+	create(name: string): Promise<{ profile: PreviewProfile }>;
+	/** Answers once the profile's pages closed, its browser ended and its folder is gone. */
+	delete(id: string): Promise<{ deleted: string }>;
+	stageExtension(profile: string, path: string): Promise<{ review: PreviewExtensionReview }>;
+	commitExtension(profile: string, token: string, consent: boolean): Promise<{ extension: PreviewExtension }>;
+	discardExtension(profile: string, token: string): Promise<unknown>;
+	revokeExtension(profile: string, key: string): Promise<unknown>;
+}
+
+/** The shell's profiles; null under a host without them (a test's fake `electron`). */
+export function previewProfileHost(): PreviewProfileHost | null {
+	return (electron as unknown as { previewProfileHost?: PreviewProfileHost }).previewProfileHost ?? null;
 }
 
 export function installerQuitPending(): void {

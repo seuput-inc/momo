@@ -1,3 +1,5 @@
+import type { PreviewProfileRef, PreviewProfilesRequest, PreviewProfilesResults } from "./preview-profiles";
+
 export const PREVIEW_COMMAND = "preview:command";
 export const PREVIEW_SAVE_PDF = "preview:save-pdf";
 export const PREVIEW_STATE = "preview:state";
@@ -15,6 +17,8 @@ export const PREVIEW_OPEN_FILE = "preview:open-file";
 export const PREVIEW_HOST_PORT = "preview:host-port";
 /** Renderer → main: this computer's running iOS Simulators and Android devices, their screens and input (core `emulator.*`). */
 export const PREVIEW_DEVICE = "preview:device";
+/** Opt-in persistent Preview profiles and their extensions (`preview-profiles.ts`): this computer's own window only. */
+export const PREVIEW_PROFILES = "preview:profiles";
 /**
  * Web viewers only (a paired phone or tablet): its page is an offscreen page on this computer streamed as JPEG
  * frames over the socket (main/web/preview-stream.ts). `POLL` acknowledges the last frame and holds until the
@@ -102,6 +106,8 @@ export interface PreviewTab {
 	loading: boolean;
 	/** The agent's visual this tab shows (`gui_visualize`), if any. */
 	visual?: string;
+	/** The persistent profile the tab lives in (its name); absent for the ephemeral default. */
+	profile?: string;
 }
 /** Tabs one window's preview may hold; a page's popups beyond it are dropped. */
 export const PREVIEW_TAB_LIMIT = 10;
@@ -148,6 +154,11 @@ export interface PreviewState {
 	 * with it while other tabs show, and close with it (`PreviewRequest` `devtools`).
 	 */
 	devtools: boolean;
+	/**
+	 * The opt-in persistent profile the page lives in (its own browser keeps its sign-ins); null for the ephemeral
+	 * default, which keeps nothing past its window.
+	 */
+	profile: PreviewProfileRef | null;
 	tabs: PreviewTab[];
 	activeTab: string;
 }
@@ -178,6 +189,7 @@ export const EMPTY_PREVIEW_PAGE: PreviewPageState = {
 	visual: null,
 	session: "web",
 	devtools: false,
+	profile: null,
 };
 export const EMPTY_PREVIEW: PreviewState = { ...EMPTY_PREVIEW_PAGE, tabs: [], activeTab: "" };
 export type PreviewColorScheme = "system" | "light" | "dark";
@@ -201,8 +213,11 @@ export type PreviewRequest =
 	/** Apply a step to the host's current zoom, not the renderer's last received snapshot. */
 	| { action: "zoomIn" | "zoomOut" }
 	| { action: "viewport"; viewport: PreviewViewport }
-	/** Open a tab (an empty one without `url`) and show it. */
-	| { action: "newTab"; url?: string }
+	/**
+	 * Open a tab (an empty one without `url`) and show it; with `profile`, in that persistent profile (this computer's own
+	 * window only) instead of the ephemeral default.
+	 */
+	| { action: "newTab"; url?: string; profile?: string }
 	/** Show or close one tab; closing the last one leaves a fresh empty tab. Either releases an agent on another page. */
 	| { action: "selectTab" | "closeTab"; id: string }
 	| { action: "clearProblems" | "dismissNotice" }
@@ -243,6 +258,8 @@ export interface PreviewApi {
 	hostPort(tabId: string, port: number): Promise<string>;
 	/** This computer's running mobile devices (Orca's emulator pane): list, a screen as PNG base64, an Android tap or key. */
 	device<R extends PreviewDeviceRequest>(request: R): Promise<PreviewDeviceResults[R["action"]]>;
+	/** Opt-in persistent profiles and their extensions; this computer's own window only (`preview-profiles.ts`). */
+	profiles<R extends PreviewProfilesRequest>(request: R): Promise<PreviewProfilesResults[R["action"]]>;
 	/** The agent showed or updated a visual for a tab. */
 	onVisual(callback: (event: PreviewVisualEvent) => void): () => void;
 	/** A web viewer's streamed page (see `PREVIEW_STREAM_POLL`); a desktop window's calls are refused. */

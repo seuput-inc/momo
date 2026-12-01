@@ -212,6 +212,7 @@ import {
 	PREVIEW_HOST_PORT,
 	PREVIEW_OPEN_FILE,
 	PREVIEW_PAGE,
+	PREVIEW_PROFILES,
 	PREVIEW_SAVE_PDF,
 	PREVIEW_STATE,
 	PREVIEW_STREAM_COPY,
@@ -350,6 +351,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			openFile: (tabId, path) => transport.invoke(PREVIEW_OPEN_FILE, tabId, path),
 			hostPort: (tabId, port) => transport.invoke(PREVIEW_HOST_PORT, tabId, port),
 			device: request => transport.invoke(PREVIEW_DEVICE, request),
+			profiles: request => transport.invoke(PREVIEW_PROFILES, request),
 			onVisual: callback => subscribe<PreviewVisualEvent>(PREVIEW_VISUAL, callback),
 			stream: {
 				poll: request => transport.invoke(PREVIEW_STREAM_POLL, request),

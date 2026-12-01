@@ -256,7 +256,7 @@ import {
 } from "./session-targets";
 import { resolveEditorCommand, shellSpawnEnv } from "./shell-env";
 import { publishLanguage } from "./shell-host/electron/index";
-import { readClipboardText } from "./shell-host/shell-calls";
+import { previewProfileHost, readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import { deviceLanguage } from "./sidecar-factory";
 import type { SidecarPool } from "./sidecar-pool";
@@ -719,7 +719,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 	});
 	const visuals = new VisualStore(path.join(app.getPath("userData"), "visuals"));
-	// All 8 preview host/stream channels route directly from tauri-shell to momo-core (`browsing.rs`).
+	// All 9 preview host/stream/profile channels route directly from tauri-shell to momo-core (`browsing.rs`).
 	const visualPages = registerPreviewHost(
 		handlers =>
 			bindCorePort("preview.hostIpcPort", {
@@ -732,6 +732,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				streamDialog: (call: CoreIpcPortCall) => handlers.streamDialog(callerFromPort(call), call.args?.[0]),
 				streamCopy: (call: CoreIpcPortCall) => handlers.streamCopy(callerFromPort(call)),
 				streamPdf: (call: CoreIpcPortCall) => handlers.streamPdf(callerFromPort(call)),
+				profiles: (call: CoreIpcPortCall) => handlers.profiles(callerFromPort(call), call.args?.[0]),
 			}),
 		(senderId, tabId) => {
 			const win = BrowserWindow.getAllWindows().find(window => window.webContents.id === senderId);
@@ -754,6 +755,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			return target?.device ? deps.remoteDevices.previewRelay(target.device, target.tabId) : null;
 		},
 		coreBrowsingHistory(app.getPath("userData")),
+		previewProfileHost(),
 	);
 	// `preview:open-file` and `preview:host-port` route directly from tauri-shell to momo-core (`browsing.rs`).
 	bindCorePort("preview.ipcPort", {

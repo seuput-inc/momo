@@ -209,6 +209,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("preview:open-file", Risk::Never(OWN_TOOLS)),
     ("preview:host-port", Risk::Never(OWN_TOOLS)),
     ("preview:device", Risk::Never(OWN_TOOLS)),
+    ("preview:profiles", Risk::Never(OPERATOR)),
     ("preview:stream-poll", Risk::Never(OWN_TOOLS)),
     ("preview:stream-input", Risk::Never(OWN_TOOLS)),
     ("preview:stream-dialog", Risk::Never(OWN_TOOLS)),

@@ -142,7 +142,9 @@ describe("IPC channel policy", () => {
 			IPC_COMMANDS.WSL_PROJECT_GET,
 			IPC_COMMANDS.WSL_PROJECT_SET,
 		].sort();
-		expect(boundary.map(([channel]) => channel).sort()).toEqual([...expected, IPC_COMMANDS.OPEN_BOT_CHAT].sort());
+		expect(boundary.map(([channel]) => channel).sort()).toEqual(
+			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES].sort(),
+		);
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",
 		);

@@ -61,6 +61,7 @@ import {
 	PREVIEW_HOST_PORT,
 	PREVIEW_OPEN_FILE,
 	PREVIEW_PAGE,
+	PREVIEW_PROFILES,
 	PREVIEW_SAVE_PDF,
 	PREVIEW_STATE,
 	PREVIEW_STREAM_COPY,
@@ -95,6 +96,7 @@ export type IpcChannel =
 	| typeof PREVIEW_OPEN_FILE
 	| typeof PREVIEW_HOST_PORT
 	| typeof PREVIEW_DEVICE
+	| typeof PREVIEW_PROFILES
 	| typeof PREVIEW_STREAM_POLL
 	| typeof PREVIEW_STREAM_INPUT
 	| typeof PREVIEW_STREAM_DIALOG
@@ -487,6 +489,10 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[PREVIEW_OPEN_FILE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[PREVIEW_HOST_PORT]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[PREVIEW_DEVICE]: { dir: "invoke", permission: "workspace", mode: "pass" },
+	// Persistent profiles keep the person's sign-ins and run their extensions: no paired device or web page makes,
+	// deletes or reads one, adds or revokes an extension (main's host policy refuses any caller but this computer's own
+	// app window as well).
+	[PREVIEW_PROFILES]: { dir: "invoke", permission: "workspace", mode: "boundary" },
 	[PREVIEW_STREAM_POLL]: {
 		dir: "invoke",
 		permission: "workspace",
