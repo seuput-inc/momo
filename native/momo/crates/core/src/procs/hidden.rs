@@ -6,6 +6,16 @@
 //! What is found is kept by id and start, so the same process still counts once its parent is gone (a closed session's
 //! leftovers). A process found this way is ended only while its id still names a process with that start
 //! (`Ender::running`), never by its id alone.
+//!
+//! A program a session's short-lived child starts detached (`spawn(..., {detached: true}).unref()`: a group and session
+//! of its own) whose starter and leader end before any scan is in none of those: its parent is the system by then. So
+//! every tagged process seen (a session's omp as the core starts it, and each tagged one a scan reads) is watched with
+//! a kqueue for the processes it starts (`sys::ProcEvents`; macOS refuses `NOTE_TRACK`): when the kernel says one
+//! forked, its children are listed at once and each is recorded by its id and start under the tag, and watched in
+//! turn. Each one watched also has its kernel unique id recorded (`sys::unique_ids`, never given twice), and a process
+//! keeps its starter's unique id after launchd takes it over, so a scan still finds a program whose starter ended
+//! before the watcher listed it: its starter's unique id is a session's. A child of another user, or one that started
+//! before its parent, is never recorded.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -19,6 +29,63 @@ type Found = HashMap<(String, u32), (u64, String)>;
 
 static GROUPS: LazyLock<Mutex<Groups>> = LazyLock::new(Mutex::default);
 static FOUND: LazyLock<Mutex<Found>> = LazyLock::new(Mutex::default);
+/// pid → (when it started, variable, tag): the session processes watched for what they start.
+type Watched = HashMap<u32, (u64, String, String)>;
+
+static WATCHED: LazyLock<Mutex<Watched>> = LazyLock::new(Mutex::default);
+/// Kernel unique id → (variable, tag): the session processes watched, kept after they end, since what they started
+/// names them by it. The oldest go first past `MAX_LINEAGE`.
+#[derive(Default)]
+struct Lineage {
+    tags: HashMap<u64, (String, String)>,
+    order: std::collections::VecDeque<u64>,
+}
+
+const MAX_LINEAGE: usize = 50_000;
+
+static LINEAGE: LazyLock<Mutex<Lineage>> = LazyLock::new(Mutex::default);
+
+/// `pid` (a session's, `tag`) is named by its unique id from now on.
+fn remember_lineage(env: &str, pid: u32, tag: &str) {
+    let Some((unique, _)) = crate::sys::unique_ids(pid) else {
+        return;
+    };
+    let mut lineage = locked(&LINEAGE);
+    if lineage.tags.contains_key(&unique) {
+        return;
+    }
+    if lineage.order.len() >= MAX_LINEAGE
+        && let Some(oldest) = lineage.order.pop_front()
+    {
+        lineage.tags.remove(&oldest);
+    }
+    lineage.order.push_back(unique);
+    lineage
+        .tags
+        .insert(unique, (env.to_owned(), tag.to_owned()));
+}
+
+/// The kqueue every watched process is on, and the one thread that waits on it; none when the system gave none.
+static EVENTS: LazyLock<Option<std::sync::Arc<crate::sys::ProcEvents>>> = LazyLock::new(|| {
+    let events = std::sync::Arc::new(crate::sys::ProcEvents::new()?);
+    let waiting = events.clone();
+    std::thread::Builder::new()
+        .name("procs-forks".into())
+        .spawn(move || {
+            loop {
+                for event in waiting.wait() {
+                    match event {
+                        crate::sys::ProcEvent::Forked(pid) => adopt(&waiting, pid),
+                        crate::sys::ProcEvent::Exited(pid) => {
+                            locked(&WATCHED).remove(&pid);
+                        }
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(events)
+});
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -32,15 +99,90 @@ pub(crate) fn started_leader(env: &str, pid: u32, tag: &str) {
         && group == pid
     {
         locked(&GROUPS).insert((env.to_owned(), pid), (started, tag.to_owned()));
+        watch(env, pid, tag, started);
+    }
+}
+
+/// Watches `pid` (started at `started`, a process of the session `tag`) for the processes it starts, and records the
+/// ones it already has. Nothing when it is already watched with that start or cannot be watched.
+fn watch(env: &str, pid: u32, tag: &str, started: u64) {
+    let Some(events) = EVENTS.as_ref() else {
+        return;
+    };
+    {
+        let mut watched = locked(&WATCHED);
+        if watched.get(&pid).is_some_and(|(at, _, _)| *at == started) {
+            return;
+        }
+        watched.insert(pid, (started, env.to_owned(), tag.to_owned()));
+    }
+    remember_lineage(env, pid, tag);
+    if !events.watch(pid) {
+        locked(&WATCHED).remove(&pid);
+        return;
+    }
+    adopt(events, pid);
+}
+
+/// The watched `parent` started processes: each child of it now, of this user and started no earlier than it, is the
+/// parent's session's, recorded by its id and start, and watched in turn.
+fn adopt(events: &crate::sys::ProcEvents, parent: u32) {
+    let Some((parent_start, env, tag)) = locked(&WATCHED).get(&parent).cloned() else {
+        return;
+    };
+    // The parent's id may name another process by now: it must still have the start it was watched with.
+    if crate::sys::group_owner_start(parent).map(|(_, _, at)| at) != Some(parent_start) {
+        return;
+    }
+    let uid = crate::sys::own_uid();
+    for child in crate::sys::child_pids(parent) {
+        let Some((_, owner, started)) = crate::sys::group_owner_start(child) else {
+            continue;
+        };
+        if owner != uid || started < parent_start {
+            continue;
+        }
+        if locked(&WATCHED)
+            .get(&child)
+            .is_some_and(|(at, _, _)| *at == started)
+        {
+            continue;
+        }
+        locked(&FOUND).insert((env.clone(), child), (started, tag.clone()));
+        {
+            let mut watched = locked(&WATCHED);
+            watched.insert(child, (started, env.clone(), tag.clone()));
+        }
+        remember_lineage(&env, child, &tag);
+        if !events.watch(child) {
+            locked(&WATCHED).remove(&child);
+            continue;
+        }
+        adopt(events, child);
     }
 }
 
 /// Gives each row of `hidden` (indices into `rows` whose environment the system hides) the tag it belongs to, if any:
 /// see the module's documentation. Each one tagged here carries its start in `pinned_start` and `started_ms`.
 pub(super) fn attribute(rows: &mut [Row], hidden: &[usize], env: &str) {
+    let facts = learn(rows, hidden, env);
+    // Every tagged process of this user is watched for what it starts (outside the locks `learn` holds).
+    let uid = crate::sys::own_uid();
+    for row in rows.iter() {
+        if let (Some(tag), Some(&(_, owner, started))) = (&row.tag, facts.get(&row.pid))
+            && owner == uid
+        {
+            watch(env, row.pid, tag, started);
+        }
+    }
+}
+
+/// `attribute` under the locks; the group, owner and start of each row it read.
+fn learn(rows: &mut [Row], hidden: &[usize], env: &str) -> HashMap<u32, (u32, u32, u64)> {
     let uid = crate::sys::own_uid();
     let mut groups = locked(&GROUPS);
     let mut found = locked(&FOUND);
+    let lineage = locked(&LINEAGE);
     // A tagged leader of its own group seen now is learned; one whose id now names another start is forgotten.
     let mut facts: HashMap<u32, (u32, u32, u64)> = HashMap::new();
     for row in rows.iter() {
@@ -108,6 +250,15 @@ pub(super) fn attribute(rows: &mut [Row], hidden: &[usize], env: &str) {
                         .get(&(env.to_owned(), group))
                         .filter(|(leader_start, _)| started >= *leader_start)
                         .map(|(_, tag)| tag.clone())
+                })
+                .or_else(|| {
+                    // Started by a session's process that ended since (its parent is launchd's by now).
+                    let (_, parent) = crate::sys::unique_ids(pid)?;
+                    lineage
+                        .tags
+                        .get(&parent)
+                        .filter(|(name, _)| name == env)
+                        .map(|(_, tag)| tag.clone())
                 });
             let Some(tag) = tag else {
                 return true;
@@ -124,4 +275,5 @@ pub(super) fn attribute(rows: &mut [Row], hidden: &[usize], env: &str) {
             break;
         }
     }
+    facts
 }

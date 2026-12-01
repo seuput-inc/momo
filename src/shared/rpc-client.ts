@@ -350,6 +350,7 @@ const RPC_COMMAND_TIMEOUTS: Record<string, number> = {
 	worktree_prepare: 420_000,
 	worktree_prefetch: 480_000,
 	worktree_remove: 480_000,
+	worktree_removal_preview: 300_000,
 	worktree_name_suggest: 60_000,
 	// `worktree add`, the archive copied back, then seeding and the setup hook (as worktree_create).
 	restore_saved_worktree: 960_000,

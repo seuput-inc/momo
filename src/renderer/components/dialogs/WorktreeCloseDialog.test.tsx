@@ -50,6 +50,92 @@ afterEach(async () => {
 	useToastStore.setState({ toasts: [] });
 });
 
+const IDENTITY = {
+	path: WORKTREE_PATH,
+	primary: MAIN_CHECKOUT,
+	admin: `${MAIN_CHECKOUT}/.git/worktrees/fix`,
+	head: "a".repeat(40),
+	branch: "omp/gui/fix",
+	tip: "a".repeat(40),
+};
+
+function workOf(...files: string[]) {
+	return {
+		dirty: files.map(file => ({ path: file, size: 6, modifiedMs: 1 })),
+		ignored: [],
+		ignoredComplete: true,
+		commits: [],
+		submodules: false,
+		locked: false,
+	};
+}
+
+function stubTabs(commandForTab: (tabId: string, command: RpcCommand) => Promise<RpcResponse>): void {
+	Object.assign(window, {
+		omp: {
+			rpc: { commandForTab },
+			tabs: {
+				list: vi.fn(async () => []),
+				close: vi.fn(async () => true),
+				setActive: vi.fn(async () => true),
+				setView: vi.fn(async () => true),
+			},
+		},
+	});
+	useTabsStore.setState({
+		tabs: [
+			{
+				kind: "agent",
+				id: "a",
+				// The session switched away: the tab's cwd is no longer its worktree.
+				cwd: MAIN_CHECKOUT,
+				status: "ready",
+				unreadDone: false,
+				worktree: { name: "fix", branch: "omp/gui/fix", baseCwd: MAIN_CHECKOUT, path: WORKTREE_PATH },
+			},
+			{ kind: "agent", id: "b", cwd: MAIN_CHECKOUT, status: "ready", unreadDone: false },
+		],
+		activeTabId: "a",
+	});
+	useUiStore.setState({ worktreeClosePrompt: { tabId: "a" } });
+}
+
+async function mountDialog(): Promise<void> {
+	container = document.createElement("div");
+	document.body.appendChild(container);
+	const mounted = createRoot(container);
+	root = mounted;
+	await act(async () => {
+		mounted.render(
+			<I18nProvider>
+				<WorktreeCloseDialog />
+			</I18nProvider>,
+		);
+	});
+	await flush();
+}
+
+async function clickButton(label: string): Promise<void> {
+	const button = Array.from(document.querySelectorAll("button")).find(candidate =>
+		candidate.textContent?.includes(label),
+	);
+	expect(button, label).toBeDefined();
+	const click = new Event("click", { bubbles: true, cancelable: true });
+	// linkedom's Event has a getter-only eventPhase React writes to.
+	Object.defineProperty(click, "eventPhase", { value: 0, writable: true, configurable: true });
+	await act(async () => {
+		button?.dispatchEvent(click);
+	});
+	await flush();
+}
+
+const ok = (command: RpcCommand, data: unknown): RpcResponse => ({
+	type: "response",
+	command: command.type,
+	success: true,
+	data,
+});
+
 describe("WorktreeCloseDialog", () => {
 	it.each([
 		{ dirty: false, button: "worktreeClose.delete" as const },
@@ -57,75 +143,75 @@ describe("WorktreeCloseDialog", () => {
 	])(
 		"removes the tab's bound worktree, not the directory its session moved to (dirty: $dirty)",
 		async ({ dirty, button }) => {
+			const work = dirty ? workOf("a.txt", "b.txt") : workOf();
 			const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
-				if (command.type === "worktree_remove") {
-					return { type: "response", command: command.type, success: true, data: { removed: true } };
-				}
+				if (command.type === "worktree_remove") return ok(command, { removed: true });
+				if (command.type === "worktree_removal_preview") return ok(command, { identity: IDENTITY, work });
 				if (command.type !== "get_git_status") {
 					// Closing the tab hydrates the next one; that is not this dialog's concern.
 					return { type: "response", command: command.type, success: false, error: "not under test" };
 				}
 				const unstaged = dirty ? 2 : 0;
-				const data = { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged, untracked: 0 };
-				return { type: "response", command: command.type, success: true, data };
+				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged, untracked: 0 });
 			});
-			Object.assign(window, {
-				omp: {
-					rpc: { commandForTab },
-					tabs: {
-						list: vi.fn(async () => []),
-						close: vi.fn(async () => true),
-						setActive: vi.fn(async () => true),
-						setView: vi.fn(async () => true),
-					},
-				},
-			});
-			useTabsStore.setState({
-				tabs: [
-					{
-						kind: "agent",
-						id: "a",
-						// The session switched away: the tab's cwd is no longer its worktree.
-						cwd: MAIN_CHECKOUT,
-						status: "ready",
-						unreadDone: false,
-						worktree: { name: "fix", branch: "omp/gui/fix", baseCwd: MAIN_CHECKOUT, path: WORKTREE_PATH },
-					},
-					{ kind: "agent", id: "b", cwd: MAIN_CHECKOUT, status: "ready", unreadDone: false },
-				],
-				activeTabId: "a",
-			});
-			useUiStore.setState({ worktreeClosePrompt: { tabId: "a" } });
-
-			container = document.createElement("div");
-			document.body.appendChild(container);
-			const mounted = createRoot(container);
-			root = mounted;
-			await act(async () => {
-				mounted.render(
-					<I18nProvider>
-						<WorktreeCloseDialog />
-					</I18nProvider>,
-				);
-			});
-			await flush();
-
-			const deleteButton = Array.from(document.querySelectorAll("button")).find(candidate =>
-				candidate.textContent?.includes(translate(button)),
-			);
-			expect(deleteButton).toBeDefined();
-			const click = new Event("click", { bubbles: true, cancelable: true });
-			// linkedom's Event has a getter-only eventPhase React writes to.
-			Object.defineProperty(click, "eventPhase", { value: 0, writable: true, configurable: true });
-			await act(async () => {
-				deleteButton?.dispatchEvent(click);
-			});
-			await flush();
+			stubTabs(commandForTab);
+			await mountDialog();
+			await clickButton(translate(button));
 
 			const removals = commandForTab.mock.calls.filter(([, command]) => command.type === "worktree_remove");
 			expect(removals.map(([, command]) => command)).toEqual([
-				{ type: "worktree_remove", path: WORKTREE_PATH, branch: "omp/gui/fix", force: dirty },
+				{
+					type: "worktree_remove",
+					path: WORKTREE_PATH,
+					branch: "omp/gui/fix",
+					force: dirty,
+					...(dirty ? { approvedIdentity: IDENTITY, approvedWork: work } : {}),
+				},
 			]);
 		},
 	);
+
+	it("delta review blocker 2: Force delete approves the work pinned when the dialog opened, and a file saved after it makes the dialog read again", async () => {
+		const opened = workOf("first");
+		const now = workOf("first", "later");
+		let previews = 0;
+		const commandForTab = vi.fn(async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => {
+			if (command.type === "worktree_removal_preview") {
+				previews += 1;
+				return ok(command, { identity: IDENTITY, work: previews === 1 ? opened : now });
+			}
+			if (command.type === "worktree_remove") {
+				const approved = (command as { approvedWork?: unknown }).approvedWork;
+				if (JSON.stringify(approved) !== JSON.stringify(now))
+					return {
+						type: "response",
+						command: command.type,
+						success: false,
+						code: "approval_changed",
+						error: "The worktree was kept: its work changed since the close dialog listed it.",
+					} as RpcResponse;
+				return ok(command, { removed: true });
+			}
+			if (command.type === "get_git_status")
+				return ok(command, { isRepo: true, branch: "omp/gui/fix", staged: 0, unstaged: 0, untracked: previews });
+			return { type: "response", command: command.type, success: false, error: "not under test" };
+		});
+		stubTabs(commandForTab);
+		await mountDialog();
+		expect(document.body.textContent).toContain("first");
+		expect(document.body.textContent).not.toContain("later");
+		// Another editor saved `later` meanwhile: the first Force delete approves only `first`, and is refused.
+		await clickButton(translate("worktreeClose.forceDelete"));
+		await flush();
+		expect(document.body.textContent).toContain("later");
+		await clickButton(translate("worktreeClose.forceDelete"));
+		const removals = commandForTab.mock.calls
+			.filter(([, command]) => command.type === "worktree_remove")
+			.map(([, command]) => command as { approvedIdentity?: unknown; approvedWork?: unknown; force?: boolean });
+		expect(removals.map(command => [command.force, command.approvedIdentity, command.approvedWork])).toEqual([
+			[true, IDENTITY, opened],
+			[true, IDENTITY, now],
+		]);
+		expect(useUiStore.getState().worktreeClosePrompt).toBeNull();
+	});
 });

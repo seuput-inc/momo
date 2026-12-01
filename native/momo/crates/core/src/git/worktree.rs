@@ -1161,7 +1161,8 @@ async fn remove_strictly(
     };
     match crate::disk::removal::remove_workspace(git, &request).await {
         Ok(_) => Ok(()),
-        Err(fault) if fault.code == "cancelled" => Err(fault),
+        // The approved work changed: the close dialog reads it again.
+        Err(fault) if fault.code == "cancelled" || fault.code == "approval_changed" => Err(fault),
         Err(fault) => Err(refuse(
             "worktree_remove_failed",
             format!("The worktree {path} was kept: {}", fault.message),
@@ -1218,6 +1219,10 @@ pub struct State {
     dirty: bool,
     moved: bool,
     off_branch: bool,
+    /// The checkout at the path is not the one the session made: another branch (at the same commit, too), or another
+    /// repository's worktree. Never removed, whatever the policy.
+    #[serde(skip)]
+    not_its: bool,
 }
 
 #[derive(Deserialize)]
@@ -1232,6 +1237,7 @@ impl ExitPolicy {
     fn action(self, state: &State) -> &'static str {
         match self {
             Self::Keep => "keep",
+            _ if state.not_its => "keep",
             Self::Remove if !state.dirty && !state.moved && !state.off_branch => "remove",
             Self::Ask | Self::Remove => "prompt",
         }
@@ -1287,6 +1293,7 @@ pub async fn snapshot(
             dirty: false,
             moved,
             off_branch: false,
+            not_its: false,
         };
         return Ok(Snapshot {
             action: policy.action(&state),
@@ -1317,10 +1324,21 @@ pub async fn snapshot(
     }
     let status = status.text();
     let head = rev_parse(git, &worktree.path, "HEAD").await?;
+    // Who it is: a checkout that is no registered linked worktree has no identity, and the removal then keeps it.
+    let expect = crate::disk::removal::identity(git, &worktree.path)
+        .await
+        .ok();
+    let not_its = match &expect {
+        Some(expect) => {
+            !is_the_sessions(git, expect, &worktree.branch, &worktree.source_cwd).await?
+        }
+        None => false,
+    };
     let state = State {
         dirty: !status.is_empty(),
         moved,
-        off_branch: head.as_ref().is_some_and(|head| *head != tip),
+        off_branch: not_its || head.as_ref().is_some_and(|head| *head != tip),
+        not_its,
     };
     let mut parts = vec![head.unwrap_or_default(), tip, status];
     let root = worktree.path.clone();
@@ -1345,11 +1363,8 @@ pub async fn snapshot(
         parts
     })
     .await?;
-    // Who it is and its work, for the removal: a checkout that is no registered linked worktree has none, and the
-    // removal then keeps it.
-    let expect = crate::disk::removal::identity(git, &worktree.path)
-        .await
-        .ok();
+    // Its work, for the removal; none for a checkout that is not the session's, so nothing can remove it.
+    let expect = expect.filter(|_| !not_its);
     let work = match &expect {
         Some(expect) => Some(crate::disk::removal::work(git, expect, true).await?),
         None => None,
@@ -1362,6 +1377,23 @@ pub async fn snapshot(
         expect,
         work,
     })
+}
+
+/// Whether `expect` is the worktree a session made: on the session's own `branch` (another branch at the same commit
+/// is the person's), in the repository at `repo` by its common git dir (another clone's worktree at the same path and
+/// commit is not it).
+async fn is_the_sessions(
+    git: &Git,
+    expect: &crate::disk::removal::Identity,
+    branch: &str,
+    repo: &str,
+) -> Result<bool, Fault> {
+    if expect.branch.as_deref() != Some(branch) {
+        return Ok(false);
+    }
+    let theirs = crate::disk::removal::common_dir(git, repo).await?;
+    let ours = crate::disk::removal::common_dir(git, &expect.primary).await?;
+    Ok(theirs.is_some() && theirs == ours)
 }
 
 #[derive(Serialize)]
@@ -1426,6 +1458,11 @@ pub async fn session_remove(
                 "Kept worktree {path}: who it is could not be read; branch '{branch}' kept."
             )));
         };
+        if !is_the_sessions(git, &expect, branch, primary).await? {
+            return Err(failed(format!(
+                "Kept worktree {path}: it is no longer the session's checkout of '{branch}' (another branch or another repository's worktree); branch '{branch}' kept."
+            )));
+        }
         let approved = pin.approved.as_ref().map(approval_of);
         if let Err(fault) = remove_strictly(git, path, expect, approved).await {
             return Err(failed(format!(
@@ -1640,6 +1677,57 @@ mod exit_and_close_tests {
                 .is_empty()
         );
         assert!(wt.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Delta review blocker 1: the session's checkout switched to a branch of the person's own at the same commit, or
+    /// its path now holds another clone's worktree at a commit both share. Neither is the worktree the session made:
+    /// the exit removes neither, and both branches stay.
+    #[tokio::test]
+    async fn a_session_exit_keeps_another_branch_or_another_clones_worktree_at_the_same_commit() {
+        let root = temp("identity");
+        let (repo, wt) = repo_with(&root, "wt", "session-a");
+        run(&wt, &["switch", "-q", "-c", "personal-new"]);
+        let _ = exit(&lifecycle(&root, &repo, &wt, "session-a")).await;
+        assert!(wt.exists());
+        for branch in ["personal-new", "session-a"] {
+            assert!(
+                !run(&repo, &["branch", "--list", branch]).trim().is_empty(),
+                "{branch} was deleted"
+            );
+        }
+        let (_, other) = repo_with(&root, "other", "session-b");
+        let session = lifecycle(&root, &repo, &other, "session-b");
+        run(&repo, &["worktree", "remove", other.to_str().unwrap()]);
+        let clone = root.join("clone");
+        run(
+            &root,
+            &[
+                "clone",
+                "-q",
+                repo.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        run(
+            &clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "session-b",
+                other.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        let _ = exit(&session).await;
+        assert!(other.exists(), "the other clone's worktree was removed");
+        assert!(
+            !run(&clone, &["branch", "--list", "session-b"])
+                .trim()
+                .is_empty()
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

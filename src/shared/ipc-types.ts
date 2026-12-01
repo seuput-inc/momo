@@ -2579,6 +2579,8 @@ export interface RemovalMark {
 	modifiedMs?: number;
 	/** A folder git lists as one entry (a repository cloned inside): every file under it, hashed (`folder_digest`). */
 	digest?: string;
+	/** What the index holds for it (`<mode> <blob> <stage>`): a staged draft changed on its own changes it. */
+	staged?: string;
 }
 
 /** The work a removal would lose, read now (`disk/removal.rs` `Work`). */

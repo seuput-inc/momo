@@ -9,12 +9,12 @@ import type { RpcCommand, WorktreeWaitFrame } from "../../../shared/rpc-types";
 import { nativeBinPath } from "../../native-bin";
 import { handlers } from "../git";
 import type { BridgeClient, LocalCommandContext } from "../types";
-import { withRepoLock } from "./exec";
+import { coreGit, withRepoLock } from "./exec";
 import { GITHUB_COMMAND_BUDGET_MS } from "./github";
 import { PR_COMMAND_BUDGETS_MS } from "./pr";
 import { SCM_COMMAND_BUDGETS_MS } from "./scm";
 import { gitSync, initRepo, initRepoWithRemote, pathExists, stockShapedWorktree } from "./test-repos";
-import { createWorktree, removeWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "./worktree";
+import { createWorktree, previewWorktreeRemoval, removeWorktree, WORKTREE_COMMAND_BUDGETS_MS } from "./worktree";
 import { describePreparation } from "./worktree-seed";
 
 let scratch: string;
@@ -110,6 +110,42 @@ describe("removeWorktree", () => {
 			removeWorktree({ path: moved.path, force: true, branch: moved.branch } as never, bridge, outside),
 		).rejects.toMatchObject({ code: "worktree_remove_failed" });
 		expect(await fs.readFile(path.join(moved.path, "draft.md"), "utf8")).toBe("draft\n");
+	});
+	it("delta review blocker 2: a forced close deletes only the work its dialog pinned, never a file saved after it opened", async () => {
+		await initRepo(outside);
+		const wt = await stockShapedWorktree(outside, root, "pinned");
+		await fs.writeFile(path.join(wt.path, "first"), "first\n");
+		// The close dialog pins who the checkout is and its work when it opens.
+		const pinned = await coreGit<{ identity: unknown; work: unknown }>(
+			"disk.removalWork",
+			{ path: wt.path, keepBranch: true },
+			1,
+		);
+		await fs.writeFile(path.join(wt.path, "later"), "saved in another editor\n");
+		const forced = (approval: { identity: unknown; work: unknown }) =>
+			removeWorktree(
+				{
+					path: wt.path,
+					force: true,
+					branch: wt.branch,
+					approvedIdentity: approval.identity,
+					approvedWork: approval.work,
+				} as never,
+				bridge,
+				outside,
+			);
+		await expect(forced(pinned)).rejects.toMatchObject({ code: "approval_changed" });
+		expect(await fs.readFile(path.join(wt.path, "later"), "utf8")).toBe("saved in another editor\n");
+		// A force that carries no pinned work approves nothing.
+		await expect(
+			removeWorktree({ path: wt.path, force: true, branch: wt.branch }, bridge, outside),
+		).rejects.toMatchObject({ code: "approval_changed" });
+		expect(await pathExists(path.join(wt.path, "later"))).toBe(true);
+		// The dialog reads again and lists `later` too: approving that removes the checkout.
+		const again = await previewWorktreeRemoval({ path: wt.path, branch: wt.branch }, bridge, outside);
+		expect(again.work.dirty.map(mark => mark.path).sort()).toEqual(["first", "later"]);
+		await forced(again);
+		expect(await pathExists(wt.path)).toBe(false);
 	});
 	it("refuses an unforced delete of a submodule checkout whose edits the person's ignore setting hides", async () => {
 		const sub = path.join(scratch, "projects", "lib");

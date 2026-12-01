@@ -549,7 +549,7 @@ fn pid_info<T>(pid: u32, flavor: libc::c_int) -> Option<T> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let size = libc::c_int::try_from(size_of::<T>()).ok()?;
     let mut info = std::mem::MaybeUninit::<T>::zeroed();
-    // SAFETY: `info` is valid for writes of `size` bytes, the most the call writes; `T` is one of libc's
+    // SAFETY: `info` is valid for writes of `size` bytes, the most the call writes; `T` is one of the kernel's
     // `proc_*info` structures, plain integers and arrays for which all zeroes or what the kernel wrote is a value.
     let read = unsafe { libc::proc_pidinfo(pid, flavor, 0, info.as_mut_ptr().cast(), size) };
     // SAFETY: as above; the call wrote the whole structure.
@@ -645,6 +645,159 @@ pub fn pids() -> Option<Vec<u32>> {
         }
         // Full: processes started meanwhile may be missing, so read again with more room.
         room = room.checked_mul(2)?;
+    }
+}
+
+/// `pid`'s own unique id and its parent's (`PROC_PIDUNIQIDENTIFIERINFO`, `struct proc_uniqidentifierinfo` of xnu's
+/// `sys/proc_info.h`, which libc does not carry): ids the kernel never gives twice until it restarts, unlike a pid.
+/// The parent's is the one that started it and stays so after the parent ended and launchd took the process over
+/// (measured on macOS 27.2.1: `ppid` reads 1, the parent's unique id is unchanged). None for a process this user may not
+/// read or one that is gone.
+#[cfg(target_os = "macos")]
+pub fn unique_ids(pid: u32) -> Option<(u64, u64)> {
+    /// `struct proc_uniqidentifierinfo`.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct UniqueIds {
+        _uuid: [u8; 16],
+        unique: u64,
+        parent_unique: u64,
+        _id_version: i32,
+        _parent_id_version: i32,
+        _reserved: [u64; 2],
+    }
+    const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+    let info: UniqueIds = pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
+    Some((info.unique, info.parent_unique))
+}
+
+/// The processes whose parent is `pid` now (`proc_listchildpids`); none listed when it cannot be read.
+#[cfg(target_os = "macos")]
+pub fn child_pids(pid: u32) -> Vec<u32> {
+    let Ok(parent) = libc::pid_t::try_from(pid) else {
+        return Vec::new();
+    };
+    let mut room = 64usize;
+    loop {
+        let mut pids: Vec<libc::pid_t> = vec![0; room];
+        let Ok(bytes) = libc::c_int::try_from(room * size_of::<libc::pid_t>()) else {
+            return Vec::new();
+        };
+        // SAFETY: `pids` is valid for writes of `bytes` bytes, the most the call writes; it answers how many ids it
+        // wrote.
+        let listed = unsafe { libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), bytes) };
+        let Ok(listed) = usize::try_from(listed) else {
+            return Vec::new();
+        };
+        if listed < room {
+            pids.truncate(listed);
+            return pids
+                .into_iter()
+                .filter_map(|pid| u32::try_from(pid).ok())
+                .filter(|&pid| pid > 0)
+                .collect();
+        }
+        let Some(more) = room.checked_mul(2) else {
+            return Vec::new();
+        };
+        room = more;
+    }
+}
+
+/// What the kernel told of a watched process (`ProcEvents`).
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcEvent {
+    /// It started a process (`fork`, `posix_spawn`): the kernel says so as the child is made, before the child runs.
+    Forked(u32),
+    Exited(u32),
+}
+
+/// A kqueue told of each watched process's forks and exit (`EVFILT_PROC` with `NOTE_FORK | NOTE_EXIT`). macOS refuses
+/// `NOTE_TRACK` (`ENOTSUP` since 10.5), so the kernel never names the child: whoever waits lists the parent's
+/// children (`child_pids`) when told it forked. Closed when dropped.
+#[cfg(target_os = "macos")]
+pub struct ProcEvents(libc::c_int);
+
+#[cfg(target_os = "macos")]
+impl ProcEvents {
+    pub fn new() -> Option<ProcEvents> {
+        // SAFETY: kqueue takes nothing; a negative answer is a failure.
+        let queue = unsafe { libc::kqueue() };
+        (queue >= 0).then_some(ProcEvents(queue))
+    }
+
+    /// Watches `pid`'s forks and exit; false when it cannot be watched (it is gone, or not this user's).
+    pub fn watch(&self, pid: u32) -> bool {
+        let Ok(ident) = usize::try_from(pid) else {
+            return false;
+        };
+        let change = libc::kevent {
+            ident,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: libc::NOTE_FORK | libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one change read from a live `kevent`, no events asked back; the queue is this value's own.
+        unsafe {
+            libc::kevent(
+                self.0,
+                &raw const change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            ) == 0
+        }
+    }
+
+    /// Waits until a watched process forks or exits; empty when the wait was interrupted.
+    pub fn wait(&self) -> Vec<ProcEvent> {
+        const ROOM: usize = 64;
+        let empty = libc::kevent {
+            ident: 0,
+            filter: 0,
+            flags: 0,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let mut events = [empty; ROOM];
+        // SAFETY: `events` is valid for writes of `ROOM` events, the most the call writes; no changes are passed.
+        let got = unsafe {
+            libc::kevent(
+                self.0,
+                std::ptr::null(),
+                0,
+                events.as_mut_ptr(),
+                ROOM as libc::c_int,
+                std::ptr::null(),
+            )
+        };
+        let got = usize::try_from(got).unwrap_or(0);
+        let mut told = Vec::new();
+        for event in events.iter().take(got) {
+            let Ok(pid) = u32::try_from(event.ident) else {
+                continue;
+            };
+            if event.fflags & libc::NOTE_FORK != 0 {
+                told.push(ProcEvent::Forked(pid));
+            }
+            if event.fflags & libc::NOTE_EXIT != 0 {
+                told.push(ProcEvent::Exited(pid));
+            }
+        }
+        told
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ProcEvents {
+    fn drop(&mut self) {
+        // SAFETY: the queue is this value's own and closed once.
+        unsafe { libc::close(self.0) };
     }
 }
 

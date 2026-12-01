@@ -57,8 +57,10 @@ describe("snapshotSessionWorktree", () => {
 		expect((await snapshotSessionWorktree(wt, "remove")).state.offBranch).toBe(true);
 		git(repo, "branch", "-f", wt.branch, wt.baseCommit);
 		git(wt.path, "checkout", "-q", "--detach", tip);
+		// Off the session's branch (detached here): not the checkout the session made, so it is kept without a prompt
+		// (delta review blocker 1).
 		expect(await snapshotSessionWorktree(wt, "remove")).toMatchObject({
-			action: "prompt",
+			action: "keep",
 			state: { dirty: false, moved: false, offBranch: true },
 		});
 	});

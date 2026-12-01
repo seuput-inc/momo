@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import type { RemovalIdentity, RemovalWork } from "../../shared/ipc-types";
 import type { RpcPrListFilter, WorktreeWaitFrame } from "../../shared/rpc-types";
 import { core } from "../core/process";
 import {
@@ -47,6 +48,7 @@ import {
 	createWorktree,
 	prefetchWorktreeBase,
 	prepareCreatedWorktree,
+	previewWorktreeRemoval,
 	removeWorktree,
 	renameUnpushedBranch,
 	sparsePresets,
@@ -56,6 +58,8 @@ import { hasSetupScript, saveSetupScript, setupScriptText, WORKTREE_HOOK_SCRIPTS
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
 const str = (value: unknown) => (typeof value === "string" ? value : undefined);
+/** An object the page sent back as it got it (the core compares it whole); anything else is absent. */
+const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? value : undefined);
 const pathsOrAll = (value: unknown) => (value === "all" ? "all" : Array.isArray(value) ? (value as string[]) : []);
 /** One PR list filter value gh takes after its flag: a login, `@me` or a label, never read as a flag. */
 const filterValue = (value: unknown) => {
@@ -153,10 +157,19 @@ export const handlers: Record<string, LocalHandler> = {
 		renameUnpushedBranch(ctx.cwd, str(command.from) ?? "", str(command.to) ?? ""),
 	worktree_remove: (command, ctx) =>
 		removeWorktree(
-			{ path: str(command.path) ?? "", force: command.force === true, branch: str(command.branch) },
+			{
+				path: str(command.path) ?? "",
+				force: command.force === true,
+				branch: str(command.branch),
+				approvedIdentity: record(command.approvedIdentity) as RemovalIdentity | undefined,
+				approvedWork: record(command.approvedWork) as RemovalWork | undefined,
+			},
 			ctx.bridge,
 			ctx.cwd,
 		),
+	// The close dialog pins what a forced close would remove when it opens; Force delete approves exactly that.
+	worktree_removal_preview: (command, ctx) =>
+		previewWorktreeRemoval({ path: str(command.path) ?? "", branch: str(command.branch) }, ctx.bridge, ctx.cwd),
 	// Orphaned worktrees (src/main/worktree-orphans.ts): which folders sessions hold is the whole app's, not this tab's.
 	get_orphan_worktrees: (_command, ctx) =>
 		listOrphanWorktrees(ctx.cwd, { bridge: ctx.bridge, openFolders: sessionOpenFolders }),

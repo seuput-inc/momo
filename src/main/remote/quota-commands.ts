@@ -353,6 +353,7 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"worktree_prefetch",
 	"worktree_prepare",
 	"worktree_remove",
+	"worktree_removal_preview",
 	"worktree_rename_branch",
 	"worktree_setup_draft",
 	"worktree_setup_save",

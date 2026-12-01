@@ -286,6 +286,113 @@ mod tests {
         let _ = program.wait();
     }
 
+    /// Set for the stand-ins of `end_all_ends_a_detached_system_program_whose_starter_and_leader_are_gone`.
+    #[cfg(target_os = "macos")]
+    const DETACHING: &str = "MOMO_TEST_LEFTOVERS_DETACHING";
+
+    /// A session's leader (`DETACHING=leader`): once told to go on, it starts a short child and exits after it.
+    /// The child (`DETACHING=child`) starts `/bin/sleep` in a process group of its own, as node's
+    /// `spawn('/bin/sleep', ['45'], {detached: true}).unref()` does, names it and exits at once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "a stand-in the detached-program test starts"]
+    fn a_detaching_session() {
+        let Some(role) = std::env::var_os(DETACHING) else {
+            return;
+        };
+        if role == "leader" {
+            let mut go = String::new();
+            let _ = std::io::stdin().read_line(&mut go);
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "procs::leftovers::tests::a_detaching_session",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(DETACHING, "child")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            assert!(status.is_ok());
+            return;
+        }
+        let mut command = Command::new("/bin/sleep");
+        command
+            .arg("45")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        // Never waited for: it outlives this child, as a detached program does; the test ends it.
+        #[allow(clippy::zombie_processes)]
+        let program = command.spawn().unwrap();
+        println!("program {}", program.id());
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+
+    /// Delta review blocker 7: a session's short child started `/bin/sleep` detached (a session and group of its own),
+    /// then the child and the session's leader ended before any scan: the sleep's parent is the system, its group is
+    /// no session's, and macOS hides its environment. It is still the session's, learned when it was started, and End
+    /// all ends it by its id and start.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn end_all_ends_a_detached_system_program_whose_starter_and_leader_are_gone() {
+        const ENV_DETACHED: &str = "MOMO_TEST_LEFTOVERS_DETACHED";
+        const TAG: &str = "55555555555555555555555555555555";
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "procs::leftovers::tests::a_detaching_session",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(ENV_DETACHED, TAG)
+            .env(DETACHING, "leader")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut leader = command.spawn().unwrap();
+        // One scan sees the tagged leader, as the core's scans of a live session do.
+        wait_tagged(ENV_DETACHED, &[(leader.id(), TAG)]).await;
+        std::io::Write::write_all(leader.stdin.as_mut().unwrap(), b"go\n").unwrap();
+        let out = std::io::BufReader::new(leader.stdout.take().unwrap());
+        let program: u32 = out
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("program ")?.trim().parse().ok())
+            .expect("the child names the program it started");
+        let _ = leader.wait();
+        struct Reap(u32);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                crate::sys::signal(self.0, true);
+            }
+        }
+        let _reap = Reap(program);
+        let report = end_all(
+            AllParams {
+                env: Some(ENV_DETACHED.into()),
+                live: vec![],
+                owned: vec![TAG.into()],
+                grace_ms: Some(500),
+                timeout_ms: Some(10_000),
+            },
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert!(ended(&report, program), "{report:?}");
+    }
+
     fn alive(child: &mut Child) -> bool {
         matches!(child.try_wait(), Ok(None))
     }

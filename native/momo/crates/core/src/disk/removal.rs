@@ -11,8 +11,8 @@
 //!   that differ, ignored files no other copy holds (regenerable ones included), commits no remote, tag or other
 //!   branch holds, submodule checkouts, a half-done git operation, a lock. Without an approval all must be absent
 //!   (ignored files may stay out only when the person set `keepWhen: uncommitted`); with one (Delete anyway) they must
-//!   be exactly the approved set, file by file with its size and time, commit by commit. Submodules, a half-done
-//!   operation and a lock are never approvable. Anything that cannot be read: kept.
+//!   be exactly the approved set, file by file with its size, time and staged entry, commit by commit. Submodules, a
+//!   half-done operation and a lock are never approvable. Anything that cannot be read: kept.
 //! - The judging takes a while (ignored files are compared byte by byte), so what it judged is sealed: every file git
 //!   would delete that is not committed (tracked changes, untracked files, ignored ones unless they do not count, files
 //!   git is told not to check), each with its size and time, is read before the judging and again as the very last
@@ -81,6 +81,10 @@ pub struct Mark {
     /// though the folder's own size and time stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// What the index holds for it (`git ls-files --stage`: mode, blob and stage of each entry); none when it is not in
+    /// the index. A staged draft changed with the file left alone (`git apply --cached`) changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
 }
 
 /// Entries a folder's digest reads, at most; past that it reads as unreadable, which never matches.
@@ -254,7 +258,32 @@ pub async fn identity(git: &Git, path: &str) -> Result<Identity, Fault> {
     })
 }
 
-fn mark(root: &Path, path: &str) -> Mark {
+/// What the index of the worktree at `path` holds, by file: `<mode> <blob> <stage>` of each entry (a conflict has
+/// several). Anything that cannot be read whole keeps the workspace.
+async fn staged(git: &Git, path: &str) -> Result<std::collections::HashMap<String, String>, Fault> {
+    let listed = git
+        .capped(path, &["ls-files", "--stage", "-z"], 64 * 1024 * 1024)
+        .await?;
+    if listed.code != 0 || listed.truncated {
+        return Err(keep(format!("the index of {path} could not be read whole")));
+    }
+    let mut entries: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for entry in listed.text().split_terminator('\0') {
+        let Some((info, file)) = entry.split_once('\t') else {
+            continue;
+        };
+        entries
+            .entry(file.to_owned())
+            .and_modify(|held| {
+                held.push(';');
+                held.push_str(info);
+            })
+            .or_insert_with(|| info.to_owned());
+    }
+    Ok(entries)
+}
+
+fn mark(root: &Path, path: &str, staged: &std::collections::HashMap<String, String>) -> Mark {
     let at = root.join(path);
     let meta = std::fs::symlink_metadata(&at).ok();
     let digest = meta
@@ -269,6 +298,7 @@ fn mark(root: &Path, path: &str) -> Mark {
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX)),
         digest,
+        staged: staged.get(path).cloned(),
     }
 }
 
@@ -349,11 +379,15 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
             "{path} holds more commits of its own than can be listed"
         )));
     }
+    let index = staged(git, path).await?;
     let root = Path::new(path).to_owned();
     let ignored_paths = local.paths.clone();
     let (dirty, ignored) = blocking(move || {
-        let dirty: Vec<Mark> = dirty.iter().map(|file| mark(&root, file)).collect();
-        let ignored: Vec<Mark> = ignored_paths.iter().map(|file| mark(&root, file)).collect();
+        let dirty: Vec<Mark> = dirty.iter().map(|file| mark(&root, file, &index)).collect();
+        let ignored: Vec<Mark> = ignored_paths
+            .iter()
+            .map(|file| mark(&root, file, &index))
+            .collect();
         (dirty, ignored)
     })
     .await?;
@@ -369,8 +403,9 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
 }
 
 /// The seal of a removal: every file git would delete with the folder that no commit holds (tracked changes, untracked
-/// files, ignored files when they count, files git is told not to check), each with its size and time, sorted. One
-/// `git status` and one `ls-files`, so it is quick next to the judging. Anything that cannot be read whole keeps it.
+/// files, ignored files when they count, files git is told not to check), each with its size, time and what the index
+/// holds for it, sorted. One `git status` and two `ls-files`, so it is quick next to the judging. Anything that cannot
+/// be read whole keeps it.
 async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
     // Traditional with every untracked file: each ignored file on its own line, never a folder for many.
     let ignored = if with_ignored {
@@ -409,11 +444,12 @@ async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fa
             })
             .map(|(_, file)| file.to_owned()),
     );
+    let index = staged(git, path).await?;
     let root = Path::new(path).to_owned();
     blocking(move || {
         files
             .iter()
-            .map(|file| mark(&root, file))
+            .map(|file| mark(&root, file, &index))
             .collect::<Vec<Mark>>()
     })
     .await
@@ -684,7 +720,7 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
 
 /// The repository's own git dir (`--git-common-dir`, real), shared by its main checkout and every linked worktree;
 /// none when `cwd` is no checkout.
-async fn common_dir(git: &Git, cwd: &str) -> Result<Option<String>, Fault> {
+pub(crate) async fn common_dir(git: &Git, cwd: &str) -> Result<Option<String>, Fault> {
     let output = git
         .raw(
             cwd,
@@ -1237,6 +1273,73 @@ pub(crate) mod tests {
         let tip = id.tip.clone().unwrap();
         let _ = remove_workspace(&git(), &request(id, true)).await;
         assert_eq!(run(&repo, &["rev-parse", "topic"]).trim(), tip);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Delta review blocker 3: two functions share the same lines around the one each branch changed, so both changes
+    /// have the same `patch-id --verbatim`. The unpushed topic changed `retail`, the default branch `wholesale`: merging
+    /// it would still change the default branch, so it has not landed and its branch stays.
+    #[tokio::test]
+    async fn a_change_at_another_place_with_the_same_patch_id_has_not_landed() {
+        use super::super::cleanup::merge_evidence;
+        let root = temp("same-patch-id");
+        let (repo, topic) = repo_with(&root, "topic", "topic");
+        let body = |retail: u32, wholesale: u32| {
+            let block = |fee: u32| {
+                format!(
+                    "    let a = 1;\n    let b = 2;\n    let c = 3;\n    let fee = {fee};\n    let d = 4;\n    let e = 5;\n    let f = 6;\n"
+                )
+            };
+            format!(
+                "fn retail() {{\n{}}}\n\nfn wholesale() {{\n{}}}\n",
+                block(retail),
+                block(wholesale)
+            )
+        };
+        commit(&repo, "fees.rs", &body(10, 10));
+        run(&topic, &["merge", "-q", "--ff-only", "main"]);
+        commit(&topic, "fees.rs", &body(20, 10));
+        commit(&repo, "fees.rs", &body(10, 20));
+        let evidence = merge_evidence(&git(), &s(&topic), Some("topic"), &s(&repo))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!evidence.head_in_default, "{evidence:?}");
+        let id = identity(&git(), &s(&topic)).await.unwrap();
+        let tip = id.tip.clone().unwrap();
+        let _ = remove_workspace(&git(), &request(id, true)).await;
+        // The clean folder may go; the branch, whose commit nothing else holds, stays.
+        assert_eq!(run(&repo, &["rev-parse", "topic"]).trim(), tip);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Delta review blocker 5: a file with a staged and an unstaged version; while the confirm is open only the index
+    /// changes (`git apply --cached`): file, HEAD and branch stay. The approval read the old staged version, so the
+    /// removal is refused and the new staged draft stays.
+    #[tokio::test]
+    async fn an_approval_covers_what_the_index_holds() {
+        let root = temp("index");
+        let (_, wt) = repo_with(&root, "wt", "staged");
+        std::fs::write(wt.join("a.txt"), "staged draft\n").unwrap();
+        run(&wt, &["add", "a.txt"]);
+        std::fs::write(wt.join("a.txt"), "unstaged draft\n").unwrap();
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        let seen = work(&git(), &id, true).await.unwrap();
+        assert_eq!(seen.dirty.len(), 1);
+        let blob_file = root.join("blob.txt");
+        std::fs::write(&blob_file, "different staged draft\n").unwrap();
+        let blob = run(&wt, &["hash-object", "-w", blob_file.to_str().unwrap()]);
+        let cacheinfo = format!("100644,{},a.txt", blob.trim());
+        run(&wt, &["update-index", "--cacheinfo", &cacheinfo]);
+        let mut forced = request(id, false);
+        forced.approved = Some(Approval {
+            dirty: seen.dirty,
+            ignored: seen.ignored,
+            commits: seen.commits,
+        });
+        let fault = remove_workspace(&git(), &forced).await.unwrap_err();
+        assert_eq!(fault.code, "approval_changed");
+        assert_eq!(run(&wt, &["show", ":a.txt"]), "different staged draft\n");
         std::fs::remove_dir_all(&root).ok();
     }
 

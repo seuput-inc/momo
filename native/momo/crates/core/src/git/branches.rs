@@ -180,7 +180,7 @@ async fn read_base(git: &Git, base_cwd: &str) -> Result<Base, Fault> {
     })
 }
 
-/// Verdicts of `landed_by_content` per (target, tip) commit pair: both are immutable, and the review sweep asks every
+/// Verdicts of `landed_by_content` and `merged_by_tree` per (target, tip) commit pair: both are immutable, and the review sweep asks every
 /// 10 s. The oldest goes first.
 #[derive(Default)]
 struct Verdicts {
@@ -401,6 +401,30 @@ pub(crate) async fn landed_by_content(
     let verdict = merges_add_nothing(git, cwd, target, tip).await?
         || patches_all_in(git, cwd, target, tip).await?
         || squashed_into(git, cwd, target, tip).await?;
+    remember(key, verdict);
+    Ok(verdict)
+}
+
+/// Whether merging `tip` into `target` changes nothing in `target`'s tree (`git merge-tree --write-tree`, in memory,
+/// no file of a checkout touched): the only proof of content that lets unpushed work go. A patch id never does: the
+/// same change at another place with the same lines around it has the same `patch-id --verbatim`. A conflict, or a
+/// merged tree that differs anywhere, says no. Kept per commit pair as `landed_by_content` is.
+pub(crate) async fn merged_by_tree(
+    git: &Git,
+    cwd: &str,
+    target: &str,
+    tip: &str,
+) -> Result<bool, Fault> {
+    let key = format!("tree {target} {tip}");
+    if let Some(known) = verdicts().known.get(&key) {
+        return Ok(*known);
+    }
+    let verdict = merges_add_nothing(git, cwd, target, tip).await?;
+    remember(key, verdict);
+    Ok(verdict)
+}
+
+fn remember(key: String, verdict: bool) {
     let mut kept = verdicts();
     if !kept.known.contains_key(&key) {
         if kept.known.len() >= MAX_CONTENT_VERDICTS
@@ -411,7 +435,6 @@ pub(crate) async fn landed_by_content(
         kept.order.push_back(key.clone());
     }
     kept.known.insert(key, verdict);
-    Ok(verdict)
 }
 
 struct Landing {

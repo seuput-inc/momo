@@ -207,8 +207,8 @@ pub struct Dropped {
     reason: String,
 }
 
-/// How long after a package's own `package.json` (or the install's marker) a file in that package may have been
-/// written and still count as the install's: an extraction writes a package's files within moments of each other.
+/// How long after the install's receipt a file in a package may have been written and still count as the install's:
+/// an extraction writes a package's files within moments of each other.
 const INSTALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 /// What a package manager writes at the top of `node_modules` when an install ends (npm, yarn 1, pnpm, yarn berry).
 const INSTALL_MARKERS: [&str; 4] = [
@@ -220,9 +220,12 @@ const INSTALL_MARKERS: [&str; 4] = [
 
 /// Whether the `node_modules` at `folder` is still what its install wrote, so its lockfile makes it again: every
 /// regular file in a package (a folder holding a `package.json`, nested ones included) is no newer than
-/// `INSTALLED_WITHIN` after that `package.json` or the newest install marker. A file someone patched by hand later, a
-/// file in a top-level folder that is no package (outside the tools' own dot folders and files at the top), or
-/// anything that cannot be read says no: disk care then keeps the whole folder. Links are not followed.
+/// `INSTALLED_WITHIN` after the project's install receipt: the newest install marker at the top of `node_modules`, or,
+/// for a manager that writes none (bun), the time the install last linked its `.bin`. Never a package's own
+/// `package.json`: editing it (its `exports` patched) is a change of the person's, not install evidence. A file someone
+/// patched by hand later, a file in a top-level folder that is no package (outside the tools' own dot folders and files
+/// at the top), no receipt at all, or anything that cannot be read says no: disk care then keeps the whole folder.
+/// Links are not followed.
 fn installed_untouched(folder: &Path) -> bool {
     use std::time::SystemTime;
     let modified = |path: &Path| -> Option<SystemTime> {
@@ -230,24 +233,35 @@ fn installed_untouched(folder: &Path) -> bool {
     };
     let marker = INSTALL_MARKERS
         .iter()
-        .filter_map(|name| modified(&folder.join(name)))
+        .filter_map(|name| {
+            let at = folder.join(name);
+            std::fs::symlink_metadata(&at)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .and_then(|meta| meta.modified().ok())
+        })
         .max();
+    let receipt = marker.or_else(|| {
+        let bin = folder.join(".bin");
+        std::fs::symlink_metadata(&bin)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .and_then(|_| modified(&bin))
+    });
+    let Some(receipt) = receipt else {
+        return false;
+    };
+    let installed = receipt + INSTALLED_WITHIN;
     // (folder, the newest time a file in it may carry; none outside any package, whether that is allowed)
     let mut stack: Vec<(PathBuf, Option<SystemTime>, bool)> = vec![(folder.to_owned(), None, true)];
     while let Some((dir, inherited, tool_or_top)) = stack.pop() {
-        let own = match std::fs::symlink_metadata(dir.join("package.json")) {
-            Ok(meta) if meta.is_file() => match meta.modified() {
-                Ok(at) => Some(at),
-                Err(_) => return false,
-            },
+        let package = match std::fs::symlink_metadata(dir.join("package.json")) {
+            Ok(meta) if meta.is_file() => true,
             Ok(_) => return false,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => return false,
         };
-        let limit = match own {
-            Some(at) => Some(marker.map_or(at, |marker| marker.max(at)) + INSTALLED_WITHIN),
-            None => inherited,
-        };
+        let limit = if package { Some(installed) } else { inherited };
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return false;
         };
@@ -731,16 +745,59 @@ mod tests {
             "// patched by hand\n"
         );
         let untouched = dir.join("untouched");
-        for file in ["package.json", "index.js"] {
-            written(
-                &untouched.join("node_modules/left-pad").join(file),
-                "{}",
-                installed,
-            );
+        for file in [
+            ".package-lock.json",
+            "left-pad/package.json",
+            "left-pad/index.js",
+        ] {
+            written(&untouched.join("node_modules").join(file), "{}", installed);
         }
         let dropped = drop_entries(&untouched.to_string_lossy(), vec![entry()], &scope).unwrap();
         assert_eq!(dropped.len(), 1);
         assert!(!untouched.join("node_modules").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Delta review blocker 6: an installed package's own `package.json` edited by hand after the install (its
+    /// `exports` patched) is not install evidence: only the project's install receipt at the top of `node_modules`
+    /// dates the install, so the edit is newer than it and the folder stays. Nothing that dates the install: kept.
+    #[test]
+    fn keeps_a_node_modules_whose_package_manifest_was_patched_after_its_install() {
+        let dir = std::env::temp_dir().join(format!("momo-core-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let installed = std::time::Duration::from_secs(3 * 86_400);
+        let scope = Scope::detached();
+        let entry = || Droppable {
+            path: "node_modules/".into(),
+            reason: "lockfile-dependencies".into(),
+        };
+        let patched = dir.join("patched");
+        for file in [
+            ".package-lock.json",
+            "left-pad/package.json",
+            "left-pad/index.js",
+        ] {
+            written(&patched.join("node_modules").join(file), "{}", installed);
+        }
+        let manifest = patched.join("node_modules/left-pad/package.json");
+        written(
+            &manifest,
+            "{\"exports\":\"./patched.js\"}",
+            std::time::Duration::ZERO,
+        );
+        let dropped = drop_entries(&patched.to_string_lossy(), vec![entry()], &scope).unwrap();
+        assert!(dropped.is_empty(), "{:?}", dropped.len());
+        assert_eq!(
+            fs::read_to_string(&manifest).unwrap(),
+            "{\"exports\":\"./patched.js\"}"
+        );
+        let undated = dir.join("undated");
+        for file in ["left-pad/package.json", "left-pad/index.js"] {
+            written(&undated.join("node_modules").join(file), "{}", installed);
+        }
+        let dropped = drop_entries(&undated.to_string_lossy(), vec![entry()], &scope).unwrap();
+        assert!(dropped.is_empty(), "{:?}", dropped.len());
+        assert!(undated.join("node_modules/left-pad/index.js").exists());
         fs::remove_dir_all(&dir).ok();
     }
 

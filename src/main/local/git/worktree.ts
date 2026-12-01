@@ -56,6 +56,8 @@ export const WORKTREE_COMMAND_BUDGETS_MS = {
 	worktree_prefetch: PLAN_ROUNDS * DEFAULT_TIMEOUT_MS + BASE_FETCH_TIMEOUT_MS,
 	// Repo root, primary root, status, the archive hook, prune, and `worktree remove` itself.
 	worktree_remove: 4 * DEFAULT_TIMEOUT_MS + SETUP_TIMEOUT_MS + WORKTREE_REMOVE_TIMEOUT_MS,
+	// Stock's location and the core's read of who the checkout is and its work.
+	worktree_removal_preview: 5 * DEFAULT_TIMEOUT_MS,
 } as const;
 
 /** The codes the core refuses a worktree step with, which the page gets as the command's `code`. */
@@ -69,6 +71,7 @@ const REFUSALS = new Set([
 	"worktree_outside_root",
 	"worktree_dirty",
 	"worktree_remove_failed",
+	"approval_changed",
 ]);
 
 /** One worktree request to the core (`rounds`, `slowMs`: see `coreGit`); its refusals keep their code. */
@@ -370,15 +373,55 @@ export const tablessWorktreeBridge: Pick<BridgeClient, "request"> = {
 	request: <T>(method: string, params?: unknown) => stockHelperRequest<T>(method, params),
 };
 
+/** Who a checkout is and the work a forced close would remove, as the core reads them for that close. */
+export interface PinnedRemoval {
+	identity: RemovalIdentity;
+	work: RemovalWork;
+}
+
+/**
+ * What a forced close of the worktree at `path` would remove, read when the close dialog opens: the dialog lists it and
+ * Force delete approves exactly it (`removeWorktree`). Refused as a forced close is (outside the root, no longer on the
+ * tab's `branch`, an ignored file no other copy holds, a submodule, a saved branch).
+ */
+export async function previewWorktreeRemoval(
+	input: { path: string; branch?: string },
+	bridge: Pick<BridgeClient, "request">,
+	sessionCwd: string,
+): Promise<PinnedRemoval> {
+	const { root } = await stockWorktreeLocation(bridge, path.resolve(sessionCwd));
+	const cleared = await worktreeGit<{ expect: RemovalIdentity; work: RemovalWork }>(
+		"git.worktreeRemoval",
+		{ path: input.path, root, force: true, ...(input.branch ? { branch: input.branch } : {}) },
+		4,
+	);
+	return { identity: cleared.expect, work: cleared.work };
+}
+
+/** The same files (each with its size, time and staged entry) and commits, whatever their order. */
+function sameWork(now: RemovalWork, approved: RemovalWork): boolean {
+	const files = (work: RemovalWork) =>
+		JSON.stringify(work.dirty.map(mark => JSON.stringify(mark)).sort()) + JSON.stringify([...work.commits].sort());
+	return Array.isArray(approved.dirty) && Array.isArray(approved.commits) && files(now) === files(approved);
+}
+
 /**
  * A tab close's removal, through the core's one strict removal (`disk/removal.rs`). Unforced, anything it would lose
  * refuses it (`worktree_dirty`, with what for the close dialog). `force` approves exactly the uncommitted changes and
- * own commits the core read for this request, nothing that appears after; an ignored file no other copy holds, a
- * submodule, a branch an earlier Momo saved work to, or a checkout no longer on the tab's `branch` keeps it either
- * way (`worktree_remove_failed`). Only checkouts under the worktree root qualify, never the user's own clone.
+ * own commits the dialog pinned when it opened (`approvedIdentity`, `approvedWork` from `previewWorktreeRemoval`):
+ * a force without them, a checkout that is someone else now, or any file saved, changed or staged since keeps it
+ * (`approval_changed`, and the dialog reads again). An ignored file no other copy holds, a submodule, a branch an
+ * earlier Momo saved work to, or a checkout no longer on the tab's `branch` keeps it either way
+ * (`worktree_remove_failed`). Only checkouts under the worktree root qualify, never the user's own clone.
  */
 export async function removeWorktree(
-	input: { path: string; force?: boolean; branch?: string },
+	input: {
+		path: string;
+		force?: boolean;
+		branch?: string;
+		approvedIdentity?: RemovalIdentity;
+		approvedWork?: RemovalWork;
+	},
 	bridge: Pick<BridgeClient, "request">,
 	sessionCwd: string,
 ): Promise<{ removed: true }> {
@@ -388,6 +431,19 @@ export async function removeWorktree(
 		{ path: input.path, root, force: input.force === true, ...(input.branch ? { branch: input.branch } : {}) },
 		4,
 	);
+	const { approvedIdentity, approvedWork } = input;
+	const approved =
+		input.force === true && approvedIdentity && approvedWork ? { approvedIdentity, approvedWork } : null;
+	if (
+		input.force === true &&
+		(!approved ||
+			JSON.stringify(cleared.expect) !== JSON.stringify(approved.approvedIdentity) ||
+			!sameWork(cleared.work, approved.approvedWork))
+	)
+		throw new LocalCommandError(
+			"The worktree was kept: its work changed since the close dialog listed it. Review what is there now.",
+			"approval_changed",
+		);
 	const { primary, path: worktreePath } = cleared;
 	// The repository's archive hook runs once the removal is cleared (Orca `execute-worktree-removal.ts:162-188`); its
 	// failure keeps the worktree unless the person forces the removal.
@@ -400,8 +456,9 @@ export async function removeWorktree(
 			{
 				primary,
 				path: worktreePath,
-				expect: cleared.expect,
-				...(input.force === true ? { work: cleared.work } : {}),
+				// What the person approved, never what is there by now: the core refuses anything else.
+				expect: approved ? approved.approvedIdentity : cleared.expect,
+				...(approved ? { work: approved.approvedWork } : {}),
 			},
 			1,
 			WORKTREE_REMOVE_TIMEOUT_MS,

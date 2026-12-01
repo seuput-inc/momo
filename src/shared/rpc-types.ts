@@ -24,6 +24,7 @@ import type { TodoDriftState } from "../../resources/gui-bridge/todo-drift-contr
 import type { ModelRequestFrame } from "../../resources/gui-bridge/turn-stages-contracts";
 import type { GithubRequest } from "./github";
 import type { GitlabRequest } from "./gitlab";
+import type { RemovalIdentity, RemovalWork } from "./ipc-types";
 
 export type { DesktopSlotState };
 
@@ -578,7 +579,18 @@ export type RpcCommand =
 			/** False: no seed or setup hook now; the caller runs `worktree_prepare` as its own step. */
 			prepare?: boolean;
 	  }
-	| { id?: string; type: "worktree_remove"; path: string; force?: boolean; branch?: string }
+	// `force` approves exactly the work `worktree_removal_preview` pinned when the close dialog opened.
+	| {
+			id?: string;
+			type: "worktree_remove";
+			path: string;
+			force?: boolean;
+			branch?: string;
+			approvedIdentity?: RemovalIdentity;
+			approvedWork?: RemovalWork;
+	  }
+	// What a forced close would remove, read when the close dialog opens (`{identity, work}`).
+	| { id?: string; type: "worktree_removal_preview"; path: string; branch?: string }
 	// The worktree dialog fetches the remote default branch when it opens, so a `default`-based create finds it fresh.
 	| { id?: string; type: "worktree_prefetch"; baseCwd?: string }
 	// The seed and setup hook of a worktree `worktree_create {prepare: false}` made (`RpcWorktreePrepared`).

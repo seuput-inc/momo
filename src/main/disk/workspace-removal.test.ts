@@ -264,6 +264,32 @@ describe("Delete workspace by hand", () => {
 	);
 
 	it(
+		"delta review blocker 4: the confirm of A never deletes the clean B the checkout switched to meanwhile",
+		async () => {
+			const one = await worktree("switched");
+			await write(one.path, "notes.md", "draft\n");
+			const first = await service([one]).act({ kind: "remove", path: one.path });
+			expect(first.kind, JSON.stringify(first)).toBe("kept");
+			if (first.kind !== "kept" || !first.work) return;
+			// While the confirm is open the person stashes the draft and switches to a new branch: B has nothing to warn of.
+			gitSync(one.path, "stash", "push", "-u", "-q");
+			gitSync(one.path, "switch", "-q", "-c", "b");
+			const second = await service([one]).act({
+				kind: "remove",
+				path: one.path,
+				approved: first.needsApproval ?? [],
+				approvedWork: first.work,
+				approvedIdentity: (first as { identity?: unknown }).identity,
+			} as ResourcesAction);
+			expect(second.kind, JSON.stringify(second)).toBe("kept");
+			if (second.kind === "kept") expect((second as { identity?: { branch?: string } }).identity?.branch).toBe("b");
+			expect(await exists(one.path)).toBe(true);
+			expect(branches()).toContain("b");
+		},
+		SLOW,
+	);
+
+	it(
 		"re-review B8: deletes while the session list cannot be read only after a confirm that names it",
 		async () => {
 			const one = await worktree("unavailable");

@@ -19,9 +19,18 @@ async function handMade(name: string): Promise<string> {
 	await write(dir, ".env", "API_KEY=edited-in-worktree\n");
 	await write(dir, "node_modules/left-pad/package.json", '{"name":"left-pad"}\n');
 	await write(dir, "node_modules/left-pad/index.js", "module.exports = 1;\n");
+	// npm's receipt at the top of node_modules, written as its install ends.
+	await write(dir, "node_modules/.package-lock.json", '{"lockfileVersion":3}\n');
 	await write(dir, "out/main/index.js", "built\n");
 	await write(dir, "dist/handmade.html", "<p>my page</p>\n");
 	return dir;
+}
+
+/** Dates the whole install of `dir`'s node_modules (the package's files and npm's receipt) `days` ago. */
+async function installedDaysAgo(dir: string, days: number): Promise<void> {
+	const installed = new Date(Date.now() - days * DAY_MS);
+	for (const file of ["left-pad/package.json", "left-pad/index.js", ".package-lock.json"])
+		await fs.utimes(path.join(dir, "node_modules", file), installed, installed);
 }
 
 describe("disk care: build output", () => {
@@ -46,13 +55,27 @@ describe("disk care: build output", () => {
 		async () => {
 			const dir = await w.busyWorktree("patched");
 			// Installed two days ago; its index.js edited by hand since.
-			const installed = new Date(Date.now() - 2 * DAY_MS);
-			await fs.utimes(path.join(dir, "node_modules/left-pad/package.json"), installed, installed);
+			await installedDaysAgo(dir, 2);
 			await write(dir, "node_modules/left-pad/index.js", "module.exports = 2; // patched by hand\n");
 			await w.care(Date.now() + 5 * DAY_MS).run("user");
 			expect(await fs.readFile(path.join(dir, "node_modules/left-pad/index.js"), "utf8")).toBe(
 				"module.exports = 2; // patched by hand\n",
 			);
+			expect(await exists(path.join(dir, "out"))).toBe(false);
+		},
+		SLOW,
+	);
+
+	it(
+		"delta review blocker 6: keeps a node_modules whose installed package's own package.json was patched by hand",
+		async () => {
+			const dir = await w.busyWorktree("manifest");
+			await installedDaysAgo(dir, 3);
+			// Only the package's manifest is edited (its `exports`): never install evidence, so newer than the install.
+			const manifest = '{"name":"left-pad","exports":"./patched.js"}\n';
+			await write(dir, "node_modules/left-pad/package.json", manifest);
+			await w.care(Date.now() + 5 * DAY_MS).run("user");
+			expect(await fs.readFile(path.join(dir, "node_modules/left-pad/package.json"), "utf8")).toBe(manifest);
 			expect(await exists(path.join(dir, "out"))).toBe(false);
 		},
 		SLOW,

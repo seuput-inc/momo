@@ -172,7 +172,8 @@ pub struct Merge {
     /// Commits on HEAD the default branch does not have (`rev-list --count <default>..HEAD`).
     pub ahead: u64,
     /// HEAD is in the default branch: by ancestry (`ahead == 0`), or its branch's changes are there by content after a
-    /// squash or rebase (the branch must sit at HEAD).
+    /// squash or rebase: merging it into the default branch changes no file (`branches::merged_by_tree`; the branch
+    /// must sit at HEAD). A matching patch id alone never counts.
     pub head_in_default: bool,
 }
 
@@ -498,7 +499,7 @@ pub async fn merge_at(
                     .await?
                     .as_deref()
                     == Some(head.as_str());
-                at_head && branches::landed_by_content(git, path, &base_oid, &head).await?
+                at_head && branches::merged_by_tree(git, path, &base_oid, &head).await?
             }
             None => false,
         }

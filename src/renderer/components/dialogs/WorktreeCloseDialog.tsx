@@ -6,11 +6,15 @@
  * - dirty → counts + [Force delete (discard changes)] / [Keep & close] / [Cancel]
  * - clean by status, but the core refuses the delete (ignored files no other copy holds, submodule checkouts that
  *   status can hide) → the dirty choices with the core's words
+ * When it opens it also pins who the checkout is and the work a forced close would remove (`worktree_removal_preview`)
+ * and lists those files; Force delete approves exactly that. A file saved, changed or staged after it opened keeps the
+ * worktree (`approval_changed`): the dialog reads again and lists it.
  * The remove RPC also rides the tab's sidecar; the tab closes right after,
  * so the sidecar's cwd-inside-removed-dir never matters.
  */
 
 import { useEffect, useState } from "react";
+import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
 import type { RpcGitStatus } from "../../../shared/rpc-types";
 import { useT } from "../../lib/i18n";
 import { useTabsStore } from "../../stores/tabs";
@@ -19,6 +23,10 @@ import { useUiStore } from "../../stores/ui";
 import { Button, Modal, Spinner } from "../common";
 
 type QueryState = { phase: "loading" } | { phase: "ready"; status: RpcGitStatus | null } | { phase: "error" };
+/** What a forced close would remove, read when the dialog opened: Force delete approves exactly this. */
+type Pinned = { identity: RemovalIdentity; work: RemovalWork };
+/** Files listed by name, at most; the rest as a count. */
+const LISTED = 12;
 
 export function WorktreeCloseDialog() {
 	const t = useT();
@@ -30,22 +38,40 @@ export function WorktreeCloseDialog() {
 	const [query, setQuery] = useState<QueryState>({ phase: "loading" });
 	const [busy, setBusy] = useState(false);
 	const [refusal, setRefusal] = useState<string | null>(null);
+	const [pinned, setPinned] = useState<Pinned | null>(null);
+	const [previewError, setPreviewError] = useState<string | null>(null);
+	// Bumped to read the status and the pinned work again (the work changed since the dialog listed it).
+	const [reads, setReads] = useState(0);
 
 	useEffect(() => {
 		if (!prompt) return;
 		setQuery({ phase: "loading" });
 		setBusy(false);
 		setRefusal(null);
-		if (tab?.status !== "ready") {
+	}, [prompt]);
+
+	// A read again keeps what is shown; only Force delete waits for the new pin.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reads is the reload trigger.
+	useEffect(() => {
+		if (!prompt) return;
+		setPinned(null);
+		setPreviewError(null);
+		const bound = tab?.worktree;
+		if (tab?.status !== "ready" || !bound) {
 			setQuery({ phase: "error" });
 			return;
 		}
 		let cancelled = false;
-		window.omp.rpc
-			.commandForTab(prompt.tabId, { type: "get_git_status" })
-			.then(response => {
+		const command = window.omp.rpc.commandForTab;
+		Promise.all([
+			command(prompt.tabId, { type: "get_git_status" }),
+			command(prompt.tabId, { type: "worktree_removal_preview", path: bound.path, branch: bound.branch }),
+		])
+			.then(([status, preview]) => {
 				if (cancelled) return;
-				setQuery(response.success ? { phase: "ready", status: response.data as RpcGitStatus } : { phase: "error" });
+				if (preview.success) setPinned(preview.data as Pinned);
+				else setPreviewError(preview.error ?? null);
+				setQuery(status.success ? { phase: "ready", status: status.data as RpcGitStatus } : { phase: "error" });
 			})
 			.catch(() => {
 				if (!cancelled) setQuery({ phase: "error" });
@@ -53,14 +79,19 @@ export function WorktreeCloseDialog() {
 		return () => {
 			cancelled = true;
 		};
-	}, [prompt, tab]);
+	}, [prompt, tab, reads]);
 
 	if (!prompt || !tab?.worktree) return null;
 	const worktree = tab.worktree;
 	const sidecarReady = tab.status === "ready";
 	const status = query.phase === "ready" ? query.status : null;
+	const listed = pinned?.work.dirty.map(mark => mark.path) ?? [];
 	const dirty =
-		refusal !== null || (status !== null && (status.staged > 0 || status.unstaged > 0 || status.untracked > 0));
+		refusal !== null ||
+		listed.length > 0 ||
+		(pinned?.work.commits.length ?? 0) > 0 ||
+		(status !== null && (status.staged > 0 || status.unstaged > 0 || status.untracked > 0));
+	const words = refusal ?? (dirty && !pinned ? previewError : null);
 
 	const finish = () => {
 		closePrompt();
@@ -79,10 +110,13 @@ export function WorktreeCloseDialog() {
 				// The tab's branch: a checkout switched to another one since is kept.
 				branch: worktree.branch,
 				force,
+				// Exactly the work this dialog listed, nothing saved after it opened.
+				...(force && pinned ? { approvedIdentity: pinned.identity, approvedWork: pinned.work } : {}),
 			});
 			if (!response.success) {
-				if (!force && response.code === "worktree_dirty") {
+				if ((!force && response.code === "worktree_dirty") || response.code === "approval_changed") {
 					setRefusal(response.error);
+					setReads(count => count + 1);
 					return;
 				}
 				toastError({ title: t("worktreeClose.removeFailed"), error: response });
@@ -115,6 +149,7 @@ export function WorktreeCloseDialog() {
 							<Button
 								variant={dirty ? "danger" : "primary"}
 								loading={busy}
+								disabled={dirty && !pinned}
 								onClick={() => void removeAndClose(dirty)}
 							>
 								{dirty ? t("worktreeClose.forceDelete") : t("worktreeClose.delete")}
@@ -135,10 +170,10 @@ export function WorktreeCloseDialog() {
 						<p className="text-sc-md leading-relaxed text-(--sc-text-secondary)">
 							{sidecarReady ? t("worktreeClose.statusUnknown") : t("worktreeClose.notConnected")}
 						</p>
-					) : refusal !== null ? (
+					) : words !== null ? (
 						<div className="flex flex-col gap-2">
 							<p className="text-sc-md leading-relaxed text-(--sc-warning)">{t("worktreeClose.atRiskBody")}</p>
-							<p className="font-mono text-sc-sm break-words text-(--sc-text-muted) select-text">{refusal}</p>
+							<p className="font-mono text-sc-sm break-words text-(--sc-text-muted) select-text">{words}</p>
 						</div>
 					) : dirty && status ? (
 						<p className="text-sc-md leading-relaxed text-(--sc-warning)">
@@ -152,6 +187,15 @@ export function WorktreeCloseDialog() {
 						<p className="text-sc-md leading-relaxed text-(--sc-text-secondary)">
 							{t("worktreeClose.cleanBody")}
 						</p>
+					)}
+					{/* The files Force delete removes: exactly what was read when the dialog opened. */}
+					{dirty && listed.length > 0 && (
+						<ul className="flex flex-col font-mono text-sc-sm break-all text-(--sc-text-muted) select-text">
+							{listed.slice(0, LISTED).map(file => (
+								<li key={file}>{file}</li>
+							))}
+							{listed.length > LISTED && <li>+{listed.length - LISTED}</li>}
+						</ul>
 					)}
 					{/* The folder this dialog may delete is read in full, not cut to a tooltip. */}
 					<p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sc-sm">

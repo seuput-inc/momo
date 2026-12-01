@@ -380,22 +380,23 @@ export class ResourceUsageService {
 		// another checkout at the path) asks again with what is there now (re-review B4).
 		const approvedIdentity = action.approvedIdentity;
 		const same = approvedIdentity !== undefined && JSON.stringify(approvedIdentity) === JSON.stringify(identity);
+		const preview: ResourcesActionResult = {
+			kind: "kept",
+			path: action.path,
+			blockers: risky,
+			needsApproval: risky,
+			work,
+			identity,
+			branchKept: !merged || !candidate.branch,
+		};
+		// A second confirm is for the workspace its first one read, and only that one: when the checkout is someone else
+		// now (stashed and switched to a clean B, another clone at the path), nothing is deleted, never even a B with
+		// nothing to warn of; the page asks again with what is there now (delta review blocker 4).
+		if ((approvedIdentity !== undefined || approvedWork !== undefined) && !same)
+			return { ...preview, reason: "approval_changed: it is not the workspace the confirm listed any more" };
 		const asked =
-			approvedWork !== undefined &&
-			same &&
-			risky.every(blocker => approvedBlockers.has(blocker)) &&
-			work.ignoredComplete;
-		if ((risky.length > 0 || hasWork || !work.ignoredComplete) && !asked) {
-			return {
-				kind: "kept",
-				path: action.path,
-				blockers: risky,
-				needsApproval: risky,
-				work,
-				identity,
-				branchKept: !merged || !candidate.branch,
-			};
-		}
+			approvedWork !== undefined && risky.every(blocker => approvedBlockers.has(blocker)) && work.ignoredComplete;
+		if ((risky.length > 0 || hasWork || !work.ignoredComplete) && !asked) return preview;
 		const hook = await this.#deps.archiveHookRefusal(candidate.repo, candidate.path);
 		if (hook) return { kind: "kept", path: action.path, blockers: ["archive-hook"], reason: hook };
 		const blocked = async (): Promise<CleanupBlocker[]> =>
