@@ -389,11 +389,11 @@ kept); the extra frame cost is the corrections as those guesses meet measured ro
   that arrives into an empty result.
 - P2-8 12ae37a: find counts what a row shows (Markdown reduced to its visible text), so the count and the marks agree.
 - P2-9 e3bec08: the note for an earlier page waits 0.7 s like the other history notes.
-- Follow-ups on the branch before its push: 4e1d72c (P2-5) gives the find bar's cleanup its bar id; d074f94 (P1, P2-8)
+- Follow-ups on the branch before its push: 69f6922 (P2-5) gives the find bar's cleanup its bar id; 668e063 (P1, P2-8)
   puts the fold and the matching in one module (`chat/viewport/find-match.ts`) that the bar's count and a folded
   prompt's opening both use, so a prompt opens exactly where the bar counts a match (it compared the raw Markdown with
   a whole-string lower case: "**mixed** phrase" or a final sigma counted 1/1 and stayed folded), folding with
-  `toLowerCase` so the OS locale changes nothing; 145f856 loads the word fade through `loadChunk` and asks again after
+  `toLowerCase` so the OS locale changes nothing; cc94126 loads the word fade through `loadChunk` and asks again after
   a failed load instead of leaving an unhandled rejection.
 - Measured by the reviewer on b928ec6 against 8b839b5 (headless Chromium, three interleaved runs): 5,000 rows first
   render 138 → 148 ms, frames 19.2/28.8/37 → 19.1/30.1/35 ms (mean/p95/worst); 50,000 rows 515 → 569 ms, frames
@@ -408,8 +408,10 @@ Step 1d left 2,923 B under the 2,260,334 B budget; every step from here ends wit
 | b928ec6 (1d) | 2,257,411 | |
 | 4fd73ef: the bodies of tools that draw only when opened (vibe, hub, LSP, debug) are idle chunks with a sized placeholder | 2,224,491 | −32,920 |
 | d7dc0fa: the streaming word fade loads with the first streaming reply (`loadWordFade`); a reply drawn before it lands shows plain words | 2,222,823 | −1,668 |
+| 1e and 1f (cards moved to `dialogs/prompt/`, the question card's keys, fold and step, the approval card's default and Details, the `/` and `@` menus, the context ring, the selection offer) and the round-4 fixes, at 46c928b | 2,229,190 | +6,367 |
 
-The gallery viewer was left in place: the two changes leave 37,511 B, past the 10 KB asked for.
+The gallery viewer was left in place: the two changes leave 37,511 B, past the 10 KB asked for; after 1e and 1f
+31,144 B are left.
 
 ### 3.2.5 Step 1e — prompt cards (rows 74, 78, 79)
 
@@ -428,7 +430,7 @@ dock fit) and `split-title.ts`; `ExtensionDialog.tsx` routes requests to them.
 
 | Row | Done | Not ported, with why |
 | --- | --- | --- |
-| 79 question card | 0b49480: the header's chevron folds the card to a strip above the composer and Expand brings it back (Orca's prompt collapse); a single-select pick shows for 200 ms before the next question (auto-advance); each step opens at its top (step height). 3a660a0: ↑/↓ walk the options and then the answer field, wrapping, leaving the field only from its first or last character; ←/→ on an option step between questions (Orca's question keys). e4eefe9: a card of several questions says its step in its name ("Question 2 of 3: …", D7) and in words at the header's end ("2 of 3", after a ✓ once the step on screen is answered; Orca's question header) in place of the "2 / 3" pill | Orca's own option and answer-field components: Momo's `ChoiceList` already draws numbered rows, the Recommended badge and the free answer. Remembered dismissals: a fold is not kept across a reload |
+| 79 question card | 0b49480: the header's chevron folds the card to a strip above the composer and Expand brings it back (Orca's prompt collapse); a single-select pick shows for 200 ms before the next question (auto-advance); each step opens at its top (step height). 3a660a0: ↑/↓ walk the options and then the answer field, wrapping, leaving the field only from its first or last character; ←/→ on an option step between questions (Orca's question keys). 04230c9: a card of several questions says its step in its name ("Question 2 of 3: …", D7) and in words at the header's end ("2 of 3", after a ✓ once the step on screen is answered; Orca's question header) in place of the "2 / 3" pill | Orca's own option and answer-field components: Momo's `ChoiceList` already draws numbered rows, the Recommended badge and the free answer. Remembered dismissals: a fold is not kept across a reload |
 | 78 approval card | b1c511b: this call's approval is the default answer (filled number, `data-prompt-default`) that the first Tab from the card reaches; the arguments read three lines with Details to open the rest (Orca's quiet detail) | The record line after an answer: Momo's transcript carries no approval resolution (stock writes none), so there is no data to draw it from |
 | 74 dock fit | — | Momo's `ask-dock.tsx` room rule is pinned by `.omp/rules/composer.md` › Transcript floor and its tests; Orca's dock fit serves its worker dock, which Momo does not have yet (row 122, class B) |
 
