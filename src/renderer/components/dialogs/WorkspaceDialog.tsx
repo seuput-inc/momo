@@ -10,6 +10,7 @@
 
 import { Check, Folder, FolderPlus } from "lucide-react";
 import { type KeyboardEvent, useId, useMemo, useState } from "react";
+import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { basename, shortenPath } from "../../lib/format";
 import { pathMatcher } from "../../lib/fuzzy-score";
@@ -21,6 +22,7 @@ import { pickWorkspaceDirectory, selectFocusedTabProject } from "../../lib/works
 import { useFocusedTabDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
+import { useProjectList } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { Button, EmptyState, Modal, OptionRow, SearchField } from "../common";
@@ -49,7 +51,10 @@ export function WorkspaceDialog({
 	const t = useT();
 	const focusedDevice = useFocusedTabDevice();
 	const device = thisDevice ? undefined : focusedDevice;
-	const { sessions } = useSessionList("global", device);
+	const { sessions: listed } = useSessionList("global", device);
+	// The folders of that computer's active local profile only: another profile's projects are not offered.
+	const projectList = useProjectList(device);
+	const sessions = useMemo(() => profileScopedSessions(listed, projectList), [listed, projectList]);
 	const cwd = useSessionStore(s => s.cwd);
 	const workspaceLastUsed = useSidebarPrefs(s => s.workspaceLastUsed);
 	const openTab = useTabsStore(s => s.openTab);

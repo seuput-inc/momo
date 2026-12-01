@@ -14,6 +14,7 @@ import { I18nProvider, translate } from "../../lib/i18n";
 import { useRemotePickerStore, useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { useTabsStore } from "../../stores/tabs";
 import { RemoteFolderPickerHost } from "../remote/RemoteFolderPicker";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -266,6 +267,34 @@ describe("WorkspaceDialog rows", () => {
 			[null, expect.stringContaining("~/work/app")],
 		]);
 		omp.sessions.list.mockImplementation(async () => []);
+	});
+
+	it("offers no folder of a project another local profile owns", async () => {
+		seedTab();
+		omp.sessions.list.mockResolvedValue([sessionAt("/Users/kim/code/app"), sessionAt("/Users/kim/client/app/web")]);
+		Object.assign(omp, {
+			sidebarProjects: {
+				command: vi.fn(async () => ({
+					projects: [
+						{ path: "/Users/kim/code/app", addedAt: 1 },
+						{ path: "/Users/kim/client/app", addedAt: 2 },
+					],
+					removed: [],
+					worktrees: {},
+					foreign: ["/Users/kim/client/app"],
+				})),
+				onState: () => () => {},
+			},
+		});
+		try {
+			await mount("switch");
+			await settle();
+			expect(options().map(row => row.textContent)).toEqual([expect.stringContaining("~/code/app")]);
+		} finally {
+			delete (omp as Record<string, unknown>).sidebarProjects;
+			useSidebarProjects.getState().reset();
+			omp.sessions.list.mockImplementation(async () => []);
+		}
 	});
 
 	it("finds a Hangul folder that macOS spells decomposed by a composed query", async () => {

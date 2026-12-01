@@ -5,17 +5,22 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { usePairedHosts } from "../../stores/remote";
 import { sessionListFeed } from "../../stores/session-list";
+import { useProjectList } from "../../stores/sidebar-projects";
 import type { BoardComputer } from "./board-cards";
 
 const NO_ROWS: readonly SessionInfo[] = [];
 
 export function useBoardComputers(): BoardComputer[] {
 	const hosts = usePairedHosts();
-	const { sessions: local } = useSessionList("global");
+	const { sessions: listed } = useSessionList("global");
+	// This computer's active local profile: another profile's projects stay off the board, as off the sidebar.
+	const projectList = useProjectList();
+	const local = useMemo(() => profileScopedSessions(listed, projectList), [listed, projectList]);
 	const summaries = useHostedSessionsStore(state => state.summaries);
 	const online = useMemo(
 		() =>
