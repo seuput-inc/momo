@@ -233,15 +233,18 @@ async fn one_report_id_is_one_item_result_whatever_the_receiver_remembers() {
     let receiver = Receiver::default();
     // A receiver that says what `remembers` holds: kept (`duplicate`) or new each time.
     let remembers = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let held = remembers.clone();
-    let fresh = move |method: &str, args: &Value| -> Option<Value> {
-        (method == "mail").then(|| json!({ "duplicate": held.load(std::sync::atomic::Ordering::SeqCst), "journaled": true, "itemSession": args["details"]["itemSession"] }))
+    // The fake main of one launch: that receiver, and the worker opener answering for `receiver`.
+    let main_of = |receiver: Receiver| {
+        let held = remembers.clone();
+        let opener = worker_main(receiver);
+        move |method: &str, args: &Value| -> Option<Value> {
+            (method == "mail")
+                .then(|| json!({ "duplicate": held.load(std::sync::atomic::Ordering::SeqCst), "journaled": true, "itemSession": args["details"]["itemSession"] }))
+                .or_else(|| opener(method, args))
+        }
     };
-    let opener = worker_main(receiver.clone());
-    let (control, _, bot) = ada_in(&root, &files, Mails::default(), move |method, args| {
-        fresh(method, args).or_else(|| opener(method, args))
-    })
-    .await;
+    let (control, _, bot) =
+        ada_in(&root, &files, Mails::default(), main_of(receiver.clone())).await;
     *receiver.lock().unwrap() = Some(control.clone());
     let folder = control.bot_named("Ada").unwrap().folder;
     assert!(
@@ -293,8 +296,22 @@ async fn one_report_id_is_one_item_result_whatever_the_receiver_remembers() {
             .count()
     };
     assert_eq!(results(&control), 0);
-    // Sent again: a receiver that kept it answers duplicate, and the item still gets its result.
+    // The app quits there and restarts over the same files: this launch's mailbox never saw the report, and the
+    // receiver, which kept it, answers duplicate.
+    receiver.lock().unwrap().take();
+    drop(control);
     remembers.store(true, std::sync::atomic::Ordering::SeqCst);
+    let receiver = Receiver::default();
+    let (control, _) = rig_files(
+        opened_world(&folder),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), main_of(receiver.clone())),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.observe_bots();
+    assert_eq!(results(&control), 0);
+    // Sent again: the item still gets its one result.
     let kept = control
         .run(
             "work1",

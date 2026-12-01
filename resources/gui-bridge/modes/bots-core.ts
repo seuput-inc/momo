@@ -187,7 +187,8 @@ function ownerTurns(branch: readonly unknown[]): number {
 /** The most of the owner's words `lastTurn` carries. */
 const TURN_TEXT_MAX = 8000;
 const AGENT_FROM = /^\s*<momo-agent-message[^>]*?\sfrom="([^"]*)"/;
-const PASTED = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g;
+/** A pasted block, or one left open, which runs to the end (the core's `typed_words` cuts the same). */
+const PASTED = /<pasted_content\b[\s\S]*?(?:<\/pasted_content\b[^>]*>|$)/g;
 const CUT = "\u2063";
 
 /**

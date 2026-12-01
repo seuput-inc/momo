@@ -509,6 +509,27 @@ async fn a_paired_computer_reads_the_memory_history_and_a_failed_upkeep_update_i
         .await
         .unwrap();
     assert_eq!(answer["history"][0]["added"], json!(["- 2026-11-01 a"]));
+    // The paired computer's own request goes to the host and answers its rows, not this computer's state.
+    let share = control.bots_share();
+    let reply = answer.clone();
+    let (viewer, asked) = rig(quiet_world(), Caps::default(), move |method, _| {
+        Ok(if method == "botsCommand" {
+            reply.clone()
+        } else {
+            Value::Null
+        })
+    });
+    viewer.bots_remote(&json!({ "device": "peer", "online": true, "change": share }));
+    let seen = viewer
+        .bots_command(json!({ "action": "memoryHistory", "id": bot }))
+        .await
+        .unwrap();
+    assert_eq!(seen["history"], answer["history"]);
+    assert!(asked.lock().unwrap().iter().any(|(method, args)| {
+        method == "botsCommand"
+            && args["device"] == "peer"
+            && args["request"]["action"] == "memoryHistory"
+    }));
     quit(control).await;
 
     // A memory upkeep routine saved by an older version, whose first update fails.

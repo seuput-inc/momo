@@ -1,5 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MAIL_CUSTOM_TYPE } from "../../resources/gui-bridge/agent-control-contracts";
+import { readBotFile } from "../../resources/gui-bridge/modes/bots";
 import { BOT_ENTRY, BOT_NOTE_TYPE, type BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
 import {
 	botNote,
@@ -187,11 +191,37 @@ describe("what a bot chat tells the core's memory journal", () => {
 				said("ok"),
 			]),
 		).toEqual({ owner: true, text: "keep\nthis" });
+		// A paste left open runs to the end, as the core reads it.
+		expect(lastTurn([owner("restore it <pasted_content id=2>staging endpoint retired"), said("ok")])).toEqual({
+			owner: true,
+			text: "restore it",
+		});
 		// A turn still waiting for its answer is not the last answered one.
 		expect(lastTurn([owner("first"), said("ok"), mail])).toEqual({ owner: true, text: "first" });
 		expect(chatFacts([owner("first"), said("ok")], undefined, false).lastTurn).toEqual({
 			owner: true,
 			text: "first",
 		});
+	});
+});
+
+describe("a bot chat's own files", () => {
+	it("reads a regular file of the bot's folder, never one behind a link or over the core's limit", () => {
+		const dir = mkdtempSync(join(tmpdir(), "momo-bot-files-"));
+		try {
+			const folder = join(dir, "ada");
+			mkdirSync(folder);
+			writeFileSync(join(dir, "outside.md"), "secret plans");
+			writeFileSync(join(folder, "SOUL.md"), "I keep CI green.");
+			expect(readBotFile(folder, "SOUL.md")).toBe("I keep CI green.");
+			rmSync(join(folder, "SOUL.md"));
+			symlinkSync(join(dir, "outside.md"), join(folder, "SOUL.md"));
+			expect(readBotFile(folder, "SOUL.md")).toBeNull();
+			writeFileSync(join(folder, "MEMORY.md"), "x".repeat(200_001));
+			expect(readBotFile(folder, "MEMORY.md")).toBeNull();
+			expect(readBotFile(folder, "missing.md")).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

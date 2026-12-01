@@ -10,7 +10,7 @@
  * - answers what the branch says for the core's first run (`BotChatFacts`: the owner's turns, whether a turn runs,
  *   what became of the kickoff the call names).
  */
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
@@ -39,10 +39,20 @@ interface BotHost extends PromptSectionHost {
 	): void;
 }
 
-/** `SOUL.md` in the bot's folder; null when it does not exist (yet) or cannot be read. */
-function readSoul(folder: string): string | null {
+/** The largest bot file a chat reads (the core's `SOUL_BYTES_MAX`, `sidecar/bot_rules.rs`). */
+const BOT_FILE_MAX = 200_000;
+
+/**
+ * `name` in the bot's folder: a regular file of the folder itself, never one a link points at (what is outside the
+ * bot's folder never reaches the provider), of at most `BOT_FILE_MAX` bytes; null when missing, a link, too big or
+ * unreadable. The core reads a chat's files on another backend the same way (`BotRules::soul`).
+ */
+export function readBotFile(folder: string, name: string): string | null {
 	try {
-		return readFileSync(join(folder, SOUL_FILE), "utf8");
+		const path = join(folder, name);
+		const stat = lstatSync(path);
+		if (!stat.isFile() || stat.size > BOT_FILE_MAX) return null;
+		return readFileSync(path, "utf8");
 	} catch {
 		return null;
 	}
@@ -53,7 +63,7 @@ export function install(pi: BotHost): void {
 	registerPromptSection(pi, BOT_SECTION_ID, ctx => {
 		if (ctx.agent.kind !== "main") return undefined;
 		const context = latestBot(ctx.sessionManager.getBranch());
-		return context ? botSection(context.bot, readSoul(context.bot.folder)) : undefined;
+		return context ? botSection(context.bot, readBotFile(context.bot.folder, SOUL_FILE)) : undefined;
 	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (ctx.agent.kind !== "main") return undefined;
