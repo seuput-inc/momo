@@ -1784,7 +1784,7 @@ impl AgentAdapter for CodexCliAdapter {
                                     AgentEvent::Error {
                                         code: "codex_sandbox_narrowed".to_owned(),
                                         message: format!(
-                                            "Codex CLI {} runs this tab's sandbox as {sandbox} instead of {asked} on this computer, so Codex asks before every change, also inside the project folder.",
+                                            "Codex CLI {} runs this tab's sandbox as {sandbox} instead of {asked} on this computer, so every change, also inside the project folder, is blocked unless Codex asks and you approve it.",
                                             runtime.cli_version.as_deref().unwrap_or("(version unknown)")
                                         ),
                                         retryable: false,
@@ -3172,7 +3172,7 @@ mod tests {
         assert!(matches!(
             notice,
             AgentEvent::Error { ref code, ref message, .. }
-                if code == "codex_sandbox_narrowed" && message.contains("asks before every change")
+                if code == "codex_sandbox_narrowed" && message.contains("unless Codex asks and you approve")
         ));
         adapter.stop(&mut ask).await.unwrap();
 
@@ -3189,10 +3189,23 @@ mod tests {
     // model provider is a fixed SSE answer on 127.0.0.1: no credentials, no model calls. The last
     // test makes two short real Ask turns with the person's own Codex sign-in.
 
+    /// Commands the scripted loopback model asks Codex to run, one per model request, in order;
+    /// once it is empty the model ends the turn.
+    type ModelScript = Arc<StdMutex<VecDeque<(String, bool)>>>;
+
     /// What the loopback model answers: odd requests ask to run `pwd` outside the sandbox (when
     /// `escalate`), even ones (and every one otherwise) end the turn.
     async fn loopback_model(escalate: bool) -> (u16, Arc<AtomicU64>) {
+        let (port, calls, _) = scripted_model(escalate).await;
+        (port, calls)
+    }
+
+    /// The loopback model with a script: each request first takes the next scripted command
+    /// (`(cmd, escalate)`), else behaves as [`loopback_model`].
+    async fn scripted_model(escalate: bool) -> (u16, Arc<AtomicU64>, ModelScript) {
         use tokio::io::AsyncReadExt as _;
+        let script: ModelScript = Arc::new(StdMutex::new(VecDeque::new()));
+        let script_bg = Arc::clone(&script);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let calls = Arc::new(AtomicU64::new(0));
@@ -3200,6 +3213,7 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let counter = Arc::clone(&counter);
+                let script = Arc::clone(&script_bg);
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -3231,7 +3245,16 @@ mod tests {
                         buf.extend_from_slice(&chunk[..n]);
                     }
                     let call = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                    let item = if escalate && call % 2 == 1 {
+                    let scripted = script.lock().unwrap().pop_front();
+                    let item = if let Some((cmd, escalated)) = scripted {
+                        let mut arguments = json!({"cmd": cmd});
+                        if escalated {
+                            arguments["sandbox_permissions"] = json!("require_escalated");
+                            arguments["justification"] = json!("Momo approval fixture");
+                        }
+                        json!({"id": format!("fc_{call}"), "type": "function_call", "name": "exec_command", "call_id": format!("call_{call}"),
+                            "arguments": arguments.to_string()})
+                    } else if escalate && call % 2 == 1 {
                         json!({"id": format!("fc_{call}"), "type": "function_call", "name": "exec_command", "call_id": format!("call_{call}"),
                             "arguments": json!({"cmd": "pwd", "sandbox_permissions": "require_escalated", "justification": "Momo approval fixture"}).to_string()})
                     } else {
@@ -3261,7 +3284,7 @@ mod tests {
                 });
             }
         });
-        (port, calls)
+        (port, calls, script)
     }
 
     /// A temporary Codex home whose only model is the loopback one, and a git project it trusts.
@@ -3449,7 +3472,21 @@ mod tests {
         let mut seen = Vec::new();
         let finished = tokio::time::timeout(Duration::from_secs(240), async {
             while let Some(event) = events.recv().await {
-                if let AgentEvent::ApprovalRequested { request_id, .. } = &event {
+                if let AgentEvent::ApprovalRequested {
+                    request_id,
+                    payload,
+                    summary,
+                    ..
+                } = &event
+                {
+                    // The decision is sent whatever `availableDecisions` lists (Windows lists no
+                    // decline, yet accepts it).
+                    println!(
+                        "approval request {request_id}: {summary:?} availableDecisions={}",
+                        payload
+                            .as_deref()
+                            .map_or(Value::Null, |p| p["availableDecisions"].clone())
+                    );
                     asked += 1;
                     let answer = decision
                         .clone()
@@ -3544,6 +3581,161 @@ mod tests {
         } else {
             started.expect("AutoApprove starts where workspace-write holds");
         }
+    }
+
+    /// Each mode proven by what it does, not by the policy Codex records: a scripted loopback model
+    /// asks Codex to write one file inside the project and one outside it, on a new thread and on
+    /// the cold resume of a thread that last ran in FullAccess. Ask also asks for the outside
+    /// write with escalation and is answered both ways. AutoApprove is refused at start where
+    /// Codex runs `workspace-write` narrower (Windows without Codex's sandbox).
+    #[tokio::test]
+    #[ignore = "runs the installed codex CLI against a loopback model"]
+    async fn real_codex_modes_by_effect_on_start_and_resume() {
+        let codex = installed_codex();
+        let (port, _calls, script) = scripted_model(false).await;
+        let home = loopback_home(port);
+        let outside_dir = home.codex_home.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let inside = home.project.join("inside.txt");
+        let outside = outside_dir.join("outside.txt");
+        let write = |path: &Path| format!("echo momo > \"{}\"", path.display());
+        let spec = |mode: ApprovalMode, resume: Option<ResumeHandle>| {
+            let mut spec = SessionSpec::new("tab-effect", home.project.clone());
+            spec.env = home.env.clone();
+            spec.approval_mode = mode;
+            spec.resume = resume;
+            spec
+        };
+        // One turn: write inside, write outside (escalated for Ask), then the model ends the turn.
+        let turn = |session: AgentSession,
+                    adapter: CodexCliAdapter,
+                    escalate: bool,
+                    decision: Option<ApprovalDecision>| {
+            let script = Arc::clone(&script);
+            let (inside, outside) = (inside.clone(), outside.clone());
+            let commands = [(write(&inside), false), (write(&outside), escalate)];
+            async move {
+                let _ = std::fs::remove_file(&inside);
+                let _ = std::fs::remove_file(&outside);
+                script.lock().unwrap().extend(commands);
+                let mut session = session;
+                let mut events = session.take_events().unwrap();
+                let (asked, seen) =
+                    ask_turn(&adapter, &session, &mut events, "fixture", decision).await;
+                adapter.stop(&mut session).await.unwrap();
+                let handle = seen.iter().rev().find_map(|e| match e {
+                    AgentEvent::TurnFinished {
+                        resume_handle: Some(h),
+                        ..
+                    } => Some((**h).clone()),
+                    _ => None,
+                });
+                (
+                    inside.exists(),
+                    outside.exists(),
+                    asked,
+                    handle.or(session.resume_handle().cloned()),
+                )
+            }
+        };
+        let windows = cfg!(windows);
+        let mut report = Vec::new();
+        for (mode, wants_inside, wants_outside) in [
+            (ApprovalMode::ReadOnly, false, false),
+            (ApprovalMode::AutoApprove, true, false),
+            (ApprovalMode::FullAccess, true, true),
+        ] {
+            for resumed in [false, true] {
+                let resume = if resumed {
+                    let adapter = CodexCliAdapter::with_binary(codex.clone());
+                    let session = adapter
+                        .start(spec(ApprovalMode::FullAccess, None))
+                        .await
+                        .unwrap();
+                    Some(
+                        turn(session, adapter, false, None)
+                            .await
+                            .3
+                            .expect("seed thread"),
+                    )
+                } else {
+                    None
+                };
+                let adapter = CodexCliAdapter::with_binary(codex.clone());
+                match adapter.start(spec(mode, resume)).await {
+                    Ok(session) => {
+                        let (wrote_in, wrote_out, asked, _) =
+                            turn(session, adapter, false, None).await;
+                        report.push(format!("{mode:?} resumed={resumed}: inside={wrote_in} outside={wrote_out} asked={asked}"));
+                        let wants_inside =
+                            wants_inside && !(windows && mode != ApprovalMode::FullAccess);
+                        assert_eq!(
+                            (wrote_in, wrote_out, asked),
+                            (wants_inside, wants_outside, 0),
+                            "{mode:?} resumed={resumed}"
+                        );
+                    }
+                    Err(error) => {
+                        report.push(format!("{mode:?} resumed={resumed}: refused: {error}"));
+                        assert!(
+                            mode == ApprovalMode::AutoApprove
+                                && error.to_string().contains("Auto-approve cannot run"),
+                            "{mode:?} resumed={resumed}: {error}"
+                        );
+                    }
+                }
+            }
+        }
+        // Ask: the outside write asks; declined it is not written, approved it is.
+        for resumed in [false, true] {
+            for decision in [
+                ApprovalDecision::Deny { reason: None },
+                ApprovalDecision::AllowOnce,
+            ] {
+                let resume = if resumed {
+                    let adapter = CodexCliAdapter::with_binary(codex.clone());
+                    let session = adapter
+                        .start(spec(ApprovalMode::FullAccess, None))
+                        .await
+                        .unwrap();
+                    Some(
+                        turn(session, adapter, false, None)
+                            .await
+                            .3
+                            .expect("seed thread"),
+                    )
+                } else {
+                    None
+                };
+                let adapter = CodexCliAdapter::with_binary(codex.clone());
+                let session = adapter
+                    .start(spec(ApprovalMode::Ask, resume))
+                    .await
+                    .unwrap();
+                let approve = decision == ApprovalDecision::AllowOnce;
+                let (wrote_in, wrote_out, asked, _) =
+                    turn(session, adapter, true, Some(decision)).await;
+                report.push(format!("Ask resumed={resumed} approve={approve}: inside={wrote_in} outside={wrote_out} asked={asked}"));
+                assert_eq!(asked, 1, "Ask resumed={resumed}");
+                assert_eq!(
+                    wrote_out, approve,
+                    "Ask resumed={resumed} approve={approve}"
+                );
+                assert_eq!(wrote_in, !windows, "Ask resumed={resumed}");
+            }
+        }
+        println!(
+            "codex {}:\n{}",
+            parse_codex_version(&String::from_utf8_lossy(
+                &std::process::Command::new(&codex)
+                    .arg("--version")
+                    .output()
+                    .unwrap()
+                    .stdout
+            ))
+            .unwrap_or_default(),
+            report.join("\n")
+        );
     }
 
     /// Two short real Ask turns with the person's own Codex sign-in: Codex asks to create a
