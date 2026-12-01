@@ -972,7 +972,10 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 		const input = typeof extra.input === "function" ? extra.input(row) : extra.input;
 		if (input) void request({ action: "write", id: created, data: input });
 		keyboardSwitch.current = false;
-		setLayout(current => (split ? splitTerminal(current, created, split) : pickTerminal(current, created)));
+		// A pane's own menu splits that pane, whichever has the focus.
+		setLayout(current =>
+			split ? splitTerminal(current, created, split, extra.from ?? current.focus) : pickTerminal(current, created),
+		);
 	};
 	// A terminal asked for elsewhere (the keymap's `terminal.new`, the palette, Settings › SSH), once this set can start one.
 	const asked = useUiStore(s => s.terminalNew);

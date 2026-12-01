@@ -2,6 +2,23 @@ import { describe, expect, it } from "vitest";
 import { closeTerminal, NO_PANES, paneIds, paneRects, pickTerminal, splitTerminal, unsplit } from "./terminal-panes";
 
 describe("terminal panes", () => {
+	it("splits the pane a split was asked from, not the one in focus", () => {
+		// a | b, b in focus; the person splits a from its own menu.
+		const two = splitTerminal(pickTerminal(NO_PANES, "a"), "b", "right");
+		expect(two.focus).toBe("b");
+		const three = splitTerminal(two, "c", "down", "a");
+		expect(three.root).toEqual({
+			kind: "split",
+			direction: "right",
+			a: { kind: "split", direction: "down", a: { kind: "pane", id: "a" }, b: { kind: "pane", id: "c" } },
+			b: { kind: "pane", id: "b" },
+		});
+		expect(three.focus).toBe("c");
+		// A pane closed while the new terminal started: the pane in focus splits instead.
+		const late = splitTerminal(two, "d", "down", "gone");
+		expect(paneIds(late.root)).toEqual(["a", "b", "d"]);
+	});
+
 	it("a pick focuses a terminal already shown and otherwise puts it in the pane in focus", () => {
 		const one = pickTerminal(NO_PANES, "a");
 		expect(one).toEqual({ root: { kind: "pane", id: "a" }, focus: "a" });

@@ -49,11 +49,20 @@ export function pickTerminal(layout: TerminalPanes, id: string | null): Terminal
 	return { root: mapPane(layout.root, layout.focus, () => ({ kind: "pane", id })), focus: id };
 }
 
-/** `id` (a new terminal) beside the pane in focus, which splits in two; the new pane takes the focus. */
-export function splitTerminal(layout: TerminalPanes, id: string, direction: SplitDirection): TerminalPanes {
+/**
+ * `id` (a new terminal) beside the pane of `at` (the one a pane's own menu split), or the pane in focus when `at` is
+ * not shown (it closed while the terminal started); that pane splits in two and the new one takes the focus.
+ */
+export function splitTerminal(
+	layout: TerminalPanes,
+	id: string,
+	direction: SplitDirection,
+	at: string | null = layout.focus,
+): TerminalPanes {
 	if (!layout.root || !layout.focus) return { root: { kind: "pane", id }, focus: id };
+	const target = at !== null && paneIds(layout.root).includes(at) ? at : layout.focus;
 	return {
-		root: mapPane(layout.root, layout.focus, pane => ({
+		root: mapPane(layout.root, target, pane => ({
 			kind: "split",
 			direction,
 			a: pane,
