@@ -213,7 +213,8 @@ const listLine = (line: string): boolean => /^\s*[-*+]\s+\S/.test(line);
 /**
  * What the bot is told of MEMORY.md this turn (Orca's `botMemoryUpdateText`): the whole loaded file first (a fresh
  * branch, after a compaction), then only when it changed since the branch last told it: its added and removed list
- * lines when only those changed and they are fewer than the file's, else the file again. Null when nothing changed.
+ * lines when only those changed, they are fewer than the file's and the lines both hold keep their order, else the file
+ * again (a moved line is in neither list). Null when nothing changed.
  */
 export function memoryUpdate(held: string | undefined, loaded: string): string | null {
 	if (held === loaded) return null;
@@ -230,10 +231,33 @@ export function memoryUpdate(held: string | undefined, loaded: string): string |
 	}
 	const removed = [...left].flatMap(([line, count]) => Array.from({ length: count }, () => line));
 	const facts = [...added, ...removed].every(line => listLine(line) || line.trim() === "");
-	if (!facts || added.length + removed.length > after.length)
+	// The lines both texts hold must stay in their order: a line moved (to another heading, or within a list) is in
+	// neither list, so only the file again says where it went.
+	if (!facts || added.length + removed.length > after.length || !sameOrder(before, after))
 		return `${SECTION.memoryChanged}\n\n${quotedMemory(loaded)}`;
 	const block = (label: string, lines: string[]) => (lines.length ? [`${label}:`, fenceQuoted(lines.join("\n"))] : []);
 	return [SECTION.memoryChange, ...block("Added", added), ...block("Removed", removed)].join("\n");
+}
+
+/** Whether the lines `before` and `after` share (each as often as both hold it) come in the same order in both. */
+function sameOrder(before: readonly string[], after: readonly string[]): boolean {
+	const count = (lines: readonly string[]) => {
+		const counts = new Map<string, number>();
+		for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
+		return counts;
+	};
+	const had = count(before);
+	const has = count(after);
+	const shared = (lines: readonly string[]) => {
+		const left = new Map<string, number>();
+		return lines.filter(line => {
+			const taken = left.get(line) ?? 0;
+			left.set(line, taken + 1);
+			return taken < Math.min(had.get(line) ?? 0, has.get(line) ?? 0);
+		});
+	};
+	const kept = shared(before);
+	return shared(after).every((line, index) => line === kept[index]);
 }
 
 /** How many turns the owner typed on this branch before this one. */

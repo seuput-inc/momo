@@ -298,6 +298,28 @@ describe("the bot's MEMORY.md in its turns (Orca's memory index and turn update)
 		expect(heading).toContain("# Prefs");
 	});
 
+	it("comes whole again when lines only moved: a list of added and removed lines cannot say where they went", () => {
+		// Re-review W2-3: two servers swap headings; the same lines, each once, under other headings.
+		const before = "# In service\n- 2026-11-01 server alpha\n\n# Retired\n- 2026-11-02 server beta";
+		const after = "# In service\n- 2026-11-02 server beta\n\n# Retired\n- 2026-11-01 server alpha\n";
+		const digest = note([], "")?.digest ?? "";
+		const held = { ...told(before), details: { digest, memory: before } };
+		const swapped = note([held], after);
+		expect(swapped?.content).toContain("Its current text follows.");
+		expect(swapped?.content).toContain(fenceQuoted(after.trimEnd()));
+		expect(swapped?.memory).toBe(after.trimEnd());
+		// Reordered within one list, too.
+		const reordered = note(
+			[held],
+			"# In service\n\n- 2026-11-01 server alpha\n# Retired\n- 2026-11-02 server beta\n",
+		);
+		expect(reordered?.content).toContain("Its current text follows.");
+		// A line added at its place with the rest in order is still told as a change.
+		const added = note([held], `${before}\n- 2026-11-03 server gamma\n`)?.content ?? "";
+		expect(added).toContain("Added:");
+		expect(added).not.toContain("Its current text follows.");
+	});
+
 	it("loads its first 200 lines and says how many more stay on disk", () => {
 		const lines = Array.from({ length: 205 }, (_, index) => `- fact ${index}`).join("\n");
 		const first = note([], lines);
