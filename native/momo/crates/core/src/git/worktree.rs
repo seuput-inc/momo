@@ -959,7 +959,7 @@ const HELD_FOLDER_MS: u64 = 10_000;
 /// no longer a worktree, is then removed once its holder lets go (within `HELD_FOLDER_MS`), and the answer is git's
 /// success. A holder that stays past that leaves only an empty folder, written down for disk care's later pass
 /// (`left_behind.rs`), and the answer is success too; a folder with anything still in it, or one the core cannot
-/// write down, keeps git's failure. A worktree git still lists is never touched here.
+/// write down, keeps git's failure: nothing here deletes a file. A worktree git still lists is never touched here.
 pub(crate) async fn git_remove(
     git: &Git,
     primary: &str,
@@ -1030,17 +1030,17 @@ async fn left_behind(git: &Git, primary: &str, target: &str) -> Result<bool, Fau
     .await
 }
 
-/// Removes `folder` (never following a link out of it) once no process holds it, trying until `held_ms` ran out:
-/// the holder's exit has no event to wait on.
+/// Removes the folder git emptied once no process holds it, trying until `held_ms` ran out: the holder's exit has no
+/// event to wait on. Only an empty folder goes (a plain `remove_dir`, never a walk): anything in it, left by git's
+/// failure or written since, stays, and the answer is git's failure.
 #[cfg(any(windows, test))]
 fn remove_when_free(folder: &Path, held_ms: u64) -> bool {
     let deadline = Instant::now() + Duration::from_millis(held_ms);
-    let scope = crate::server::Scope::detached();
     loop {
-        if crate::disk::tree::remove(folder, false, &scope).is_ok() {
+        if std::fs::remove_dir(folder).is_ok() {
             return true;
         }
-        if Instant::now() >= deadline {
+        if !super::left_behind::is_empty_folder(folder) || Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(Duration::from_millis(100));

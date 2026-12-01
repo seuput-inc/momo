@@ -13,6 +13,12 @@
 //!   (ignored files may stay out only when the person set `keepWhen: uncommitted`); with one (Delete anyway) they must
 //!   be exactly the approved set, file by file with its size and time, commit by commit. Submodules, a half-done
 //!   operation and a lock are never approvable. Anything that cannot be read: kept.
+//! - The judging takes a while (ignored files are compared byte by byte), so what it judged is sealed: every file git
+//!   would delete that is not committed (tracked changes, untracked files, ignored ones unless they do not count, files
+//!   git is told not to check), each with its size and time, is read before the judging and again as the very last
+//!   step before git, together with who it is (HEAD, branch, tip). Any difference keeps it: a file saved, an ignored
+//!   file written or a commit made (detached HEAD included) while it was judged. What remains is git's own start-up,
+//!   the shortest window a removal git performs allows; git re-checks tracked and untracked files itself (unforced).
 //! - git removes it (`git worktree remove`, `--force` only for an exact approval), so git's own refusals stay: a dirty
 //!   tree or submodules without force, a locked worktree always. No folder is renamed or walked here, and no ledger
 //!   finishes anything later by name. A crash during git's own removal can leave a partly emptied worktree git still
@@ -290,6 +296,57 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
     })
 }
 
+/// The seal of a removal: every file git would delete with the folder that no commit holds (tracked changes, untracked
+/// files, ignored files when they count, files git is told not to check), each with its size and time, sorted. One
+/// `git status` and one `ls-files`, so it is quick next to the judging. Anything that cannot be read whole keeps it.
+async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
+    // Traditional with every untracked file: each ignored file on its own line, never a folder for many.
+    let ignored = if with_ignored {
+        "--ignored=traditional"
+    } else {
+        "--ignored=no"
+    };
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+        ignored,
+    ];
+    let status = git.capped(path, &args, 64 * 1024 * 1024).await?;
+    if status.code != 0 || status.truncated {
+        return Err(keep(format!(
+            "git status of {path} could not be read whole"
+        )));
+    }
+    let tags = git
+        .capped(path, &["ls-files", "-v", "-z"], 64 * 1024 * 1024)
+        .await?;
+    if tags.code != 0 || tags.truncated {
+        return Err(keep(format!("the index of {path} could not be read whole")));
+    }
+    let mut files: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
+    files.extend(
+        tags.text()
+            .split_terminator('\0')
+            .filter_map(|entry| entry.split_once(' '))
+            .filter(|(tag, _)| {
+                let tag = tag.chars().next().unwrap_or('H');
+                tag.is_ascii_lowercase() || tag == 'S'
+            })
+            .map(|(_, file)| file.to_owned()),
+    );
+    let root = Path::new(path).to_owned();
+    blocking(move || {
+        files
+            .iter()
+            .map(|file| mark(&root, file))
+            .collect::<Vec<Mark>>()
+    })
+    .await
+}
+
 /// Tests stand in for another program writing into the workspace after it was judged and before it goes.
 #[cfg(test)]
 type Write = Box<dyn FnOnce() + Send>;
@@ -399,6 +456,8 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
         }
     }
     let keep_branch = !request.delete_branch || now.branch.is_none();
+    let with_ignored = !request.ignored_ok || request.approved.is_some();
+    let sealed = seal(git, &now.path, with_ignored).await?;
     let work = work(git, &now, keep_branch).await?;
     if work.submodules {
         return Err(keep(format!("{} holds submodule checkouts", now.path)));
@@ -466,6 +525,19 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
     };
     #[cfg(test)]
     after_judging(&now.path);
+    // The last step before git: who it is and what it holds are still what was judged.
+    if identity(git, &now.path).await? != now {
+        return Err(keep(format!(
+            "{} changed while it was judged (a commit, or its branch moved)",
+            now.path
+        )));
+    }
+    if seal(git, &now.path, with_ignored).await? != sealed {
+        return Err(keep(format!(
+            "files in {} changed while it was judged",
+            now.path
+        )));
+    }
     let flags: &[&str] = if force { &["--force"] } else { &[] };
     let output = crate::git::worktree::git_remove(
         git,
