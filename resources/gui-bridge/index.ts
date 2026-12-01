@@ -155,6 +155,7 @@ const AREAS: readonly Area[] = [
 			"pluginInstall",
 			"pluginToggle",
 			"pluginThemes",
+			"pluginUi",
 			"pluginDetail",
 			"pluginFeatures",
 			"pluginSettings",

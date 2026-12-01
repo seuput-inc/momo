@@ -73,6 +73,7 @@ import {
 	PREVIEW_VISUALS,
 } from "../../shared/preview";
 import { PROFILES_CHANGED, PROFILES_COMMAND } from "../../shared/profiles";
+import type { RpcCommand } from "../../shared/rpc-types";
 import { SCHEDULES_COMMAND, SCHEDULES_LOG, SCHEDULES_STATE } from "../../shared/schedule-channels";
 import { SIDEBAR_PROJECTS_COMMAND, SIDEBAR_PROJECTS_STATE } from "../../shared/sidebar-projects";
 import {
@@ -765,3 +766,25 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[ACCOUNTS_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
 	[ORCHESTRATION_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
 };
+
+/**
+ * RPC commands that need a grant beyond `workspace` (the permission of `RPC_COMMAND`/`RPC_COMMAND_FOR_TAB` above) from
+ * a paired page: installing, turning on or approving plugins and the panels and editors they bring puts code and UI
+ * on this computer, which is the owner's (`extensions-admin`). `ws-router.ts` refuses such a command from a device
+ * without the grant before it runs; a paired computer's `plugin_ui_consent` is refused on the host
+ * (`remote/host-services.ts`). `marketplace_action list_available` only reads.
+ */
+export const RPC_COMMAND_PERMISSIONS = {
+	marketplace_action: "extensions-admin",
+	set_plugin_enabled: "extensions-admin",
+	set_plugin_features: "extensions-admin",
+	plugin_ui_consent: "extensions-admin",
+} as const satisfies Partial<Record<RpcCommand["type"], WebPermission>>;
+
+/** The grant `command` needs beyond `workspace`, if any. */
+export function rpcCommandPermission(command: { type: string; action?: unknown }): WebPermission | undefined {
+	if (command.type === "marketplace_action" && command.action === "list_available") return undefined;
+	return Object.hasOwn(RPC_COMMAND_PERMISSIONS, command.type)
+		? RPC_COMMAND_PERMISSIONS[command.type as keyof typeof RPC_COMMAND_PERMISSIONS]
+		: undefined;
+}

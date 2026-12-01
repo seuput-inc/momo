@@ -1632,6 +1632,13 @@ export class LocalHostServices implements HostServices {
 			case "host.item.command":
 			case "tab.command": {
 				const input = parse(CommandParams, method, params);
+				// The panels and editors a plugin brings run on this computer: only its own windows and a paired page
+				// holding `extensions-admin` approve them (`local/plugin-ui.ts`), never another computer.
+				if (input.command.type === "plugin_ui_consent")
+					throw codedError(
+						"remote_blocked",
+						"Plugin panels and editors are approved on the computer that runs them.",
+					);
 				const tab = this.#tab(peer, input.rtab);
 				if (
 					method === "host.item.command" ||

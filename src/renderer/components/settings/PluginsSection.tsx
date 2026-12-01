@@ -11,7 +11,9 @@
  * clicking a row opens the plugin detail Sheet (features + settings editor,
  * see panels/inventory/PluginDetailSheet). The Marketplaces tab manages
  * sources and catalog installs via marketplace_action (see
- * panels/inventory/MarketplacesSection). Templates stay read-only
+ * panels/inventory/MarketplacesSection). Under the plugin list, the panels and
+ * file editors plugins bring wait for the owner's consent (PluginUiConsent).
+ * Templates stay read-only
  * (no set_* RPC exists for them).
  */
 
@@ -52,6 +54,7 @@ import {
 import { AddMarketplaceForm, MarketplaceCard } from "../panels/inventory/MarketplacesSection";
 import { PluginDetailSheet } from "../panels/inventory/PluginDetailSheet";
 import { filterMarketplaces, filterPlugins, filterTemplates } from "../panels/inventory-utils";
+import { PluginUiConsent } from "./PluginUiConsent";
 import { SettingsRow } from "./SettingsLayout";
 import type { PluginsTab as PluginsTabId } from "./settings-catalog";
 
@@ -556,6 +559,7 @@ export function PluginsSection({ tab, onTabChange, query }: PluginsSectionProps)
 				resource={plugins}
 				visible={tab === "plugins"}
 			/>
+			<PluginUiConsent visible={tab === "plugins" && plugins.ready} />
 			<MarketplacesTab query={query} resource={marketplaces} visible={tab === "marketplaces"} />
 			<TemplatesTab query={query} resource={templates} visible={tab === "templates"} />
 			<PluginDetailSheet onChanged={plugins.reload} onClose={() => setDetailPlugin(null)} plugin={detailPlugin} />

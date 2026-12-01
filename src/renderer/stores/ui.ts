@@ -67,12 +67,18 @@ export const CLOSED_FILE_VIEW: Pick<
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
 export type InspectorTab = PanelTab | "agents" | "checks" | "bot-home" | "bot-connectors" | "bot-chats";
-export type PanelView = InspectorTab | "subagent";
+export type PanelView = InspectorTab | "subagent" | "plugin";
 export type ChangesMode = "repository" | "commits" | "current" | "timeline" | "artifacts";
 /** The subagent the side panel shows: its owning tab (whose omp writes its session) and its id. */
 export interface PanelSubagent {
 	tabId: string;
 	agentId: string;
+}
+/** The plugin panel the side panel shows (`src/shared/plugin-ui.ts`): its plugin, id and declared title. */
+export interface PanelPlugin {
+	plugin: string;
+	id: string;
+	title: string;
 }
 /** Edge the side panel docks to; the session sidebar stays at the left edge either way. */
 export type PanelSide = "right" | "left";
@@ -163,6 +169,8 @@ interface UiStore {
 	panelVisible: boolean;
 	panelTab: PanelView;
 	panelSubagent: PanelSubagent | null;
+	/** The approved plugin panel shown while `panelTab` is `plugin`; it mounts only while still approved. */
+	panelPlugin: PanelPlugin | null;
 	/** The Changes panel's source; kept here so another view or a narrower window (a remount) does not reset it. */
 	changesMode: ChangesMode;
 	/** A commit the Changes panel's commits view opens and scrolls to (the Autopilot timeline's sha link); the panel clears it. */
@@ -338,6 +346,8 @@ interface UiStore {
 	setPanelTab: (tab: InspectorTab) => void;
 	/** Show one subagent's transcript in the side panel (a dragged or menu-opened sidebar row). */
 	openSubagentPanel: (subagent: PanelSubagent) => void;
+	/** Show an approved plugin panel in the side panel (Settings › Plugins). */
+	openPluginPanel: (panel: PanelPlugin) => void;
 	/** Show the work board of the pane holding `tabId` (the composer chip's and the dock's "show the run"). */
 	revealWorkBoard: (tabId: string | null) => void;
 	openPreview: (url: string) => void;
@@ -528,6 +538,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	panelVisible: false,
 	panelTab: "files",
 	panelSubagent: null,
+	panelPlugin: null,
 	changesMode: "repository",
 	setChangesMode: changesMode => set({ changesMode }),
 	changesFocusCommit: null,
@@ -604,6 +615,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	openSubagentPanel: subagent => {
 		const next = { panelSubagent: subagent, panelTab: "subagent" as const, panelVisible: true };
 		if (panelEditorDirty(get())) set({ pendingFileSwitch: next });
+		else set(next);
+	},
+	openPluginPanel: panel => {
+		const next = { panelPlugin: panel, panelTab: "plugin" as const, panelVisible: true };
+		if (get().fileEditDirty) set({ pendingFileSwitch: next });
 		else set(next);
 	},
 	openPreview: url => {

@@ -78,6 +78,14 @@ export interface SessionRpcClient {
 		source?: string;
 	}): Promise<RpcResponse>;
 	getPluginDetail(pluginId: string): Promise<RpcResponse>;
+	getPluginUi(): Promise<RpcResponse>;
+	pluginUiConsent(payload: {
+		plugin: string;
+		contribution: string;
+		decision: "approve" | "decline";
+		acknowledgeWildcard?: boolean;
+	}): Promise<RpcResponse>;
+	readPluginUiSurface(plugin: string, contribution: string): Promise<RpcResponse>;
 	setPluginFeatures(pluginId: string, features: string[]): Promise<RpcResponse>;
 	setPluginSetting(pluginId: string, key: string, value: unknown): Promise<RpcResponse>;
 	deletePluginSetting(pluginId: string, key: string): Promise<RpcResponse>;
@@ -496,6 +504,10 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		mcpReload: () => rpcCommand({ type: "mcp_reload" }, 120_000),
 		marketplaceAction: payload => rpcCommand({ type: "marketplace_action", ...payload }, 180_000),
 		getPluginDetail: pluginId => rpcCommand({ type: "get_plugin_detail", pluginId }, 30_000),
+		getPluginUi: () => rpcCommand({ type: "get_plugin_ui" }, 30_000),
+		pluginUiConsent: payload => rpcCommand({ type: "plugin_ui_consent", ...payload }, 30_000),
+		readPluginUiSurface: (plugin, contribution) =>
+			rpcCommand({ type: "read_plugin_ui_surface", plugin, contribution }, 30_000),
 		setPluginFeatures: (pluginId, features) => rpcCommand({ type: "set_plugin_features", pluginId, features }),
 		setPluginSetting: (pluginId, key, value) => rpcCommand({ type: "set_plugin_setting", pluginId, key, value }),
 		deletePluginSetting: (pluginId, key) => rpcCommand({ type: "delete_plugin_setting", pluginId, key }),

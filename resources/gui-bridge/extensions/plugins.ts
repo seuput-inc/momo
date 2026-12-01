@@ -292,6 +292,41 @@ export const methods: BridgeMethods = {
 			return { themes };
 		},
 	}),
+	...guard("pluginUi", {
+		/**
+		 * The panels and file editors the plugins the runtime would load declare (`gui.panels`, `gui.editors`), as raw
+		 * untrusted JSON with each plugin's folder: the core checks every one and keeps the person's consent
+		 * (`crates/core/src/ext/plugin_ui.rs`). `installed` names every installed package, enabled or not, so the core
+		 * forgets the consent of a plugin that was removed; a listing that fails answers none, and nothing is forgotten.
+		 */
+		get_gui_contributions: async (_params, env) => {
+			const cwd = env.session().sessionManager.getCwd();
+			const plugins = (await enabledPlugins(cwd)).map(plugin => {
+				const gui = "gui" in plugin.manifest ? plugin.manifest.gui : undefined;
+				return { id: plugin.name, version: plugin.version, root: plugin.path, gui: gui ?? null };
+			});
+			let installed: string[] | null = null;
+			try {
+				const names = new Set(plugins.map(plugin => plugin.id));
+				for (const plugin of await (await pluginManager(cwd)).list()) names.add(plugin.name);
+				for (const summary of await (await createMarketplaceManager(cwd)).listInstalledPlugins()) {
+					for (const entry of summary.entries) {
+						const pkg: unknown = await Bun.file(path.join(entry.installPath, "package.json"))
+							.json()
+							.catch(() => undefined);
+						const name = pkg && typeof pkg === "object" && "name" in pkg ? pkg.name : undefined;
+						// A package whose name cannot be read keeps every consent: forgetting is only for what is surely gone.
+						if (typeof name !== "string" || !name.trim()) throw new Error("unreadable package name");
+						names.add(name);
+					}
+				}
+				installed = [...names];
+			} catch {
+				installed = null;
+			}
+			return { plugins, installed };
+		},
+	}),
 	...guard("pluginDetail", {
 		/** Features with live state, the settings schema, and non-secret values; secrets only appear in `configuredKeys`. */
 		get_plugin_detail: async (params, env) => {

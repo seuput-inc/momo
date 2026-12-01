@@ -38,7 +38,7 @@ import { machineModelNotStarted, type PeerQuota } from "../remote/peer-quota";
 import { commandUsesModel } from "../remote/quota-commands";
 import type { BlobStore } from "./blobs";
 import type { WebDevice, WebDevices } from "./devices-store";
-import { IPC_POLICY } from "./ipc-policy";
+import { IPC_POLICY, rpcCommandPermission } from "./ipc-policy";
 import type { IpcCaller } from "./ipc-registry";
 import { PageImages } from "./page-images";
 import type { UploadStore } from "./uploads";
@@ -615,6 +615,10 @@ export class WsRouter {
 				? rpcPayload(request)
 				: null;
 		if (rpc && isCommandWithType(rpc.command)) {
+			// Installing, turning on or approving plugin code and UI is the owner's (`RPC_COMMAND_PERMISSIONS`).
+			const needed = rpcCommandPermission(rpc.command);
+			if (needed && !device.grants.includes(needed))
+				throw codedError("web_forbidden", `${rpc.command.type} requires ${needed}`);
 			const refusal = removedModeRefusal(rpc.command);
 			if (refusal) return { type: "response", success: false, error: refusal, code: "mode_removed" };
 			if (rpc.command.type === "prompt" && rpc.command.deliveryId !== undefined) {

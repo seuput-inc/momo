@@ -20,6 +20,7 @@ import { transcriptPageMessages } from "../../../resources/gui-bridge/transcript
 import { core } from "../core/process";
 import { noteMcpChange } from "../mcp-live";
 import { resolveImageBlobs } from "./image-blobs";
+import { forgetRemovedPluginUi } from "./plugin-ui";
 import { type LocalCommandContext, LocalCommandError, type LocalHandler } from "./types";
 
 /** Forward a command to the bridge method of the same name, params minus the frame envelope. */
@@ -40,7 +41,6 @@ const BRIDGED = [
 	"mcp_reauth_cancel",
 	"get_plugins",
 	"get_marketplaces",
-	"marketplace_action",
 	"set_plugin_enabled",
 	"get_gui_themes",
 	"get_plugin_detail",
@@ -172,8 +172,20 @@ const mcpReload: LocalHandler = async (command, ctx) => {
 	return result;
 };
 
+/**
+ * `marketplace_action`; an uninstall then has the core forget the removed plugin's UI consent at once, so a reinstall
+ * asks again (`local/plugin-ui.ts`). The uninstall stands even when that read fails: the next listing forgets it.
+ */
+const marketplaceAction: LocalHandler = async (command, ctx) => {
+	const result = await viaBridge(command, ctx);
+	const ok = typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === true;
+	if (command.action === "uninstall" && ok) await forgetRemovedPluginUi(ctx).catch(() => undefined);
+	return result;
+};
+
 export const handlers: Record<string, LocalHandler> = {
 	...Object.fromEntries(BRIDGED.map(type => [type, viaBridge])),
+	marketplace_action: marketplaceAction,
 	abort_subagent: abortSubagent,
 	mcp_reauth: mcpReauth,
 	mcp_action: mcpAction,

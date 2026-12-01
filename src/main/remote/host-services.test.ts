@@ -1033,6 +1033,19 @@ describe("LocalHostServices", () => {
 		]);
 	});
 
+	it("refuses a paired computer's approval of this computer's plugin panels and editors", async () => {
+		const { services, sidecars } = setup();
+		const x = new FakeConnection(peer("device-x"));
+		await services.call(x.peer, "tab.open", { rtab: "t1", cwd: workDir, fresh: true }, x);
+		await services.call(x.peer, "tab.start", { rtab: "t1" }, x);
+		const command = { type: "plugin_ui_consent", plugin: "demo", contribution: "csvx", decision: "approve" };
+		const refused = await services
+			.call(x.peer, "tab.command", { rtab: "t1", command }, x)
+			.catch((error: unknown) => error);
+		expect(ipcErrorCode(refused)).toBe("remote_blocked");
+		expect(sidecars[0]?.commands).toEqual([]);
+	});
+
 	it("never reopens a session deleted on this computer for a device whose layout still names it", async () => {
 		const { services, sidecars } = setup();
 		const x = new FakeConnection(peer("device-x"));

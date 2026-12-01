@@ -5,6 +5,9 @@
 //! update must wait for a running server or CLI (`ext.defersWhileRunning`, `ext.cliWaitsForIdle`, `ext.updateRunning`), and the newest version in a
 //! registry lookup's output (`ext.pipLatest`, `ext.registryLatest`).
 //!
+//! Plugin UI contributions (`ext.pluginUi.*`, `plugin_ui.rs`): the panels and file editors a plugin declares, checked,
+//! and the person's consent to each, held again when an update grows one.
+//!
 //! Main keeps the schedule, stock's inventory and upgrades, the spawn PATH lookup and package-manager commands.
 //! CLI updates, MCP updates and setup all read installed package ownership through `ext.binaryFacts`.
 
@@ -13,6 +16,7 @@ pub(crate) mod install;
 pub(crate) mod latest;
 pub(crate) mod mcp;
 pub(crate) mod plan;
+pub(crate) mod plugin_ui;
 pub(crate) mod running;
 pub(crate) mod seeds;
 
@@ -68,6 +72,7 @@ pub(crate) fn binary_facts(params: serde_json::Value) -> Result<serde_json::Valu
 }
 
 pub fn register(registry: &mut Registry) {
+    plugin_ui::register(registry);
     registry.add("ext.mcpClasses", |call| {
         Box::pin(async move {
             let params: ClassesParams = params(&call.params)?;

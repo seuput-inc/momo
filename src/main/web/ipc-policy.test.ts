@@ -19,7 +19,7 @@ import * as schedules from "../../shared/schedule-channels";
 import * as sidebarProjects from "../../shared/sidebar-projects";
 import * as sshTools from "../../shared/ssh-tools";
 import * as trackers from "../../shared/tracker-channels";
-import { IPC_POLICY, type IpcChannel } from "./ipc-policy";
+import { IPC_POLICY, type IpcChannel, RPC_COMMAND_PERMISSIONS, rpcCommandPermission } from "./ipc-policy";
 
 const MAIN = path.join(__dirname, "..");
 /** The channels the Tauri shell serves itself (`ipc_router.rs`): main registers no handler for them. */
@@ -189,5 +189,18 @@ describe("IPC channel policy", () => {
 		});
 		expect("permission" in accountsChangedPolicy && accountsChangedPolicy.permission).toBe("workspace");
 		expect("permission" in orchChangedPolicy && orchChangedPolicy.permission).toBe("workspace");
+	});
+
+	it("keeps installing, turning on and approving plugins and their panels and editors to extensions-admin", () => {
+		expect(rpcCommandPermission({ type: "plugin_ui_consent" })).toBe("extensions-admin");
+		for (const action of ["install", "uninstall", "upgrade", "add", "remove", "update"])
+			expect(rpcCommandPermission({ type: "marketplace_action", action }), action).toBe("extensions-admin");
+		expect(rpcCommandPermission({ type: "set_plugin_enabled" })).toBe("extensions-admin");
+		expect(rpcCommandPermission({ type: "set_plugin_features" })).toBe("extensions-admin");
+		// Reads stay with the channel's own `workspace`.
+		expect(rpcCommandPermission({ type: "marketplace_action", action: "list_available" })).toBeUndefined();
+		for (const type of ["get_plugin_ui", "read_plugin_ui_surface", "get_plugins", "prompt", "toString", "__proto__"])
+			expect(rpcCommandPermission({ type }), type).toBeUndefined();
+		expect(new Set<string>(Object.values(RPC_COMMAND_PERMISSIONS))).toEqual(new Set(["extensions-admin"]));
 	});
 });

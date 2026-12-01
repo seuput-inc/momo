@@ -484,6 +484,40 @@ describe("channel policy and grants", () => {
 		expect(holder.invoke).toHaveBeenCalledWith("fs:format", expect.anything(), request);
 	});
 
+	it("refuses installing, turning on or approving plugin panels and editors without extensions-admin", async () => {
+		const consent = { type: "plugin_ui_consent", plugin: "demo", contribution: "csvx", decision: "approve" };
+		const owner = [
+			consent,
+			{ type: "marketplace_action", action: "install", plugin: "demo", marketplace: "m" },
+			{ type: "marketplace_action", action: "upgrade", plugin: "demo@m" },
+			{ type: "set_plugin_enabled", pluginId: "demo", enabled: true },
+		];
+		const reader = await rig({ grants: ["workspace", "device-self"] });
+		for (const [at, command] of owner.entries()) {
+			await reader.frame({ t: "inv", id: at + 1, ch: IPC_COMMANDS.RPC_COMMAND, a: [{ command }] });
+			await reader.settle();
+			expect(reader.socket.frames("res").at(-1), command.type).toMatchObject({
+				ok: false,
+				e: { code: "web_forbidden" },
+			});
+		}
+		expect(reader.invoke).not.toHaveBeenCalled();
+		// Reading what plugins bring stays with `workspace`.
+		for (const command of [
+			{ type: "get_plugin_ui" },
+			{ type: "read_plugin_ui_surface", plugin: "demo", contribution: "csvx" },
+			{ type: "marketplace_action", action: "list_available" },
+		]) {
+			await reader.frame({ t: "inv", id: 9, ch: IPC_COMMANDS.RPC_COMMAND_FOR_TAB, a: [{ command, tabId: "t" }] });
+			await reader.settle();
+		}
+		expect(reader.invoke).toHaveBeenCalledTimes(3);
+		const admin = await rig({ grants: ["workspace", "extensions-admin"] });
+		await admin.frame({ t: "inv", id: 1, ch: IPC_COMMANDS.RPC_COMMAND, a: [{ command: consent }] });
+		await admin.settle();
+		expect(admin.invoke).toHaveBeenCalledOnce();
+	});
+
 	it("pushes a computer's schedules, webhook keys included, only to a device that may run them", async () => {
 		const admin = await rig({ grants: ["workspace", "extensions-admin"] });
 		const other = await rig({ grants: ["workspace"] });

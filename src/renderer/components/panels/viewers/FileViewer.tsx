@@ -2,6 +2,11 @@
  * Files drawer viewer: picks the view for a path (file-kind.ts) and relays
  * the size/MIME the view's read returned to the drawer header. Every view
  * ends in content, an error, or a too-large card.
+ *
+ * A plugin editor the person approved for the file's type (`stores/plugin-ui.ts`) opens it instead, in its sandboxed
+ * frame (a chunk of its own, `plugins/PluginEditorFrame.tsx`), unless the person chose Momo's own view for the file.
+ * The moment the listing stops approving it (declined, an update held, the plugin turned off or removed), the file
+ * shows Momo's own view and what the editor had not saved is offered for Save or Discard.
  */
 import {
 	File,
@@ -16,8 +21,12 @@ import {
 	FileType,
 	FileVideo,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, Suspense } from "react";
+import { lazyChunk } from "../../../lib/chunk-load";
+import { useTabRpc } from "../../../lib/tab-rpc";
+import { pluginDraftKey, usePluginEditor, usePluginUiStore } from "../../../stores/plugin-ui";
 import { PinchZoomArea } from "../../common";
+import { PluginDraftNotice, PluginEditorChoice } from "../../plugins/PluginEditorChrome";
 import { type FileIconKind, fileIconKind, type ViewerKind, viewerKind } from "./file-kind";
 import { HexView } from "./HexView";
 import { AvView, ImageView } from "./MediaViews";
@@ -32,7 +41,9 @@ import {
 	MermaidFileView,
 	NotebookFileView,
 } from "./TextViews";
-import { type FileInfo, FileInfoContext } from "./viewer-chrome";
+import { type FileInfo, FileInfoContext, ViewerLoading } from "./viewer-chrome";
+
+const PluginEditorFrame = lazyChunk(() => import("../../plugins/PluginEditorFrame"));
 
 export function FileViewer({
 	path,
@@ -48,6 +59,26 @@ export function FileViewer({
 	onInfo: (info: FileInfo) => void;
 }) {
 	const kind = viewerKind(path);
+	const rpc = useTabRpc();
+	const editor = usePluginEditor(rpc, tabId ?? "active", path);
+	const builtIn = usePluginUiStore(state => state.builtIn[path] === true);
+	const draft = usePluginUiStore(state => state.drafts[pluginDraftKey(tabId, path)]);
+	if (editor && !builtIn) {
+		return (
+			<FileInfoContext.Provider value={onInfo}>
+				<div className="h-full min-h-0" data-viewer-kind="plugin">
+					<Suspense fallback={<ViewerLoading />}>
+						<PluginEditorFrame
+							contribution={editor}
+							key={`${editor.plugin}:${editor.id}:${path}`}
+							path={path}
+							tabId={tabId}
+						/>
+					</Suspense>
+				</div>
+			</FileInfoContext.Provider>
+		);
+	}
 	const views: Record<ViewerKind, ReactNode> = {
 		markdown: <MarkdownFileView line={line} path={path} tabId={tabId} />,
 		code: <CodeFileView line={line} path={path} tabId={tabId} />,
@@ -66,14 +97,27 @@ export function FileViewer({
 		office: <HexView office path={path} tabId={tabId} />,
 		binary: <HexView path={path} tabId={tabId} />,
 	};
+	const view = (
+		// A new file starts unzoomed: the key remounts the area with it.
+		<PinchZoomArea className="h-full" key={path}>
+			<div className="h-full min-h-0" data-viewer-kind={kind}>
+				{views[kind]}
+			</div>
+		</PinchZoomArea>
+	);
 	return (
 		<FileInfoContext.Provider value={onInfo}>
-			{/* A new file starts unzoomed: the key remounts the area with it. */}
-			<PinchZoomArea className="h-full" key={path}>
-				<div className="h-full min-h-0" data-viewer-kind={kind}>
-					{views[kind]}
+			{draft || editor ? (
+				<div className="flex h-full min-h-0 flex-col">
+					<div className="flex shrink-0 flex-col gap-2 px-3 pt-2" data-plugin-fallback="">
+						{draft && <PluginDraftNotice draft={draft} path={path} tabId={tabId} />}
+						{editor && <PluginEditorChoice contribution={editor} path={path} />}
+					</div>
+					<div className="min-h-0 flex-1">{view}</div>
 				</div>
-			</PinchZoomArea>
+			) : (
+				view
+			)}
 		</FileInfoContext.Provider>
 	);
 }

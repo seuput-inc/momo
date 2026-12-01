@@ -30,6 +30,7 @@ import { newSessionNow } from "../hooks/use-session-switch";
 import { openHandoffDialog } from "../stores/fork-handoff";
 import { useModelStore } from "../stores/model";
 import { useOutputStyleStore } from "../stores/output-style";
+import { refreshPluginUi } from "../stores/plugin-ui";
 import { type SessionStore, useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
 import { askSidebar } from "../stores/sidebar-request";
@@ -1975,6 +1976,8 @@ async function reloadPluginsFromGui(hydrate: () => Promise<void>): Promise<void>
 		toastError({ title: translate("cmd.reloadPlugins"), error: response });
 		return;
 	}
+	// A plugin changed on disk may bring, grow or drop panels and editors: every window reader reads its listing again.
+	refreshPluginUi();
 	const counts = (response.data as { plugins?: number; skills?: number; commands?: number } | undefined) ?? {};
 	toast({
 		variant: "success",

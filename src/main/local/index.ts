@@ -16,6 +16,7 @@ import { handlers as judgeAssist } from "./judge-assist";
 import { handlers as misc } from "./misc";
 import { handlers as modes } from "./modes";
 import { handlers as nextPrompt } from "./next-prompt";
+import { handlers as pluginUi } from "./plugin-ui";
 import { handlers as promptOrigin } from "./prompt-origin";
 import { handlers as sessionDump } from "./session-dump";
 import { handlers as sessionLinks } from "./session-links";
@@ -52,6 +53,7 @@ const LOCAL_HANDLERS = mergeHandlers({
 	git,
 	workspace,
 	extensions,
+	pluginUi,
 	settings,
 	agentFiles,
 	misc,

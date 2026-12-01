@@ -83,6 +83,7 @@ export const FEATURES = {
 	pluginInstall: "Installing, uninstalling and upgrading a plugin",
 	pluginToggle: "Turning a plugin on or off",
 	pluginThemes: "Themes a plugin brings",
+	pluginUi: "Panels and file editors a plugin brings",
 	pluginDetail: "Plugin details (features and settings)",
 	pluginFeatures: "Plugin features on or off",
 	pluginSettings: "Plugin settings",
@@ -1415,6 +1416,18 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[UTILS]: ["pathIsWithin()"],
 		},
 	},
+	/**
+	 * get_gui_contributions: the panels and editors the plugins the runtime would load declare (`gui.panels`,
+	 * `gui.editors`), and every installed package name, so the core forgets the consent of a removed plugin.
+	 */
+	pluginUi: union(MARKETPLACE_MANAGER, {
+		session: ["sessionManager.getCwd()"],
+		modules: {
+			[`${AGENT}/extensibility/plugins/loader`]: ["getEnabledPlugins()"],
+			[`${AGENT}/extensibility/plugins/manager`]: ["PluginManager.prototype.list()"],
+			[`${AGENT}/extensibility/plugins/marketplace`]: ["MarketplaceManager.prototype.listInstalledPlugins()"],
+		},
+	}),
 	pluginDetail: union(PLUGIN_FIND, {
 		modules: { [`${AGENT}/extensibility/plugins/manager`]: ["PluginManager.prototype.getPluginSettings()"] },
 	}),

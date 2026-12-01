@@ -10,6 +10,7 @@ import {
 	PanelRight,
 	PanelsTopLeft,
 	Plug,
+	Puzzle,
 	Terminal,
 	X,
 } from "lucide-react";
@@ -124,6 +125,8 @@ const COMPACT_PROJECT_VIEWS = [
 ] as const;
 /** Not one of the switchable views: a dragged or menu-opened subagent row puts it in the panel. */
 const SUBAGENT_VIEW = { id: "subagent", labelKey: "panel.tabs.subagent", icon: Bot } as const;
+/** Not one of the switchable views either: an approved plugin panel opened from Settings › Plugins. */
+const PLUGIN_VIEW = { id: "plugin", labelKey: "panel.tabs.plugin", icon: Puzzle } as const;
 
 function PanelHeader({ bare }: { bare?: boolean }) {
 	const t = useT();
@@ -136,10 +139,12 @@ function PanelHeader({ bare }: { bare?: boolean }) {
 	const current =
 		panelTab === "subagent"
 			? SUBAGENT_VIEW
-			: (views.find(view => view.id === panelTab) ??
-				PROJECT_VIEWS.find(view => view.id === panelTab) ??
-				AUX_VIEWS.find(view => view.id === panelTab) ??
-				views[0]);
+			: panelTab === "plugin"
+				? PLUGIN_VIEW
+				: (views.find(view => view.id === panelTab) ??
+					PROJECT_VIEWS.find(view => view.id === panelTab) ??
+					AUX_VIEWS.find(view => view.id === panelTab) ??
+					views[0]);
 	// The pressed view icon beside it already names the view, so the title is said only to screen readers; it shows
 	// where no icon says it (a phone's sheet, whose views are the tab bar under the thumb, and a subagent's transcript).
 	const iconNamed = !bare && views.some(view => view.id === panelTab);
@@ -261,6 +266,7 @@ function usePaneViewElsewhere(panelTab: string, tabId: string | null): ViewLeaf 
 function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | null) => void }) {
 	const panelTab = useUiStore(s => s.panelTab);
 	const panelSubagent = useUiStore(s => s.panelSubagent);
+	const panelPlugin = useUiStore(s => s.panelPlugin);
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const fileEditDirty = useUiStore(s => s.fileEditDirty);
 	const fileEditTabId = useUiStore(s => s.fileEditTabId);
@@ -295,13 +301,15 @@ function SidePanelViews({ actionRef }: { actionRef: (element: HTMLDivElement | n
 				key={
 					panelTab === "subagent"
 						? `subagent:${panelSubagent?.tabId}:${panelSubagent?.agentId}`
-						: `${pinned?.tabId ?? activeTabId ?? "no-tab"}:${panelTab}`
+						: panelTab === "plugin"
+							? `plugin:${activeTabId ?? "no-tab"}:${panelPlugin?.plugin}:${panelPlugin?.id}`
+							: `${pinned?.tabId ?? activeTabId ?? "no-tab"}:${panelTab}`
 				}
 			>
 				{elsewhere ? (
 					<PaneViewElsewhere leaf={elsewhere} />
 				) : (
-					<PanelViewSlot panelTab={panelTab} subagent={panelSubagent} />
+					<PanelViewSlot panelTab={panelTab} plugin={panelPlugin} subagent={panelSubagent} />
 				)}
 			</PanelErrorBoundary>
 		</div>

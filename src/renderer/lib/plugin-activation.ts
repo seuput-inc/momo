@@ -1,4 +1,5 @@
 import { type PluginActivationTarget, usePluginActivationStore } from "../stores/plugin-activation";
+import { refreshPluginUi } from "../stores/plugin-ui";
 import { useSessionStore } from "../stores/session";
 import { useTabsStore } from "../stores/tabs";
 import { toast, toastError } from "../stores/toast";
@@ -94,6 +95,9 @@ export async function handlePluginActivation(
 	origin: PluginActivationOrigin,
 	timing?: ActivationTiming,
 ): Promise<"queued" | "restarted" | "missing" | undefined> {
+	// Every plugin change (on, off, installed, upgraded, removed, features) may change what panels and editors it
+	// brings: each window reader reads its listing again, and an editor no longer approved falls back at once.
+	refreshPluginUi();
 	if (activation !== "restart-required") return undefined;
 	const { isStreaming, isCompacting } = useSessionStore.getState();
 	if (

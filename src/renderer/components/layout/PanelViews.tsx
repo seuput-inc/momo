@@ -7,7 +7,7 @@
 import { useInspectorBot } from "../../hooks/use-chat-inspector";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
-import type { PanelSubagent, PanelView as PanelViewId } from "../../stores/ui";
+import type { PanelPlugin, PanelSubagent, PanelView as PanelViewId } from "../../stores/ui";
 import { LiveAgents } from "../agents/LiveAgents";
 
 // The docked column travels with the views (PanelContainer loads both at once): a phone never docks the panel.
@@ -24,10 +24,13 @@ import { SubagentPanel } from "../panels/SubagentPanel";
 import { BranchPullRequest } from "../panels/scm/BranchPullRequest";
 import { useBranchList } from "../panels/scm/use-branch-list";
 import { TerminalPanel } from "../panels/TerminalPanel";
+import { PluginPanelSlot } from "../plugins/PluginPanelSlot";
 
 export interface PanelViewProps {
 	panelTab: PanelViewId;
 	subagent: PanelSubagent | null;
+	/** The plugin panel `plugin` shows; absent where the caller shows none. */
+	plugin?: PanelPlugin | null;
 }
 
 function WorkspaceChecks() {
@@ -43,7 +46,7 @@ function WorkspaceChecks() {
 	);
 }
 
-export function PanelView({ panelTab, subagent }: PanelViewProps) {
+export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps) {
 	const bot = useInspectorBot();
 	const t = useT();
 	return (
@@ -66,6 +69,7 @@ export function PanelView({ panelTab, subagent }: PanelViewProps) {
 					</div>
 				))}
 			{panelTab === "subagent" && <SubagentPanel subagent={subagent} />}
+			{panelTab === "plugin" && <PluginPanelSlot panel={plugin} />}
 		</>
 	);
 }

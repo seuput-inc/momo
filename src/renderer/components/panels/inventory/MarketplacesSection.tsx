@@ -20,6 +20,7 @@ import {
 	handlePluginActivation,
 	isPluginActivationOriginActive,
 } from "../../../lib/plugin-activation";
+import { refreshPluginUi } from "../../../stores/plugin-ui";
 import { Badge, Button, IconButton, InlineNotice, Input, LinkButton, Spinner } from "../../common";
 import { shortenSource } from "../inventory-utils";
 import { availablePluginActions, classifyMarketplaceSource, type MarketplacePluginAction } from "./marketplace-source";
@@ -306,6 +307,8 @@ export function MarketplaceCard({
 			// when expanded, the available list (versions may have moved).
 			if (expanded) await fetchAvailable();
 			await reload();
+			// A marketplace update or removal can change the plugins it installed, and so their panels and editors.
+			refreshPluginUi();
 		} catch (cause) {
 			setCardError(String(cause));
 		} finally {
@@ -326,6 +329,7 @@ export function MarketplaceCard({
 				return;
 			}
 			await reload();
+			refreshPluginUi();
 		} catch (cause) {
 			setCardError(String(cause));
 			setConfirmingRemove(false);

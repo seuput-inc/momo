@@ -520,6 +520,19 @@ export type RpcCommand =
 			source?: string;
 	  }
 	| { id?: string; type: "get_plugin_detail"; pluginId: string }
+	/** Plugin UI contributions (`shared/plugin-ui.ts`): the tab's plugins' panels and editors with their consent state. */
+	| { id?: string; type: "get_plugin_ui" }
+	/** The owner's decision on one contribution, as it is declared now; answers the new listing. */
+	| {
+			id?: string;
+			type: "plugin_ui_consent";
+			plugin: string;
+			contribution: string;
+			decision: "approve" | "decline";
+			acknowledgeWildcard?: boolean;
+	  }
+	/** An approved contribution's surface; refused (`not_approved`) for anything else. */
+	| { id?: string; type: "read_plugin_ui_surface"; plugin: string; contribution: string }
 	| { id?: string; type: "set_plugin_features"; pluginId: string; features: string[] }
 	| { id?: string; type: "set_plugin_setting"; pluginId: string; key: string; value: unknown }
 	| { id?: string; type: "delete_plugin_setting"; pluginId: string; key: string }

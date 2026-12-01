@@ -194,6 +194,8 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"get_orphan_worktrees",
 	"get_saved_worktrees",
 	"get_plugin_detail",
+	// Plugin UI contributions (local/plugin-ui.ts): the bridge's manifest read and the core's consent record, no model.
+	"get_plugin_ui",
 	"get_plugin_doctor",
 	"get_plugins",
 	"get_prompt_templates",
@@ -264,6 +266,7 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"move_session",
 	"negotiate_protocol",
 	"new_session",
+	"plugin_ui_consent",
 	"pr_checkout",
 	"pr_comment",
 	"pr_comments",
@@ -288,6 +291,7 @@ export const QUOTA_FREE_COMMAND_TYPES = [
 	"read_agent_file",
 	// One image's bytes from stock's blob store (local/extensions.ts): no model.
 	"read_image_blob",
+	"read_plugin_ui_surface",
 	"redeem_reset_pass",
 	"reload_plugins",
 	"remove_directory",
