@@ -16,6 +16,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { profileLabel, useProfiles, useProfilesState } from "../../stores/profiles";
 import { toastError } from "../../stores/toast";
+import { webRuntime } from "../../web/runtime";
 import { Button, ConfirmDialog, Input } from "../common";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 
@@ -31,7 +32,8 @@ export function LocalProfilesSection() {
 	const [renaming, setRenaming] = useState<{ id: string; draft: string } | null>(null);
 	const [deleting, setDeleting] = useState<LocalProfile | null>(null);
 	const [busy, setBusy] = useState(false);
-	if (!window.omp?.profiles) return null;
+	// A paired page has no profile channel (the core refuses it): this computer's windows only.
+	if (typeof window === "undefined" || !window.omp?.profiles || webRuntime()) return null;
 
 	const run = async (request: Exclude<ProfilesRequest, { action: "list" }>): Promise<boolean> => {
 		setBusy(true);

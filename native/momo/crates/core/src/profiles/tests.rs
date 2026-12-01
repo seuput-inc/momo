@@ -229,7 +229,9 @@ fn projects_with_the_same_folder_name_stay_apart_and_the_same_folder_is_refused(
     } else {
         ("/clients/acme/app".to_string(), "/personal/app".to_string())
     };
-    profiles.view(&[a.clone()], &no_worktrees()).unwrap();
+    profiles
+        .view(std::slice::from_ref(&a), &no_worktrees())
+        .unwrap();
     let (_, work) = profiles.create("Work").unwrap();
     profiles.switch(&work).unwrap();
     profiles

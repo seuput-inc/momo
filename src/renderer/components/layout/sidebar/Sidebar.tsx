@@ -3186,7 +3186,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 									moveToGroup: then(() =>
 										openProjectDialog({ kind: "move", cwd: group.cwd, name: group.name }),
 									),
-									...(window.omp?.profiles && !group.missing
+									...(window.omp?.profiles && !webRuntime() && !group.missing
 										? {
 												moveToProfile: then(() =>
 													openProjectDialog({ kind: "profile", cwd: group.cwd, name: group.name }),

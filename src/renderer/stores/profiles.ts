@@ -14,6 +14,12 @@ import {
 	type ProfilesState,
 	parseProfilesState,
 } from "../../shared/profiles";
+import { webRuntime } from "../web/runtime";
+
+/** This computer's own windows only: a paired page has no profile channel (its policy and the core refuse it). */
+function profilesApi() {
+	return typeof window === "undefined" || webRuntime() ? undefined : window.omp?.profiles;
+}
 
 interface ProfilesStore {
 	state: ProfilesState | null;
@@ -26,14 +32,16 @@ interface ProfilesStore {
 export const useProfiles = create<ProfilesStore>(set => ({
 	state: null,
 	load: async () => {
-		const api = window.omp?.profiles;
+		const api = profilesApi();
 		if (!api) return null;
 		const state = parseProfilesState(await api.command({ action: "list" }));
 		set({ state });
 		return state;
 	},
 	change: async request => {
-		const answer = await window.omp.profiles.command(request);
+		const api = profilesApi();
+		if (!api) throw new Error("Profiles are managed on this computer only");
+		const answer = await api.command(request);
 		const state = parseProfilesState(answer?.state);
 		set({ state });
 		return { ...answer, state };
@@ -44,7 +52,7 @@ export const useProfiles = create<ProfilesStore>(set => ({
 /** The profiles, read at mount and kept current by every window's change while mounted. */
 export function useProfilesState(onLoadError?: (error: unknown) => void): ProfilesState | null {
 	useEffect(() => {
-		const api = window.omp?.profiles;
+		const api = profilesApi();
 		if (!api) return;
 		const stop = api.onChanged(state => useProfiles.setState({ state: parseProfilesState(state) }));
 		useProfiles
