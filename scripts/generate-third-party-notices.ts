@@ -409,7 +409,6 @@ function vendoredSections(): string {
 		commit: string;
 		version: string;
 	};
-	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const lobeLicense = read("LICENSES/MIT-lobe-icons.txt");
 	const orcaLicense = read("LICENSES/MIT-orca.txt");
 	const cefLicense = read("LICENSES/CEF-LICENSE.txt");
