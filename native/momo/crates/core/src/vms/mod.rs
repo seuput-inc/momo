@@ -658,8 +658,9 @@ struct Launch {
     env: Vec<(String, String)>,
     cancel: Arc<AtomicBool>,
     done: Arc<Done>,
-    /// The operation this one superseded: its tree ends first.
-    after: Option<Arc<Done>>,
+    /// The operation this one supersedes: cancelled only once the ledger saying so is saved (a failed save puts it
+    /// back untouched), and its tree ends before this one starts.
+    superseded: Option<Running>,
 }
 
 pub struct Vms {
@@ -777,9 +778,12 @@ impl Vms {
         let value = match value {
             Ok(value) => value,
             Err(fault) => {
-                // Nothing launched has started: forget it and put the ledger back.
-                for launch in &launches {
+                // Nothing launched has started and nothing superseded was cancelled: put the ledger back.
+                for launch in &mut launches {
                     ledger.running.remove(&launch.ticket.id);
+                    if let Some(previous) = launch.superseded.take() {
+                        ledger.running.insert(launch.ticket.id.clone(), previous);
+                    }
                 }
                 ledger.recipes = recipes;
                 ledger.instances = instances;
@@ -1164,10 +1168,13 @@ impl Vms {
                 env,
                 cancel,
                 done,
-                after,
+                superseded,
             } = launch;
-            if let Some(previous) = after
-                && !previous.wait(PREVIOUS_WITHIN)
+            if let Some(previous) = superseded
+                && {
+                    previous.cancel.store(true, Ordering::SeqCst);
+                    !previous.done.wait(PREVIOUS_WITHIN)
+                }
             {
                 eprintln!(
                     "momo-core: vms: {} {}: the superseded step had not ended after {} s",
@@ -1405,7 +1412,7 @@ fn start(
     ledger: &mut Ledger,
     index: usize,
     op: Op,
-    after: Option<Arc<Done>>,
+    superseded: Option<Running>,
 ) -> Result<Launch, Fault> {
     let (recipe, template) = command_for(ledger, index, op)?;
     let instance = &ledger.instances[index];
@@ -1457,23 +1464,20 @@ fn start(
         env,
         cancel,
         done,
-        after,
+        superseded,
     })
 }
 
-/// Ends the operation in flight (its answer is fenced off by the new generation) and starts `op` after its tree ended.
-/// Refused before anything is ended when `op` cannot run.
+/// Takes over from the operation in flight (its answer is fenced off by the new generation): `spawn` ends it and starts
+/// `op` once its tree ended. Refused before anything changes when `op` cannot run.
 fn supersede(ledger: &mut Ledger, index: usize, op: Op) -> Result<Launch, Fault> {
     command_for(ledger, index, op)?;
     let id = ledger.instances[index].id.clone();
     let previous = ledger.running.remove(&id);
-    if let Some(previous) = &previous {
-        previous.cancel.store(true, Ordering::SeqCst);
-    }
     if op == Op::Destroy {
         ledger.instances[index].status = Status::Destroying;
     }
-    start(ledger, index, op, previous.map(|previous| previous.done))
+    start(ledger, index, op, previous)
 }
 
 fn apply(

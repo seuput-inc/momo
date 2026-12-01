@@ -1083,3 +1083,44 @@ fn the_page_request_runs_through_the_same_rules() {
     gone(&vms, &id);
     assert!(world.files().is_empty());
 }
+
+#[test]
+fn nothing_runs_or_is_cancelled_unless_the_ledger_saying_so_is_saved() {
+    let world = World::new();
+    let vms = world.open();
+    let (_, recipe) = vms
+        .save_recipe(&world.recipe("create-slow", "destroy", 120))
+        .unwrap();
+    let ledger = Vms::dir_of(&world.user).join(INSTANCES);
+    let block = |on: bool| {
+        if on {
+            let _ = std::fs::remove_file(&ledger);
+            std::fs::create_dir_all(&ledger).unwrap();
+        } else {
+            std::fs::remove_dir_all(&ledger).unwrap();
+        }
+    };
+
+    // Write-ahead: a create whose record cannot be saved starts nothing.
+    block(true);
+    assert!(vms.create(&recipe).is_err());
+    assert!(vms.state().instances.is_empty());
+    assert_eq!(vms.state().owned, 0);
+    block(false);
+
+    let (_, id) = vms.create(&recipe).unwrap();
+    world.wait_file(&id);
+    // A cancel whose record cannot be saved leaves the create running and owned, untouched.
+    block(true);
+    assert!(vms.cancel(&id).is_err());
+    let state = vms.state();
+    let still = instance(&state, &id).unwrap();
+    assert_eq!(still.op, Some(Op::Create));
+    assert_eq!(still.generation, 1);
+    assert_eq!(state.owned, 1);
+    block(false);
+    vms.cancel(&id).unwrap();
+    gone(&vms, &id);
+    assert!(world.files().is_empty());
+    assert_eq!(vms.state().owned, 0);
+}
