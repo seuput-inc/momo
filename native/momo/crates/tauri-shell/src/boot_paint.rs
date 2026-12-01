@@ -936,10 +936,8 @@ mod tests {
         );
         // A list left collapsed: the rail alone, its border opaque.
         let collapsed = layout(&g, 1400.0, 900.0, None);
-        assert_eq!(
-            translucent_columns(&collapsed, 1.0),
-            Some((vec![0..39], 36))
-        );
+        let rail_only: Vec<std::ops::Range<usize>> = std::iter::once(0..39).collect();
+        assert_eq!(translucent_columns(&collapsed, 1.0), Some((rail_only, 36)));
     }
 
     #[test]
