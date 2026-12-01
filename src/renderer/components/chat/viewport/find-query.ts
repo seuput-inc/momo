@@ -3,8 +3,9 @@
  * THIRD_PARTY_NOTICES.txt): a row that keeps text out of view while folded (a long prompt) reads it to open on a
  * match, so the bar can show the match it steps to.
  */
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { findableText, findMatches } from "./find-match";
 
 /** Each tab's query: a split window can have a Find bar open in every pane. */
 const queries = new Map<string | null, string>();
@@ -27,13 +28,14 @@ function subscribe(listener: () => void): () => void {
 	return () => listeners.delete(listener);
 }
 
-/** Whether this tab's open Find bar searches for something in `text` (case-insensitive, as the bar matches). */
+/** Whether this tab's open Find bar finds its query in `text`, as the bar counts matches. */
 export function useFindMatches(text: string): boolean {
 	const tabId = useRuntimeTabId();
 	const query = useSyncExternalStore(
 		subscribe,
-		() => tabFindQuery(tabId).trim(),
+		() => tabFindQuery(tabId),
 		() => "",
 	);
-	return query.length > 0 && text.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+	// The same words and the same matching as the bar's count (find-match.ts), so the prompt opens exactly on a match.
+	return useMemo(() => query.trim().length > 0 && findMatches(findableText(text), query).length > 0, [text, query]);
 }

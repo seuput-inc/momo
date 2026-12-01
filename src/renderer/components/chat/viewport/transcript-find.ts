@@ -5,9 +5,9 @@
  * replies' text count (Orca's rule: message text, never timestamps, buttons or folded tool output).
  */
 import type { AgentMessage } from "../../../../shared/rpc-types";
-import { markdownPlainText } from "../../../lib/markdown-plain";
 import { promptDisplayText } from "../../../lib/prompt-text";
 import type { Row } from "../chat-stream-utils";
+import { findableText, findMatches } from "./find-match";
 
 /** One occurrence: its row, and which occurrence of the query it is inside that row's text. */
 export interface FindHit {
@@ -32,48 +32,8 @@ function messageFindText(message: AgentMessage): string {
 	const texts: string[] = [];
 	for (const block of content)
 		if (block.type === "text") texts.push(message.role === "user" ? promptDisplayText(block.text) : block.text);
-	// The words a row shows, as the marks find them in it: Markdown's syntax (emphasis, a link's address, list and
-	// heading markers) is not text a reader sees, so it is never counted.
-	return texts
-		.join("\n")
-		.split("\n")
-		.map(line => markdownPlainText(line))
-		.join("\n");
-}
-
-/**
- * `text` lower-cased one character at a time, with the offset in `text` of the character each folded code unit came
- * from (and `text.length` after the last). Lower-casing can change a character's length ("İ" becomes "i" and a
- * combining dot), so a match found in the folded text is located in the original by these offsets, never by its own.
- */
-function fold(text: string): { folded: string; from: number[] } {
-	let folded = "";
-	const from: number[] = [];
-	for (let at = 0; at < text.length; ) {
-		const point = text.codePointAt(at) ?? 0;
-		const width = point > 0xffff ? 2 : 1;
-		const lower = text.slice(at, at + width).toLocaleLowerCase();
-		for (let unit = 0; unit < lower.length; unit++) from.push(at);
-		folded += lower;
-		at += width;
-	}
-	from.push(text.length);
-	return { folded, from };
-}
-
-/** Case-insensitive, non-overlapping matches of `query` in `text`, as [start, end) offsets of whole characters of `text`. */
-export function findMatches(text: string, query: string): [number, number][] {
-	const needle = fold(query).folded;
-	if (!needle) return [];
-	const { folded, from } = fold(text);
-	const matches: [number, number][] = [];
-	for (let at = folded.indexOf(needle); at !== -1; at = folded.indexOf(needle, at + needle.length)) {
-		// A match that ends inside a character's folded units takes the whole character.
-		let end = at + needle.length;
-		while (end < folded.length && from[end] === from[end - 1]) end++;
-		matches.push([from[at] ?? 0, from[end] ?? text.length]);
-	}
-	return matches;
+	// The words a row shows, as the marks find them in it.
+	return findableText(texts.join("\n"));
 }
 
 /** Case-insensitive, non-overlapping occurrences of `query` in `text`. */
