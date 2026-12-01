@@ -49,6 +49,11 @@ describe("preview search engine", () => {
 			"https://user:pw@search.example/?q=%s",
 			"search.example/?q=%s",
 			`https://search.example/?q=%s${"x".repeat(2100)}`,
+			// Raw control characters the URL parser would quietly drop are refused, not stored as typed.
+			"https://search.example/?q=%s&a=\tb",
+			"https://search.example/\n?q=%s",
+			"https://search.\rexample/?q=%s",
+			"https://search.example/?q=%s\u007f&x=1",
 			42,
 			null,
 		])

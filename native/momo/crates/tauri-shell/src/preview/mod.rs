@@ -475,17 +475,10 @@ async fn serve(
             }
             Message::CloseParent { win, done } => {
                 let children = runtime().registry.lock().expect("registry").children(win);
-                let mut errors = Vec::new();
-                for wc in children {
-                    if let Err(error) = close(&pages, wc).await {
-                        errors.push(format!("page {wc}: {}", error.message));
-                    }
-                }
-                let result = if errors.is_empty() {
-                    Ok(())
-                } else {
-                    Err(WireError::new("cleanup", errors.join("; ")))
-                };
+                let order = teardown_order(&pages, children);
+                let result = close_each(order, |wc| close(&pages, wc))
+                    .await
+                    .map_err(|message| WireError::new("cleanup", message));
                 let _ = done.send(result);
                 continue;
             }
@@ -645,19 +638,8 @@ async fn serve(
         .keys()
         .copied()
         .collect();
-    let pages_cleanup = async {
-        let mut errors = Vec::new();
-        for wc in contents {
-            if let Err(error) = close(&pages, wc).await {
-                errors.push(format!("page {wc}: {}", error.message));
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
-        }
-    };
+    let order = teardown_order(&pages, contents);
+    let pages_cleanup = close_each(order, |wc| close(&pages, wc));
     let browser_cleanup = async {
         if let Some(browser) = browser {
             let status = browser
@@ -1637,6 +1619,53 @@ fn load_failure(
     wc_event(wc, "did-fail-load", json!([code, message, url, true]));
     wc_event(wc, "did-stop-loading", json!([]));
 }
+/// The order pages closed together go in: every DevTools view before the pages, so no inspected page's close ends a
+/// frontend still waiting its turn (whose end its page would hear as a spurious `devtools-closed`).
+fn teardown_order(pages: &Pages, ids: Vec<u64>) -> Vec<u64> {
+    let entries = pages.entries.lock().expect("Preview pages");
+    devtools_first(
+        ids.into_iter()
+            .map(|wc| {
+                (
+                    wc,
+                    entries
+                        .get(&wc)
+                        .is_some_and(|entry| entry.inspects.is_some()),
+                )
+            })
+            .collect(),
+    )
+}
+fn devtools_first(pages: Vec<(u64, bool)>) -> Vec<u64> {
+    let (devtools, others): (Vec<_>, Vec<_>) =
+        pages.into_iter().partition(|(_, devtools)| *devtools);
+    devtools
+        .into_iter()
+        .chain(others)
+        .map(|(wc, _)| wc)
+        .collect()
+}
+/// Closes `order` one page after another and names every page whose close failed. A page already `gone` (a
+/// DevTools view Chromium ended with its page, or one its own close took first) is closed, not a failed teardown.
+async fn close_each<F, C>(order: Vec<u64>, mut close: F) -> Result<(), String>
+where
+    F: FnMut(u64) -> C,
+    C: std::future::Future<Output = Result<(), WireError>>,
+{
+    let mut errors = Vec::new();
+    for wc in order {
+        match close(wc).await {
+            Ok(()) => {}
+            Err(error) if error.code == "gone" => {}
+            Err(error) => errors.push(format!("page {wc}: {}", error.message)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
 async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
     let entry = pages.entry(wc)?;
     let _surface_change = entry.surface_change.lock().await;
@@ -2042,9 +2071,7 @@ async fn observe(pages: Arc<Pages>, mut receive: shell_preview::EventReceiver) {
                     .keys()
                     .copied()
                     .collect();
-                for wc in ids {
-                    let _ = close(&pages, wc).await;
-                }
+                let _ = close_each(teardown_order(&pages, ids), |wc| close(&pages, wc)).await;
                 return;
             }
         };
@@ -3044,7 +3071,40 @@ async fn native_task(pages: &Arc<Pages>, task: NativeTask) {
 
 #[cfg(test)]
 mod devtools_tests {
-    use super::devtools_admissible;
+    use super::{WireError, close_each, devtools_admissible, devtools_first};
+
+    #[test]
+    fn devtools_views_close_before_the_pages_they_inspect() {
+        // Inspected pages listed first (a HashMap's order is any order): their DevTools still go first.
+        assert_eq!(
+            devtools_first(vec![
+                (1, false),
+                (2, false),
+                (7, true),
+                (3, false),
+                (9, true)
+            ]),
+            vec![7, 9, 1, 2, 3]
+        );
+        assert_eq!(devtools_first(vec![(4, false), (5, false)]), vec![4, 5]);
+    }
+
+    #[test]
+    fn a_page_already_gone_counts_as_closed_and_other_failures_are_named() {
+        let run = |answers: Vec<(u64, Option<&'static str>)>| {
+            let order = answers.iter().map(|(wc, _)| *wc).collect();
+            tauri::async_runtime::block_on(close_each(order, |wc| {
+                let code = answers.iter().find(|(id, _)| *id == wc).unwrap().1;
+                async move { code.map_or(Ok(()), |code| Err(WireError::new(code, "ended"))) }
+            }))
+        };
+        // A DevTools view Chromium already dropped with its page is closed, not a failed teardown.
+        assert_eq!(run(vec![(7, Some("gone")), (1, None)]), Ok(()));
+        assert_eq!(
+            run(vec![(7, Some("gone")), (1, Some("cleanup")), (2, None)]),
+            Err("page 1: ended".to_owned())
+        );
+    }
 
     #[test]
     fn a_page_gets_one_devtools_view_in_its_own_partition_and_devtools_get_none() {

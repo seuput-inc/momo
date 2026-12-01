@@ -15,6 +15,7 @@ import {
 	PREVIEW_SEARCH_PREF,
 	type PreviewSearch,
 	type PreviewSearchEngine,
+	previewHomePage,
 	previewSearchLabel,
 	previewSearchTemplate,
 } from "../../../shared/preview-search";
@@ -39,8 +40,9 @@ export function PreviewHomePageRow() {
 	const saved = usePreviewNavigationStore(s => s.home) ?? "";
 	const [draft, setDraft] = useDraft(saved);
 	const trimmed = draft.trim();
-	// Typed as in the address field: `example.com` and `localhost:3000` count, plain words and other schemes do not.
-	const next = trimmed === "" ? "" : previewAddress(trimmed);
+	// Typed as in the address field: `example.com` and `localhost:3000` count, plain words and other schemes do not;
+	// `previewHomePage` holds it to what main keeps (its length included).
+	const next = trimmed === "" ? "" : previewHomePage(previewAddress(trimmed));
 	const commit = () => {
 		if (next === null || next === saved) return;
 		void saveGuiPreference(PREVIEW_HOME_PREF, next, () => {

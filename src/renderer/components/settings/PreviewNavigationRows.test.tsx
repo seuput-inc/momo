@@ -91,7 +91,12 @@ describe("Preview home page row", () => {
 		await blur();
 		expect(set).toHaveBeenCalledWith(PREVIEW_HOME_PREF, "https://example.com/start");
 		expect(usePreviewNavigationStore.getState().home).toBe("https://example.com/start");
-		for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "just some words"]) {
+		for (const bad of [
+			"javascript:alert(1)",
+			"file:///etc/passwd",
+			"just some words",
+			`https://example.com/${"x".repeat(2100)}`,
+		]) {
 			set.mockClear();
 			await type(bad);
 			await blur();
@@ -131,7 +136,12 @@ describe("Preview search engine row", () => {
 		await mount("search");
 		await pick("custom");
 		expect(set).not.toHaveBeenCalled();
-		for (const bad of ["https://%s.example/", "https://s.example/?q=", "javascript:%s"]) {
+		for (const bad of [
+			"https://%s.example/",
+			"https://s.example/?q=",
+			"javascript:%s",
+			"https://s.example/?q=%s&a=\tb",
+		]) {
 			await type(bad);
 			await blur();
 			expect(set, bad).not.toHaveBeenCalled();

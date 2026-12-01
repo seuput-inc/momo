@@ -38,14 +38,16 @@ export function previewSearchLabel(engine: PreviewSearchEngine): string | null {
 }
 
 /**
- * A custom search template as kept, or null when it is no usable one: an http(s) address without a user name or
- * password, with exactly one `%s`, that is still such an address once words are put in (so `%s` cannot sit in the
- * scheme or host, where the words would pick the server).
+ * A custom search template as kept, or null when it is no usable one: an http(s) address without a user name,
+ * password or control character, with exactly one `%s`, that is still such an address once words are put in (so
+ * `%s` cannot sit in the scheme or host, where the words would pick the server).
  */
 export function previewSearchTemplate(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const template = value.trim();
 	if (!template || template.length > ADDRESS_MAX) return null;
+	// Tabs, line breaks and other control characters the URL parser would quietly drop are no part of a template.
+	if (/[\u0000-\u001f\u007f]/.test(template)) return null;
 	if (template.split(PREVIEW_SEARCH_PLACEHOLDER).length !== 2) return null;
 	const probe = (words: string) => previewUrl(template.replace(PREVIEW_SEARCH_PLACEHOLDER, words));
 	const first = probe("a");
