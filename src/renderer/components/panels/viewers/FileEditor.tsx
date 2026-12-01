@@ -13,12 +13,12 @@ import { Save } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import { inlineFailure } from "../../../lib/error-detail";
-import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { toast, toastError } from "../../../stores/toast";
+import { toastError } from "../../../stores/toast";
 import { Banner, Button, InlineNotice, TextEditor, type TextEditorLanguage } from "../../common";
 import { FileEditorSaves } from "./file-editor-saves";
 import type { ViewerKind } from "./file-kind";
+import { offerUnsavedDraft } from "./unsaved-draft";
 import { ViewerLoading } from "./viewer-chrome";
 
 /** Viewer kinds whose file is plain text the editor can hold. */
@@ -84,21 +84,18 @@ export function FileEditor({
 			saved: (mtimeMs, size) => onSavedRef.current(mtimeMs, size),
 			failed: error => toastError({ title: tRef.current("fileViewer.saveFailed"), error }),
 			// Closed with a draft no save could write: the text goes to the clipboard on one click, never lost unseen.
-			unsaved: draft =>
-				toast({
-					variant: "warning",
-					title: tRef.current("fileViewer.unsavedTitle", { name: path.split("/").pop() ?? path }),
-					message: tRef.current("fileViewer.unsavedBody"),
-					durationMs: Number.POSITIVE_INFINITY,
-					action: {
-						label: tRef.current("fileViewer.copyUnsaved"),
-						run: () => void copyText(draft).catch(() => false),
-					},
-				}),
+			unsaved: draft => offerUnsavedDraft(path.split("/").pop() ?? path, draft, tRef.current),
 		});
 		setSaves(editor);
 		void editor.load();
-		return () => editor.close({ flush: !discardedRef.current?.current });
+		// The window closing or reloading unmounts nothing: the draft is written as the editor's own close writes it
+		// (the re-review of 1 Dec 2026, defect 02).
+		const leaving = () => editor.close({ flush: !discardedRef.current?.current });
+		window.addEventListener("pagehide", leaving);
+		return () => {
+			window.removeEventListener("pagehide", leaving);
+			leaving();
+		};
 	}, [path, tabId]);
 
 	const name = path.split("/").pop() ?? path;
