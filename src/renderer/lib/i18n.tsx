@@ -106,9 +106,13 @@ const overrideListeners = new Set<(lang: Lang | null) => void>();
 export function setLanguageOverride(lang: Lang | null): void {
 	requestedOverride = lang;
 	if (lang !== null && !localeLoaded(lang)) {
-		void loadLocale(lang).then(() => {
-			if (requestedOverride === lang) setLanguageOverride(lang);
-		});
+		// A chunk that fails leaves the language shown as it is (chunk-load.ts marks the build stale).
+		loadLocale(lang).then(
+			() => {
+				if (requestedOverride === lang) setLanguageOverride(lang);
+			},
+			() => {},
+		);
 		return;
 	}
 	if (lang === languageOverride) return;
@@ -166,30 +170,51 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 			overrideListeners.delete(setOverride);
 		};
 	}, []);
-	// The OS language list changed: System follows once the new language's strings are here.
-	useEffect(() => {
-		const follow = () => {
-			const next = systemLanguage();
-			void loadLocale(next).then(() => setSystem(next));
-		};
-		window.addEventListener("languagechange", follow);
-		return () => window.removeEventListener("languagechange", follow);
-	}, []);
 	// Screen readers, hyphenation, CJK glyph choice and the spellchecker read the page's language.
 	useEffect(() => {
 		document.documentElement.lang = lang;
 	}, [lang]);
 	const userSelected = useRef(false);
+	/** The newest choice asked for, which applies once its strings are here; the OS language list is read then too. */
+	const wanted = useRef(preference);
+	/**
+	 * Every change (a pick, the saved prefs answering, the OS language list changing) takes the next number, and only
+	 * the newest one applies: a language whose chunk arrives after a newer change, or after the provider is gone,
+	 * changes nothing (Antigravity cross-review B1).
+	 */
+	const requestSeq = useRef(0);
+	const mounted = useRef(false);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 	/** The user's language changes once its strings are here (saved first, so `translate()` agrees). */
 	const applyOwn = useCallback((next: UiLanguagePreference) => {
-		const resolved = resolvePreference(next);
-		void loadLocale(resolved).then(() => {
-			storePreference(next);
-			setPreference(next);
-			// System picked now follows the OS language as it is now.
-			if (next === UI_LANGUAGE_SYSTEM) setSystem(resolved);
-		});
+		wanted.current = next;
+		const seq = ++requestSeq.current;
+		const os = systemLanguage();
+		loadLocale(next === UI_LANGUAGE_SYSTEM ? os : next).then(
+			() => {
+				if (!mounted.current || seq !== requestSeq.current) return;
+				storePreference(next);
+				setPreference(next);
+				// System follows the OS language as it is now (unused, and not loaded, under a language picked).
+				setSystem(os);
+			},
+			// A chunk that fails twice (loadChunk) leaves the language shown as it is: chunk-load.ts marks the build
+			// stale, and the next change tries the chunk again.
+			() => {},
+		);
 	}, []);
+	// The OS language list changed: the newest choice applies again, so System follows once the new language's
+	// strings are here, and a pick still loading is kept.
+	useEffect(() => {
+		const follow = () => applyOwn(wanted.current);
+		window.addEventListener("languagechange", follow);
+		return () => window.removeEventListener("languagechange", follow);
+	}, [applyOwn]);
 
 	useEffect(() => {
 		const prefs = window.omp?.prefs;
