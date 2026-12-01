@@ -152,7 +152,11 @@ export const handlers: Record<string, LocalHandler> = {
 	worktree_rename_branch: (command, ctx) =>
 		renameUnpushedBranch(ctx.cwd, str(command.from) ?? "", str(command.to) ?? ""),
 	worktree_remove: (command, ctx) =>
-		removeWorktree({ path: str(command.path) ?? "", force: command.force === true }, ctx.bridge, ctx.cwd),
+		removeWorktree(
+			{ path: str(command.path) ?? "", force: command.force === true, branch: str(command.branch) },
+			ctx.bridge,
+			ctx.cwd,
+		),
 	// Orphaned worktrees (src/main/worktree-orphans.ts): which folders sessions hold is the whole app's, not this tab's.
 	get_orphan_worktrees: (_command, ctx) =>
 		listOrphanWorktrees(ctx.cwd, { bridge: ctx.bridge, openFolders: sessionOpenFolders }),

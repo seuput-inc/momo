@@ -610,12 +610,13 @@ pub struct Facts {
     /// Latest session activity per folder (epoch ms).
     #[serde(default)]
     pub activity: BTreeMap<String, f64>,
-    /// Worktrees a routine's run made, of runs that ended.
+    /// Worktrees a routine's run ran in, of runs that ended.
     #[serde(default)]
     pub automation_runs: Vec<String>,
-    /// Worktrees of agent children that were closed (released).
+    /// The ledger of who made which worktree (`provenance.rs`): a workspace counts as a run's or a released worker's
+    /// only when its own git dir still holds the token the ledger gave it when that maker made it. None: nobody's.
     #[serde(default)]
-    pub released_workers: Vec<String>,
+    pub provenance: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -633,6 +634,9 @@ pub struct PlanRow {
     pub identity: Option<super::removal::Identity>,
     /// Its rules say `keepWhen: uncommitted`: ignored files do not keep it.
     pub ignored_ok: bool,
+    /// The maker's token its git dir held when judged (`provenance.rs`): the removal goes only while it still does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maker_token: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -697,16 +701,31 @@ pub async fn plan(
     scope: &Scope,
 ) -> Result<Plan, Fault> {
     let scan = cleanup::scan(git, targets, context, scope).await?;
+    let ledger = super::provenance::ledger(facts.provenance.as_deref());
     #[allow(clippy::cast_precision_loss)]
     let (now_ms, floor) = (now as f64, state.upgrade_at as f64);
     let mut rows = Vec::with_capacity(scan.candidates.len());
     for candidate in scan.candidates {
         let path = candidate.target.path.clone();
-        let automation = facts.automation_runs.iter().any(|run| same(run, &path));
-        let worker = facts
-            .released_workers
-            .iter()
-            .any(|worker| same(worker, &path));
+        // Who made it, by the token in its own git dir; a path alone (a run's folder, a closed child's) says nothing.
+        let maker = if candidate.target.main
+            || candidate.target.repo.is_none()
+            || !ledger.iter().any(|entry| same(&entry.path, &path))
+        {
+            None
+        } else {
+            match super::removal::identity(git, &path).await {
+                Ok(identity) => super::provenance::maker_of(&ledger, &identity.admin),
+                Err(_) => None,
+            }
+        };
+        let automation = maker
+            .as_ref()
+            .is_some_and(|maker| maker.kind == super::provenance::AUTOMATION_RUN)
+            && facts.automation_runs.iter().any(|run| same(run, &path));
+        let worker = maker.as_ref().is_some_and(|maker| {
+            maker.kind == super::provenance::ORCHESTRATION_WORKER && maker.released_at.is_some()
+        });
         let rule_reasons = reasons(&candidate, automation, worker);
         // A session used anywhere inside the folder counts, not only one opened at its exact path.
         let sessions = facts
@@ -753,6 +772,7 @@ pub async fn plan(
             verdict,
             identity,
             ignored_ok: resolved.rules.keep_when == KeepWhen::Uncommitted,
+            maker_token: maker.map(|maker| maker.token),
         });
     }
     Ok(Plan {
@@ -1352,6 +1372,122 @@ mod tests {
             "{:?}",
             planned.rows[0].rule_reasons
         );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Re-review B9 and B10: a worktree counts as a finished run's, or a released worker's, by the token its maker left
+    /// in its own git dir when it made it, never by its path: a worktree made later at the same path is nobody's, and
+    /// its removal by an older plan's token is refused.
+    #[tokio::test]
+    async fn the_maker_of_a_worktree_is_its_token_not_its_path() {
+        use super::super::provenance::{self, AUTOMATION_RUN, ORCHESTRATION_WORKER};
+        use super::super::removal::tests::{repo_with, run};
+        let root = temp("maker");
+        let (repo, run_wt) = repo_with(&root, "run", "routine-run");
+        let (_, worker) = repo_with(&root, "worker", "omp/agent/w");
+        let ledger = root.join("disk-care").join("provenance.json");
+        let git = crate::git::run::tests::git();
+        let s = |path: &Path| path.to_string_lossy().into_owned();
+        provenance::mark(&git, &ledger, &s(&run_wt), AUTOMATION_RUN, "schedule-1")
+            .await
+            .unwrap();
+        provenance::mark(&git, &ledger, &s(&worker), ORCHESTRATION_WORKER, "tab-1")
+            .await
+            .unwrap();
+        let facts = Facts {
+            automation_runs: vec![s(&run_wt)],
+            provenance: Some(s(&ledger)),
+            ..Facts::default()
+        };
+        let target = |path: &Path, branch: &str| Target {
+            path: s(path),
+            repo: Some(s(&repo)),
+            repo_name: None,
+            branch: Some(branch.into()),
+            main: false,
+        };
+        let context = Context {
+            terminals_known: true,
+            sessions_known: true,
+            ..Context::default()
+        };
+        let state = read_state(&root.join("cleanup.json"), 1).unwrap();
+        let planned = |targets: Vec<Target>| {
+            let (git, state, context, facts) = (&git, &state, &context, &facts);
+            async move {
+                plan(
+                    git,
+                    state,
+                    targets,
+                    context,
+                    facts,
+                    crate::clock::now_ms(),
+                    &Scope::detached(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let rows = planned(vec![
+            target(&run_wt, "routine-run"),
+            target(&worker, "omp/agent/w"),
+        ])
+        .await
+        .rows;
+        assert!(rows[0].rule_reasons.contains(&RuleReason::AutomationRun));
+        assert!(rows[0].maker_token.is_some());
+        // The worker's tab still runs: not a released worker yet.
+        assert!(
+            !rows[1]
+                .rule_reasons
+                .contains(&RuleReason::OrchestrationWorker)
+        );
+        provenance::release(&ledger, ORCHESTRATION_WORKER, "tab-1", 5).unwrap();
+        let rows = planned(vec![target(&worker, "omp/agent/w")]).await.rows;
+        assert!(
+            rows[0]
+                .rule_reasons
+                .contains(&RuleReason::OrchestrationWorker)
+        );
+        // A personal worktree at the run's path afterwards: nobody's, and an older plan's token cannot remove it.
+        let old_token = planned(vec![target(&run_wt, "routine-run")]).await.rows[0]
+            .maker_token
+            .clone();
+        run(&repo, &["worktree", "remove", &s(&run_wt)]);
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "personal",
+                &s(&run_wt),
+                "main",
+            ],
+        );
+        let rows = planned(vec![target(&run_wt, "personal")]).await.rows;
+        assert!(
+            rows[0].rule_reasons.is_empty()
+                || !rows[0].rule_reasons.contains(&RuleReason::AutomationRun)
+        );
+        assert!(rows[0].maker_token.is_none());
+        let request = super::super::removal::Request {
+            expect: super::super::removal::identity(&git, &s(&run_wt))
+                .await
+                .unwrap(),
+            delete_branch: false,
+            ignored_ok: false,
+            approved: None,
+            saved_dir: None,
+            maker_token: old_token,
+        };
+        assert!(
+            super::super::removal::remove_workspace(&git, &request)
+                .await
+                .is_err()
+        );
+        assert!(run_wt.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -30,6 +30,7 @@ import { z } from "zod";
 import type { IpcTabWorktree, IpcWorktreeNotice, IpcWorktreePrompt } from "../shared/ipc-types";
 import { IPC_EVENTS } from "../shared/ipc-types";
 import {
+	type ExitPin,
 	type LifecycleWorktree,
 	removeSessionWorktree,
 	snapshotSessionWorktree,
@@ -233,6 +234,8 @@ interface OwnedWorktree {
 interface PlannedRemoval {
 	owned: OwnedWorktree;
 	approvedFingerprint: string;
+	/** What the removal goes by (`ExitPin`): the decision's identity and the work the person accepted. */
+	pin: ExitPin;
 }
 
 const START_SETTINGS_TIMEOUT_MS = 10_000;
@@ -432,11 +435,16 @@ export class WorktreeLifecycle {
 			const accepted = await this.#prompts.ask(owned.winId, { kind: "exit", path, branch, ...snapshot.state });
 			if (!accepted) return null;
 		}
-		return { owned, approvedFingerprint: snapshot.fingerprint };
+		// The removal goes by this snapshot: who the worktree was, and (accepted at the prompt) the work it read.
+		const pin: ExitPin = {
+			...(snapshot.expect ? { expect: snapshot.expect } : {}),
+			...(snapshot.action === "prompt" && snapshot.work ? { approved: snapshot.work } : {}),
+		};
+		return { owned, approvedFingerprint: snapshot.fingerprint, pin };
 	}
 
 	/** Stock `removeExitWorktrees` for one worktree: keep it when anything changed since the decision. */
-	async #remove({ owned, approvedFingerprint }: PlannedRemoval): Promise<void> {
+	async #remove({ owned, approvedFingerprint, pin }: PlannedRemoval): Promise<void> {
 		const { worktree, winId } = owned;
 		try {
 			const now = await snapshotSessionWorktree(worktree, owned.onExit);
@@ -445,7 +453,7 @@ export class WorktreeLifecycle {
 				this.#notify(winId, { kind: "kept-changed", path: worktree.path });
 				return;
 			}
-			await removeSessionWorktree(worktree, now.state.moved);
+			await removeSessionWorktree(worktree, now.state.moved, pin);
 		} catch (error) {
 			this.#notify(winId, { kind: "remove-failed", path: worktree.path, message: message(error) });
 		}

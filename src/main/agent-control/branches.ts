@@ -176,7 +176,9 @@ export type WorktreeRemoval = "removed" | "branch-kept" | null;
  * whose own rule (merged into the parent checkout's HEAD by ancestry) kept the branch of work pushed past a parent
  * that was not pulled, or squash-merged. A branch something moved meanwhile stays (`branch-kept`), and so does one
  * `keepBranch` asks to keep. Its copy on origin goes once its tip is in `origin/<base>` (judged against origin alone,
- * deleted with a lease on that tip), `keepBranch` or not; a network failure keeps it and says so. Null when anything
+ * deleted with a lease on that tip), never with `keepBranch`; a network failure keeps it and says so. Only the worktree
+ * of `baseCwd`'s repository still on that branch at the tip judged goes: another clone's worktree at a reused path
+ * stays, with its origin's branches. Null when anything
  * held the worktree back: also the repository's archive hook (`archiveHookRefusal`), which runs only for a worktree
  * the same judge would take, and whose failure keeps it. Without such a hook nothing is judged twice.
  */

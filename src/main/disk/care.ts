@@ -86,6 +86,8 @@ export interface RemovalRequest {
 	approved?: Pick<RemovalWork, "dirty" | "ignored" | "commits">;
 	/** The saved records of an earlier Momo: a worktree one names is never removed. */
 	savedDir?: string;
+	/** The token its maker left in its git dir when the rules judged it (`disk/provenance.rs`): it must still be there. */
+	makerToken?: string;
 }
 
 /** What `disk.removeWorkspace` answers. */

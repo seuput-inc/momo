@@ -5813,11 +5813,10 @@ export const en: Record<string, string> = {
 	"resources.cleanup.force.intro": "It holds work that exists nowhere else, read just now:",
 	"resources.cleanup.force.outro":
 		"Delete anyway deletes exactly this, for good. Anything that changes before it runs keeps the workspace and asks again.",
-	"resources.cleanup.force.dirty": "{count} changed or new files: {names}",
-	"resources.cleanup.force.ignored": "{count} files git ignores that have no other copy: {names}",
+	"resources.cleanup.force.dirty": "{count} changed or new files:",
+	"resources.cleanup.force.ignored": "{count} files git ignores that have no other copy:",
 	"resources.cleanup.force.commitsKept": "{count} commits on no remote: the branch {branch} stays and keeps them",
 	"resources.cleanup.force.commitsLost": "{count} commits nothing else holds: they are lost",
-	"resources.cleanup.force.andMore": "{names} and {count} more",
 	"resources.blocker.submodules": "it holds submodule checkouts",
 	"resources.blocker.process-unknown": "programs using it can't be checked on this computer",
 	"resources.blocker.sessions-unknown": "the session list couldn't be read",

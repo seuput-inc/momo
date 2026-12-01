@@ -76,6 +76,8 @@ export function WorktreeCloseDialog() {
 			const response = await window.omp.rpc.commandForTab(prompt.tabId, {
 				type: "worktree_remove",
 				path: worktree.path,
+				// The tab's branch: a checkout switched to another one since is kept.
+				branch: worktree.branch,
 				force,
 			});
 			if (!response.success) {

@@ -158,6 +158,11 @@ pub fn start(
         return Err(format!("spawn {} the pipes were not open", start.bin));
     };
     let pid = child.id();
+    // What the omp starts in its group stays its session's where the system hides that program's environment.
+    #[cfg(target_os = "macos")]
+    if let (Some(pid), Some(tag)) = (pid, start.env.get(crate::procs::SESSION_TAG_ENV)) {
+        crate::procs::started_session_omp(pid, tag);
+    }
     let (lines, written) = mpsc::channel(STDIN_CHANNEL_CAPACITY);
     tokio::spawn(write_stdin(stdin, written));
     let (signals, mut asked) = mpsc::channel::<Signal>(SIGNAL_CHANNEL_CAPACITY);

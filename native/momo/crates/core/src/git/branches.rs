@@ -286,19 +286,41 @@ async fn merges_add_nothing(git: &Git, cwd: &str, target: &str, tip: &str) -> Re
     Ok(target_tree.code == 0 && trimmed(&target_tree) == merged_tree)
 }
 
-/// Every line of `git cherry` is `-`: each commit has a patch-equivalent in the target.
-fn all_picked(output: &str) -> bool {
-    let mut lines = output
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .peekable();
-    lines.peek().is_some() && lines.all(|line| line.starts_with('-'))
-}
-
-/// Every commit of `tip` has a patch-equivalent in `target`: a rebase or cherry-pick landed it.
+/// Every commit of `tip` (`target..tip`) has a patch-equivalent among the commits `target` gained since they parted
+/// (`tip..target`): a rebase or cherry-pick landed it. Compared with `patch-id --verbatim`, white space included, never
+/// `git cherry`, whose patch ids ignore it: `label="two words"` is not the change `label="twowords"` made. A merge
+/// commit, or a commit whose patch is empty, has no such id, so it never counts as landed this way.
 async fn patches_all_in(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
-    let cherry = git.raw(cwd, &["cherry", target, tip]).await?;
-    Ok(cherry.code == 0 && all_picked(&cherry.text()))
+    let own = format!("{target}..{tip}");
+    let theirs = format!("{tip}..{target}");
+    let capped = Opts {
+        timeout_ms: Some(TIMEOUT_MS),
+        max_bytes: Some(PATCH_BYTES),
+        ..Opts::default()
+    };
+    let count = ["rev-list", "--count", &own];
+    let mine_log = ["log", "-p", "--no-merges", "--format=commit %H", &own];
+    let their_log = ["log", "-p", "--no-merges", "--format=commit %H", &theirs];
+    let (count, mine, theirs) = tokio::try_join!(
+        git.run(cwd, &count, capped),
+        git.run(cwd, &mine_log, capped),
+        git.run(cwd, &their_log, capped),
+    )?;
+    let commits: usize = match js_trim(&count.text()).parse() {
+        Ok(commits) if count.code == 0 && commits > 0 => commits,
+        _ => return Ok(false),
+    };
+    if mine.code != 0 || theirs.code != 0 || mine.truncated || theirs.truncated {
+        return Ok(false);
+    }
+    let (mine, theirs) = tokio::try_join!(
+        patch_ids(git, cwd, &mine.stdout),
+        patch_ids(git, cwd, &theirs.stdout)
+    )?;
+    let (Some(mine), Some(theirs)) = (mine, theirs) else {
+        return Ok(false);
+    };
+    Ok(mine.len() == commits && mine.iter().all(|id| theirs.contains(id)))
 }
 
 /// The first column of each line of `git patch-id` output.
@@ -310,7 +332,7 @@ fn patch_id_column(output: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Pipes `input` through `git patch-id --stable`; the ids of its patches.
+/// Pipes `input` through `git patch-id --verbatim` (stable, and white space counts); the ids of its patches.
 async fn patch_ids(git: &Git, cwd: &str, input: &[u8]) -> Result<Option<Vec<String>>, Fault> {
     let opts = Opts {
         timeout_ms: Some(TIMEOUT_MS),
@@ -318,7 +340,7 @@ async fn patch_ids(git: &Git, cwd: &str, input: &[u8]) -> Result<Option<Vec<Stri
         input: Some(input),
         ..Opts::default()
     };
-    let result = git.run(cwd, &["patch-id", "--stable"], opts).await?;
+    let result = git.run(cwd, &["patch-id", "--verbatim"], opts).await?;
     if result.code != 0 {
         return Ok(None);
     }
@@ -332,7 +354,8 @@ async fn patch_ids(git: &Git, cwd: &str, input: &[u8]) -> Result<Option<Vec<Stri
 }
 
 /// A squash merge: the whole change `tip` made since its merge-base with `target` has the patch-id of one commit that
-/// `target` gained since. Holds after `target` edited the same lines, where the merge-tree and `git cherry` tests fail.
+/// `target` gained since, white space included (`patch_ids`). Holds after `target` edited the same lines, where the
+/// merge-tree and per-commit tests fail.
 async fn squashed_into(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
     let found = git.raw(cwd, &["merge-base", target, tip]).await?;
     let base = trimmed(&found);
@@ -890,17 +913,20 @@ pub struct SafeRemoval {
 }
 
 /// `git worktree remove` without `--force` of `path`, only when git lists it as a linked worktree of the repository at
-/// `base_cwd` (the primary checkout never goes); git itself refuses one with uncommitted or untracked files or locked.
-/// The primary checkout's path when the worktree went.
+/// `base_cwd` (the primary checkout never goes; another clone's worktree at a reused path is not this repository's)
+/// and, with `on`, still on that branch at the tip the caller judged; git itself refuses one with uncommitted or
+/// untracked files or locked. The primary checkout's path when the worktree went.
 pub async fn remove_linked(
     git: &Git,
-    _base_cwd: &str,
+    base_cwd: &str,
     path: &str,
+    on: Option<(&str, &str)>,
     saved_dir: Option<&str>,
 ) -> Result<Option<String>, Fault> {
     // The one removal (`disk::removal`): a registered linked worktree with nothing to lose, saved branches and records
     // untouched, removed by git without force. The branch stays here; the caller deletes it at the tip it judged.
-    Ok(crate::disk::remove_clean(git, path, saved_dir)
+    let expected = crate::disk::Expected { repo: base_cwd, on };
+    Ok(crate::disk::remove_clean(git, path, &expected, saved_dir)
         .await?
         .map(|removed| removed.primary))
 }
@@ -913,11 +939,7 @@ pub(crate) async fn delete_at(
     tip: &str,
 ) -> Result<Removal, Fault> {
     // A branch an earlier Momo saved work to is the person's to restore or delete, never a removal's (any path).
-    let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-    if crate::disk::SAVED_PREFIXES
-        .iter()
-        .any(|prefix| short.starts_with(prefix))
-    {
+    if crate::disk::saved_branch(reference) {
         return Ok(Removal::BranchKept);
     }
     if super::permanent_branch(
@@ -1225,13 +1247,13 @@ async fn remote_copy(git: &Git, cwd: &str, branch: &str) -> Result<Option<Remote
     }
 }
 
-/// Remove an agent session's worktree and its branch, losing nothing: only a registered linked worktree with no
-/// uncommitted or untracked file whose work has landed in the parent's HEAD or upstream goes. `judge_landing` is the
-/// one judge of landed; the branch goes with `update-ref -d` against the tip it judged, never `branch -d`. Its copy on
-/// `origin` goes too once it landed in `origin/<base>` (`drop_landed_remote`), also when `keep_branch` keeps the local
-/// one. `unsaved_stays`: a worktree holding files git ignores that no other copy has, or a submodule checkout, stays
-/// (`worktree::removal_risk`). Nothing is saved before a removal, so a caller that turns it off (the orphan list)
-/// reads the same risk itself first.
+/// Remove an agent session's worktree and its branch, losing nothing: only a registered linked worktree of the
+/// repository at `base_cwd`, still on its branch at the tip judged, with no uncommitted or untracked file and whose
+/// work has landed in the parent's HEAD or upstream goes (another clone's worktree at a reused path never does).
+/// `judge_landing` is the one judge of landed; the branch goes with `update-ref -d` against the tip it judged, never
+/// `branch -d`, and its copy on `origin` once it landed in `origin/<base>` (`drop_landed_remote`). `keep_branch` keeps
+/// both: the local branch and its copy on `origin`. A worktree holding files git ignores that no other copy has, or a
+/// submodule, stays (the one removal, `disk::removal`).
 pub async fn remove_safe(
     git: &Git,
     worktree: &WorktreeRef,
@@ -1242,17 +1264,21 @@ pub async fn remove_safe(
     let Some(tip) = tip.filter(|_| facts.landed && facts.clean) else {
         return Ok(None);
     };
-    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path, saved_dir).await?
+    let on = Some((worktree.branch.as_str(), tip.as_str()));
+    let Some(primary) =
+        remove_linked(git, &worktree.base_cwd, &worktree.path, on, saved_dir).await?
     else {
         return Ok(None);
     };
+    if keep_branch {
+        return Ok(Some(SafeRemoval {
+            removal: Removal::BranchKept,
+            remote: None,
+        }));
+    }
     let remote = remote_copy(git, &primary, &worktree.branch).await?;
-    let removal = if keep_branch {
-        Removal::BranchKept
-    } else {
-        let reference = format!("refs/heads/{}", worktree.branch);
-        delete_at(git, &primary, &reference, &tip).await?
-    };
+    let reference = format!("refs/heads/{}", worktree.branch);
+    let removal = delete_at(git, &primary, &reference, &tip).await?;
     Ok(Some(SafeRemoval { removal, remote }))
 }
 
@@ -1317,8 +1343,11 @@ pub async fn discard_remove(
     worktree: &WorktreeRef,
     tip: &str,
 ) -> Result<Option<Removal>, Fault> {
-    // The one removal: ignored files no other copy holds (an edited seeded `.env`) and anything else it would lose keep it.
-    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path, None).await? else {
+    // The one removal: ignored files no other copy holds (an edited seeded `.env`) and anything else it would lose keep
+    // it, and so does a worktree that is not this repository's, or no longer on its branch at the tip `discard_check` read.
+    let on = Some((worktree.branch.as_str(), tip));
+    let Some(primary) = remove_linked(git, &worktree.base_cwd, &worktree.path, on, None).await?
+    else {
         return Ok(None);
     };
     let reference = format!("refs/heads/{}", worktree.branch);
@@ -1595,13 +1624,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reads_cherry_patch_id_and_merge_tree_output_as_the_typescript_did() {
-        for row in captured("cherry") {
-            assert_eq!(
-                all_picked(row[0].as_str().unwrap()),
-                row[1].as_bool().unwrap()
-            );
-        }
+    fn reads_patch_id_and_merge_tree_output_as_the_typescript_did() {
         for row in captured("patchIds") {
             let expected: Vec<String> = serde_json::from_value(row[1].clone()).unwrap();
             assert_eq!(patch_id_column(row[0].as_str().unwrap()), expected);

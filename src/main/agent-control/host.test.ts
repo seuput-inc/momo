@@ -143,7 +143,7 @@ function setup(
 		/** This computer's upload folder (`AgentControlHostDeps.uploads`). */
 		uploads?: AgentControlHostDeps["uploads"];
 		/** Who made a child's worktree (re-review B10). */
-		workerWorktrees?: unknown;
+		workerWorktrees?: AgentControlHostDeps["workerWorktrees"];
 	} = {},
 ) {
 	const win = window();

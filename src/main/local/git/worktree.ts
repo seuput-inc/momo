@@ -12,6 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import * as path from "node:path";
+import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
 import type { RpcWorktreeCreateResult, WorktreeBaseFetch } from "../../../shared/rpc-types";
 import { GUI_WORKTREE_BRANCH_PREFIX, worktreeBranchPrefix } from "../../../shared/worktree-branch";
 import { CoreError, core } from "../../core/process";
@@ -370,21 +371,24 @@ export const tablessWorktreeBridge: Pick<BridgeClient, "request"> = {
 };
 
 /**
- * Dirty worktrees are refused unless `force`; the message carries the counts for the close dialog. So is one whose
- * removal would delete what status does not show: ignored files no other copy holds, submodule checkouts (the core's
- * `removal_risk`). Only checkouts under the worktree root qualify: `--force` must never reach the user's own clone.
+ * A tab close's removal, through the core's one strict removal (`disk/removal.rs`). Unforced, anything it would lose
+ * refuses it (`worktree_dirty`, with what for the close dialog). `force` approves exactly the uncommitted changes and
+ * own commits the core read for this request, nothing that appears after; an ignored file no other copy holds, a
+ * submodule, a branch an earlier Momo saved work to, or a checkout no longer on the tab's `branch` keeps it either
+ * way (`worktree_remove_failed`). Only checkouts under the worktree root qualify, never the user's own clone.
  */
 export async function removeWorktree(
-	input: { path: string; force?: boolean },
+	input: { path: string; force?: boolean; branch?: string },
 	bridge: Pick<BridgeClient, "request">,
 	sessionCwd: string,
 ): Promise<{ removed: true }> {
 	const { root } = await stockWorktreeLocation(bridge, path.resolve(sessionCwd));
-	const { primary, path: worktreePath } = await worktreeGit<{ primary: string; path: string }>(
+	const cleared = await worktreeGit<{ primary: string; path: string; expect: RemovalIdentity; work: RemovalWork }>(
 		"git.worktreeRemoval",
-		{ path: input.path, root, force: input.force === true },
+		{ path: input.path, root, force: input.force === true, ...(input.branch ? { branch: input.branch } : {}) },
 		4,
 	);
+	const { primary, path: worktreePath } = cleared;
 	// The repository's archive hook runs once the removal is cleared (Orca `execute-worktree-removal.ts:162-188`); its
 	// failure keeps the worktree unless the person forces the removal.
 	const hookRefusal = await archiveHookRefusal(primary, worktreePath);
@@ -393,7 +397,12 @@ export async function removeWorktree(
 	return withRepoLock(primary, () =>
 		worktreeGit<{ removed: true }>(
 			"git.worktreeRemove",
-			{ primary, path: worktreePath, timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
+			{
+				primary,
+				path: worktreePath,
+				expect: cleared.expect,
+				...(input.force === true ? { work: cleared.work } : {}),
+			},
 			1,
 			WORKTREE_REMOVE_TIMEOUT_MS,
 		),

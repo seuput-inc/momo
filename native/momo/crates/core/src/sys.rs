@@ -581,6 +581,25 @@ pub fn started_ms(pid: u32) -> Option<u64> {
         .checked_add(info.pbi_start_tvusec / 1000)
 }
 
+/// `pid`'s process group, owner (uid) and start in ms since the Unix epoch, in one `PROC_PIDTBSDINFO` read; none for
+/// a process this user may not read or one that is gone.
+#[cfg(target_os = "macos")]
+pub fn group_owner_start(pid: u32) -> Option<(u32, u32, u64)> {
+    let info: libc::proc_bsdinfo = pid_info(pid, libc::PROC_PIDTBSDINFO)?;
+    let started = info
+        .pbi_start_tvsec
+        .checked_mul(1000)?
+        .checked_add(info.pbi_start_tvusec / 1000)?;
+    Some((info.pbi_pgid, info.pbi_uid, started))
+}
+
+/// This process's real user id.
+#[cfg(unix)]
+pub fn own_uid() -> u32 {
+    // SAFETY: getuid takes nothing and cannot fail.
+    unsafe { libc::getuid() }
+}
+
 /// `pid`'s working folder (`PROC_PIDVNODEPATHINFO`).
 #[cfg(target_os = "macos")]
 pub fn cwd(pid: u32) -> Option<String> {

@@ -32,7 +32,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::cleanup::{SAVED_PREFIXES, default_base, merge_at};
+use super::cleanup::{default_base, default_branch_name, merge_at, saved_branch};
 use crate::git::read::blocking;
 use crate::git::run::Git;
 use crate::run::Runner;
@@ -76,6 +76,68 @@ pub struct Mark {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified_ms: Option<u64>,
+    /// A folder git lists as one entry (an untracked repository cloned inside: git does not look into it): every entry
+    /// under it, its own `.git` included, by kind, size and time (`folder_digest`). A file edited in there changes it
+    /// though the folder's own size and time stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+/// Entries a folder's digest reads, at most; past that it reads as unreadable, which never matches.
+const MAX_DIGESTED: usize = 200_000;
+
+/// Every entry under `folder`, nested `.git` included, each as its relative path, kind, size and modification time to
+/// the nanosecond, in path order, hashed (SHA-256). Links are read as links, never followed. A folder that cannot be
+/// read whole gets a digest of its own each time, so no approval or seal ever matches it: the workspace is kept.
+fn folder_digest(folder: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::time::UNIX_EPOCH;
+    let unreadable = || {
+        let mut nonce = [0u8; 16];
+        let _ = crate::sys::random(&mut nonce);
+        format!("unreadable:{}", crate::hex(&nonce))
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut stack = vec![(folder.to_owned(), String::new())];
+    while let Some((dir, relative)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return unreadable();
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return unreadable();
+            };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                return unreadable();
+            };
+            let name = format!("{relative}{}", entry.file_name().to_string_lossy());
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |at| at.as_nanos());
+            let kind = if meta.is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap_or_default();
+                format!("link:{}", target.to_string_lossy())
+            } else if meta.is_dir() {
+                stack.push((entry.path(), format!("{name}/")));
+                "dir".to_owned()
+            } else {
+                "file".to_owned()
+            };
+            lines.push(format!("{name}\0{kind}\0{}\0{modified}", meta.len()));
+            if lines.len() > MAX_DIGESTED {
+                return unreadable();
+            }
+        }
+    }
+    lines.sort();
+    let mut hasher = Sha256::new();
+    for line in &lines {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    crate::hex(&hasher.finalize())
 }
 
 /// The work a removal would lose, read now.
@@ -126,6 +188,9 @@ pub struct Request {
     /// Where the saved records of an earlier Momo live (`<dir>/saved.json`); a record naming this path keeps it.
     #[serde(default)]
     pub saved_dir: Option<String>,
+    /// The maker's token the rules judged it by (`provenance.rs`): its git dir must still hold it.
+    #[serde(default)]
+    pub maker_token: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -190,7 +255,12 @@ pub async fn identity(git: &Git, path: &str) -> Result<Identity, Fault> {
 }
 
 fn mark(root: &Path, path: &str) -> Mark {
-    let meta = std::fs::symlink_metadata(root.join(path)).ok();
+    let at = root.join(path);
+    let meta = std::fs::symlink_metadata(&at).ok();
+    let digest = meta
+        .as_ref()
+        .filter(|meta| meta.is_dir())
+        .map(|_| folder_digest(&at));
     Mark {
         path: path.to_owned(),
         size: meta.as_ref().map(std::fs::Metadata::len),
@@ -198,6 +268,7 @@ fn mark(root: &Path, path: &str) -> Mark {
             .and_then(|meta| meta.modified().ok())
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX)),
+        digest,
     }
 }
 
@@ -262,7 +333,8 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
     let mut args = vec!["rev-list", "HEAD", "--not", "--remotes", "--tags"];
     let exclude;
     if let (Some(branch), false) = (&identity.branch, keep_branch) {
-        exclude = format!("--exclude=refs/heads/{branch}");
+        // `--exclude` before `--branches` matches the name under `refs/heads/`, never the full ref.
+        exclude = format!("--exclude={branch}");
         args.push(&exclude);
     }
     args.push("--branches");
@@ -402,11 +474,7 @@ fn saved_record(dir: &str, path: &str) -> Result<bool, Fault> {
 /// Whether `branch` may go with its workspace at `tip`: no base, default, main-checkout or saved branch, and its work
 /// is still in the default branch at that tip.
 async fn branch_may_go(git: &Git, primary: &str, branch: &str, tip: &str) -> Result<bool, Fault> {
-    if BASE_NAMES.contains(&branch)
-        || SAVED_PREFIXES
-            .iter()
-            .any(|prefix| branch.starts_with(prefix))
-    {
+    if BASE_NAMES.contains(&branch) || saved_branch(branch) {
         return Ok(false);
     }
     let main_head = git
@@ -415,15 +483,38 @@ async fn branch_may_go(git: &Git, primary: &str, branch: &str, tip: &str) -> Res
     if main_head.code == 0 && main_head.text().trim() == branch {
         return Ok(false);
     }
-    if let Some(default) = default_base(git, primary).await? {
-        let short = default.rsplit('/').next().unwrap_or_default();
-        if short == branch || default == format!("refs/heads/{branch}") {
-            return Ok(false);
-        }
+    // The whole name: `release/stable` is the default branch, a branch named `stable` is not.
+    if let Some(default) = default_base(git, primary).await?
+        && default_branch_name(&default) == Some(branch)
+    {
+        return Ok(false);
     }
     Ok(merge_at(git, primary, Some(branch), primary, tip)
         .await?
         .is_some_and(|merge| merge.merged()))
+}
+
+/// Whether a branch other than `branch`, a tag or a remote holds `commit` (in `cwd`'s repository): deleting `branch`
+/// then loses no commit.
+pub(crate) async fn held_elsewhere(
+    git: &Git,
+    cwd: &str,
+    branch: &str,
+    commit: &str,
+) -> Result<bool, Fault> {
+    let exclude = format!("--exclude={branch}");
+    let args = [
+        "rev-list",
+        "-n",
+        "1",
+        commit,
+        "--not",
+        "--remotes",
+        "--tags",
+        &exclude,
+        "--branches",
+    ];
+    Ok(git.text(cwd, &args).await?.trim().is_empty())
 }
 
 /// Removes one workspace; see the module's documentation.
@@ -437,14 +528,21 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
         )));
     }
     if let Some(branch) = &now.branch
-        && SAVED_PREFIXES
-            .iter()
-            .any(|prefix| branch.starts_with(prefix))
+        && saved_branch(branch)
     {
         return Err(keep(format!(
             "{} is on {branch}, which an earlier Momo saved work to",
             now.path
         )));
+    }
+    if let Some(token) = &request.maker_token {
+        let held = std::fs::read_to_string(Path::new(&now.admin).join("momo-provenance")).ok();
+        if held.as_deref().map(str::trim) != Some(token.as_str()) {
+            return Err(keep(format!(
+                "{} is not the worktree its maker made (a new one at the same path)",
+                now.path
+            )));
+        }
     }
     if let Some(dir) = request.saved_dir.clone() {
         let path = now.path.clone();
@@ -455,7 +553,13 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
             )));
         }
     }
-    let keep_branch = !request.delete_branch || now.branch.is_none();
+    // The branch goes only when asked and it may (`branch_may_go`); then the commits only it holds are work the removal
+    // loses, and they are judged with the rest. A branch that stays keeps its commits.
+    let branch_goes = match (request.delete_branch, &now.branch, &now.tip) {
+        (true, Some(branch), Some(tip)) => branch_may_go(git, &now.primary, branch, tip).await?,
+        _ => false,
+    };
+    let keep_branch = !branch_goes;
     let with_ignored = !request.ignored_ok || request.approved.is_some();
     let sealed = seal(git, &now.path, with_ignored).await?;
     let work = work(git, &now, keep_branch).await?;
@@ -558,7 +662,7 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
         )));
     }
     let mut branch_deleted = false;
-    if let (true, Some(branch), Some(tip)) = (request.delete_branch, &now.branch, &now.tip)
+    if let (true, Some(branch), Some(tip)) = (branch_goes, &now.branch, &now.tip)
         && branch_may_go(git, &now.primary, branch, tip).await?
     {
         branch_deleted = crate::git::branches::delete_at(
@@ -578,12 +682,39 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
     })
 }
 
+/// The repository's own git dir (`--git-common-dir`, real), shared by its main checkout and every linked worktree;
+/// none when `cwd` is no checkout.
+async fn common_dir(git: &Git, cwd: &str) -> Result<Option<String>, Fault> {
+    let output = git
+        .raw(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .await?;
+    let text = output.text();
+    let dir = text.trim().to_owned();
+    if output.code != 0 || dir.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(blocking(move || real(&dir)).await?))
+}
+
+/// What a removal judged elsewhere expects to find at the path: the worktree of the repository at `repo`, and, when
+/// named, still on `branch` with HEAD at that branch's tip `tip`.
+pub struct Expected<'a> {
+    pub repo: &'a str,
+    pub on: Option<(&'a str, &'a str)>,
+}
+
 /// A removal with nothing to lose and the branch kept, judged and done in one request (the orphan list, a session's
-/// safe removal, a failed open's discard): `remove_workspace` without an approval, the identity read right before.
-/// None when it was kept (anything it would lose, a saved branch or record, or not a registered linked worktree).
+/// safe removal, a failed open's discard): `remove_workspace` without an approval, the identity read right before and
+/// checked against what the caller judged (`expected`): a path another clone's worktree now takes, or one that moved
+/// to another branch or tip, is not the one judged and stays. None when it was kept (anything it would lose, a saved
+/// branch or record, not a registered linked worktree, or not the one expected).
 pub async fn remove_clean(
     git: &Git,
     path: &str,
+    expected: &Expected<'_>,
     saved_dir: Option<&str>,
 ) -> Result<Option<Removed>, Fault> {
     let expect = match identity(git, path).await {
@@ -591,12 +722,27 @@ pub async fn remove_clean(
         Err(fault) if fault.code == "not_a_worktree" || fault.code == "kept" => return Ok(None),
         Err(fault) => return Err(fault),
     };
+    let (theirs, ours) = (
+        common_dir(git, expected.repo).await?,
+        common_dir(git, &expect.primary).await?,
+    );
+    if theirs.is_none() || theirs != ours {
+        return Ok(None);
+    }
+    if let Some((branch, tip)) = expected.on
+        && (expect.branch.as_deref() != Some(branch)
+            || expect.tip.as_deref() != Some(tip)
+            || expect.head != tip)
+    {
+        return Ok(None);
+    }
     let request = Request {
         expect,
         delete_branch: false,
         ignored_ok: false,
         approved: None,
         saved_dir: saved_dir.map(str::to_owned),
+        maker_token: None,
     };
     match remove_workspace(git, &request).await {
         Ok(removed) => Ok(Some(removed)),
@@ -739,6 +885,7 @@ pub(crate) mod tests {
             ignored_ok: false,
             approved: None,
             saved_dir: None,
+            maker_token: None,
         }
     }
 

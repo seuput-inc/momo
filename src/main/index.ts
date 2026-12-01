@@ -136,7 +136,7 @@ import { poolTabFor, registerDiagnosticBundleIpc } from "./diagnostic-bundle";
 import { currentDiagnosticsReport, type DiagnosticsDeps, registerDiagnosticsIpc } from "./diagnostics";
 import { systemCacheTools } from "./disk/caches";
 import { DiskCare, registerDiskCareIpc } from "./disk/care";
-import { CleanupRunner } from "./disk/cleanup-runner";
+import { CleanupRunner, worktreeProvenance } from "./disk/cleanup-runner";
 import { SavedWorktreeStore, setSavedWorktreeStore } from "./disk/saved-worktrees";
 import { ScratchCare } from "./disk/scratch";
 import { diskFull } from "./disk-full";
@@ -1133,6 +1133,8 @@ const appStartup = app.whenReady().then(async () => {
 			message,
 			details: { level: message === "failed" ? "error" : "info", ...details },
 		});
+	// Who made which worktree, for the cleanup rules that delete by their maker (disk/provenance.rs).
+	const provenanceFile = (): string => join(app.getPath("userData"), "disk-care", "provenance.json");
 	// A scratch folder per tab for the files its agent makes only to do the work, named by the tab's tag
 	// (session-scratch.ts). A launch on a profile of its own (a test, `--user-data-dir`) keeps them in that profile.
 	const sessionScratch = new SessionScratch(
@@ -2379,6 +2381,16 @@ const appStartup = app.whenReady().then(async () => {
 			const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 12);
 			const name = `routine-${slug.replace(/^-+|-+$/g, "").slice(0, 24) || "run"}-${stamp}`;
 			const made = await createWorktree(schedule.cwd, { name, baseCwd: schedule.cwd }, tablessWorktreeBridge);
+			// Written down as this schedule's run's, in the worktree's own git dir: the automation rule goes by that,
+			// never by the path a later worktree may reuse (disk/provenance.rs). A failure leaves it nobody's.
+			await worktreeProvenance(provenanceFile())
+				.made(made.path, "automation-run", schedule.id)
+				.catch((error: unknown) =>
+					diskCareLog("provenance failed", {
+						path: made.path,
+						error: error instanceof Error ? error.message : String(error),
+					}),
+				);
 			return made.path;
 		},
 	});
@@ -2911,10 +2923,9 @@ const appStartup = app.whenReady().then(async () => {
 				automationRuns: lastScheduleRuns
 					.filter(run => run.worktree && run.status !== "running")
 					.map(run => run.worktree as string),
-				// Orca's rule needs the worker to have created the workspace; a closed child's record names only the
-				// folder it worked in, which may be a workspace it shared. Until a child's own worktree is recorded,
-				// no workspace counts as a released worker's.
-				releasedWorkers: [],
+				// Who made which worktree (a routine's run, an agent child, and the child's release), by the token each
+				// left in the worktree's own git dir: a path alone never makes a workspace a run's or a worker's.
+				provenance: provenanceFile(),
 			};
 		},
 		sizes: () => resourceUsage.measuredSizes(),

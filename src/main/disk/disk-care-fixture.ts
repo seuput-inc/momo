@@ -105,6 +105,7 @@ export function diskCareWorld(): DiskCareWorld {
 			await write(dir, "README.md", "hello, edited\n");
 			await write(dir, "notes/todo.md", "next: tests\n");
 			await write(dir, ".env", "API_KEY=edited-in-worktree\n");
+			await write(dir, "node_modules/left-pad/package.json", '{"name":"left-pad"}\n');
 			await write(dir, "node_modules/left-pad/index.js", "module.exports = 1;\n");
 			await write(dir, "out/main/index.js", "built\n");
 			await write(dir, "dist/handmade.html", "<p>my page</p>\n");

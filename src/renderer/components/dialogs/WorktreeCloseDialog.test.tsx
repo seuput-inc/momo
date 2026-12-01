@@ -124,7 +124,7 @@ describe("WorktreeCloseDialog", () => {
 
 			const removals = commandForTab.mock.calls.filter(([, command]) => command.type === "worktree_remove");
 			expect(removals.map(([, command]) => command)).toEqual([
-				{ type: "worktree_remove", path: WORKTREE_PATH, force: dirty },
+				{ type: "worktree_remove", path: WORKTREE_PATH, branch: "omp/gui/fix", force: dirty },
 			]);
 		},
 	);

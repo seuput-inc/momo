@@ -207,7 +207,82 @@ pub struct Dropped {
     reason: String,
 }
 
-/// `dropArtifacts`: each entry measured (a full walk), then removed (`rm -rf` with node's three retries).
+/// How long after a package's own `package.json` (or the install's marker) a file in that package may have been
+/// written and still count as the install's: an extraction writes a package's files within moments of each other.
+const INSTALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+/// What a package manager writes at the top of `node_modules` when an install ends (npm, yarn 1, pnpm, yarn berry).
+const INSTALL_MARKERS: [&str; 4] = [
+    ".package-lock.json",
+    ".yarn-integrity",
+    ".modules.yaml",
+    ".yarn-state.yml",
+];
+
+/// Whether the `node_modules` at `folder` is still what its install wrote, so its lockfile makes it again: every
+/// regular file in a package (a folder holding a `package.json`, nested ones included) is no newer than
+/// `INSTALLED_WITHIN` after that `package.json` or the newest install marker. A file someone patched by hand later, a
+/// file in a top-level folder that is no package (outside the tools' own dot folders and files at the top), or
+/// anything that cannot be read says no: disk care then keeps the whole folder. Links are not followed.
+fn installed_untouched(folder: &Path) -> bool {
+    use std::time::SystemTime;
+    let modified = |path: &Path| -> Option<SystemTime> {
+        std::fs::symlink_metadata(path).ok()?.modified().ok()
+    };
+    let marker = INSTALL_MARKERS
+        .iter()
+        .filter_map(|name| modified(&folder.join(name)))
+        .max();
+    // (folder, the newest time a file in it may carry; none outside any package, whether that is allowed)
+    let mut stack: Vec<(PathBuf, Option<SystemTime>, bool)> = vec![(folder.to_owned(), None, true)];
+    while let Some((dir, inherited, tool_or_top)) = stack.pop() {
+        let own = match std::fs::symlink_metadata(dir.join("package.json")) {
+            Ok(meta) if meta.is_file() => match meta.modified() {
+                Ok(at) => Some(at),
+                Err(_) => return false,
+            },
+            Ok(_) => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return false,
+        };
+        let limit = match own {
+            Some(at) => Some(marker.map_or(at, |marker| marker.max(at)) + INSTALLED_WITHIN),
+            None => inherited,
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        let top = dir == folder;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                return false;
+            };
+            let dot = entry.file_name().to_string_lossy().starts_with('.');
+            if meta.is_dir() {
+                // A tool's own folder at the top (`.bin`, `.cache`) holds no package of its own work; pnpm's
+                // `.pnpm` holds packages, which their `package.json` makes count.
+                stack.push((entry.path(), limit, if top { dot } else { tool_or_top }));
+            } else if meta.is_file() {
+                match limit {
+                    Some(limit) => {
+                        if meta.modified().map_or(true, |at| at > limit) {
+                            return false;
+                        }
+                    }
+                    None if top || tool_or_top => {}
+                    None => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+/// `dropArtifacts`: each entry measured (a full walk), then removed (`rm -rf` with node's three retries). A lockfile's
+/// `node_modules` someone changed after its install stays (`installed_untouched`): the lockfile would not make that
+/// change again.
 pub fn drop_entries(
     worktree: &str,
     entries: Vec<Droppable>,
@@ -217,6 +292,10 @@ pub fn drop_entries(
     let mut dropped = Vec::new();
     for entry in entries {
         let target = under(worktree, entry.path.trim_end_matches('/'));
+        if entry.reason == "lockfile-dependencies" && !installed_untouched(Path::new(&target)) {
+            eprintln!("[disk-care] kept {}: changed after its install", entry.path);
+            continue;
+        }
         let bytes = sizes::measure(&target, None, 0.0, scope)?.bytes;
         remove(&target, true, scope)?;
         dropped.push(Dropped {

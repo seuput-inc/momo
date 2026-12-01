@@ -27,6 +27,8 @@
 //! program without a window, so one that shows is a start that missed that, a tool's own doing, or not Momo's.
 
 mod accounting;
+#[cfg(target_os = "macos")]
+mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
 mod pressure_record;
@@ -119,6 +121,13 @@ pub(crate) struct Listener {
 
 /// The variable a session's tag is in (`SESSION_TAG_ENV`, `src/main/omp-launch.ts`).
 pub(crate) const SESSION_TAG_ENV: &str = "OMP_GUI_SESSION_TAG";
+
+/// The core started a tab's omp `pid` with `tag`, leading a process group of its own: what it starts in that group
+/// stays the session's on macOS, which hides the environment of Apple's own programs (`hidden.rs`).
+#[cfg(target_os = "macos")]
+pub(crate) fn started_session_omp(pid: u32, tag: &str) {
+    hidden::started_leader(SESSION_TAG_ENV, pid, tag);
+}
 /// Stock's shared workers (`STOCK_WORKER_ARG`, `src/main/session-processes.ts`): theirs, never a session's server.
 pub(crate) const STOCK_WORKER_ARG: &str = "__omp_worker_";
 
@@ -151,9 +160,14 @@ struct Row {
     started_ms: Option<u64>,
     /// Its executable's file name.
     name: String,
-    /// The asked variable's value in its environment, when that could be read and holds one.
+    /// The asked variable's value in its environment, when that could be read and holds one; on macOS, for a process
+    /// whose environment the system hides, the tag of the session it was found to belong to (`hidden.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     tag: Option<String>,
+    /// The tag was not read but found (`hidden.rs`): the process is that tag's only while its id names a process that
+    /// started at this time (ms, to the microsecond the kernel keeps).
+    #[serde(skip)]
+    pinned_start: Option<u64>,
     /// Its command line's arguments, read only where `keepArg` is checked. Never answered: they can hold secrets.
     #[serde(skip)]
     args: Vec<String>,
@@ -903,6 +917,9 @@ struct Target {
     /// Its tag when scanned: Unix signals the pid only while it still carries it.
     #[cfg(unix)]
     tag: String,
+    /// The tag was found, not read (`Row::pinned_start`): signalled only while the pid names a process with that start.
+    #[cfg(unix)]
+    pinned_start: Option<u64>,
     /// The handle its environment was read through: Windows ends it through that.
     #[cfg(windows)]
     process: crate::sys::Process,
@@ -916,6 +933,8 @@ impl Target {
             bytes: row.bytes,
             #[cfg(unix)]
             tag: row.tag?,
+            #[cfg(unix)]
+            pinned_start: row.pinned_start,
             #[cfg(windows)]
             process: row.process?,
         })
@@ -998,9 +1017,13 @@ impl Ender {
     }
 
     /// Whether the target's pid still carries its tag, read again at the point of risk: a pid that exited, became a
-    /// zombie or now names another process does not, and is never signalled.
+    /// zombie or now names another process does not, and is never signalled. One whose tag was found, not read
+    /// (macOS hides its environment), counts while the pid names a process with the very start it was found with.
     fn running(&mut self, target: &Target) -> bool {
-        self.reader.tag(target.pid, &self.env).as_deref() == Some(target.tag.as_str())
+        match target.pinned_start {
+            Some(started) => crate::sys::started_ms(target.pid) == Some(started),
+            None => self.reader.tag(target.pid, &self.env).as_deref() == Some(target.tag.as_str()),
+        }
     }
 
     /// SIGTERM to every target still running; the indices of those that got it.
@@ -1076,8 +1099,23 @@ async fn scan(
     blocking(move || {
         let mut reader = Reader::default();
         let mut rows = parse_ps(&text, now_ms);
+        #[cfg(target_os = "macos")]
+        {
+            let mut hidden = Vec::new();
+            for (at, row) in rows.iter_mut().enumerate() {
+                let (tag, unseen) = reader.tag_or_hidden(row.pid, &env);
+                row.tag = tag;
+                if unseen {
+                    hidden.push(at);
+                }
+            }
+            hidden::attribute(&mut rows, &hidden, &env);
+        }
         for row in &mut rows {
-            row.tag = reader.tag(row.pid, &env);
+            #[cfg(not(target_os = "macos"))]
+            {
+                row.tag = reader.tag(row.pid, &env);
+            }
             if row.tag.as_ref().is_some_and(|tag| args_of.contains(tag)) {
                 row.args = reader.arguments(row.pid);
                 if detail {
@@ -1195,6 +1233,18 @@ impl Reader {
 
     fn tag(&mut self, pid: u32, env: &str) -> Option<String> {
         tag_in(self.procargs(pid)?.environment, env)
+    }
+
+    /// `tag`, and whether the system hides the process's environment: its arguments read but no environment at all
+    /// (macOS 27 for Apple's own programs).
+    fn tag_or_hidden(&mut self, pid: u32, env: &str) -> (Option<String>, bool) {
+        let Some(procargs) = self.procargs(pid) else {
+            return (None, false);
+        };
+        if procargs.environment.is_empty() {
+            return (None, true);
+        }
+        (tag_in(procargs.environment, env), false)
     }
 
     pub(crate) fn arguments(&mut self, pid: u32) -> Vec<String> {

@@ -75,13 +75,15 @@ export function savedWorktreeStore(): SavedWorktreeStore {
 
 /**
  * The `prepare` of every removal by the orphan list and a failed open's discard (`removeOrphanWorktree`,
- * `discardNewWorktree`): keeps one a known process works in or with a half-done git operation, and runs the
- * repository's archive hook (`archiveHookRefusal`; a failure keeps it). It saves nothing: ignored files no other copy
- * holds keep the worktree in the core (`removal_risk`).
+ * `discardNewWorktree`): keeps one a process works in, one where which processes work in folders cannot be read
+ * (`folders` null: Windows, a failed read), or with a half-done git operation, and runs the repository's archive hook
+ * (`archiveHookRefusal`; a failure keeps it). It saves nothing: ignored files no other copy holds keep the worktree in
+ * the core's one removal.
  */
 export function guardBeforeRemove(folders: readonly string[] | null): BeforeRemove {
 	return async worktree => {
-		if (folders !== null && processInside(worktree.path, folders)) throw new KeepWorktree("a process works in it");
+		if (folders === null) throw new KeepWorktree("which programs work in it cannot be read here");
+		if (processInside(worktree.path, folders)) throw new KeepWorktree("a process works in it");
 		const operation = await inProgressOperation(worktree.path);
 		if (operation) throw new KeepWorktree(`a git operation is half done (${operation})`);
 		const hookRefusal = await archiveHookRefusal(worktree.repo, worktree.path);
@@ -107,8 +109,9 @@ export interface DiscardDeps {
 /**
  * A failed open's unused worktree and branch (`discardNewWorktree`), removed under the removal claim every removal
  * takes (`withRemovalClaim`: no session of this computer may have it open, and none starts there meanwhile), once the
- * closed tab's omp has exited (`omp-exits.ts`, the signal that holds on every platform) and, where process folders
- * can be read, no other process works in it; either still there after a few seconds keeps it. Nothing is saved first.
+ * closed tab's omp has exited (`omp-exits.ts`, the signal that holds on every platform) and no other process works in
+ * it; either still there after a few seconds keeps it, and so does a computer that cannot read which processes work in
+ * folders (Windows): it stays for the person to delete from Resources › Storage. Nothing is saved first.
  */
 export function discardOpenedWorktree(worktree: WorktreeRef, deps: DiscardDeps): Promise<WorktreeRemoval> {
 	const processes = deps.processes ?? processWorkingFolders;
@@ -130,7 +133,8 @@ export function discardOpenedWorktree(worktree: WorktreeRef, deps: DiscardDeps):
 			waited += DISCARD_EXIT_POLL_MS;
 			folders = await processes();
 		}
-		if (folders !== null && processInside(worktree.path, folders)) return null;
+		// Unknown is not none: a computer that cannot tell which programs work in the folder keeps it (re-review B8).
+		if (folders === null || processInside(worktree.path, folders)) return null;
 		return discardNewWorktree(worktree, guardBeforeRemove(folders));
 	});
 }

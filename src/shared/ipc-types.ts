@@ -2577,6 +2577,8 @@ export interface RemovalMark {
 	path: string;
 	size?: number;
 	modifiedMs?: number;
+	/** A folder git lists as one entry (a repository cloned inside): every file under it, hashed (`folder_digest`). */
+	digest?: string;
 }
 
 /** The work a removal would lose, read now (`disk/removal.rs` `Work`). */
@@ -2637,6 +2639,8 @@ export type ResourcesAction =
 			approved?: CleanupBlocker[];
 			/** Exactly the work the second confirm listed: the removal goes only while that is all there is. */
 			approvedWork?: RemovalWork;
+			/** Who the workspace was when that work was read: one that changed since (another branch) is kept. */
+			approvedIdentity?: RemovalIdentity;
 	  }
 	| { kind: "sleep"; path: string }
 	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
@@ -2658,6 +2662,8 @@ export type ResourcesActionResult =
 			needsApproval?: CleanupBlocker[];
 			/** The exact work the second confirm lists and approves (files, commits). */
 			work?: RemovalWork;
+			/** Who the workspace was when `work` was read: the second confirm sends it back. */
+			identity?: RemovalIdentity;
 			/** The branch stays when it goes (so its commits are kept). */
 			branchKept?: boolean;
 	  }

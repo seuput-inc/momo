@@ -31,6 +31,7 @@ import {
 } from "../../shared/auto-cleanup";
 import type { SpaceTarget } from "../../shared/disk-care";
 import type { CleanupCandidate, RemovalIdentity } from "../../shared/ipc-types";
+import { coreGit, coreHeld } from "../local/git/exec";
 import type { RemovalRequest, RemovedWorkspace } from "./care";
 import { KeepWorktree } from "./saved-worktrees";
 
@@ -60,6 +61,8 @@ export interface PlanRow extends CleanupCandidate {
 	identity?: RemovalIdentity;
 	/** Its rules say `keepWhen: uncommitted`. */
 	ignoredOk: boolean;
+	/** The token its maker left in its git dir (`disk/provenance.rs`): the removal goes only while it is still there. */
+	makerToken?: string;
 }
 
 export interface Plan {
@@ -81,10 +84,14 @@ export interface CleanupState {
 export interface CleanupRuleFacts {
 	/** Latest session activity per folder (epoch ms). */
 	activity: Record<string, number>;
-	/** Worktrees a routine's run made, of runs that ended. */
+	/** Worktrees a routine's run ran in, of runs that ended. */
 	automationRuns: string[];
-	/** Worktrees of agent children that were closed. */
-	releasedWorkers: string[];
+	/**
+	 * `<userData>/disk-care/provenance.json`: who made which worktree (a routine's run, an agent child) and when a
+	 * child's tab was released (`disk/provenance.rs`). A workspace counts as a run's or a released worker's only by the
+	 * token its maker left in its own git dir, never by its path; absent, it is nobody's.
+	 */
+	provenance?: string;
 }
 
 export interface CleanupRunnerDeps {
@@ -113,6 +120,29 @@ export interface CleanupRunnerDeps {
 	/** Runs by themselves (a packaged app outside tests); Run rules now works either way. */
 	automatic: boolean;
 	now?: () => number;
+}
+
+/** Who makes a worktree the rules can delete by its maker (`disk/provenance.rs`). */
+export type WorktreeMaker = "automation-run" | "orchestration-worker";
+
+/**
+ * The ledger of who made which worktree (`<userData>/disk-care/provenance.json`, `disk/provenance.rs`): `made` writes
+ * the maker's token into the worktree's own git dir and the ledger right after the maker made it; `released` marks
+ * an agent child's worktrees once its tab was released. A failure only leaves a worktree unclaimed: the rules then
+ * never delete it as a run's or a worker's.
+ */
+export function worktreeProvenance(file: string): {
+	made(path: string, kind: WorktreeMaker, owner: string): Promise<void>;
+	released(owner: string): Promise<void>;
+} {
+	return {
+		made: async (path, kind, owner) => {
+			await coreGit("disk.provenanceMark", { file, path, kind, owner }, 1, 30_000);
+		},
+		released: async owner => {
+			await coreHeld("disk.provenanceRelease", { file, kind: "orchestration-worker", owner }, 30_000);
+		},
+	};
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -347,6 +377,7 @@ export class CleanupRunner {
 					expect: identity,
 					deleteBranch: row.deleteBranch,
 					ignoredOk: row.ignoredOk,
+					...(row.makerToken ? { makerToken: row.makerToken } : {}),
 					...(this.#deps.savedDir ? { savedDir: this.#deps.savedDir() } : {}),
 				},
 				blocked,

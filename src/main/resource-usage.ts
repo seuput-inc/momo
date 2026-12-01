@@ -89,6 +89,8 @@ export interface CleanupFacts {
 	open: string[];
 	recent: string[];
 	pinned: string[];
+	/** The session list was read; false: pins and recent use are unknown (`sessions-unknown`). */
+	sessionsKnown?: boolean;
 }
 
 export interface ResourceUsageDeps {
@@ -370,11 +372,19 @@ export class ResourceUsageService {
 		const merged = candidate.reasons.includes("merged");
 		const { identity, work } = await this.#deps.removalWork(candidate.path, !merged);
 		const risky = candidate.blockers.filter(blocker => NEEDS_FORCE_APPROVAL.has(blocker));
-		const hasWork = work.dirty.length > 0 || work.ignored.length > 0 || work.commits.length > 0;
+		// A merged branch's own commits are in the default branch by content: the one removal proves that itself.
+		const hasWork = work.dirty.length > 0 || work.ignored.length > 0 || (!merged && work.commits.length > 0);
 		const approvedBlockers = new Set(action.approved ?? []);
 		const approvedWork = action.approvedWork;
+		// The second confirm approves the workspace the first one read: one that is someone else now (another branch,
+		// another checkout at the path) asks again with what is there now (re-review B4).
+		const approvedIdentity = action.approvedIdentity;
+		const same = approvedIdentity !== undefined && JSON.stringify(approvedIdentity) === JSON.stringify(identity);
 		const asked =
-			approvedWork !== undefined && risky.every(blocker => approvedBlockers.has(blocker)) && work.ignoredComplete;
+			approvedWork !== undefined &&
+			same &&
+			risky.every(blocker => approvedBlockers.has(blocker)) &&
+			work.ignoredComplete;
 		if ((risky.length > 0 || hasWork || !work.ignoredComplete) && !asked) {
 			return {
 				kind: "kept",
@@ -382,6 +392,7 @@ export class ResourceUsageService {
 				blockers: risky,
 				needsApproval: risky,
 				work,
+				identity,
 				branchKept: !merged || !candidate.branch,
 			};
 		}
@@ -396,7 +407,8 @@ export class ResourceUsageService {
 		try {
 			const removed = await this.#deps.removeWorkspace(
 				{
-					expect: identity,
+					// What the person approved, never what is there by now: the core refuses anything else.
+					expect: asked && approvedIdentity ? approvedIdentity : identity,
 					deleteBranch: merged,
 					...(asked && approvedWork
 						? {

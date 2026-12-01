@@ -43,4 +43,6 @@ export const NEEDS_FORCE_APPROVAL: ReadonlySet<CleanupBlocker> = new Set<Cleanup
 	"ignored-files",
 	// Which programs work in it cannot be read here (Windows): the person confirms that, by name.
 	"process-unknown",
+	// The session list could not be read, so whether a session used it lately is unknown: confirmed by name too.
+	"sessions-unknown",
 ]);

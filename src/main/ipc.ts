@@ -190,6 +190,7 @@ import { defaultWorkspace } from "./default-workspace";
 import { deletedSessions } from "./deleted-sessions";
 import { deliverOnce } from "./delivery-ledger";
 import { DesktopSlotHost } from "./desktop-slot-host";
+import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
 import { openInExternalEditor } from "./editor";
 import { getMainLanguage, mainT } from "./i18n";
@@ -2160,6 +2161,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	// Momo control tools (src/main/agent-control): the same pool, dispatcher, spawn path and notifications the GUI uses.
 	const agentControl: AgentControlRuntime = new AgentControlRuntime({
 		fileEdits: fileEditReports,
+		workerWorktrees: (() => {
+			const ledger = worktreeProvenance(path.join(app.getPath("userData"), "disk-care", "provenance.json"));
+			return {
+				made: (worktreePath: string, owner: string) => ledger.made(worktreePath, "orchestration-worker", owner),
+				released: (owner: string) => ledger.released(owner),
+			};
+		})(),
 		releaseTab: async (win, tabId, unlessDirty, expectedTurn, stillUnsaved) => {
 			const released = await closeWindowTab(
 				tabRelease,

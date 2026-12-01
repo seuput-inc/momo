@@ -145,7 +145,7 @@ function runner(
 			sessionsKnown: true,
 			...context(),
 		}),
-		facts: async () => ({ activity: {}, automationRuns: [], releasedWorkers: [] }),
+		facts: async () => ({ activity: {}, automationRuns: [] }),
 		sizes: () => new Map(),
 		remove: (request, blocked) => care.removeWorkspace(request, blocked),
 		knownProjects: async () => [],
@@ -367,8 +367,9 @@ describe("automatic cleanup runner", () => {
 			const ledger = path.join(w.userData, "disk-care", "provenance.json");
 			const mark = (dir: string, kind: string, owner: string) =>
 				coreGit("disk.provenanceMark", { file: ledger, path: dir, kind, owner }, 1, 30_000);
-			const routine = await w.worktree("routine");
-			const worker = await w.worktree("worker");
+			// Their work landed two days ago; only the makers' rules are on.
+			const routine = (await mergedWorktree("routine")).path;
+			const worker = (await mergedWorktree("worker")).path;
 			const reused = await w.worktree("reused");
 			await mark(routine, "automation-run", "schedule-1");
 			await mark(worker, "orchestration-worker", "tab-1");
@@ -381,6 +382,7 @@ describe("automatic cleanup runner", () => {
 			// The second run's worktree went; a person made one of their own at the same path.
 			gitSync(w.repo, "worktree", "remove", reused);
 			gitSync(w.repo, "worktree", "add", "-q", "-b", "personal", reused, "main");
+			// Made two days ago: the maker's token was written then too.
 			for (const dir of [routine, worker, reused]) await age(dir, Date.now() - 2 * DAY_MS);
 			const { instance } = runner(
 				[
@@ -395,6 +397,7 @@ describe("automatic cleanup runner", () => {
 			expect(rowOf(run, routine)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "automation-run" });
 			expect(rowOf(run, worker)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "orchestration-worker" });
 			expect(rowOf(run, reused)?.outcome).not.toBe("removed");
+			expect(rowOf(run, reused)?.reason).not.toBe("automation-run");
 			expect(await exists(path.join(reused, "package.json"))).toBe(true);
 			expect(gitSync(w.repo, "branch", "--list", "personal")).toContain("personal");
 		},
@@ -420,7 +423,7 @@ describe("automatic cleanup schedule", () => {
 			held: held as unknown as CleanupRunnerDeps["held"],
 			targets: async () => [],
 			context: async () => ({}),
-			facts: async () => ({ activity: {}, automationRuns: [], releasedWorkers: [] }),
+			facts: async () => ({ activity: {}, automationRuns: [] }),
 			sizes: () => new Map(),
 			remove: async () => {
 				throw new Error("nothing to remove");
@@ -480,7 +483,7 @@ describe("automatic cleanup schedule", () => {
 			})) as unknown as CleanupRunnerDeps["held"],
 			targets: async () => [],
 			context: async () => ({}),
-			facts: async () => ({ activity: {}, automationRuns: [], releasedWorkers: [] }),
+			facts: async () => ({ activity: {}, automationRuns: [] }),
 			sizes: () => new Map(),
 			remove: async () => {
 				throw new Error("never");

@@ -14,6 +14,7 @@ import type {
 	CleanupBlocker,
 	CleanupCandidate,
 	CleanupScan,
+	RemovalIdentity,
 	RemovalWork,
 	SpaceWorktree,
 } from "../../../shared/ipc-types";
@@ -31,19 +32,16 @@ export function blockerList(t: Translate, candidate: { blockers: readonly Cleanu
 	return candidate.blockers.map(blocker => t(`resources.blocker.${blocker}`)).join(", ");
 }
 
-/** Up to this many names of each kind are shown; the count is always the whole. */
-const NAMED = 8;
-
-function named(list: readonly string[], t: Translate): string {
-	const shown = list.slice(0, NAMED).join(", ");
-	return list.length > NAMED
-		? t("resources.cleanup.force.andMore", { names: shown, count: list.length - NAMED })
-		: shown;
+/** One kind of work a forced delete loses, and every name or commit of it the approval covers. */
+interface WorkLine {
+	line: string;
+	items?: string[];
 }
 
 /**
  * The work a forced delete loses, read by the core right now (`disk.removalWork`): every changed and every ignored
- * file counted in full (names up to `NAMED`), the commits nothing else holds, and whether the branch keeps them.
+ * file and every commit nothing else holds, each listed in full (re-review B7: what Delete anyway approves is all there
+ * to read), and whether the branch keeps the commits.
  */
 function workLines(
 	t: Translate,
@@ -51,38 +49,38 @@ function workLines(
 	needs: readonly CleanupBlocker[],
 	branch: string | undefined,
 	branchKept: boolean,
-): string[] {
-	const lines: string[] = [];
+): WorkLine[] {
+	const lines: WorkLine[] = [];
 	if (work.dirty.length > 0)
-		lines.push(
-			t("resources.cleanup.force.dirty", {
-				count: work.dirty.length,
-				names: named(
-					work.dirty.map(mark => mark.path),
-					t,
-				),
-			}),
-		);
+		lines.push({
+			line: t("resources.cleanup.force.dirty", { count: work.dirty.length }),
+			items: work.dirty.map(mark => mark.path),
+		});
 	if (work.ignored.length > 0)
-		lines.push(
-			t("resources.cleanup.force.ignored", {
-				count: work.ignored.length,
-				names: named(
-					work.ignored.map(mark => mark.path),
-					t,
-				),
-			}),
-		);
+		lines.push({
+			line: t("resources.cleanup.force.ignored", { count: work.ignored.length }),
+			items: work.ignored.map(mark => mark.path),
+		});
 	if (work.commits.length > 0)
-		lines.push(
-			branchKept && branch
-				? t("resources.cleanup.force.commitsKept", { count: work.commits.length, branch })
-				: t("resources.cleanup.force.commitsLost", { count: work.commits.length }),
-		);
+		lines.push({
+			line:
+				branchKept && branch
+					? t("resources.cleanup.force.commitsKept", { count: work.commits.length, branch })
+					: t("resources.cleanup.force.commitsLost", { count: work.commits.length }),
+			items: work.commits.map(commit => commit.slice(0, 12)),
+		});
 	for (const blocker of needs)
 		if (blocker !== "dirty-files" && blocker !== "ignored-files" && blocker !== "unpushed-commits")
-			lines.push(t(`resources.blocker.${blocker}`));
+			lines.push({ line: t(`resources.blocker.${blocker}`) });
 	return lines;
+}
+
+/** Approval of the second confirm: exactly the work the core read and who the workspace was then. */
+interface Approval {
+	work: RemovalWork;
+	needs: CleanupBlocker[];
+	branchKept: boolean;
+	identity?: RemovalIdentity;
 }
 
 const hardOf = (candidate: CleanupCandidate) => candidate.blockers.filter(b => BLOCKS_MANUAL_REMOVAL.has(b));
@@ -96,7 +94,7 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 		candidate: CleanupCandidate;
 		step: "first" | "force";
 		/** The second confirm: exactly what the core read, which Delete anyway approves and nothing else. */
-		approval?: { work: RemovalWork; needs: CleanupBlocker[]; branchKept: boolean };
+		approval?: Approval;
 	} | null>(null);
 	const [busy, setBusy] = useState(false);
 	useConfirming(confirm !== null);
@@ -108,16 +106,19 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 	};
 	const sizeOf = (path: string) => sizes.find(row => row.path === path)?.sizeBytes;
 	const nameOf = (candidate: CleanupCandidate) => basename(candidate.path) || candidate.path;
-	const remove = async (
-		candidate: CleanupCandidate,
-		approval?: { work: RemovalWork; needs: CleanupBlocker[]; branchKept: boolean },
-	) => {
+	const remove = async (candidate: CleanupCandidate, approval?: Approval) => {
 		setBusy(true);
 		const result = await window.omp.sessions
 			.act({
 				kind: "remove",
 				path: candidate.path,
-				...(approval ? { approved: approval.needs, approvedWork: approval.work } : {}),
+				...(approval
+					? {
+							approved: approval.needs,
+							approvedWork: approval.work,
+							...(approval.identity ? { approvedIdentity: approval.identity } : {}),
+						}
+					: {}),
 				...windowFacts(),
 			})
 			.catch((error: unknown) => ({ kind: "failed" as const, message: String(error) }));
@@ -127,7 +128,12 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 			setConfirm({
 				candidate,
 				step: "force",
-				approval: { work: result.work, needs: result.needsApproval ?? [], branchKept: result.branchKept ?? true },
+				approval: {
+					work: result.work,
+					needs: result.needsApproval ?? [],
+					branchKept: result.branchKept ?? true,
+					...(result.identity ? { identity: result.identity } : {}),
+				},
 			});
 			return;
 		}
@@ -264,9 +270,18 @@ export function CleanupSection({ sizes }: { sizes: readonly SpaceWorktree[] }) {
 								{approval && (
 									<ul className="flex list-disc flex-col gap-0.5 pl-4">
 										{workLines(t, approval.work, approval.needs, target.branch, approval.branchKept).map(
-											line => (
+											({ line, items }) => (
 												<li className="break-words" key={line}>
 													{line}
+													{items && (
+														<ul className="mt-0.5 max-h-28 overflow-y-auto font-mono text-sc-xs break-all text-(--sc-text-muted) select-text">
+															{items.map(item => (
+																<li data-resources-approved-item key={item}>
+																	{item}
+																</li>
+															))}
+														</ul>
+													)}
 												</li>
 											),
 										)}

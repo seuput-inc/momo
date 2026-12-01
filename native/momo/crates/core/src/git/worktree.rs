@@ -723,10 +723,14 @@ async fn published(git: &Git, cwd: &str, local: &str, name: &str) -> Result<bool
     Ok(!js_trim(&tracking).is_empty())
 }
 
+/// A tab close's checked removal: the target, who it is now and what removing it would lose (`disk::removal::work`),
+/// which `remove` goes by.
 #[derive(Serialize)]
 pub struct Removal {
     primary: String,
     path: String,
+    expect: crate::disk::removal::Identity,
+    work: crate::disk::removal::Work,
 }
 
 /// Both paths must resolve; a symlink in the root may not authorize removal of another checkout.
@@ -883,8 +887,10 @@ pub(crate) async fn registered_linked(git: &Git, path: &str) -> Result<(String, 
     Ok((primary, own))
 }
 
-/// git's own test before it refuses an unforced removal: a submodule repository under the checkout's git dir, or a
-/// gitlink checked out with its own `.git`. An index git cannot list whole counts as holding one.
+/// Whether the checkout holds a submodule: a submodule repository under its git dir, or any gitlink (`160000`) in its
+/// index, checked out or not. An uninitialized one is a commit only the submodule's own repository may hold, which this
+/// checkout cannot vouch for; the one removal keeps both kinds, by hand too. An index git cannot list whole counts as
+/// holding one.
 pub(crate) async fn holds_submodules(git: &Git, path: &str) -> Result<bool, Fault> {
     let admin = git.text(path, &["rev-parse", "--absolute-git-dir"]).await?;
     let modules = PathBuf::from(js_trim(&admin)).join("modules");
@@ -894,55 +900,131 @@ pub(crate) async fn holds_submodules(git: &Git, path: &str) -> Result<bool, Faul
     if index.code != 0 || index.truncated {
         return Ok(true);
     }
-    let listed = index.text();
-    let gitlinks: Vec<PathBuf> = listed
+    if index
+        .text()
         .split_terminator('\0')
-        .filter_map(|entry| entry.strip_prefix("160000 "))
-        .filter_map(|rest| rest.split_once('\t'))
-        .map(|(_, file)| Path::new(path).join(file).join(".git"))
-        .collect();
-    blocking(move || {
-        std::fs::symlink_metadata(&modules).is_ok()
-            || gitlinks
-                .iter()
-                .any(|dot_git| std::fs::symlink_metadata(dot_git).is_ok())
-    })
-    .await
+        .any(|entry| entry.starts_with("160000 "))
+    {
+        return Ok(true);
+    }
+    blocking(move || std::fs::symlink_metadata(&modules).is_ok()).await
 }
 
-/// The checked target and its repository lock: a linked checkout under `root`, clean unless forced.
-pub async fn removal(git: &Git, path: &str, root: &str, force: bool) -> Result<Removal, Fault> {
+/// What of `work` a tab close may never remove, in one clause: what keeps it however the person confirms (the one
+/// removal's absolute refusals, and ignored files, which the close dialog does not list: Resources › Storage does).
+fn never_by_close(work: &crate::disk::removal::Work) -> Option<String> {
+    if work.submodules {
+        return Some("it holds submodules, whose own work goes with it".into());
+    }
+    if let Some(operation) = &work.operation {
+        return Some(format!("a git {operation} is half done in it"));
+    }
+    if work.locked {
+        return Some("git lists it as locked".into());
+    }
+    if !work.ignored.is_empty() || !work.ignored_complete {
+        let named: Vec<&str> = work
+            .ignored
+            .iter()
+            .take(3)
+            .map(|mark| mark.path.as_str())
+            .collect();
+        return Some(if work.ignored.is_empty() {
+            "some files git ignores could not be checked for a copy".into()
+        } else {
+            format!(
+                "{} local file(s) git ignores exist nowhere else ({}); Resources › Storage lists them all",
+                work.ignored.len(),
+                named.join(", ")
+            )
+        });
+    }
+    None
+}
+
+/// The checked target of a tab close: a registered linked checkout under `root`, still on `branch` (the tab's) when
+/// one is named, and not on a branch an earlier Momo saved work to; who it is now and what removing it would lose.
+/// Unforced, anything it would lose refuses it (`worktree_dirty`, for the close dialog's second choice). Forced, only
+/// its uncommitted changes and commits of its own may go (`remove` approves exactly those, read here); ignored files
+/// no other copy holds, submodules, a half-done operation or a lock refuse it either way.
+pub async fn removal(
+    git: &Git,
+    path: &str,
+    root: &str,
+    force: bool,
+    branch: Option<&str>,
+) -> Result<Removal, Fault> {
     let target = removable_path(root, path).await.ok_or_else(|| {
         let name = if path.is_empty() { "(no path)" } else { path };
         refuse("worktree_outside_root", format!("Refusing to remove {name}: only registered linked worktrees under {root} can be removed (check worktree.base)."))
     })?;
     let path = target.as_str();
     let (primary, _) = registered_linked(git, path).await?;
+    let expect = crate::disk::removal::identity(git, path).await?;
+    if let Some(branch) = branch
+        && expect.branch.as_deref() != Some(branch)
+    {
+        return Err(refuse(
+            "worktree_remove_failed",
+            format!(
+                "The worktree was kept: {path} is no longer on {branch} ({}).",
+                expect.branch.as_deref().unwrap_or("detached")
+            ),
+        ));
+    }
+    if expect
+        .branch
+        .as_deref()
+        .is_some_and(crate::disk::saved_branch)
+    {
+        return Err(refuse(
+            "worktree_remove_failed",
+            "The worktree was kept: it is on a branch an earlier Momo saved work to.",
+        ));
+    }
+    let work = crate::disk::removal::work(git, &expect, true).await?;
+    if let Some(never) = never_by_close(&work) {
+        return Err(refuse(
+            if force {
+                "worktree_remove_failed"
+            } else {
+                "worktree_dirty"
+            },
+            format!("Removing this worktree would lose work: {never}."),
+        ));
+    }
     if !force {
-        let parse::Summary {
-            staged,
-            unstaged,
-            untracked,
-            ..
-        } = read::status(git, path).await?.summary;
-        if staged > 0 || unstaged > 0 || untracked > 0 {
+        if !work.dirty.is_empty() {
+            let named: Vec<&str> = work
+                .dirty
+                .iter()
+                .take(5)
+                .map(|mark| mark.path.as_str())
+                .collect();
             return Err(refuse(
                 "worktree_dirty",
                 format!(
-                    "Worktree has uncommitted changes: {staged} staged, {unstaged} unstaged, {untracked} untracked."
+                    "Worktree has {} uncommitted or untracked file(s) ({}).",
+                    work.dirty.len(),
+                    named.join(", ")
                 ),
             ));
         }
-        if let Some(risk) = removal_risk(git, path, &primary).await? {
+        if !work.commits.is_empty() {
             return Err(refuse(
                 "worktree_dirty",
-                format!("Removing this worktree would lose work: {risk}."),
+                format!(
+                    "Removing this worktree would lose work: {} commit(s) no branch, tag or remote holds.",
+                    work.commits.len()
+                ),
             ));
         }
     }
     Ok(Removal {
         primary,
         path: target,
+        expect,
+        work,
     })
 }
 
@@ -1047,45 +1129,57 @@ fn remove_when_free(folder: &Path, held_ms: u64) -> bool {
     }
 }
 
-/// `worktree remove --force` with its own timeout, which a person sees refused with git's reason.
-async fn remove_worktree(
-    git: &Git,
-    primary: &str,
-    target: &str,
-    timeout_ms: u64,
-) -> Result<Output, Fault> {
-    let opts = Opts {
-        timeout_ms: Some(timeout_ms),
-        ..Opts::default()
-    };
-    git_remove(git, primary, &["--force"], target, opts).await
-}
-
 #[derive(Serialize)]
 pub struct Removed {
     removed: bool,
 }
 
-/// The removal `removal` cleared: the checkout goes, its branch stays, git's list is pruned.
+/// The work a confirm may approve: uncommitted changes and commits of its own, never an ignored file.
+fn approval_of(work: &crate::disk::removal::Work) -> crate::disk::removal::Approval {
+    crate::disk::removal::Approval {
+        dirty: work.dirty.clone(),
+        ignored: Vec::new(),
+        commits: work.commits.clone(),
+    }
+}
+
+/// One removal through the one strict removal (`disk::removal::remove_workspace`): the worktree still `expect`, its
+/// branch kept, and with `approved` exactly that work and nothing that appeared since. A refusal keeps it and says why.
+async fn remove_strictly(
+    git: &Git,
+    path: &str,
+    expect: crate::disk::removal::Identity,
+    approved: Option<crate::disk::removal::Approval>,
+) -> Result<(), Fault> {
+    let request = crate::disk::removal::Request {
+        expect,
+        delete_branch: false,
+        ignored_ok: false,
+        approved,
+        saved_dir: None,
+        maker_token: None,
+    };
+    match crate::disk::removal::remove_workspace(git, &request).await {
+        Ok(_) => Ok(()),
+        Err(fault) if fault.code == "cancelled" => Err(fault),
+        Err(fault) => Err(refuse(
+            "worktree_remove_failed",
+            format!("The worktree {path} was kept: {}", fault.message),
+        )),
+    }
+}
+
+/// The removal `removal` cleared, by the one strict removal: the checkout goes only while it is still `expect`, with
+/// `force` exactly the uncommitted changes and own commits `removal` read (`work`); its branch stays; git's list is
+/// pruned.
 pub async fn remove(
     git: &Git,
     primary: &str,
     path: &str,
-    timeout_ms: u64,
+    expect: crate::disk::removal::Identity,
+    work: Option<&crate::disk::removal::Work>,
 ) -> Result<Removed, Fault> {
-    let removed = remove_worktree(git, primary, path, timeout_ms).await?;
-    if removed.code != 0 {
-        let reason = js_trim(&removed.stderr);
-        let reason = if reason.is_empty() {
-            String::new()
-        } else {
-            format!(" ({reason})")
-        };
-        return Err(refuse(
-            "worktree_remove_failed",
-            format!("git worktree remove failed: {path}{reason}"),
-        ));
-    }
+    remove_strictly(git, path, expect, work.map(approval_of)).await?;
     if let Some(pruned) =
         super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
     {
@@ -1150,6 +1244,11 @@ pub struct Snapshot {
     state: State,
     fingerprint: String,
     present: bool,
+    /// Who the present worktree is and what removing it would lose (`disk::removal`): the removal goes by these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expect: Option<crate::disk::removal::Identity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<crate::disk::removal::Work>,
 }
 
 /// One value per part, each followed by a NUL; only ever compared with this process's own answers.
@@ -1194,6 +1293,8 @@ pub async fn snapshot(
             state,
             fingerprint: format!("missing\0{tip}"),
             present: false,
+            expect: None,
+            work: None,
         });
     }
     let status = git
@@ -1244,11 +1345,22 @@ pub async fn snapshot(
         parts
     })
     .await?;
+    // Who it is and its work, for the removal: a checkout that is no registered linked worktree has none, and the
+    // removal then keeps it.
+    let expect = crate::disk::removal::identity(git, &worktree.path)
+        .await
+        .ok();
+    let work = match &expect {
+        Some(expect) => Some(crate::disk::removal::work(git, expect, true).await?),
+        None => None,
+    };
     Ok(Snapshot {
         action: policy.action(&state),
         state,
         fingerprint: hash_parts(&parts),
         present: true,
+        expect,
+        work,
     })
 }
 
@@ -1278,41 +1390,65 @@ pub async fn session_removal(git: &Git, worktree: &Lifecycle) -> Result<SessionR
     Ok(SessionRemoval { primary, target })
 }
 
-/// Force-removes the session worktree at `target` (none when it already vanished: git's list is only pruned) and
-/// deletes its branch unless it `moved` (stock `removeSessionWorktree`). `path` and `branch` name it in a refusal.
+/// What the exit's removal goes by: who the worktree was at the snapshot the decision used, and, when the person
+/// accepted the exit prompt, the work that snapshot read (its uncommitted changes and own commits are approved;
+/// ignored files never are).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitPin {
+    #[serde(default)]
+    pub expect: Option<crate::disk::removal::Identity>,
+    #[serde(default)]
+    pub approved: Option<crate::disk::removal::Work>,
+}
+
+/// Removes the session worktree at `target` (stock `removeSessionWorktree`) through the one strict removal: only
+/// while it is still `pin.expect`, and past uncommitted work only when the person accepted it (`pin.approved`, exactly
+/// that work). An ignored file no other copy holds, a submodule, a branch an earlier Momo saved work to or anything
+/// new keeps it, with the reason. None `target`: it already vanished, git's list is only pruned. Its branch goes only
+/// unless it `moved`, at the very commit it was made at (`base_commit`), and only when another branch, tag or remote
+/// still holds that commit; never a permanent or saved branch. `path` and `branch` name it in a refusal.
+#[allow(clippy::too_many_arguments)]
 pub async fn session_remove(
     git: &Git,
     primary: &str,
     path: &str,
     branch: &str,
+    base_commit: &str,
     target: Option<&str>,
     moved: bool,
-    timeout_ms: u64,
+    pin: ExitPin,
 ) -> Result<(), Fault> {
     let failed = |message: String| refuse("worktree_remove_failed", message);
-    if let Some(target) = target
-        && remove_worktree(git, primary, target, timeout_ms)
-            .await?
-            .code
-            != 0
-    {
-        return Err(failed(format!(
-            "Failed to remove worktree {path}; branch '{branch}' kept."
-        )));
+    if target.is_some() {
+        let Some(expect) = pin.expect else {
+            return Err(failed(format!(
+                "Kept worktree {path}: who it is could not be read; branch '{branch}' kept."
+            )));
+        };
+        let approved = pin.approved.as_ref().map(approval_of);
+        if let Err(fault) = remove_strictly(git, path, expect, approved).await {
+            return Err(failed(format!(
+                "{}; branch '{branch}' kept.",
+                fault.message
+            )));
+        }
     }
     if let Some(pruned) =
         super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
     {
         pruned?;
     }
-    if !moved
-        && !super::permanent_branch(git, primary, branch).await?
-        && git.raw(primary, &["branch", "-D", branch]).await?.code != 0
-    {
-        return Err(failed(format!(
-            "Removed worktree {path} but failed to delete branch '{branch}'."
-        )));
+    if moved || base_commit.is_empty() {
+        return Ok(());
     }
+    // Its commit is held nowhere else: the branch stays, so nothing is lost.
+    if !crate::disk::removal::held_elsewhere(git, primary, branch, base_commit).await? {
+        return Ok(());
+    }
+    // `update-ref -d` at the base commit: a branch that moved since stays; a permanent or saved one is never deleted.
+    let reference = format!("refs/heads/{branch}");
+    super::branches::delete_at(git, primary, &reference, base_commit).await?;
     Ok(())
 }
 
@@ -1400,20 +1536,86 @@ mod exit_and_close_tests {
         }
     }
 
-    /// Exits as main does: snapshot, then (the policy said remove) the removal.
+    /// Exits as main does: snapshot, the person accepts a prompt, then the removal by what the snapshot read.
     async fn exit(worktree: &Lifecycle) -> Result<(), Fault> {
         let snapshot = snapshot(&git(), worktree, ExitPolicy::Remove).await?;
         let removal = session_removal(&git(), worktree).await?;
+        let approved = if snapshot.action == "prompt" {
+            snapshot.work.clone()
+        } else {
+            None
+        };
         session_remove(
             &git(),
             &removal.primary,
             &worktree.path,
             &worktree.branch,
+            &worktree.base_commit,
             removal.target.as_deref(),
             snapshot.state.moved,
-            30_000,
+            ExitPin {
+                expect: snapshot.expect,
+                approved,
+            },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_session_exit_removes_a_clean_worktree_and_its_unmoved_branch_and_an_accepted_draft()
+    {
+        let root = temp("clean");
+        let (repo, wt) = repo_with(&root, "wt", "session-clean");
+        exit(&lifecycle(&root, &repo, &wt, "session-clean"))
+            .await
+            .unwrap();
+        assert!(!wt.exists());
+        assert!(
+            run(&repo, &["branch", "--list", "session-clean"])
+                .trim()
+                .is_empty()
+        );
+        // A draft the exit prompt named and the person accepted goes; something written after it keeps the worktree.
+        let (_, drafted) = repo_with(&root, "drafted", "session-draft");
+        std::fs::write(drafted.join("draft.md"), "draft\n").unwrap();
+        let worktree = lifecycle(&root, &repo, &drafted, "session-draft");
+        let snapshot = snapshot(&git(), &worktree, ExitPolicy::Remove)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.action, "prompt");
+        std::fs::write(drafted.join("late.md"), "late\n").unwrap();
+        let removal = session_removal(&git(), &worktree).await.unwrap();
+        let pin = || ExitPin {
+            expect: snapshot.expect.clone(),
+            approved: snapshot.work.clone(),
+        };
+        let kept = session_remove(
+            &git(),
+            &removal.primary,
+            &worktree.path,
+            &worktree.branch,
+            &worktree.base_commit,
+            removal.target.as_deref(),
+            false,
+            pin(),
+        )
+        .await;
+        assert!(kept.is_err() && drafted.join("late.md").exists());
+        std::fs::remove_file(drafted.join("late.md")).unwrap();
+        session_remove(
+            &git(),
+            &removal.primary,
+            &worktree.path,
+            &worktree.branch,
+            &worktree.base_commit,
+            removal.target.as_deref(),
+            false,
+            pin(),
+        )
+        .await
+        .unwrap();
+        assert!(!drafted.exists());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
@@ -1467,10 +1669,59 @@ mod exit_and_close_tests {
         );
         run(&wt, &["commit", "-q", "-m", "submodule"]);
         std::fs::write(wt.join("lib/draft.md"), "only in the submodule\n").unwrap();
-        if let Ok(cleared) = removal(&git(), &s(&wt), &s(&root), true).await {
-            let _ = remove(&git(), &cleared.primary, &cleared.path, 30_000).await;
+        if let Ok(cleared) = removal(&git(), &s(&wt), &s(&root), true, None).await {
+            let _ = remove(
+                &git(),
+                &cleared.primary,
+                &cleared.path,
+                cleared.expect,
+                Some(&cleared.work),
+            )
+            .await;
         }
         assert!(wt.join("lib/draft.md").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_tab_close_removes_what_it_read_keeps_an_ignored_file_and_a_switched_branch() {
+        let root = temp("close");
+        let (_, wt) = repo_with(&root, "wt", "tab");
+        std::fs::write(wt.join("draft.md"), "draft\n").unwrap();
+        let dirty = removal(&git(), &s(&wt), &s(&root), false, Some("tab")).await;
+        assert_eq!(
+            dirty.err().map(|fault| fault.code),
+            Some("worktree_dirty".into())
+        );
+        // The tab's branch is no longer checked out there: kept.
+        run(&wt, &["switch", "-q", "-c", "other"]);
+        assert!(
+            removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+                .await
+                .is_err()
+        );
+        run(&wt, &["switch", "-q", "tab"]);
+        // An ignored file no other copy holds keeps it, forced too.
+        std::fs::write(wt.join(".env"), "TOKEN=only-here\n").unwrap();
+        assert!(
+            removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(wt.join(".env")).unwrap();
+        let cleared = removal(&git(), &s(&wt), &s(&root), true, Some("tab"))
+            .await
+            .unwrap();
+        remove(
+            &git(),
+            &cleared.primary,
+            &cleared.path,
+            cleared.expect,
+            Some(&cleared.work),
+        )
+        .await
+        .unwrap();
+        assert!(!wt.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 }
@@ -1572,9 +1823,18 @@ mod fetch_tests {
         );
         sh(&clone, &["branch", "dev", "origin/dev"]);
         let before = sh(&clone, &["rev-parse", "dev"]);
-        session_remove(&git(), s(&clone), "unused", "dev", None, false, 30_000)
-            .await
-            .unwrap();
+        session_remove(
+            &git(),
+            s(&clone),
+            "unused",
+            "dev",
+            &before,
+            None,
+            false,
+            ExitPin::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(sh(&clone, &["rev-parse", "dev"]), before);
         super::super::branches::drop_landed_remote(&git(), s(&clone), "dev", None)
             .await

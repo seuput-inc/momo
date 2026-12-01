@@ -44,6 +44,7 @@ pub(crate) use scm::tests::{repo_at, sh};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::disk::removal as disk_removal;
 use crate::run::Runner;
 use crate::server::{Fault, Registry, Reply};
 use run::Git;
@@ -268,22 +269,26 @@ struct PlanParams {
     base_ref: Option<String>,
 }
 
+/// `branch`: the tab's branch; a checkout no longer on it is kept.
 #[derive(Deserialize)]
 struct RemovalParams {
     git: Runner,
     path: String,
     root: String,
     force: bool,
+    #[serde(default)]
+    branch: Option<String>,
 }
 
-/// `timeoutMs`: `worktree remove`'s timeout, main's to choose.
+/// `expect`: who `git.worktreeRemoval` read; `work`: the work it read, approved when the person forced the removal.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RemoveParams {
     git: Runner,
     primary: String,
     path: String,
-    timeout_ms: u64,
+    expect: disk_removal::Identity,
+    #[serde(default)]
+    work: Option<disk_removal::Work>,
 }
 
 /// `git.leftBehindRemove`: one folder `left_behind.rs` wrote down, under main's removal claim for it.
@@ -306,7 +311,8 @@ struct SnapshotParams {
     policy: worktree::ExitPolicy,
 }
 
-/// `target`: the checkout to remove (main's guard passed it), none when it already vanished.
+/// `target`: the checkout to remove (main's guard passed it), none when it already vanished. `baseCommit`: where the
+/// branch was made; `expect`/`approved`: what the decision read (`worktree::ExitPin`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionRemoveParams {
@@ -314,9 +320,12 @@ struct SessionRemoveParams {
     primary: String,
     path: String,
     branch: String,
+    #[serde(default)]
+    base_commit: String,
     target: Option<String>,
     moved: bool,
-    timeout_ms: u64,
+    #[serde(flatten)]
+    pin: worktree::ExitPin,
 }
 
 #[derive(Deserialize)]
@@ -952,9 +961,10 @@ pub fn register(registry: &mut Registry) {
                 path,
                 root,
                 force,
+                branch,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&worktree::removal(&git, &path, &root, force).await?)
+            Reply::json(&worktree::removal(&git, &path, &root, force, branch.as_deref()).await?)
         })
     });
     registry.add("git.leftBehind", |_call| {
@@ -983,10 +993,11 @@ pub fn register(registry: &mut Registry) {
                 git,
                 primary,
                 path,
-                timeout_ms,
+                expect,
+                work,
             } = call.params()?;
             let git = Git::new(git, call.scope);
-            Reply::json(&worktree::remove(&git, &primary, &path, timeout_ms).await?)
+            Reply::json(&worktree::remove(&git, &primary, &path, expect, work.as_ref()).await?)
         })
     });
     registry.add("git.sessionWorktreeSnapshot", |call| {
@@ -1010,9 +1021,10 @@ pub fn register(registry: &mut Registry) {
                 primary,
                 path,
                 branch,
+                base_commit,
                 target,
                 moved,
-                timeout_ms,
+                pin,
             } = call.params()?;
             let git = Git::new(git, call.scope);
             worktree::session_remove(
@@ -1020,9 +1032,10 @@ pub fn register(registry: &mut Registry) {
                 &primary,
                 &path,
                 &branch,
+                &base_commit,
                 target.as_deref(),
                 moved,
-                timeout_ms,
+                pin,
             )
             .await?;
             Reply::json(&())

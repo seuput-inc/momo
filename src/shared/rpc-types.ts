@@ -578,7 +578,7 @@ export type RpcCommand =
 			/** False: no seed or setup hook now; the caller runs `worktree_prepare` as its own step. */
 			prepare?: boolean;
 	  }
-	| { id?: string; type: "worktree_remove"; path: string; force?: boolean }
+	| { id?: string; type: "worktree_remove"; path: string; force?: boolean; branch?: string }
 	// The worktree dialog fetches the remote default branch when it opens, so a `default`-based create finds it fresh.
 	| { id?: string; type: "worktree_prefetch"; baseCwd?: string }
 	// The seed and setup hook of a worktree `worktree_create {prepare: false}` made (`RpcWorktreePrepared`).

@@ -321,11 +321,7 @@ pub fn blockers_of(
     if !context.sessions_known {
         found.insert(Blocker::SessionsUnknown);
     }
-    if target.branch.as_deref().is_some_and(|branch| {
-        SAVED_PREFIXES
-            .iter()
-            .any(|prefix| branch.starts_with(prefix))
-    }) {
+    if target.branch.as_deref().is_some_and(saved_branch) {
         found.insert(Blocker::SavedRef);
     }
     // A main checkout or a plain folder is never read by git here: it cannot go anyway.
@@ -379,8 +375,28 @@ pub fn blockers_of(
     found.into_iter().collect()
 }
 
-/// Branches an earlier Momo saved work to: never a cleanup's, by any path.
-pub const SAVED_PREFIXES: [&str; 2] = ["momo/saved/", "omp/saved/"];
+/// The names an earlier Momo saved work under: the branch of that name and every branch below it.
+const SAVED_ROOTS: [&str; 2] = ["momo/saved", "omp/saved"];
+
+/// A branch an earlier Momo saved work to (`momo/saved`, `omp/saved` and every `momo/saved/…`, `omp/saved/…`; a short
+/// name or `refs/heads/…`): never a cleanup's, by any path.
+pub fn saved_branch(branch: &str) -> bool {
+    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    SAVED_ROOTS.iter().any(|root| {
+        short
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// The branch name a default ref names (`refs/remotes/origin/release/stable` and `refs/heads/release/stable` are both
+/// `release/stable`); none for any other ref.
+pub fn default_branch_name(reference: &str) -> Option<&str> {
+    reference
+        .strip_prefix("refs/remotes/origin/")
+        .or_else(|| reference.strip_prefix("refs/heads/"))
+        .filter(|name| !name.is_empty())
+}
 
 fn reasons_of(evidence: Option<&GitEvidence>) -> Vec<Reason> {
     match evidence.and_then(|evidence| evidence.merge) {

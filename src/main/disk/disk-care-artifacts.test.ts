@@ -17,6 +17,7 @@ async function handMade(name: string): Promise<string> {
 	gitSync(dir, "commit", "-q", "-m", "feature");
 	await write(dir, "README.md", "hello, edited\n");
 	await write(dir, ".env", "API_KEY=edited-in-worktree\n");
+	await write(dir, "node_modules/left-pad/package.json", '{"name":"left-pad"}\n');
 	await write(dir, "node_modules/left-pad/index.js", "module.exports = 1;\n");
 	await write(dir, "out/main/index.js", "built\n");
 	await write(dir, "dist/handmade.html", "<p>my page</p>\n");
@@ -36,6 +37,23 @@ describe("disk care: build output", () => {
 			expect(w.listed()).toContain(dir);
 			const line = w.logs.find(([message]) => message === "artifacts");
 			expect(String(line?.[1].entries)).toMatch(/node_modules\/ \(lockfile-dependencies\)/);
+		},
+		SLOW,
+	);
+
+	it(
+		"re-review B11: keeps a node_modules someone patched by hand after its install, and still drops the rest",
+		async () => {
+			const dir = await w.busyWorktree("patched");
+			// Installed two days ago; its index.js edited by hand since.
+			const installed = new Date(Date.now() - 2 * DAY_MS);
+			await fs.utimes(path.join(dir, "node_modules/left-pad/package.json"), installed, installed);
+			await write(dir, "node_modules/left-pad/index.js", "module.exports = 2; // patched by hand\n");
+			await w.care(Date.now() + 5 * DAY_MS).run("user");
+			expect(await fs.readFile(path.join(dir, "node_modules/left-pad/index.js"), "utf8")).toBe(
+				"module.exports = 2; // patched by hand\n",
+			);
+			expect(await exists(path.join(dir, "out"))).toBe(false);
 		},
 		SLOW,
 	);

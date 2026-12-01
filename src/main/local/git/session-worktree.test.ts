@@ -118,7 +118,7 @@ describe("removeSessionWorktree", () => {
 	it("only prunes a worktree that already vanished", async () => {
 		const wt = await stockShapedWorktree(repo, root, "vanished");
 		await fs.rm(wt.path, { recursive: true, force: true });
-		await removeSessionWorktree(wt, false);
+		await removeSessionWorktree(wt, false, {});
 		expect(git(repo, "worktree", "list")).not.toContain(wt.path);
 		expect(git(repo, "branch", "--list", wt.branch)).toBe("");
 	});
@@ -126,11 +126,11 @@ describe("removeSessionWorktree", () => {
 	it("refuses a checkout outside the root it was created under and leaves it alone", async () => {
 		const wt = await stockShapedWorktree(repo, root, "elsewhere");
 		await expect(
-			removeSessionWorktree({ ...wt, root: path.join(scratch, "other-root") }, false),
+			removeSessionWorktree({ ...wt, root: path.join(scratch, "other-root") }, false, {}),
 		).rejects.toMatchObject({
 			code: "worktree_outside_root",
 		});
-		await expect(removeSessionWorktree({ ...wt, path: repo }, false)).rejects.toMatchObject({
+		await expect(removeSessionWorktree({ ...wt, path: repo }, false, {})).rejects.toMatchObject({
 			code: "worktree_outside_root",
 		});
 		expect(await exists(wt.path)).toBe(true);

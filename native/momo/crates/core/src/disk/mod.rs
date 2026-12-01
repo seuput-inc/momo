@@ -17,12 +17,13 @@ mod facts;
 mod history_usage;
 pub(crate) mod local_files;
 mod low_space;
+mod provenance;
 mod regenerable;
 pub(crate) mod removal;
-pub(crate) use cleanup::SAVED_PREFIXES;
-pub(crate) use removal::remove_clean;
+pub(crate) use cleanup::saved_branch;
 #[cfg(test)]
 pub(crate) use removal::tests as removal_tests_support;
+pub(crate) use removal::{Expected, remove_clean};
 mod rules;
 mod run_state;
 mod saved;
@@ -133,6 +134,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("disk.spaceScan", |call| Box::pin(space::scan(call)));
     registry.add("disk.cleanupScan", |call| Box::pin(cleanup::handle(call)));
     removal::register(registry);
+    provenance::register(registry);
     rules::register(registry);
     temp_sweep::register(registry);
     registry.add("disk.spaceSnapshot", |call| {

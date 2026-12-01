@@ -295,6 +295,14 @@ export interface AgentControlHostDeps {
 	attachmentsDir?: string | null;
 	/** This computer's upload folder (`web/uploads.ts`): where a file sent to a session on this computer lands. */
 	uploads?: Pick<UploadStore, "attachHere">;
+	/**
+	 * Who made a child's worktree (`disk/provenance.rs`): `made` once this computer made one for a child, `released`
+	 * once a child's tab was released. The automatic cleanup's released-worker rule goes only by these.
+	 */
+	workerWorktrees?: {
+		made(path: string, owner: string): Promise<void>;
+		released(owner: string): Promise<void>;
+	};
 	/** Where sent messages wait for their receiver's journal (`send-outbox`); absent: kept in memory only. */
 	sendOutboxFile?: string | null;
 	/** Where the control-tool calls that change something are recorded (`call-journal`); absent: in memory only. */
@@ -572,6 +580,8 @@ export class AgentControlRuntime {
 			})
 			.catch(() => undefined);
 		if (activity.type === "released") {
+			// A child's worktree counts as a released worker's from now (the ledger matches only what `made` wrote).
+			if (parent !== undefined) void this.#deps.workerWorktrees?.released(activity.tabId).catch(() => undefined);
 			this.#windows.delete(activity.tabId);
 			this.#parents.delete(activity.tabId);
 			this.#userPrompted.delete(activity.tabId);
@@ -1127,6 +1137,9 @@ export class AgentControlRuntime {
 			throw new Error("The new session could not be started.");
 		}
 		this.#windows.set(result.tabId, win);
+		// A worktree made on this computer for this child is the child's: written down by the worktree itself.
+		if (worktree && !device && !request.join)
+			await this.#deps.workerWorktrees?.made(worktree.path, result.tabId).catch(() => undefined);
 		if (request.task) this.#opening.set(result.tabId, { since: Date.now() });
 		// A view of a tab that holds the session elsewhere stays whoever's it was: no parent, no opener.
 		if (request.join) return { tabId: result.tabId };

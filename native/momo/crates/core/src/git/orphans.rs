@@ -378,8 +378,8 @@ pub async fn inspect(
 }
 
 /// Removes the orphan at `path` of the repository at `primary`, never forced: a detached one when git lists it as
-/// linked, one on a branch by `remove_safe` (landed and clean once more, the branch at the tip it judged unless
-/// `keep_branch`, its landed copy on `origin` either way, and what became of that copy). None when it stayed.
+/// linked, one on a branch by `remove_safe` (landed and clean once more, the branch and its landed copy on `origin` at
+/// the tip it judged unless `keep_branch`, and what became of that copy). None when it stayed.
 pub async fn remove(
     git: &Git,
     primary: &str,
@@ -389,7 +389,7 @@ pub async fn remove(
     saved_dir: Option<&str>,
 ) -> Result<Option<SafeRemoval>, Fault> {
     match branch {
-        None => Ok(branches::remove_linked(git, primary, path, saved_dir)
+        None => Ok(branches::remove_linked(git, primary, path, None, saved_dir)
             .await?
             .map(|_| SafeRemoval {
                 removal: Removal::Removed,

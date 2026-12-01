@@ -9,8 +9,12 @@
  *
  * Removal also passes the core's guard on real paths: only a
  * checkout strictly inside the worktree root it was created under, never the
- * user's clone.
+ * user's clone. It goes through the core's one strict removal
+ * (`disk/removal.rs`): only the worktree the decision read, never an ignored
+ * file no other copy holds, a submodule or a branch an earlier Momo saved work
+ * to, and past uncommitted work only what the person accepted.
  */
+import type { RemovalIdentity, RemovalWork } from "../../../shared/ipc-types";
 import { coreGit, withRepoLock } from "./exec";
 import { worktreeGit } from "./worktree";
 
@@ -50,6 +54,17 @@ export interface WorktreeSnapshot {
 	fingerprint: string;
 	/** The worktree directory still exists as its own git checkout. */
 	present: boolean;
+	/** Who the present worktree is (`disk/removal.rs` `Identity`): the removal goes only while it still is. */
+	expect?: RemovalIdentity;
+	/** What removing it would lose, as read with this snapshot. */
+	work?: RemovalWork;
+}
+
+/** What a removal goes by: who the worktree was at the decision, and the work the person accepted at a prompt. */
+export interface ExitPin {
+	expect?: RemovalIdentity;
+	/** Uncommitted changes and own commits approved (ignored files never are); absent: nothing may be lost. */
+	approved?: RemovalWork;
 }
 
 /**
@@ -63,12 +78,13 @@ export function snapshotSessionWorktree(wt: LifecycleWorktree, policy: WorktreeO
 }
 
 /**
- * Force-remove `wt`; also delete its branch unless it `moved` (has new
- * commits). Stock `removeSessionWorktree` (session-worktree.ts 308-316). A
- * vanished worktree is only pruned from git's list. Throws a user-facing error
- * when the guard or git refuses a step.
+ * Remove `wt` as `pin` says; also delete its branch unless it `moved` (has new
+ * commits), at the commit it was made at and only when another ref holds it.
+ * Stock `removeSessionWorktree` (session-worktree.ts 308-316). A vanished
+ * worktree is only pruned from git's list. Throws a user-facing error when the
+ * guard, the one removal or git refuses a step (the worktree is then kept).
  */
-export async function removeSessionWorktree(wt: LifecycleWorktree, moved: boolean): Promise<void> {
+export async function removeSessionWorktree(wt: LifecycleWorktree, moved: boolean, pin: ExitPin): Promise<void> {
 	const { primary, target } = await worktreeGit<{ primary: string; target: string | null }>(
 		"git.sessionWorktreeRemoval",
 		{ worktree: wt },
@@ -77,7 +93,16 @@ export async function removeSessionWorktree(wt: LifecycleWorktree, moved: boolea
 	await withRepoLock(primary, () =>
 		worktreeGit(
 			"git.sessionWorktreeRemove",
-			{ primary, path: wt.path, branch: wt.branch, target, moved, timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS },
+			{
+				primary,
+				path: wt.path,
+				branch: wt.branch,
+				baseCommit: wt.baseCommit,
+				target,
+				moved,
+				...(pin.expect ? { expect: pin.expect } : {}),
+				...(pin.approved ? { approved: pin.approved } : {}),
+			},
 			2,
 			WORKTREE_REMOVE_TIMEOUT_MS,
 		),

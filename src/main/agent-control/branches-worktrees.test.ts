@@ -132,7 +132,7 @@ describe("discardNewWorktree", () => {
 		await fs.stat(busy.path);
 	});
 
-	it("on Windows, where no process folder can be read, removes it once the closed omp's exit is confirmed, else keeps it", async () => {
+	it("on Windows, where no process folder can be read, keeps it whether or not the closed omp's exit is confirmed", async () => {
 		const windows = { openFolders: () => [], processes: async () => null };
 
 		// The closed tab's omp is still running there: kept.
@@ -142,15 +142,16 @@ describe("discardNewWorktree", () => {
 		expect(await discardOpenedWorktree(running, { ...windows, ompsExited: async () => false })).toBeNull();
 		await fs.stat(running.path);
 
-		// Its exit noted and settled: removed, branch and all.
+		// Its exit noted and settled: still kept, since another program may work in it (re-review B8); the person
+		// deletes it from Resources › Storage, which asks about that by name.
 		const exited = await agentWorktree("win-exited");
 		const gone = Promise.withResolvers<void>();
 		noteOmpExit(exited.path, gone.promise);
 		const discarding = discardOpenedWorktree(exited, windows);
 		gone.resolve();
-		expect(await discarding).toBe("removed");
-		await expect(fs.stat(exited.path)).rejects.toThrow();
-		expect(gitSync(repo, "branch", "--list", exited.branch)).toBe("");
+		expect(await discarding).toBeNull();
+		await fs.stat(exited.path);
+		expect(gitSync(repo, "branch", "--list", exited.branch)).toContain(exited.branch);
 	});
 });
 

@@ -1594,8 +1594,9 @@ impl Coordinator {
         }
     }
 
-    /// `git worktree remove` (no force) when the child's branch is merged into the run's, its tree is clean and no
-    /// ignored file or submodule checkout would go with it (`removal_risk`).
+    /// The one strict removal (`disk::remove_clean`, no force) when the child's branch is merged into the run's, its
+    /// tree is clean and no ignored file or submodule would go with it, and only while the folder is still the run's
+    /// repository's worktree on the child's branch.
     async fn remove_child_worktree(&self, run: &Arc<Run>, child: &Child) {
         let (Some(worktree), Some(branch)) = (&child.worktree, &child.branch) else {
             return;
@@ -1630,7 +1631,19 @@ impl Coordinator {
         if !matches!(risk, Ok(None)) {
             return;
         }
-        let _ = crate::git::worktree::git_remove(&git, &root, &[], worktree, slow()).await;
+        // The one strict removal: only this run's repository's worktree, still on the child's branch, nothing to lose.
+        let Ok(Some(tip)) = git
+            .run(worktree, &["rev-parse", "--verify", "-q", "HEAD"], slow())
+            .await
+            .map(|out| (out.code == 0).then(|| js_trim(&out.text()).to_owned()))
+        else {
+            return;
+        };
+        let expected = crate::disk::Expected {
+            repo: &root,
+            on: Some((branch.as_str(), tip.as_str())),
+        };
+        let _ = crate::disk::remove_clean(&git, worktree, &expected, None).await;
     }
 
     // ---- the release run --------------------------------------------------------------------------------------
