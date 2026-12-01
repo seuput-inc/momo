@@ -185,6 +185,7 @@ export function FileEditor({
 					lineNumbers
 					onChange={text => saves.edit(text)}
 					onSave={() => void saves.save()}
+					readOnly={saves.reloading}
 					value={saves.draft}
 				/>
 			</div>

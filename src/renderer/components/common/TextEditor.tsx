@@ -28,6 +28,8 @@ export interface TextEditorProps {
 	onSave?: () => void;
 	/** Focus the text once CodeMirror has loaded. */
 	autoFocus?: boolean;
+	/** Takes no typing while true (the Files editor's Reload reading the disk). */
+	readOnly?: boolean;
 	className?: string;
 }
 
@@ -41,6 +43,7 @@ export function TextEditor({
 	lineNumbers,
 	onSave,
 	autoFocus,
+	readOnly = false,
 	className,
 }: TextEditorProps) {
 	const hostRef = useRef<HTMLDivElement>(null);
@@ -49,6 +52,8 @@ export function TextEditor({
 	onChangeRef.current = onChange;
 	const onSaveRef = useRef(onSave);
 	onSaveRef.current = onSave;
+	const readOnlyRef = useRef(readOnly);
+	readOnlyRef.current = readOnly;
 	const [ready, setReady] = useState(false);
 
 	useEffect(() => {
@@ -59,9 +64,10 @@ export function TextEditor({
 		void Promise.all([
 			import("@codemirror/view"),
 			import("@codemirror/commands"),
+			import("@codemirror/state"),
 			language === "markdown" ? import("@codemirror/lang-markdown").then(module => module.markdown()) : null,
 			language === "json" ? import("@codemirror/lang-json").then(module => module.json()) : null,
-		]).then(([views, commands, markdown, json]) => {
+		]).then(([views, commands, state, markdown, json]) => {
 			if (disposed) return;
 			const { EditorView, keymap } = views;
 			const { defaultKeymap, history, historyKeymap, indentWithTab } = commands;
@@ -69,6 +75,10 @@ export function TextEditor({
 				doc: initialRef.current,
 				extensions: [
 					history(),
+					// Every edit is refused while read-only (the document is set once per mount, never by a transaction).
+					state.EditorState.transactionFilter.of(transaction =>
+						readOnlyRef.current && transaction.docChanged ? [] : transaction,
+					),
 					keymap.of([
 						{
 							key: "Mod-s",

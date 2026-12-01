@@ -86,6 +86,8 @@ export class FileEditorSaves {
 	#disposed = false;
 	/** Closed with `flush`: saves still write the draft, nothing more is shown. */
 	#closing = false;
+	/** The conflict's Reload is reading the disk: the editor takes no typing until it is in. */
+	#reloading = false;
 
 	constructor(deps: FileEditorSavesDeps) {
 		this.#deps = deps;
@@ -106,6 +108,10 @@ export class FileEditorSaves {
 	get conflict(): boolean {
 		return this.#conflict;
 	}
+	/** The conflict's Reload is reading: the text field is read-only meanwhile. */
+	get reloading(): boolean {
+		return this.#reloading;
+	}
 	get dirty(): boolean {
 		return this.#view.status === "ready" && this.#draft !== this.#saved;
 	}
@@ -113,18 +119,25 @@ export class FileEditorSaves {
 	/**
 	 * Read the file. `open` and `discard` (the conflict's Reload) replace the draft; `disk` (an outside change seen
 	 * on a clean editor) keeps a draft the person started typing during the read and marks the conflict instead.
+	 * Reload takes the disk's version as the new base and draft: the editor takes no typing while it reads, so only
+	 * what is typed after the version is in applies, on it, and the dropped draft never reaches the disk (the re-review
+	 * of 1 Dec 2026, defect 01). A Reload whose read fails keeps the editor and the conflict as they were.
 	 */
 	async load(mode: "open" | "disk" | "discard" = "open"): Promise<void> {
 		const load = ++this.#loads;
 		const edits = this.#edits;
 		const shown = this.#view.status === "ready";
-		if (mode !== "disk") this.#conflict = false;
+		if (mode === "open") this.#conflict = false;
+		if (mode === "discard") {
+			this.#reloading = true;
+			this.#deps.changed();
+		}
 		this.#cancelTimer();
 		const current = () => !this.#disposed && !this.#closing && load === this.#loads;
 		const typedSince = () => this.#edits !== edits;
 		/** A read that did not give a text: a shown editor the person typed into since stays as it is. */
 		const unread = (view: FileEditorView, cause: unknown) => {
-			if (shown && mode !== "open" && typedSince()) {
+			if (shown && (mode === "discard" || (mode === "disk" && typedSince()))) {
 				this.#deps.failed(cause);
 				return this.#show(this.#view);
 			}
@@ -149,20 +162,22 @@ export class FileEditorSaves {
 			this.#version = read.version;
 			this.#conflict = false;
 			this.#failed = false;
-			// Reload after the person typed during the read: what they typed stays, over the new disk version.
-			if (!(mode === "discard" && typedSince())) {
-				this.#draft = read.content;
-				this.#generation++;
-			}
+			this.#draft = read.content;
+			this.#generation++;
 			this.#show({ status: "ready" });
 		} catch (cause) {
 			if (current()) unread({ status: "error", cause }, cause);
+		} finally {
+			if (mode === "discard" && load === this.#loads && this.#reloading) {
+				this.#reloading = false;
+				this.#deps.changed();
+			}
 		}
 	}
 
 	/** The person changed the text. */
 	edit(text: string): void {
-		if (this.#draft === text) return;
+		if (this.#reloading || this.#draft === text) return;
 		this.#draft = text;
 		this.#edits++;
 		this.#failed = false;

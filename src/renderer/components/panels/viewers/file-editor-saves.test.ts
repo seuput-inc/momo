@@ -260,42 +260,43 @@ it("keeps a draft typed while an outside change was being read, and marks the co
 	expect(file.disk.writes).toHaveLength(0);
 });
 
-it("keeps what was typed after the conflict's Reload was clicked, and the editor when that read fails", async () => {
+it("takes the disk's version on the conflict's Reload: the outside change stays, later typing applies on it (defect 01)", async () => {
 	const file = fakeDisk("one");
 	const failed: unknown[] = [];
 	const editor = await open(file.deps(failed));
 	editor.edit("one, mine");
-	file.outside("two");
+	file.outside("upstream");
 	await idle();
 	expect(editor.conflict).toBe(true);
-	// Reload: the host answers slowly, and the person types meanwhile.
+	// Reload: the host answers slowly; the editor takes no typing until the disk's version is in.
 	const { promise, resolve } = Promise.withResolvers<void>();
 	file.disk.readGate = promise;
 	const reload = editor.load("discard");
 	await vi.advanceTimersByTimeAsync(0);
-	editor.edit("one, mine, typed after the click");
+	const during = editor.reloading;
+	editor.edit("one, mine!");
 	resolve();
 	await reload;
-	expect(editor.draft).toBe("one, mine, typed after the click");
-	expect(editor.conflict).toBe(false);
-	expect(editor.dirty).toBe(true);
-	// It saves over the version the reload read, not the one before.
 	await idle();
-	expect(file.disk.content).toBe("one, mine, typed after the click");
-	// A reload whose read fails after typing keeps the editor and says so.
+	// The outside change is never overwritten by the draft the person chose to drop.
+	expect(file.disk.content).toBe("upstream");
+	expect(editor.draft).toBe("upstream");
+	expect(editor.conflict).toBe(false);
+	expect(editor.dirty).toBe(false);
+	expect([during, editor.reloading]).toEqual([true, false]);
+	// Typing after the reload edits the disk's version, and saves over it.
+	editor.edit("upstream, then mine");
+	await idle();
+	expect(file.disk.content).toBe("upstream, then mine");
+	// A reload whose read fails keeps the editor as it was and says so.
 	file.outside("three");
 	editor.edit("again");
 	await idle();
 	file.disk.readFails = true;
-	const { promise: slow, resolve: go } = Promise.withResolvers<void>();
-	file.disk.readGate = slow;
-	const failing = editor.load("discard");
-	await vi.advanceTimersByTimeAsync(0);
-	editor.edit("again, still mine");
-	go();
-	await failing;
+	await editor.load("discard");
 	expect(editor.view.status).toBe("ready");
-	expect(editor.draft).toBe("again, still mine");
+	expect(editor.draft).toBe("again");
+	expect(editor.reloading).toBe(false);
 	expect(failed.length).toBeGreaterThan(0);
 });
 
