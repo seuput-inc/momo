@@ -178,7 +178,11 @@ type RequestDirection = "invoke" | "send";
 export type ChannelPolicy =
 	| { dir: RequestDirection; permission: WebPermission; mode: "pass" }
 	| { dir: RequestDirection; permission: WebPermission; mode: "web"; web: string }
-	| { dir: RequestDirection; permission: "pairing-admin" | "workspace" | "accounts-admin"; mode: "boundary" }
+	| {
+			dir: RequestDirection;
+			permission: "pairing-admin" | "workspace" | "accounts-admin" | "host-admin";
+			mode: "boundary";
+	  }
 	/** The core's router answers it for a page itself (main registers no handler). */
 	| { dir: RequestDirection; permission: WebPermission; mode: "core" }
 	/** `permission`: the core's router pushes it only to a device holding that grant. */
@@ -553,6 +557,9 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[C.UPDATER_AUTH_TEST]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.UPDATER_AUTH_SAVE]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.UPDATER_AUTH_CLEAR]: { dir: "invoke", permission: "host-admin", mode: "pass" },
+	// A developer's own test build on this computer: never from a paired page (the core refuses it), nor a paired
+	// computer (no host action reaches it), nor an agent (`momo_app` lists it under `Risk::Never`).
+	[C.UPDATER_LOCAL_BUILD]: { dir: "invoke", permission: "host-admin", mode: "boundary" },
 	[C.SETUP_GET_STATE]: { dir: "invoke", permission: "workspace", mode: "pass" },
 	[C.SETUP_RETRY]: { dir: "invoke", permission: "host-admin", mode: "pass" },
 	[C.SETUP_CANCEL]: { dir: "invoke", permission: "host-admin", mode: "pass" },

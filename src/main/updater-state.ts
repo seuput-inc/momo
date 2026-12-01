@@ -91,7 +91,7 @@ fi
 
 /** Why a DMG could not be staged; updater.ts maps it to user-facing copy. */
 export class StageBundleError extends Error {
-	readonly reason: "mount" | "missing" | "copy" | "verify" | "compatibility";
+	readonly reason: "mount" | "missing" | "copy" | "verify" | "compatibility" | "malformed";
 
 	constructor(reason: StageBundleError["reason"], message: string) {
 		super(message);
@@ -122,6 +122,26 @@ function stageError(failure: StageFailure): Error {
 		return new Error(`${code}: ${description}, ${failure.message}`);
 	}
 	return failure.reason ? new StageBundleError(failure.reason, failure.message) : new Error(failure.message);
+}
+
+/** What the shell read from a local build's image (`app.inspectUpdateBundle`); null = the key is not there. */
+export interface InspectedBundle {
+	bundleId: string | null;
+	version: string | null;
+	minimumSystemVersion: string | null;
+	archs: string[];
+}
+
+export type InspectBundleReply = { inspected: InspectedBundle } | { error: StageFailure };
+
+/** Mounts a local build's image read-only and reads its bundle (nothing is staged); throws as staging does. */
+export async function inspectBundleFromDmg(
+	dmgPath: string,
+	inspect: (request: { dmgPath: string }) => Promise<InspectBundleReply>,
+): Promise<InspectedBundle> {
+	const reply = await inspect({ dmgPath });
+	if ("error" in reply) throw stageError(reply.error);
+	return reply.inspected;
 }
 
 export async function stageBundleFromDmg(

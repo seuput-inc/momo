@@ -1083,6 +1083,10 @@ const OWNED: &[Owned] = &[
         handler: updater::ipc_install_mode,
     },
     Owned {
+        channel: "updater:localBuild",
+        handler: updater::ipc_local_build,
+    },
+    Owned {
         channel: "updater:postpone",
         handler: updater::ipc_postpone,
     },

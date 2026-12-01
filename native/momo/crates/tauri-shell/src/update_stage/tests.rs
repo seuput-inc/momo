@@ -456,3 +456,154 @@ fn stages_a_real_signed_bundle_from_a_read_only_dmg() {
         fs::read(contents.join("MacOS/fixture")).unwrap()
     );
 }
+
+#[test]
+fn reads_thin_and_universal_mach_o_cpu_types() {
+    let thin = |magic: u32, cpu: u32| {
+        let mut head = magic.to_le_bytes().to_vec();
+        head.extend(cpu.to_le_bytes());
+        head
+    };
+    assert_eq!(macho_archs(&thin(0xfeed_facf, 0x0100_000c)), ["arm64"]);
+    assert_eq!(macho_archs(&thin(0xfeed_facf, 0x0100_0007)), ["x64"]);
+    assert_eq!(macho_archs(&thin(0xfeed_face, 7)), ["ia32"]);
+    let fat = |magic: u32, entry: usize, cpus: &[u32]| {
+        let mut head = magic.to_be_bytes().to_vec();
+        head.extend(u32::try_from(cpus.len()).unwrap().to_be_bytes());
+        for cpu in cpus {
+            let mut slice = vec![0u8; entry];
+            slice[..4].copy_from_slice(&cpu.to_be_bytes());
+            head.extend(slice);
+        }
+        head
+    };
+    assert_eq!(
+        macho_archs(&fat(0xcafe_babe, 20, &[0x0100_0007, 0x0100_000c])),
+        ["x64", "arm64"]
+    );
+    assert_eq!(
+        macho_archs(&fat(0xcafe_babf, 32, &[0x0100_000c, 0x0100_000c])),
+        ["arm64"]
+    );
+    // Cut short, not Mach-O, unknown CPUs, or a Java class file's version where the slice count would be.
+    let mut short = fat(0xcafe_babe, 20, &[0x0100_000c, 0x0100_0007]);
+    short.truncate(30);
+    assert!(macho_archs(&short).is_empty());
+    assert!(macho_archs(b"MZ\x90\x00").is_empty());
+    assert!(macho_archs(&thin(0xfeed_facf, 0x0100_0012)).is_empty());
+    assert!(macho_archs(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0x34]).is_empty());
+    assert!(macho_archs(&[]).is_empty());
+}
+
+#[test]
+fn inspect_refuses_images_outside_updates_or_behind_links_without_mounting() {
+    let f = Fixture::new();
+    let never = |tool: &str, _: &[&OsStr]| -> Option<String> { panic!("{tool} must not run") };
+    let outside = f.home.path().join("momo-local.dmg");
+    fs::write(&outside, "image").unwrap();
+    let not_image = f.home.path().join("updates").join("momo-local.exe");
+    fs::write(&not_image, "image").unwrap();
+    for dmg in [
+        &outside,
+        &not_image,
+        &f.home.path().join("updates/missing.dmg"),
+    ] {
+        let error = inspect_with(f.home.path(), &f.temp, dmg, &never).unwrap_err();
+        assert_eq!(error.reason, Some("mount"), "{dmg:?}");
+    }
+    let nested = f.home.path().join("updates").join("mnt");
+    let error = inspect_with(f.home.path(), &nested, &f.dmg, &never).unwrap_err();
+    assert_eq!(error.reason, Some("mount"));
+    #[cfg(unix)]
+    {
+        let link = f.home.path().join("updates").join("momo-0.0.0-local.dmg");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let error = inspect_with(f.home.path(), &f.temp, &link, &never).unwrap_err();
+        assert_eq!(error.reason, Some("mount"));
+    }
+    assert!(!f.temp.exists());
+}
+
+/// A real read-only image holding `Momo.app` whose executable is `/bin/echo` (or a link to it with `link`).
+#[cfg(target_os = "macos")]
+fn real_local_image(dir: &Path, link: bool) -> PathBuf {
+    use std::process::Command;
+    let source = dir.join("image");
+    let contents = source.join("Momo.app/Contents");
+    fs::create_dir_all(contents.join("MacOS")).unwrap();
+    if link {
+        std::os::unix::fs::symlink("/bin/echo", contents.join("MacOS/fixture")).unwrap();
+    } else {
+        fs::copy("/bin/echo", contents.join("MacOS/fixture")).unwrap();
+    }
+    fs::write(
+        contents.join("Info.plist"),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{ID}</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleExecutable</key><string>fixture</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0.0</string>
+</dict></plist>"#
+        ),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/Applications", source.join("Applications")).unwrap();
+    let updates = dir.join("updates");
+    fs::create_dir_all(&updates).unwrap();
+    let dmg = updates.join("momo-0.0.0-local.dmg");
+    let create = Command::new(HDIUTIL)
+        .args(["create", "-format", "UDZO", "-srcfolder"])
+        .arg(&source)
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(
+        create.status.success(),
+        "{}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    dmg
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inspects_a_real_local_build_image_and_leaves_nothing_mounted_or_staged() {
+    let dir = tempdir().unwrap();
+    let dmg = real_local_image(dir.path(), false);
+    let mount_root = tempdir().unwrap().keep();
+    let reply = inspect(dir.path(), &mount_root, &dmg);
+    let InspectReply::Inspected { inspected } = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(inspected.bundle_id.as_deref(), Some(ID));
+    assert_eq!(inspected.version.as_deref(), Some("0.3.0"));
+    assert_eq!(inspected.minimum_system_version.as_deref(), Some("14.0.0"));
+    // /bin/echo is universal: Intel and Apple silicon.
+    assert!(inspected.archs.contains(&"arm64"), "{:?}", inspected.archs);
+    assert!(inspected.archs.contains(&"x64"), "{:?}", inspected.archs);
+    assert_eq!(fs::read_dir(&mount_root).unwrap().count(), 0);
+    fs::remove_dir(mount_root).unwrap();
+    let left: Vec<_> = fs::read_dir(dir.path().join("updates"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["momo-0.0.0-local.dmg"]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn refuses_a_local_build_whose_executable_is_a_link() {
+    let dir = tempdir().unwrap();
+    let dmg = real_local_image(dir.path(), true);
+    let mount_root = tempdir().unwrap().keep();
+    let reply = inspect(dir.path(), &mount_root, &dmg);
+    assert!(
+        matches!(&reply, InspectReply::Failed { error } if error.reason == Some("malformed")),
+        "{reply:?}"
+    );
+    assert_eq!(fs::read_dir(&mount_root).unwrap().count(), 0);
+    fs::remove_dir(mount_root).unwrap();
+}

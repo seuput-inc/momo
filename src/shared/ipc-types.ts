@@ -512,6 +512,8 @@ export const IPC_COMMANDS = {
 	UPDATER_AUTH_SAVE: "updater:authSave",
 	/** Forget the stored token */
 	UPDATER_AUTH_CLEAR: "updater:authClear",
+	/** Developer test of a local build: inspect a picked package, stage it for a start-checked switch, or drop it (this computer only) */
+	UPDATER_LOCAL_BUILD: "updater:localBuild",
 	/** Pending gui-bridge compatibility warnings, handed to exactly one caller */
 	BRIDGE_HEALTH_TAKE: "bridge-health:take",
 	/** The files waiting for space (payload: none; answer: DiskFullState) */
@@ -915,6 +917,8 @@ export type UpdateStatus =
 			state: "downloaded";
 			restartAt?: number;
 			installing?: true;
+			/** A local build a developer staged (Settings › Updates & about): only a click on this computer installs it. */
+			local?: true;
 	  } & UpdateReleaseInfo)
 	/** `unsupportedSystem`: a newer release exists that this Mac's macOS cannot run (the macOS notice names it). */
 	| { state: "not-available"; version: string; unsupportedSystem?: UnsupportedSystemUpdate }
@@ -923,6 +927,47 @@ export type UpdateStatus =
 	| { state: "error"; message: string; detail?: string; showInBanner?: boolean }
 	/** The release repo refused an anonymous request, or the token cannot read it (it is private again). Settings-only, never a banner. */
 	| { state: "auth-required"; reason: "missing" | "invalid" | "denied" };
+
+/** What Settings asks of the local build switch (`updater:localBuild`); `inspect` takes a path the person picked. */
+export type LocalBuildRequest =
+	| { action: "state" }
+	| { action: "inspect"; path: string }
+	| { action: "switch" }
+	| { action: "cancel" };
+
+/** Why a local build cannot be switched to; each has its own sentence in Settings (`updates.localBuild.refused.*`). */
+export type LocalBuildRefusal =
+	| "path"
+	| "malformed"
+	| "identity"
+	| "platform"
+	| "arch"
+	| "system"
+	| "same-version"
+	| "data-format"
+	| "busy"
+	| "unsupported";
+
+/** A package that passed every check, as Settings shows it before the switch. */
+export interface LocalBuildCandidate {
+	version: string;
+	platform: "mac" | "windows";
+	arch: string;
+	/** The picked file's name (never its folder). */
+	file: string;
+}
+
+/** How the last switch to a local build ended, reported by the launch after it (absent: none since this launch). */
+export interface LocalBuildOutcome {
+	version: string;
+	result: "started" | "rolled back";
+}
+
+export type LocalBuildState =
+	| { state: "none"; last?: LocalBuildOutcome }
+	| { state: "ready"; candidate: LocalBuildCandidate }
+	| { state: "refused"; reason: LocalBuildRefusal; detail?: string }
+	| { state: "staged"; candidate: LocalBuildCandidate };
 
 /** A release the updater withheld because this Mac runs a macOS below the one it needs. */
 export interface UnsupportedSystemUpdate {
@@ -3114,6 +3159,8 @@ export interface OmpApi {
 		testAuth(token?: string): Promise<UpdateAuthTestResult>;
 		saveAuth(token: string): Promise<UpdateAuthTestResult>;
 		clearAuth(): Promise<UpdateAuthInfo>;
+		/** Settings' local build switch (this computer only; a paired page is refused). */
+		localBuild(request: LocalBuildRequest): Promise<LocalBuildState>;
 	};
 	bridgeHealth: {
 		/** Pending warnings; each is handed to one window only. */

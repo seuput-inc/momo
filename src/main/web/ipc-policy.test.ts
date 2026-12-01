@@ -137,7 +137,7 @@ describe("IPC channel policy", () => {
 		expect(subscribedChannels()).toEqual(policyChannels("push"));
 	});
 
-	it("refuses pairing administration, project host selection, and dedicated local bot launches, and grants pairing-admin nowhere else", () => {
+	it("refuses pairing administration, project host selection, dedicated local bot launches and the local build switch, and grants pairing-admin nowhere else", () => {
 		const boundary = Object.entries(IPC_POLICY).filter(([, policy]) => policy.mode === "boundary");
 		const expected = [
 			...mobileWeb.MOBILE_WEB_ADMIN_CHANNELS,
@@ -145,7 +145,14 @@ describe("IPC channel policy", () => {
 			IPC_COMMANDS.WSL_PROJECT_SET,
 		].sort();
 		expect(boundary.map(([channel]) => channel).sort()).toEqual(
-			[...expected, IPC_COMMANDS.OPEN_BOT_CHAT, preview.PREVIEW_PROFILES, PROFILES_COMMAND, VMS_COMMAND].sort(),
+			[
+				...expected,
+				IPC_COMMANDS.OPEN_BOT_CHAT,
+				preview.PREVIEW_PROFILES,
+				PROFILES_COMMAND,
+				VMS_COMMAND,
+				IPC_COMMANDS.UPDATER_LOCAL_BUILD,
+			].sort(),
 		);
 		const pairing = Object.entries(IPC_POLICY).filter(
 			([, policy]) => policy.dir !== "push" && policy.permission === "pairing-admin",

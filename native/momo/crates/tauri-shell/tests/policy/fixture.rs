@@ -77,6 +77,12 @@ fn main() -> io::Result<()> {
                 params["version"].as_str().unwrap(),
                 Path::new(params["ownBundle"].as_str().unwrap()),
             )),
+            #[cfg(target_os = "macos")]
+            "app.inspectUpdateBundle" => serde_json::json!(update_stage::inspect(
+                Path::new(params["profile"].as_str().unwrap()),
+                Path::new(params["tempRoot"].as_str().unwrap()),
+                Path::new(params["dmgPath"].as_str().unwrap()),
+            )),
             "page.allowsExternal" => Value::Bool(
                 params["url"]
                     .as_str()

@@ -7007,6 +7007,32 @@ export const ko: Record<string, string> = {
 	"macosRequirement.body": "최신 Momo를 받으려면 macOS를 {macos} 이상으로 업데이트하세요.",
 	"macosRequirement.dismiss": "확인",
 	"macosRequirement.guide": "macOS 업데이트 방법",
+	"updates.localBuild.label": "로컬 빌드 시험",
+	"updates.localBuild.desc":
+		"직접 만든 Momo 빌드로 이 컴퓨터를 바꿔요. macOS는 .dmg, Windows는 설치 .exe를 고르세요. 시작하지 못하면 이전 빌드로 돌아와요.",
+	"updates.localBuild.pick": "빌드 선택…",
+	"updates.localBuild.pickTitle": "Momo 빌드 선택",
+	"updates.localBuild.fileType": "Momo 빌드",
+	"updates.localBuild.switch": "이 빌드로 전환",
+	"updates.localBuild.ready": "확인됨",
+	"updates.localBuild.staged": "전환 준비됨",
+	"updates.localBuild.rollbackNote":
+		"재시작 및 설치를 누르면 전환해요. 2분 안에 시작하지 못하면 지금 쓰는 빌드로 되돌려요.",
+	"updates.localBuild.failed": "로컬 빌드를 확인하지 못했어요",
+	"updates.localBuild.lastStarted": "로컬 빌드 {version} 버전으로 전환했어요.",
+	"updates.localBuild.lastRolledBack": "로컬 빌드 {version} 버전이 시작하지 못해서 이전 빌드로 되돌렸어요.",
+	"updates.localBuild.refused.path": "이 파일은 쓸 수 없어요. 바로가기나 폴더가 아닌 빌드 파일을 고르세요.",
+	"updates.localBuild.refused.malformed": "이 파일을 Momo 빌드로 읽지 못했어요.",
+	"updates.localBuild.refused.identity": "이 빌드는 Momo가 아니에요.",
+	"updates.localBuild.refused.platform": "다른 운영체제용 빌드예요.",
+	"updates.localBuild.refused.arch": "다른 프로세서용 빌드예요.",
+	"updates.localBuild.refused.system": "이 Mac의 macOS보다 새 버전이 필요한 빌드예요.",
+	"updates.localBuild.refused.sameVersion": "지금 실행 중인 버전이에요.",
+	"updates.localBuild.refused.dataFormat":
+		"이 컴퓨터의 데이터를 열기에는 너무 오래된 빌드예요. 더 새 빌드가 이미 데이터를 바꿨어요.",
+	"updates.localBuild.refused.busy": "업데이트를 내려받거나 설치하는 중이에요. 끝난 뒤 다시 시도하세요.",
+	"updates.localBuild.refused.unsupported":
+		"이 Momo 사본은 빌드를 바꿀 수 없어요. 먼저 응용 프로그램 폴더로 옮기세요.",
 	"updates.authRequired": "토큰 필요",
 	"updates.auth.label": "GitHub 토큰(선택)",
 	"updates.auth.description":

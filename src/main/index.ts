@@ -68,7 +68,12 @@ import {
 } from "../shared/desktop-prefs";
 import { ECC_PREF } from "../shared/ecc";
 import { IDLE_STOP_PREF, idleStopQuietMs } from "../shared/idle-stop";
-import { IPC_EVENTS, type IpcRemoveFromComputerResult, type SessionKind } from "../shared/ipc-types";
+import {
+	IPC_EVENTS,
+	type IpcRemoveFromComputerResult,
+	type LocalBuildRequest,
+	type SessionKind,
+} from "../shared/ipc-types";
 import { KEYCHAIN_WOULD_ASK } from "../shared/keychain";
 import { LAUNCH_INCIDENT_PREF, launchIncidentOf } from "../shared/launch-incident";
 import { LOCAL_ENGINE_DETECT_PREF } from "../shared/local-engines";
@@ -280,6 +285,7 @@ import {
 	appVersion,
 	checkForUpdate,
 	downloadUpdate,
+	localStaged,
 	noteAppStarted,
 	onUpdateStatus,
 	postponeUpdate,
@@ -1498,8 +1504,11 @@ const appStartup = app.whenReady().then(async () => {
 				status: updateStatus,
 				check: checkForUpdate,
 				download: downloadUpdate,
-				restartable: restartableUpdate,
-				restart: () => restartIntoUpdate("user click"),
+				// A local build is switched to only by a click on this computer, never from a paired computer or an agent.
+				restartable: () => restartableUpdate() && !localStaged(),
+				restart: () => {
+					if (!localStaged()) restartIntoUpdate("user click");
+				},
 				postpone: postponeUpdate,
 			},
 			appearance: () => ({ themeName: prefsStore().get("themeName"), language: prefsStore().get("language") }),
@@ -3218,7 +3227,7 @@ const appStartup = app.whenReady().then(async () => {
 	connectMobileWebPort();
 	core().on("ready", connectMobileWebPort);
 	app.once("will-quit", () => mobileWebPort.close());
-	// All 10 `updater:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/updater.rs`).
+	// All 11 `updater:*` channels route directly from tauri-shell to momo-core (`crates/core/src/ipc/updater.rs`).
 	// Bind before `spawnWindow` so fast-boot `updater:getStatus` / `updater:installMode` calls wait on `setupUpdater`
 	// instead of racing ahead of `updater.ipcPort`.
 	const updaterReady = Promise.withResolvers<UpdaterIpcHandlers>();
@@ -3234,6 +3243,8 @@ const appStartup = app.whenReady().then(async () => {
 			(await updaterReady.promise).authTest(call.args?.[0] as string | undefined),
 		authSave: async (call: CoreIpcPortCall) => (await updaterReady.promise).authSave(call.args?.[0] as string),
 		authClear: async () => (await updaterReady.promise).authClear(),
+		localBuild: async (call: CoreIpcPortCall) =>
+			(await updaterReady.promise).localBuild(call.args?.[0] as LocalBuildRequest, { connId: call.caller?.connId }),
 	});
 	const connectUpdaterPort = () => {
 		void core()

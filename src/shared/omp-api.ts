@@ -157,6 +157,7 @@ import type {
 	IpcWorktreeNotice,
 	IpcWorktreePrompt,
 	IpcWorktreePromptAnswer,
+	LocalBuildRequest,
 	LogBatch,
 	MenuAction,
 	ModelOverrideInput,
@@ -587,6 +588,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			testAuth: (token?: string) => transport.invoke(IPC_COMMANDS.UPDATER_AUTH_TEST, token),
 			saveAuth: (token: string) => transport.invoke(IPC_COMMANDS.UPDATER_AUTH_SAVE, token),
 			clearAuth: () => transport.invoke(IPC_COMMANDS.UPDATER_AUTH_CLEAR),
+			localBuild: (request: LocalBuildRequest) => transport.invoke(IPC_COMMANDS.UPDATER_LOCAL_BUILD, request),
 		},
 
 		bridgeHealth: {

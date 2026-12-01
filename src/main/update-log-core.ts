@@ -39,6 +39,8 @@ export interface PendingInstall {
 	at: number;
 	/** How the app's windows sat when the install began, so the relaunch comes back the same way (absent: in front). */
 	presence?: WindowPresence;
+	/** A local build a developer switched to (Settings › Updates & about), not a release. */
+	local?: true;
 }
 
 /**
@@ -74,7 +76,7 @@ export function parsePendingInstall(raw: string): PendingInstall | undefined {
 		return undefined;
 	}
 	if (typeof value !== "object" || value === null) return undefined;
-	const { from, to, mode, trigger, at, presence } = value as Record<string, unknown>;
+	const { from, to, mode, trigger, at, presence, local } = value as Record<string, unknown>;
 	if (typeof from !== "string" || typeof to !== "string" || typeof trigger !== "string" || typeof at !== "number") {
 		return undefined;
 	}
@@ -86,6 +88,7 @@ export function parsePendingInstall(raw: string): PendingInstall | undefined {
 		trigger,
 		at,
 		...(presence === "hidden" || presence === "minimized" || presence === "behind" ? { presence } : {}),
+		...(local === true ? { local: true as const } : {}),
 	};
 }
 

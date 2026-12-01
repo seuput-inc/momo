@@ -7029,6 +7029,32 @@ export const en: Record<string, string> = {
 	"macosRequirement.body": "Update macOS to macOS {macos} or later to get the latest Momo.",
 	"macosRequirement.dismiss": "Got it",
 	"macosRequirement.guide": "How to update macOS",
+	"updates.localBuild.label": "Test a local build",
+	"updates.localBuild.desc":
+		"Switch this computer to a Momo build you made: the .dmg on macOS, the setup .exe on Windows. If it doesn't start, the previous build comes back.",
+	"updates.localBuild.pick": "Choose build…",
+	"updates.localBuild.pickTitle": "Choose a Momo build",
+	"updates.localBuild.fileType": "Momo build",
+	"updates.localBuild.switch": "Switch to this build",
+	"updates.localBuild.ready": "Checked",
+	"updates.localBuild.staged": "Ready to switch",
+	"updates.localBuild.rollbackNote":
+		"Restart & install switches to it. If it hasn't started within two minutes, the build you use now is put back.",
+	"updates.localBuild.failed": "Couldn't check the local build",
+	"updates.localBuild.lastStarted": "Switched to local build {version}.",
+	"updates.localBuild.lastRolledBack": "Local build {version} didn't start, so the previous build was put back.",
+	"updates.localBuild.refused.path":
+		"That file can't be used. Pick the build file itself, not a shortcut or a folder.",
+	"updates.localBuild.refused.malformed": "This file couldn't be read as a Momo build.",
+	"updates.localBuild.refused.identity": "This build isn't Momo.",
+	"updates.localBuild.refused.platform": "This build is for another operating system.",
+	"updates.localBuild.refused.arch": "This build is for another processor type.",
+	"updates.localBuild.refused.system": "This build needs a newer macOS than this Mac runs.",
+	"updates.localBuild.refused.sameVersion": "This is the version running now.",
+	"updates.localBuild.refused.dataFormat":
+		"This build is too old for the data on this computer: a newer build has already updated it.",
+	"updates.localBuild.refused.busy": "An update is downloading or installing. Try again when it's done.",
+	"updates.localBuild.refused.unsupported": "This copy of Momo can't switch builds. Move it to Applications first.",
 	"updates.authRequired": "Token needed",
 	"updates.auth.label": "GitHub token (optional)",
 	"updates.auth.description":

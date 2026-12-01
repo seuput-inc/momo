@@ -1,7 +1,8 @@
-//! Direct core IPC handlers for all 10 `updater:*` channels (H(c), routed `tauri-shell -> momo-core`
+//! Direct core IPC handlers for all 11 `updater:*` channels (H(c), routed `tauri-shell -> momo-core`
 //! over `updater.ipcPort`):
 //! `updater:check`, `updater:download`, `updater:apply`, `updater:postpone`, `updater:installMode`,
-//! `updater:getStatus`, `updater:authInfo`, `updater:authTest`, `updater:authSave`, `updater:authClear`.
+//! `updater:getStatus`, `updater:authInfo`, `updater:authTest`, `updater:authSave`, `updater:authClear`,
+//! `updater:localBuild`.
 //! (`updater:version` is served natively by `tauri-shell`.)
 
 use serde_json::Value;
@@ -57,6 +58,10 @@ pub(super) fn ipc_install_mode(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 pub(super) fn ipc_postpone(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_void("postpone", ctx, args)
+}
+
+pub(super) fn ipc_local_build(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_value("localBuild", ctx, args)
 }
 
 #[cfg(test)]
@@ -228,6 +233,25 @@ mod tests {
         assert_eq!(
             auth_clear.await.unwrap().unwrap(),
             Some(json!({"source": null, "canStore": true, "stored": false}))
+        );
+
+        // The local build switch carries its request and the caller, so main refuses a paired page's call too.
+        let local = tokio::spawn(ipc_local_build(
+            ctx(Some(2), None),
+            vec![json!({"action": "inspect", "path": "/tmp/momo.dmg"})],
+        ));
+        let frame = frames.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        assert_eq!(parsed["data"]["method"], "localBuild");
+        assert_eq!(parsed["data"]["args"]["args"][0]["action"], "inspect");
+        apply_answer(
+            &port,
+            parsed["data"]["ask"].as_u64().unwrap(),
+            Ok(r#"{"state":"refused","reason":"arch"}"#),
+        );
+        assert_eq!(
+            local.await.unwrap().unwrap(),
+            Some(json!({"state": "refused", "reason": "arch"}))
         );
 
         PORT.replace(None);

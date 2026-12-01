@@ -5,7 +5,7 @@
  */
 import * as electron from "electron";
 import type { PreviewExtension, PreviewExtensionReview, PreviewProfile } from "../../shared/preview-profiles";
-import type { StageBundleReply, StageBundleRequest } from "../updater-state";
+import type { InspectBundleReply, StageBundleReply, StageBundleRequest } from "../updater-state";
 
 export type UpdateSweep = { area: "downloads"; asset?: string } | { area: "updates"; asset: string };
 export type InstallerStartReceipt =
@@ -14,6 +14,8 @@ export type InstallerStartReceipt =
 
 export interface UpdateHost {
 	stageUpdateBundle(request: StageBundleRequest): Promise<StageBundleReply>;
+	/** macOS: a local build's image in `<userData>/updates`, mounted read-only and read (the local build switch). */
+	inspectUpdateBundle(request: { dmgPath: string }): Promise<InspectBundleReply>;
 	updateDestination(asset: string): Promise<string>;
 	sweepUpdateFiles(request: UpdateSweep): Promise<void>;
 	readUpdateTokenCiphertext(): Promise<Buffer | null>;

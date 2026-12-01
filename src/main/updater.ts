@@ -35,7 +35,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { app, BrowserWindow, shell } from "electron";
+import appCompatibility from "../shared/app-compatibility.json";
 import type {
+	LocalBuildCandidate,
+	LocalBuildOutcome,
+	LocalBuildRequest,
+	LocalBuildState,
 	UpdateAuthInfo,
 	UpdateAuthTestResult,
 	UpdateInstallMode,
@@ -54,6 +59,24 @@ import { markMainStep } from "./hang-watchdog";
 import { mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { installerSpawnEnv, spawnDetachedOffThread } from "./installer-spawn";
+import {
+	copyPickedBuild,
+	LOCAL_BUILD_COPY,
+	LocalBuildPathError,
+	readSetupFacts,
+	removeStagedFolder,
+} from "./local-build";
+import {
+	checkLocalBuild,
+	checkPickedPath,
+	DATA_FORMAT_FILE,
+	dataFormatOf,
+	type LocalBuildManifest,
+	type LocalBuildPlatform,
+	nextDataFormatRecord,
+	parseDataFormatRecord,
+	windowsManifest,
+} from "./local-build-core";
 import { writeRuntimeLog } from "./runtime-log";
 import {
 	type InstallerStartReceipt,
@@ -62,6 +85,7 @@ import {
 	systemIdleSeconds,
 	updateHost,
 } from "./shell-host/shell-calls";
+import { systemVersion } from "./system-version";
 import {
 	checkRepoAccess,
 	clearUpdateToken,
@@ -100,6 +124,7 @@ import {
 	UPDATE_PLATFORM_ERROR,
 } from "./update-release";
 import {
+	inspectBundleFromDmg,
 	isSwappableBundleLocation,
 	macBundlePath,
 	SingleTransfer,
@@ -258,9 +283,11 @@ function noteInstallHelper(mode: InstallHelperMode, trigger: InstallTrigger, ext
 		trigger,
 		at: Date.now(),
 		...(presence ? { presence } : {}),
+		...(current.state === "downloaded" && current.local ? { local: true as const } : {}),
 	};
 	try {
-		fs.writeFileSync(pendingInstallPath(), JSON.stringify(pending));
+		// The boot marker the next launch (and the macOS launcher's start check) reads: whole or not at all.
+		writeFileAtomicSync(pendingInstallPath(), JSON.stringify(pending));
 	} catch {}
 	logUpdate("swap", {
 		event: "helper",
@@ -269,6 +296,7 @@ function noteInstallHelper(mode: InstallHelperMode, trigger: InstallTrigger, ext
 		to: pending.to,
 		trigger,
 		...(presence ? { presence } : {}),
+		...(pending.local ? { local: true } : {}),
 		...extra,
 	});
 }
@@ -318,6 +346,7 @@ export function noteAppStarted(): void {
 	reportPreviousInstall();
 	// This version started: a failure recorded for it earlier (a person installed it anyway) no longer holds.
 	if (startFailure?.version === appVersion()) clearStartFailure();
+	noteDataFormat();
 }
 
 /** The first launch after an install says how it ended: the version before and after (macOS adds `swap.log`'s last entry). */
@@ -340,6 +369,9 @@ function reportPreviousInstall(): void {
 	logUpdate("swap", previousInstallDetails(pending, appVersion(), swap));
 	const failure = startFailureOf(pending, appVersion(), swap, Date.now(), startFailure);
 	if (failure) rememberStartFailure(failure);
+	if (pending.local) {
+		localLast = { version: pending.to, result: appVersion() === pending.to ? "started" : "rolled back" };
+	}
 }
 
 /**
@@ -375,7 +407,8 @@ function heldStartFailed(): boolean {
 /** The downloaded version is the one that failed to start; a different one (a newer release) clears the record. */
 function startFailedBefore(): boolean {
 	if (!startFailure) return false;
-	if (current.state !== "downloaded") return false;
+	// A local build staged meanwhile says nothing about the release that failed: its record stays.
+	if (current.state !== "downloaded" || current.local) return false;
 	if (current.version === startFailure.version) return true;
 	clearStartFailure();
 	return false;
@@ -383,7 +416,12 @@ function startFailedBefore(): boolean {
 
 function clearStartFailure(): void {
 	startFailure = undefined;
-	fs.rmSync(startFailedPath(), { force: true });
+	// Called from the scheduler's tick: a file Windows holds open must not throw into the timer.
+	try {
+		fs.rmSync(startFailedPath(), { force: true });
+	} catch (error) {
+		logUpdate("swap", { event: "start-failure-not-cleared", reason: failureReason(error) });
+	}
 }
 
 /** Where the Windows setup is kept: electron-updater's cache folder, so a setup the last Electron build fetched is reused. */
@@ -687,6 +725,8 @@ function withNotice(status: Extract<UpdateStatus, { state: "downloaded" }>): Upd
  */
 export async function applyUpdate(from: "here" | "device" = "here"): Promise<void> {
 	if (current.state !== "downloaded" || current.installing) return;
+	// A local build is switched to only on this computer: a paired page or computer never installs it.
+	if (current.local && from === "device") return;
 	if (current.mode === "manual") {
 		if (!downloadedInstallerPath) {
 			broadcast({ state: "error", message: mainT("updates.installerMissing"), showInBanner: true });
@@ -828,6 +868,7 @@ async function checkOnce(): Promise<void> {
  */
 async function attemptCheck(token: string | undefined): Promise<{ error: unknown } | undefined> {
 	if (!app.isPackaged && process.env.OMP_DEV_UPDATE_CHECK !== "1") return undefined;
+	if (localBusy || localStaged()) return undefined;
 	if (!heldStartFailed() && current.state !== "checking") broadcast({ state: "checking" });
 	let found: PlatformRelease;
 	try {
@@ -852,6 +893,8 @@ async function attemptCheck(token: string | undefined): Promise<{ error: unknown
 /** A check found a newer release: say so, and fetch its installer unless only a click may (the manual DMG). */
 function foundUpdate(found: PlatformRelease): void {
 	logUpdate("check", { event: "found", version: found.version, current: appVersion(), mode: installMode });
+	// A local build staged or being staged is what this computer switches to; a release waits until it is dropped.
+	if (localBusy || localStaged()) return;
 	// A transfer keeps its own offer. A held installer from this run already has its verified notes.
 	const sameHeld = heldStartFailed() && current.state === "downloaded" && current.version === found.version;
 	if (transfer.running || (sameHeld && release?.info.version === found.version)) return;
@@ -904,7 +947,7 @@ export function updateStatus(): UpdateStatus {
  * round (the countdown or the waiting notice went, the max wait started over).
  */
 export async function checkForUpdate(): Promise<UpdateStatus> {
-	if (transfer.running || (current.state === "downloaded" && !heldStartFailed())) return current;
+	if (localBusy || transfer.running || (current.state === "downloaded" && !heldStartFailed())) return current;
 	// A downloaded version held as start-failed is looked past: a newer release replaces it, and the card keeps it meanwhile.
 	if (!heldStartFailed()) broadcast({ state: "checking" });
 	await runCheck(true);
@@ -921,6 +964,234 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
 		broadcast(failureStatus(error, "updates.downloadFailed", true));
 	}
 	return current;
+}
+
+/* ------------------------------------------------------------ local build switch */
+
+/** The picked local build that passed its checks: its private copy, until it is switched to or dropped. */
+let localPick: { copy: string; candidate: LocalBuildCandidate } | undefined;
+/** The local build the status offers (`downloaded`, `local`): staged (macOS) or its setup copy (Windows). */
+let localCandidate: LocalBuildCandidate | undefined;
+/** An inspect or a switch is under way: one at a time, and no check meanwhile. */
+let localBusy = false;
+/** How the last switch to a local build ended, read once at the launch after it. */
+let localLast: LocalBuildOutcome | undefined;
+/** The newest data format any build wrote to this computer's data (`data-format.json`), read at setup. */
+let dataFormatSeen = 1;
+
+/** The status offers a local build (only a click on this computer installs it). */
+export function localStaged(): boolean {
+	return current.state === "downloaded" && current.local === true;
+}
+
+function localPlatform(): LocalBuildPlatform | undefined {
+	return process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : undefined;
+}
+
+function dataFormatPath(): string {
+	return path.join(app.getPath("userData"), DATA_FORMAT_FILE);
+}
+
+/** This version's data format from `app-compatibility.json`; an unusable table refuses every older build. */
+function ownDataFormat(): number {
+	return dataFormatOf(appVersion(), appCompatibility.dataFormats) ?? Number.MAX_SAFE_INTEGER;
+}
+
+function readDataFormatSeen(): number {
+	let recorded: number | undefined;
+	try {
+		recorded = parseDataFormatRecord(fs.readFileSync(dataFormatPath(), "utf8"));
+	} catch {}
+	return nextDataFormatRecord(recorded, ownDataFormat());
+}
+
+/** A healthy start: the data here is now at least this build's format (the record only goes up). */
+function noteDataFormat(): void {
+	const next = nextDataFormatRecord(dataFormatSeen, ownDataFormat());
+	dataFormatSeen = next;
+	if (next === Number.MAX_SAFE_INTEGER) return;
+	try {
+		writeFileAtomicSync(dataFormatPath(), JSON.stringify({ format: next, version: appVersion() }));
+	} catch (error) {
+		logUpdate("swap", { event: "data-format-not-saved", reason: failureReason(error) });
+	}
+}
+
+function localState(): LocalBuildState {
+	if (localStaged() && localCandidate) return { state: "staged", candidate: localCandidate };
+	if (localPick) return { state: "ready", candidate: localPick.candidate };
+	return localLast ? { state: "none", last: localLast } : { state: "none" };
+}
+
+/** An install or a release transfer is under way: nothing local starts meanwhile. */
+function updaterBusy(): boolean {
+	return localBusy || transfer.running || (current.state === "downloaded" && current.installing === true);
+}
+
+async function dropLocalPick(): Promise<void> {
+	const pick = localPick;
+	localPick = undefined;
+	if (pick) await fs.promises.rm(pick.copy, { force: true }).catch(() => {});
+}
+
+/** What the picked package holds: the image read by the shell (macOS), the setup's headers (Windows). */
+async function readLocalManifest(platform: LocalBuildPlatform, copy: string): Promise<LocalBuildManifest> {
+	if (platform === "windows") return windowsManifest(await readSetupFacts(copy));
+	const bundle = await inspectBundleFromDmg(copy, request => updateHost().inspectUpdateBundle(request));
+	return {
+		platform: "mac",
+		identity: bundle.bundleId ?? undefined,
+		version: bundle.version ?? undefined,
+		archs: bundle.archs,
+		minimumSystemVersion: bundle.minimumSystemVersion ?? undefined,
+	};
+}
+
+function refused(reason: Extract<LocalBuildState, { state: "refused" }>["reason"], detail?: string): LocalBuildState {
+	const safe = detail === undefined ? undefined : scrubUpdateText(detail);
+	logUpdate("download", { event: "local-refused", reason, ...(safe ? { detail: safe } : {}) });
+	return safe ? { state: "refused", reason, detail: safe } : { state: "refused", reason };
+}
+
+/** Copies the picked package into the updater's folder and checks it; a refused one leaves nothing behind. */
+async function inspectLocalBuild(picked: unknown): Promise<LocalBuildState> {
+	const platform = localPlatform();
+	if (!platform) return refused("unsupported");
+	if (platform === "mac" && installMode !== "relaunch")
+		return refused("unsupported", "this copy cannot replace itself");
+	if (checkPickedPath(picked, platform) || typeof picked !== "string") return refused("path");
+	await dropLocalPick();
+	const copy = path.join(updatesDirectory(), LOCAL_BUILD_COPY[platform]);
+	await fs.promises.rm(copy, { force: true });
+	try {
+		await copyPickedBuild(picked, copy);
+	} catch (error) {
+		return refused("path", error instanceof LocalBuildPathError ? error.message : failureReason(error));
+	}
+	try {
+		const verdict = checkLocalBuild(
+			await readLocalManifest(platform, copy),
+			{
+				platform,
+				arch: process.arch,
+				version: appVersion(),
+				identity: platform === "mac" ? MAC_BUNDLE_ID : WINDOWS_PRODUCT_NAME,
+				systemVersion: platform === "mac" ? systemVersion() : undefined,
+				dataFormatSeen,
+			},
+			appCompatibility.dataFormats,
+		);
+		if (!verdict.ok) {
+			await fs.promises.rm(copy, { force: true });
+			return refused(verdict.reason, verdict.detail);
+		}
+		const candidate: LocalBuildCandidate = {
+			version: verdict.version,
+			platform,
+			arch: verdict.arch,
+			file: path.basename(picked),
+		};
+		localPick = { copy, candidate };
+		logUpdate("download", { event: "local-ready", version: candidate.version, arch: candidate.arch });
+		return localState();
+	} catch (error) {
+		await fs.promises.rm(copy, { force: true }).catch(() => {});
+		return refused("malformed", failureReason(error));
+	}
+}
+
+/**
+ * Stages the checked local build as the update this computer installs: the same staging (macOS: mounted, copied out,
+ * signature, bundle id and version checked) and the same "Restart & install", whose start check puts the previous
+ * build back when the new one does not start. It replaces a release staged meanwhile.
+ */
+async function switchLocalBuild(): Promise<LocalBuildState> {
+	const pick = localPick;
+	if (!pick) return refused("busy", "no checked local build");
+	// A check under way would offer its release over the switch: let it settle first.
+	if (checkRun) await checkRun.catch(() => {});
+	if (transfer.running || (current.state === "downloaded" && current.installing)) return refused("busy");
+	const { candidate, copy } = pick;
+	const previous = staged;
+	localPick = undefined;
+	try {
+		if (candidate.platform === "mac") {
+			staged = { app: await stageBundle(copy, candidate.version), version: candidate.version };
+			await fs.promises.rm(copy, { force: true });
+			// A quit that does not switch leaves the staged bundle: the next launch removes it by this record.
+			await fs.promises.writeFile(localStagedRecord(), path.basename(path.dirname(staged.app)));
+			// One staged bundle at a time: the release this replaces goes.
+			if (previous && previous.app !== staged.app) await removeStagedFolder(updatesDirectory(), previous.app);
+		} else {
+			downloadedInstallerPath = copy;
+		}
+	} catch (error) {
+		await fs.promises.rm(copy, { force: true }).catch(() => {});
+		staged = previous;
+		return refused("malformed", failureReason(error));
+	}
+	release = undefined;
+	localCandidate = candidate;
+	logUpdate("download", { event: "local-staged", version: candidate.version, mode: installMode });
+	broadcast({ state: "downloaded", version: candidate.version, mode: installMode, local: true });
+	return localState();
+}
+
+/** Drops a checked or staged local build and its files; a check then looks for releases again. */
+async function cancelLocalBuild(): Promise<LocalBuildState> {
+	if (current.state === "downloaded" && current.installing) return refused("busy");
+	await dropLocalPick();
+	if (localStaged()) {
+		if (staged) await removeStagedFolder(updatesDirectory(), staged.app).catch(() => {});
+		await fs.promises.rm(localStagedRecord(), { force: true }).catch(() => {});
+		if (downloadedInstallerPath && path.dirname(downloadedInstallerPath) === updatesDirectory())
+			await fs.promises.rm(downloadedInstallerPath, { force: true }).catch(() => {});
+		staged = undefined;
+		downloadedInstallerPath = undefined;
+		localCandidate = undefined;
+		logUpdate("download", { event: "local-dropped" });
+		broadcast({ state: "idle" });
+		void runCheck(false);
+	}
+	return localState();
+}
+
+/** The running app's identity a local build must match: the bundle id (macOS), the setup's ProductName (Windows). */
+const MAC_BUNDLE_ID = "com.seuput.momo";
+const WINDOWS_PRODUCT_NAME = "Momo";
+
+/** `updater:localBuild`: Settings' developer switch, on this computer only (`IPC_POLICY` refuses a paired page). */
+export async function localBuildRequest(request: LocalBuildRequest, from: "here" | "device"): Promise<LocalBuildState> {
+	if (from === "device") return refused("unsupported", "a paired device cannot switch this computer's build");
+	if (request.action === "state") return localState();
+	if (localBusy) return refused("busy");
+	if (request.action === "cancel") return cancelLocalBuild();
+	if (updaterBusy()) return refused("busy");
+	localBusy = true;
+	try {
+		if (request.action === "inspect") return await inspectLocalBuild(request.path);
+		if (request.action === "switch") return await switchLocalBuild();
+		return refused("unsupported");
+	} finally {
+		localBusy = false;
+	}
+}
+
+/** `<updates>/local-build-staged`: the version folder a local build was staged in (macOS), until it goes. */
+function localStagedRecord(): string {
+	return path.join(updatesDirectory(), "local-build-staged");
+}
+
+/**
+ * What a local build left at the last quit: a pick never switched to, a Windows setup that already ran, and a macOS
+ * bundle staged but never installed (or the empty folder the swap left). Nothing of it outlives the next launch.
+ */
+async function sweepLocalBuildLeftovers(): Promise<void> {
+	const updates = updatesDirectory();
+	for (const name of Object.values(LOCAL_BUILD_COPY)) await fs.promises.rm(path.join(updates, name), { force: true });
+	const folder = (await fs.promises.readFile(localStagedRecord(), "utf8").catch(() => "")).trim();
+	if (/^\d[0-9A-Za-z.+-]*$/.test(folder)) await removeStagedFolder(updates, path.join(updates, folder, "Momo.app"));
+	await fs.promises.rm(localStagedRecord(), { force: true });
 }
 
 /**
@@ -996,6 +1267,7 @@ export interface UpdaterIpcHandlers {
 	authTest(token?: string): Promise<UpdateAuthTestResult>;
 	authSave(token: string): Promise<UpdateAuthTestResult>;
 	authClear(): Promise<UpdateAuthInfo>;
+	localBuild(request: LocalBuildRequest, caller: { connId?: string | null }): Promise<LocalBuildState>;
 }
 
 export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
@@ -1004,6 +1276,10 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	try {
 		startFailure = parseStartFailure(fs.readFileSync(startFailedPath(), "utf8"));
 	} catch {}
+	dataFormatSeen = readDataFormatSeen();
+	void sweepLocalBuildLeftovers().catch(error =>
+		logUpdate("download", { event: "local-cleanup-failed", reason: failureReason(error) }),
+	);
 	setUpdateNetwork({
 		proxy: probe.proxy,
 		// A test's stand-in for GitHub (`http://127.0.0.1:<port>`, every host's path under it: `setup::net::routed`).
@@ -1013,7 +1289,8 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 		now: Date.now,
 		facts: () => {
 			const enabled = probe.enabled();
-			const installable = restartableUpdate();
+			// A local build installs only on a click here: never by the automatic install.
+			const installable = restartableUpdate() && !localStaged();
 			const resumes = probe.resumes();
 			return {
 				enabled,
@@ -1064,6 +1341,12 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 				logUpdate("swap", { event: "skipped", reason: "start failed before", version: staged.version });
 				return;
 			}
+			// A local build is tried only with the start check of "Restart & install": a quit leaves it staged.
+			if (!relaunchAfterSwap && localStaged()) {
+				swapLaunched = true;
+				logUpdate("swap", { event: "skipped", reason: "local build", version: staged.version });
+				return;
+			}
 			swapLaunched = true;
 			launchSwap(staged, ownBundle, relaunchAfterSwap, quitInstallTrigger());
 		};
@@ -1074,7 +1357,7 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	// `will-quit` wrote the install marker).
 	if (installMode === "automatic") {
 		app.on("will-quit", () => {
-			if (installTrigger === undefined && current.state === "downloaded" && !heldStartFailed())
+			if (installTrigger === undefined && current.state === "downloaded" && !heldStartFailed() && !current.local)
 				noteInstallHelper("nsis", quitInstallTrigger());
 		});
 		app.on("quit", (_event: unknown, exitCode: number) => installAtQuit(exitCode));
@@ -1097,7 +1380,8 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 	// in-flight update is never replaced by a background re-check, except one held as start-failed: a newer
 	// release is what the rolled-back app is waiting for.
 	const backgroundCheck = () => {
-		if (current.state === "downloading" || (current.state === "downloaded" && !heldStartFailed())) return;
+		if (localBusy || current.state === "downloading" || (current.state === "downloaded" && !heldStartFailed()))
+			return;
 		void runCheck(false);
 	};
 	setTimeout(backgroundCheck, 3000);
@@ -1124,5 +1408,6 @@ export function setupUpdater(probe: AutoInstallProbe): UpdaterIpcHandlers {
 			await clearUpdateToken();
 			return updateAuthInfo();
 		},
+		localBuild: (request, caller) => localBuildRequest(request, caller.connId ? "device" : "here"),
 	};
 }

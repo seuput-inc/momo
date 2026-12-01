@@ -1,4 +1,5 @@
 {
 	"minimumMacOS": "14.0.0",
-	"minimumDarwin": "23.0.0"
+	"minimumDarwin": "23.0.0",
+	"dataFormats": [{ "format": 1, "since": "0.0.0" }]
 }

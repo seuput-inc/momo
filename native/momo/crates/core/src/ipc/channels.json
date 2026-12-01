@@ -240,6 +240,7 @@
 		"updater:download",
 		"updater:getStatus",
 		"updater:installMode",
+		"updater:localBuild",
 		"updater:postpone",
 		"web-push:test",
 		"worktree-lifecycle:answer",

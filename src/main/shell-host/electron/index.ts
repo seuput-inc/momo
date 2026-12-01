@@ -165,6 +165,7 @@ export function watchFolderPrompts(onPrompt: (prompt: { service: string; respons
 
 export const updateHost: UpdateHost = {
 	stageUpdateBundle: request => client.call("app.stageUpdateBundle", request),
+	inspectUpdateBundle: request => client.call("app.inspectUpdateBundle", request),
 	updateDestination: asset => client.call("app.updateDestination", { asset }),
 	async sweepUpdateFiles(request) {
 		await client.call("app.sweepUpdateFiles", request);

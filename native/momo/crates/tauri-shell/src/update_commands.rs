@@ -13,6 +13,10 @@ pub(super) fn dispatch(call: Call) -> Option<Call> {
             tauri::async_runtime::spawn_blocking(move || stage(call));
         }
         #[cfg(target_os = "macos")]
+        "app.inspectUpdateBundle" => {
+            tauri::async_runtime::spawn_blocking(move || inspect(call));
+        }
+        #[cfg(target_os = "macos")]
         "app.updateDestination" | "app.sweepUpdateFiles" => {
             tauri::async_runtime::spawn_blocking(move || {
                 let host = runtime();
@@ -92,6 +96,21 @@ fn stage(call: Call) {
         Path::new(dmg),
         version,
         &bundle,
+    );
+    call.ok(serde_json::json!(reply));
+}
+
+/// A local build's image main copied into `<userData>/updates` (Settings › Updates & about, the local build switch).
+#[cfg(target_os = "macos")]
+fn inspect(call: Call) {
+    let Some(dmg) = call.params["dmgPath"].as_str() else {
+        return call.err("invalid", "missing local build image");
+    };
+    let host = runtime();
+    let reply = crate::update_stage::inspect(
+        &host.user_data,
+        &std::env::temp_dir(),
+        std::path::Path::new(dmg),
     );
     call.ok(serde_json::json!(reply));
 }

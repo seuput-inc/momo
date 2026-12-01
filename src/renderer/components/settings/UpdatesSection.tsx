@@ -55,6 +55,7 @@ import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AppAutoUpdateRow } from "./AppAutoUpdateRow";
 import { DiagnosticsRow } from "./DiagnosticsRow";
+import { LocalBuildRow } from "./LocalBuildRow";
 import { OmpHeldNote, OmpTestedNote, OmpUpdateFailureNotice } from "./OmpUpdateRows";
 import { ProductStar } from "./ProductStar";
 import { RemoveFromComputerRow } from "./RemoveFromComputerRow";
@@ -271,7 +272,12 @@ export function UpdatesSection() {
 						{/* The brand line above names this version; the row says only what is newer. */}
 						{status.state !== "not-available" && "version" in status && status.version !== guiVersion && (
 							<p className="mt-1 text-sc-xs break-words break-keep text-(--sc-text-muted)">
-								{t("updates.latest")} <span className="font-mono text-(--sc-text)">{status.version}</span>
+								{t(
+									status.state === "downloaded" && status.local
+										? "updates.localBuild.label"
+										: "updates.latest",
+								)}{" "}
+								<span className="font-mono text-(--sc-text)">{status.version}</span>
 								{status.summary?.[lang] && (
 									<span data-version-summary="available"> · {status.summary[lang]}</span>
 								)}
@@ -340,6 +346,7 @@ export function UpdatesSection() {
 			{/* This computer's own removal: never from a phone's page, nor while Settings show a paired host. */}
 			{!host && webRuntime() === null && (
 				<SettingsAdvanced>
+					<LocalBuildRow />
 					<RemoveFromComputerRow />
 				</SettingsAdvanced>
 			)}

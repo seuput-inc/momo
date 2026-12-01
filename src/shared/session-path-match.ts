@@ -1,5 +1,6 @@
 const URI = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
-const WIN_DRIVE = /^[A-Za-z]:[\\/]/;
+/** A Windows drive path (`C:\` or `C:/`). */
+export const WIN_DRIVE = /^[A-Za-z]:[\\/]/;
 const WIN_EXT_UNC = /^\\\\\?\\unc\\/i;
 const MAC_PRIVATE = /^\/private(\/(?:var|tmp|etc)(?:\/|$))/;
 

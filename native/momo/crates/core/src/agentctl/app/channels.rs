@@ -230,6 +230,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("updater:authTest", Risk::Never(OPERATOR)),
     ("updater:authSave", Risk::Never(OPERATOR)),
     ("updater:authClear", Risk::Never(OPERATOR)),
+    ("updater:localBuild", Risk::Never(OPERATOR)),
     ("setup:get-state", Risk::Never(OPERATOR)),
     ("setup:retry", Risk::Never(OPERATOR)),
     ("setup:cancel", Risk::Never(OPERATOR)),
