@@ -2,11 +2,11 @@
  * T01: a terminal split starts in the folder the shell it was split from is in now, read on the computer that runs
  * that PTY. Real `/bin/sh` shells behind the real terminal worker and the core's lane (`terminalTestHelper` with
  * `realShell`): `cd` into a folder whose name has a space, split, and the new shell's `pwd` names it. An ended shell,
- * a folder removed since and another owner's terminal (a paired device asking about a terminal not its own) leave
- * the tab's folder. The worker runs with no locale, as an app opened from the Finder does: a Korean or emoji folder
- * name comes back byte for byte all the same. Adapted from Orca's resolve-split-cwd.ts (stablyai/orca, MIT; THIRD_PARTY_NOTICES.txt).
+ * a folder removed since, a folder whose name now holds a file or another folder and another owner's terminal (a
+ * paired device asking about a terminal not its own) leave the tab's folder. The worker runs with no locale, as an app
+ * opened from the Finder does: a Korean or emoji folder name comes back byte for byte all the same. Adapted from Orca's resolve-split-cwd.ts (stablyai/orca, MIT; THIRD_PARTY_NOTICES.txt).
  */
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -105,6 +105,24 @@ describe.skipIf(process.platform === "win32")("a terminal split's folder (T01)",
 		await run(moved, "cd gone");
 		await rm(join(project, "gone"), { recursive: true });
 		expect(lastLine(await run(await shell(local, moved), "pwd"))).toBe(project);
+	});
+
+	/** A branch switch swaps the name under a shell left in it: the kernel still names the removed folder. */
+	async function splitAfterReplacing(name: string, replace: (path: string) => Promise<unknown>): Promise<string> {
+		await mkdir(join(project, name), { recursive: true });
+		const first = await shell();
+		await run(first, `cd '${name}'`);
+		await rm(join(project, name), { recursive: true });
+		await replace(join(project, name));
+		return lastLine(await run(await shell(local, first), "pwd")) ?? "";
+	}
+
+	it("keeps the tab's folder when the shell's folder was replaced by a file", async () => {
+		expect(await splitAfterReplacing("한글 폴더", path => writeFile(path, "a file now"))).toBe(project);
+	});
+
+	it("keeps the tab's folder when the shell's folder was replaced by another folder", async () => {
+		expect(await splitAfterReplacing("sub dir", path => mkdir(path))).toBe(project);
 	});
 
 	it("follows a paired device's own terminal on the host, never another owner's", async () => {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readlink } from "node:fs/promises";
+import { readlink, stat } from "node:fs/promises";
 import type { TerminalCheckpoint, TerminalOperation, TerminalRead } from "../../../src/shared/terminal-types";
 import { ompModuleFile } from "../omp-package";
 import type { HelperMethods } from "./dispatch";
@@ -63,22 +63,36 @@ function commandRunning(pid: number): Promise<boolean | null> {
 }
 
 /** `struct proc_vnodepathinfo` (<sys/proc_info.h>): two `vnode_info_path`s, the current folder's first, each a
- * 152-byte `vnode_info` and then the NUL-ended path in `MAXPATHLEN` (1024) bytes. */
+ * 152-byte `vnode_info` (its `vinfo_stat` opens with `st_dev` as a u32 at 0 and `st_ino` as a u64 at 8) and then the
+ * NUL-ended path in `MAXPATHLEN` (1024) bytes. */
 const PROC_PIDVNODEPATHINFO = 9;
 const VNODE_PATH_INFO_SIZE = 2352;
 const VNODE_INFO_SIZE = 152;
+const VNODE_INFO_PATH_SIZE = VNODE_INFO_SIZE + 1024;
 let procPidInfo: Promise<(pid: number, info: Uint8Array) => number> | null = null;
 
 /**
  * The folder a shell is in now: Linux's `/proc`, macOS's `proc_pidinfo`; Windows has no such read, so the start
  * folder stands. Both give the kernel's bytes whatever this worker's locale (`lsof` wrote a non-ASCII name as
- * `\xed\x95\x9c…` without a UTF-8 one, as an app opened from the Finder has).
+ * `\xed\x95\x9c…` without a UTF-8 one, as an app opened from the Finder has). The kernel can still name a folder
+ * removed since, whose name now holds a file or another folder (a branch switch): only a directory that is the
+ * shell's own (same device and inode) counts, else none and the caller keeps the tab's folder.
  */
 async function shellCwd(pid: number): Promise<string | null> {
+	const found = await shellFolder(pid);
+	if (!found) return null;
+	const now = await stat(found.path, { bigint: true }).catch(() => null);
+	return now?.isDirectory() && BigInt.asUintN(32, now.dev) === found.dev && now.ino === found.ino ? found.path : null;
+}
+
+/** The path the kernel names for `pid`'s working folder, with that folder's device (as a u32) and inode. */
+async function shellFolder(pid: number): Promise<{ path: string; dev: bigint; ino: bigint } | null> {
 	if (process.platform === "linux") {
-		const cwd = await readlink(`/proc/${pid}/cwd`);
+		const path = await readlink(`/proc/${pid}/cwd`);
 		// A removed folder reads back as `<path> (deleted)`, which no shell can return to.
-		return cwd.endsWith(" (deleted)") ? null : cwd;
+		if (path.endsWith(" (deleted)")) return null;
+		const own = await stat(`/proc/${pid}/cwd`, { bigint: true });
+		return { path, dev: BigInt.asUintN(32, own.dev), ino: own.ino };
 	}
 	if (process.platform !== "darwin") return null;
 	procPidInfo ??= import("bun:ffi").then(({ dlopen, FFIType, ptr }) => {
@@ -93,11 +107,16 @@ async function shellCwd(pid: number): Promise<string | null> {
 	const info = new Uint8Array(VNODE_PATH_INFO_SIZE);
 	// 0 for a process that ended or is not this user's.
 	if ((await procPidInfo)(pid, info) !== VNODE_PATH_INFO_SIZE) return null;
-	const end = info.indexOf(0, VNODE_INFO_SIZE);
-	// Not UTF-8 throws, which the callers read as no folder.
-	return end > VNODE_INFO_SIZE
-		? new TextDecoder("utf-8", { fatal: true }).decode(info.subarray(VNODE_INFO_SIZE, end))
-		: null;
+	// The NUL is looked for within the current folder's path field only.
+	const end = info.subarray(0, VNODE_INFO_PATH_SIZE).indexOf(0, VNODE_INFO_SIZE);
+	if (end <= VNODE_INFO_SIZE) return null;
+	const view = new DataView(info.buffer);
+	return {
+		// Not UTF-8 throws, which the callers read as no folder.
+		path: new TextDecoder("utf-8", { fatal: true }).decode(info.subarray(VNODE_INFO_SIZE, end)),
+		dev: BigInt(view.getUint32(0, true)),
+		ino: view.getBigUint64(8, true),
+	};
 }
 
 type ShellChoice = { path: string; args: string[] };
