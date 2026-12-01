@@ -192,15 +192,17 @@ export function GeneralSection() {
 									const next = event.target.value;
 									if (!isNotificationChoice(next)) return;
 									// The file entry picks a file the first time, and again from its own button.
-									if (next === "file" && !notificationSoundFile) void chooseSoundFile();
-									else void chooseTone(next);
+									if (next !== "file" || notificationSoundFile) void chooseTone(next);
+									else if (!webRuntime()) void chooseSoundFile();
 								}}
 								options={[
 									...NOTIFICATION_TONES.map(value => ({
 										value,
 										label: t(`settings.gui.notificationTone.${value}`),
 									})),
-									...(webRuntime()
+									// The tone is the host's: a paired page lists the host's file so the list says what plays,
+									// though only the desktop window picks one (a page's dialog would pick a phone file).
+									...(webRuntime() && notificationTone !== "file" && !notificationSoundFile
 										? []
 										: [
 												{

@@ -92,7 +92,9 @@ let decoded: { path: string; mtimeMs: number; size: number; buffer: AudioBuffer 
 /** Plays the sound file at `path` at `volume`; what kept it from playing, or null when it played. */
 export async function playSoundFile(path: string, volume: number): Promise<SoundFileProblem | null> {
 	if (typeof AudioContext === "undefined" || volume <= 0) return null;
-	const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+	const dot = path.lastIndexOf(".");
+	const extension =
+		dot > Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) ? path.slice(dot + 1).toLowerCase() : "";
 	if (!(SOUND_FILE_EXTENSIONS as readonly string[]).includes(extension)) return "unreadable";
 	const audio = audioContext();
 	// A file deleted or replaced since it last played is noticed: the memory copy plays only while the file is the same.

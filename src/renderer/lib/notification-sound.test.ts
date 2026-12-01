@@ -183,6 +183,14 @@ describe("the person's own sound file (A02)", () => {
 		await playNotificationSound();
 		expect(played.length).toBe(2);
 		expect(reads).not.toContain("/Users/me/notes.txt");
+
+		// A name with no dot has no extension, even when the whole name reads like one.
+		for (const path of ["wav", "MP3"]) {
+			useUiStore.setState({ notificationSoundFile: path });
+			await playNotificationSound();
+			// Turned away before any read: not looked up on disk, so never "missing".
+			expect(useUiStore.getState().notificationSoundFileProblem).toBe("unreadable");
+		}
 	});
 
 	it("notices a file deleted or replaced after it played, instead of playing the old sound from memory", async () => {
