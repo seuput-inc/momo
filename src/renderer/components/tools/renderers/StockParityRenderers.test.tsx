@@ -38,6 +38,10 @@ async function mount(element: ReactElement): Promise<void> {
 	await act(async () => {
 		root.render(<I18nProvider>{element}</I18nProvider>);
 	});
+	// The JSON tree is its own chunk (JsonTree.tsx): its first render waits for it once.
+	await act(async () => {
+		await import("./JsonTreeView");
+	});
 }
 
 afterEach(async () => {
