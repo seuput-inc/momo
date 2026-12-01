@@ -102,7 +102,8 @@ pub(crate) struct Fact<'a> {
 /// The facts of MEMORY.md by place.
 pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
     // The open fence: its character and length (CommonMark: it closes on a line of the same character, at least as
-    // long, with nothing after it; a shorter or other fence inside is part of the block).
+    // long, indented at most three columns, with nothing after it; a shorter or other fence inside, or one indented
+    // four columns or more, is part of the block).
     let mut open: Option<(char, usize)> = None;
     let mut out = Vec::new();
     for (index, raw) in text.lines().enumerate() {
@@ -116,7 +117,10 @@ pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
                         continue;
                     }
                     Some((at, len))
-                        if at == mark && run >= len && plain[run..].trim().is_empty() =>
+                        if at == mark
+                            && run >= len
+                            && indent(raw) <= 3
+                            && plain[run..].trim().is_empty() =>
                     {
                         open = None;
                         continue;
@@ -137,6 +141,19 @@ pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
         });
     }
     out
+}
+
+/// The columns of white space a line starts with, a tab to the next multiple of four (CommonMark's tab stop).
+fn indent(raw: &str) -> usize {
+    let mut columns = 0;
+    for c in raw.chars() {
+        match c {
+            ' ' => columns += 1,
+            '\t' => columns += 4 - columns % 4,
+            _ => break,
+        }
+    }
+    columns
 }
 
 /// A fact line's date and words.
@@ -173,43 +190,125 @@ pub(crate) fn fact_text(line: &str) -> String {
     fact_parts(line).1
 }
 
-/// The fact lines `after` has that `before` lacks and the reverse, each counted as often as it occurs, with the line
-/// each removed one followed in `before` (its anchor for an Undo).
-pub(crate) fn memory_change(before: &str, after: &str, by: MemoryAuthor) -> MemoryChange {
-    let mut left: HashMap<&str, usize> = HashMap::new();
-    for fact in facts(before) {
-        *left.entry(fact.raw).or_default() += 1;
-    }
-    let mut added = Vec::new();
-    for fact in facts(after) {
-        match left.get_mut(fact.raw) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => added.push(fact.raw.to_owned()),
+/// The line ranges of `lines` a multi-line PEM private key spans: its BEGIN line to its END line (or the text's end).
+fn key_blocks(lines: &[&str]) -> Vec<std::ops::Range<usize>> {
+    let mut blocks = Vec::new();
+    let mut start = None;
+    for (index, line) in lines.iter().enumerate() {
+        let begins = line.contains("-----BEGIN ") && line.contains("PRIVATE KEY");
+        let ends = line.contains("-----END ") && line.contains("PRIVATE KEY");
+        match start {
+            None if begins && !ends => start = Some(index),
+            Some(from) if ends => {
+                blocks.push(from..index + 1);
+                start = None;
+            }
+            _ => {}
         }
     }
-    let lines: Vec<&str> = before.lines().collect();
+    if let Some(from) = start {
+        blocks.push(from..lines.len());
+    }
+    blocks
+}
+
+/// A text's facts for a change: each fact line by its words, except that the facts of a multi-line private key are one
+/// unit keyed by the whole key and shown masked, so no part of a key, old or new, reaches a change (re-review W1-2).
+struct Units<'a> {
+    lines: Vec<&'a str>,
+    blocks: Vec<std::ops::Range<usize>>,
+    /// (key, shown, first line).
+    units: Vec<(String, String, usize)>,
+}
+
+impl<'a> Units<'a> {
+    fn of(text: &'a str) -> Self {
+        let lines: Vec<&str> = text.lines().collect();
+        let blocks = key_blocks(&lines);
+        let mut units = Vec::new();
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
+        for fact in facts(text) {
+            match blocks.iter().position(|block| block.contains(&fact.index)) {
+                Some(at) if taken.insert(at) => {
+                    let block = &blocks[at];
+                    units.push((
+                        lines[block.clone()].join("\n"),
+                        crate::redact::REDACTED_SECRET.to_owned(),
+                        fact.index,
+                    ));
+                }
+                Some(_) => {}
+                None => units.push((fact.raw.to_owned(), fact.raw.to_owned(), fact.index)),
+            }
+        }
+        Units {
+            lines,
+            blocks,
+            units,
+        }
+    }
+
+    fn in_key(&self, index: usize) -> bool {
+        self.blocks.iter().any(|block| block.contains(&index))
+    }
+
+    /// The line before line `index` (its anchor), masked when it is part of a key.
+    fn anchor(&self, index: usize) -> (String, bool) {
+        let first = self
+            .blocks
+            .iter()
+            .find(|block| block.contains(&index))
+            .map_or(index, |block| block.start);
+        match (0..first)
+            .rev()
+            .find(|at| !self.lines[*at].trim().is_empty())
+        {
+            Some(at) if self.in_key(at) => (crate::redact::REDACTED_SECRET.to_owned(), true),
+            Some(at) => (self.lines[at].trim_end().to_owned(), false),
+            None => (String::new(), false),
+        }
+    }
+}
+
+/// The fact lines `after` has that `before` lacks and the reverse, each counted as often as it occurs, with the line
+/// each removed one followed in `before` (its anchor for an Undo). A multi-line private key counts as one line, shown
+/// masked; a change that holds one cannot be undone.
+pub(crate) fn memory_change(before: &str, after: &str, by: MemoryAuthor) -> MemoryChange {
+    let before = Units::of(before);
+    let after = Units::of(after);
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for (key, _, _) in &before.units {
+        *left.entry(key.as_str()).or_default() += 1;
+    }
+    let mut keyed = false;
+    let mut added = Vec::new();
+    for (key, shown, index) in &after.units {
+        match left.get_mut(key.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                keyed |= after.in_key(*index);
+                added.push(shown.clone());
+            }
+        }
+    }
     let mut removed = Vec::new();
     let mut anchors = Vec::new();
-    for fact in facts(before) {
-        if let Some(count) = left.get_mut(fact.raw)
+    for (key, shown, index) in &before.units {
+        if let Some(count) = left.get_mut(key.as_str())
             && *count > 0
         {
             *count -= 1;
-            removed.push(fact.raw.to_owned());
-            anchors.push(
-                lines[..fact.index]
-                    .iter()
-                    .rev()
-                    .find(|line| !line.trim().is_empty())
-                    .map(|line| line.trim_end().to_owned())
-                    .unwrap_or_default(),
-            );
+            let (anchor, masked) = before.anchor(*index);
+            keyed |= before.in_key(*index) || masked;
+            removed.push(shown.clone());
+            anchors.push(anchor);
         }
     }
     MemoryChange {
         added,
         removed,
         anchors,
+        undoable: !keyed,
         ..MemoryChange::by(by)
     }
 }
@@ -304,7 +403,8 @@ fn plain(line: &str) -> String {
 }
 
 /// Words of a request to keep or restore something in memory. Words the owner pasted (a line of an old chat, unquoted)
-/// look like typed words, so the line's own words alone never count as asking for it.
+/// look like typed words, so the line's own words alone never count as asking for it, and neither does a word that
+/// only names the memory ("memory", "메모리"): a question about it asks for nothing.
 const MEMORY_ASKS: &[&str] = &[
     "remember",
     "restore",
@@ -316,21 +416,77 @@ const MEMORY_ASKS: &[&str] = &[
     "bring back",
     "re-add",
     "undo",
-    "memory",
     "기억",
     "복원",
     "되돌",
+    "되살",
     "다시 넣",
     "다시 추가",
     "남겨",
     "유지",
-    "메모리",
     "살려",
 ];
 
+/// English words that, a few words before an ask, turn it down ("do not restore", "never keep").
+const NOT_BEFORE: &[&str] = &[
+    "not",
+    "don't",
+    "dont",
+    "don\u{2019}t",
+    "never",
+    "no",
+    "stop",
+    "without",
+    "shouldn't",
+    "won't",
+    "can't",
+    "cannot",
+    "mustn't",
+    "nor",
+];
+
+/// Korean endings that, right after an ask, turn it down ("복원하지 마", "되살리지 말고", "유지 안 해").
+const NOT_AFTER: &[&str] = &[
+    "지 마", "지마", "지 말", "지말", "지 않", "지않", "면 안", "안 해", "안해", "안 돼", "안돼",
+    "말고", "말아",
+];
+
+/// Whether the ask at `at..end` of `words` (lowercase) is turned down: a negating word among the four words before
+/// it in its clause, or a negating ending within a few characters after it.
+fn turned_down(words: &str, at: usize, end: usize) -> bool {
+    let clause_start = words[..at]
+        .rfind(['\n', '.', '!', '?', ';', ','])
+        .map_or(0, |i| i + 1);
+    let before: Vec<&str> = words[clause_start..at].split_whitespace().collect();
+    let near = &before[before.len().saturating_sub(4)..];
+    if near.iter().any(|word| {
+        NOT_BEFORE.contains(
+            &word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}'),
+        )
+    }) {
+        return true;
+    }
+    let after: String = words[end..]
+        .chars()
+        .take_while(|c| !matches!(c, '\n' | '.' | '!' | '?' | ';' | ','))
+        .take(8)
+        .collect();
+    NOT_AFTER.iter().any(|ending| after.contains(ending))
+}
+
+/// Whether the owner's words ask to keep or restore a line: an ask that nothing turns down, and no ask turned down.
 fn asks_for_memory(owner_words: &str) -> bool {
     let words = owner_words.to_lowercase();
-    MEMORY_ASKS.iter().any(|ask| words.contains(ask))
+    let mut asked = false;
+    for ask in MEMORY_ASKS {
+        for (at, _) in words.match_indices(ask) {
+            if turned_down(&words, at, at + ask.len()) {
+                return false;
+            }
+            asked = true;
+        }
+    }
+    asked
 }
 
 /// The lines of `added` a tidy-up moved out (`moved`), by their words or near enough, that `owner_words` does not ask
@@ -720,20 +876,27 @@ pub(crate) fn plan_tidy(
     ))
 }
 
-/// `line` without the mark the code adds when it files one (` · archived <date>`, ` · kept out <date>`,
-/// ` · merged into “…” <date>`); any other ` · ` is the line's own words.
+/// `line` without the mark the code adds when it files one in the archive, exactly as it writes it
+/// (` · archived <date>`, ` · kept out <date>`, ` · merged into “<line>” <date>`); any other ` · ` is the line's own
+/// words, even one that reads like a mark (` · archived since <date>`).
 fn unmarked(line: &str) -> &str {
     let line = line.trim_end();
-    if let Some((head, mark)) = line.rsplit_once(" · ") {
-        let dated = mark.len() >= 10
-            && mark.is_char_boundary(mark.len() - 10)
-            && is_date(&mark[mark.len() - 10..]);
-        let ours = mark.starts_with("archived ")
-            || mark.starts_with("kept out ")
-            || mark.starts_with("merged into “");
-        if dated && ours {
-            return head.trim_end();
-        }
+    let Some((head, date)) = line.rsplit_once(' ') else {
+        return line;
+    };
+    if !is_date(date) {
+        return line;
+    }
+    if let Some(fact) = head
+        .strip_suffix(" · archived")
+        .or_else(|| head.strip_suffix(" · kept out"))
+    {
+        return fact.trim_end();
+    }
+    if head.ends_with('”')
+        && let Some((fact, _)) = head.split_once(" · merged into “")
+    {
+        return fact.trim_end();
     }
     line
 }
@@ -747,10 +910,17 @@ fn is_date(text: &str) -> bool {
         })
 }
 
-/// `text` with `lines` added at its end, each only when the file does not hold it yet (Orca's `tidyUpFileText`: a line
-/// already filed, with or without its mark, is not filed again); None when nothing is new.
-fn appended(text: Option<&str>, title: &str, lines: &[String]) -> Option<String> {
-    let unmarked = |line: &str| unmarked(line).to_owned();
+/// `text` with `lines` added at its end, each only when the file does not hold it yet (Orca's `tidyUpFileText`): a
+/// topic file's lines compare word for word; the archive's (`marked`) also with the mark the code added read past, so
+/// a line already archived is not archived again. None when nothing is new.
+fn appended(text: Option<&str>, title: &str, lines: &[String], marked: bool) -> Option<String> {
+    let unmarked = |line: &str| {
+        if marked {
+            unmarked(line).to_owned()
+        } else {
+            line.trim_end().to_owned()
+        }
+    };
     let mut seen: BTreeSet<String> = text.unwrap_or("").lines().map(unmarked).collect();
     let fresh: Vec<&String> = lines
         .iter()
@@ -774,7 +944,7 @@ fn appended(text: Option<&str>, title: &str, lines: &[String]) -> Option<String>
 fn file_lines(folder: &Path, rel: &str, title: &str, lines: &[String]) -> R<()> {
     for _ in 0..ATTEMPTS {
         let now = read_text(folder, rel)?;
-        let Some(next) = appended(now.as_deref(), title, lines) else {
+        let Some(next) = appended(now.as_deref(), title, lines, rel == ARCHIVE_FILE) else {
             return Ok(());
         };
         if replace_text(folder, rel, now.as_deref(), &next)? {
@@ -1220,6 +1390,45 @@ mod tests {
         assert_eq!(change.anchors, ["", "- a"]);
     }
 
+    /// Re-review W1-2: a change of one short line inside a multi-line key shows no part of the key, old or new, in
+    /// what the history keeps, and cannot be undone.
+    #[test]
+    fn a_change_inside_a_multi_line_key_shows_no_part_of_it() {
+        let key = |last: &str| {
+            format!(
+                "# Memory\n- 2026-11-01 deploy key below\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB\n{last}\n-----END OPENSSH PRIVATE KEY-----\n- 2026-11-02 after the key\n"
+            )
+        };
+        let change = memory_change(&key("QUJDRA=="), &key("RUZHSA=="), MemoryAuthor::default());
+        assert!(!change.is_empty(), "the key changed");
+        assert!(!change.undoable);
+        let kept = serde_json::to_string(&change.masked()).unwrap();
+        for part in ["QUJDRA", "RUZHSA", "b3BlbnNz", "BEGIN", "END"] {
+            assert!(!kept.contains(part), "{part} in {kept}");
+        }
+        // The line after the key is anchored to it, masked.
+        let gone = memory_change(
+            &key("QUJDRA=="),
+            &key("QUJDRA==").replace("- 2026-11-02 after the key\n", ""),
+            MemoryAuthor::default(),
+        );
+        assert_eq!(gone.removed, ["- 2026-11-02 after the key"]);
+        assert!(!gone.undoable);
+        assert!(
+            !serde_json::to_string(&gone.masked())
+                .unwrap()
+                .contains("END")
+        );
+        // A change beside the key, not touching it, keeps its words and its Undo.
+        let beside = memory_change(
+            &key("QUJDRA=="),
+            &key("QUJDRA==").replace("deploy key below", "deploy key here"),
+            MemoryAuthor::default(),
+        );
+        assert_eq!(beside.added, ["- 2026-11-01 deploy key here"]);
+        assert!(beside.undoable);
+    }
+
     #[test]
     fn words_stem_and_cover_as_orcas_do() {
         assert_eq!(stem("merges"), "merg");
@@ -1265,17 +1474,18 @@ mod tests {
             "- 2026-11-01 Deploy · Mac".to_owned(),
             "- 2026-11-01 Deploy · Windows".to_owned(),
         ];
-        let filed = appended(None, "Builds", &lines).unwrap();
+        let filed = appended(None, "Builds", &lines, false).unwrap();
         assert!(
             filed.contains("Deploy · Mac") && filed.contains("Deploy · Windows"),
             "{filed}"
         );
-        // Only the marks the code adds are read past.
+        // Only the archive reads past the marks the code adds.
         assert!(
             appended(
                 Some(&filed),
-                "Builds",
-                &["- 2026-11-01 Deploy · Mac · archived 2026-12-01".into()]
+                "Archive",
+                &["- 2026-11-01 Deploy · Mac · archived 2026-12-01".into()],
+                true
             )
             .is_none()
         );
@@ -1283,9 +1493,67 @@ mod tests {
             appended(
                 Some(&filed),
                 "Builds",
-                &["- 2026-11-01 Deploy · Linux".into()]
+                &["- 2026-11-01 Deploy · Linux".into()],
+                false
             )
             .is_some()
+        );
+    }
+
+    /// Re-review W1-4: a line of the owner's whose own words read like a mark is a line of its own, and both go to the
+    /// topic file; only the exact marks the code writes are read past, and only in the archive.
+    #[test]
+    fn a_line_whose_words_read_like_a_mark_is_filed_beside_the_plain_one() {
+        let memory = "# Memory\n- 2026-11-01 Build A\n- 2026-11-01 Build A · archived since 2026-11-20\n- 2026-11-02 a\n- 2026-11-03 b\n- 2026-11-04 c\n- 2026-11-05 d\n- 2026-11-06 e\n- 2026-11-07 f\n";
+        let file = |line: &str| TidyOp::File {
+            line: line.into(),
+            topic: "builds".into(),
+        };
+        let (plan, skipped) = plan_tidy(
+            memory,
+            &[
+                file("- 2026-11-01 Build A"),
+                file("- 2026-11-01 Build A · archived since 2026-11-20"),
+            ],
+            "s",
+            "2026-12-01",
+        )
+        .unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let plan = plan.unwrap();
+        assert!(!plan.after.contains("Build A"));
+        let (rel, lines) = &plan.files[0];
+        assert_eq!(rel, "memory/builds.md");
+        let filed = appended(None, "builds", lines, false).unwrap();
+        assert!(
+            filed.contains("- 2026-11-01 Build A\n")
+                && filed.contains("- 2026-11-01 Build A · archived since 2026-11-20\n"),
+            "{filed}"
+        );
+        // Filed again after a quit, nothing is added twice.
+        assert_eq!(appended(Some(&filed), "builds", lines, false), None);
+        // In the archive too, a look-alike mark is the line's own words.
+        let archive = appended(
+            None,
+            "Archive",
+            &["- 2026-11-01 Build A · archived 2026-12-01".into()],
+            true,
+        )
+        .unwrap();
+        assert!(
+            appended(
+                Some(&archive),
+                "Archive",
+                &["- 2026-11-01 Build A · archived since 2026-11-20 · archived 2026-12-01".into()],
+                true
+            )
+            .is_some()
+        );
+        assert_eq!(unmarked("- x · merged into “- y · z” 2026-12-01"), "- x");
+        assert_eq!(unmarked("- x · kept out 2026-12-01"), "- x");
+        assert_eq!(
+            unmarked("- x · archived on 2026-12-01"),
+            "- x · archived on 2026-12-01"
         );
     }
 
@@ -1296,6 +1564,37 @@ mod tests {
         let text = "- 2026-11-01 kept\n````md\n```sh\nrun it\n```\n- 2026-11-03 example line\n````\n~~~\n```\n- 2026-11-04 in tildes\n~~~\n- 2026-11-05 after\n";
         let all: Vec<&str> = facts(text).iter().map(|fact| fact.raw).collect();
         assert_eq!(all, ["- 2026-11-01 kept", "- 2026-11-05 after"]);
+    }
+
+    /// Re-review W1-7: a fence indented four columns or more is the block's text, not its end, so the lines after it
+    /// are still in the example and a tidy-up never takes one out.
+    #[test]
+    fn a_fence_indented_four_columns_does_not_close_the_block() {
+        for inner in ["    ~~~", "\t~~~", "  \t~~~"] {
+            let text = format!(
+                "- 2026-11-01 kept\n~~~\n{inner}\n- 2026-11-02 example line\n~~~\n- 2026-11-05 after\n"
+            );
+            let all: Vec<&str> = facts(&text).iter().map(|fact| fact.raw).collect();
+            assert_eq!(
+                all,
+                ["- 2026-11-01 kept", "- 2026-11-05 after"],
+                "{inner:?}"
+            );
+            let (plan, skipped) = plan_tidy(
+                &text,
+                &[TidyOp::Archive {
+                    line: "- 2026-11-02 example line".into(),
+                }],
+                "s",
+                "2026-12-01",
+            )
+            .unwrap();
+            assert!(plan.is_none(), "{inner:?}: {skipped:?}");
+        }
+        // Three columns still close it.
+        let text = "~~~\n- 2026-11-02 example line\n   ~~~\n- 2026-11-05 after\n";
+        let all: Vec<&str> = facts(text).iter().map(|fact| fact.raw).collect();
+        assert_eq!(all, ["- 2026-11-05 after"]);
     }
 
     /// Re-review B7: words the owner pasted look like typed words; the line comes back only when the owner's words
@@ -1321,6 +1620,35 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// Re-review W1-6: words that turn the ask down, or only name the memory, never bring the line back.
+    #[test]
+    fn words_that_turn_a_restore_down_or_only_name_the_memory_keep_the_line_out() {
+        let moved = vec!["- 2026-11-01 staging endpoint retired".to_owned()];
+        let added = moved.clone();
+        for words in [
+            "Do not restore staging endpoint retired",
+            "don't restore staging endpoint retired",
+            "Never restore staging endpoint retired, ever",
+            "please don't put it back: staging endpoint retired",
+            "staging endpoint retired — what is in memory?",
+            "staging endpoint retired 메모리에 뭐가 있어?",
+            "staging endpoint retired 복원하지 마",
+            "staging endpoint retired 되살리지 마세요",
+            "staging endpoint retired 다시 넣지 말고 그냥 둬",
+            "restore the deploy note but do not restore staging endpoint retired",
+        ] {
+            assert_eq!(keep_out(&added, &moved, words), added, "{words}");
+        }
+        for words in [
+            "Please restore staging endpoint retired",
+            "staging endpoint retired 복원해 줘",
+            "staging endpoint retired 되살려 줘",
+            "keep staging endpoint retired in memory",
+        ] {
+            assert!(keep_out(&added, &moved, words).is_empty(), "{words}");
+        }
     }
 
     #[test]
@@ -1406,12 +1734,13 @@ mod tests {
 
     #[test]
     fn a_filed_line_is_not_filed_twice() {
-        let once = appended(None, "Archive", &["- x · archived 2026-12-01".into()]).unwrap();
+        let once = appended(None, "Archive", &["- x · archived 2026-12-01".into()], true).unwrap();
         assert_eq!(
             appended(
                 Some(&once),
                 "Archive",
-                &["- x · kept out 2026-12-02".into()]
+                &["- x · kept out 2026-12-02".into()],
+                true
             ),
             None
         );

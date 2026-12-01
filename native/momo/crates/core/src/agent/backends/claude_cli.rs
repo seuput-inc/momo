@@ -57,16 +57,26 @@ pub fn claude_instructions<'a>(
 /// administrators in.
 pub struct InstructionsFile(tempfile::NamedTempFile);
 
+/// The first line of every instructions file Momo writes for Claude, which a stale-file sweep checks before it removes
+/// one: an HTML comment, which the model reads past.
+pub(crate) const INSTRUCTIONS_MARKER: &str = "<!-- momo-managed-ephemeral-instructions -->";
+
 impl InstructionsFile {
     pub fn write(text: &str) -> std::io::Result<Self> {
         use std::io::Write as _;
         // A file a killed launch left behind goes once it is an hour old (Claude reads it when it starts).
-        super::codex_cli::sweep_stale(&std::env::temp_dir(), "momo-instructions-", ".md");
+        super::codex_cli::sweep_stale(
+            &std::env::temp_dir(),
+            "momo-instructions-",
+            ".md",
+            INSTRUCTIONS_MARKER,
+        );
         let mut file = tempfile::Builder::new()
             .prefix("momo-instructions-")
             .suffix(".md")
+            .rand_bytes(super::codex_cli::RANDOM_LEN)
             .tempfile()?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(format!("{INSTRUCTIONS_MARKER}\n{text}").as_bytes())?;
         file.flush()?;
         Ok(Self(file))
     }
@@ -872,7 +882,10 @@ mod tests {
         let file =
             InstructionsFile::write(claude_instructions(&spec, Some(&turn)).unwrap()).unwrap();
         let path = file.path().to_path_buf();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), rules);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{INSTRUCTIONS_MARKER}\n{rules}")
+        );
         let cmd = build_claude_command(
             PathBuf::from("claude.cmd"),
             &spec,
@@ -897,7 +910,14 @@ mod tests {
         drop(file);
         assert!(!path.exists(), "the file goes with the turn");
         // One a killed launch left (re-review F3) goes with the next turn's write once it is an hour old.
-        let left = tempfile::Builder::new()
+        let left = InstructionsFile::write("killed turn")
+            .unwrap()
+            .0
+            .into_temp_path()
+            .keep()
+            .unwrap();
+        // The user's own file of that name shape stays: it has no marker (re-review W1-1).
+        let mine = tempfile::Builder::new()
             .prefix("momo-instructions-")
             .suffix(".md")
             .tempfile()
@@ -913,8 +933,18 @@ mod tests {
                 std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60),
             )
             .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&mine)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60),
+            )
+            .unwrap();
         let next = InstructionsFile::write("next turn").unwrap();
         assert!(!left.exists(), "the stale file is gone");
+        assert!(mine.exists(), "a file without the marker stays");
+        let _ = std::fs::remove_file(&mine);
         assert!(next.path().exists());
     }
 

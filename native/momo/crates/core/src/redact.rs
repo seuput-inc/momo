@@ -3,7 +3,7 @@
 //! as a scanner because the core links no regex engine. Used where a bot's memory lines are kept (`journal/items/
 //! memory.rs`) and where a tidy-up decides a line is too secret-looking to move (`work/bot_memory.rs`).
 
-const REDACTED_SECRET: &str = "[redacted-secret]";
+pub(crate) const REDACTED_SECRET: &str = "[redacted-secret]";
 
 fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -37,17 +37,21 @@ const KEYWORDS: &[&str] = &[
     "private-key",
 ];
 
-/// `user:password@` of a URL becomes `[redacted-credential]@` (Orca's `CREDENTIAL_URL_PATTERN`).
+/// `user:password@` of a URL becomes `[redacted-credential]@` (Orca's `CREDENTIAL_URL_PATTERN`), and so does the
+/// `:password@` of one with no user name (`redis://:pass@host`).
 fn credential_urls(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while at < chars.len() {
-        // A match starts at a word boundary with `user:pass@` and a host after it.
-        if part(chars[at]) && (at == 0 || !word(chars[at - 1])) && word(chars[at]) {
+        // A match starts at a word boundary with `user:pass@` and a host after it, or right after `://` with
+        // `:pass@`.
+        let named = part(chars[at]) && (at == 0 || !word(chars[at - 1])) && word(chars[at]);
+        let unnamed = chars[at] == ':' && at >= 2 && chars[at - 1] == '/' && chars[at - 2] == '/';
+        if named || unnamed {
             let mut i = at;
-            while i < chars.len() && part(chars[i]) {
+            while named && i < chars.len() && part(chars[i]) {
                 i += 1;
             }
             if i < chars.len() && chars[i] == ':' {
@@ -342,6 +346,11 @@ mod tests {
                 "- clone https://bob:pa55@git.example.com/r",
                 "- clone https://[redacted-credential]@git.example.com/r",
             ),
+            // Re-review W1-3: a password with no user name.
+            (
+                "- cache redis://:SampleOnly!@cache.example",
+                "- cache redis://[redacted-credential]@cache.example",
+            ),
             (
                 "- use ghp_abcdefghijklmnopqrstuvwxyz12",
                 "- use [redacted-secret]",
@@ -366,6 +375,7 @@ mod tests {
             "- the password reset page is /reset",
             "- mail bob@example.com",
             "- sk-short",
+            "- see https://example.com/:path@x is no credential",
         ] {
             assert_eq!(secret_like(plain), plain);
         }

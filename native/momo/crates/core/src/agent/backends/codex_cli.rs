@@ -300,6 +300,11 @@ fn toml_basic_string(text: &str) -> String {
 
 const PROFILE_PREFIX: &str = "momo-instructions-";
 const PROFILE_SUFFIX: &str = ".config.toml";
+/// The first line of every instruction file Momo writes; a stale-file sweep removes only a file that starts with it,
+/// never one of the user's own that happens to share the name's shape (re-review W1-1).
+pub(crate) const EPHEMERAL_MARKER: &str = "# momo-managed-ephemeral-instructions";
+/// The random part of a generated name: `tempfile`'s default, six ASCII letters or digits.
+pub(crate) const RANDOM_LEN: usize = 6;
 /// A profile a crash left behind is removed by the next turn once it is this old; Codex reads its profile when it
 /// starts, so a running turn no longer needs its file by then.
 const PROFILE_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -323,9 +328,14 @@ impl InstructionsProfile {
         let mut file = tempfile::Builder::new()
             .prefix(PROFILE_PREFIX)
             .suffix(PROFILE_SUFFIX)
+            .rand_bytes(RANDOM_LEN)
             .tempfile_in(codex_home)?;
         file.write_all(
-            format!("developer_instructions = {}\n", toml_basic_string(text)).as_bytes(),
+            format!(
+                "{EPHEMERAL_MARKER}\ndeveloper_instructions = {}\n",
+                toml_basic_string(text)
+            )
+            .as_bytes(),
         )?;
         file.flush()?;
         let name = file
@@ -349,19 +359,28 @@ impl InstructionsProfile {
 
 /// Removes the instruction profiles in `codex_home` older than [`PROFILE_STALE`] (left by a crash).
 fn sweep_profiles(codex_home: &Path) {
-    sweep_stale(codex_home, PROFILE_PREFIX, PROFILE_SUFFIX);
+    sweep_stale(codex_home, PROFILE_PREFIX, PROFILE_SUFFIX, EPHEMERAL_MARKER);
 }
 
-/// Removes the regular files `<prefix>…<suffix>` of `dir` older than [`PROFILE_STALE`]: a turn's instruction file that
-/// a crash or a kill left behind (the CLI read it when it started).
-pub(crate) fn sweep_stale(dir: &Path, prefix: &str, suffix: &str) {
+/// Removes the regular files of `dir` Momo wrote as a turn's instructions and a crash or a kill left behind (the CLI
+/// read it when it started): named `<prefix><six letters or digits><suffix>` as Momo names them, older than
+/// [`PROFILE_STALE`], and whose first line is `marker` (the [`EPHEMERAL_MARKER`] line of its format). A file of the
+/// user's, whatever its name, never starts with the marker and stays.
+pub(crate) fn sweep_stale(dir: &Path, prefix: &str, suffix: &str, marker: &str) {
+    use std::io::Read as _;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(prefix) || !name.ends_with(suffix) {
+        let generated = name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|random| {
+                random.len() == RANDOM_LEN && random.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        if !generated || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
         let old = entry
@@ -370,7 +389,16 @@ pub(crate) fn sweep_stale(dir: &Path, prefix: &str, suffix: &str) {
             .ok()
             .and_then(|at| at.elapsed().ok())
             .is_some_and(|age| age > PROFILE_STALE);
-        if old && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        if !old {
+            continue;
+        }
+        let mut head = vec![0; marker.len() + 1];
+        let marked = std::fs::File::open(entry.path())
+            .and_then(|mut file| file.read_exact(&mut head))
+            .is_ok_and(|()| {
+                head.starts_with(marker.as_bytes()) && matches!(head[marker.len()], b'\n' | b'\r')
+            });
+        if marked {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -2579,6 +2607,37 @@ mod tests {
     use tokio::io::DuplexStream;
 
     #[test]
+    fn the_sweep_never_removes_a_profile_momo_did_not_write() {
+        let home = crate::fs::disk::make_temp_dir("momo-codex-home-").unwrap();
+        let two_hours_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        let age = |path: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+        };
+        // The owner's own named profile, untouched for hours (re-review W1-1), and one with Momo's name shape but
+        // not its marker: both stay.
+        let personal = home.join("momo-instructions-personal-review.config.toml");
+        std::fs::write(&personal, "model = \"o3\"\n").unwrap();
+        age(&personal);
+        let lookalike = home.join("momo-instructions-AbC123.config.toml");
+        std::fs::write(&lookalike, "developer_instructions = \"mine\"\n").unwrap();
+        age(&lookalike);
+        // A profile Momo wrote and a crash left behind goes.
+        let left = InstructionsProfile::write(&home, "crashed turn").unwrap();
+        let left = left.file.into_temp_path().keep().unwrap();
+        age(&left);
+        let _next = InstructionsProfile::write(&home, "next turn").unwrap();
+        assert!(personal.exists(), "the owner's profile stays");
+        assert!(lookalike.exists(), "a file without Momo's marker stays");
+        assert!(!left.exists(), "Momo's own stale profile goes");
+    }
+
+    #[test]
     fn a_turns_instructions_go_in_codexs_developer_instructions_never_in_the_prompt() {
         let home = crate::fs::disk::make_temp_dir("momo-codex-home-").unwrap();
         let mut spec = SessionSpec::new("tab-codex", "/repo");
@@ -2588,8 +2647,12 @@ mod tests {
             .to_owned();
         turn.system_prompt = Some(rules.clone());
         // A profile a crash left an hour ago goes; one of a turn under way stays.
-        let stale = home.join("momo-instructions-crashed.config.toml");
-        std::fs::write(&stale, "developer_instructions = \"old\"\n").unwrap();
+        let stale = home.join("momo-instructions-crash1.config.toml");
+        std::fs::write(
+            &stale,
+            format!("{EPHEMERAL_MARKER}\ndeveloper_instructions = \"old\"\n"),
+        )
+        .unwrap();
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
         std::fs::File::options()
             .write(true)
@@ -2604,7 +2667,10 @@ mod tests {
         let written = std::fs::read_to_string(profile.path()).unwrap();
         assert_eq!(
             written,
-            format!("developer_instructions = {}\n", toml_basic_string(&rules))
+            format!(
+                "{EPHEMERAL_MARKER}\ndeveloper_instructions = {}\n",
+                toml_basic_string(&rules)
+            )
         );
         assert!(
             profile.path().parent() == Some(home.as_path())

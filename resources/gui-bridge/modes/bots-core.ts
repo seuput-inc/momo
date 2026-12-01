@@ -215,9 +215,11 @@ export function typedWords(text: string): string {
 export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 	let starter: BotChatFacts["lastTurn"];
 	let answered: BotChatFacts["lastTurn"];
-	// Whether the turn under way ran a tool that named MEMORY.md: the core takes a line out of MEMORY.md again only
-	// when the chat wrote the file for sure, never on an edit nothing says is the chat's.
+	// Whether the turn under way changed MEMORY.md: a tool that can write ran on it and succeeded. The core takes a line
+	// out of MEMORY.md again only when the chat wrote the file for sure, never on an edit nothing says is the chat's (a
+	// read of the file while the owner restores a line in an editor is not a write).
 	let wrote = false;
+	let writing = new Set<string>();
 	for (const entry of branch) {
 		const type = field(entry, "type");
 		if (type === "custom_message" && field(entry, "customType") === MAIL_CUSTOM_TYPE) {
@@ -225,6 +227,7 @@ export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 			const from = field(details, "fromTitle") ?? field(details, "from");
 			starter = { owner: false, text: "", from: typeof from === "string" && from ? from : "a report" };
 			wrote = false;
+			writing = new Set();
 			continue;
 		}
 		if (type !== "message") continue;
@@ -236,24 +239,35 @@ export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 				? { owner: true, text: typedWords(said).slice(0, TURN_TEXT_MAX) }
 				: { owner: false, text: "", from: AGENT_FROM.exec(said)?.[1] || "Momo" };
 			wrote = false;
+			writing = new Set();
 		} else if (role === "assistant" && starter) {
-			wrote ||= namesMemory(field(message, "content"));
+			for (const id of memoryWrites(field(message, "content"))) writing.add(id);
 			answered = wrote ? { ...starter, wroteMemory: true } : starter;
+		} else if (role === "toolResult" && starter) {
+			const id = field(message, "toolCallId");
+			if (typeof id === "string" && writing.has(id) && field(message, "isError") !== true) wrote = true;
+			if (wrote && answered) answered = { ...answered, wroteMemory: true };
 		}
 	}
 	return answered;
 }
 
-/** Whether an assistant message's content calls a tool with MEMORY.md in its arguments. */
-function namesMemory(content: unknown): boolean {
-	return (
-		Array.isArray(content) &&
-		content.some(
-			block =>
-				field(block, "type") === "toolCall" &&
-				JSON.stringify(field(block, "arguments") ?? "").includes("MEMORY.md"),
-		)
-	);
+/** Tools that only read: one of them naming MEMORY.md never changed it. */
+const READ_ONLY_TOOLS = new Set(["read", "grep", "glob", "find", "ls", "lsp", "ast_grep", "web_search", "fetch"]);
+
+/** The ids of an assistant message's calls of a tool that can write, with MEMORY.md in their arguments. */
+function memoryWrites(content: unknown): string[] {
+	if (!Array.isArray(content)) return [];
+	return content.flatMap(block => {
+		const id = field(block, "id");
+		const name = field(block, "name");
+		return field(block, "type") === "toolCall" &&
+			typeof id === "string" &&
+			!(typeof name === "string" && READ_ONLY_TOOLS.has(name)) &&
+			JSON.stringify(field(block, "arguments") ?? "").includes("MEMORY.md")
+			? [id]
+			: [];
+	});
 }
 
 /** What the branch says for the core's first run (`BotChatFacts`); `kickoff` names the newest kickoff's mail id. */

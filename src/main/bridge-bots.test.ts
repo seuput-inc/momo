@@ -212,7 +212,11 @@ describe("what a bot chat tells the core's memory journal", () => {
 				content: [{ type: "toolCall", id: "c1", name, arguments: { path } }],
 			},
 		});
-		const wrote = [owner("note that tea is at 3"), call("edit", "/bots/ada/MEMORY.md"), said("Noted.")];
+		const result = (isError = false) => ({
+			type: "message",
+			message: { role: "toolResult", toolCallId: "c1", toolName: "edit", isError, content: [] },
+		});
+		const wrote = [owner("note that tea is at 3"), call("edit", "/bots/ada/MEMORY.md"), result(), said("Noted.")];
 		expect(lastTurn(wrote)).toEqual({ owner: true, text: "note that tea is at 3", wroteMemory: true });
 		// A tool on another file, or a write in an earlier turn, says nothing of this turn's MEMORY.md.
 		expect(lastTurn([owner("read it"), call("read", "/bots/ada/SOUL.md"), said("ok")])).toEqual({
@@ -223,6 +227,19 @@ describe("what a bot chat tells the core's memory journal", () => {
 			owner: true,
 			text: "what is the weather?",
 		});
+		// Re-review W1-5: reading MEMORY.md, or a write that failed or never ran, is no write of the turn's, so an
+		// owner's edit made meanwhile in an editor is never taken for the chat's.
+		for (const turn of [
+			[owner("read MEMORY.md and sum it up"), call("read", "/bots/ada/MEMORY.md"), result(), said("It says…")],
+			[owner("find it"), call("grep", "/bots/ada/MEMORY.md"), result(), said("Found.")],
+			[owner("note it"), call("edit", "/bots/ada/MEMORY.md"), result(true), said("That failed.")],
+			[owner("note it"), call("edit", "/bots/ada/MEMORY.md"), said("Stopped.")],
+		]) {
+			expect(lastTurn(turn)).not.toHaveProperty("wroteMemory");
+		}
+		expect(
+			lastTurn([owner("note it"), call("bash", "echo x >> /bots/ada/MEMORY.md"), result(), said("ok")]),
+		).toHaveProperty("wroteMemory", true);
 	});
 });
 
