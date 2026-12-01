@@ -99,6 +99,8 @@ pub(super) fn can_handle(session: &super::policy::Session, scheme: &str) -> Resu
         super::policy::Storage::Memory => gateway,
         super::policy::Storage::App => gateway || session.native_stream,
         super::policy::Storage::Persistent(_) => session.native_stream,
+        // A persistent Preview profile browses the web only; no custom scheme is served into it.
+        super::policy::Storage::PreviewProfile(_) => false,
     })
 }
 

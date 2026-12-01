@@ -12,10 +12,13 @@ mod input_scale;
 #[cfg(any(windows, test))]
 pub(super) mod media;
 mod navigation;
+mod profiles;
 mod surface;
 mod target;
 mod text_queries;
 mod view;
+
+pub(crate) use profiles::profile_browser;
 
 use crate::preview_surface as native;
 use crate::{
@@ -32,7 +35,7 @@ use shell_preview::{
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
 
@@ -68,6 +71,8 @@ struct ViewLayout {
 }
 struct Entry {
     page: Arc<Page>,
+    /// The browser the page lives in: the shared ephemeral one, or its persistent profile's own.
+    browser: Arc<Browser>,
     partition: String,
     /// The actual BrowserContext this page lives in: a per-page one for an `omp-visual` partition,
     /// otherwise the partition's shared canonical context.
@@ -100,7 +105,6 @@ struct Route {
 struct Pages {
     entries: Mutex<HashMap<u64, Arc<Entry>>>,
     routes: Mutex<HashMap<String, Route>>,
-    browser: OnceLock<Arc<Browser>>,
     dialogs: dialogs::Dialogs,
 }
 impl Pages {
@@ -258,6 +262,8 @@ enum Message {
         win: u64,
         done: oneshot::Sender<Result<(), WireError>>,
     },
+    /// A `previewProfile.*` call: on this queue, so no page of a profile is made while it is deleted.
+    Profile(host::Call),
 }
 struct Queued {
     call: host::Call,
@@ -329,6 +335,9 @@ fn awaits_cdp_script(params: &Value) -> bool {
 pub struct Service {
     send: mpsc::UnboundedSender<Message>,
     pages: Arc<Pages>,
+    resources: std::path::PathBuf,
+    packaged: bool,
+    profile_root: std::path::PathBuf,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     joined: Mutex<Option<oneshot::Receiver<Result<(), String>>>>,
 }
@@ -343,11 +352,12 @@ impl Service {
         let (finished, joined) = oneshot::channel();
         let pages = Arc::new(Pages::default());
         let actor_pages = Arc::clone(&pages);
+        let (actor_resources, actor_root) = (resources.clone(), profile_root.clone());
         tauri::async_runtime::spawn(async move {
             let result = serve(
-                resources,
+                actor_resources,
                 packaged,
-                profile_root,
+                actor_root,
                 actor_pages,
                 receive,
                 stopped,
@@ -358,6 +368,9 @@ impl Service {
         Self {
             send,
             pages,
+            resources,
+            packaged,
+            profile_root,
             stop: Mutex::new(Some(stop)),
             joined: Mutex::new(Some(joined)),
         }
@@ -386,6 +399,14 @@ impl Service {
             if let Message::Node(queued) = error.0 {
                 queued.call.err("gone", "Preview service stopped");
             }
+        }
+    }
+    /// Queues one `previewProfile.*` call from main.
+    fn profile(&self, call: host::Call) {
+        if let Err(error) = self.send.send(Message::Profile(call))
+            && let Message::Profile(call) = error.0
+        {
+            call.err("gone", "Preview service stopped");
         }
     }
     fn native(&self, task: NativeTask) -> Result<(), native::SurfaceError> {
@@ -473,6 +494,10 @@ async fn serve(
                 native_task(&pages, task).await;
                 continue;
             }
+            Message::Profile(call) => {
+                profiles::handle(&pages, call).await;
+                continue;
+            }
             Message::CloseParent { win, done } => {
                 let children = runtime().registry.lock().expect("registry").children(win);
                 let order = teardown_order(&pages, children);
@@ -524,14 +549,12 @@ async fn serve(
                         failure = Some(error);
                         break;
                     }
-                    let _ = pages.browser.set(Arc::clone(&value));
-                    pages
-                        .dialogs
-                        .install(Arc::new(dialogs::Live::new(Arc::clone(&value))));
+                    pages.dialogs.install(Arc::new(dialogs::Live::new(&pages)));
                     let events = value.subscribe();
                     observer = Some(tauri::async_runtime::spawn(observe(
                         Arc::clone(&pages),
                         events,
+                        Arc::clone(&value),
                     )));
                     if let Err(error) = value
                         .command("Target.setDiscoverTargets", json!({"discover":true}), None)
@@ -584,17 +607,7 @@ async fn serve(
             }
             continue;
         }
-        let browser = browser.as_ref().expect("launched Preview");
-        match execute(
-            browser,
-            &pages,
-            &call.method,
-            &call.params,
-            identity,
-            script,
-        )
-        .await
-        {
+        match execute(&pages, &call.method, &call.params, identity, script).await {
             Ok(Execution::Awaiting(evaluation)) => {
                 let pages = Arc::clone(&pages);
                 let mut request = PendingEvaluation(Some(call));
@@ -621,6 +634,10 @@ async fn serve(
                 let _ = done.send(Err(WireError::new("gone", "Preview service is stopping")));
                 continue;
             }
+            Message::Profile(call) => {
+                call.err("gone", "Preview service is stopping");
+                continue;
+            }
             Message::Native(_) => continue,
         };
         host::forget_cancel(call.id());
@@ -640,17 +657,22 @@ async fn serve(
         .collect();
     let order = teardown_order(&pages, contents);
     let pages_cleanup = close_each(order, |wc| close(&pages, wc));
+    // Every page (each DevTools view first) closed above, of every browser; then the browsers end: the shared one and
+    // each persistent profile's.
     let browser_cleanup = async {
-        if let Some(browser) = browser {
-            let status = browser
-                .shutdown()
-                .await
-                .map_err(|error| format!("browser: {error}"))?;
-            if !status.success() {
-                return Err(format!("browser exited unsuccessfully: {status}"));
+        let shared = async {
+            if let Some(browser) = browser {
+                let status = browser
+                    .shutdown()
+                    .await
+                    .map_err(|error| format!("browser: {error}"))?;
+                if !status.success() {
+                    return Err(format!("browser exited unsuccessfully: {status}"));
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        };
+        cleanup::settle(shared, profiles::end_all()).await
     };
     let mut result = cleanup::settle(pages_cleanup, browser_cleanup).await;
     if let Some(failure) = failure {
@@ -786,7 +808,6 @@ async fn answer_call(pages: &Pages, call: host::Call, result: Result<Answer, Wir
     }
 }
 async fn execute(
-    browser: &Arc<Browser>,
     pages: &Arc<Pages>,
     method: &str,
     params: &Value,
@@ -794,7 +815,7 @@ async fn execute(
     script: Option<ScriptDocument>,
 ) -> Result<Execution, WireError> {
     if method == "view.create" || method == "win.create" {
-        return create(browser, pages, method, params)
+        return create(pages, method, params)
             .await
             .map(Answer::Json)
             .map(Execution::Complete);
@@ -813,7 +834,7 @@ async fn execute(
         let key = surface::key(wc)
             .map_err(|error| WireError::new("native-surface", error.to_string()))?;
         commands::edit(
-            browser,
+            &entry.browser,
             &entry.page.session_id,
             &iframe_sessions(pages, wc),
             Some(key),
@@ -855,6 +876,8 @@ async fn execute(
         }
     }
     let entry = pages.entry(wc)?;
+    // Every command below goes to the browser this page lives in.
+    let browser = &Arc::clone(&entry.browser);
     let result = match method {
         "view.op" => {
             return view::operation(pages, wc, params)
@@ -1262,12 +1285,7 @@ async fn execute(
     Ok(Execution::Complete(Answer::Json(result)))
 }
 
-async fn create(
-    browser: &Arc<Browser>,
-    pages: &Arc<Pages>,
-    method: &str,
-    params: &Value,
-) -> Result<Value, WireError> {
+async fn create(pages: &Arc<Pages>, method: &str, params: &Value) -> Result<Value, WireError> {
     let wc = crate::number(params, "wcId")?;
     let preferences = if method == "view.create" {
         &params["webPreferences"]
@@ -1285,10 +1303,14 @@ async fn create(
         let inspected = inspected
             .as_u64()
             .ok_or_else(|| WireError::new("invalid", "inspect must be a Preview page id"))?;
-        return create_devtools(browser, pages, method, params, wc, partition, inspected).await;
+        return create_devtools(pages, method, params, wc, partition, inspected).await;
     }
     async {
         let context = crate::sessions::preview::page_context(partition)
+            .await
+            .map_err(crate::failed)?;
+        // A persistent profile's page lives in that profile's own browser, never the shared ephemeral one.
+        let browser = &crate::sessions::preview::browser_for(partition)
             .await
             .map_err(crate::failed)?;
         let created = async {
@@ -1315,7 +1337,10 @@ async fn create(
                 );
             }
         };
-        register(pages, method, wc, partition, context, None, viewport, page).await
+        register(
+            pages, browser, method, wc, partition, context, None, viewport, page,
+        )
+        .await
     }
     .await
 }
@@ -1338,7 +1363,6 @@ async fn requested_viewport(params: &Value) -> Result<Viewport, WireError> {
 /// A view that shows `inspected`'s DevTools (`webPreferences.inspect`): Chromium's own frontend for that one page, in
 /// its context, docked where the owner lays the view out. A page has at most one, a DevTools page none.
 async fn create_devtools(
-    browser: &Arc<Browser>,
     pages: &Arc<Pages>,
     method: &str,
     params: &Value,
@@ -1378,7 +1402,9 @@ async fn create_devtools(
         already_open,
     )?;
     let viewport = requested_viewport(params).await?;
-    let page = browser
+    // The frontend lives in the inspected page's own browser (a persistent profile's DevTools see only its targets).
+    let page = target
+        .browser
         .open_devtools(&target.page, viewport)
         .await
         .map_err(wire)?;
@@ -1387,6 +1413,7 @@ async fn create_devtools(
     };
     register(
         pages,
+        &target.browser,
         method,
         wc,
         partition,
@@ -1429,6 +1456,7 @@ fn devtools_admissible(
 #[allow(clippy::too_many_arguments)]
 async fn register(
     pages: &Arc<Pages>,
+    browser: &Arc<Browser>,
     method: &str,
     wc: u64,
     partition: &str,
@@ -1440,6 +1468,7 @@ async fn register(
     let page = Arc::new(page);
     let entry = Arc::new(Entry {
         page: Arc::clone(&page),
+        browser: Arc::clone(browser),
         partition: partition.to_owned(),
         context,
         inspects,
@@ -1618,6 +1647,17 @@ fn load_failure(
     wc_state(wc);
     wc_event(wc, "did-fail-load", json!([code, message, url, true]));
     wc_event(wc, "did-stop-loading", json!([]));
+}
+/// The pages (by `wc`) whose entry `wanted` picks.
+fn pages_of(pages: &Pages, wanted: impl Fn(&Entry) -> bool) -> Vec<u64> {
+    pages
+        .entries
+        .lock()
+        .expect("Preview pages")
+        .iter()
+        .filter(|(_, entry)| wanted(entry))
+        .map(|(wc, _)| *wc)
+        .collect()
 }
 /// The order pages closed together go in: every DevTools view before the pages, so no inspected page's close ends a
 /// frontend still waiting its turn (whose end its page would hear as a spurious `devtools-closed`).
@@ -2049,7 +2089,13 @@ async fn invalidate_document(entry: &Entry, wc: u64) {
         }
     }
 }
-async fn observe(pages: Arc<Pages>, mut receive: shell_preview::EventReceiver) {
+/// Applies one browser's events to its pages. When its stream ends (the browser exited) only that browser's pages
+/// close: a persistent profile's browser ending never takes an ephemeral page or another profile's.
+async fn observe(
+    pages: Arc<Pages>,
+    mut receive: shell_preview::EventReceiver,
+    browser: Arc<Browser>,
+) {
     #[cfg(feature = "test-automation")]
     let mut handling = (String::new(), Instant::now());
     loop {
@@ -2064,13 +2110,7 @@ async fn observe(pages: Arc<Pages>, mut receive: shell_preview::EventReceiver) {
             Ok(event) => event,
             Err(error) => {
                 crate::log::log("preview.events.ended", json!({"error":error.to_string()}));
-                let ids: Vec<_> = pages
-                    .entries
-                    .lock()
-                    .expect("Preview pages")
-                    .keys()
-                    .copied()
-                    .collect();
+                let ids = pages_of(&pages, |entry| Arc::ptr_eq(&entry.browser, &browser));
                 let _ = close_each(teardown_order(&pages, ids), |wc| close(&pages, wc)).await;
                 return;
             }
@@ -2783,6 +2823,10 @@ fn request_identity(call: &host::Call) -> Option<Identity> {
     Some(page.identity)
 }
 pub fn dispatch(call: host::Call) -> Option<host::Call> {
+    if call.method.starts_with("previewProfile.") {
+        runtime().preview.profile(call);
+        return None;
+    }
     let app_edit = call.method == "wc.op"
         && call.params["op"].as_str().is_some_and(commands::is_edit)
         && call.params["wcId"]
@@ -2881,9 +2925,7 @@ async fn native_task(pages: &Arc<Pages>, task: NativeTask) {
         }
         return;
     }
-    let Some(browser) = pages.browser.get() else {
-        return;
-    };
+    let browser = &Arc::clone(&entry.browser);
     let result = async {
         match task {
             NativeTask::Input {

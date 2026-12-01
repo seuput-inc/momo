@@ -276,6 +276,25 @@ such a script.
 A scheme is served by Node only on partitions that called `handleScheme` for it (`momo-media` on the app session,
 `omp-visual` on a window's visual partition); a request for it elsewhere fails with `net::ERR_UNKNOWN_URL_SCHEME`.
 
+### 6a. `previewProfile.*`: opt-in persistent Preview profiles (Tauri)
+
+`preview-profile-<id>` (`<id>`: 32 lowercase hex the shell made) is one persistent Preview profile: its own Preview
+browser whose user-data directory is `<userData>/preview-profiles/<id>/browser` (`shell-preview` `profiles`), so its
+cookies, storage, HTTP sign-ins, DevTools targets and extensions meet no other profile's and no in-memory partition's.
+Its cookies never cross `net.*`, and `clearCache`/`clearStorageData`/`setProxy` are refused on it (deleting the profile
+clears it). Node calls these only for its own app window's person (`preview/host.ts` host policy); no answer carries a
+path, a cookie or a password.
+
+| Method | Asks | Params | Result |
+|---|---|---|---|
+| `previewProfile.list` | Node | `{}` | `{profiles: [{id, name, created, deleting, extensions: [{key, name, version, permissions, dangerous}]}]}` |
+| `previewProfile.create` | Node | `{name}` | `{profile}` — its folder exists, no password or autofill is ever saved in it |
+| `previewProfile.delete` | Node | `{id}` | `{deleted: id}` once its pages closed (each DevTools view first), its browser ended and its folder is gone; else an error and the profile stays listed (`deleting` when files remain; the next start removes them) |
+| `previewProfile.stageExtension` | Node | `{profile, path}` | `{review: {token, profile, name, version, permissions, dangerous}}` — `path` is the folder the person picked: absolute, a real folder with a valid `manifest.json`, no link anywhere; its checked copy waits inside the profile |
+| `previewProfile.commitExtension` | Node | `{profile, token, consent}` | `{extension}` — refused (`consent`) when `dangerous` is not empty and `consent` is not true; a running browser of the profile loads it at once |
+| `previewProfile.discardExtension` | Node | `{profile, token}` | `{}` |
+| `previewProfile.revokeExtension` | Node | `{profile, key}` | `{}` — uninstalled from the running browser first, then its record and copy are removed |
+
 ## 7. `menu.*`, `tray.*`
 
 `MenuItem = {id: string, label?, type?: "normal"\|"separator"\|"submenu"\|"checkbox"\|"radio", enabled?, visible?, checked?, accelerator?, sublabel?, toolTip?, role?, submenu?: MenuItem[]}`.

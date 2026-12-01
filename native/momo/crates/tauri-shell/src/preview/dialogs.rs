@@ -2,11 +2,10 @@
 //! Replies bypass the mutation/input FIFO; close, replacement and page shutdown withdraw the pending question.
 
 use serde_json::{Value, json};
-use shell_preview::Browser;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -167,11 +166,12 @@ pub(super) trait Backend: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 }
 
-pub(super) struct Live(Arc<Browser>);
+/// Answers a dialog in the browser whose page reported it (the shared ephemeral one or a persistent profile's own).
+pub(super) struct Live(Weak<super::Pages>);
 
 impl Live {
-    pub(super) fn new(browser: Arc<Browser>) -> Self {
-        Self(browser)
+    pub(super) fn new(pages: &Arc<super::Pages>) -> Self {
+        Self(Arc::downgrade(pages))
     }
 }
 
@@ -203,9 +203,18 @@ impl Backend for Live {
         session: String,
         params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
-        let browser = Arc::clone(&self.0);
+        let browser = self.0.upgrade().and_then(|pages| {
+            let wc = pages
+                .routes
+                .lock()
+                .expect("Preview routes")
+                .get(&session)
+                .map(|route| route.wc)?;
+            pages.entry(wc).ok().map(|entry| Arc::clone(&entry.browser))
+        });
         Box::pin(async move {
             browser
+                .ok_or_else(|| "Preview dialog page ended".to_string())?
                 .command("Page.handleJavaScriptDialog", params, Some(&session))
                 .await
                 .map(|_| ())

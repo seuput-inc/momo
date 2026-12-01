@@ -109,7 +109,7 @@ pub fn configure_app<'a, M: Manager<Wry>>(
             .join("tauri-webview")
             .join("Partitions")
             .join(crate::hex(&Sha256::digest(name.as_bytes()))),
-        Storage::Memory => {
+        Storage::Memory | Storage::PreviewProfile(_) => {
             return Err(
                 "in-memory Preview partitions must use their Chromium BrowserContext".into(),
             );
@@ -162,7 +162,7 @@ pub async fn attach_app(partition: &str, webview: Webview) -> Result<(), String>
     let partition = canonical(partition).to_string();
     let preloads = with(|r| {
         let s = r.ensure(&partition, true)?;
-        if s.storage == Storage::Memory {
+        if s.storage.is_preview() {
             return Err("a Preview session cannot attach an app WebView".into());
         }
         s.app_views.push(webview.clone());
@@ -235,7 +235,7 @@ pub fn detach_app(webview: &Webview) -> Result<(), String> {
 }
 
 async fn snapshot(partition: &str) -> Result<native::Snapshot, String> {
-    if with(|r| Ok(r.get(partition)?.storage == Storage::Memory))? {
+    if with(|r| Ok(r.get(partition)?.storage.is_preview()))? {
         return preview::snapshot(partition).await;
     }
     let ready = with(|r| Ok(r.get(partition)?.ready.clone()))?;
@@ -412,7 +412,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
     let op = call.params["op"].as_str().unwrap_or("");
     let args = &call.params["args"];
     let mut updated = policy(&partition)?;
-    if storage == Storage::Memory && op == "setDownloads" && args["mode"] != "deny" {
+    if storage.is_preview() && op == "setDownloads" && args["mode"] != "deny" {
         return Err(Failure {
             code: "unsupported",
             message: "Preview's download safety policy cannot be disabled".into(),
@@ -443,7 +443,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
             Some(native::Operation::SetUserAgent(ua))
         }
         "clearCache" | "clearStorageData" => {
-            if storage == Storage::Memory {
+            if storage.is_preview() {
                 preview::clear(&partition, op == "clearStorageData").await?;
             } else {
                 native_apply(&partition, native::Operation::ClearHttpCache).await?;
@@ -454,7 +454,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
             return Ok(json!({}));
         }
         "setProxy" => {
-            if storage != Storage::Memory {
+            if !storage.is_preview() {
                 return Err("changing an existing system WebView's proxy is unsupported".into());
             }
             preview::set_proxy(&partition, args).await?;
@@ -518,7 +518,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
         op,
         "setSpellCheckerLanguages" | "addWordToSpellCheckerDictionary"
     ) {
-        if storage == Storage::Memory {
+        if storage.is_preview() {
             return Err(Failure {
                 code: "unsupported",
                 message: "Chromium CDP exposes no spellchecker language or dictionary API".into(),
@@ -544,7 +544,7 @@ async fn execute(call: &Call) -> Result<Value, Failure> {
         r.get_mut(&partition)?.policy = updated.clone();
         Ok(())
     })?;
-    if storage == Storage::Memory {
+    if storage.is_preview() {
         preview::apply(&partition, &updated, op, args).await?;
     } else if let Some(op) = native_op {
         native_apply(&partition, op).await?;

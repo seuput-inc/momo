@@ -250,7 +250,7 @@ impl Consumer for Effects {
             .clone()
             .filter(|snapshot| snapshot.key == key && snapshot.generation == generation)
             .ok_or(SurfaceError::StaleGeneration)?;
-        let browser = pages.browser.get().cloned().ok_or(SurfaceError::Disposed)?;
+        let browser = Arc::clone(&entry.browser);
         let sessions = super::iframe_sessions(&pages, key.wc);
         let geometry = geometry(&entry)?
             .ok_or_else(|| SurfaceError::Invalid("No displayed native frame".into()))?;

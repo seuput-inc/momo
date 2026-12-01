@@ -36,8 +36,14 @@ fn url(value: &str) -> Result<Url, String> {
     }
 }
 
+/// The partition's storage for a cookie read or write from outside its pages. A persistent Preview profile's cookies
+/// are its sign-ins: no `net.*` request, header or clear reaches them (only its own pages and deleting the profile do).
 fn storage(partition: &str) -> Result<Storage, String> {
-    super::with(|r| Ok(r.get(partition)?.storage.clone()))
+    let storage = super::with(|r| Ok(r.get(partition)?.storage.clone()))?;
+    if matches!(storage, Storage::PreviewProfile(_)) {
+        return Err("a persistent Preview profile's cookies are never read or written outside its own pages".into());
+    }
+    Ok(storage)
 }
 
 fn view(partition: &str) -> Result<Webview, String> {

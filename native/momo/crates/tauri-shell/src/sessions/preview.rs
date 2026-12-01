@@ -28,6 +28,62 @@ pub(super) fn browser() -> Result<&'static Arc<Browser>, String> {
     Ok(&backend()?.browser)
 }
 
+fn is_profile(partition: &str) -> bool {
+    shell_preview::profiles::profile_of(super::canonical(partition)).is_some()
+}
+
+/// The browser `partition`'s pages live in: an opt-in persistent profile's own (launched with its extensions when none
+/// runs), else the shared ephemeral one.
+pub async fn browser_for(partition: &str) -> Result<Arc<Browser>, String> {
+    if is_profile(partition) {
+        crate::preview::profile_browser(super::canonical(partition)).await
+    } else {
+        Ok(Arc::clone(browser()?))
+    }
+}
+
+/// The BrowserContext of a CDP `Browser.*` call: none for a persistent profile's default context, which CDP names only
+/// by leaving it out.
+fn context_params(partition: &str, context: &Partition) -> Value {
+    if is_profile(partition) {
+        json!({})
+    } else {
+        json!({"browserContextId":context.context_id})
+    }
+}
+
+/// A persistent profile's context: its browser's on-disk default one. A new browser of the profile (the last one
+/// ended) has a new context and none of the old one's pages.
+async fn profile_context(partition: &str) -> Result<Partition, String> {
+    let browser = browser_for(partition).await?;
+    let context = browser
+        .default_partition()
+        .ok_or("a persistent Preview profile's browser has no default context")?;
+    super::with(|r| {
+        let session = r.get_mut(partition)?;
+        if session.context.as_deref() != Some(context.context_id.as_str()) {
+            session.preview_pages.clear();
+            session.script_ids.clear();
+            session.context = Some(context.context_id.clone());
+        }
+        Ok(())
+    })?;
+    Ok(context)
+}
+
+/// Forgets what a persistent profile's ended browser left in its session (its pages and context are gone with it).
+pub fn forget_profile(partition: &str) {
+    let _ = super::with(|r| {
+        if let Some(session) = r.partitions.get_mut(super::canonical(partition)) {
+            session.context = None;
+            session.context_exposed = false;
+            session.preview_pages.clear();
+            session.script_ids.clear();
+        }
+        Ok(())
+    });
+}
+
 pub fn install(browser: Arc<Browser>, gateway: Arc<Gateway>) -> Result<(), String> {
     BACKEND
         .set(Backend { browser, gateway })
@@ -110,8 +166,10 @@ impl PageInitializer for Initializer {
 }
 
 pub(super) async fn ensure_context(partition: &str) -> Result<Partition, String> {
-    if !super::with(|r| Ok(r.get(partition)?.storage == Storage::Memory))? {
-        return Err("an app WebView partition is not a Preview BrowserContext".into());
+    match super::with(|r| Ok(r.get(partition)?.storage.clone()))? {
+        Storage::Memory => {}
+        Storage::PreviewProfile(_) => return profile_context(partition).await,
+        _ => return Err("an app WebView partition is not a Preview BrowserContext".into()),
     }
     let transport = transport_for(partition).await?;
     if let Some(context_id) = super::with(|r| Ok(r.get(partition)?.context.clone()))? {
@@ -293,7 +351,8 @@ pub async fn release_page_context(partition: &str, context: &Partition) -> Resul
 
 pub async fn snapshot(partition: &str) -> Result<Snapshot, String> {
     let context = ensure_context(partition).await?;
-    let page = browser()?
+    let page = browser_for(partition)
+        .await?
         .create_page(
             &context,
             Viewport {
@@ -336,7 +395,8 @@ pub async fn snapshot(partition: &str) -> Result<Snapshot, String> {
 }
 
 async fn live_pages(partition: &str) -> Result<Vec<AttachedPage>, String> {
-    let targets = browser()?
+    let targets = browser_for(partition)
+        .await?
         .command("Target.getTargets", json!({}), None)
         .await
         .map_err(|e| e.to_string())?;
@@ -441,6 +501,9 @@ async fn apply_page(
 }
 
 pub(super) async fn set_proxy(partition: &str, args: &Value) -> Result<(), String> {
+    if is_profile(partition) {
+        return Err("a persistent Preview profile browses with the system proxy".into());
+    }
     let arbiter = super::with(|r| Ok(r.get(partition)?.cookie_arbiter.clone()))?;
     let _hold = arbiter.lock_owned().await;
     if super::with(|r| Ok(r.get(partition)?.context_exposed))? {
@@ -490,18 +553,15 @@ pub(super) async fn apply(
         }
         "setPermissions" => {
             let context = ensure_context(partition).await?;
-            let (method, params) = if policy.deny_permissions {
-                (
-                    "Browser.grantPermissions",
-                    json!({"browserContextId":context.context_id,"permissions":[]}),
-                )
+            let mut params = context_params(partition, &context);
+            let method = if policy.deny_permissions {
+                params["permissions"] = json!([]);
+                "Browser.grantPermissions"
             } else {
-                (
-                    "Browser.resetPermissions",
-                    json!({"browserContextId":context.context_id}),
-                )
+                "Browser.resetPermissions"
             };
-            browser()?
+            browser_for(partition)
+                .await?
                 .command(method, params, None)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -511,7 +571,14 @@ pub(super) async fn apply(
                 return Err("Preview's download safety policy cannot be disabled".into());
             }
             let context = ensure_context(partition).await?;
-            browser()?.command("Browser.setDownloadBehavior", json!({"browserContextId":context.context_id,"behavior":"deny","eventsEnabled":true}), None).await.map_err(|e|e.to_string())?;
+            let mut params = context_params(partition, &context);
+            params["behavior"] = json!("deny");
+            params["eventsEnabled"] = json!(true);
+            browser_for(partition)
+                .await?
+                .command("Browser.setDownloadBehavior", params, None)
+                .await
+                .map_err(|e| e.to_string())?;
         }
         "setSpellCheckerLanguages" | "addWordToSpellCheckerDictionary" => {
             return Err(
@@ -525,6 +592,9 @@ pub(super) async fn apply(
 }
 
 pub(super) async fn clear(partition: &str, cookies: bool) -> Result<(), String> {
+    if is_profile(partition) {
+        return Err("a persistent Preview profile is cleared only by deleting it".into());
+    }
     let context = ensure_context(partition).await?;
     let pages = live_pages(partition).await?;
     let mut cleared_contexts = HashSet::new();

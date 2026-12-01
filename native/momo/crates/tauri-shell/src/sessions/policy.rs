@@ -8,6 +8,15 @@ pub enum Storage {
     App,
     Persistent(String),
     Memory,
+    /// An opt-in persistent Preview profile (`preview-profile-<id>`): its own browser's on-disk default context.
+    PreviewProfile(String),
+}
+
+impl Storage {
+    /// A Preview partition, served by a Chromium BrowserContext rather than an app WebView.
+    pub fn is_preview(&self) -> bool {
+        matches!(self, Self::Memory | Self::PreviewProfile(_))
+    }
 }
 
 pub use crate::network::session::canonical_partition as canonical;
@@ -21,6 +30,11 @@ pub fn storage(partition: &str) -> Result<Storage, String> {
                 return Err("a persistent partition needs a name".into());
             }
             Ok(Storage::Persistent(name.to_string()))
+        }
+        name if name.starts_with(shell_preview::profiles::PARTITION_PREFIX) => {
+            shell_preview::profiles::profile_of(name)
+                .map(|id| Storage::PreviewProfile(id.to_string()))
+                .ok_or_else(|| "a persistent Preview profile partition needs a valid id".into())
         }
         _ => Ok(Storage::Memory),
     }
@@ -158,5 +172,29 @@ mod tests {
             Storage::Persistent("preview:one".into())
         );
         assert!(storage("persist:").is_err());
+    }
+
+    #[test]
+    fn a_persistent_preview_profile_is_its_own_storage_and_never_the_ephemeral_default() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            storage(&format!("preview-profile-{id}")).unwrap(),
+            Storage::PreviewProfile(id.into())
+        );
+        assert!(Storage::PreviewProfile(id.into()).is_preview());
+        // The ephemeral defaults stay in-memory contexts.
+        assert_eq!(storage("preview-1").unwrap(), Storage::Memory);
+        assert_eq!(storage("preview-visual-1").unwrap(), Storage::Memory);
+        assert!(Storage::Memory.is_preview());
+        assert!(!Storage::App.is_preview());
+        // A malformed profile name is refused, never treated as an ephemeral context of that name.
+        for bad in [
+            "preview-profile-",
+            "preview-profile-..",
+            "preview-profile-../../x",
+            "preview-profile-0123456789ABCDEF0123456789ABCDEF",
+        ] {
+            assert!(storage(bad).is_err(), "{bad}");
+        }
     }
 }
