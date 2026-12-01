@@ -1712,8 +1712,25 @@ fn codex_r2_vault_symlink_parent_and_reauth_staging_symlink_are_rejected() {
 async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_late_auth_url() {
     let profile = tempfile::tempdir().unwrap();
     let host_home = tempfile::tempdir().unwrap();
+    // The CLIs are on PATH in a stand-in folder: the import's verdict is about the credentials, not about whether this
+    // computer has the real CLIs installed (a runner has none: `BinaryMissing`).
+    let bin_dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let script = "@echo off
+echo 2.0.0
+";
+    #[cfg(not(windows))]
+    let script = "#!/bin/sh
+echo 2.0.0
+";
+    create_fake_cli_bin(bin_dir.path(), "claude", script);
+    create_fake_cli_bin(bin_dir.path(), "codex", script);
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin_dir.path().to_path_buf());
     let reg = Arc::new(
-        AccountRegistry::new(profile.path()).with_host_home(host_home.path().to_path_buf()),
+        AccountRegistry::new(profile.path())
+            .with_discovery_env(env.clone())
+            .with_host_home(host_home.path().to_path_buf()),
     );
 
     // Item 11 (P2-1): Config-only `.claude.json` MUST NOT mark Claude CLI account `Ready`!
@@ -1834,7 +1851,9 @@ async fn codex_r2_cancel_reap_timeout_legacy_url_sanitization_claude_proof_and_l
     fs::create_dir_all(strict_home.path().join(".codex")).unwrap();
     fs::write(strict_home.path().join(".codex").join("auth.json"), "{}").unwrap();
     let strict_reg = Arc::new(
-        AccountRegistry::new(profile.path()).with_host_home(strict_home.path().to_path_buf()),
+        AccountRegistry::new(profile.path())
+            .with_discovery_env(env)
+            .with_host_home(strict_home.path().to_path_buf()),
     );
     let claude_email_only = strict_reg
         .add_cli_start(AddCliStartRequest {
