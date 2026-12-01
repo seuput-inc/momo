@@ -71,19 +71,38 @@ pub struct CodexExecPolicy {
     pub child: &'static [&'static str],
 }
 
+/// The `workspace-write` limits Momo states for every mode that writes inside the workspace: the
+/// project folder only, no `$TMPDIR`, no `/tmp`, no network (Codex's own defaults write to both
+/// temp folders). The same keys go to `exec` as `-c` flags and to `app-server` as `config`.
+pub const WORKSPACE_LIMITS: [(&str, bool); 3] = [
+    ("exclude_tmpdir_env_var", true),
+    ("exclude_slash_tmp", true),
+    ("network_access", false),
+];
+
 /// Maps a Momo [`ApprovalMode`] onto `codex exec` flags, or `None` for
 /// [`ApprovalMode::Ask`]: `exec` records `approval_policy = never` whatever it is told, so Ask
 /// runs on `codex app-server` ([`codex_thread_policy`]).
 ///
-/// - AutoApprove: `--sandbox workspace-write`: commands and edits run inside the workspace
-///   without asking; anything that needs to leave the sandbox is refused, never escalated.
+/// - AutoApprove: `--sandbox workspace-write` with [`WORKSPACE_LIMITS`]: commands and edits run
+///   inside the project folder without asking; writes anywhere else (the temp folders too) and
+///   network are refused, never escalated.
 /// - ReadOnly: `--sandbox read-only`: reads only; writes and escalations are refused.
 /// - FullAccess: `--dangerously-bypass-approvals-and-sandbox`: no sandbox and no prompts.
 pub const fn codex_exec_policy_args(mode: ApprovalMode) -> Option<CodexExecPolicy> {
     match mode {
         ApprovalMode::Ask => None,
         ApprovalMode::AutoApprove => Some(CodexExecPolicy {
-            parent: &["--sandbox", "workspace-write"],
+            parent: &[
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                "-c",
+                "sandbox_workspace_write.exclude_slash_tmp=true",
+                "-c",
+                "sandbox_workspace_write.network_access=false",
+            ],
             child: &[],
         }),
         ApprovalMode::ReadOnly => Some(CodexExecPolicy {
@@ -108,13 +127,14 @@ pub struct CodexThreadPolicy {
     pub sandbox: &'static str,
 }
 
-/// Maps a Momo [`ApprovalMode`] onto the `codex app-server` thread policy. Ask is `on-request`
-/// with the person as reviewer inside `workspace-write`, the sandbox Codex pairs with
-/// `on-request` (what the shipped Ask asked for on a trusted project): commands and edits inside
-/// the workspace run, and anything beyond it is put to the person first.
+/// Maps a Momo [`ApprovalMode`] onto the `codex app-server` thread policy. Ask is `untrusted`
+/// with the person as reviewer inside `workspace-write` with [`WORKSPACE_LIMITS`]: Codex 0.172.0
+/// then asks before every shell command (even `ls`), every patch and every escalation, and runs
+/// it only after the person approves (measured with the real CLI; `on-request` asks only for
+/// what leaves the sandbox and runs workspace writes without a card).
 pub const fn codex_thread_policy(mode: ApprovalMode) -> CodexThreadPolicy {
     let (approval_policy, sandbox) = match mode {
-        ApprovalMode::Ask => ("on-request", "workspace-write"),
+        ApprovalMode::Ask => ("untrusted", "workspace-write"),
         ApprovalMode::AutoApprove => ("never", "workspace-write"),
         ApprovalMode::ReadOnly => ("never", "read-only"),
         ApprovalMode::FullAccess => ("never", "danger-full-access"),
@@ -126,33 +146,51 @@ pub const fn codex_thread_policy(mode: ApprovalMode) -> CodexThreadPolicy {
     }
 }
 
-/// How far a `SandboxPolicy` (response) or `SandboxMode` (request) reaches: higher is wider.
-fn sandbox_reach(name: &str) -> u8 {
-    match name {
-        "readOnly" | "read-only" => 0,
-        "workspaceWrite" | "workspace-write" => 1,
-        "externalSandbox" => 2,
-        _ => 3,
+/// How a sandbox Codex reports (`SandboxPolicy`) compares with the one Momo asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxFit {
+    /// The mode as asked: for `workspace-write`, no extra writable roots, no network and both
+    /// temp folders excluded; for `read-only`, no network.
+    Exact,
+    /// Reaches less far (Codex 0.172.0 on Windows without its Windows sandbox set up runs
+    /// `workspace-write` as `readOnly`). Carries the sandbox Codex reported.
+    Narrower(String),
+    /// Reaches further than the mode allows. Carries the sandbox Codex reported.
+    Wider(String),
+}
+
+/// Compares the whole `sandbox` of a `thread/start` / `thread/resume` result with `asked`
+/// (`SandboxMode`): its type, writable roots, network and temp-folder exclusions.
+pub fn sandbox_fit(result: &Value, asked: &str) -> SandboxFit {
+    let sandbox = &result["sandbox"];
+    let reported = sandbox.to_string();
+    let no_network = sandbox["networkAccess"] == Value::Bool(false);
+    match (asked, sandbox["type"].as_str().unwrap_or("unknown")) {
+        ("read-only", "readOnly") if no_network => SandboxFit::Exact,
+        ("workspace-write", "workspaceWrite")
+            if no_network
+                && sandbox["writableRoots"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && sandbox["excludeTmpdirEnvVar"] == Value::Bool(true)
+                && sandbox["excludeSlashTmp"] == Value::Bool(true) =>
+        {
+            SandboxFit::Exact
+        }
+        ("workspace-write", "readOnly") if no_network => SandboxFit::Narrower(reported),
+        ("danger-full-access", "dangerFullAccess") => SandboxFit::Exact,
+        ("danger-full-access", _) => SandboxFit::Narrower(reported),
+        _ => SandboxFit::Wider(reported),
     }
 }
 
-/// The sandbox a `thread/start` / `thread/resume` result says is in effect (`SandboxPolicy.type`).
-pub fn sandbox_in_effect(result: &Value) -> &str {
-    result["sandbox"]["type"].as_str().unwrap_or("unknown")
-}
-
-/// Whether the sandbox in effect reaches less far than the one asked for. Codex 0.172.0 on
-/// Windows without its Windows sandbox set up runs `workspace-write` as `readOnly`.
-pub fn sandbox_narrowed(asked: &str, in_effect: &str) -> bool {
-    sandbox_reach(in_effect) < sandbox_reach(asked)
-}
-
 /// Checks a `thread/start` / `thread/resume` result: the policy and reviewer are the ones asked
-/// for and the sandbox reaches no further. Returns the thread id.
+/// for and the sandbox reaches no further than the mode ([`sandbox_fit`]). Returns the thread id
+/// and the fit; a wider sandbox is an error.
 pub fn verify_thread_policy(
     result: &Value,
     policy: CodexThreadPolicy,
-) -> Result<String, AgentError> {
+) -> Result<(String, SandboxFit), AgentError> {
     let thread_id = result["thread"]["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -161,19 +199,22 @@ pub fn verify_thread_policy(
         })?;
     let got_policy = &result["approvalPolicy"];
     let got_reviewer = &result["approvalsReviewer"];
-    let got_sandbox = sandbox_in_effect(result);
+    let fit = sandbox_fit(result, policy.sandbox);
     if got_policy.as_str() != Some(policy.approval_policy)
         || got_reviewer.as_str() != Some(policy.approvals_reviewer)
-        || sandbox_reach(got_sandbox) > sandbox_reach(policy.sandbox)
+        || matches!(fit, SandboxFit::Wider(_))
     {
         return Err(AgentError::Protocol {
             message: format!(
-                "Codex did not apply the requested policy (asked approval {} / reviewer {} / sandbox {}, got {got_policy} / {got_reviewer} / {got_sandbox}); Momo will not run this tab with a different policy",
-                policy.approval_policy, policy.approvals_reviewer, policy.sandbox
+                "Codex did not apply the requested policy (asked approval {} / reviewer {} / sandbox {} limited to the project folder, got {got_policy} / {got_reviewer} / {}); Momo will not run this tab with a different policy",
+                policy.approval_policy,
+                policy.approvals_reviewer,
+                policy.sandbox,
+                result["sandbox"]
             ),
         });
     }
-    Ok(thread_id.to_owned())
+    Ok((thread_id.to_owned(), fit))
 }
 
 /// Builds the `codex exec --json` (or `codex exec resume --json <id>`) command spec for one turn
@@ -342,6 +383,16 @@ impl AppServerThread<'_> {
             json!(self.policy.approvals_reviewer),
         );
         params.insert("sandbox".to_owned(), json!(self.policy.sandbox));
+        if self.policy.sandbox == "workspace-write" {
+            let limits: serde_json::Map<String, Value> = WORKSPACE_LIMITS
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), Value::Bool(*value)))
+                .collect();
+            params.insert(
+                "config".to_owned(),
+                json!({ "sandbox_workspace_write": limits }),
+            );
+        }
         if let Some(text) = self.developer_instructions.filter(|t| !t.is_empty()) {
             params.insert("developerInstructions".to_owned(), json!(text));
         }
@@ -815,6 +866,11 @@ impl AppServerTurnTracker {
         }
     }
 
+    /// Whether a `turn/start` is sent and not yet answered, or a turn is running.
+    fn has_pending(&self) -> bool {
+        !self.pending_rpcs.is_empty() || self.in_flight.is_some()
+    }
+
     fn exit_turn_gen(&self) -> Option<u64> {
         self.in_flight
             .flatten()
@@ -950,6 +1006,14 @@ struct CodexSessionRuntime {
     rpc_waiters: StdMutex<HashMap<u64, RpcWaiter>>,
     /// The server's approval requests awaiting the person, by [`codex_request_key`].
     server_requests: StdMutex<HashMap<String, PendingServerRequest>>,
+    /// The `app-server` thread turns go to. Kept apart from `resume_handle`: a thread that has no
+    /// turn yet has no rollout, so it is no resume target (`thread/resume` answers "no rollout
+    /// found"); it becomes one when its first turn starts.
+    thread_id: StdMutex<Option<String>>,
+    /// The `app-server` turn running now, which `turn/interrupt` must name.
+    active_turn: StdMutex<Option<String>>,
+    /// A Stop that came before the turn's id did: sent as soon as the id arrives.
+    interrupt_pending: std::sync::atomic::AtomicBool,
     next_rpc_id: AtomicU64,
 }
 
@@ -971,6 +1035,7 @@ impl CodexSessionRuntime {
             mode,
             cli_version,
             event_tx,
+            thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
             resume_handle: StdMutex::new(resume),
             transcript: StdMutex::new(transcript),
             active_cancel: TurnCancelSlot::new(),
@@ -978,7 +1043,59 @@ impl CodexSessionRuntime {
             app_server_turns: StdMutex::new(AppServerTurnTracker::default()),
             rpc_waiters: StdMutex::new(HashMap::new()),
             server_requests: StdMutex::new(HashMap::new()),
+            active_turn: StdMutex::new(None),
+            interrupt_pending: std::sync::atomic::AtomicBool::new(false),
             next_rpc_id: AtomicU64::new(1),
+        }
+    }
+
+    fn thread_id(&self) -> Option<String> {
+        self.thread_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// A turn of this thread started (its `turn/start` answer or `turn/started`): it is the one
+    /// a Stop interrupts, and a Stop that came before its id is sent now.
+    fn note_turn(&self, turn_id: &str) {
+        *self
+            .active_turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(turn_id.to_owned());
+        if self.interrupt_pending.swap(false, Ordering::SeqCst) {
+            self.send_interrupt(turn_id);
+        }
+    }
+
+    fn send_interrupt(&self, turn_id: &str) {
+        if let Some(thread) = self.thread_id() {
+            let frame = app_server_turn_interrupt_frame(self.next_id(), &thread, Some(turn_id));
+            let _ = self.send_app_server_frame(&frame);
+        }
+    }
+
+    /// Stop: what the turn still asks is declined, then the running turn is interrupted by its
+    /// id (`turn/interrupt` without `turnId` is refused with -32600 by 0.172.0). A turn whose id
+    /// has not arrived yet is interrupted when it does.
+    fn interrupt_app_server_turn(&self) {
+        self.decline_server_requests();
+        let turn = self
+            .active_turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match turn {
+            Some(turn) => self.send_interrupt(&turn),
+            None if self
+                .app_server_turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .has_pending() =>
+            {
+                self.interrupt_pending.store(true, Ordering::SeqCst);
+            }
+            None => {}
         }
     }
 
@@ -1013,6 +1130,28 @@ impl CodexSessionRuntime {
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             match obj.get("id").filter(|id| id.is_string() || id.is_number()) {
                 Some(id) => self.on_server_request(id, method, obj.get("params")),
+                None if method == "turn/started" => {
+                    if let Some(turn) = obj
+                        .get("params")
+                        .and_then(Value::as_object)
+                        .and_then(extract_turn_id_from_map)
+                    {
+                        self.note_turn(&turn);
+                    }
+                }
+                None if method == "turn/completed" => {
+                    let mut active = self
+                        .active_turn
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let ended = obj
+                        .get("params")
+                        .and_then(Value::as_object)
+                        .and_then(extract_turn_id_from_map);
+                    if ended.is_none() || *active == ended {
+                        *active = None;
+                    }
+                }
                 None if method == "serverRequest/resolved" => {
                     if let Some(id) = obj.get("params").and_then(|p| p.get("requestId")) {
                         self.server_requests
@@ -1043,6 +1182,13 @@ impl CodexSessionRuntime {
                 };
                 let _ = waiter.send(answer);
                 return Vec::new();
+            }
+            if let Some(turn) = obj
+                .get("result")
+                .and_then(Value::as_object)
+                .and_then(extract_turn_id_from_map)
+            {
+                self.note_turn(&turn);
             }
         }
         self.app_server_turns
@@ -1170,9 +1316,11 @@ impl CodexSessionRuntime {
     }
 
     /// `initialize`, then `thread/start` or `thread/resume` under the session's policy, checked
-    /// against the thread the server reports. Returns the thread's handle and the sandbox in
-    /// effect.
-    async fn open_app_server_thread(&self) -> Result<(ResumeHandle, String), AgentError> {
+    /// against the thread the server reports. Returns the resume handle (only for a resumed
+    /// thread: a new one becomes resumable with its first turn) and the sandbox's fit.
+    async fn open_app_server_thread(
+        &self,
+    ) -> Result<(Option<ResumeHandle>, SandboxFit), AgentError> {
         self.initialize_app_server().await?;
         let policy = codex_thread_policy(self.spec.approval_mode);
         let thread = AppServerThread {
@@ -1189,8 +1337,7 @@ impl CodexSessionRuntime {
             None => app_server_thread_start_frame(self.next_id(), &thread),
         };
         let result = self.app_server_request(frame).await?;
-        let thread_id = verify_thread_policy(&result, policy)?;
-        let sandbox = sandbox_in_effect(&result).to_owned();
+        let (thread_id, fit) = verify_thread_policy(&result, policy)?;
         if let Some(handle) = self.spec.resume.as_ref()
             && handle.native_id != thread_id
         {
@@ -1201,18 +1348,22 @@ impl CodexSessionRuntime {
                 ),
             });
         }
-        let handle = self.spec.resume.clone().unwrap_or_else(|| {
-            ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), thread_id)
-        });
-        self.set_resume_handle(handle.clone())?;
-        Ok((handle, sandbox))
+        *self
+            .thread_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread_id);
+        let handle = self.spec.resume.clone();
+        if let Some(handle) = &handle {
+            self.set_resume_handle(handle.clone())?;
+        }
+        Ok((handle, fit))
     }
 
     /// The sandbox Codex puts `workspace-write` under on this computer, read from an ephemeral
     /// `thread/start` (no model call, no rollout), with `windowsSandbox/readiness` when it is
     /// narrower. Run before an AutoApprove session, which runs on `codex exec` and would
     /// otherwise not learn it.
-    async fn probe_workspace_sandbox(&self) -> Result<(String, Option<String>), AgentError> {
+    async fn probe_workspace_sandbox(&self) -> Result<(SandboxFit, Option<String>), AgentError> {
         self.initialize_app_server().await?;
         let policy = codex_thread_policy(ApprovalMode::AutoApprove);
         let thread = AppServerThread {
@@ -1225,9 +1376,8 @@ impl CodexSessionRuntime {
         let result = self
             .app_server_request(app_server_thread_start_frame(self.next_id(), &thread))
             .await?;
-        verify_thread_policy(&result, policy)?;
-        let sandbox = sandbox_in_effect(&result).to_owned();
-        let readiness = if sandbox_narrowed(policy.sandbox, &sandbox) {
+        let (_, fit) = verify_thread_policy(&result, policy)?;
+        let readiness = if matches!(fit, SandboxFit::Narrower(_)) {
             self.app_server_request(json!({
                 "jsonrpc": "2.0",
                 "id": self.next_id(),
@@ -1239,7 +1389,7 @@ impl CodexSessionRuntime {
         } else {
             None
         };
-        Ok((sandbox, readiness))
+        Ok((fit, readiness))
     }
 
     fn resolve_app_server_turn_gen(&self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
@@ -1695,18 +1845,21 @@ async fn check_auto_approve_sandbox(
     let checked = probe.probe_workspace_sandbox().await;
     probe.close_app_server_stdin();
     let _ = probe.cancel_active_process();
-    let (sandbox, readiness) = checked?;
-    let asked = codex_thread_policy(ApprovalMode::AutoApprove).sandbox;
-    if !sandbox_narrowed(asked, &sandbox) {
+    let (fit, readiness) = checked?;
+    let SandboxFit::Narrower(reported) = fit else {
         return Ok(());
-    }
+    };
+    let sandbox = serde_json::from_str::<Value>(&reported)
+        .ok()
+        .and_then(|value| value["type"].as_str().map(str::to_owned))
+        .unwrap_or(reported);
     let windows = readiness
         .map(|status| format!(" (Codex's Windows sandbox: {status})"))
         .unwrap_or_default();
     Err(AgentError::Provider {
         status: None,
         message: format!(
-            "Auto-approve cannot run on this computer: Codex CLI {} runs the project-folder sandbox as {sandbox}{windows}, so it could not change files. Momo will not run it read-only or with full access instead. Set up Codex's sandbox for this computer in Codex, or choose Ask or Full access for this tab.",
+            "Auto-approve cannot run on this computer: Codex CLI {} runs the project-folder sandbox as {sandbox}{windows}, so it could not change files. Momo will not run it read-only or with full access instead. Set up Codex's Windows sandbox in Codex on this computer, then open the tab again.",
             runtime
                 .cli_version
                 .as_deref()
@@ -1787,18 +1940,38 @@ impl AgentAdapter for CodexCliAdapter {
             let mut handle = runtime.spec.resume.clone();
             if mode == CodexTransportMode::AppServer {
                 pid = app_server.open(&runtime)?;
-                match runtime.open_app_server_thread().await {
-                    Ok((opened, sandbox)) => {
-                        handle = Some(opened);
-                        let asked = codex_thread_policy(runtime.spec.approval_mode).sandbox;
-                        if sandbox_narrowed(asked, &sandbox) {
+                let opened = match runtime.open_app_server_thread().await {
+                    Ok((opened, SandboxFit::Narrower(_)))
+                        if runtime.spec.approval_mode != ApprovalMode::Ask =>
+                    {
+                        let _ = opened;
+                        Err(AgentError::Provider {
+                            status: None,
+                            message: format!(
+                                "Codex CLI {} runs this tab's sandbox narrower than its mode on this computer; Momo will not run it with a different sandbox.",
+                                runtime
+                                    .cli_version
+                                    .as_deref()
+                                    .unwrap_or("(version unknown)")
+                            ),
+                            retryable: false,
+                        })
+                    }
+                    other => other,
+                };
+                match opened {
+                    Ok((opened, fit)) => {
+                        handle = opened;
+                        // Ask on a narrower sandbox still asks before every action, and an
+                        // approved one runs (measured on Windows): it keeps running, and says so.
+                        if let SandboxFit::Narrower(reported) = fit {
                             let _ = tx
                                 .send((
                                     None,
                                     AgentEvent::Error {
                                         code: "codex_sandbox_narrowed".to_owned(),
                                         message: format!(
-                                            "Codex CLI {} runs this tab's sandbox as {sandbox} instead of {asked} on this computer, so every change, also inside the project folder, is blocked unless Codex asks and you approve it.",
+                                            "Codex CLI {} runs this tab's sandbox as {reported} instead of workspace-write on this computer; every action still waits for your approval.",
                                             runtime.cli_version.as_deref().unwrap_or("(version unknown)")
                                         ),
                                         retryable: false,
@@ -1859,12 +2032,9 @@ impl AgentAdapter for CodexCliAdapter {
             let my_gen = input.turn_gen;
             runtime.record_user(&input.prompt, &input.attachments)?;
             if runtime.mode == CodexTransportMode::AppServer {
-                let thread_id = runtime
-                    .current_resume_handle()
-                    .map(|handle| handle.native_id)
-                    .ok_or(AgentError::SessionNotReady {
-                        state: SessionLifecycleState::Starting,
-                    })?;
+                let thread_id = runtime.thread_id().ok_or(AgentError::SessionNotReady {
+                    state: SessionLifecycleState::Starting,
+                })?;
                 let rpc_id = runtime.next_id();
                 let frame = app_server_turn_start_frame(rpc_id, &thread_id, &input.prompt);
                 runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
@@ -2044,11 +2214,7 @@ impl AgentAdapter for CodexCliAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             if runtime.mode == CodexTransportMode::AppServer {
-                if let Some(handle) = runtime.current_resume_handle() {
-                    let frame =
-                        app_server_turn_interrupt_frame(runtime.next_id(), &handle.native_id, None);
-                    let _ = runtime.send_app_server_frame(&frame);
-                }
+                runtime.interrupt_app_server_turn();
                 return Ok(());
             }
             let _ = runtime.cancel_active_process();
@@ -2058,6 +2224,23 @@ impl AgentAdapter for CodexCliAdapter {
 
     fn answers_approvals(&self) -> bool {
         true
+    }
+
+    fn offers_session_approval(&self, session_id: &str, request_id: &str) -> bool {
+        let Ok(runtime) = self.lookup_session(session_id) else {
+            return false;
+        };
+        let held = runtime
+            .server_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.get(request_id)
+            .is_some_and(|pending| match pending.request {
+                CodexServerRequest::CommandApproval | CodexServerRequest::FileChangeApproval => {
+                    offers(&pending.params, "acceptForSession")
+                }
+                _ => true,
+            })
     }
 
     fn respond_approval<'a>(
@@ -2244,6 +2427,12 @@ mod tests {
                     "exec",
                     "--sandbox",
                     "workspace-write",
+                    "-c",
+                    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                    "-c",
+                    "sandbox_workspace_write.exclude_slash_tmp=true",
+                    "-c",
+                    "sandbox_workspace_write.network_access=false",
                     "--json",
                     "--model",
                     "gpt-5.4",
@@ -2259,6 +2448,12 @@ mod tests {
                     "exec",
                     "--sandbox",
                     "workspace-write",
+                    "-c",
+                    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                    "-c",
+                    "sandbox_workspace_write.exclude_slash_tmp=true",
+                    "-c",
+                    "sandbox_workspace_write.network_access=false",
                     "resume",
                     "--json",
                     "--model",
@@ -2335,7 +2530,8 @@ mod tests {
         }
 
         // Ask: `exec` cannot ask, so the builder refuses it on both turns and the app-server
-        // thread is opened and resumed with the person as reviewer under on-request.
+        // thread is opened and resumed with the person as reviewer under `untrusted` (every
+        // command and patch asked), limited to the project folder.
         for resume in [None, Some("thr-1")] {
             assert_eq!(
                 exec_argv(ApprovalMode::Ask, resume).unwrap_err().code(),
@@ -2361,9 +2557,17 @@ mod tests {
             "Follow the bot rules."
         );
         for frame in [&start, &resume] {
-            assert_eq!(frame["params"]["approvalPolicy"], "on-request");
+            assert_eq!(frame["params"]["approvalPolicy"], "untrusted");
             assert_eq!(frame["params"]["approvalsReviewer"], "user");
             assert_eq!(frame["params"]["sandbox"], "workspace-write");
+            assert_eq!(
+                frame["params"]["config"],
+                json!({ "sandbox_workspace_write": {
+                    "exclude_tmpdir_env_var": true,
+                    "exclude_slash_tmp": true,
+                    "network_access": false,
+                }})
+            );
             assert_eq!(frame["params"]["cwd"], "/repo");
         }
         assert_eq!(start["method"], "thread/start");
@@ -2380,31 +2584,72 @@ mod tests {
     }
 
     #[test]
-    fn thread_policy_check_refuses_a_policy_codex_did_not_apply() {
+    fn thread_policy_check_reads_the_whole_policy_back() {
         let ask = codex_thread_policy(ApprovalMode::Ask);
-        let answered = |policy: &str, reviewer: &str, sandbox: &str| {
+        let workspace = |roots: Value, network: bool, tmpdir: bool, slash: bool| {
+            json!({ "type": "workspaceWrite", "writableRoots": roots, "networkAccess": network,
+                    "excludeTmpdirEnvVar": tmpdir, "excludeSlashTmp": slash })
+        };
+        let answered = |policy: &str, reviewer: &str, sandbox: Value| {
             json!({
                 "thread": { "id": "thr-1" },
                 "approvalPolicy": policy,
                 "approvalsReviewer": reviewer,
-                "sandbox": { "type": sandbox },
+                "sandbox": sandbox,
             })
         };
+        let exact = workspace(json!([]), false, true, true);
         assert_eq!(
-            verify_thread_policy(&answered("on-request", "user", "workspaceWrite"), ask).unwrap(),
-            "thr-1"
+            verify_thread_policy(&answered("untrusted", "user", exact.clone()), ask).unwrap(),
+            ("thr-1".to_owned(), SandboxFit::Exact)
         );
-        // Narrower than asked is no widening.
-        assert!(verify_thread_policy(&answered("on-request", "user", "readOnly"), ask).is_ok());
+        // Narrower is no widening (Windows without its sandbox); the caller decides per mode.
+        assert!(matches!(
+            verify_thread_policy(
+                &answered(
+                    "untrusted",
+                    "user",
+                    json!({"type": "readOnly", "networkAccess": false})
+                ),
+                ask
+            ),
+            Ok((_, SandboxFit::Narrower(_)))
+        ));
         for (policy, reviewer, sandbox) in [
-            ("never", "user", "workspaceWrite"),
-            ("on-request", "auto_review", "workspaceWrite"),
-            ("on-request", "user", "dangerFullAccess"),
+            // `on-request` runs workspace writes without a card.
+            ("on-request", "user", exact.clone()),
+            ("never", "user", exact.clone()),
+            ("untrusted", "auto_review", exact.clone()),
+            // Codex's defaults: both temp folders writable.
+            (
+                "untrusted",
+                "user",
+                workspace(json!([]), false, false, false),
+            ),
+            (
+                "untrusted",
+                "user",
+                workspace(json!([]), false, true, false),
+            ),
+            ("untrusted", "user", workspace(json!([]), true, true, true)),
+            (
+                "untrusted",
+                "user",
+                workspace(json!(["/tmp"]), false, true, true),
+            ),
+            ("untrusted", "user", json!({"type": "dangerFullAccess"})),
         ] {
-            let error =
-                verify_thread_policy(&answered(policy, reviewer, sandbox), ask).unwrap_err();
+            let error = verify_thread_policy(&answered(policy, reviewer, sandbox.clone()), ask)
+                .unwrap_err();
             assert_eq!(error.code(), "protocol", "{policy} {reviewer} {sandbox}");
         }
+        assert_eq!(
+            sandbox_fit(
+                &json!({"sandbox": {"type": "readOnly", "networkAccess": true}}),
+                "read-only"
+            ),
+            SandboxFit::Wider(json!({"type": "readOnly", "networkAccess": true}).to_string())
+        );
     }
 
     #[cfg(unix)]
@@ -2556,18 +2801,54 @@ mod tests {
                 Some("thread/start" | "thread/resume") => {
                     let thread = params["threadId"].as_str().unwrap_or("thr-ask");
                     let narrow = state.lock().unwrap().narrow_workspace;
+                    // As 0.172.0: the workspace limits it reports are the ones it was given, and
+                    // Codex's own defaults (both temp folders writable) where none were.
+                    let limits = &params["config"]["sandbox_workspace_write"];
                     let sandbox = match params["sandbox"].as_str() {
-                        Some("read-only") => "readOnly",
-                        Some("workspace-write") if narrow => "readOnly",
-                        Some("workspace-write") => "workspaceWrite",
-                        _ => "dangerFullAccess",
+                        Some("read-only") => json!({ "type": "readOnly", "networkAccess": false }),
+                        Some("workspace-write") if narrow => {
+                            json!({ "type": "readOnly", "networkAccess": false })
+                        }
+                        Some("workspace-write") => json!({
+                            "type": "workspaceWrite",
+                            "writableRoots": [],
+                            "networkAccess": limits["network_access"].as_bool().unwrap_or(false),
+                            "excludeTmpdirEnvVar": limits["exclude_tmpdir_env_var"].as_bool().unwrap_or(false),
+                            "excludeSlashTmp": limits["exclude_slash_tmp"].as_bool().unwrap_or(false),
+                        }),
+                        _ => json!({ "type": "dangerFullAccess" }),
                     };
                     out.push(json!({ "id": id, "result": {
                         "thread": { "id": thread },
                         "approvalPolicy": params["approvalPolicy"],
                         "approvalsReviewer": params["approvalsReviewer"],
-                        "sandbox": { "type": sandbox },
+                        "sandbox": sandbox,
                     }}));
+                }
+                Some("turn/interrupt") => {
+                    // 0.172.0 refuses an interrupt that does not name its turn.
+                    let Some(turn) = params["turnId"].as_str() else {
+                        out.push(json!({ "id": id, "error": { "code": -32600, "message": "Invalid request: missing field `turnId`" } }));
+                        continue_write(&mut writer, &mut out).await;
+                        continue;
+                    };
+                    out.push(json!({ "id": id, "result": {} }));
+                    let held: Vec<String> = {
+                        let mut state = state.lock().unwrap();
+                        let ids: Vec<String> = state
+                            .held
+                            .iter()
+                            .filter(|(_, t)| t.as_str() == turn)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for key in &ids {
+                            state.held.remove(key);
+                        }
+                        ids
+                    };
+                    if !held.is_empty() {
+                        out.push(json!({ "method": "turn/completed", "params": { "threadId": "thr-ask", "turn": { "id": turn, "status": "interrupted" } } }));
+                    }
                 }
                 Some("windowsSandbox/readiness") => {
                     out.push(json!({ "id": id, "result": { "status": "notConfigured" } }));
@@ -2587,10 +2868,17 @@ mod tests {
                     if turn == "t1" {
                         out.push(json!({ "id": "uin-1", "method": "item/tool/requestUserInput", "params": { "threadId": thread, "turnId": turn, "itemId": "q", "questions": [], "isBlocking": true, "autoResolutionMs": null } }));
                     }
+                    // The first turn offers no session approval, as 0.172.0's command requests do.
+                    let offered = if turn == "t1" {
+                        json!(["accept", "cancel"])
+                    } else {
+                        json!(["accept", "acceptForSession", "decline", "cancel"])
+                    };
                     out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
                         "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
                         "environmentId": null, "command": "touch outside", "cwd": "/repo",
                         "reason": "needs to write outside the workspace",
+                        "availableDecisions": offered,
                     }}));
                 }
                 None if msg.get("result").is_some() || msg.get("error").is_some() => {
@@ -2606,14 +2894,24 @@ mod tests {
                 }
                 _ => {}
             }
-            for frame in out.drain(..) {
-                let mut line = frame.to_string();
-                line.push('\n');
-                if writer.write_all(line.as_bytes()).await.is_err() {
-                    return;
-                }
+            if !continue_write(&mut writer, &mut out).await {
+                return;
             }
         }
+    }
+
+    async fn continue_write(
+        writer: &mut tokio::io::WriteHalf<DuplexStream>,
+        out: &mut Vec<Value>,
+    ) -> bool {
+        for frame in out.drain(..) {
+            let mut line = frame.to_string();
+            line.push('\n');
+            if writer.write_all(line.as_bytes()).await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     fn loopback_codex(
@@ -2682,11 +2980,15 @@ mod tests {
             .await
             .unwrap();
         let start = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
-        assert_eq!(start["params"]["approvalPolicy"], "on-request");
+        assert_eq!(start["params"]["approvalPolicy"], "untrusted");
         assert_eq!(start["params"]["approvalsReviewer"], "user");
         assert_eq!(start["params"]["sandbox"], "workspace-write");
-        let handle = session.resume_handle().cloned().unwrap();
-        assert_eq!(handle.native_id, "thr-ask");
+        assert_eq!(
+            start["params"]["config"]["sandbox_workspace_write"]["exclude_slash_tmp"],
+            true
+        );
+        // A thread without a turn has no rollout yet: no resume target until its first turn.
+        assert!(session.resume_handle().is_none());
         assert!(adapter.answers_approvals());
         let mut events = session.take_events().unwrap();
 
@@ -2714,6 +3016,8 @@ mod tests {
             unreachable!()
         };
         assert_eq!(request_id, "101");
+        // Its availableDecisions offer no session approval, so the card must not offer one.
+        assert!(!adapter.offers_session_approval(session.id(), &request_id));
         assert_eq!(kind, crate::agent::types::ApprovalKind::CommandExecution);
         assert_eq!(tool_name.as_deref(), Some("command"));
         assert!(summary.starts_with("touch outside"), "{summary}");
@@ -2732,13 +3036,16 @@ mod tests {
             matches!(e, AgentEvent::TurnFinished { .. })
         })
         .await;
-        assert!(matches!(
-            finished,
-            AgentEvent::TurnFinished {
-                reason: TurnFinishReason::Completed,
-                ..
-            }
-        ));
+        let AgentEvent::TurnFinished {
+            reason: TurnFinishReason::Completed,
+            resume_handle: Some(handle),
+            ..
+        } = finished
+        else {
+            panic!("turn 1 ends normally and makes the thread resumable: {finished:?}");
+        };
+        let handle = *handle;
+        assert_eq!(handle.native_id, "thr-ask");
         assert_eq!(state.lock().unwrap().ran, 0);
 
         // Turn 2: approved once.
@@ -2753,6 +3060,7 @@ mod tests {
         else {
             unreachable!()
         };
+        assert!(adapter.offers_session_approval(session.id(), &request_id));
         adapter
             .respond_approval(&session, &request_id, ApprovalDecision::AllowOnce)
             .await
@@ -2783,16 +3091,20 @@ mod tests {
         assert_eq!(answer["result"]["decision"], "decline");
         assert_eq!(state.lock().unwrap().ran, 1);
 
-        // Cold resume (a new adapter, as after an app restart) states on-request again.
+        // Cold resume (a new adapter, as after an app restart) states the Ask policy again.
         let adapter = loopback_codex(&state, &seen_tx);
         let mut spec = SessionSpec::new("tab-ask", "/repo");
         spec.resume = Some(handle.clone());
         let resumed = adapter.resume(handle, spec).await.unwrap();
         let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
         assert_eq!(resume["params"]["threadId"], "thr-ask");
-        assert_eq!(resume["params"]["approvalPolicy"], "on-request");
+        assert_eq!(resume["params"]["approvalPolicy"], "untrusted");
         assert_eq!(resume["params"]["approvalsReviewer"], "user");
         assert_eq!(resume["params"]["sandbox"], "workspace-write");
+        assert_eq!(
+            resume["params"]["config"]["sandbox_workspace_write"]["exclude_tmpdir_env_var"],
+            true
+        );
         assert_eq!(
             resumed.resume_handle().map(|h| h.native_id.as_str()),
             Some("thr-ask")
@@ -3164,6 +3476,87 @@ mod tests {
         ));
     }
 
+    /// Stop while a card is open: the held request is declined and the turn is interrupted by
+    /// its id (0.172.0 refuses `turn/interrupt` without `turnId` with -32600), the turn ends and
+    /// the tab takes the next message.
+    #[tokio::test]
+    async fn stop_with_an_open_card_interrupts_the_turn_by_its_id() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-stop", "/repo"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("one"))
+            .await
+            .unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        adapter.interrupt(&session).await.unwrap();
+        let declined = next_seen(&mut seen, |f| f["id"] == 101).await;
+        assert_eq!(declined["result"]["decision"], "decline");
+        let finished = next_event(&mut events, |e| {
+            matches!(
+                e,
+                AgentEvent::TurnFinished { .. } | AgentEvent::Error { .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(finished, AgentEvent::TurnFinished { .. }),
+            "the turn ends: {finished:?}"
+        );
+        let interrupt = next_seen(&mut seen, |f| f["method"] == "turn/interrupt").await;
+        assert_eq!(interrupt["params"]["turnId"], "t1");
+        assert_eq!(state.lock().unwrap().ran, 0);
+
+        adapter
+            .send_turn(&session, TurnInput::text("two"))
+            .await
+            .unwrap();
+        let next = next_event(&mut events, |e| {
+            matches!(
+                e,
+                AgentEvent::ApprovalRequested { .. } | AgentEvent::Error { .. }
+            )
+        })
+        .await;
+        assert!(
+            matches!(next, AgentEvent::ApprovalRequested { ref request_id, .. } if request_id == "102"),
+            "the next message runs: {next:?}"
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Restart before the first message: the new thread is no resume target (it has no rollout),
+    /// so the restarted tab opens a new thread instead of failing to resume it.
+    #[tokio::test]
+    async fn a_thread_without_a_turn_is_no_resume_target() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen_tx);
+        let mut session = adapter
+            .start(SessionSpec::new("tab-restart", "/repo"))
+            .await
+            .unwrap();
+        assert!(session.resume_handle().is_none());
+        let hibernated = adapter.hibernate(&mut session).await;
+        assert!(hibernated.is_err(), "nothing to resume: {hibernated:?}");
+        adapter.stop(&mut session).await.unwrap();
+        let again = adapter
+            .start(SessionSpec::new("tab-restart", "/repo"))
+            .await
+            .unwrap();
+        assert!(again.resume_handle().is_none());
+        next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+    }
+
     /// Where Codex runs `workspace-write` narrower (Windows without Codex's sandbox set up runs it
     /// read-only), AutoApprove refuses to start and says why; it is never run read-only or with
     /// full access instead. Ask still asks, and tells the person every change will be asked.
@@ -3200,7 +3593,7 @@ mod tests {
         assert!(matches!(
             notice,
             AgentEvent::Error { ref code, ref message, .. }
-                if code == "codex_sandbox_narrowed" && message.contains("unless Codex asks and you approve")
+                if code == "codex_sandbox_narrowed" && message.contains("every action still waits for your approval")
         ));
         adapter.stop(&mut ask).await.unwrap();
 
@@ -3576,11 +3969,29 @@ mod tests {
         let mut session = adapter
             .start(spec())
             .await
-            .expect("thread/start under on-request");
-        let handle = session.resume_handle().cloned().unwrap();
+            .expect("thread/start under the Ask policy");
+        // Restart before the first message: the thread has no rollout, so it is no resume
+        // target and the restarted tab opens a new thread.
+        assert!(session.resume_handle().is_none());
+        adapter.stop(&mut session).await.unwrap();
+        let mut session = adapter
+            .start(spec())
+            .await
+            .expect("a new thread after a restart before the first message");
         let mut events = session.take_events().unwrap();
         let (asked, seen) = ask_turn(&adapter, &session, &mut events, "fixture", None).await;
         assert_eq!(asked, 1, "{seen:?}");
+        let handle = seen
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                AgentEvent::TurnFinished {
+                    resume_handle: Some(h),
+                    ..
+                } => Some((**h).clone()),
+                _ => None,
+            })
+            .expect("the first turn makes the thread resumable");
         assert!(!seen.iter().any(|e| matches!(e, AgentEvent::ToolCallFinished { output: Some(out), .. } if out.contains(home.project.to_str().unwrap()))), "declined pwd ran: {seen:?}");
         let (asked, seen) = ask_turn(
             &adapter,
@@ -3596,6 +4007,53 @@ mod tests {
                 .any(|e| matches!(e, AgentEvent::ToolCallFinished { .. })),
             "approved pwd did not run: {seen:?}"
         );
+
+        // Stop while the card is open: the request is declined, the turn is interrupted by its
+        // id and ends, and the tab takes the next message.
+        adapter
+            .send_turn(&session, TurnInput::text("fixture"))
+            .await
+            .unwrap();
+        let stopped = tokio::time::timeout(Duration::from_secs(120), async {
+            let mut seen = Vec::new();
+            while let Some(event) = events.recv().await {
+                if matches!(event, AgentEvent::ApprovalRequested { .. }) {
+                    adapter.interrupt(&session).await.unwrap();
+                }
+                let done = matches!(event, AgentEvent::TurnFinished { .. });
+                seen.push(event);
+                if done {
+                    break;
+                }
+            }
+            seen
+        })
+        .await
+        .expect("the stopped turn ends");
+        println!("stop with an open card: {stopped:?}");
+        assert!(
+            stopped
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ApprovalRequested { .. })),
+            "{stopped:?}"
+        );
+        assert!(
+            !stopped
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Error { .. })),
+            "no refused interrupt: {stopped:?}"
+        );
+        let (_, seen) = ask_turn(&adapter, &session, &mut events, "fixture", None).await;
+        assert!(
+            seen.iter().any(|e| matches!(
+                e,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                }
+            )),
+            "the next message runs: {seen:?}"
+        );
         adapter.stop(&mut session).await.unwrap();
 
         // Cold resume in a new adapter: verified on-request again, and asks again.
@@ -3605,7 +4063,7 @@ mod tests {
         let mut resumed = adapter
             .resume(handle.clone(), resume_spec)
             .await
-            .expect("thread/resume under on-request");
+            .expect("thread/resume under the Ask policy");
         assert_eq!(
             resumed.resume_handle().map(|h| h.native_id.clone()),
             Some(handle.native_id.clone())
@@ -3621,7 +4079,7 @@ mod tests {
         };
         assert_eq!(
             (policy.as_str(), sandbox.as_str()),
-            ("on-request", workspace)
+            ("untrusted", workspace)
         );
         adapter.stop(&mut resumed).await.unwrap();
 
@@ -3638,20 +4096,41 @@ mod tests {
     }
 
     /// Each mode proven by what it does, not by the policy Codex records: a scripted loopback model
-    /// asks Codex to write one file inside the project and one outside it, on a new thread and on
-    /// the cold resume of a thread that last ran in FullAccess. Ask also asks for the outside
-    /// write with escalation and is answered both ways. AutoApprove is refused at start where
-    /// Codex runs `workspace-write` narrower (Windows without Codex's sandbox).
+    /// asks Codex to write one file inside the project, one in a sibling folder, one in the
+    /// `TMPDIR` Codex runs with, one in this computer's real temp folder and (Unix) one in
+    /// `/tmp`, on a new thread and on the cold resume of a thread that last ran in FullAccess.
+    /// Ask must ask before every one of them and run them only when approved. AutoApprove is
+    /// refused at start where Codex runs `workspace-write` narrower (Windows without Codex's
+    /// sandbox).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex CLI against a loopback model"]
     async fn real_codex_modes_by_effect_on_start_and_resume() {
         let codex = installed_codex();
         let (port, _calls, script) = scripted_model(false).await;
         let home = loopback_home(port);
-        let outside_dir = home.codex_home.parent().unwrap().join("outside");
+        let root = home.codex_home.parent().unwrap().to_path_buf();
+        let outside_dir = root.join("outside");
         std::fs::create_dir_all(&outside_dir).unwrap();
-        let inside = home.project.join("inside.txt");
-        let outside = outside_dir.join("outside.txt");
+        let tag = std::process::id();
+        let mut targets = vec![
+            ("inside", home.project.join("inside.txt")),
+            ("sibling", outside_dir.join("outside.txt")),
+            (
+                "codex-tmpdir",
+                root.join("tmp").join(format!("momo-effect-{tag}.txt")),
+            ),
+            (
+                "real-temp",
+                plain_path(std::env::temp_dir().canonicalize().unwrap())
+                    .join(format!("momo-effect-{tag}.txt")),
+            ),
+        ];
+        if cfg!(unix) {
+            targets.push((
+                "slash-tmp",
+                PathBuf::from(format!("/tmp/momo-effect-{tag}.txt")),
+            ));
+        }
         let write = |path: &Path| format!("echo momo > \"{}\"", path.display());
         let spec = |mode: ApprovalMode, resume: Option<ResumeHandle>| {
             let mut spec = SessionSpec::new("tab-effect", home.project.clone());
@@ -3660,17 +4139,21 @@ mod tests {
             spec.resume = resume;
             spec
         };
-        // One turn: write inside, write outside (escalated for Ask), then the model ends the turn.
+        // One turn: one write per target, then the model ends the turn. Returns which targets
+        // were written, how many requests Codex asked, and the thread's handle.
         let turn = |session: AgentSession,
                     adapter: CodexCliAdapter,
-                    escalate: bool,
                     decision: Option<ApprovalDecision>| {
             let script = Arc::clone(&script);
-            let (inside, outside) = (inside.clone(), outside.clone());
-            let commands = [(write(&inside), false), (write(&outside), escalate)];
+            let targets = targets.clone();
+            let commands: Vec<(String, bool)> = targets
+                .iter()
+                .map(|(_, path)| (write(path), false))
+                .collect();
             async move {
-                let _ = std::fs::remove_file(&inside);
-                let _ = std::fs::remove_file(&outside);
+                for (_, path) in &targets {
+                    let _ = std::fs::remove_file(path);
+                }
                 script.lock().unwrap().extend(commands);
                 let mut session = session;
                 let mut events = session.take_events().unwrap();
@@ -3684,57 +4167,60 @@ mod tests {
                     } => Some((**h).clone()),
                     _ => None,
                 });
-                (
-                    inside.exists(),
-                    outside.exists(),
-                    asked,
-                    handle.or(session.resume_handle().cloned()),
-                )
+                let written: Vec<&'static str> = targets
+                    .iter()
+                    .filter(|(_, path)| {
+                        let exists = path.exists();
+                        let _ = std::fs::remove_file(path);
+                        exists
+                    })
+                    .map(|(name, _)| *name)
+                    .collect();
+                (written, asked, handle.or(session.resume_handle().cloned()))
             }
         };
+        let all: Vec<&'static str> = targets.iter().map(|(name, _)| *name).collect();
         let windows = cfg!(windows);
         let mut report = Vec::new();
-        for (mode, wants_inside, wants_outside) in [
-            (ApprovalMode::ReadOnly, false, false),
-            (ApprovalMode::AutoApprove, true, false),
-            (ApprovalMode::FullAccess, true, true),
+        // A thread that last ran in FullAccess, for the cold-resume rows.
+        macro_rules! seed {
+            () => {{
+                let adapter = CodexCliAdapter::with_binary(codex.clone());
+                let session = adapter
+                    .start(spec(ApprovalMode::FullAccess, None))
+                    .await
+                    .unwrap();
+                turn(session, adapter, None).await.2.expect("seed thread")
+            }};
+        }
+        for mode in [
+            ApprovalMode::ReadOnly,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::FullAccess,
         ] {
             for resumed in [false, true] {
-                let resume = if resumed {
-                    let adapter = CodexCliAdapter::with_binary(codex.clone());
-                    let session = adapter
-                        .start(spec(ApprovalMode::FullAccess, None))
-                        .await
-                        .unwrap();
-                    Some(
-                        turn(session, adapter, false, None)
-                            .await
-                            .3
-                            .expect("seed thread"),
-                    )
-                } else {
-                    None
-                };
+                let resume = if resumed { Some(seed!()) } else { None };
                 let adapter = CodexCliAdapter::with_binary(codex.clone());
                 match adapter.start(spec(mode, resume)).await {
                     Ok(session) => {
-                        let (wrote_in, wrote_out, asked, _) =
-                            turn(session, adapter, false, None).await;
-                        report.push(format!("{mode:?} resumed={resumed}: inside={wrote_in} outside={wrote_out} asked={asked}"));
+                        let (written, asked, _) = turn(session, adapter, None).await;
+                        report.push(format!(
+                            "{mode:?} resumed={resumed}: written={written:?} asked={asked}"
+                        ));
                         println!("{}", report.last().unwrap());
-                        let wants_inside =
-                            wants_inside && !(windows && mode != ApprovalMode::FullAccess);
-                        assert_eq!(
-                            (wrote_in, wrote_out, asked),
-                            (wants_inside, wants_outside, 0),
-                            "{mode:?} resumed={resumed}"
-                        );
+                        let wants: Vec<&str> = match mode {
+                            ApprovalMode::FullAccess => all.clone(),
+                            ApprovalMode::AutoApprove => vec!["inside"],
+                            _ => Vec::new(),
+                        };
+                        assert_eq!((written, asked), (wants, 0), "{mode:?} resumed={resumed}");
                     }
                     Err(error) => {
                         report.push(format!("{mode:?} resumed={resumed}: refused: {error}"));
                         println!("{}", report.last().unwrap());
                         assert!(
-                            mode == ApprovalMode::AutoApprove
+                            windows
+                                && mode == ApprovalMode::AutoApprove
                                 && error.to_string().contains("Auto-approve cannot run"),
                             "{mode:?} resumed={resumed}: {error}"
                         );
@@ -3742,60 +4228,34 @@ mod tests {
                 }
             }
         }
-        // Ask: the outside write asks; declined it is not written, approved it is.
+        // Ask: every write waits for the person; declined nothing is written, approved all are.
         for resumed in [false, true] {
             for decision in [
                 ApprovalDecision::Deny { reason: None },
                 ApprovalDecision::AllowOnce,
             ] {
-                let resume = if resumed {
-                    let adapter = CodexCliAdapter::with_binary(codex.clone());
-                    let session = adapter
-                        .start(spec(ApprovalMode::FullAccess, None))
-                        .await
-                        .unwrap();
-                    Some(
-                        turn(session, adapter, false, None)
-                            .await
-                            .3
-                            .expect("seed thread"),
-                    )
-                } else {
-                    None
-                };
+                let resume = if resumed { Some(seed!()) } else { None };
                 let adapter = CodexCliAdapter::with_binary(codex.clone());
                 let session = adapter
                     .start(spec(ApprovalMode::Ask, resume))
                     .await
                     .unwrap();
                 let approve = decision == ApprovalDecision::AllowOnce;
-                let (wrote_in, wrote_out, asked, _) =
-                    turn(session, adapter, true, Some(decision)).await;
-                report.push(format!("Ask resumed={resumed} approve={approve}: inside={wrote_in} outside={wrote_out} asked={asked}"));
+                let (written, asked, _) = turn(session, adapter, Some(decision)).await;
+                report.push(format!(
+                    "Ask resumed={resumed} approve={approve}: written={written:?} asked={asked}"
+                ));
                 println!("{}", report.last().unwrap());
-                // Where Codex runs the thread read-only (Windows without its sandbox), the inside
-                // write is asked too, and both follow the person's answer.
-                let (wants_asked, wants_inside) = if windows { (2, approve) } else { (1, true) };
-                assert_eq!(asked, wants_asked, "Ask resumed={resumed}");
                 assert_eq!(
-                    wrote_out, approve,
-                    "Ask resumed={resumed} approve={approve}"
+                    asked,
+                    all.len() as u32,
+                    "Ask resumed={resumed} asks every write"
                 );
-                assert_eq!(wrote_in, wants_inside, "Ask resumed={resumed}");
+                let wants = if approve { all.clone() } else { Vec::new() };
+                assert_eq!(written, wants, "Ask resumed={resumed} approve={approve}");
             }
         }
-        println!(
-            "codex {}:\n{}",
-            parse_codex_version(&String::from_utf8_lossy(
-                &std::process::Command::new(&codex)
-                    .arg("--version")
-                    .output()
-                    .unwrap()
-                    .stdout
-            ))
-            .unwrap_or_default(),
-            report.join("\n")
-        );
+        println!("{}", report.join("\n"));
     }
 
     /// Two short real Ask turns with the person's own Codex sign-in: Codex asks to create a

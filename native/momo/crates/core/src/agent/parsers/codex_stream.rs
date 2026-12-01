@@ -23,6 +23,9 @@ pub struct CodexStreamParser {
     streamed_tool_len: HashMap<String, usize>,
     streamed_deltas: HashSet<String>,
     started_tools: HashSet<String>,
+    /// Whether a turn of the thread started: only then does the thread have a rollout Codex can
+    /// resume, so only then is it a resume target.
+    turn_seen: bool,
 }
 
 impl CodexStreamParser {
@@ -34,7 +37,12 @@ impl CodexStreamParser {
         self.thread_id.as_deref()
     }
 
+    /// The thread to resume, once a turn of it started (a thread with no turn has no rollout:
+    /// `thread/resume` answers "no rollout found").
     pub fn resume_handle(&self) -> Option<ResumeHandle> {
+        if !self.turn_seen {
+            return None;
+        }
         self.thread_id
             .as_deref()
             .map(|id| ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), id))
@@ -162,6 +170,7 @@ impl CodexStreamParser {
                     .and_then(|map| non_empty_str(map, "model"))
                     .map(str::to_owned);
                 self.current_turn_id = turn_id.clone();
+                self.turn_seen = true;
                 events.push(AgentEvent::TurnStarted {
                     turn_id,
                     model,
@@ -321,6 +330,7 @@ impl CodexStreamParser {
                 let turn_id = non_empty_str(obj, "turn_id").map(str::to_owned);
                 let model = non_empty_str(obj, "model").map(str::to_owned);
                 self.current_turn_id = turn_id.clone();
+                self.turn_seen = true;
                 events.push(AgentEvent::TurnStarted {
                     turn_id,
                     model,

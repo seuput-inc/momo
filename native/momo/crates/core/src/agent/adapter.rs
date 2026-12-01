@@ -238,6 +238,13 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
+    /// Whether the pending request `request_id` of session `session_id` offers approval for the
+    /// rest of the session. The lane shows that choice only when it is offered, so a person is
+    /// never promised a duration the backend does not keep.
+    fn offers_session_approval(&self, _session_id: &str, _request_id: &str) -> bool {
+        true
+    }
+
     /// Delivers the person's decision for a pending [`AgentEvent::ApprovalRequested`] under its
     /// original `request_id`. An id the backend no longer waits on (answered, resolved by the
     /// backend, or its turn ended) is not an error. A decision that cannot be delivered must leave

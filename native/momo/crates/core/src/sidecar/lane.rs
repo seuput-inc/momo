@@ -1667,9 +1667,11 @@ impl Lane {
                     .transcript
                     .hydrate_history(&session_scope, started.history);
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));
                 self.agent.active = Some(ActiveAgent {
                     adapter: started.adapter,
+                    session_id,
                     session,
                     pid,
                     capabilities: capabilities.clone(),
@@ -1829,13 +1831,12 @@ impl Lane {
         match result {
             Ok(hibernated) => {
                 self.agent.active = None;
-                let native_id = hibernated.handle.native_id.clone();
-                self.agent.resume_handle = Some(hibernated.handle.clone());
-                self.set_tab_session(Some(native_id), false);
-                self.emit(
-                    "sidecar.resumeHandle",
-                    json!({ "resumeHandle": hibernated.handle }),
-                );
+                if let Some(handle) = hibernated.handle {
+                    let native_id = handle.native_id.clone();
+                    self.agent.resume_handle = Some(handle.clone());
+                    self.set_tab_session(Some(native_id), false);
+                    self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                }
                 self.set_status("asleep", Detail::default());
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(()));

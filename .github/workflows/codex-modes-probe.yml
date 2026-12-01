@@ -1,0 +1,44 @@
+# TEMPORARY (task momo/82-codex-approval-args). Removed again in the branch's final commit.
+# Runs the ignored real-CLI Codex tests of codex_cli.rs against the pinned Codex CLI on Windows and macOS:
+# the argv of every mode, the app-server Ask round trip and every mode proven by effect, on a loopback model only.
+# No secrets, no credentials, no model calls.
+name: codex-modes-probe
+on:
+  push:
+    branches: [momo/82-codex-approval-args]
+    paths: [".github/workflows/codex-modes-probe.yml", "native/momo/crates/core/src/agent/**", "native/momo/crates/core/src/sidecar/agent_lane.rs"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CODEX_VERSION: 0.172.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/native-toolchain
+        with:
+          shared-key: native-check-debug0
+      - name: Install the pinned Codex CLI
+        run: |
+          set -euo pipefail
+          npm install -g "@openai/codex@$CODEX_VERSION"
+          echo "$(npm prefix -g)" >> "$GITHUB_PATH"
+          echo "$(npm prefix -g)/bin" >> "$GITHUB_PATH"
+      - name: Versions
+        run: codex --version; which codex
+      - name: Real Codex tests (loopback model)
+        working-directory: native/momo
+        run: >
+          cargo test --locked -p momo-core --lib codex_cli::tests::real_codex_ --
+          --ignored --test-threads 1 --nocapture --skip real_codex_ask_turn_through_the_adapter
