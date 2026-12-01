@@ -209,6 +209,19 @@ export class TerminalService {
 		};
 	}
 
+	/**
+	 * The folder a split of terminal `id` starts in (T01, Orca's split cwd): the folder its shell is in now, read on
+	 * this computer, the one that runs the PTY. Null when the terminal is not `owner`'s, its shell ended, the OS cannot
+	 * say (Windows) or that folder no longer `exists`: the caller keeps the tab's folder.
+	 */
+	async splitFolder(owner: string, id: string, exists: (folder: string) => boolean): Promise<string | null> {
+		const entry = this.#entries.get(id);
+		if (!entry || entry.owner !== owner || entry.exited) return null;
+		const pid = entry.pty.pid?.() ?? null;
+		const folder = pid !== null ? await this.cwdOf(pid).catch(() => null) : null;
+		return folder && exists(folder) ? folder : null;
+	}
+
 	request(
 		owner: string,
 		operation: TerminalOperation,

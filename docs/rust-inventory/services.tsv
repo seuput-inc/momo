@@ -269,6 +269,7 @@ src/main/terminal/ipc.ts	mixed	terminal:shells and terminal:request route direct
 src/main/terminal/lease.test.ts	tooling	Two viewers of the real stock lane compete over one synthetic PTY. Exercises returned geometry, arrival order, timed takeover, close and owner disposal.
 src/main/terminal/requests.test.ts	exception	Test coverage for refusing a page-named PTY program.
 src/main/terminal/requests.ts	mixed	The stock lane chooses an allowed shell, derives the paired PTY owner and applies viewer operations before forwarding. Main validates incoming shapes before binding the sender or dispatching to an older paired host (§1.3a,c).
+src/main/terminal/split-cwd.test.ts	tooling	Real shells behind the real terminals worker and the core's lane: a split starts in the folder its shell is in now; an ended shell, a removed folder and another owner's terminal leave the tab's folder (T01).
 src/main/terminal/history.test.ts	tooling	Exercises checkpoint pacing, the quit's last pass and restore through a fake worker and core store.
 src/main/terminal/history.ts	mixed	Paces terminal.checkpoints asks to the terminals worker and the quit's last pass; the core's scrollback reader and termhistory.rs write and list the files. Move the pacing with the stock lane's owner (§1.3a,c).
 src/main/terminal/shells.test.ts	exception	Test coverage for installed shell ordering and deduplication.

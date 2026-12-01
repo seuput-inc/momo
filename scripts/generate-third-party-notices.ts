@@ -492,6 +492,18 @@ function vendoredSections(): string {
 			orcaLicense,
 		].join("\n"),
 		[
+			"Terminal code adapted from Orca (https://github.com/stablyai/orca,",
+			"commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes",
+			"(license text: LICENSES/MIT-orca.txt):",
+			"",
+			"- the split folder of resources/gui-bridge/stock-helper/terminal-service.ts (`splitFolder`) and",
+			"  src/main/terminal/split-cwd.test.ts, from src/renderer/src/components/terminal-pane/layout/split/",
+			"  resolve-split-cwd.ts and terminal-pane-split-with-inherited-cwd.ts (a split starts in the folder",
+			"  the shell it came from is in, read where that shell runs, else the tab's folder)",
+			"",
+			orcaLicense,
+		].join("\n"),
+		[
 			"Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,",
 			"src/renderer/public/icons/)",
 			"Copyright 2026 SeuPut. Original work. The files are licensed under the Apache License 2.0",
