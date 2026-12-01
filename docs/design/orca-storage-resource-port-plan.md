@@ -599,3 +599,25 @@ Remaining differences from Orca's evaluator:
   files git is told not to check; Orca deletes past some of these.
 - No folder workspaces (multi-repository), so Orca's sibling rule has no counterpart.
 
+What the macOS take-over closed (same day, after `fa2049e`):
+- **The window before git (row 13)**: the removal seals what it judged. Every file git would delete that no commit holds
+  (tracked changes, untracked files, ignored files unless `keepWhen: uncommitted`, files git is told not to check),
+  each with its size and time, is read before the judging and again, with the identity, as the last step before
+  `git worktree remove`. A difference keeps it: an ignored file written, a file saved after Delete anyway's confirm, a
+  commit on a detached HEAD. The window left is git's own start-up; git re-checks tracked and untracked files itself
+  when unforced. A commit on a branch in that last window stays on the branch, which is deleted only at the decided tip.
+- **No recursive delete of a workspace (row 34)**: the last use was Windows' clean-up after git dropped a worktree but
+  could not delete its folder; it now removes that folder only when empty (`remove_dir`). The other `tree::remove`
+  callers are not workspace folders: caches, session scratch folders, a seed's own links, an archive folder after its
+  explicit restore, and Disk care's drop of regenerable build output inside idle worktrees (unchanged from before this
+  port).
+- **Tests for rows 26, 27 and 35**: the settings section's 15-second re-read (`AutoCleanupSection.test.tsx`), the
+  storage panel listing a locked worktree the removal list never offers (`worktree-orphans.test.ts`), and a terminal
+  record whose write waits for disk space kept by the sweep (`termhistory` test).
+
+Still outside the one strict removal: the session's own `worktree_remove` command (an agent's or the close dialog's
+removal of its session worktree, `git.worktreeRemoval` then `git.worktreeRemove`), which existed before this port. It
+checks dirtiness and `removal_risk` without force, runs the archive hook, then removes with `--force` under the
+repository lock, so a file written between its check and git's removal is not re-checked. It is the person's or agent's
+explicit removal of a session's own worktree, not a cleanup.
+

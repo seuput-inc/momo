@@ -117,12 +117,6 @@ async function listing(cwd: string, deps: OrphanDeps, only?: string): Promise<Li
 }
 
 /**
- * The real paths of every linked worktree of `cwd`'s repository that no open session uses and git does not list
- * locked, wherever its folder is and whoever made it (Momo's under the worktree root, a person's or an agent's
- * plain `git worktree add` anywhere), without reading them: for disk care's build-output step, which reads each one
- * itself and removes none. The main checkout is never one.
- */
-/**
  * Every linked worktree of `cwd`'s repository with its branch, wherever its folder is and whoever made it, open or
  * not (the storage panel and the cleanup scan read them all; nothing here removes anything).
  */
@@ -136,6 +130,12 @@ export async function linkedWorktrees(cwd: string): Promise<Array<{ path: string
 	return found.candidates.map(candidate => ({ path: candidate.path, branch: candidate.branch ?? null }));
 }
 
+/**
+ * The real paths of every linked worktree of `cwd`'s repository that no open session uses and git does not list
+ * locked, wherever its folder is and whoever made it (Momo's under the worktree root, a person's or an agent's
+ * plain `git worktree add` anywhere), without reading them: for disk care's build-output step, which reads each one
+ * itself and removes none. The main checkout is never one.
+ */
 export async function linkedWorktreePaths(cwd: string, deps: OrphanDeps): Promise<string[]> {
 	const found = await coreGit<Pick<Candidates, "candidates">>(
 		"git.orphanCandidates",
