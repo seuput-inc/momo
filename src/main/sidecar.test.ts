@@ -2024,3 +2024,111 @@ describe("SidecarManager", () => {
 		});
 	});
 });
+
+describe("R16 B2a × B5 through the core", () => {
+	it("a worker mail answered in a removed isolated OMP account reaches the Direct API journal with its conversation", async () => {
+		// Stock journals the mail that woke the tab (carrying handoff A, R16 B5) as a top-level `custom_message`
+		// `momo.mail` row; the core must read it as the user turn it was live, after the account's profile is deleted.
+		const added = await core().call<{ ok: boolean; account?: { id: string } }>("accounts.addOmp", {
+			label: "B2a×B5 isolated",
+			mode: "isolated",
+		});
+		const isolated = added.result?.account?.id ?? "";
+		expect(isolated).not.toBe("");
+		const resolved = await core().call<{ isolatedEnv: Record<string, string> }>("accounts.resolveSession", {
+			accountId: isolated,
+		});
+		const sessions = path.join(resolved.result.isolatedEnv.PI_CODING_AGENT_DIR ?? "", "sessions", "--repo--");
+		await fs.mkdir(sessions, { recursive: true });
+		const file = path.join(sessions, "2026-12-01_b2a-b5.jsonl");
+		const context =
+			"Continue this conversation seamlessly.\nUser: ALPHA-A58\nAssistant: noted\n\nCurrent user message:\n";
+		const rows = [
+			{ type: "session", version: 3, id: "b2a-b5", cwd: "/repo" },
+			{
+				type: "custom_message",
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-12-01T00:00:00.000Z",
+				customType: "momo.mail",
+				content: [
+					{ type: "text", text: context },
+					{ type: "text", text: "<momo-mail from=worker>QUESTION-Q58</momo-mail>" },
+				],
+				display: true,
+				details: { id: "mail-q58", kind: "question" },
+			},
+			{
+				type: "message",
+				id: "m2",
+				parentId: "m1",
+				timestamp: "2026-12-01T00:00:01.000Z",
+				message: { role: "assistant", content: [{ type: "text", text: "REPLY-R58" }] },
+			},
+		];
+		await fs.writeFile(file, rows.map(row => `${JSON.stringify(row)}\n`).join(""));
+
+		const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "momo-b2a-b5-"));
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd,
+			fresh: false,
+			accountId: isolated,
+		});
+		try {
+			sidecar.rememberSessionFile(file);
+			// What `rememberSessionFile` sends without waiting; repeated here so the removal below cannot pass it.
+			await core().call("agent.keepSavedSession", { sessionPath: file });
+			const removed = await core().call<{ ok: boolean }>("accounts.remove", { id: isolated });
+			expect(removed.result?.ok).toBe(true);
+			await expect(fs.stat(file)).rejects.toThrow();
+			expect(sidecar.invalidateAccount(isolated)).toBe(true);
+
+			const api = await core().call<{ ok: boolean; account?: { id: string } }>("accounts.addApi", {
+				backend: { kind: "direct_api", provider: "anthropic" },
+				label: "B2a×B5 direct",
+				apiKey: "sk-ant-test-b2a-b5",
+			});
+			const direct = api.result?.account?.id ?? "";
+			expect(direct).not.toBe("");
+			const handle = new Promise<unknown>(resolve => sidecar.once("resumeHandle", resolve));
+			const { applyTabAccountSelection } = await import("./tab-account-selection");
+			const pool = {
+				sidecarForTab: () => sidecar as never,
+				setTabBackend: () => true,
+				tabInventory: () => [],
+				resumeFacts: () => [],
+				recordTabSelection: () => true,
+			};
+			const selected = await applyTabAccountSelection(
+				{ win: { id: 1 } as never },
+				{
+					tabId: "tab-b2a-b5",
+					accountId: direct,
+					modelId: "claude-sonnet-4-6",
+					backend: { kind: "direct_api", provider: "anthropic" },
+				},
+				{ sidecarPool: pool as never },
+			);
+			expect(selected).toEqual({ ok: true, error: null });
+
+			const journal = await core().call<{ messages: Array<{ role: string; content: unknown }> }>(
+				"agent.persistedHistory",
+				{ resumeHandle: await handle },
+			);
+			const text = JSON.stringify(journal.result.messages);
+			const count = (marker: string) => text.split(marker).length - 1;
+			expect({ a: count("ALPHA-A58"), question: count("QUESTION-Q58"), reply: count("REPLY-R58") }).toEqual({
+				a: 1,
+				question: 1,
+				reply: 1,
+			});
+			const roles = journal.result.messages.map(message => message.role);
+			expect(roles).toEqual(["user", "assistant"]);
+		} finally {
+			sidecar.dispose();
+			await sidecar.whenExited();
+			await fs.rm(cwd, RM_TEMP);
+		}
+	});
+});

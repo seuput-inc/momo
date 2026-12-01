@@ -2982,3 +2982,52 @@ fn codex_r16_b2a_removing_an_isolated_omp_account_keeps_an_open_tabs_saved_sessi
     );
     assert_eq!(messages[0]["content"], "Remember codename VEGA");
 }
+
+#[test]
+fn codex_r16_b2a_b5_removing_an_isolated_omp_account_keeps_the_mail_its_tab_answered() {
+    // R16 B2a × B5: The tab answered a worker mail (handoff A in front of the question, journaled by stock as a
+    // top-level `custom_message` `momo.mail` row). After the account's profile is deleted, the saved conversation
+    // `agent.persistedHistory` reads still holds that mail, not only the reply.
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let added = reg.add_omp(AddOmpRequest {
+        label: "OMP Isolated B2a B5".into(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(added.ok);
+    let account = added.account.unwrap();
+    let agent_dir = PathBuf::from(
+        &reg.resolve_session(&account.id).unwrap().isolated_env["PI_CODING_AGENT_DIR"],
+    );
+    let sessions = agent_dir.join("sessions").join("--repo--");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("2026-12-01_b2a_b5.jsonl");
+    let mail = json!([{"type": "text", "text": "User: codename ALPHA\n\nCurrent user message:\n"},
+        {"type": "text", "text": "<momo-mail>Which codename?</momo-mail>"}]);
+    let lines = [
+        json!({"type": "session", "id": "b2a-b5"}),
+        json!({"type": "custom_message", "customType": "momo.mail", "content": mail, "display": true,
+            "details": {"id": "mail-1"}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": "ALPHA."}}),
+    ];
+    fs::write(
+        &file,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let path = file.to_string_lossy().into_owned();
+    crate::agent::ipc::keep_saved_session(path.clone());
+
+    let removed = reg.remove(&account.id);
+    assert!(removed.ok, "{:?}", removed.error);
+    assert!(!file.exists(), "the isolated profile is still deleted");
+    let messages = crate::agent::ipc::saved_session_messages(&path);
+    assert_eq!(
+        messages,
+        vec![
+            json!({"role": "custom", "customType": "momo.mail", "content": mail}),
+            json!({"role": "assistant", "content": "ALPHA."}),
+        ],
+        "the mail and its reply must survive the removal"
+    );
+}
