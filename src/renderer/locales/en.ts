@@ -2010,6 +2010,7 @@ export const en: Record<string, string> = {
 	"ipcError.path_escapes_roots": "That path is outside the project and session folders.",
 	"ipcError.unknown_tab": "That tab isn't open anymore.",
 	"ipcError.exists": "A file with that name already exists.",
+	"ipcError.entry_changed": "Another file is at that place now, so it was not moved back.",
 	"ipcError.invalid_name": "That name isn't valid.",
 	"ipcError.not_a_worktree": "This folder isn't a git worktree.",
 	"ipcError.path_outside": "That file is outside the folders this action can use.",

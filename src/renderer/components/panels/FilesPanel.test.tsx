@@ -13,6 +13,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import type { FsTreeEntry, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { FilesPanel, gitDecorations, workspaceRelativePath } from "./FilesPanel";
 
@@ -304,4 +306,68 @@ it("moves rows dropped onto a folder, a file's folder or the space below the row
 		{ op: "move", items: [{ path: "src/b.ts", parent: "" }] },
 		{ op: "move", items: [{ path: "src/b.ts", parent: "" }] },
 	]);
+});
+
+it("records a move that lands after a switch to another project in the project it started in, never the new one (F02)", async () => {
+	const answers: Array<(result: IpcFsMutateResult) => void> = [];
+	const calls: Array<[IpcFsMutation, string | undefined]> = [];
+	const mutate = (mutation: IpcFsMutation, tabId?: string): Promise<IpcFsMutateResult> => {
+		calls.push([mutation, tabId]);
+		const { promise, resolve } = Promise.withResolvers<IpcFsMutateResult>();
+		answers.push(resolve);
+		return promise;
+	};
+	useTabsStore.setState({
+		tabs: [
+			{ id: "t1", cwd: "/project-a" },
+			{ id: "t2", cwd: "/project-b" },
+		] as never,
+	});
+	setFocusedSessionRuntime("t1");
+	try {
+		const container = await mount(
+			[{ kind: "dir", name: "src", path: "src", children: [] }, file("a.txt")],
+			false,
+			mutate,
+		);
+		await act(async () => {});
+		await press(container.querySelector('[data-tree-id="file:a.txt"]'), "contextmenu");
+		await press(
+			[...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Select") ?? null,
+			"click",
+		);
+		await press(container.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+		await press(
+			[...document.querySelectorAll('[role="menuitem"]')].find(item =>
+				item.textContent?.includes("Move 1 selected here"),
+			) ?? null,
+			"click",
+		);
+		expect(calls).toEqual([[{ op: "move", items: [{ path: "a.txt", parent: "src" }] }, "t1"]]);
+		// The person switches to project B before project A's host answers.
+		await act(async () => {
+			setFocusedSessionRuntime("t2");
+			// The panel follows the focused tab on its next render (a store change it reads brings one).
+			useTabsStore.setState({
+				tabs: [
+					{ id: "t1", cwd: "/project-a/" },
+					{ id: "t2", cwd: "/project-b" },
+				] as never,
+			});
+		});
+		await act(async () => {
+			answers[0]?.({ ok: true, moves: [{ path: "a.txt", to: "src/a.txt", id: "1:2" }] });
+		});
+		await act(async () => {});
+		expect(container.querySelector("[data-files-tree]")?.closest(".omp-explorer")?.textContent).toContain(
+			"project-b",
+		);
+		// Project B's history is empty: its Undo cannot move B's src/a.txt.
+		expect(button(container, "Undo move")?.hasAttribute("disabled")).toBe(true);
+		await press(button(container, "Undo move"), "click");
+		expect(calls).toHaveLength(1);
+	} finally {
+		setFocusedSessionRuntime(null);
+		useTabsStore.setState({ tabs: [] });
+	}
 });

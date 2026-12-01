@@ -2001,6 +2001,7 @@ export const ko: Record<string, string> = {
 	"ipcError.path_escapes_roots": "프로젝트 폴더와 세션 폴더 밖의 경로예요.",
 	"ipcError.unknown_tab": "이 탭은 이미 닫혔어요.",
 	"ipcError.exists": "같은 이름의 파일이 이미 있어요.",
+	"ipcError.entry_changed": "그 자리에 이제 다른 파일이 있어 되돌리지 않았어요.",
 	"ipcError.invalid_name": "올바르지 않은 이름이에요.",
 	"ipcError.not_a_worktree": "이 폴더는 git 워크트리가 아니에요.",
 	"ipcError.path_outside": "이 작업에서 쓸 수 있는 폴더 밖의 파일이에요.",

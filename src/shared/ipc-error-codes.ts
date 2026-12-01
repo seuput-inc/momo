@@ -80,6 +80,8 @@ export const IPC_ERROR_CODES = [
 	"no_github_remote",
 	"not_a_repo",
 	"exists",
+	// A move's undo: the entry at the moved place is another one now (F02).
+	"entry_changed",
 	"invalid_name",
 	"not_a_worktree",
 	"path_outside",

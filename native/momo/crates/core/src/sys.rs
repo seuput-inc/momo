@@ -3218,6 +3218,36 @@ mod dpapi {
         )
     }
 }
+
+/// Moves `from` to `to` only while nothing is at `to` (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, which
+/// std's `rename` passes): an entry there is `AlreadyExists`, never replaced (F02, `fs/mutate.rs`).
+#[cfg(windows)]
+pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |path: &std::path::Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<u16>>()
+    };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both buffers are NUL-terminated UTF-16 that live across the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        let error = std::io::Error::last_os_error();
+        // ERROR_ALREADY_EXISTS (183) and ERROR_FILE_EXISTS (80) both mean the name is taken.
+        return Err(match error.raw_os_error() {
+            Some(80 | 183) => std::io::Error::new(std::io::ErrorKind::AlreadyExists, error),
+            _ => error,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod priority_tests {
     use std::process::Stdio;

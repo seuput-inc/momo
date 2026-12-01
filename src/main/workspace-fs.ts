@@ -367,7 +367,11 @@ export async function mutateWorkspace(
 	const items = fields?.op === "move" && Array.isArray(fields.items) ? (fields.items as unknown[]) : [];
 	const resolvedItems = items.map(item => {
 		const entry = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : {};
-		return { path: within(entry.path), parent: within(entry.parent) };
+		return {
+			path: within(entry.path),
+			parent: within(entry.parent),
+			...(typeof entry.id === "string" ? { id: entry.id } : {}),
+		};
 	});
 	// A write's text goes as the frame's bytes, encoded as node writes it.
 	const content =
@@ -376,7 +380,7 @@ export async function mutateWorkspace(
 		abs: string;
 		trash?: boolean;
 		mtimeMs?: number;
-		moves?: Array<{ to?: string; code?: string; error?: string }>;
+		moves?: Array<{ to?: string; id?: string; code?: string; error?: string }>;
 	}>(
 		"fs.mutate",
 		{
@@ -393,7 +397,8 @@ export async function mutateWorkspace(
 	if (done.result.moves) {
 		const moves = done.result.moves.map((moved, index): IpcFsMoved => {
 			const asked = (items[index] as { path: string }).path;
-			if (moved.to !== undefined) return { path: asked, to: relativeTo(moved.to) };
+			if (moved.to !== undefined)
+				return { path: asked, to: relativeTo(moved.to), ...(moved.id ? { id: moved.id } : {}) };
 			return {
 				path: asked,
 				error: moved.error ?? "Couldn't move",

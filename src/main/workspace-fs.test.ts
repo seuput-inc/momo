@@ -3,6 +3,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -487,7 +488,7 @@ describe("Files panel writes", () => {
 			},
 			trash,
 		);
-		expect(undo).toEqual({
+		expect(undo).toMatchObject({
 			ok: true,
 			moves: [
 				{ path: "dest/a.txt", to: "a.txt" },
@@ -582,5 +583,53 @@ describe("Files panel writes", () => {
 		expect(await statWorkspacePath(root, "a.txt")).toMatchObject({ ok: true, size: 3, directory: false });
 		expect(await statWorkspacePath(root, ".")).toMatchObject({ ok: true, directory: true });
 		expect(await statWorkspacePath(root, "gone.txt")).toMatchObject({ ok: false, code: "file_not_found" });
+	});
+});
+
+describe("moving and trashing confined to the project (F02, the review of 1 Dec 2026)", () => {
+	const trash = async () => {};
+
+	it.skipIf(process.platform === "win32")(
+		"never hands the trash a file whose folder leads out of the project, and trashes by the real folder (F02)",
+		async () => {
+			const outside = mkdtempSync(join(tmpdir(), "workspace-fs-outside-"));
+			try {
+				writeFileSync(join(outside, "theirs.txt"), "keep");
+				symlinkSync(outside, join(root, "linked"));
+				const trashed: string[] = [];
+				const trashIt = async (abs: string) => {
+					trashed.push(abs);
+				};
+				expect(await mutateWorkspace(root, { op: "trash", path: "linked/theirs.txt" }, trashIt)).toMatchObject({
+					ok: false,
+					code: "path_escapes_workspace",
+				});
+				expect(trashed).toEqual([]);
+				mkdirSync(join(root, "real"));
+				writeFileSync(join(root, "real", "mine.txt"), "x");
+				symlinkSync(join(root, "real"), join(root, "inside"));
+				expect(await mutateWorkspace(root, { op: "trash", path: "inside/mine.txt" }, trashIt)).toMatchObject({
+					ok: true,
+				});
+				expect(trashed).toEqual([join(realpathSync(root), "real", "mine.txt")]);
+			} finally {
+				rmSync(outside, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("refuses a move onto a name taken meanwhile, never replacing it (F02)", async () => {
+		mkdirSync(join(root, "dest"));
+		writeFileSync(join(root, "a.txt"), "mine");
+		// Another window (or a sync) made dest/a.txt after the panel checked: the move itself refuses.
+		writeFileSync(join(root, "dest", "a.txt"), "theirs");
+		expect(
+			await mutateWorkspace(root, { op: "move", items: [{ path: "a.txt", parent: "dest" }] }, trash),
+		).toMatchObject({
+			ok: true,
+			moves: [{ path: "a.txt", code: "exists" }],
+		});
+		expect(readFileSync(join(root, "dest", "a.txt"), "utf8")).toBe("theirs");
+		expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("mine");
 	});
 });

@@ -157,3 +157,38 @@ it("records nothing for a move where nothing moved and keeps the newest steps on
 	expect(history.size).toBe(MAX_UNDO_STEPS);
 	expect(moveOutcome({ ok: true, moves: [{ path: "a", to: "a" }] }).moved).toEqual([]);
 });
+
+it("names each moved entry's identity on undo, so another entry at that path is refused, not taken (F02)", async () => {
+	const sent: IpcFsMutation[] = [];
+	const history = new MoveHistory();
+	const { moved } = moveOutcome({
+		ok: true,
+		moves: [
+			{ path: "a.txt", to: "dest/a.txt", id: "16777220:9" },
+			{ path: "b.txt", to: "dest/b.txt", id: "16777220:10" },
+		],
+	});
+	history.record(moved);
+	const undone = await history.undo(async mutation => {
+		sent.push(mutation);
+		// The core: a.txt was swapped for another file since; b.txt is the one that moved.
+		return {
+			ok: true,
+			moves: [
+				{ path: "dest/a.txt", code: "entry_changed", error: "Another entry is at this place now" },
+				{ path: "dest/b.txt", to: "b.txt", id: "16777220:10" },
+			],
+		};
+	});
+	expect(sent).toEqual([
+		{
+			op: "move",
+			items: [
+				{ path: "dest/a.txt", parent: "", id: "16777220:9" },
+				{ path: "dest/b.txt", parent: "", id: "16777220:10" },
+			],
+		},
+	]);
+	expect(undone?.failed.map(item => item.code)).toEqual(["entry_changed"]);
+	expect(history.size).toBe(1);
+});

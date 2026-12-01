@@ -33,7 +33,13 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipcErrorCode } from "../../../shared/ipc-error-codes";
-import type { FsTreeEntry, IpcFsMoved, IpcFsMutation } from "../../../shared/ipc-types";
+import type {
+	FsTreeEntry,
+	IpcFsMoved,
+	IpcFsMoveItem,
+	IpcFsMutateResult,
+	IpcFsMutation,
+} from "../../../shared/ipc-types";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
 import { useCompactShell, useShellMode } from "../../hooks/use-shell-mode";
 import { errorMessage } from "../../lib/error-detail";
@@ -73,6 +79,7 @@ import {
 	entryPath,
 	type FilesSelection,
 	MoveHistory,
+	type MoveStep,
 	moveItems,
 	moveOutcome,
 	NO_SELECTION,
@@ -250,6 +257,23 @@ function markDrop(tree: Element, row: Element | null): void {
 	for (const marked of tree.querySelectorAll("[data-tree-drop]"))
 		if (marked !== row) marked.removeAttribute("data-tree-drop");
 	row?.setAttribute("data-tree-drop", "");
+}
+
+/**
+ * After a move whose answer never came: the items that did move, read back from the computer that has the files
+ * (the entry gone from where it was and one at its new place). Undo names no identity for them (none was answered).
+ */
+async function movedAfterAll(items: IpcFsMoveItem[], tabId: string | undefined): Promise<MoveStep["moved"]> {
+	const exists = async (path: string) => {
+		const stat = await window.omp.fs.stat(path, tabId).catch(() => null);
+		return stat === null ? null : stat.ok;
+	};
+	const moved: MoveStep["moved"] = [];
+	for (const { path, parent } of items) {
+		const to = `${parent ? `${parent}/` : ""}${path.slice(path.lastIndexOf("/") + 1)}`;
+		if ((await exists(path)) === false && (await exists(to)) === true) moved.push({ from: path, to });
+	}
+	return moved;
 }
 
 function parentFolder(path: string): string {
@@ -703,7 +727,8 @@ export function FilesPanel() {
 	// The undo history belongs to one project folder on one computer.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new tab, folder or computer starts a new history.
 	useEffect(() => {
-		history.current.clear();
+		// A new history, not a cleared one: a move or undo still on its way records into the one it started with.
+		history.current = new MoveHistory();
 		setUndoSteps(0);
 	}, [tabId, cwd, device]);
 
@@ -754,20 +779,37 @@ export function FilesPanel() {
 		await load();
 		void loadGit();
 	};
-	/** Move `ids` into `folder` ("" the project folder); what moved goes on the undo history. */
+	/**
+	 * Move `ids` into `folder` ("" the project folder); what moved goes on the undo history of the tab and project the
+	 * move started in (the review of 1 Dec 2026: an answer after a switch never reaches another project's history).
+	 */
 	const moveTo = async (ids: Iterable<EntryId>, folder: string) => {
 		const items = moveItems(ids, folder);
 		if (items.length === 0 || moving) return;
+		const owner = { history: history.current, tabId: tabId ?? undefined };
+		const current = () => owner.history === history.current;
 		setMoving(true);
 		try {
-			const result = await window.omp.fs.mutate({ op: "move", items }, tabId ?? undefined);
+			let result: IpcFsMutateResult;
+			try {
+				result = await window.omp.fs.mutate({ op: "move", items }, owner.tabId);
+			} catch (cause) {
+				// The answer was lost (a paired host's dropped link): what the host did is read back, and the entries
+				// that did move go on the history, so an undo can still bring them back.
+				const moved = await movedAfterAll(items, owner.tabId);
+				owner.history.record(moved);
+				if (current()) setUndoSteps(owner.history.size);
+				toastError({ title: t("filesPanel.moveFailed"), error: cause });
+				return;
+			}
 			if (!result.ok) {
 				toastError({ title: t("filesPanel.moveFailed"), error: result });
 				return;
 			}
 			const { moved, failed } = moveOutcome(result);
-			history.current.record(moved);
-			setUndoSteps(history.current.size);
+			owner.history.record(moved);
+			if (!current()) return;
+			setUndoSteps(owner.history.size);
 			setSelection(NO_SELECTION);
 			if (folder) expandTo(folder, true);
 			reportStayed(failed, t("filesPanel.moveFailed"));
@@ -775,28 +817,27 @@ export function FilesPanel() {
 				toast({
 					variant: "success",
 					message: t("filesPanel.moved", { count: moved.length }),
-					action: { label: t("filesPanel.undoMove"), run: () => void undoMove() },
+					action: { label: t("filesPanel.undoMove"), run: () => void undoMove(owner) },
 				});
-		} catch (cause) {
-			toastError({ title: t("filesPanel.moveFailed"), error: cause });
 		} finally {
 			setMoving(false);
-			await refreshAfterMove();
+			if (current()) await refreshAfterMove();
 		}
 	};
-	const undoMove = async () => {
-		if (history.current.size === 0) return;
+	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined }) => {
+		if (owner.history.size === 0) return;
+		const current = () => owner.history === history.current;
 		setMoving(true);
 		try {
-			const undone = await history.current.undo(mutation => window.omp.fs.mutate(mutation, tabId ?? undefined));
-			setSelection(NO_SELECTION);
+			const undone = await owner.history.undo(mutation => window.omp.fs.mutate(mutation, owner.tabId));
+			if (current()) setSelection(NO_SELECTION);
 			if (undone) reportStayed(undone.failed, t("filesPanel.undoFailed"));
 		} catch (cause) {
 			toastError({ title: t("filesPanel.undoFailed"), error: cause });
 		} finally {
-			setUndoSteps(history.current.size);
+			if (current()) setUndoSteps(owner.history.size);
 			setMoving(false);
-			await refreshAfterMove();
+			if (current()) await refreshAfterMove();
 		}
 	};
 	/** Each entry to the Trash through the one `trash` write; a failure stops only its own entry. */

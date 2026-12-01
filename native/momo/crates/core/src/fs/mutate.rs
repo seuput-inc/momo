@@ -4,7 +4,9 @@
 //! overwritten; a write whose file changed since the editor loaded it is `changed_on_disk` unless forced. A move
 //! answers each entry on its own, so the panel's undo moves back exactly the entries that moved (F02).
 
-use std::path::MAIN_SEPARATOR;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +39,9 @@ struct ResolvedItem {
     path: Option<String>,
     /// The folder it moves into; `null` when it escapes the workspace.
     parent: Option<String>,
+    /// An undo's entry as it moved (`Moved::id`): the move is refused when the entry there now is another one.
+    #[serde(default)]
+    id: Option<String>,
 }
 
 /// The most entries one `move` takes: a selection of the panel's tree, which lists at most 2,000 files.
@@ -90,6 +95,10 @@ fn parse(request: &Value, has_content: bool) -> Option<Mutation> {
                 let item = item.as_object()?;
                 item.get("path")?.as_str()?;
                 item.get("parent")?.as_str()?;
+                match item.get("id") {
+                    None | Some(Value::Null) | Some(Value::String(_)) => {}
+                    Some(_) => return None,
+                }
             }
             Mutation::Move { count: items.len() }
         }
@@ -172,6 +181,9 @@ struct Moved {
     from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<String>,
+    /// The moved entry's identity (`device:inode`; none where the OS gives none), which its undo names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<std::borrow::Cow<'static, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -235,7 +247,8 @@ fn move_into(
     root: &str,
     source: Option<&str>,
     dest: Option<&str>,
-) -> Result<String, Fault> {
+    expect: Option<&str>,
+) -> Result<(String, Option<String>), Fault> {
     let (source, dest) = (source.ok_or_else(escapes)?, dest.ok_or_else(escapes)?);
     if source == root {
         return Err(Fault::new(
@@ -243,46 +256,136 @@ fn move_into(
             "The project folder itself can't move",
         ));
     }
-    let from = disk::lstat(source).map_err(|_| Fault::new("file_not_found", "File not found"))?;
     let parent = &source[..source.rfind(is_separator).map_or(0, |at| at + 1)];
-    let real_parent = disk::realpath(parent).map_err(fs_fault)?;
-    if !within(real_root, &real_parent) {
-        return Err(escapes());
-    }
-    let real_dest = disk::realpath(dest).map_err(fs_fault)?;
-    if !within(real_root, &real_dest) {
-        return Err(escapes());
-    }
-    if !disk::stat(dest).map_err(fs_fault)?.is_dir() {
-        return Err(Fault::new("not_a_directory", "Not a directory"));
-    }
-    if from.is_dir() && real_dest.starts_with(real_parent.join(&source[parent.len()..])) {
-        return Err(Fault::new(
-            "invalid_path",
-            "A folder can't move into itself",
-        ));
-    }
-    let target = join(dest, &source[parent.len()..]);
-    if target == source {
-        return Ok(target);
-    }
-    if let Ok(to) = disk::lstat(&target) {
-        // The same entry under another spelling of its own folder (a case-insensitive disk) is already there.
-        return if disk::same_entry(&from, &to, source, &target) {
-            Ok(source.to_owned())
-        } else {
-            Err(Fault::new("exists", "A file with that name already exists"))
+    let name = &source[parent.len()..];
+    let gone = || Fault::new("file_not_found", "File not found");
+    #[cfg(unix)]
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
+        // Both folders are opened once and every check and the move itself go through those handles, so a folder
+        // swapped for a link meanwhile can never be where the entry lands (the review of 1 Dec 2026).
+        let open_dir = |path: &str| {
+            rustix::fs::open(
+                if path.is_empty() { "." } else { path },
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "open", Some(path))))
         };
+        let from_dir = open_dir(parent)?;
+        let real_parent = dir_path(&from_dir)?;
+        if !within(real_root, &real_parent) {
+            return Err(escapes());
+        }
+        let from =
+            rustix::fs::statat(&from_dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| gone())?;
+        let id = format!("{}:{}", from.st_dev, from.st_ino);
+        if expect.is_some_and(|expect| expect != id) {
+            return Err(Fault::new(
+                "entry_changed",
+                "Another entry is at this place now",
+            ));
+        }
+        let to_dir = open_dir(dest).map_err(|fault| {
+            if fault.code == "io" && disk::stat(dest).is_ok_and(|meta| !meta.is_dir()) {
+                Fault::new("not_a_directory", "Not a directory")
+            } else {
+                fault
+            }
+        })?;
+        let real_dest = dir_path(&to_dir)?;
+        if !within(real_root, &real_dest) {
+            return Err(escapes());
+        }
+        let is_dir =
+            rustix::fs::FileType::from_raw_mode(from.st_mode) == rustix::fs::FileType::Directory;
+        if is_dir && real_dest.starts_with(real_parent.join(name)) {
+            return Err(Fault::new(
+                "invalid_path",
+                "A folder can't move into itself",
+            ));
+        }
+        // Already in that folder (another spelling of the folder itself, as on a case-insensitive disk); a hard link
+        // of the same file in another folder is no such case and meets the existing name below.
+        if real_dest == real_parent {
+            return Ok((source.to_owned(), Some(id)));
+        }
+        let target = join(dest, name);
+        // Never over an entry that is there, even one made between any check and this call.
+        rustix::fs::renameat_with(&from_dir, name, &to_dir, name, RenameFlags::NOREPLACE).map_err(
+            |errno| {
+                if errno == rustix::io::Errno::EXIST {
+                    Fault::new("exists", "A file with that name already exists")
+                } else {
+                    fs_fault(NodeError::with_dest(
+                        &errno.into(),
+                        "rename",
+                        Some(source),
+                        Some(&target),
+                    ))
+                }
+            },
+        )?;
+        Ok((target, Some(id)))
     }
-    std::fs::rename(source, &target).map_err(|error| {
-        fs_fault(NodeError::with_dest(
-            &error,
-            "rename",
-            Some(source),
-            Some(&target),
-        ))
-    })?;
-    Ok(target)
+    #[cfg(not(unix))]
+    {
+        let from = disk::lstat(source).map_err(|_| gone())?;
+        let _ = expect;
+        let real_parent = disk::realpath(parent).map_err(fs_fault)?;
+        if !within(real_root, &real_parent) {
+            return Err(escapes());
+        }
+        let real_dest = disk::realpath(dest).map_err(fs_fault)?;
+        if !within(real_root, &real_dest) {
+            return Err(escapes());
+        }
+        if !disk::stat(dest).map_err(fs_fault)?.is_dir() {
+            return Err(Fault::new("not_a_directory", "Not a directory"));
+        }
+        if from.is_dir() && real_dest.starts_with(real_parent.join(name)) {
+            return Err(Fault::new(
+                "invalid_path",
+                "A folder can't move into itself",
+            ));
+        }
+        if real_dest == real_parent {
+            return Ok((source.to_owned(), None));
+        }
+        let target = join(dest, name);
+        // MoveFileExW without MOVEFILE_REPLACE_EXISTING: an entry there is refused, never replaced.
+        crate::sys::rename_no_replace(Path::new(source), Path::new(&target)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                Fault::new("exists", "A file with that name already exists")
+            } else {
+                fs_fault(NodeError::with_dest(
+                    &error,
+                    "rename",
+                    Some(source),
+                    Some(&target),
+                ))
+            }
+        })?;
+        Ok((target, None))
+    }
+}
+
+/// The real path of an open folder (macOS `F_GETPATH`, Linux `/proc/self/fd`).
+#[cfg(unix)]
+fn dir_path(dir: &rustix::fd::OwnedFd) -> Result<PathBuf, Fault> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        rustix::fs::getpath(dir)
+            .map(|path| PathBuf::from(std::ffi::OsString::from_vec(path.into_bytes())))
+            .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "open", None)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        use rustix::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .map_err(|error| fs_fault(NodeError::new(&error, "open", None)))
+    }
 }
 
 /// Every item of a `move`, in order; one that fails never stops the rest.
@@ -296,16 +399,19 @@ fn move_each(root: &str, items: &[ResolvedItem]) -> Result<Reply, Fault> {
                 root,
                 item.path.as_deref(),
                 item.parent.as_deref(),
+                item.id.as_deref(),
             ) {
-                Ok(to) => Moved {
+                Ok((to, id)) => Moved {
                     from: item.path.clone(),
                     to: Some(to),
+                    id,
                     code: None,
                     error: None,
                 },
                 Err(fault) => Moved {
                     from: item.path.clone(),
                     to: None,
+                    id: None,
                     code: Some(fault.code),
                     error: Some(fault.message),
                 },
@@ -341,11 +447,22 @@ pub fn mutate(call: Call) -> Result<Reply, Fault> {
         return Err(Fault::new("file_not_found", "File not found"));
     }
     match existing {
-        Existing::Trash => Reply::json(&Done {
-            abs: source,
-            trash: true,
-            mtime_ms: None,
-        }),
+        Existing::Trash => {
+            // The entry itself may be a link (it goes, not what it points to), but its folder is followed to where
+            // it really is, must lie in the project, and is the path main hands the trash: a folder swapped for a
+            // link after this check is not followed out of the project (the review of 1 Dec 2026).
+            let at = source.rfind(is_separator).map_or(0, |at| at + 1);
+            let real_root = disk::realpath(&params.root).map_err(fs_fault)?;
+            let real_parent = disk::realpath(&source[..at]).map_err(fs_fault)?;
+            if !within(&real_root, &real_parent) {
+                return Err(escapes());
+            }
+            Reply::json(&Done {
+                abs: disk::spelled(&real_parent.join(&source[at..])),
+                trash: true,
+                mtime_ms: None,
+            })
+        }
         Existing::Write {
             expected_mtime_ms,
             force,
@@ -533,6 +650,7 @@ mod tests {
 
     fn item(root: &str, path: &str, parent: &str) -> ResolvedItem {
         ResolvedItem {
+            id: None,
             path: at(root, path),
             parent: if parent.is_empty() {
                 Some(root.to_owned())
@@ -552,8 +670,9 @@ mod tests {
                     root,
                     item.path.as_deref(),
                     item.parent.as_deref(),
+                    item.id.as_deref(),
                 ) {
-                    Ok(to) => (Some(to), None),
+                    Ok((to, _)) => (Some(to), None),
                     Err(fault) => (None, Some(fault.code.into_owned())),
                 }
             })
@@ -623,14 +742,17 @@ mod tests {
             &root,
             &[
                 ResolvedItem {
+                    id: None,
                     path: None,
                     parent: at(&root, "dest"),
                 },
                 ResolvedItem {
+                    id: None,
                     path: at(&root, "a.txt"),
                     parent: None,
                 },
                 ResolvedItem {
+                    id: None,
                     path: Some(root.clone()),
                     parent: at(&root, "dest"),
                 },
@@ -697,6 +819,43 @@ mod tests {
             "theirs"
         );
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_undo_moves_back_only_the_entry_that_moved_and_a_hard_link_elsewhere_is_no_same_place() {
+        let (_dir, root) = project();
+        let real_root = disk::realpath(&root).unwrap();
+        let (to, id) = move_into(
+            &real_root,
+            &root,
+            at(&root, "a.txt").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+        )
+        .unwrap();
+        // Someone moved that file away and made a new one with the name: the undo refuses it.
+        std::fs::rename(&to, std::path::Path::new(&root).join("kept.txt")).unwrap();
+        std::fs::write(&to, "new").unwrap();
+        let refused =
+            move_into(&real_root, &root, Some(&to), Some(&root), id.as_deref()).unwrap_err();
+        assert_eq!(refused.code, "entry_changed");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        // A hard link of the same file in another folder is a taken name, never "already there".
+        std::fs::hard_link(
+            std::path::Path::new(&root).join("b.txt"),
+            std::path::Path::new(&root).join("dest/b.txt"),
+        )
+        .unwrap();
+        let taken = move_into(
+            &real_root,
+            &root,
+            at(&root, "b.txt").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(taken.code, "exists");
+        assert!(std::path::Path::new(&root).join("b.txt").exists());
     }
 
     #[test]

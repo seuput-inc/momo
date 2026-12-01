@@ -1671,12 +1671,16 @@ export interface IpcFsMoveItem {
 	path: string;
 	/** The folder it moves into, workspace-relative ("" for the project folder). */
 	parent: string;
+	/** An undo's entry as it moved (`IpcFsMoved.id`): refused `changed` when another entry is there now. */
+	id?: string;
 }
 
 /** One item of a `move`: where it went (`to`; the same path when it was already there), or why it stayed. */
 export interface IpcFsMoved {
 	path: string;
 	to?: string;
+	/** The moved entry's identity, which its undo names (absent where the OS gives none). */
+	id?: string;
 	code?: IpcErrorCode;
 	error?: string;
 }
