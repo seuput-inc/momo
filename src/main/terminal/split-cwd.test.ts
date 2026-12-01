@@ -3,7 +3,8 @@
  * that PTY. Real `/bin/sh` shells behind the real terminal worker and the core's lane (`terminalTestHelper` with
  * `realShell`): `cd` into a folder whose name has a space, split, and the new shell's `pwd` names it. An ended shell,
  * a folder removed since and another owner's terminal (a paired device asking about a terminal not its own) leave
- * the tab's folder. Adapted from Orca's resolve-split-cwd.ts (stablyai/orca, MIT; THIRD_PARTY_NOTICES.txt).
+ * the tab's folder. The worker runs with no locale, as an app opened from the Finder does: a Korean or emoji folder
+ * name comes back byte for byte all the same. Adapted from Orca's resolve-split-cwd.ts (stablyai/orca, MIT; THIRD_PARTY_NOTICES.txt).
  */
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,7 +24,11 @@ describe.skipIf(process.platform === "win32")("a terminal split's folder (T01)",
 		project = join(dir, "project");
 		await mkdir(join(project, "sub dir"), { recursive: true });
 		await mkdir(join(project, "gone"));
-		helper = await terminalTestHelper(dir, { realShell: true });
+		// No LANG or LC_*: macOS's `lsof` then wrote a non-ASCII name as `\xed\x95\x9c…`, and the split fell back.
+		const env = Object.fromEntries(
+			Object.entries(process.env).filter(([key]) => key !== "LANG" && !key.startsWith("LC_")),
+		);
+		helper = await terminalTestHelper(dir, { realShell: true, env });
 	});
 	afterEach(async () => {
 		await helper?.stop();
@@ -72,6 +77,16 @@ describe.skipIf(process.platform === "win32")("a terminal split's folder (T01)",
 		expect(lastLine(await run(split, "pwd"))).toBe(join(project, "sub dir"));
 		// Without `from` a new terminal starts in the tab's folder, as before.
 		expect(lastLine(await run(await shell(), "pwd"))).toBe(project);
+	});
+
+	it("reads a Korean, emoji or accented folder byte for byte with no locale", async () => {
+		for (const name of ["한글 폴더", "e😀 x/ünï"]) {
+			await mkdir(join(project, name), { recursive: true });
+			const first = await shell();
+			await run(first, `cd '${name}'`);
+			expect(lastLine(await run(first, "pwd"))).toBe(join(project, name));
+			expect(lastLine(await run(await shell(local, first), "pwd"))).toBe(join(project, name));
+		}
 	});
 
 	it("keeps the tab's folder for an ended shell and for a folder removed since", async () => {

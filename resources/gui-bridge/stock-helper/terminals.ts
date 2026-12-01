@@ -62,7 +62,18 @@ function commandRunning(pid: number): Promise<boolean | null> {
 	return promise;
 }
 
-/** The folder a shell is in now: Linux's `/proc`, macOS's `lsof`; Windows has no such read, so the start folder stands. */
+/** `struct proc_vnodepathinfo` (<sys/proc_info.h>): two `vnode_info_path`s, the current folder's first, each a
+ * 152-byte `vnode_info` and then the NUL-ended path in `MAXPATHLEN` (1024) bytes. */
+const PROC_PIDVNODEPATHINFO = 9;
+const VNODE_PATH_INFO_SIZE = 2352;
+const VNODE_INFO_SIZE = 152;
+let procPidInfo: Promise<(pid: number, info: Uint8Array) => number> | null = null;
+
+/**
+ * The folder a shell is in now: Linux's `/proc`, macOS's `proc_pidinfo`; Windows has no such read, so the start
+ * folder stands. Both give the kernel's bytes whatever this worker's locale (`lsof` wrote a non-ASCII name as
+ * `\xed\x95\x9c…` without a UTF-8 one, as an app opened from the Finder has).
+ */
 async function shellCwd(pid: number): Promise<string | null> {
 	if (process.platform === "linux") {
 		const cwd = await readlink(`/proc/${pid}/cwd`);
@@ -70,17 +81,23 @@ async function shellCwd(pid: number): Promise<string | null> {
 		return cwd.endsWith(" (deleted)") ? null : cwd;
 	}
 	if (process.platform !== "darwin") return null;
-	const { promise, resolve } = Promise.withResolvers<string | null>();
-	execFile(
-		"lsof",
-		["-a", "-p", String(pid), "-d", "cwd", "-Fn"],
-		{ timeout: 2000, windowsHide: true },
-		(error, stdout) => {
-			const line = error ? undefined : stdout.split("\n").find(item => item.startsWith("n"));
-			resolve(line ? line.slice(1) : null);
-		},
-	);
-	return promise;
+	procPidInfo ??= import("bun:ffi").then(({ dlopen, FFIType, ptr }) => {
+		const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
+			proc_pidinfo: {
+				args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32],
+				returns: FFIType.i32,
+			},
+		});
+		return (target, info) => symbols.proc_pidinfo(target, PROC_PIDVNODEPATHINFO, 0n, ptr(info), info.byteLength);
+	});
+	const info = new Uint8Array(VNODE_PATH_INFO_SIZE);
+	// 0 for a process that ended or is not this user's.
+	if ((await procPidInfo)(pid, info) !== VNODE_PATH_INFO_SIZE) return null;
+	const end = info.indexOf(0, VNODE_INFO_SIZE);
+	// Not UTF-8 throws, which the callers read as no folder.
+	return end > VNODE_INFO_SIZE
+		? new TextDecoder("utf-8", { fatal: true }).decode(info.subarray(VNODE_INFO_SIZE, end))
+		: null;
 }
 
 type ShellChoice = { path: string; args: string[] };

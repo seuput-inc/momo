@@ -5,9 +5,12 @@ import { StockHelper } from "../stock-helper";
 /**
  * The real terminal worker and scrollback with a PTY that records launches and kills instead of starting shells; with
  * `realShell` (POSIX) each terminal is a real `/bin/sh` on pipes, started in its folder, so its working folder can be
- * read by its pid as a PTY's shell's is (T01).
+ * read by its pid as a PTY's shell's is (T01). `env` replaces the test's own environment as the worker's.
  */
-export async function terminalTestHelper(dir: string, options: { realShell?: boolean } = {}): Promise<StockHelper> {
+export async function terminalTestHelper(
+	dir: string,
+	options: { realShell?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<StockHelper> {
 	const bridge = path.resolve("resources/gui-bridge");
 	const natives = path.join(dir, "node_modules/@oh-my-pi/pi-natives");
 	await fs.mkdir(natives, { recursive: true });
@@ -52,7 +55,7 @@ export class PtySession {
 			bin: "bun",
 			args: [path.join(bridge, "stock-helper/host.ts"), "terminals"],
 			env: {
-				...process.env,
+				...(options.env ?? process.env),
 				OMP_PACKAGE_ROOT: dir,
 				// Node keeps the first sorted spelling when a Windows environment also contains ComSpec.
 				[process.platform === "win32" ? "COMSPEC" : "SHELL"]: path.join(dir, "worker-default"),
