@@ -203,7 +203,7 @@ struct Moved {
     from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<String>,
-    /// The moved entry's identity (`device:inode`; none where the OS gives none), which its undo names.
+    /// The moved entry's identity (`identity`, the root its saves came from: `root_of`), which its undo names.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     /// The identity of the folder the entry left, which its undo names so it never lands in another folder that took
@@ -300,108 +300,139 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     identity && a.len() == b.len() && disk::mtime_ms(a) == disk::mtime_ms(b)
 }
 
-/// What a save replaced, by the identity its new bytes have (`dev:ino`, Windows `volume:index`) to the file's identity
-/// before. A save gives the file a new identity (the rename of its temp file); a move's undo that names the identity the
-/// file moved with walks these back from the entry it finds, so a file edited and saved after its move still goes back
-/// (F02's undo, F01's save). This process's only: after a restart such an undo is refused as `entry_changed`.
-///
-/// The system gives a freed number to the next new file (at once on Linux), so a number alone is no file: keyed by the
-/// new identity, a live file's when it is recorded, no later save of a file that got the old number overwrites the
-/// record; and each record carries the birth time of both files, so a walk only follows it from the file it was made
-/// for, never from a new file that got a recorded number since.
-static SAVED_FROM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Saved>>> =
-    std::sync::LazyLock::new(Default::default);
+/// The mark of an identity whose birth time the filesystem does not keep: such an identity confirms no file.
+const UNKNOWN_BIRTH: &str = ":?";
 
-/// One save's record in `SAVED_FROM`, under the new identity.
-struct Saved {
-    /// The new file's birth time (none where the filesystem keeps none).
-    born: Option<std::time::SystemTime>,
-    /// The identity the file had before, and that file's birth time.
-    from: String,
-    from_born: Option<std::time::SystemTime>,
+/// An entry's identity as a move answers it, its undo names it and a save records it: its number on the volume
+/// (`dev:ino`, Windows `volume:index`) and its birth time (`stamp`, `UNKNOWN_BIRTH` where the filesystem keeps none).
+/// The system gives a freed number to the next new file (at once on Linux), so a number alone is no file; the birth
+/// time tells a later file that got it from the one that had it (the review of 1 Dec 2026, B3).
+fn identity(number: String, stamp: Option<String>) -> String {
+    match stamp {
+        Some(stamp) => format!("{number}:{stamp}"),
+        None => format!("{number}{UNKNOWN_BIRTH}"),
+    }
 }
 
-/// A birth time that is known on both sides must be the same; an unknown one leaves the identity alone to decide.
-fn same_birth(a: Option<std::time::SystemTime>, b: Option<std::time::SystemTime>) -> bool {
-    a.zip(b).is_none_or(|(a, b)| a == b)
+/// A Unix birth time as `seconds.nanoseconds`, as `timespec` holds it (seconds rounded down, before 1970 too).
+#[cfg(unix)]
+fn unix_stamp(seconds: i64, nanos: u32) -> String {
+    format!("{seconds}.{nanos:09}")
 }
 
-/// A save gave the file `from` (born `from_born`) the identity `new` (born `born`).
-fn record_save(
-    from: String,
-    from_born: Option<std::time::SystemTime>,
-    new: String,
-    born: Option<std::time::SystemTime>,
-) {
+#[cfg(unix)]
+fn system_stamp(time: std::time::SystemTime) -> String {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => unix_stamp(since.as_secs() as i64, since.subsec_nanos()),
+        Err(before) => {
+            let before = before.duration();
+            match before.subsec_nanos() {
+                0 => unix_stamp(-(before.as_secs() as i64), 0),
+                nanos => unix_stamp(-(before.as_secs() as i64) - 1, 1_000_000_000 - nanos),
+            }
+        }
+    }
+}
+
+/// What the saves since gave new identities: each file's identity now to the identity it had when it was first
+/// saved (its root), one step whatever the number of saves (B4). A move answers an entry's root (`root_of`), and its
+/// undo takes the entry it finds when that entry's root is the one named (`same_entry`), so a file edited and saved
+/// after its move still goes back (F02's undo, F01's save). A save moves its file's record to its new identity and
+/// drops the old one, which no live file holds any more, so the records are one per file saved, none ever dropped while
+/// its file lives: a later file that gets a recorded number is another identity by its birth time, and its own saves
+/// never touch this file's record. This process's only: after a restart such an undo is refused as `entry_changed`.
+static SAVED_FROM: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// A save gave the file whose identity was `from` the identity `new`. Identities without a birth time are not
+/// recorded: no undo takes them.
+fn record_save(from: String, new: String) {
+    if from.ends_with(UNKNOWN_BIRTH) || new.ends_with(UNKNOWN_BIRTH) || from == new {
+        return;
+    }
     let mut saved_from = SAVED_FROM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if saved_from.len() >= 4096 {
-        saved_from.clear();
-    }
-    // A record already under `new` is a stale one, of a file whose number the system has since reused: replaced.
-    if from == new {
-        saved_from.remove(&new);
-    } else {
-        saved_from.insert(
-            new,
-            Saved {
-                born,
-                from,
-                from_born,
-            },
-        );
-    }
+    let root = saved_from.remove(&from).unwrap_or(from);
+    saved_from.insert(new, root);
 }
 
-/// The entry at `path`, whose identity is `id`, is the one a move answered as `expect`: itself, or the file the saves
-/// since gave new identities, each record followed only from the very file it was made for.
-fn same_entry(id: &str, path: &str, expect: &str) -> bool {
-    if id == expect {
-        return true;
-    }
-    let mut born = std::fs::symlink_metadata(path)
-        .and_then(|meta| meta.created())
-        .ok();
+/// The identity the entry whose identity is now `id` had when it was first saved; itself when it was never saved.
+fn root_of(id: String) -> String {
     let saved_from = SAVED_FROM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut at = id;
-    // Bounded: a chain never loops, but a corrupt one must not hang.
-    for _ in 0..1000 {
-        match saved_from.get(at) {
-            Some(saved) if same_birth(saved.born, born) => {
-                if saved.from == expect {
-                    return true;
-                }
-                at = &saved.from;
-                born = saved.from_born;
-            }
-            _ => return false,
-        }
-    }
-    false
+    saved_from.get(&id).cloned().unwrap_or(id)
 }
 
-/// An open file's identity as a move answers it, and how many hard links it has.
+/// The entry whose identity is `id` is the one a move answered as `expect`: the same root. An identity without a
+/// birth time confirms nothing: a later file may hold its number (B3).
+fn same_entry(id: &str, expect: &str) -> bool {
+    !id.ends_with(UNKNOWN_BIRTH)
+        && !expect.ends_with(UNKNOWN_BIRTH)
+        && root_of(id.to_owned()) == expect
+}
+
+/// An open file's identity (`identity`), and how many hard links it has.
 fn identity_of(file: &std::fs::File) -> std::io::Result<(String, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let meta = file.metadata()?;
-        Ok((format!("{}:{}", meta.dev(), meta.ino()), meta.nlink()))
+        let stamp = meta.created().ok().map(system_stamp);
+        Ok((
+            identity(format!("{}:{}", meta.dev(), meta.ino()), stamp),
+            meta.nlink(),
+        ))
     }
     #[cfg(not(unix))]
     {
-        let (volume, index, links) = crate::sys::file_identity(file)?;
-        Ok((format!("{volume}:{index}"), u64::from(links)))
+        let (volume, index, links, born) = crate::sys::file_identity_born(file)?;
+        Ok((
+            identity(format!("{volume}:{index}"), windows_stamp(born)),
+            u64::from(links),
+        ))
     }
+}
+
+/// A Windows creation time (`FILETIME`), none where the volume keeps none.
+#[cfg(not(unix))]
+fn windows_stamp(born: u64) -> Option<String> {
+    (born != 0).then(|| born.to_string())
+}
+
+/// The identity of the entry `name` in the open folder `dir`, a link itself and not what it points to.
+#[cfg(unix)]
+fn identity_at(dir: &rustix::fd::OwnedFd, name: &str, stat: &rustix::fs::Stat) -> String {
+    #[cfg(target_os = "macos")]
+    let stamp = {
+        let _ = (dir, name);
+        Some(unix_stamp(stat.st_birthtime, stat.st_birthtime_nsec as u32))
+    };
+    #[cfg(target_os = "linux")]
+    let stamp = rustix::fs::statx(
+        dir,
+        name,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        rustix::fs::StatxFlags::BTIME,
+    )
+    .ok()
+    .filter(|statx| statx.stx_mask & rustix::fs::StatxFlags::BTIME.bits() != 0)
+    .map(|statx| unix_stamp(statx.stx_btime.tv_sec, statx.stx_btime.tv_nsec));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let stamp = {
+        let _ = (dir, name);
+        None
+    };
+    identity(format!("{}:{}", stat.st_dev, stat.st_ino), stamp)
 }
 
 /// Gives the save's temp file `out` (at `temp`) what the file `real` it replaces carries besides its bytes (defect 05,
 /// the owner's decision not to drop any silently): its owner and group (before the mode, which a change of owner would
-/// strip of its set-id bits), its mode, on Linux its extended attributes (a POSIX ACL among them), on macOS its ACL,
-/// extended attributes and flags. An error is one it could not carry, and the save stops.
+/// strip of its set-id bits), its mode, on Linux its extended attributes (a POSIX ACL among them), on macOS exactly its
+/// ACL, its extended attributes, flags and birth time (`sys::copy_metadata`). An error is one it could not carry, and
+/// the save stops.
 #[cfg(unix)]
 fn carry_metadata(
     real: &Path,
@@ -418,7 +449,7 @@ fn carry_metadata(
     #[cfg(target_os = "linux")]
     copy_xattrs(real, out)?;
     #[cfg(target_os = "macos")]
-    crate::sys::copy_metadata(real, temp, before)?;
+    crate::sys::copy_metadata(real, temp, out, before)?;
     let _ = (real, temp);
     Ok(())
 }
@@ -475,7 +506,8 @@ fn copy_xattrs(real: &Path, out: &std::fs::File) -> std::io::Result<()> {
 /// owner's decision): a file its owner made read-only (a mode, an attribute, an ACL that denies writing) is not saved
 /// (`read_only`), and neither is one with other hard links (`hard_linked`), which the new file would split from. The
 /// new file takes what the old one carries besides its bytes: on Unix its owner, group and mode, on Linux its extended
-/// attributes (a POSIX ACL among them), on macOS its ACL, extended attributes and flags (`carry_metadata`); on Windows
+/// attributes (a POSIX ACL among them), on macOS exactly its ACL, its extended attributes, flags and birth time
+/// (`carry_metadata`); on Windows
 /// `ReplaceFileW` puts it in place with the old one's ACL, attributes, creation time and alternate data streams. A save
 /// that cannot carry them fails (`metadata_not_kept`) and leaves the file as it was. Bytes are read only to compare a
 /// `Version` and only up to `cap`, the most an editor reads: a file grown past it cannot hold the version (defect 15).
@@ -596,7 +628,7 @@ fn write_file(
                 let after = saved.metadata().map_err(io("stat"))?;
                 (after, identity_of(&saved).map_err(io("stat"))?.0)
             };
-            record_save(old_id, before.created().ok(), new_id, after.created().ok());
+            record_save(old_id, new_id);
             Ok(disk::mtime_ms(&after))
         })(out);
         if written.is_err() {
@@ -669,20 +701,20 @@ fn move_into(
             .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "open", Some(path))))
         };
         let from_dir = open_dir(parent)?;
-        let identity = |dir: &rustix::fd::OwnedFd| {
+        let folder_identity = |dir: &rustix::fd::OwnedFd| {
             rustix::fs::fstat(dir)
                 .map(|stat| format!("{}:{}", stat.st_dev, stat.st_ino))
                 .map_err(|errno| fs_fault(NodeError::new(&errno.into(), "stat", None)))
         };
-        let parent_id = identity(&from_dir)?;
+        let parent_id = folder_identity(&from_dir)?;
         let real_parent = dir_path(&from_dir)?;
         if !within(real_root, &real_parent) {
             return Err(escapes());
         }
         let from =
             rustix::fs::statat(&from_dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| gone())?;
-        let id = format!("{}:{}", from.st_dev, from.st_ino);
-        if expect.is_some_and(|expect| !same_entry(&id, source, expect)) {
+        let id = root_of(identity_at(&from_dir, name, &from));
+        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -697,7 +729,7 @@ fn move_into(
         })?;
         // The folder is checked through the handle the entry moves into, so it cannot change between check and move.
         if let Some(expect) = expect_parent
-            && identity(&to_dir)? != expect
+            && folder_identity(&to_dir)? != expect
         {
             return Err(folder_changed());
         }
@@ -754,7 +786,7 @@ fn move_into(
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         const FILE_SHARE_READ: u32 = 0x1;
         const FILE_SHARE_WRITE: u32 = 0x2;
-        let identity = |file: &std::fs::File, path: &str| {
+        let folder_identity = |file: &std::fs::File, path: &str| {
             crate::sys::file_identity(file)
                 .map(|(volume, index, _)| format!("{volume}:{index}"))
                 .map_err(|error| fs_fault(NodeError::new(&error, "stat", Some(path))))
@@ -765,9 +797,11 @@ fn move_into(
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(source)
                 .map_err(|_| gone())?;
-            identity(&entry, source)?
+            let (volume, index, _, born) = crate::sys::file_identity_born(&entry)
+                .map_err(|error| fs_fault(NodeError::new(&error, "stat", Some(source))))?;
+            root_of(identity(format!("{volume}:{index}"), windows_stamp(born)))
         };
-        if expect.is_some_and(|expect| !same_entry(&id, source, expect)) {
+        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -783,7 +817,7 @@ fn move_into(
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
                 .open(parent)
                 .map_err(|error| fs_fault(NodeError::new(&error, "open", Some(parent))))?;
-            identity(&folder, parent)?
+            folder_identity(&folder, parent)?
         };
         // The destination folder stays open, shared for reading and writing but not for deleting, until the entry is
         // in it: it cannot be renamed away (and another folder given its name) between the check below and the move.
@@ -794,7 +828,7 @@ fn move_into(
             .open(dest)
             .map_err(|error| fs_fault(NodeError::new(&error, "open", Some(dest))))?;
         if let Some(expect) = expect_parent
-            && identity(&to_dir, dest)? != expect
+            && folder_identity(&to_dir, dest)? != expect
         {
             return Err(folder_changed());
         }
@@ -1294,6 +1328,37 @@ mod tests {
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
     }
 
+    /// `id`'s number with another birth time: a later file that got the number.
+    fn reborn(id: &str) -> String {
+        let number = &id[..id.rfind(':').unwrap()];
+        format!("{number}:7.000000007")
+    }
+
+    #[test]
+    fn an_identity_is_its_number_and_birth_and_one_without_a_birth_confirms_nothing() {
+        // B3 (the review of 1 Dec 2026): the identity a move answered was `dev:ino`, so a later file that got the
+        // number passed for the moved one.
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let (id, _) = identity_of(&std::fs::File::open(&file).unwrap()).unwrap();
+        assert!(!id.ends_with(UNKNOWN_BIRTH), "{id}");
+        assert_eq!(id.matches(':').count(), 2, "{id}");
+        assert!(same_entry(&id, &id));
+        assert!(!same_entry(&reborn(&id), &id));
+        // Where the filesystem keeps no birth time, not even the same number is taken for the file.
+        let unknown = identity("1:2".to_owned(), None);
+        assert!(!same_entry(&unknown, &unknown));
+        // The move answers what `identity_of` reads, through the folder it opened.
+        let (_, moved) = move_to_dest(&root, "a.txt");
+        assert_eq!(moved, id);
+        #[cfg(unix)]
+        {
+            assert_eq!(system_stamp(std::time::UNIX_EPOCH), "0.000000000");
+            let before = std::time::UNIX_EPOCH - std::time::Duration::from_millis(1500);
+            assert_eq!(system_stamp(before), "-2.500000000");
+        }
+    }
+
     /// What `fs.readText` names as a file's version.
     fn version_of(path: &Path) -> String {
         crate::sha256_hex(&std::fs::read(path).unwrap())
@@ -1518,11 +1583,9 @@ mod tests {
         .unwrap();
         std::fs::rename(&to, std::path::Path::new(&root).join("kept.txt")).unwrap();
         std::fs::write(&to, "new").unwrap();
-        let (number, _) = identity_of(&std::fs::File::open(&to).unwrap()).unwrap();
-        let born = std::fs::metadata(&to).unwrap().created().ok();
+        let (now, _) = identity_of(&std::fs::File::open(&to).unwrap()).unwrap();
         // The record made for the file that had this number before: born before this one.
-        let earlier = born.map(|born| born - std::time::Duration::from_secs(60));
-        record_save(id.clone().unwrap(), None, number, earlier);
+        record_save(id.clone().unwrap(), reborn(&now));
         let refused = move_into(
             &real_root,
             &root,
@@ -1554,7 +1617,10 @@ mod tests {
         let moved = PathBuf::from(&to);
         save(&moved, b"edited", read_of(&moved)).unwrap();
         // Another file got the freed number and was saved in its turn.
-        record_save(id.clone().unwrap(), None, "0:another".to_owned(), None);
+        record_save(
+            reborn(id.as_deref().unwrap()),
+            "0:another:1.000000000".to_owned(),
+        );
         let MovedTo { to: back, .. } = move_into(
             &real_root,
             &root,
@@ -1640,6 +1706,229 @@ mod tests {
         .unwrap_err();
         assert_eq!(taken.code, "exists");
         assert!(std::path::Path::new(&root).join("b.txt").exists());
+    }
+
+    /// Moves `rel` into `dest` and answers its new path and the identity the move named.
+    fn move_to_dest(root: &str, rel: &str) -> (String, String) {
+        let real_root = disk::realpath(root).unwrap();
+        let MovedTo { to, id, .. } = move_into(
+            &real_root,
+            root,
+            at(root, rel).as_deref(),
+            at(root, "dest").as_deref(),
+            None,
+            None,
+        )
+        .unwrap();
+        (to, id.unwrap())
+    }
+
+    /// The undo of that move: `to` back into the project folder, naming `id`.
+    fn undo_move(root: &str, to: &str, id: &str) -> Result<String, String> {
+        let real_root = disk::realpath(root).unwrap();
+        move_into(&real_root, root, Some(to), Some(root), Some(id), None)
+            .map(|moved| moved.to)
+            .map_err(|fault| fault.code.into_owned())
+    }
+
+    #[test]
+    fn an_undo_survives_more_saves_than_any_walk_of_them() {
+        // B4 (the review of 1 Dec 2026): the undo walked one record per save, at most 1,000, so a file moved and then
+        // saved 1,001 times was refused as `entry_changed` though it was the very file that moved.
+        let (_dir, root) = project();
+        let (to, id) = move_to_dest(&root, "a.txt");
+        let moved = PathBuf::from(&to);
+        for round in 0..1005 {
+            save(&moved, format!("save {round}").as_bytes(), read_of(&moved)).unwrap();
+        }
+        let back = undo_move(&root, &to, &id).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"save 1004");
+    }
+
+    #[test]
+    fn another_files_save_that_takes_a_freed_middle_number_keeps_the_undo() {
+        // B4 (the review of 1 Dec 2026), as the record sees it on any system: the moved file's second save freed the
+        // number its first save gave it, another file's save took that number as its new one, and its record replaced
+        // the moved file's, so the undo of the moved file, untouched since, was refused.
+        let (_dir, root) = project();
+        let (to, id) = move_to_dest(&root, "a.txt");
+        let moved = PathBuf::from(&to);
+        save(&moved, b"first", read_of(&moved)).unwrap();
+        let (between, _) = identity_of(&std::fs::File::open(&moved).unwrap()).unwrap();
+        save(&moved, b"second", read_of(&moved)).unwrap();
+        record_save("0:other:1.000000000".to_owned(), reborn(&between));
+        let back = undo_move(&root, &to, &id).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"second");
+    }
+
+    /// Linux hands a freed inode number to the next new file. Makes a file at `path` that holds `number` again: new
+    /// files are made in `scratch` until one gets it (false when none of 256 does). Made only after the clock passed
+    /// `born` by more than its tick, as a person's next file would be.
+    #[cfg(target_os = "linux")]
+    fn file_with_number(
+        scratch: &Path,
+        number: u64,
+        born: std::time::SystemTime,
+        path: &Path,
+    ) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        while std::time::SystemTime::now() < born + std::time::Duration::from_millis(50) {
+            std::thread::yield_now();
+        }
+        std::fs::create_dir_all(scratch).unwrap();
+        for attempt in 0..256 {
+            let made = scratch.join(format!("new-{attempt}"));
+            std::fs::write(&made, "new").unwrap();
+            if std::fs::metadata(&made).unwrap().ino() == number {
+                std::fs::rename(&made, path).unwrap();
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_file_that_got_the_moved_files_freed_number_is_not_the_moved_file() {
+        // B3 (the review of 1 Dec 2026): the move named the file by `dev:ino` alone. After its save freed that number,
+        // a new file that got it was the moved file to the undo, which moved it back in the moved file's place.
+        use std::os::unix::fs::MetadataExt;
+        let (_dir, root) = project();
+        let original = std::fs::metadata(at(&root, "a.txt").unwrap()).unwrap();
+        let (to, id) = move_to_dest(&root, "a.txt");
+        let moved = PathBuf::from(&to);
+        save(&moved, b"edited", read_of(&moved)).unwrap();
+        // The moved file goes aside; a new file at its place gets the number the move named.
+        std::fs::rename(&moved, at(&root, "kept.txt").unwrap()).unwrap();
+        let scratch = Path::new(&root).join("scratch");
+        if !file_with_number(
+            &scratch,
+            original.ino(),
+            original.created().unwrap(),
+            &moved,
+        ) {
+            eprintln!("the filesystem gave the freed number to no new file; nothing to check");
+            return;
+        }
+        assert_eq!(undo_move(&root, &to, &id), Err("entry_changed".to_owned()));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new");
+        // Saved in its turn, it is still not the moved file.
+        save(&moved, b"new, saved", read_of(&moved)).unwrap();
+        assert_eq!(undo_move(&root, &to, &id), Err("entry_changed".to_owned()));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"new, saved");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_files_saves_over_a_freed_number_keep_the_moved_files_undo() {
+        // B4 (the review of 1 Dec 2026): the moved file's first save freed a number that another file's save took
+        // next, and that save's record replaced the one the undo walked: the untouched moved file's undo was refused.
+        use std::os::unix::fs::MetadataExt;
+        let (_dir, root) = project();
+        let (to, id) = move_to_dest(&root, "a.txt");
+        let moved = PathBuf::from(&to);
+        save(&moved, b"first", read_of(&moved)).unwrap();
+        let between = std::fs::metadata(&moved).unwrap();
+        save(&moved, b"second", read_of(&moved)).unwrap();
+        // Another file gets the freed number between the two saves, and is saved many times over freed numbers.
+        let other = Path::new(&root).join("other.txt");
+        let scratch = Path::new(&root).join("scratch");
+        if !file_with_number(&scratch, between.ino(), between.created().unwrap(), &other) {
+            std::fs::write(&other, "other").unwrap();
+        }
+        for round in 0..64 {
+            save(&other, format!("other {round}").as_bytes(), read_of(&other)).unwrap();
+        }
+        let back = undo_move(&root, &to, &id).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"second");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn acl_lines(path: &Path) -> Vec<String> {
+        let out = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|line| line.trim().to_owned())
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn chmod_acl(args: &[&str], path: &Path) {
+        let status = std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_takes_no_acl_entry_the_file_did_not_have() {
+        // B5 (the review of 1 Dec 2026): the temp file took the folder's inheritable ACL entry, and `copyfile` left it
+        // there beside the old file's (none), so a 0600 file came out readable by everyone's ACL.
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, root) = project();
+        let folder = Path::new(&root).join("src");
+        let file = folder.join("b.txt");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let explicit = folder.join("explicit.txt");
+        std::fs::write(&explicit, "mine").unwrap();
+        chmod_acl(&["+a", "everyone allow write"], &explicit);
+        let explicit_acl = acl_lines(&explicit);
+        chmod_acl(&["+a", "everyone allow read,file_inherit"], &folder);
+        assert_eq!(acl_lines(&file), Vec::<String>::new());
+        save(&file, b"edited", read_of(&file)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+        assert_eq!(acl_lines(&file), Vec::<String>::new());
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        // A file with entries of its own keeps exactly them, without the folder's.
+        save(&explicit, b"edited", read_of(&explicit)).unwrap();
+        assert_eq!(acl_lines(&explicit), explicit_acl);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_keeps_the_files_birth_time_and_flags() {
+        // B6 (the review of 1 Dec 2026): every save gave the file the temp file's birth time, and dropped the owner's
+        // flags other than hidden and no-dump (`UF_OPAQUE` 8 → 0).
+        use std::os::macos::fs::{FileTimesExt, MetadataExt};
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let born = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_created(born))
+            .unwrap();
+        let flags = libc::UF_OPAQUE | libc::UF_HIDDEN | libc::UF_NODUMP;
+        let status = std::process::Command::new("/usr/bin/chflags")
+            .arg("opaque,hidden,nodump")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let before = std::fs::metadata(&file).unwrap();
+        assert_eq!(before.created().unwrap(), born);
+        let (mtime, _) = save(&file, b"edited", read_of(&file)).unwrap();
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+        assert_eq!(after.created().unwrap(), born);
+        assert_eq!(after.st_flags() & libc::UF_SETTABLE, flags);
+        // The modification time is the new bytes' own.
+        assert_eq!(mtime, disk::mtime_ms(&after));
+        assert!(after.modified().unwrap() > before.modified().unwrap());
     }
 
     #[test]

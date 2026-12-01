@@ -2586,6 +2586,14 @@ mod dir_changes {
 /// (libuv's `st_dev`, `st_ino`, `st_nlink`), read from a handle the caller opened on the entry itself.
 #[cfg(windows)]
 pub fn file_identity(file: &std::fs::File) -> std::io::Result<(u32, u64, u32)> {
+    let (volume, index, links, _) = file_identity_born(file)?;
+    Ok((volume, index, links))
+}
+
+/// `file_identity` and the file's creation time (`FILETIME`, 100 ns since 1601; 0 where the volume keeps none), which
+/// tells a file from a later one that got its index (`fs/mutate.rs`, F01's undo).
+#[cfg(windows)]
+pub fn file_identity_born(file: &std::fs::File) -> std::io::Result<(u32, u64, u32, u64)> {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
 
@@ -2620,6 +2628,7 @@ pub fn file_identity(file: &std::fs::File) -> std::io::Result<(u32, u64, u32)> {
         information.volume_serial,
         (u64::from(information.index_high) << 32) | u64::from(information.index_low),
         information.links,
+        (u64::from(information.times[1]) << 32) | u64::from(information.times[0]),
     ))
 }
 
@@ -3311,45 +3320,166 @@ mod dpapi {
     }
 }
 
-/// Copies `from`'s ACL and extended attributes onto `to` (`copyfile` with `COPYFILE_ACL | COPYFILE_XATTR`), and its
-/// flags (`before`'s `st_flags`: hidden, no-dump): what a save's temp file must carry before it takes the file's place
-/// on macOS (F01, `fs/mutate.rs` `carry_metadata`, which keeps owner and mode itself). Not `COPYFILE_STAT`, which also
-/// copies the old modification time onto the new bytes.
+/// What a save's temp file `out` (at `to`) must carry from the file `from` it replaces, besides owner and mode (which
+/// `fs/mutate.rs` `carry_metadata` keeps itself), before it takes the file's place on macOS (F01): its extended
+/// attributes (`copyfile` `COPYFILE_XATTR`), exactly its ACL, its owner's flags and its birth time, each checked on
+/// `out` afterwards. An error is something it could not carry, and the save stops with the file as it was.
+///
+/// - The ACL is set whole, an empty one when the file has none, and must read back as the file's own: a new file takes
+///   its folder's inheritable entries, which `copyfile` `COPYFILE_ACL` left beside the copied ones (the review of 1 Dec
+///   2026, B5: a 0600 file came out with `everyone inherited allow read`).
+/// - The birth time is the file's (B6: every save gave the file the temp file's), set alone, so the modification time
+///   stays the new bytes' own.
+/// - Every flag the file holds stays (B6: `UF_OPAQUE` was dropped): the owner's (`UF_SETTABLE`) are set; one the owner
+///   cannot set (a system flag) the new file lacks, and the save fails. Two are the system's account of the bytes, not
+///   the owner's: `UF_COMPRESSED` (the new bytes are written whole) and `UF_TRACKED` (the rename itself hands a tracked
+///   file's document id to the file that takes its place); neither is set nor compared. Locked and append-only files
+///   were refused as read-only before.
 #[cfg(target_os = "macos")]
 pub fn copy_metadata(
     from: &std::path::Path,
     to: &std::path::Path,
+    out: &std::fs::File,
     before: &std::fs::Metadata,
 ) -> std::io::Result<()> {
-    use std::os::macos::fs::MetadataExt;
+    use std::os::fd::AsRawFd;
+    use std::os::macos::fs::{FileTimesExt, MetadataExt};
     use std::os::unix::ffi::OsStrExt;
     let c = |path: &std::path::Path| {
         std::ffi::CString::new(path.as_os_str().as_bytes())
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
     };
-    let (from, to) = (c(from)?, c(to)?);
+    let (from_c, to_c) = (c(from)?, c(to)?);
     // SAFETY: both are NUL-terminated paths that live across the call; a null state is copyfile's documented default.
     let status = unsafe {
         libc::copyfile(
-            from.as_ptr(),
-            to.as_ptr(),
+            from_c.as_ptr(),
+            to_c.as_ptr(),
             std::ptr::null_mut(),
-            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+            libc::COPYFILE_XATTR,
         )
     };
     if status != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // The flags the owner sets; the system's own (compressed, tracked, the `SF_` ones) belong to the old file. Locked
-    // and append-only files were refused as read-only before.
-    let flags = before.st_flags() & (libc::UF_NODUMP | libc::UF_HIDDEN);
-    if flags != 0 {
-        // SAFETY: `to` is a NUL-terminated path that lives across the call.
-        if unsafe { libc::chflags(to.as_ptr(), flags) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+    let acl = acl::Acl::of_path(&from_c)?;
+    acl::set_fd(out.as_raw_fd(), acl.as_ref())?;
+    if acl::Acl::of_fd(out.as_raw_fd())?
+        .as_ref()
+        .map(acl::Acl::text)
+        .transpose()?
+        .flatten()
+        != acl.as_ref().map(acl::Acl::text).transpose()?.flatten()
+    {
+        return Err(std::io::Error::other("the ACL could not be kept"));
+    }
+    const SYSTEMS: u32 = libc::UF_COMPRESSED | libc::UF_TRACKED;
+    let flags = before.st_flags() & libc::UF_SETTABLE & !SYSTEMS;
+    // SAFETY: `out` is an open file descriptor for the duration of the call.
+    if unsafe { libc::fchflags(out.as_raw_fd(), flags) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let born = before.created()?;
+    out.set_times(std::fs::FileTimes::new().set_created(born))?;
+    let made = out.metadata()?;
+    if made.st_flags() & !SYSTEMS != before.st_flags() & !SYSTEMS || made.created()? != born {
+        return Err(std::io::Error::other(
+            "the flags or the birth time could not be kept",
+        ));
     }
     Ok(())
+}
+
+/// macOS extended ACLs (`sys/acl.h`, in libSystem), which the libc crate does not declare.
+#[cfg(target_os = "macos")]
+mod acl {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+
+    unsafe extern "C" {
+        fn acl_get_file(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+        fn acl_set_fd_np(fd: c_int, acl: *mut c_void, kind: c_int) -> c_int;
+        fn acl_init(count: c_int) -> *mut c_void;
+        fn acl_to_text(acl: *mut c_void, length: *mut isize) -> *mut c_char;
+        fn acl_free(object: *mut c_void) -> c_int;
+    }
+
+    /// One ACL the system allocated, freed with it.
+    pub struct Acl(*mut c_void);
+
+    impl Drop for Acl {
+        fn drop(&mut self) {
+            // SAFETY: an ACL `acl_get_*` or `acl_init` returned, freed once.
+            unsafe { acl_free(self.0) };
+        }
+    }
+
+    /// An ACL a call returned: none where the entry has none (`ENOENT`).
+    fn taken(acl: *mut c_void) -> std::io::Result<Option<Acl>> {
+        if !acl.is_null() {
+            return Ok(Some(Acl(acl)));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOENT) {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
+
+    impl Acl {
+        pub fn of_path(path: &CStr) -> std::io::Result<Option<Self>> {
+            // SAFETY: a NUL-terminated path that lives across the call.
+            taken(unsafe { acl_get_file(path.as_ptr(), ACL_TYPE_EXTENDED) })
+        }
+
+        pub fn of_fd(fd: c_int) -> std::io::Result<Option<Self>> {
+            // SAFETY: an open file descriptor for the duration of the call.
+            taken(unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) })
+        }
+
+        /// Its entries as `acl_to_text` writes them; none when it has none.
+        pub fn text(&self) -> std::io::Result<Option<String>> {
+            // SAFETY: a live ACL; the text is the system's, read and then freed once.
+            let text = unsafe { acl_to_text(self.0, std::ptr::null_mut()) };
+            if text.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `acl_to_text` returns a NUL-terminated string, freed with `acl_free` after it is copied.
+            let owned = unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned();
+            // SAFETY: the text `acl_to_text` returned, freed once.
+            unsafe { acl_free(text.cast()) };
+            // The first line is the format's header (`!#acl 1`); an ACL without entries has nothing after it.
+            let entries: Vec<&str> = owned
+                .lines()
+                .skip(1)
+                .filter(|line| !line.is_empty())
+                .collect();
+            Ok((!entries.is_empty()).then(|| entries.join("\n")))
+        }
+    }
+
+    /// Sets `acl` on the open file `fd` in place of any it has; none sets an empty one.
+    pub fn set_fd(fd: c_int, acl: Option<&Acl>) -> std::io::Result<()> {
+        let empty;
+        let acl = match acl {
+            Some(acl) => acl,
+            None => {
+                // SAFETY: an ACL with room for no entries, freed by its guard.
+                empty = taken(unsafe { acl_init(0) })?.ok_or_else(std::io::Error::last_os_error)?;
+                &empty
+            }
+        };
+        // SAFETY: an open file descriptor and a live ACL for the duration of the call.
+        if unsafe { acl_set_fd_np(fd, acl.0, ACL_TYPE_EXTENDED) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// Puts `replacement` in `replaced`'s place with what the replaced file carries besides its bytes: its ACL, attributes,
