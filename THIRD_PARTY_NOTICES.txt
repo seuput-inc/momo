@@ -7069,6 +7069,43 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
+Notification and visual effects code adapted from Orca (https://github.com/stablyai/orca,
+commit d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f), Copyright (c) 2026 Lovecast Inc., with changes
+(license text: LICENSES/MIT-orca.txt):
+
+- native/momo/crates/core/src/notify_focus.rs and the WNF read in native/momo/crates/core/src/sys.rs,
+  from src/main/notifications/notification-focus-state.ts, macos-focus-state.ts and
+  windows-focus-state.ts (no app sound while the OS's Focus holds banners back)
+- the sound file of src/renderer/lib/notification-sound.ts, from src/main/ipc/notifications/
+  notification-sound-ipc.ts and src/renderer/src/components/settings/notifications/
+  NotificationSoundSection.tsx (the person's own audio file, at most 10 MB, a chime when it is gone)
+- the reduced effects of src/renderer/styles/global.css and Settings › Appearance, from
+  src/renderer/src/components/settings/appearance/ReduceVisualEffectsSetting.tsx
+
+MIT License
+
+Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
 Momo application icon, tray icons, mark and wordmark (resources/icon.*, resources/brand/,
 src/renderer/public/icons/)
 Copyright 2026 SeuPut. Original work. The files are licensed under the Apache License 2.0

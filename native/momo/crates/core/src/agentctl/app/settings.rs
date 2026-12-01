@@ -524,4 +524,10 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
             "imported terminal colors are kept in this device's page and come from the person's own files",
         ),
     ),
+    (
+        "reduceVisualEffects",
+        Decision::Never(
+            "how much blur and glass this device draws is the person's comfort and their screen's",
+        ),
+    ),
 ];
