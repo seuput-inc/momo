@@ -175,7 +175,7 @@ for (const lang of ["en", "ko"] as const) {
 			const alert = page.getByRole("alert").filter({ hasText: ko ? "불러오지 못했어요" : "Couldn't load this" });
 			const retry = alert.getByRole("button", { name: ko ? "다시 시도" : "Retry" });
 			await expect(retry).toBeVisible();
-			await expect(badge).toContainText("5");
+			await expect(questionsCount(page)).toContainText("5");
 			const firstFailures = failures;
 			expect(firstFailures).toBeGreaterThan(0);
 			const gate = Promise.withResolvers<void>();
