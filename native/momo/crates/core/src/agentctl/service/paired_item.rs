@@ -100,15 +100,8 @@ impl Receipts {
             return Ok(json!(true));
         }
         let idx = rows.iter().position(|r| r.peer == peer && r.tab == tab);
-        if let Some(i) = idx {
-            let row = &rows[i];
-            if rows.iter().any(|other| {
-                other.peer == peer
-                    && other.effect.item == row.effect.item
-                    && other.effect.generation > row.effect.generation
-            }) {
-                return fail("The peer receipt belongs to a retired generation.");
-            }
+        if idx.is_some_and(|i| retired(rows, &rows[i])) {
+            return fail("The peer receipt belongs to a retired generation.");
         }
         let (next, result) = match step {
             Step::Accept { effect } => {
@@ -310,6 +303,45 @@ impl Receipts {
         }
         Ok(result)
     }
+}
+
+impl Receipts {
+    /// The worktree a peer's managed worker shares its result artifacts from (`pairedArtifactExport`): only the
+    /// receipt of that peer and tab, of a generation no newer receipt retired, whose worker opened in a worktree the
+    /// host made for it and whose session was not deleted. Its effect names the dispatch the owner checks.
+    pub(super) fn artifact_root(
+        &self,
+        peer: &str,
+        tab: &str,
+        deleted: impl Fn(&str) -> bool,
+    ) -> R<(ItemOpen, PathBuf)> {
+        let rows = self
+            .rows
+            .as_ref()
+            .ok_or_else(|| Fail::Tool("The peer receipt journal is unavailable.".into()))?;
+        let Some(row) = rows.iter().find(|r| r.peer == peer && r.tab == tab) else {
+            return fail("No such peer receipt.");
+        };
+        if retired(rows, row) {
+            return fail("The peer receipt belongs to a retired generation.");
+        }
+        if !row.opened || row.session.as_deref().is_some_and(deleted) {
+            return fail("The worker is not running.");
+        }
+        match &row.worktree {
+            Some((_, Some(tree))) => Ok((row.effect.clone(), PathBuf::from(&tree.path))),
+            _ => fail("Only a managed worker in its own worktree shares artifacts."),
+        }
+    }
+}
+
+/// Whether a newer generation of the same item from the same peer retired `row`.
+fn retired(rows: &[Receipt], row: &Receipt) -> bool {
+    rows.iter().any(|other| {
+        other.peer == row.peer
+            && other.effect.item == row.effect.item
+            && other.effect.generation > row.effect.generation
+    })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -585,6 +617,132 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_dropped_link_retries_the_same_open_and_never_starts_a_second_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let open = effect('c', 1);
+        let tab = format!("item-{}", open.effect_key);
+        let mut receipts = Receipts::new(Some(&profile));
+        let accept = || Step::Accept {
+            effect: open.clone(),
+        };
+        assert_eq!(
+            receipts.apply("A", &tab, accept(), |_| false).unwrap(),
+            true
+        );
+        assert!(
+            receipts
+                .apply("A", &tab, Step::Open { session: None }, |_| false)
+                .is_ok()
+        );
+        // The answer was lost: the owner sends both again, after the host restarted.
+        let mut receipts = Receipts::new(Some(&profile));
+        assert_eq!(
+            receipts.apply("A", &tab, accept(), |_| false).unwrap(),
+            true
+        );
+        assert!(
+            receipts
+                .apply("A", &tab, Step::Open { session: None }, |_| false)
+                .is_err(),
+            "a second worker must never start for the same dispatch"
+        );
+    }
+
+    #[test]
+    fn artifacts_come_only_from_the_live_receipts_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(tree.join("out")).unwrap();
+        std::fs::write(tree.join("out/result.md"), b"done").unwrap();
+        std::fs::write(dir.path().join("secret"), b"host secret").unwrap();
+        let open = effect('d', 1);
+        let tab = format!("item-{}", open.effect_key);
+        let mut receipts = Receipts::new(Some(&profile));
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::Accept {
+                    effect: open.clone(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        // No worktree yet: nothing to share from.
+        assert!(receipts.artifact_root("A", &tab, |_| false).is_err());
+        let fingerprint = || "tree".to_owned();
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::Worktree {
+                    fingerprint: fingerprint(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::TreeCreated {
+                    fingerprint: fingerprint(),
+                    tree: Worktree {
+                        path: tree.to_string_lossy().into_owned(),
+                        branch: "item".into(),
+                        base_cwd: dir.path().to_string_lossy().into_owned(),
+                    },
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(
+            receipts.artifact_root("A", &tab, |_| false).is_err(),
+            "not opened yet"
+        );
+        receipts
+            .apply("A", &tab, Step::Open { session: None }, |_| false)
+            .unwrap();
+        let (found, root) = receipts.artifact_root("A", &tab, |_| false).unwrap();
+        assert_eq!((found.item.as_str(), found.generation), ("immutable-9", 1));
+        assert_eq!(root, tree);
+        let read = crate::remotebytes::artifact::export(&root, "out/result.md", 0, 64).unwrap();
+        assert_eq!(read.bytes, b"done");
+        assert!(crate::remotebytes::artifact::export(&root, "../secret", 0, 64).is_err());
+        // Another peer, another tab, a deleted worker: refused.
+        assert!(receipts.artifact_root("B", &tab, |_| false).is_err());
+        assert!(receipts.artifact_root("A", "item-x", |_| false).is_err());
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::Bind {
+                    session: "/host/w.jsonl".into(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(
+            receipts
+                .artifact_root("A", &tab, |p| p == "/host/w.jsonl")
+                .is_err()
+        );
+        // A newer generation of the item retires this receipt's artifacts.
+        let next = effect('e', 2);
+        receipts
+            .apply(
+                "A",
+                &format!("item-{}", next.effect_key),
+                Step::Accept { effect: next },
+                |p| p == "/host/w.jsonl",
+            )
+            .unwrap();
+        assert!(receipts.artifact_root("A", &tab, |_| false).is_err());
     }
 
     #[test]

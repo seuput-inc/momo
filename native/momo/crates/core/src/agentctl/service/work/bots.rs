@@ -2120,6 +2120,10 @@ impl AgentControl {
         let id = text("id").unwrap_or_default();
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
             "get" => {}
+            "artifacts" | "artifactRecall" | "artifactPreview" | "artifactShare"
+            | "artifactRevoke" => {
+                return self.artifacts_command(&request).await;
+            }
             "allowLegacyPeers" => {
                 let allow = match request.get("allow") {
                     None => true,

@@ -11,7 +11,6 @@ use tokio::time::Instant;
 use super::{CloseHow, TabClose};
 use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
-use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{Fail, R, fail};
 use crate::agentctl::service::host::Deadline;
 use crate::agentctl::service::js::one_line;
@@ -26,6 +25,7 @@ use crate::agentctl::service::types::{
 };
 use crate::agentctl::service::util::Flight;
 use crate::agentctl::service::wrap::{agent_task_title, dispatch_mark, wrap_agent_message};
+use crate::agentctl::service::{AgentControl, lock};
 
 struct OpeningItem<'a> {
     control: &'a AgentControl,
@@ -99,6 +99,18 @@ impl AgentControl {
             .is_none_or(|item| !item.is_open() || item.work.as_ref() != Some(&work))
         {
             return fail("The item's reservation changed.");
+        }
+        // A paired open is one dispatch: its effect key, generation and host fence every result it sends back. The
+        // same open accepted again (a retry after a dropped link) is the same dispatch.
+        if let Some(device) = work.device.as_deref() {
+            lock(&self.artifacts).begin(
+                &work.effect_key,
+                &effect.item,
+                work.generation,
+                device,
+                &work.effect_key,
+                self.now(),
+            )?;
         }
         if work.accepted_tab.is_some() {
             return Ok(false);

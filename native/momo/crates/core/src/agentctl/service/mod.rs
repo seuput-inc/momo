@@ -23,6 +23,7 @@ pub mod host;
 pub mod js;
 pub mod messages;
 pub mod pace;
+pub(crate) mod paired_artifacts;
 pub(crate) mod paired_item;
 pub mod resolve;
 pub mod route;
@@ -244,6 +245,9 @@ pub struct Inner {
     pub(crate) memory_queue: Mutex<()>,
     items: Mutex<Items>,
     peer_receipts: Mutex<paired_item::Receipts>,
+    /// Result artifacts recalled from paired execution hosts (`paired-artifacts.json` beside `items.json`); taken
+    /// after `items`, never before.
+    artifacts: Mutex<paired_artifacts::Ledger>,
     items_feed: Mutex<work::items_feed::Views>,
     item_delivery: tokio::sync::Mutex<()>,
     /// The bot groups and their rooms (`rooms.json` beside `items.json`); never held with `bots` or `items`.
@@ -424,6 +428,7 @@ impl AgentControl {
             memory_queue: Mutex::new(()),
             items: Mutex::new(items),
             peer_receipts: Mutex::new(paired_item::Receipts::new(files.items.as_deref())),
+            artifacts: Mutex::new(paired_artifacts::Ledger::new(files.items.as_deref())),
             items_feed: Default::default(),
             item_delivery: Default::default(),
             rooms: Mutex::new(Rooms::new(
@@ -1466,6 +1471,45 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                 |path| state.deleted_at_path(path, None).is_some(),
             ))
         }
+        // The execution host reads a file of a peer's managed worker for the item owner (`host.item.artifact`).
+        "pairedArtifactExport" => {
+            let peer = text_arg(&args, "peer", method)?;
+            let tab = text_arg(&args, "tab", method)?;
+            let path = text_arg(&args, "path", method)?;
+            let offset = args["offset"].as_u64().unwrap_or(0);
+            let length = args["length"]
+                .as_u64()
+                .unwrap_or(crate::remotebytes::artifact::ARTIFACT_CHUNK_BYTES);
+            let state = control.host.state();
+            if !state.enabled {
+                return reply::<Value>(fail("Agent control is disabled."));
+            }
+            let (effect, root) =
+                match lock(&control.peer_receipts)
+                    .artifact_root(&peer, &tab, |p| state.deleted_at_path(p, None).is_some())
+                {
+                    Ok(found) => found,
+                    Err(error) => return reply::<Value>(Err(error)),
+                };
+            let read = tokio::task::spawn_blocking(move || {
+                crate::remotebytes::artifact::export(&root, &path, offset, length)
+            })
+            .await
+            .map_err(|error| Fault::new("internal", error.to_string()))?;
+            reply(read.map_err(paired_artifacts::refused).map(|read| {
+                use base64::Engine;
+                json!({
+                    "item": effect.item, "generation": effect.generation, "effectKey": effect.effect_key,
+                    "size": read.size, "sha256": read.sha256, "offset": read.offset,
+                    "dataBase64": base64::engine::general_purpose::STANDARD.encode(read.bytes),
+                })
+            }))
+        }
+        // A paired device reads an artifact this computer shared with it (`host.artifacts.read`).
+        "pairedArtifactRead" => reply(control.read_shared_artifact(
+            &text_arg(&args, "device", method)?,
+            &text_arg(&args, "id", method)?,
+        )),
         "ownerGrantsPeerItem" => {
             let check: paired_item::Check = args_of(args["check"].clone(), method)?;
             let allowed = control.owner_grants(

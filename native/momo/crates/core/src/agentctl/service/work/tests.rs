@@ -11,6 +11,7 @@ mod item_cost;
 mod item_mail;
 mod items_feed;
 mod owner_replay;
+mod paired_artifacts;
 mod peer_create;
 mod wave2;
 
