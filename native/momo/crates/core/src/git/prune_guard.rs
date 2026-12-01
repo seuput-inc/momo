@@ -173,13 +173,23 @@ mod tests {
 
         let git = git();
         let cwd = repo.to_string_lossy().into_owned();
-        guarded(&git, &cwd, git.raw(&cwd, &["worktree", "prune"]))
-            .await
-            .expect("the guard was set")
-            .unwrap();
+        let other_lock = admin.join("other").join("locked");
+        let (locked, pruned) = guarded(&git, &cwd, async {
+            let locked = other_lock.exists();
+            (locked, git.raw(&cwd, &["worktree", "prune", "-v"]).await)
+        })
+        .await
+        .expect("the guard was set");
+        let pruned = pruned.unwrap();
+        assert!(
+            locked,
+            "the guard did not lock the other system's entry before the prune"
+        );
         assert!(
             admin.join("other").exists(),
-            "the other system's entry was pruned"
+            "the other system's entry was pruned: {} {}",
+            pruned.text(),
+            pruned.stderr
         );
         assert!(
             !admin.join("other").join("locked").exists(),
