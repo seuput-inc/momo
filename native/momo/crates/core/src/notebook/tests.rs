@@ -131,9 +131,13 @@ done
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Polls until `done` holds, for at most 20 s. A poll that finds frames answers at once without waiting, so each
+/// round also sleeps: on this current-thread runtime the reader task takes the bridge's next line only while the test
+/// waits (a run's `stream` and `done` arrive as two writes, and CI's runners often read them apart).
 #[cfg(unix)]
 async fn poll_until(owner: &str, id: &str, after: u64, done: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..50 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
         let answer = poll(KernelParams {
             owner: owner.into(),
             id: id.into(),
@@ -147,8 +151,12 @@ async fn poll_until(owner: &str, id: &str, after: u64, done: impl Fn(&Value) -> 
         if done(&answer) {
             return answer;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the kernel never answered: {answer}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the kernel never answered");
 }
 
 #[cfg(unix)]
