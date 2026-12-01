@@ -16,7 +16,8 @@
 //! | Full access | `--dangerously-skip-permissions`             | 1.1.15  | agy runs tools without asking             |
 //!
 //! Momo cannot answer agy's approval prompts (only `agy acp` sends them to a client), so the strict modes are
-//! enforced by agy, and a run whose `init.permission_mode` is not `strict` is stopped before it acts.
+//! enforced by agy. Under them Momo writes the user's message to agy only after agy's `init` reports
+//! `permission_mode: strict`; a run that reports another policy, or none, is stopped without the message.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -54,7 +55,7 @@ const AGY_STRICT_SETTINGS: &str = r#"{"toolPermission":"strict"}"#;
 ///
 /// Momo cannot answer agy's approval prompts: only `agy acp` sends them to a client, and print mode cannot ask.
 /// So `Ask` and `ReadOnly` run under strict tool permission, where agy itself denies every action that needs
-/// approval, and the turn stops if agy's `init` does not report that policy
+/// approval, and Momo sends the user's message only once agy's `init` reports that policy
 /// ([`antigravity_required_permission_mode`]). `ReadOnly` adds `--mode plan`, which alone does not block writes:
 /// agy 1.5.20 still called `write_file` in plan mode; with the strict policy added, real 1.5.20 turns had that
 /// `write_file` and a `run_command` denied and left the workspace unchanged. `AutoApprove` is `--mode auto` (agy warns and falls back
@@ -178,6 +179,9 @@ async fn probe_agy_version(
 const AGY_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a turn sent right after the previous result waits for that agy run to exit before stopping it.
 const AGY_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a strict-mode run may take to report its permission policy (`init`) before Momo refuses the turn
+/// without sending the user's message (agy 1.5.20 takes about 3 s).
+const AGY_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Builds the exact `agy` CLI invocation spec for a structured JSON streaming turn.
 ///
@@ -257,6 +261,8 @@ pub struct AntigravityStreamParser {
     /// every turn of a resumed conversation.
     turn_usage: TokenUsage,
     usage_steps: HashSet<u64>,
+    /// Whether this turn streamed any answer text; a result whose answer came without deltas shows its `response`.
+    saw_text: bool,
 }
 
 impl AntigravityStreamParser {
@@ -287,6 +293,7 @@ impl AntigravityStreamParser {
         self.finished_tools.clear();
         self.turn_usage = TokenUsage::default();
         self.usage_steps.clear();
+        self.saw_text = false;
     }
 
     /// Parses one NDJSON line emitted by `agy` into zero or more normalized [`AgentEvent`]s.
@@ -389,7 +396,14 @@ impl AntigravityStreamParser {
             .unwrap_or("tool")
             .to_owned();
         let state = non_empty_str(step, "state").unwrap_or("ACTIVE");
-        let failed = matches!(state, "ERROR" | "FAILED" | "CANCELED" | "CANCELLED");
+        let error = info
+            .and_then(|info| info.get("error"))
+            .or_else(|| step.get("error"))
+            .filter(|error| !error.is_null());
+        // A step that carries an error failed, whatever its state: a real Ask run once finished a denied read
+        // without the `ERROR` state, and it showed as a successful read.
+        let failed =
+            error.is_some() || matches!(state, "ERROR" | "FAILED" | "CANCELED" | "CANCELLED");
         let finished = failed || state == "DONE";
 
         if !self.started_tools.contains(&call_id) && !self.finished_tools.contains(&call_id) {
@@ -409,12 +423,10 @@ impl AntigravityStreamParser {
             return;
         }
         let output = if failed {
-            info.and_then(|info| info.get("error"))
-                .or_else(|| step.get("error"))
-                .and_then(|error| match error {
-                    Value::Object(error) => non_empty_str(error, "message").map(str::to_owned),
-                    other => extract_text_content(other),
-                })
+            error.and_then(|error| match error {
+                Value::Object(error) => non_empty_str(error, "message").map(str::to_owned),
+                other => extract_text_content(other),
+            })
         } else {
             info.and_then(|info| info.get("output"))
                 .and_then(extract_text_content)
@@ -445,6 +457,13 @@ impl AntigravityStreamParser {
     /// agy's `result`: the turn's own usage (summed from its steps), a failed `status`, `finished_reason`
     /// (`print_timeout`: the answer is partial; agy 1.4.11+) and the `denied_actions` it could not ask for.
     fn finish_agy_result(&mut self, result: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
+        if !self.saw_text
+            && let Some(response) = non_empty_str(result, "response")
+        {
+            let mut normalized = Map::new();
+            normalized.insert("delta".to_owned(), Value::from(response));
+            self.handle_stream_event("text_delta", &normalized, events);
+        }
         let usage = std::mem::take(&mut self.turn_usage);
         if !usage.is_empty() {
             events.push(AgentEvent::Usage { usage });
@@ -568,6 +587,7 @@ impl AntigravityStreamParser {
                     .or_else(|| obj.get("content").and_then(extract_text_content));
                 if let Some(text) = resolved {
                     self.ensure_turn_open(None, None, events);
+                    self.saw_text = true;
                     events.push(AgentEvent::TextDelta {
                         text,
                         block_index: value_as_u32(
@@ -1005,12 +1025,27 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
 
 /// What one agy run's stdout left for the turn's closing: whether a `TurnFinished` reached the session, the
 /// failed or cut-off result held back until agy exits (so its exit status and stderr join that one diagnostic),
-/// and the `permission_mode` agy started with when it was not the one the approval mode requires.
+/// and why the approval mode's permission policy was not confirmed (the user's message then never reached agy).
 #[derive(Debug, Default)]
 struct PumpOutcome {
     saw_turn_finished: bool,
     held_result: Vec<AgentEvent>,
-    policy_breach: Option<String>,
+    policy_failure: Option<PolicyFailure>,
+}
+
+/// The permission policy a run must report in `init` before it acts, and the user's message held back until it does.
+struct PolicyGate<'a> {
+    required_permission_mode: Option<&'a str>,
+    held_input: Option<(tokio::process::ChildStdin, String)>,
+}
+
+/// Why a strict-mode run was stopped before Momo wrote the user's message to agy.
+#[derive(Debug)]
+enum PolicyFailure {
+    /// agy's `init` reported this `permission_mode` (empty: none, or agy acted before its `init`).
+    Mode(String),
+    /// agy ended or stayed silent past [`AGY_INIT_TIMEOUT`] without an `init`.
+    NotReported,
 }
 
 async fn send_tagged(
@@ -1040,17 +1075,35 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
     tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
     my_gen: Option<u64>,
     runtime: &AntigravitySessionRuntime,
-    required_permission_mode: Option<&str>,
+    gate: PolicyGate<'_>,
     exited: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<PumpOutcome, AgentError> {
+    let PolicyGate {
+        required_permission_mode,
+        mut held_input,
+    } = gate;
     let mut outcome = PumpOutcome::default();
     let mut line = String::new();
     let mut bound_id: Option<String> = None;
     let mut policy_checked = required_permission_mode.is_none();
+    let init_deadline = tokio::time::Instant::now() + AGY_INIT_TIMEOUT;
     loop {
         line.clear();
-        let read = reader.read_line(&mut line).await?;
+        let read = if policy_checked {
+            reader.read_line(&mut line).await?
+        } else {
+            match tokio::time::timeout_at(init_deadline, reader.read_line(&mut line)).await {
+                Ok(read) => read?,
+                Err(_) => {
+                    outcome.policy_failure = Some(PolicyFailure::NotReported);
+                    return Ok(outcome);
+                }
+            }
+        };
         if read == 0 {
+            if !policy_checked {
+                outcome.policy_failure = Some(PolicyFailure::NotReported);
+            }
             break;
         }
         let events = match parser.parse_line(&line) {
@@ -1069,6 +1122,29 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
                 continue;
             }
         };
+        if !policy_checked {
+            match parser.permission_mode() {
+                Some(mode) if Some(mode) == required_permission_mode => {
+                    policy_checked = true;
+                    // agy reports its policy in `init` before it reads stdin (agy 1.5.20 prints `init` about 3 s
+                    // after start with stdin open and empty), so the user's message is written only now.
+                    if let Some((mut stdin, message)) = held_input.take() {
+                        stdin.write_all(message.as_bytes()).await?;
+                        stdin.shutdown().await?;
+                    }
+                }
+                Some(mode) => {
+                    outcome.policy_failure = Some(PolicyFailure::Mode(mode.to_owned()));
+                    return Ok(outcome);
+                }
+                // Anything agy does before its `init` would run unchecked.
+                None if !events.is_empty() => {
+                    outcome.policy_failure = Some(PolicyFailure::Mode(String::new()));
+                    return Ok(outcome);
+                }
+                None => {}
+            }
+        }
         // The next turn resumes this conversation: bind its id before any event (above all `TurnFinished`)
         // reaches the session, not after agy exits.
         if parser.session_id() != bound_id.as_deref()
@@ -1086,21 +1162,6 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
                         },
                     ))
                     .await;
-            }
-        }
-        if !policy_checked {
-            match parser.permission_mode() {
-                Some(mode) if Some(mode) == required_permission_mode => policy_checked = true,
-                Some(mode) => {
-                    outcome.policy_breach = Some(mode.to_owned());
-                    return Ok(outcome);
-                }
-                // Anything agy does before its `init` would run unchecked.
-                None if !events.is_empty() => {
-                    outcome.policy_breach = Some(String::new());
-                    return Ok(outcome);
-                }
-                None => {}
             }
         }
         let closes_abnormally = events.iter().any(|event| {
@@ -1548,11 +1609,19 @@ impl AgentAdapter for AntigravityCliAdapter {
             }
             let stderr_task = spawn_agy_stderr(child.stderr.take(), tx.clone(), my_gen);
 
+            // Under a strict mode the message waits until agy's `init` confirms the policy (the pump writes it);
+            // otherwise it goes now.
+            let required_permission_mode =
+                antigravity_required_permission_mode(runtime.spec.approval_mode);
+            let message = antigravity_stdin_turn(&input.prompt);
+            let mut held_input = None;
             if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(antigravity_stdin_turn(&input.prompt).as_bytes())
-                    .await?;
-                stdin.shutdown().await?;
+                if required_permission_mode.is_some() {
+                    held_input = Some((stdin, message));
+                } else {
+                    stdin.write_all(message.as_bytes()).await?;
+                    stdin.shutdown().await?;
+                }
             }
 
             let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {
@@ -1560,8 +1629,6 @@ impl AgentAdapter for AntigravityCliAdapter {
             })?;
 
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
-            let required_permission_mode =
-                antigravity_required_permission_mode(runtime.spec.approval_mode);
 
             let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
             let runtime_bg = Arc::clone(&runtime);
@@ -1573,7 +1640,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let mut stream_error: Option<AgentError> = None;
 
                 tokio::select! {
-                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg, required_permission_mode, &exited_rx) => {
+                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg, PolicyGate { required_permission_mode, held_input }, &exited_rx) => {
                         match result {
                             Ok(done) => outcome = done,
                             Err(error) => stream_error = Some(error),
@@ -1584,8 +1651,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 }
 
-                // A run that started under the wrong permission policy is stopped before any tool step runs.
-                let breach = outcome.policy_breach.take();
+                // A run whose permission policy was not confirmed is stopped before it gets the user's message.
+                let breach = outcome.policy_failure.take();
                 let (interrupted, exit_status, stderr_tail) = finish_cli_child(
                     &mut child,
                     &mut process_tree,
@@ -1607,20 +1674,37 @@ impl AgentAdapter for AntigravityCliAdapter {
                     retryable: false,
                 };
                 let mut closing = Vec::new();
-                if let Some(found) = breach {
-                    let found = if found.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        format!("`{found}`")
+                if let Some(breach) = breach {
+                    let label = approval_mode_label(runtime_bg.spec.approval_mode);
+                    let required = required_permission_mode.unwrap_or_default();
+                    let message = match breach {
+                        PolicyFailure::Mode(found) => {
+                            let found = if found.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                format!("`{found}`")
+                            };
+                            format!(
+                                "Antigravity started with permission mode {found} instead of `{required}`, so Momo did not send your message. {label} mode runs agy only under strict tool permission; a `--settings` or permission flag among the session's extra arguments overrides it."
+                            )
+                        }
+                        PolicyFailure::NotReported => {
+                            let detail = match exit_status {
+                                Some(status) if !status.success() => {
+                                    format!(
+                                        " ({})",
+                                        format_nonzero_exit("agy CLI", status, &stderr_tail)
+                                    )
+                                }
+                                _ if !stderr_tail.is_empty() => format!(" ({stderr_tail})"),
+                                _ => String::new(),
+                            };
+                            format!(
+                                "Antigravity did not report its permission mode, so Momo did not send your message: {label} mode runs agy only once agy confirms `{required}` tool permission.{detail}"
+                            )
+                        }
                     };
-                    closing.push(failure(
-                        "antigravity_policy",
-                        format!(
-                            "Antigravity started with permission mode {found} instead of `{}`, so Momo stopped the turn before it could act. {} mode runs agy under strict tool permission; a `--settings` or permission flag among the session's extra arguments overrides it.",
-                            required_permission_mode.unwrap_or_default(),
-                            approval_mode_label(runtime_bg.spec.approval_mode),
-                        ),
-                    ));
+                    closing.push(failure("antigravity_policy", message));
                     closing.push(finish(TurnFinishReason::Error));
                 } else if interrupted {
                     closing.push(finish(TurnFinishReason::Interrupted));
@@ -1921,30 +2005,36 @@ mod tests {
         spec.system_prompt = Some("Be brief.".to_owned());
         let mut session = adapter.start(spec).await.unwrap();
         let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("Reply with the single word OK."))
-            .await
-            .unwrap();
-        let mut text = String::new();
-        let deadline = std::time::Duration::from_secs(180);
-        loop {
-            let event = tokio::time::timeout(deadline, events.recv())
+        // Two Ask turns: each message waits for agy's `init`, and the second resumes the conversation.
+        for (prompt, word) in [
+            ("Reply with the single word OK.", "OK"),
+            ("Reply with the single word YES.", "YES"),
+        ] {
+            adapter
+                .send_turn(&session, TurnInput::text(prompt))
                 .await
-                .expect("agy turn timed out")
-                .expect("event stream ended before the turn finished");
-            match event {
-                AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
-                AgentEvent::TurnFinished { .. } => break,
-                // The Ask notice and agy's warnings are not failures.
-                AgentEvent::Error { code, message, .. }
-                    if !code.ends_with("_notice") && !code.ends_with("_warning") =>
-                {
-                    panic!("agy turn failed: {code}: {message}")
+                .unwrap();
+            let mut text = String::new();
+            let deadline = std::time::Duration::from_secs(180);
+            loop {
+                let event = tokio::time::timeout(deadline, events.recv())
+                    .await
+                    .expect("agy turn timed out")
+                    .expect("event stream ended before the turn finished");
+                match event {
+                    AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                    AgentEvent::TurnFinished { .. } => break,
+                    // The Ask notice and agy's warnings are not failures.
+                    AgentEvent::Error { code, message, .. }
+                        if !code.ends_with("_notice") && !code.ends_with("_warning") =>
+                    {
+                        panic!("agy turn failed: {code}: {message}")
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            assert!(text.to_uppercase().contains(word), "agy answered: {text:?}");
         }
-        assert!(text.to_uppercase().contains("OK"), "agy answered: {text:?}");
         adapter.stop(&mut session).await.unwrap();
     }
 
@@ -2324,6 +2414,24 @@ mod tests {
     }
 
     #[test]
+    fn agy_tool_step_with_an_error_fails_whatever_its_state() {
+        // A real Ask run (agy 1.5.20) once showed a denied read as a successful read: the step ended without the
+        // `ERROR` state. Its error decides, not its state.
+        let mut parser = AntigravityStreamParser::new();
+        let events = parser
+            .parse_line(r#"{"event":"step_update","step_update":{"conversation_id":"conv-strict","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/work/sample.txt"},"error":{"type":"TOOL_ERROR","message":"permission check failed for read_file: user denied permission for read_file(/work/sample.txt)"}}}}"#)
+            .unwrap();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCallFinished { call_id, output: Some(output), is_error: true, .. }
+                    if call_id == "conv-strict:2" && output.contains("user denied permission")
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[test]
     fn agy_usage_is_the_turns_own_with_thinking_as_reasoning() {
         // R78 review P2: a resumed turn's `result.usage` adds up the whole conversation (25,831 / 497), and
         // `thinking_tokens` was read as 0.
@@ -2427,15 +2535,22 @@ mod tests {
         assert!(check_agy_version(None, ApprovalMode::Ask, false).is_ok());
     }
 
-    /// A stand-in `agy` that answers `--version`, records each run's argv in `args.log`, reads the prompt from
-    /// stdin and then runs `body`.
+    #[cfg(unix)]
+    const READ_STDIN: &str = "READ_STDIN";
+
+    /// A stand-in `agy` that answers `--version`, records each run's argv in `args.log` and runs `body`. Like agy
+    /// 1.5.20, a body prints `init` before it reads stdin (`READ_STDIN` appends what it read to `stdin.log`).
     #[cfg(unix)]
     fn fake_agy(dir: &std::path::Path, version: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("agy");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo {version}; exit 0; fi\necho \"$*\" >> \"{}\"\ncat > /dev/null\n{body}\n",
-            dir.join("args.log").display()
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo {version}; exit 0; fi\necho \"$*\" >> \"{}\"\n{}\n",
+            dir.join("args.log").display(),
+            body.replace(
+                READ_STDIN,
+                &format!("cat >> \"{}\"", dir.join("stdin.log").display())
+            )
         );
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2485,6 +2600,7 @@ mod tests {
         // R78 review P1: the resume id was bound only at stdout EOF (323 ms after the result), so a turn sent at
         // once started a new conversation.
         let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"strict"}}'
+READ_STDIN
 echo '{"event":"result","result":{"conversation_id":"conv-fake","status":"SUCCESS","response":"ok"}}'
 sleep 1"#;
         let (dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
@@ -2537,15 +2653,34 @@ sleep 1"#;
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert!(!runs[0].contains("--resume"), "{runs:?}");
         assert!(runs[1].contains("--resume conv-fake"), "{runs:?}");
+        // Each prompt reached agy once its `init` confirmed the strict policy.
+        let sent = std::fs::read_to_string(dir.path().join("stdin.log")).unwrap();
+        assert_eq!(
+            sent,
+            antigravity_stdin_turn("one") + &antigravity_stdin_turn("two")
+        );
+        // A result whose answer came without deltas still shows it.
+        let answer: String = first
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answer, "ok");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn ask_turn_stops_when_agy_did_not_apply_strict_permission() {
-        let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
+        // R78 re-review P1: the message was written before `init` was checked, so agy could start on it. This
+        // agy reads stdin from its start, so it records a message sent before its `init`.
+        let body = r#"READ_STDIN 2>/dev/null &
+sleep 0.3
+echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
 echo '{"event":"step_update","step_update":{"conversation_id":"conv-fake","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"edit_file","tool_info":{"name":"edit_file","parameters":{"Path":"x"}}}}'
 sleep 10"#;
-        let (_dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
+        let (dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
         let started = std::time::Instant::now();
         adapter
             .send_turn(&session, TurnInput::text("edit"))
@@ -2567,8 +2702,14 @@ sleep 10"#;
                 e,
                 AgentEvent::Error { code, message, .. }
                     if code == "antigravity_policy" && message.contains("request-review")
+                        && message.contains("did not send your message")
             )),
             "{seen:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
+            "",
+            "the message reached agy before its policy was confirmed"
         );
         assert!(matches!(
             seen.last(),
@@ -2581,9 +2722,47 @@ sleep 10"#;
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn ask_turn_is_refused_without_its_message_when_agy_reports_no_policy() {
+        // R78 re-review P1: when agy ends without `init`, the policy in effect was never known.
+        let body = r#"READ_STDIN 2>/dev/null &
+echo 'error: sign in to Antigravity first' >&2
+sleep 0.3
+exit 1"#;
+        let (dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
+        adapter
+            .send_turn(&session, TurnInput::text("edit"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            seen.iter().any(|e| matches!(
+                e,
+                AgentEvent::Error { code, message, .. }
+                    if code == "antigravity_policy"
+                        && message.contains("did not send your message")
+                        && message.contains("sign in to Antigravity first")
+            )),
+            "{seen:?}"
+        );
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
+            ""
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn truncated_output_then_exit_zero_closes_the_turn_with_an_error() {
         // R78 review P2: stdout ending without a result left the turn open.
         let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"strict"}}'
+READ_STDIN
 echo 'progress...'
 printf '%s' '{"event":"step_upd'"#;
         let (_dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
@@ -2608,8 +2787,9 @@ printf '%s' '{"event":"step_upd'"#;
         // R78 review P2: the empty-prompt failure came as `antigravity_error` and again as `cli_exit_error`.
         let fixture = include_str!("fixtures/antigravity/empty-prompt.ndjson")
             .replace("request-review", "strict");
+        let (init, rest) = fixture.split_once('\n').unwrap();
         let body = format!(
-            "cat <<'FIXTURE'\n{fixture}FIXTURE\necho 'error: Error: empty prompt. Usage: agy --print \"your prompt here\"' >&2\nexit 1"
+            "echo '{init}'\nREAD_STDIN\ncat <<'FIXTURE'\n{rest}FIXTURE\necho 'error: Error: empty prompt. Usage: agy --print \"your prompt here\"' >&2\nexit 1"
         );
         let (_dir, adapter, session, mut events) = fake_session(&body, ApprovalMode::Ask).await;
         adapter
@@ -2655,6 +2835,7 @@ printf '%s' '{"event":"step_upd'"#;
         // R78 review P2: agy warned on stderr that Auto was unavailable, exited 0, and Momo showed nothing.
         let body = r#"echo 'warning: --mode auto is not available for this account; continuing in the default mode.' >&2
 sleep 0.2
+READ_STDIN
 echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
 echo '{"event":"result","result":{"conversation_id":"conv-fake","status":"SUCCESS","response":"ok"}}'"#;
         let (_dir, adapter, session, mut events) =
