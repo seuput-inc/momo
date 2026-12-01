@@ -4,8 +4,11 @@
  * chunk) because the work card on the phone's first screen imports it.
  */
 import type { CheckoutPeer, CheckoutPeers } from "../../../../../resources/gui-bridge/modes/checkout-peers-contracts";
+import { findSessionTab, sameSessionPath } from "../../../../shared/session-path-match";
 import { routeToSessionOwner } from "../../../hooks/use-session-switch";
-import { useTabsStore } from "../../../stores/tabs";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
+import { focusSessionTab, useTabsStore } from "../../../stores/tabs";
+import { useUiStore } from "../../../stores/ui";
 import { workFilePathKey } from "../../tools/edit-args";
 import type { OpenedChildRow } from "./opened-children";
 
@@ -47,12 +50,13 @@ export function peerOpen(
 	peer: CheckoutPeer,
 	here: { tabs: readonly { id: string; sessionPath?: string; device?: string }[]; device?: string },
 ): PeerOpen {
+	const pathOptions = sessionPathOptionsForDevice(here.device);
 	const held = here.tabs.find(
 		tab =>
 			tab.device === here.device &&
 			// A peer's id is a tab id on the computer that runs it: this window's only when that is this computer.
 			((peer.id !== null && !here.device && tab.id === peer.id) ||
-				(peer.sessionPath !== undefined && tab.sessionPath === peer.sessionPath)),
+				(peer.sessionPath !== undefined && sameSessionPath(tab.sessionPath, peer.sessionPath, pathOptions))),
 	);
 	if (held) return { kind: "switch", tabId: held.id };
 	if (!peer.sessionPath) return null;
@@ -63,10 +67,15 @@ export function peerOpen(
 export async function openPeer(target: PeerOpen): Promise<void> {
 	if (!target) return;
 	const tabs = useTabsStore.getState();
-	if (target.kind === "switch") {
-		await tabs.switchTab(target.tabId);
+	const tabId =
+		target.kind === "switch"
+			? target.tabId
+			: findSessionTab(tabs.tabs, target.sessionPath, target.device, sessionPathOptionsForDevice(target.device))?.id;
+	if (tabId) {
+		await focusSessionTab(tabId);
 		return;
 	}
+	if (target.kind === "switch") return;
 	// This computer's file: another window or a paired device's tab may hold it (F-OWN), so ask its owner first.
 	if (!target.device) {
 		const owner = await window.omp.tabs.getSessionOwner(target.sessionPath).catch(() => null);
@@ -75,6 +84,7 @@ export async function openPeer(target: PeerOpen): Promise<void> {
 			return;
 		}
 	}
+	useUiStore.getState().closeDestination();
 	await tabs.openTab({ sessionPath: target.sessionPath, ...(target.device ? { device: target.device } : {}) });
 }
 

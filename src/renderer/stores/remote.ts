@@ -9,6 +9,7 @@ import { useEffect, useReducer } from "react";
 import { create } from "zustand";
 import type { HostView, RemoteState } from "../../shared/ipc-types";
 import { LINK_NOTICE_GRACE_MS, TAILSCALE_HINT_AFTER_MS, tailscaleHint } from "../../shared/link-notice";
+import { type SessionPathMatchOptions, sessionPathOptionsForPlatform } from "../../shared/session-path-match";
 import { cacheDeviceOrder } from "../lib/sidebar-memory";
 import { webRuntime } from "../web/runtime";
 import { focusedRuntimeTabId, useRuntimeTabId } from "./session-runtime-context";
@@ -54,6 +55,13 @@ export const useRemoteStore = create<RemoteStore>()((set, get) => ({
 	setLoadError: error => set({ loadError: error }),
 	reset: () => set({ state: null, awaitingReconnectState: false, loadError: null, revision: 0, downSince: {} }),
 }));
+
+/** Session-path matching options for `device` (undefined = this computer), derived from the paired host's OS. */
+export function sessionPathOptionsForDevice(device?: string): SessionPathMatchOptions | undefined {
+	if (!device) return undefined;
+	const platform = useRemoteStore.getState().state?.hosts.find(host => host.deviceId === device)?.platform;
+	return sessionPathOptionsForPlatform(platform);
+}
 
 /** Read the whole state from main; a push that lands meanwhile wins over the reply. */
 export async function loadRemoteState(): Promise<boolean> {

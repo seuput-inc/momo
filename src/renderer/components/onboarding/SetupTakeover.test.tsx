@@ -12,8 +12,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
 import { useMachineSetupStore } from "../../stores/machine-setup";
+import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { fakeSetupApi, setupState } from "../../test-support/machine-setup";
 import { SetupTakeover } from "./SetupTakeover";
+import { SetupTakeoverHost } from "./SetupTakeoverHost";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -40,7 +43,7 @@ const initialState = fake.current.state;
 let reducedMotion = false;
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: { setup: fake.api },
-	matchMedia: () => ({ matches: reducedMotion }),
+	matchMedia: () => ({ matches: reducedMotion, addEventListener: () => {}, removeEventListener: () => {} }),
 });
 
 const query = (selector: string) => document.body.querySelector(selector) as HTMLElement | null;
@@ -225,5 +228,60 @@ describe("SetupTakeover", () => {
 		const css = readFileSync(join(import.meta.dirname, "../../styles/global.css"), "utf8");
 		expect(css).not.toMatch(/\[data-testid="setup-takeover"\][\s\S]*?top\s*:/);
 		expect(css).not.toMatch(/\[data-testid="setup-takeover"\]\s*>\s*\.drag-region[\s\S]*?display\s*:\s*none/);
+	});
+});
+
+describe("SetupTakeoverHost", () => {
+	it("never leaves the app inert when the lazy takeover chunk fails, and recovers on Retry", async () => {
+		fake.current.state = setupState(
+			"darwin",
+			{ omp: { phase: "running", method: "bun-global", presence: { kind: "missing" } } },
+			{ ompReady: false, requiredRunning: true },
+		);
+		useTabsStore.setState({
+			tabs: [{ id: "t-local", cwd: "/p", kind: "agent", status: "error", unreadDone: false }],
+			activeTabId: "t-local",
+		});
+		useSessionStore.setState({ status: "error" });
+		useMachineSetupStore.setState({ state: fake.current.state, installSeen: true });
+
+		let attempt = 0;
+		const load = vi.fn(async () => {
+			attempt += 1;
+			if (attempt === 1) throw new Error("Failed to fetch dynamically imported module");
+			return SetupTakeover;
+		});
+
+		const root = createRoot(document.body as unknown as Element);
+		roots.push(root);
+		await act(async () => {
+			root.render(
+				<I18nProvider>
+					<SetupTakeoverHost load={load} />
+				</I18nProvider>,
+			);
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+
+		// Chunk failed: app MUST NOT be marked inert (`takeover === false`), and Retry UI is accessible.
+		expect(load).toHaveBeenCalledTimes(1);
+		expect(useMachineSetupStore.getState().takeover).toBe(false);
+		expect(query('[data-testid="setup-takeover-failed"]')).not.toBeNull();
+		const retryButton = (Array.from(document.body.querySelectorAll("button")) as HTMLButtonElement[]).find(
+			button => (button.textContent ?? "").trim() === translate("common.retry"),
+		);
+		expect(retryButton).toBeDefined();
+
+		// Clicking Retry loads the real SetupTakeover and activates takeover cleanly.
+		await act(async () => {
+			retryButton?.click();
+			await Promise.resolve();
+		});
+		expect(load).toHaveBeenCalledTimes(2);
+		expect(useMachineSetupStore.getState().takeover).toBe(true);
+		expect(query('[data-testid="setup-takeover"]')).not.toBeNull();
+		expect(query('[data-testid="setup-takeover-failed"]')).toBeNull();
 	});
 });

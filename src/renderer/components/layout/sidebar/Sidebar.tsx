@@ -61,6 +61,7 @@ import {
 	type RowTab,
 	rowsWaiting,
 	type SidebarFacts,
+	sameSessionPath,
 	tabOfRow,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
@@ -125,7 +126,8 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, useUiStore } from "../../../stores/ui";
 import { startInstall, useInstallOffered } from "../../../web/install-ui";
-import { openBotChat, openBotDialog } from "../../bots/bot-launch";
+import { webRuntime } from "../../../web/runtime";
+import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
 	botChatFolders,
@@ -872,10 +874,8 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				// The tab of this session, else any tab bound to its folder: the binding names the folder's run.
 				const tab =
 					localTabs.find(
-						entry =>
-							entry.id === session.liveTabId ||
-							(entry.sessionPath !== undefined && entry.sessionPath === session.path),
-					) ?? localTabs.find(entry => entry.worktree?.path === session.cwd);
+						entry => entry.id === session.liveTabId || sameSessionPath(entry.sessionPath, session.path),
+					) ?? localTabs.find(entry => sameSessionPath(entry.worktree?.path, session.cwd));
 				const fromTab = autopilotRunOf(tab?.worktree?.branch ?? null);
 				return tab?.worktree && fromTab
 					? { child: fromTab.child, key: `${tab.worktree.baseCwd}\n${fromTab.run}` }
@@ -1199,8 +1199,6 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 		sessionRun(session).signal?.active ?? session.status === "pending";
 
 	const openSession = (session: SidebarSession) => {
-		useUiStore.getState().closeDestination();
-		if (isCurrentSession(session)) return;
 		// A session main closed after its work landed may have lost its worktree: it reopens in the checkout it came from.
 		const recordedCwd = closedCwdOf.get(session.path);
 		const reopened =
@@ -1208,20 +1206,33 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				? { ...session, cwd: recordedCwd }
 				: session;
 		const owner = tabForSession(session);
+		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
+		// (`asleep`), or shared/hosted — even if that shared tab is currently active — so Main adjudicates
+		// ownership and gives them a dedicated bot lane. Unregistered sessions fall through to ordinary tab open.
+		const localBot =
+			reopened.device === undefined && !webRuntime() ? botOfSession(localBots, reopened.path) : undefined;
+		if (localBot && !isOwnedLocalBotTab(owner)) {
+			logSelection(
+				{
+					list: "local",
+					how: owner ? "focus" : "open",
+					archived: archivedIds.has(session.id),
+					held: rows.held.has(session.path),
+				},
+				session,
+				owner,
+			);
+			void openBotChat(localBot, reopened.path).catch(() => {});
+			return;
+		}
+		useUiStore.getState().closeDestination();
+		if (isCurrentSession(session)) return;
 		const how = owner ? "focus" : activeTabUntouched() ? "reroot" : "open";
 		logSelection(
 			{ list: "local", how, archived: archivedIds.has(session.id), held: rows.held.has(session.path) },
 			session,
 			owner,
 		);
-		// Registered local bot chats route through the bot-chat entry point when unopened or dormant
-		// (`asleep`), so clicking them gets a dedicated bot lane instead of waking an ordinary tab.
-		// Unregistered sessions that only share the bot's folder fall through to ordinary tab open.
-		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && (!owner || owner.status === "asleep")) {
-			void openBotChat(localBot, reopened.path).catch(() => {});
-			return;
-		}
 		if (owner) {
 			void useTabsStore.getState().switchTab(owner.id);
 			return;
@@ -1998,10 +2009,12 @@ export function Sidebar({ desktopChrome = false }: { desktopChrome?: boolean } =
 				.join("\n"),
 			selected: selectionOf(tab.id).selected,
 			// A stand-in has no tab here: its session opens as any row of its computer's does.
-			onOpen: () =>
+			onOpen: () => {
+				useUiStore.getState().closeDestination();
 				void (tabs.some(entry => entry.id === tab.id)
 					? useTabsStore.getState().switchTab(tab.id)
-					: openTab({ cwd: tab.cwd, sessionPath: tab.sessionPath, ...(here ? {} : { device: tab.device }) })),
+					: openTab({ cwd: tab.cwd, sessionPath: tab.sessionPath, ...(here ? {} : { device: tab.device }) }));
+			},
 			buttonProps: { tabIndex: -1, "data-roving-item": key, onFocus: () => setFocusKey(key) },
 			rowProps: {
 				"data-active": selectionOf(tab.id).selected,

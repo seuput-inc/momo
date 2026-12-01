@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
+import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
@@ -301,8 +302,13 @@ export function resetBotsForTest(): void {
 }
 
 /** The bot whose chats run in `cwd` on `device` (absent = this computer). */
-export function botOfFolder(bots: readonly Bot[], cwd: string | undefined | null, device?: string): Bot | undefined {
-	return cwd ? bots.find(bot => bot.folder === cwd && bot.device === device) : undefined;
+export function botOfFolder(
+	bots: readonly Bot[],
+	cwd: string | undefined | null,
+	device?: string,
+	options?: SessionPathMatchOptions,
+): Bot | undefined {
+	return cwd ? bots.find(bot => bot.device === device && sameSessionPath(bot.folder, cwd, options)) : undefined;
 }
 
 /** The bot named `name` (any case) on `device` (absent = this computer): a transcript's bot is its host's. */
@@ -311,18 +317,29 @@ export function botNamed(bots: readonly Bot[], name: string, device?: string): B
 	return bots.find(bot => bot.device === device && bot.name.toLowerCase() === wanted);
 }
 
+/** Whether `session` is one of `bot`'s registered chat paths (`home`, `chatHome`, or `sessions`). */
+export function isRegisteredBotSession(
+	bot: Pick<Bot, "home" | "chatHome" | "sessions">,
+	session: string | undefined | null,
+	options?: SessionPathMatchOptions,
+): boolean {
+	return Boolean(
+		session &&
+			(sameSessionPath(bot.home, session, options) ||
+				sameSessionPath(bot.chatHome, session, options) ||
+				bot.sessions.some(candidate => sameSessionPath(candidate, session, options))),
+	);
+}
+
 /** The bot `session` (a session file on `device`, absent = this computer) is a chat of. */
 export function botOfSession(
 	bots: readonly Bot[],
 	session: string | undefined | null,
 	device?: string,
+	options?: SessionPathMatchOptions,
 ): Bot | undefined {
 	return session
-		? bots.find(
-				bot =>
-					bot.device === device &&
-					(bot.home === session || bot.chatHome === session || bot.sessions.includes(session)),
-			)
+		? bots.find(bot => bot.device === device && isRegisteredBotSession(bot, session, options))
 		: undefined;
 }
 

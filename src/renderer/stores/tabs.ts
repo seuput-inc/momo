@@ -171,6 +171,8 @@ export interface SessionTab {
 	retrySaga?: IpcRetrySaga;
 	/** Another window owns this tab and this one views it (multi-viewer); closing it here only leaves it. */
 	shared?: true;
+	/** Authoritative bot id when main acquired this tab as a dedicated bot chat lane. */
+	botChatId?: string;
 	/** How many windows besides the owner show this tab; absent when none does. Main's list is the authority. */
 	viewerCount?: number;
 	/**
@@ -389,6 +391,11 @@ function projectSessionTab(
 		...(info.status === "running" && info.retrySaga ? { retrySaga: info.retrySaga } : {}),
 		// A status push carries no viewer fields: only a tab list (GET_TABS, TAB_LIST_CHANGED) states them.
 		...(previous?.shared ? { shared: true as const } : {}),
+		...(info.botChatId !== undefined
+			? { botChatId: info.botChatId }
+			: previous?.botChatId !== undefined
+				? { botChatId: previous.botChatId }
+				: {}),
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
 	};
 }
@@ -1074,6 +1081,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					const known = () => ownerTabId !== null && get().tabs.some(tab => tab.id === ownerTabId);
 					if (ownerTabId && !known()) await get().reconcileTabs();
 					if (ownerTabId && known()) {
+						if (ownerTabId === get().activeTabId) useUiStore.getState().closeDestination();
 						await get().switchTab(ownerTabId);
 						return ownerTabId;
 					}
@@ -2052,3 +2060,9 @@ export function useSessionTabs(): void {
 		};
 	}, []);
 }
+
+/** Leave any open destination page (Settings, Bots, Inbox, etc.) and focus `tabId` in this window. */
+export const focusSessionTab = (tabId: string): Promise<void> => {
+	useUiStore.getState().closeDestination();
+	return useTabsStore.getState().switchTab(tabId);
+};

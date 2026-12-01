@@ -36,6 +36,7 @@ export function useQuestionInbox(): QuestionRow[] {
 				.map(host => ({
 					device: host.deviceId,
 					name: host.name,
+					...(host.platform ? { platform: host.platform } : {}),
 					summaries: summariesOf({ summaries }, host.deviceId),
 				})),
 		],

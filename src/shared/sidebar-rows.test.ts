@@ -11,6 +11,8 @@ import { wrapAgentMessage } from "./agent-control";
 import type { SessionInfo } from "./ipc-types";
 import {
 	CHATS_ORDER_KEY,
+	familyRows,
+	findSessionTab,
 	holdRows,
 	openerOfSessions,
 	type RowActivity,
@@ -22,7 +24,9 @@ import {
 	SESSION_SLEEP_AFTER_MS,
 	type SidebarFacts,
 	type SidebarRows,
+	sameSessionPath,
 	sidebarRows,
+	tabOfRow,
 } from "./sidebar-rows";
 
 const APP = "/u/code/app";
@@ -810,5 +814,180 @@ describe("a parent the person gave", () => {
 				["/s/c", "/s/a"],
 			]),
 		);
+	});
+});
+
+describe("sameSessionPath, findSessionTab and tabOfRow path aliases", () => {
+	it("matches macOS /private aliases and single-dot segments while keeping POSIX case-sensitive", () => {
+		expect(sameSessionPath("/var/folders/a/s.jsonl", "/private/var/folders/a/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/tmp/./y/s.jsonl", "/private/tmp/y/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/etc/app/s.jsonl", "/private/etc/app/s.jsonl")).toBe(true);
+		expect(sameSessionPath("/Users/Alice/s.jsonl", "/Users/alice/s.jsonl")).toBe(false);
+	});
+
+	it("never lexically collapses .. segments across symlinks", () => {
+		expect(sameSessionPath("/symlink/../other.jsonl", "/other.jsonl")).toBe(false);
+		expect(sameSessionPath("/tmp/symlink/../other.jsonl", "/private/tmp/other.jsonl")).toBe(false);
+		expect(sameSessionPath("/private/tmp/../other.jsonl", "/other.jsonl")).toBe(false);
+		expect(sameSessionPath("C:\\symlink\\..\\other.jsonl", "C:\\other.jsonl")).toBe(false);
+		// Exact identical string still matches itself.
+		expect(sameSessionPath("/symlink/../other.jsonl", "/symlink/../other.jsonl")).toBe(true);
+	});
+
+	it("keeps POSIX //server/share distinct from Windows UNC, while matching them on Windows hosts", () => {
+		// On POSIX hosts, `//server/share` is NOT a Windows UNC path and does NOT collapse to `/server/share`.
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "\\\\server\\share\\dir\\s.jsonl", { windows: false })).toBe(
+			false,
+		);
+		expect(sameSessionPath("//server/share/dir/s.jsonl", "/server/share/dir/s.jsonl", { windows: false })).toBe(
+			false,
+		);
+		expect(sameSessionPath("//server/share/./dir//s.jsonl", "//server/share/dir/s.jsonl", { windows: false })).toBe(
+			true,
+		);
+		// POSIX 3+ leading slashes collapse to a single root slash.
+		expect(sameSessionPath("///server/share/s.jsonl", "/server/share/s.jsonl", { windows: false })).toBe(true);
+
+		// On Windows hosts, forward-slash UNC `//srv/Share/...` matches backslash UNC `\\srv\Share\...` and `\\?\UNC\...`.
+		expect(sameSessionPath("//srv/Share/dir/s.jsonl", "\\\\SRV\\share\\dir\\s.jsonl", { windows: true })).toBe(true);
+		expect(
+			sameSessionPath("//srv/Share/dir/s.jsonl", "\\\\?\\UNC\\srv\\share\\dir\\s.jsonl", { windows: true }),
+		).toBe(true);
+		expect(sameSessionPath("//?/UNC/srv/Share/dir/s.jsonl", "\\\\srv\\share\\dir\\s.jsonl", { windows: true })).toBe(
+			true,
+		);
+		// Even on Windows hosts, `..` is never lexically collapsed across symlinks.
+		expect(sameSessionPath("//srv/Share/link/../other.jsonl", "\\\\srv\\share\\other.jsonl", { windows: true })).toBe(
+			false,
+		);
+	});
+
+	it("matches Windows drive/path case, slash direction, verbatim prefixes and UNC paths", () => {
+		expect(sameSessionPath("C:\\Users\\Alice\\.omp\\s.jsonl", "c:/users/alice/.omp/s.jsonl")).toBe(true);
+		expect(sameSessionPath("\\\\?\\C:\\Users\\Alice\\s.jsonl", "c:\\Users\\Alice\\s.jsonl")).toBe(true);
+		expect(sameSessionPath("\\\\?\\UNC\\srv\\Share\\dir\\s.jsonl", "\\\\SRV\\share/dir/s.jsonl")).toBe(true);
+		expect(sameSessionPath("C:\\Users\\Alice\\a.jsonl", "C:\\Users\\Alice\\b.jsonl")).toBe(false);
+	});
+
+	it("finds live tabs via tabOfRow and findSessionTab across aliases while excluding ghost tabs", () => {
+		const tabs = [
+			{ id: "t-win", sessionPath: "C:\\Users\\Alice\\.omp\\chat.jsonl", device: undefined },
+			{ id: "t-mac", sessionPath: "/private/var/folders/x/chat.jsonl", device: undefined },
+			{
+				id: "t-ghost",
+				sessionPath: "/var/folders/y/ghost.jsonl",
+				sessionId: "id-ghost",
+				device: undefined,
+				ghost: true,
+			},
+		];
+		expect(tabOfRow(tabs, { id: "id-1", path: "c:/users/alice/.omp/chat.jsonl" })?.id).toBe("t-win");
+		expect(tabOfRow(tabs, { id: "id-2", path: "/var/folders/x/chat.jsonl" })?.id).toBe("t-mac");
+		expect(
+			tabOfRow(tabs, { id: "id-ghost", path: "/var/folders/y/ghost.jsonl", liveTabId: "t-ghost" }),
+		).toBeUndefined();
+		expect(findSessionTab(tabs, "c:\\users\\alice\\.omp\\chat.jsonl")?.id).toBe("t-win");
+		expect(findSessionTab(tabs, "/var/folders/x/chat.jsonl")?.id).toBe("t-mac");
+		expect(findSessionTab(tabs, "/var/folders/y/ghost.jsonl")).toBeUndefined();
+	});
+
+	it("threads Windows host platform into familyRows / openerOfSessions so a macOS viewer keeps UNC child rows nested under their parent", () => {
+		const parentPath = "\\\\SRV\\share\\sessions\\parent.jsonl";
+		const childPath = "\\\\SRV\\share\\sessions\\child.jsonl";
+		const repo = "\\\\SRV\\share\\repo";
+		const row = (path: string, id: string, created: string, openedBySession?: string): SessionInfo => ({
+			path,
+			id,
+			cwd: repo,
+			title: id,
+			created,
+			modified: created,
+			messageCount: 2,
+			size: 100,
+			status: "complete",
+			firstMessage: "hi",
+			...(openedBySession ? { openedBySession } : {}),
+		});
+		const winFacts: SidebarFacts = {
+			...world([]),
+			sessions: [
+				row(parentPath, "s-parent", "2026-10-01T00:00:00Z"),
+				row(childPath, "s-child", "2026-10-01T00:01:00Z", "//srv/Share/sessions/parent.jsonl"),
+			],
+			tabs: [
+				{
+					id: "t-parent",
+					cwd: repo,
+					kind: "agent",
+					title: null,
+					status: "ready",
+					seenAt: "2026-10-01T00:00:00Z",
+					sessionPath: parentPath,
+					sessionId: "s-parent",
+				},
+				{
+					id: "t-child",
+					cwd: repo,
+					kind: "agent",
+					title: null,
+					status: "ready",
+					seenAt: "2026-10-01T00:01:00Z",
+					sessionPath: childPath,
+					sessionId: "s-child",
+					openedBySession: "//srv/Share/sessions/parent.jsonl",
+				},
+			],
+			folder: () => ({ project: repo, gone: false }),
+			pathOptions: { windows: true },
+		};
+		const { rows: winRows } = familyRows(winFacts, []);
+		expect(winRows.rootOf.get(childPath)).toBe(parentPath);
+		expect(winRows.children.get(parentPath)?.map(entry => entry.path)).toEqual([childPath]);
+
+		// On a POSIX host (`windows: false`), `//srv/Share/...` MUST NOT match `\\SRV\share\...`.
+		const { rows: posixRows } = familyRows({ ...winFacts, pathOptions: { windows: false } }, []);
+		expect(posixRows.rootOf.get(childPath)).toBeUndefined();
+
+		// Manually assigned `chosenParents` with Windows UNC slash aliases resolves both child and parent,
+		// while an explicit empty parent (`""`) still lifts the aliased child out of automatic nesting.
+		const manualWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: { "//srv/Share/sessions/child.jsonl": "//srv/Share/sessions/parent.jsonl" },
+				},
+			},
+			[],
+		);
+		expect(manualWin.rows.rootOf.get(childPath)).toBe(parentPath);
+
+		const liftedWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: { "//srv/Share/sessions/child.jsonl": "" },
+				},
+			},
+			[],
+		);
+		expect(liftedWin.rows.rootOf.get(childPath)).toBeUndefined();
+
+		// A forward-slash parent assignment followed by a backslash unset (`""`) clears the earlier entry.
+		const setThenUnsetWin = familyRows(
+			{
+				...winFacts,
+				order: {
+					...winFacts.order,
+					sessionParents: {
+						"//srv/Share/sessions/child.jsonl": "//srv/Share/sessions/parent.jsonl",
+						[childPath]: "",
+					},
+				},
+			},
+			[],
+		);
+		expect(setThenUnsetWin.rows.rootOf.get(childPath)).toBeUndefined();
 	});
 });

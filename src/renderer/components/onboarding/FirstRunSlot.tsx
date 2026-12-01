@@ -11,8 +11,8 @@ import { loadChunk } from "../../lib/chunk-load";
 import { loadDeferredChunk } from "../../lib/deferred-chunk";
 import { useT } from "../../lib/i18n";
 import { useFirstRunStore } from "../../stores/first-run";
+import { useMachineSetupNeeded } from "../../stores/machine-setup";
 import { BrandMark, Skeleton } from "../common";
-import { useMachineSetupNeeded } from "./MachineSetupView";
 
 let loadedSetup: ComponentType | null = null;
 let loadingSetup: Promise<ComponentType> | null = null;

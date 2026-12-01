@@ -8,12 +8,13 @@
 import { create } from "zustand";
 import type { Bot, BotImportSource } from "../../../shared/bots";
 import type { ScheduleDraft } from "../../../shared/schedules";
+import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
-import { useRemoteStore } from "../../stores/remote";
-import { useTabsStore } from "../../stores/tabs";
+import { sessionPathOptionsForDevice, useRemoteStore } from "../../stores/remote";
+import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
@@ -229,12 +230,34 @@ export function openBotHome(bot: Bot): void {
 }
 
 /**
+ * Whether a local bot chat tab is live and owned by this window (`!asleep && !shared`): safe to focus directly
+ * without Main adjudication. Dormant (`asleep`) or shared/hosted views must go through Main's `openBotChat`.
+ */
+export const isOwnedLocalBotTab = (tab: Pick<SessionTab, "status" | "shared"> | undefined): boolean =>
+	tab !== undefined && tab.status !== "asleep" && !tab.shared;
+
+/** Resolves a path alias (case/separator/`/private` symlink) back to the exact registered path on `bot`. */
+function registeredBotSession(
+	bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
+	session: string,
+): string {
+	const known =
+		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device) ?? bot;
+	const candidates = [known.chatHome, known.home, ...(known.sessions ?? [])].filter((path): path is string =>
+		Boolean(path),
+	);
+	return (
+		candidates.find(path => path === session) ?? candidates.find(path => sameSessionPath(path, session)) ?? session
+	);
+}
+
+/**
  * Opens one of the bot's chats, or a new one in its folder (`session` null); `draft` waits in its composer. A paired
  * host's bot chats on that host, as a tab of it (the way its sessions open); while the host is offline nothing opens and
  * a notice says so: the chat lives there.
  */
 export async function openBotChat(
-	bot: Pick<Bot, "id" | "folder" | "device">,
+	bot: Pick<Bot, "id" | "folder" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
 	session: string | null,
 	draft?: string,
 	cwd = bot.folder,
@@ -252,21 +275,22 @@ export async function openBotChat(
 	}
 	const tabs = useTabsStore.getState();
 	const localBot = !bot.device && !webRuntime();
-	if (!localBot) useUiStore.getState().closeDestination();
-	const held =
-		session && !localBot
-			? tabs.tabs.find(tab => tab.sessionPath === session && tab.device === bot.device)
-			: undefined;
-	let tabId: string | null = held?.id ?? null;
-	const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
-	if (held) await tabs.switchTab(held.id);
-	else
+	const pathOptions = sessionPathOptionsForDevice(bot.device);
+	const held = session ? findSessionTab(tabs.tabs, session, bot.device, pathOptions) : undefined;
+	let tabId: string | null = held && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
+	if (tabId) {
+		await focusSessionTab(tabId);
+	} else {
+		if (!localBot) useUiStore.getState().closeDestination();
+		const registered = localBot && session ? registeredBotSession(bot, session) : session;
+		const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
-			session
-				? { cwd, sessionPath: session, kind: "agent", ...where }
+			registered
+				? { cwd, sessionPath: registered, kind: "agent", ...where }
 				: { cwd: bot.folder, kind: "agent", ...where },
 		);
-	if (tabId && localBot) useUiStore.getState().closeDestination();
+		if (tabId && localBot) useUiStore.getState().closeDestination();
+	}
 	if (tabId && draft) handToTab(tabId, { text: draft, mode: "append" });
 	return tabId;
 }

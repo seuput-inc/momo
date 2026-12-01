@@ -34,7 +34,7 @@ import { useModelStore } from "../stores/model";
 import { useQueueStore } from "../stores/queue";
 import { useSessionStore } from "../stores/session";
 import { useSubagentsStore } from "../stores/subagents";
-import { useTabsStore } from "../stores/tabs";
+import { focusSessionTab, useTabsStore } from "../stores/tabs";
 import { toast, toastError } from "../stores/toast";
 import { useTodoStore } from "../stores/todo";
 import { useToolsStore } from "../stores/tools";
@@ -118,7 +118,7 @@ export async function routeToSessionOwner(
 	const tabsStore = useTabsStore.getState();
 	if (owner.hosted) return (await tabsStore.openTab({ sessionPath, ...(kind ? { kind } : {}) })) !== null;
 	if (tabsStore.tabs.some(tab => tab.id === owner.tabId)) {
-		await tabsStore.switchTab(owner.tabId);
+		await focusSessionTab(owner.tabId);
 		return true;
 	}
 	return window.omp.sessions.openInNewWindow({ sessionPath });
@@ -300,7 +300,10 @@ async function switchSession(session: SessionInfo, model?: SessionModelOverride)
  */
 export function requestSessionSwitch(session: SessionInfo): void {
 	const { isStreaming, isCompacting, sessionId } = useSessionStore.getState();
-	if (session.id === sessionId) return;
+	if (session.id === sessionId) {
+		useUiStore.getState().closeDestination();
+		return;
+	}
 	if ((isStreaming || isCompacting) && !opensInOwnTab(session)) {
 		useUiStore.getState().requestSessionSwitch(session);
 		return;

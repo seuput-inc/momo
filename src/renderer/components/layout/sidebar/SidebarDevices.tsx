@@ -29,6 +29,7 @@ import { useStore } from "zustand";
 import { reviewUnmerged } from "../../../../shared/agent-control";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
+import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { unsavedSessionKey } from "../../../../shared/session-summary";
 import type { SidebarLayoutChange } from "../../../../shared/sidebar-projects";
 import {
@@ -673,8 +674,10 @@ function DeviceSessions({
 								: hostSummaries.get(unsavedSessionKey(session.liveTabId))),
 						session,
 					),
-				current: session => tabOfRow(deviceTabs, session)?.id === activeTabId,
+				current: session =>
+					tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform))?.id === activeTabId,
 				now: minute,
+				pathOptions: sessionPathOptionsForPlatform(host.platform),
 			},
 			remoteTabs,
 		);
@@ -695,6 +698,7 @@ function DeviceSessions({
 		hideSleeping,
 		activeTabId,
 		minute,
+		host.platform,
 	]);
 	// What each of the host's sessions works in (picture, branch), asked of the host, as this computer's rows ask it.
 	const sessionTargets = useSessionTargets();
@@ -814,7 +818,8 @@ function DeviceSessions({
 		[reviewByTab],
 	);
 
-	const tabFor = (session: DeviceSession): SessionTab | undefined => tabOfRow(deviceTabs, session);
+	const tabFor = (session: DeviceSession): SessionTab | undefined =>
+		tabOfRow(deviceTabs, session, sessionPathOptionsForPlatform(host.platform));
 
 	const openSession = (session: DeviceSession) => {
 		const owner = tabFor(session);

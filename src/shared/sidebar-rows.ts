@@ -8,6 +8,13 @@
 import { agentMessageSender } from "./agent-control";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import {
+	findSessionTab,
+	isWindowsDrivePath,
+	normalizeSessionPathKey,
+	type SessionPathMatchOptions,
+	sameSessionPath,
+} from "./session-path-match";
 import type { SessionSort } from "./sidebar-prefs";
 import type { SidebarProject } from "./sidebar-projects";
 import { isWslSessionRef } from "./wsl-session-ref";
@@ -118,6 +125,8 @@ export interface SidebarFacts {
 	current?: (session: RowSession) => boolean;
 	/** The clock the sleep rule reads, in ms; without it nothing sleeps. */
 	now?: number;
+	/** Host-platform session-path matching options (e.g. `{ windows: true }` for a paired Windows host). */
+	pathOptions?: SessionPathMatchOptions;
 }
 
 export interface RowGroup {
@@ -229,20 +238,23 @@ export interface FamilySession {
 	liveTabId?: string;
 }
 
+export { findSessionTab, isWindowsDrivePath, normalizeSessionPathKey, type SessionPathMatchOptions, sameSessionPath };
+
 /**
  * The tab a row's session is open in, for every list (this computer's rows, a paired computer's section, the opener
  * rule): the tab a live row is, else the tab on the session's file (main reports it with every get_state), else the tab
  * on its id (stock sends the id only with a rare session_info_update). The file outranks the id: a tab whose id is late
  * never takes another tab's row.
  */
-export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string }>(
+export function tabOfRow<T extends { id: string; sessionPath?: string; sessionId?: string; ghost?: boolean }>(
 	tabs: readonly T[],
 	session: { path: string; id: string; liveTabId?: string },
+	options?: SessionPathMatchOptions,
 ): T | undefined {
 	return (
-		(session.liveTabId ? tabs.find(tab => tab.id === session.liveTabId) : undefined) ??
-		tabs.find(tab => tab.sessionPath !== undefined && tab.sessionPath === session.path) ??
-		tabs.find(tab => tab.sessionId !== undefined && tab.sessionId === session.id)
+		(session.liveTabId ? tabs.find(tab => !tab.ghost && tab.id === session.liveTabId) : undefined) ??
+		tabs.find(tab => !tab.ghost && sameSessionPath(tab.sessionPath, session.path, options)) ??
+		tabs.find(tab => !tab.ghost && tab.sessionId !== undefined && tab.sessionId === session.id)
 	);
 }
 
@@ -262,20 +274,42 @@ export function openerOfSessions(
 	recordedOpeners: ReadonlyMap<string, string> = new Map(),
 	/** The parent the person gave a session over every rule here (Orca's parent picker); `""` = none at all. */
 	chosenParents: ReadonlyMap<string, string> = new Map(),
+	options?: SessionPathMatchOptions,
 ): Map<string, string> {
 	const sessionOf = new Map<string, FamilySession>();
 	for (const session of sessions) {
-		const tab = tabOfRow(tabs, session);
+		const tab = tabOfRow(tabs, session, options);
 		if (tab && !sessionOf.has(tab.id)) sessionOf.set(tab.id, session);
 	}
 	const known = new Set(sessions.map(session => session.path));
+	let byKey: Map<string, string> | undefined;
+	const resolveKnown = (target: string | undefined): string | undefined => {
+		if (!target) return undefined;
+		if (known.has(target)) return target;
+		if (!byKey) {
+			byKey = new Map();
+			for (const session of sessions) {
+				const key = normalizeSessionPathKey(session.path, options);
+				if (!byKey.has(key)) byKey.set(key, session.path);
+			}
+		}
+		return byKey.get(normalizeSessionPathKey(target, options));
+	};
 	const direct = new Map<string, string>();
+	const chosen = new Set<string>();
 	const explicit = new Set<string>();
-	for (const [child, parent] of chosenParents)
-		if (known.has(child) && parent !== child && known.has(parent)) direct.set(child, parent);
+	for (const [rawChild, rawParent] of chosenParents) {
+		const child = resolveKnown(rawChild);
+		if (!child) continue;
+		chosen.add(child);
+		direct.delete(child);
+		if (!rawParent) continue;
+		const parent = resolveKnown(rawParent);
+		if (parent && parent !== child) direct.set(child, parent);
+	}
 	for (const tab of tabs) {
 		const child = sessionOf.get(tab.id);
-		if (!child || chosenParents.has(child.path)) continue;
+		if (!child || chosen.has(child.path)) continue;
 		if (tab.openedBy || tab.openedBySession) explicit.add(child.path);
 		if (tab.openedByDevice && tab.openedByDevice !== tab.device) {
 			explicit.add(child.path);
@@ -283,15 +317,17 @@ export function openerOfSessions(
 		}
 		const opener =
 			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
-			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+			(tab.openedBySession
+				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession, options))
+				: undefined);
 		const parent = opener && opener.id !== tab.id ? sessionOf.get(opener.id)?.path : undefined;
-		const path = parent ?? (tab.openedBySession && known.has(tab.openedBySession) ? tab.openedBySession : undefined);
+		const path = parent ?? resolveKnown(tab.openedBySession);
 		if (path && path !== child.path) direct.set(child.path, path);
 	}
 	for (const session of sessions) {
-		if (direct.has(session.path) || chosenParents.has(session.path) || explicit.has(session.path)) continue;
-		const opener = recordedOpeners.get(session.path);
-		if (opener && opener !== session.path && known.has(opener)) direct.set(session.path, opener);
+		if (direct.has(session.path) || chosen.has(session.path) || explicit.has(session.path)) continue;
+		const opener = resolveKnown(recordedOpeners.get(session.path));
+		if (opener && opener !== session.path) direct.set(session.path, opener);
 	}
 	const roots = new Map<string, string>();
 	for (const child of direct.keys()) {
@@ -316,15 +352,23 @@ export function openerOfSessions(
 export function remoteOpenedChildren(
 	tabs: readonly (FamilyTab & { device?: string })[],
 	rows: Pick<SidebarRows, "sessions" | "rootOf">,
+	options?: SessionPathMatchOptions,
 ): Map<string, string> {
 	const local = new Set(rows.sessions.map(session => session.path));
-	const rootOf = (path: string): string | undefined => (local.has(path) ? (rows.rootOf.get(path) ?? path) : undefined);
+	const rootOf = (path: string): string | undefined => {
+		const resolved = local.has(path)
+			? path
+			: rows.sessions.find(session => sameSessionPath(session.path, path, options))?.path;
+		return resolved ? (rows.rootOf.get(resolved) ?? resolved) : undefined;
+	};
 	const children = new Map<string, string>();
 	for (const tab of tabs) {
 		if (tab.device === undefined || tab.openedByDevice) continue;
 		const opener =
 			(tab.openedBy ? tabs.find(entry => entry.id === tab.openedBy) : undefined) ??
-			(tab.openedBySession ? tabs.find(entry => entry.sessionPath === tab.openedBySession) : undefined);
+			(tab.openedBySession
+				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession, options))
+				: undefined);
 		const path = opener
 			? opener.device === undefined && opener.sessionPath && (rootOf(opener.sessionPath) ?? opener.sessionPath)
 			: tab.openedBySession && rootOf(tab.openedBySession);
@@ -343,7 +387,7 @@ export function familyRows(
 	remoteTabs: readonly (FamilyTab & { device?: string })[],
 ): { rows: SidebarRows; remote: Map<string, string> } {
 	const rows = sidebarRows(facts);
-	return { rows, remote: remoteOpenedChildren(remoteTabs, rows) };
+	return { rows, remote: remoteOpenedChildren(remoteTabs, rows, facts.pathOptions) };
 }
 
 /** Stock's own `created` (the session header's timestamp): fixed for a session's life, unlike `modified`. */
@@ -460,6 +504,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		code,
 		recorded,
 		new Map(Object.entries(facts.order.sessionParents ?? {})),
+		facts.pathOptions,
 	);
 	for (const path of runParent.keys()) rootOf.delete(path);
 	for (const path of facts.botChatFolders?.keys() ?? []) rootOf.delete(path);

@@ -97,6 +97,42 @@ describe("boardCards", () => {
 			["tab:new", "PC-B", "working"],
 		]);
 	});
+
+	it("never attaches a ghost placeholder tab to a card so clicking it opens the session", () => {
+		const [card] = boardCards(
+			[{ sessions: [info("ghosted", "2026-11-26T10:00:00Z")], summaries: [] }],
+			[tab("ghosted", { ghost: true })],
+		);
+		expect(card?.sessionPath).toBe("/s/ghosted.jsonl");
+		expect(card?.tab).toBeUndefined();
+	});
+
+	it("matches Windows-host UNC tabs from a macOS viewer using the host's platform while keeping POSIX // distinct", () => {
+		const cards = boardCards(
+			[
+				{
+					device: "win-box",
+					name: "WinPC",
+					platform: "win32",
+					sessions: [info("w", "2026-11-26T10:00:00Z", { path: "//srv/Share/s.jsonl" })],
+					summaries: [],
+				},
+				{
+					device: "mac-box",
+					name: "MacMini",
+					platform: "darwin",
+					sessions: [info("m", "2026-11-26T09:00:00Z", { path: "//srv/Share/s.jsonl" })],
+					summaries: [],
+				},
+			],
+			[
+				tab("win-unc", { device: "win-box", sessionPath: "\\\\SRV\\share\\s.jsonl" }),
+				tab("mac-unc", { device: "mac-box", sessionPath: "\\\\SRV\\share\\s.jsonl" }),
+			],
+		);
+		expect(cards.find(card => card.device === "win-box")?.tab?.id).toBe("tab-win-unc");
+		expect(cards.find(card => card.device === "mac-box")?.tab).toBeUndefined();
+	});
 });
 
 describe("matchesBoard", () => {

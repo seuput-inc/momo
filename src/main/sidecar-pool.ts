@@ -671,9 +671,22 @@ export class SidecarPool {
 			}
 			case "send": {
 				const channel = IPC_EVENTS[item.channel as keyof typeof IPC_EVENTS];
+				let data = item.data;
+				if (channel === IPC_EVENTS.TAB_STATUS && data && typeof data === "object" && "tabId" in data) {
+					data = this.#withBotChatId(data as { tabId: string });
+				} else if (
+					channel === IPC_EVENTS.TAB_LIST_CHANGED &&
+					data &&
+					typeof data === "object" &&
+					"tabs" in data &&
+					Array.isArray((data as { tabs: unknown }).tabs)
+				) {
+					const payload = data as { tabs: IpcTabInfo[] };
+					data = { ...payload, tabs: payload.tabs.map(info => this.#withBotChatId(info)) };
+				}
 				for (const id of item.wins as number[]) {
 					const win = this.#windows.get(id);
-					if (win) forwardToWindow(win, channel, item.data);
+					if (win) forwardToWindow(win, channel, data);
 				}
 				return;
 			}
@@ -2034,9 +2047,16 @@ export class SidecarPool {
 		}
 	}
 
+	#withBotChatId<T extends { tabId: string }>(info: T): T {
+		const botChatId = this.#handles.get(info.tabId)?.botChat?.botChatId;
+		return botChatId ? { ...info, botChatId } : info;
+	}
+
 	/** The window's tabs in acquisition order (GET_TABS boot reconciliation). */
 	tabsForWindow(win: ClientWindow): IpcTabInfo[] {
-		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) });
+		return this.#call<IpcTabInfo[]>("tabsForWindow", { win: this.#windowId(win) }).map(info =>
+			this.#withBotChatId(info),
+		);
 	}
 
 	/**
