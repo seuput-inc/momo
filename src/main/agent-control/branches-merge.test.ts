@@ -170,14 +170,15 @@ describe("removeSafeWorktree", () => {
 		expect(gitSync(repo, "branch", "--list", wt.branch)).toBe("");
 	});
 
-	it("keeps a branch that moved after its landing was judged, and the commit it moved to", async () => {
+	it("keeps a branch that moved after its landing was judged, the commit it moved to and its worktree", async () => {
 		const wt = await agentWorktree("moved");
 		await commitIn(wt.path, "a.ts", "a\n");
 		await mergeBranch(wt, "Worker");
 		const tip = gitSync(repo, "rev-parse", wt.branch).trim();
 		const moved = gitSync(repo, "commit-tree", `${tip}^{tree}`, "-p", tip, "-m", "moved").trim();
 		// The worktree's `git status` (the judgement's clean check) runs this hook once: the branch moves to a commit of
-		// the same tree right after its tip was read, so the worktree stays clean and goes while the branch must stay.
+		// the same tree right after its tip was read. The worktree is no longer on the tip that was judged, so it stays
+		// with its branch (re-review B5: only the very worktree judged goes).
 		const slash = (file: string) => file.replaceAll("\\", "/");
 		const mark = path.join(root, "moved.mark");
 		const hook = path.join(root, "fsmonitor-hook");
@@ -187,9 +188,9 @@ describe("removeSafeWorktree", () => {
 			{ mode: 0o755 },
 		);
 		gitSync(repo, "config", "core.fsmonitor", slash(hook));
-		expect(await removeSafeWorktree(wt)).toEqual({ removal: "branch-kept" });
+		expect(await removeSafeWorktree(wt)).toBeNull();
 		expect(existsSync(mark)).toBe(true);
-		await expect(fs.stat(wt.path)).rejects.toThrow();
+		await fs.stat(wt.path);
 		expect(gitSync(repo, "rev-parse", wt.branch).trim()).toBe(moved);
 	});
 

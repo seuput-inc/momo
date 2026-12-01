@@ -45,7 +45,7 @@ describe("removeOrphanWorktree", () => {
 	);
 
 	it(
-		"keeps the local branch when disk care's sweep asks, and still deletes its copy on origin once it landed there",
+		"keeps the local branch and its copy on origin when the caller asks to keep the branch (re-review B5)",
 		async () => {
 			const remote = path.join(root, "remote.git");
 			gitSync(root, "init", "-q", "--bare", "-b", "main", remote);
@@ -54,12 +54,9 @@ describe("removeOrphanWorktree", () => {
 			const dir = await fs.realpath(addWorktree("pushed"));
 			await commitIn(dir, "pushed.ts", "x\n");
 			gitSync(dir, "push", "-q", "origin", "omp/gui/pushed", "HEAD:main");
-			expect(await removeOrphanWorktree(repo, dir, deps, { keepBranch: true })).toEqual({
-				removal: "branch-kept",
-				remote: { outcome: "deleted", message: expect.stringContaining("omp/gui/pushed") },
-			});
+			expect(await removeOrphanWorktree(repo, dir, deps, { keepBranch: true })).toEqual({ removal: "branch-kept" });
 			expect(gitSync(repo, "branch", "--list", "omp/gui/pushed")).toContain("omp/gui/pushed");
-			expect(gitSync(remote, "for-each-ref", "refs/heads/omp/gui/pushed")).toBe("");
+			expect(gitSync(remote, "for-each-ref", "refs/heads/omp/gui/pushed")).toContain("omp/gui/pushed");
 		},
 		SLOW,
 	);

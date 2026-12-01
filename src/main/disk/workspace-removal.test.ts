@@ -194,6 +194,7 @@ describe("Delete workspace by hand", () => {
 							path: fast.path,
 							approved: first.needsApproval ?? [],
 							approvedWork: first.work,
+							...(first.identity ? { approvedIdentity: first.identity } : {}),
 						})
 					: first;
 			expect(done.kind, JSON.stringify(done)).toBe("removed");
@@ -228,19 +229,20 @@ describe("Delete workspace by hand", () => {
 			expect(branches()).toContain(saved.branch);
 
 			const hooked = await worktree("hooked");
-			const refused = await service([hooked], {}, "its .momo/worktree-archive failed (exit 1)").act({
-				kind: "remove",
-				path: hooked.path,
-				approved: ["process-unknown"],
-				approvedWork: {
-					dirty: [],
-					ignored: [],
-					ignoredComplete: true,
-					commits: [],
-					submodules: false,
-					locked: false,
-				},
-			});
+			const hookedService = service([hooked], {}, "its .momo/worktree-archive failed (exit 1)");
+			// Where programs in it cannot be told (Windows), the second confirm approves that first; either way the hook
+			// keeps it.
+			const asked = await hookedService.act({ kind: "remove", path: hooked.path });
+			const refused =
+				asked.kind === "kept" && asked.work
+					? await hookedService.act({
+							kind: "remove",
+							path: hooked.path,
+							approved: asked.needsApproval ?? [],
+							approvedWork: asked.work,
+							...(asked.identity ? { approvedIdentity: asked.identity } : {}),
+						})
+					: asked;
 			kept(refused, "archive-hook");
 			expect(await exists(hooked.path)).toBe(true);
 		},

@@ -1480,18 +1480,16 @@ mod tests {
                 tree.to_str().unwrap(),
             ],
         );
+        let expect = crate::disk::removal::identity(&git(), tree.to_str().unwrap())
+            .await
+            .unwrap();
         let mut holder = std::process::Command::new("cmd")
             .args(["/c", "ping -n 3 127.0.0.1 >NUL"])
             .current_dir(&tree)
             .spawn()
             .unwrap();
-        let removed = remove(
-            &git(),
-            primary.to_str().unwrap(),
-            tree.to_str().unwrap(),
-            60_000,
-        )
-        .await;
+        let path = expect.path.clone();
+        let removed = remove(&git(), primary.to_str().unwrap(), &path, expect, None).await;
         let _ = holder.wait();
         let listed = sh(&primary, &["worktree", "list", "--porcelain"]);
         assert!(
