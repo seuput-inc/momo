@@ -2687,6 +2687,11 @@ sleep 10"#;
             .await
             .unwrap();
         let seen = until_finished(&mut events).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
+            "",
+            "the message reached agy before its policy was confirmed"
+        );
         assert!(
             started.elapsed() < std::time::Duration::from_secs(8),
             "agy was not stopped"
@@ -2705,11 +2710,6 @@ sleep 10"#;
                         && message.contains("did not send your message")
             )),
             "{seen:?}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
-            "",
-            "the message reached agy before its policy was confirmed"
         );
         assert!(matches!(
             seen.last(),
@@ -2734,6 +2734,11 @@ exit 1"#;
             .await
             .unwrap();
         let seen = until_finished(&mut events).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
+            "",
+            "the message reached agy before its policy was confirmed"
+        );
         assert!(
             seen.iter().any(|e| matches!(
                 e,
@@ -2751,10 +2756,6 @@ exit 1"#;
                 ..
             })
         ));
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("stdin.log")).unwrap_or_default(),
-            ""
-        );
     }
 
     #[cfg(unix)]
