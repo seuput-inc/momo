@@ -1,26 +1,44 @@
 /**
  * What the all-sessions page reads: this computer's session list and every online paired computer's, with each
  * computer's summaries (`stores/hosted-sessions.ts`, the one source of what a session is doing). The lists are the
- * sidebar's own feeds (`stores/session-list.ts`): held while the page shows, read once per change.
+ * sidebar's own feeds (`stores/session-list.ts`): held while the page shows, read once per change. Each computer's
+ * active local profile scopes both, as its sidebar does: a project another profile owns stays off the board, though a
+ * tab there is still open and its summary still live.
  */
 import { useEffect, useMemo, useState } from "react";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { profileScopedSessions } from "../../../shared/sidebar-projects";
+import type { SessionSummary } from "../../../shared/session-summary";
+import { inForeignProject, profileScopedSessions, type SidebarProjectsState } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { usePairedHosts } from "../../stores/remote";
 import { sessionListFeed } from "../../stores/session-list";
-import { useProjectList } from "../../stores/sidebar-projects";
+import { useProjectList, useSidebarProjects } from "../../stores/sidebar-projects";
 import type { BoardComputer } from "./board-cards";
 
 const NO_ROWS: readonly SessionInfo[] = [];
+const NO_SUMMARIES: readonly SessionSummary[] = [];
+
+/** A computer's sessions and summaries as its active local profile shows them (the same arrays when it hides none). */
+function profileScoped(
+	list: Pick<SidebarProjectsState, "foreign" | "worktrees"> | undefined,
+	sessions: readonly SessionInfo[],
+	summaries: readonly SessionSummary[],
+): Pick<BoardComputer, "sessions" | "summaries"> {
+	if (!list?.foreign || list.foreign.length === 0) return { sessions, summaries };
+	return {
+		sessions: profileScopedSessions([...sessions], list),
+		summaries: summaries.filter(summary => !inForeignProject(list, summary.cwd)),
+	};
+}
 
 export function useBoardComputers(): BoardComputer[] {
 	const hosts = usePairedHosts();
 	const { sessions: listed } = useSessionList("global");
 	// This computer's active local profile: another profile's projects stay off the board, as off the sidebar.
 	const projectList = useProjectList();
-	const local = useMemo(() => profileScopedSessions(listed, projectList), [listed, projectList]);
+	// Each paired host's list names what its own active profile hides (read over the link, as its sidebar section does).
+	const lists = useSidebarProjects(state => state.lists);
 	const summaries = useHostedSessionsStore(state => state.summaries);
 	const online = useMemo(
 		() =>
@@ -30,6 +48,9 @@ export function useBoardComputers(): BoardComputer[] {
 				.join("\n"),
 		[hosts],
 	);
+	useEffect(() => {
+		for (const id of online ? online.split("\n") : []) useSidebarProjects.getState().load(id);
+	}, [online]);
 	const [hostLists, setHostLists] = useState<ReadonlyMap<string, readonly SessionInfo[]>>(new Map());
 	useEffect(() => {
 		const feeds = (online ? online.split("\n") : []).map(id => ({ id, feed: sessionListFeed("global", id) }));
@@ -44,7 +65,7 @@ export function useBoardComputers(): BoardComputer[] {
 	}, [online]);
 	return useMemo(
 		() => [
-			{ sessions: local, summaries: summaries[LOCAL_SUMMARIES]?.sessions ?? [] },
+			profileScoped(projectList, listed, summaries[LOCAL_SUMMARIES]?.sessions ?? NO_SUMMARIES),
 			// A computer whose link is down shows nothing: its last summaries may be long over.
 			...hosts
 				.filter(host => host.state === "online")
@@ -52,10 +73,13 @@ export function useBoardComputers(): BoardComputer[] {
 					device: host.deviceId,
 					name: host.name,
 					...(host.platform ? { platform: host.platform } : {}),
-					sessions: hostLists.get(host.deviceId) ?? NO_ROWS,
-					summaries: summariesOf({ summaries }, host.deviceId),
+					...profileScoped(
+						lists[host.deviceId],
+						hostLists.get(host.deviceId) ?? NO_ROWS,
+						summariesOf({ summaries }, host.deviceId),
+					),
 				})),
 		],
-		[local, summaries, hosts, hostLists],
+		[listed, projectList, lists, summaries, hosts, hostLists],
 	);
 }

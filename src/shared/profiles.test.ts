@@ -6,6 +6,7 @@ import {
 	profileScopedProjects,
 	profileScopedSessions,
 	type SidebarProjectsState,
+	tabInForeignProject,
 } from "./sidebar-projects";
 
 const state: SidebarProjectsState = {
@@ -44,6 +45,31 @@ describe("local profiles in the sidebar list", () => {
 		expect(inForeignProject(state, "")).toBe(false);
 		const none = { foreign: [], worktrees: {} };
 		expect(profileScopedSessions(sessions, none)).toBe(sessions);
+	});
+
+	it("matches a Windows project by any spelling: either slash, drive case, a trailing separator", () => {
+		for (const cwd of ["c:\\work\\site\\docs", "C:/work/site", "c:/WORK/Site/", "C:\\work\\site\\"])
+			expect(inForeignProject(state, cwd), cwd).toBe(true);
+		expect(inForeignProject(state, "C:\\work\\sites")).toBe(false);
+		const spelled = { ...state, foreign: ["c:/WORK/site/"] };
+		expect(inForeignProject(spelled, "C:\\work\\site\\docs")).toBe(true);
+		expect(profileScopedProjects(spelled).projects.map(entry => entry.path)).toEqual(["/work/app", "/clients/app"]);
+		// A POSIX folder keeps its case.
+		expect(inForeignProject(state, "/Clients/app")).toBe(false);
+		expect(inForeignProject(state, "/clients/app/")).toBe(true);
+	});
+
+	it("hides an open tab of another profile's project by its folder or the checkout its worktree was cut from", () => {
+		expect(tabInForeignProject(state, { cwd: "/work/app" })).toBe(false);
+		expect(tabInForeignProject(state, { cwd: "/clients/app/src" })).toBe(true);
+		// A worktree being made that no list names yet: its binding names the main checkout.
+		expect(
+			tabInForeignProject(state, {
+				cwd: "/tmp/wt/fresh",
+				worktree: { path: "/tmp/wt/fresh", baseCwd: "C:/work/site" },
+			}),
+		).toBe(true);
+		expect(tabInForeignProject({ foreign: [], worktrees: {} }, { cwd: "/clients/app" })).toBe(false);
 	});
 
 	it("reads `foreign` back from a push and drops anything malformed", () => {

@@ -35,6 +35,7 @@ import {
 	profileScopedProjects,
 	profileScopedSessions,
 	type SidebarLayoutChange,
+	tabInForeignProject,
 } from "../../../../shared/sidebar-projects";
 import {
 	CHATS_ORDER_KEY,
@@ -623,14 +624,18 @@ function DeviceSessions({
 		const since = liveSince.current;
 		for (const id of since.keys()) if (!deviceTabs.some(tab => tab.id === id)) since.delete(id);
 		let stamp = Date.now();
-		const rowTabs = deviceTabs.map(tab => {
-			let seenAt = since.get(tab.id);
-			if (!seenAt) {
-				seenAt = new Date(stamp++).toISOString();
-				since.set(tab.id, seenAt);
-			}
-			return { ...tab, title: tab.title ?? tabChipLabel(tab, deviceTabs), seenAt };
-		});
+		// The host's active local profile's only, as its sessions: a tab here still open in a project another profile of
+		// the host owns makes no row of it.
+		const rowTabs = deviceTabs
+			.filter(tab => !tabInForeignProject(projectList, tab))
+			.map(tab => {
+				let seenAt = since.get(tab.id);
+				if (!seenAt) {
+					seenAt = new Date(stamp++).toISOString();
+					since.set(tab.id, seenAt);
+				}
+				return { ...tab, title: tab.title ?? tabChipLabel(tab, deviceTabs), seenAt };
+			});
 		return familyRows(
 			{
 				sessions,

@@ -43,7 +43,7 @@ import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
-import { isLocalWindowsProject, profileScopedSessions } from "../../../../shared/sidebar-projects";
+import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
 import {
 	CHATS_ORDER_KEY,
 	familyRows,
@@ -717,9 +717,19 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	// row made from one before the index lists its session keeps the time this sidebar first saw it (one shared "now"
 	// tied every live row, so they sorted by path, oldest first, and flipped once the index listed them).
 	const liveSince = useRef(new Map<string, string>());
+	// The active local profile's only, as its sessions: a tab or a live session still open in a project another profile
+	// owns (moved there, or a profile switch) makes no row of it.
+	const profileTabs = useMemo(
+		() => localTabs.filter(tab => !tabInForeignProject(projectList, tab)),
+		[localTabs, projectList],
+	);
+	const profileHosted = useMemo(
+		() => hostedSessions.filter(hosted => !tabInForeignProject(projectList, hosted)),
+		[hostedSessions, projectList],
+	);
 	const rowTabs = useMemo<RowTab[]>(() => {
 		const since = liveSince.current;
-		const ids = [...localTabs.map(tab => tab.id), ...hostedSessions.map(hosted => `hosted:${hosted.sessionPath}`)];
+		const ids = [...profileTabs.map(tab => tab.id), ...profileHosted.map(hosted => `hosted:${hosted.sessionPath}`)];
 		for (const id of since.keys()) if (!ids.includes(id)) since.delete(id);
 		let stamp = Date.now();
 		const seenAt = (id: string) => {
@@ -731,7 +741,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			return seen;
 		};
 		return [
-			...localTabs.map(tab => ({
+			...profileTabs.map(tab => ({
 				id: tab.id,
 				sessionPath: tab.sessionPath,
 				sessionId: tab.sessionId,
@@ -748,7 +758,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				openedByDevice: tab.openedByDevice,
 				seenAt: seenAt(tab.id),
 			})),
-			...hostedSessions.map(hosted => ({
+			...profileHosted.map(hosted => ({
 				id: `hosted:${hosted.sessionPath}`,
 				sessionPath: hosted.sessionPath,
 				sessionId: hosted.sessionId,
@@ -759,7 +769,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 				seenAt: seenAt(`hosted:${hosted.sessionPath}`),
 			})),
 		];
-	}, [localTabs, hostedSessions]);
+	}, [profileTabs, profileHosted]);
 	// What a tab of another window holds, idle or not: this window sees none of those tabs, as a paired device's list of
 	// this computer (`heldOnHost`) sees none, and the host's own rule keeps such a session a row there too.
 	const heldByWindows = useHostedSessionsStore(s => s.held);

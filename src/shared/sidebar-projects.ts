@@ -11,6 +11,7 @@
  */
 
 import { type AutopilotRun, isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import { normalizeSessionPathKey } from "./session-path-match";
 import { readSidebarPrefs, type SidebarChange, type SidebarEntryField, type SidebarPrefs } from "./sidebar-prefs";
 
 export const SIDEBAR_PROJECTS_COMMAND = "sidebar-projects:command";
@@ -204,12 +205,22 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 	};
 }
 
-/** Whether `folder` is `root` or lies inside it, by either separator. */
+/**
+ * Whether two spellings name the same project folder, as the core's `profiles::key_for` compares them: a Windows folder
+ * ignores case and either slash, and no folder counts a trailing separator.
+ */
+export function sameProjectPath(a: string, b: string): boolean {
+	return a === b || normalizeSessionPathKey(a) === normalizeSessionPathKey(b);
+}
+
+/** Whether `folder` is `root` or lies inside it, by any spelling of either. */
 function within(folder: string, root: string): boolean {
 	if (folder === root) return true;
-	const slashed = (path: string) => path.replaceAll("\\", "/");
-	const base = slashed(root);
-	return slashed(folder).startsWith(base.endsWith("/") ? base : `${base}/`);
+	const inside = normalizeSessionPathKey(folder);
+	const base = normalizeSessionPathKey(root);
+	if (inside === base) return true;
+	const separator = base.includes("\\") ? "\\" : "/";
+	return inside.startsWith(base.endsWith(separator) ? base : `${base}${separator}`);
 }
 
 /** Whether a session folder belongs to a project another local profile owns (its own folder, a subfolder, a worktree). */
@@ -220,11 +231,24 @@ export function inForeignProject(state: Pick<SidebarProjectsState, "foreign" | "
 	return foreign.some(root => within(folder, root));
 }
 
+/**
+ * Whether an open tab (or a live summary) works in a project another local profile owns: by its folder, or, for a
+ * worktree no list names yet, by the checkout its binding says it was cut from.
+ */
+export function tabInForeignProject(
+	state: Pick<SidebarProjectsState, "foreign" | "worktrees">,
+	tab: { cwd?: string; worktree?: { path?: string; baseCwd?: string } },
+): boolean {
+	return [tab.cwd, tab.worktree?.path, tab.worktree?.baseCwd].some(
+		folder => folder !== undefined && inForeignProject(state, folder),
+	);
+}
+
 /** The list the active profile shows: another profile's projects left out (the same object when there are none). */
 export function profileScopedProjects(state: SidebarProjectsState): SidebarProjectsState {
-	const foreign = new Set(state.foreign ?? []);
+	const foreign = new Set((state.foreign ?? []).map(path => normalizeSessionPathKey(path)));
 	if (foreign.size === 0) return state;
-	return { ...state, projects: state.projects.filter(entry => !foreign.has(entry.path)) };
+	return { ...state, projects: state.projects.filter(entry => !foreign.has(normalizeSessionPathKey(entry.path))) };
 }
 
 /** The sessions the active profile shows (the same array when no project is another profile's). */

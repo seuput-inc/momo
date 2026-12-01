@@ -3858,6 +3858,56 @@ describe("Sidebar families: the sessions an agent opened", () => {
 	});
 });
 
+describe("Sidebar across local profiles", () => {
+	it("hides an open tab and a live session of another profile's project, by its folder or its worktree's checkout", async () => {
+		const omp = installMockOmp(LIST);
+		omp.sidebarProjects.lists.local = {
+			projects: [
+				{ path: "/work/alpha", addedAt: 1 },
+				{ path: "/work/beta", addedAt: 2 },
+			],
+			removed: [],
+			worktrees: {},
+			foreign: ["/work/beta"],
+		};
+		seedStores();
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				{
+					id: "t-beta",
+					cwd: "/work/beta/packages/ui",
+					sessionPath: "/work/beta/open.jsonl",
+					title: "Beta open tab",
+					status: "running",
+					kind: "agent",
+					unreadDone: false,
+				},
+				{
+					id: "t-beta-wt",
+					cwd: "/wt/gui-beta-fresh",
+					sessionPath: "/wt/gui-beta-fresh/made.jsonl",
+					title: "Beta worktree tab",
+					status: "running",
+					kind: "agent",
+					unreadDone: false,
+					worktree: { name: "fresh", branch: "momo/fresh", baseCwd: "/work/beta", path: "/wt/gui-beta-fresh" },
+				},
+			],
+		}));
+		setSummaries([summary("/work/beta/hosted.jsonl", { title: "Beta hosted", status: "running", openFor: "Mac" })]);
+		await mount(<Sidebar />);
+		await flush();
+
+		const text = container.textContent ?? "";
+		for (const hidden of ["Beta open tab", "Beta worktree tab", "Beta hosted", "Session /work/beta/three.jsonl"])
+			expect(text, hidden).not.toContain(hidden);
+		expect(container.querySelector('[data-workspace-group="/work/beta"]')).toBeNull();
+		expect(container.querySelector('[data-workspace-group="/wt/gui-beta-fresh"]')).toBeNull();
+		expect(container.querySelector('[data-workspace-group="/work/alpha"]')).not.toBeNull();
+	});
+});
+
 describe("Sidebar device sections", () => {
 	const REMOTE = [
 		session("/Users/kim/.omp/agent/sessions/app/one.jsonl", "/Users/kim/code/app", {
@@ -5816,6 +5866,62 @@ describe("Sidebar device sections", () => {
 		);
 		expect(section?.querySelector('[data-device-group="/Users/kim/code/empty"]')).toBeNull();
 		expect(omp.sidebarProjects.lists["dev-studio"]?.removed).toEqual(["/Users/kim/code/empty"]);
+	});
+
+	it("hides this computer's open tab on a host project another local profile of the host owns", async () => {
+		const omp = installWithRemote();
+		omp.sidebarProjects.lists["dev-studio"] = {
+			projects: [
+				{ path: "/Users/kim/code/app", addedAt: 1 },
+				{ path: "/Users/kim/code/web", addedAt: 2 },
+			],
+			removed: [],
+			worktrees: {},
+			foreign: ["/Users/kim/code/web"],
+			layout: emptyLayout,
+		};
+		seedStores();
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				{
+					id: "t-web",
+					device: "dev-studio",
+					cwd: "/Users/kim/code/web",
+					sessionPath: "/Users/kim/.omp/agent/sessions/web/open.jsonl",
+					title: "Web open tab",
+					status: "running",
+					kind: "agent",
+					unreadDone: false,
+				},
+				{
+					id: "t-web-wt",
+					device: "dev-studio",
+					cwd: "/Users/kim/.omp/wt/gui-web-fresh",
+					sessionPath: "/Users/kim/.omp/wt/gui-web-fresh/made.jsonl",
+					title: "Web worktree tab",
+					status: "running",
+					kind: "agent",
+					unreadDone: false,
+					worktree: {
+						name: "fresh",
+						branch: "momo/fresh",
+						baseCwd: "/Users/kim/code/web",
+						path: "/Users/kim/.omp/wt/gui-web-fresh",
+					},
+				},
+			],
+		}));
+		pairHost("online");
+		await mount(<Sidebar />);
+		await flush();
+
+		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
+		expect(section?.textContent).toContain("Remote fix");
+		expect(section?.textContent).not.toContain("Web open tab");
+		expect(section?.textContent).not.toContain("Web worktree tab");
+		expect(section?.querySelector('[data-device-group="/Users/kim/code/web"]')).toBeNull();
+		expect(section?.querySelector('[data-device-group="/Users/kim/.omp/wt/gui-web-fresh"]')).toBeNull();
 	});
 
 	it("a host project's Delete leaves the host's list with its sessions kept, or deletes them on the host when the box is ticked", async () => {

@@ -4,7 +4,8 @@
  * refuses one that no longer applies (the project moved in another window, the target already has that folder, a
  * session of it is working); a namesake in the target stays a separate project, and the toast says so.
  */
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { sameProjectPath } from "../../../../shared/sidebar-projects";
 import { useT } from "../../../lib/i18n";
 import { profileLabel, useProfiles, useProfilesState } from "../../../stores/profiles";
 import { toast, toastError } from "../../../stores/toast";
@@ -18,19 +19,36 @@ export function ProjectProfileDialog({ cwd, name, onClose }: { cwd: string; name
 		[t],
 	);
 	const state = useProfilesState(onLoadError);
+	// The profile that owned the project when this dialog opened, read fresh then (never a list kept from before): a
+	// move sends it as the source, so one another window made since (or a switch there) is the core's `profile_stale`,
+	// never a move from whichever profile is active at submit.
+	const [from, setFrom] = useState<string | null>(null);
+	useEffect(() => {
+		let open = true;
+		useProfiles
+			.getState()
+			.load()
+			.then(loaded => {
+				if (!open || !loaded) return;
+				const owner = loaded.profiles.find(profile => profile.projects.some(path => sameProjectPath(path, cwd)));
+				setFrom(current => current ?? owner?.id ?? loaded.active);
+			})
+			.catch(() => undefined);
+		return () => {
+			open = false;
+		};
+	}, [cwd]);
 	const [chosen, setChosen] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const defaultLabel = t("settings.profiles.default");
-	const others = state?.profiles.filter(profile => profile.id !== state.active) ?? [];
+	const others = from ? (state?.profiles.filter(profile => profile.id !== from) ?? []) : [];
 	const target = others.find(profile => profile.id === chosen) ?? null;
 
 	const move = async () => {
-		if (!state || !target) return;
+		if (!from || !target) return;
 		setBusy(true);
 		try {
-			const moved = await useProfiles
-				.getState()
-				.change({ action: "transfer", path: cwd, from: state.active, to: target.id });
+			const moved = await useProfiles.getState().change({ action: "transfer", path: cwd, from, to: target.id });
 			const profile = profileLabel(target, defaultLabel);
 			toast({ variant: "success", message: t("sidebar.profile.moved", { name, profile }) });
 			if ((moved.sameName ?? []).length > 0)
@@ -76,7 +94,7 @@ export function ProjectProfileDialog({ cwd, name, onClose }: { cwd: string; name
 				}}
 			>
 				<p className="text-sc-sm text-(--sc-text-secondary)" id={labelId}>
-					{state && others.length === 0 ? t("sidebar.profile.none") : t("sidebar.profile.moveDesc")}
+					{state && from && others.length === 0 ? t("sidebar.profile.none") : t("sidebar.profile.moveDesc")}
 				</p>
 				{others.length > 0 && (
 					<ChoiceList

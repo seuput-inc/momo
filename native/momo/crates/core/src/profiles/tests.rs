@@ -554,6 +554,101 @@ fn a_linked_profiles_root_is_refused() {
 }
 
 #[test]
+fn a_removed_project_is_released_so_its_emptied_profile_deletes_and_another_claims_it() {
+    let dir = temp();
+    let profiles = Profiles::new(dir.path());
+    let (_, work) = profiles.create("Work").unwrap();
+    profiles.switch(&work).unwrap();
+    profiles
+        .view(&[folder("app"), folder("site")], &no_worktrees())
+        .unwrap();
+
+    // The person removes `app` from `work`'s sidebar: `work` lets go of it (any spelling of the same folder).
+    let removed = if cfg!(windows) {
+        "c:/WORK/app/".to_string()
+    } else {
+        folder("app")
+    };
+    let released = profiles
+        .release(std::slice::from_ref(&removed), Release::Active)
+        .unwrap();
+    assert_eq!(released.released, vec![folder("app")]);
+    assert_eq!(paths_of(&released.state, &work), vec![folder("site")]);
+    // Releasing again (a second window's stale click) changes nothing.
+    let again = profiles.release(&[folder("app")], Release::Active).unwrap();
+    assert!(again.released.is_empty());
+    profiles
+        .release(&[folder("site")], Release::Active)
+        .unwrap();
+
+    // The emptied profile shows no project and deletes cleanly.
+    profiles.switch(DEFAULT_ID).unwrap();
+    assert!(paths_of(&profiles.state().unwrap(), &work).is_empty());
+    profiles.delete(&work, Some(&work)).unwrap();
+
+    // Re-added under another profile, the folder is that profile's, never hidden as someone else's.
+    let view = profiles.view(&[folder("app")], &no_worktrees()).unwrap();
+    assert!(view.foreign.is_empty());
+    assert_eq!(
+        paths_of(&profiles.state().unwrap(), DEFAULT_ID),
+        vec![folder("app")]
+    );
+}
+
+#[test]
+fn a_removal_never_releases_another_profiles_project() {
+    let dir = temp();
+    let profiles = Profiles::new(dir.path());
+    profiles
+        .view(&[folder("app"), folder("site")], &no_worktrees())
+        .unwrap();
+    let (_, work) = profiles.create("Work").unwrap();
+    profiles
+        .transfer(&folder("app"), DEFAULT_ID, &work, &[])
+        .unwrap();
+    let before_default = fs::read_to_string(projects_file(dir.path(), DEFAULT_ID)).unwrap();
+    let before_work = fs::read_to_string(projects_file(dir.path(), &work)).unwrap();
+
+    // A stale window of `default` removes `app`, which `work` owns now (with one of its own in the same call):
+    // refused whole, neither file changes.
+    for paths in [vec![folder("app")], vec![folder("site"), folder("app")]] {
+        let fault = profiles.release(&paths, Release::Active).unwrap_err();
+        assert_eq!(fault.code, "profile_project_foreign");
+        assert!(fault.message.starts_with("[profile_project_foreign] "));
+    }
+    assert_eq!(
+        fs::read_to_string(projects_file(dir.path(), DEFAULT_ID)).unwrap(),
+        before_default
+    );
+    assert_eq!(
+        fs::read_to_string(projects_file(dir.path(), &work)).unwrap(),
+        before_work
+    );
+}
+
+#[test]
+fn a_project_whose_last_session_ended_is_released_by_its_owner() {
+    let dir = temp();
+    let profiles = Profiles::new(dir.path());
+    profiles
+        .view(&[folder("app"), folder("site")], &no_worktrees())
+        .unwrap();
+    let (_, work) = profiles.create("Work").unwrap();
+    profiles
+        .transfer(&folder("site"), DEFAULT_ID, &work, &[])
+        .unwrap();
+
+    // Both left this computer's list with their last session: whichever profile owns each lets go.
+    let released = profiles
+        .release(&[folder("app"), folder("site")], Release::Ended)
+        .unwrap();
+    assert_eq!(released.released, vec![folder("app"), folder("site")]);
+    assert!(paths_of(&released.state, DEFAULT_ID).is_empty());
+    assert!(paths_of(&released.state, &work).is_empty());
+    profiles.delete(&work, Some(&work)).unwrap();
+}
+
+#[test]
 fn folder_keys_follow_each_os() {
     assert_eq!(key_for("C:\\Work\\App\\", true), "c:/work/app");
     assert_eq!(key_for("c:/work/app", true), "c:/work/app");
@@ -622,5 +717,12 @@ mod ipc_boundary {
             }
         );
         assert!(serde_json::from_value::<Request>(serde_json::json!({"action": "wipe"})).is_err());
+        // Releasing ownership is main's own step (`profiles.release`), never a page's request.
+        assert!(
+            serde_json::from_value::<Request>(
+                serde_json::json!({"action": "release", "paths": ["/a"]})
+            )
+            .is_err()
+        );
     }
 }

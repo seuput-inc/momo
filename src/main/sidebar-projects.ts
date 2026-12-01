@@ -10,7 +10,9 @@
  *
  * Local profiles (`src/shared/profiles.ts`) split the list: the core says which listed projects another profile owns
  * (`profileView`), and the state names them in `foreign`, so every window hides them with their sessions. The stored
- * list stays whole, so a profile switch shows them again without reading anything back.
+ * list stays whole, so a profile switch shows them again without reading anything back. Only the active profile's
+ * projects are added or removed here (another profile's is refused as `profile_project_foreign`, by any spelling of its
+ * folder), and a project that leaves the list lets go of its profile (`profileRelease`).
  */
 
 import * as path from "node:path";
@@ -32,6 +34,7 @@ import {
 	type SidebarProject,
 	type SidebarProjectsRequest,
 	type SidebarProjectsState,
+	sameProjectPath,
 } from "../shared/sidebar-projects";
 import { directoryExists } from "./canonical-cwd";
 import { core } from "./core/process";
@@ -87,6 +90,12 @@ export interface SidebarProjectsDeps {
 	 * stays.
 	 */
 	profileView?: (paths: string[], worktrees: Record<string, string>) => Promise<{ foreign: string[] } | null>;
+	/**
+	 * A project leaving the list lets go of its profile (the core's `profiles.release`), so an emptied profile can be
+	 * deleted and another profile can list the folder: `active` when the person removed it (refused with
+	 * `profile_project_foreign` for another profile's), `ended` when its last session ended (whoever owns it).
+	 */
+	profileRelease?: (paths: string[], scope: "active" | "ended") => Promise<void>;
 	now?: () => number;
 }
 
@@ -200,7 +209,7 @@ export class SidebarProjects {
 
 	async command(request: SidebarProjectsRequest): Promise<SidebarProjectsState> {
 		if (request.action === "add") await this.add(request.path);
-		else if (request.action === "remove") this.remove(request.path);
+		else if (request.action === "remove") await this.remove(request.path);
 		else if (request.action === "layout") {
 			const layout = this.#deps.layout;
 			if (!layout) throw new Error("Sidebar layout is unavailable");
@@ -222,8 +231,12 @@ export class SidebarProjects {
 		if (!path || path === this.#deps.defaultWorkspace()) return;
 		const project = (await this.#projectOf(path)) ?? path;
 		if (project === this.#deps.defaultWorkspace()) return;
-		// Another local profile's project stays that profile's: adding it here would show nothing.
-		if (this.#foreign.includes(project))
+		// Another local profile's project stays that profile's: adding it here would show nothing. The core is asked too
+		// (its view gives a folder nobody owns to the active profile): one this list no longer names may still be
+		// another profile's.
+		this.#refuseForeign(project);
+		const view = await this.#deps.profileView?.([project], {}).catch(() => null);
+		if (view?.foreign.some(foreign => sameProjectPath(foreign, project)))
 			throw codedError("profile_project_foreign", `${project} belongs to another profile`);
 		const entry = this.#state.projects.find(listed => listed.path === project);
 		if (entry && !entry.by && !this.#state.removed.includes(project)) return;
@@ -237,13 +250,25 @@ export class SidebarProjects {
 		});
 	}
 
-	/** "Remove from sidebar": no file and no session is touched. */
-	remove(path: string): void {
+	/**
+	 * "Remove from sidebar": no file and no session is touched. Only the active profile's project: a window or a paired
+	 * device still showing one that moved to another profile is refused, never obeyed. The active profile lets go of it
+	 * first, so the list never drops a project the core still counts.
+	 */
+	async remove(path: string): Promise<void> {
+		this.#refuseForeign(path);
 		if (!this.#state.projects.some(entry => entry.path === path) && this.#state.removed.includes(path)) return;
+		await this.#deps.profileRelease?.([path], "active");
+		this.#refuseForeign(path);
 		this.#commit({
 			projects: this.#state.projects.filter(entry => entry.path !== path),
 			removed: [...this.#state.removed.filter(entry => entry !== path), path],
 		});
+	}
+
+	#refuseForeign(path: string): void {
+		if (this.#foreign.some(foreign => sameProjectPath(foreign, path)))
+			throw codedError("profile_project_foreign", `${path} belongs to another profile`);
 	}
 
 	/** The session index changed: look for new folders once it has been quiet a moment. */
@@ -455,15 +480,22 @@ export class SidebarProjects {
 			JSON.stringify(worktreeKinds) !== JSON.stringify(before.worktreeKinds ?? {}) ||
 			JSON.stringify(autopilotRuns) !== JSON.stringify(before.autopilotRuns ?? {}) ||
 			JSON.stringify(gone) !== JSON.stringify(before.gone ?? []);
-		if (changed)
-			this.#commit({
-				projects: checked,
-				worktrees,
-				worktreeKinds: Object.keys(worktreeKinds).length > 0 ? worktreeKinds : undefined,
-				autopilotRuns: Object.keys(autopilotRuns).length > 0 ? autopilotRuns : undefined,
-				...(gone.length > 0 ? { gone: [...gone] } : { gone: undefined }),
-			});
-		else this.layoutChanged();
+		if (!changed) {
+			this.layoutChanged();
+			return;
+		}
+		this.#commit({
+			projects: checked,
+			worktrees,
+			worktreeKinds: Object.keys(worktreeKinds).length > 0 ? worktreeKinds : undefined,
+			autopilotRuns: Object.keys(autopilotRuns).length > 0 ? autopilotRuns : undefined,
+			...(gone.length > 0 ? { gone: [...gone] } : { gone: undefined }),
+		});
+		// A project that left the list by itself (its last session ended, a worktree that gave way to its project, a gone
+		// Momo checkout) lets go of whichever profile owned it: no profile shows it any more.
+		const stays = new Set(checked.map(entry => entry.path));
+		const left = before.projects.map(entry => entry.path).filter(path => !stays.has(path));
+		if (left.length > 0) await this.#deps.profileRelease?.(left, "ended").catch(() => undefined);
 	}
 
 	#commit(next: Partial<SidebarProjectsState>): void {

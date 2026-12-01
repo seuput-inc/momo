@@ -571,4 +571,118 @@ describe("SidebarProjects with local profiles", () => {
 		expect(paths(h.projects)).toContain("/work/gamma");
 		await expect.poll(() => h.asked.at(-1)?.paths).toContain("/work/gamma");
 	});
+
+	/** A core with profile files: who owns each folder (by key), the active profile, and every release asked of it. */
+	function owned(owners: Record<string, string>, active = "default") {
+		const releases: Array<{ paths: string[]; scope: "active" | "ended" }> = [];
+		const extra: Partial<SidebarProjectsDeps> = {
+			profileView: async paths => {
+				for (const listed of paths) owners[listed] ??= active;
+				return { foreign: paths.filter(listed => owners[listed] !== active) };
+			},
+			profileRelease: async (paths, scope) => {
+				releases.push({ paths, scope });
+				if (scope === "active" && paths.some(gone => owners[gone] !== undefined && owners[gone] !== active))
+					throw new Error("[profile_project_foreign] another profile's");
+				for (const gone of paths) delete owners[gone];
+			},
+		};
+		return { extra, releases, owners };
+	}
+
+	it("releases a removed project's ownership, so its profile empties and another profile lists it again", async () => {
+		const core = owned({ "/work/alpha": "default", "/work/beta": "default" });
+		const h = harness(
+			{
+				projects: [
+					{ path: "/work/alpha", addedAt: 1 },
+					{ path: "/work/beta", addedAt: 2 },
+				],
+				removed: [],
+			},
+			core.extra,
+		);
+		await h.projects.command({ action: "get" });
+		await h.projects.command({ action: "remove", path: "/work/beta" });
+		expect(core.releases).toEqual([{ paths: ["/work/beta"], scope: "active" }]);
+		expect(core.owners["/work/beta"]).toBeUndefined();
+		expect(paths(h.projects)).toEqual(["/work/alpha"]);
+
+		// Another profile is active now: the folder added there is its own, listed, never hidden as someone else's.
+		const other = owned(core.owners, "p-work");
+		const h2 = harness(h.saved(), other.extra);
+		await h2.projects.command({ action: "get" });
+		await h2.projects.command({ action: "add", path: "/work/beta" });
+		expect(paths(h2.projects)).toContain("/work/beta");
+		expect(h2.projects.state().foreign).not.toContain("/work/beta");
+		expect(other.owners["/work/beta"]).toBe("p-work");
+	});
+
+	it("releases a project only sessions brought in once its last session ended", async () => {
+		const core = owned({});
+		const h = harness(undefined, core.extra);
+		h.setSessions([session("/work/alpha", "2026-01-01T00:00:00Z"), session("/work/beta", "2026-01-02T00:00:00Z")]);
+		await h.projects.sync();
+		expect(core.owners).toEqual({ "/work/alpha": "default", "/work/beta": "default" });
+		h.setSessions([session("/work/alpha", "2026-01-01T00:00:00Z")]);
+		await h.projects.sync();
+		expect(paths(h.projects)).toEqual(["/work/alpha"]);
+		await expect.poll(() => core.releases).toEqual([{ paths: ["/work/beta"], scope: "ended" }]);
+		expect(core.owners).toEqual({ "/work/alpha": "default" });
+	});
+
+	it("refuses to add a folder another profile still owns, even one no longer listed here", async () => {
+		const core = owned({ "/work/gamma": "p-work" });
+		const h = harness({ projects: [{ path: "/work/alpha", addedAt: 1 }], removed: ["/work/gamma"] }, core.extra);
+		await h.projects.command({ action: "get" });
+		await expect(h.projects.command({ action: "add", path: "/work/gamma" })).rejects.toThrow(
+			"[profile_project_foreign]",
+		);
+		expect(paths(h.projects)).toEqual(["/work/alpha"]);
+		expect(h.projects.state().removed).toEqual(["/work/gamma"]);
+	});
+
+	it("refuses to remove another profile's project: a stale window or a replayed removal wipes nothing", async () => {
+		const core = owned({ "/work/alpha": "default", "/work/beta": "p-work" });
+		const h = harness(
+			{
+				projects: [
+					{ path: "/work/alpha", addedAt: 1 },
+					{ path: "/work/beta", addedAt: 2 },
+				],
+				removed: [],
+			},
+			core.extra,
+		);
+		await h.projects.command({ action: "get" });
+		const before = JSON.stringify(h.saved());
+		await expect(h.projects.command({ action: "remove", path: "/work/beta" })).rejects.toThrow(
+			"[profile_project_foreign]",
+		);
+		expect(paths(h.projects)).toEqual(["/work/alpha", "/work/beta"]);
+		expect(h.projects.state().removed).toEqual([]);
+		expect(JSON.stringify(h.saved())).toBe(before);
+		expect(core.releases).toEqual([]);
+
+		// The project moved after this list last read the view: the core refuses, and the list stays whole.
+		core.owners["/work/alpha"] = "p-work";
+		await expect(h.projects.command({ action: "remove", path: "/work/alpha" })).rejects.toThrow(
+			"[profile_project_foreign]",
+		);
+		expect(paths(h.projects)).toEqual(["/work/alpha", "/work/beta"]);
+		expect(JSON.stringify(h.saved())).toBe(before);
+	});
+
+	it("matches another profile's Windows project by any spelling of its folder", async () => {
+		const h = harness(
+			{ projects: [{ path: "C:\\work\\site", addedAt: 1 }], removed: [] },
+			{ profileView: async () => ({ foreign: ["C:\\work\\site"] }) },
+		);
+		await h.projects.command({ action: "get" });
+		await expect(h.projects.add("c:/WORK/site/")).rejects.toThrow("[profile_project_foreign]");
+		await expect(h.projects.command({ action: "remove", path: "C:/work/site" })).rejects.toThrow(
+			"[profile_project_foreign]",
+		);
+		expect(paths(h.projects)).toEqual(["C:\\work\\site"]);
+	});
 });

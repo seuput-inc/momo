@@ -21,6 +21,9 @@
 //! - **Deleting.** Deleting a profile removes its folder for good: no backup or archive copy is made (the owner's
 //!   rule). The active profile, `default` and the last profile cannot be deleted, nor one that still owns projects
 //!   (move or remove them first), and the call has to name the profile it deletes (`confirm`).
+//! - **Releasing.** A project that leaves the sidebar list lets go of its owner (`release`), so an emptied profile can
+//!   be deleted and the folder, listed again later, goes to the profile active then. The person's removal releases the
+//!   active profile's project only (another profile's is refused); one that left by itself, whichever owns it.
 //! - **Writes.** Each file is replaced whole through `disk::tree::write_atomic_if`. Not `write_kept`: a transfer must
 //!   know at once whether a step landed, and a write kept for later would land after its rollback.
 
@@ -159,6 +162,26 @@ pub struct Transferred {
     pub state: State,
     /// The target's other projects whose folder has the same name: kept apart (nothing merges), the page says so.
     pub same_name: Vec<String>,
+}
+
+/// Who lets go of a project that left the sidebar list.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Release {
+    /// The person removed it: the active profile's only; another profile's is refused (a window or a paired device
+    /// that read an older list), so nothing is released.
+    Active,
+    /// It left the list by itself (its last session ended, it turned out to be a worktree): no profile shows it any
+    /// more, so whichever profile owns it lets go.
+    Ended,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Released {
+    pub state: State,
+    /// The folders let go of, as their owners had them.
+    pub released: Vec<String>,
 }
 
 /// Writes a whole file in one step; a test hands in one that fails on cue.
@@ -552,6 +575,50 @@ impl<'w> Profiles<'w> {
         Ok(View {
             active: registry.active,
             foreign,
+        })
+    }
+
+    /// Lets go of the projects at `paths`, which left the sidebar list, so an emptied profile can be deleted and the
+    /// folder listed again goes to the profile active then. `Release::Active` checks every path before it writes:
+    /// one another profile owns refuses the whole call.
+    pub fn release(&self, paths: &[String], scope: Release) -> Result<Released, Fault> {
+        let _guard = lock();
+        let registry = self.open()?;
+        let wanted: BTreeSet<String> = paths
+            .iter()
+            .filter(|path| valid_project(path))
+            .map(|path| key(path))
+            .collect();
+        if scope == Release::Active {
+            let owners = self.owners(&registry)?;
+            if let Some(path) = paths.iter().find(|path| {
+                owners
+                    .get(&key(path))
+                    .is_some_and(|owner| *owner != registry.active)
+            }) {
+                return Err(refusal(
+                    "profile_project_foreign",
+                    format!("{path:?} belongs to another profile"),
+                ));
+            }
+        }
+        let mut released = Vec::new();
+        for profile in &registry.profiles {
+            if scope == Release::Active && profile.id != registry.active {
+                continue;
+            }
+            let (gone, kept): (Vec<OwnedProject>, Vec<OwnedProject>) = self
+                .projects(&profile.id)?
+                .into_iter()
+                .partition(|entry| wanted.contains(&key(&entry.path)));
+            if !gone.is_empty() {
+                self.put_projects(&profile.id, kept)?;
+                released.extend(gone.into_iter().map(|entry| entry.path));
+            }
+        }
+        Ok(Released {
+            state: self.state_of(&registry)?,
+            released,
         })
     }
 

@@ -10,7 +10,7 @@
 
 import { Check, Folder, FolderPlus } from "lucide-react";
 import { type KeyboardEvent, useId, useMemo, useState } from "react";
-import { profileScopedSessions } from "../../../shared/sidebar-projects";
+import { inForeignProject, profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
 import { basename, shortenPath } from "../../lib/format";
 import { pathMatcher } from "../../lib/fuzzy-score";
@@ -76,15 +76,16 @@ export function WorkspaceDialog({
 				});
 			}
 		}
-		// Ensure the current project appears even when it has no sessions yet.
-		if (cwd && !byCwd.has(cwd)) {
+		// Ensure the current project appears even when it has no sessions yet (unless another local profile owns it: a
+		// tab still open there offers no folder of it).
+		if (cwd && !byCwd.has(cwd) && !inForeignProject(projectList, cwd)) {
 			byCwd.set(cwd, { cwd, name: basename(cwd) || cwd, lastModified: 0, sessionCount: 0 });
 		}
 		for (const workspace of byCwd.values()) {
 			workspace.lastModified = Math.max(workspace.lastModified, workspaceLastUsed[workspace.cwd] ?? 0);
 		}
 		return [...byCwd.values()].sort((a, b) => b.lastModified - a.lastModified);
-	}, [sessions, cwd, workspaceLastUsed]);
+	}, [sessions, cwd, workspaceLastUsed, projectList]);
 	const projectNameOf = useProjectNames(
 		useMemo(() => (device === undefined ? workspaces.map(ws => ws.cwd) : []), [device, workspaces]),
 	);

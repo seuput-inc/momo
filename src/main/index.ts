@@ -81,6 +81,7 @@ import {
 	PREVIEW_MEMORY_SAVER_PREF,
 	previewMemorySaverPolicy,
 } from "../shared/preview-memory-saver";
+import { PROFILES_CHANGED, type ProfilesState } from "../shared/profiles";
 import { PSTACK_PREF } from "../shared/pstack";
 import { REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import { SCHEDULES_STATE } from "../shared/schedule-channels";
@@ -1335,6 +1336,17 @@ const appStartup = app.whenReady().then(async () => {
 					worktrees,
 				})
 			).result,
+		// A project leaving the list lets go of its profile; every window's profile list hears the new counts.
+		profileRelease: async (paths, scope) => {
+			const { result } = await core().call<{ state: ProfilesState; released: string[] }>("profiles.release", {
+				userData: app.getPath("userData"),
+				paths,
+				scope,
+			});
+			if (result.released.length === 0) return;
+			for (const win of BrowserWindow.getAllWindows())
+				if (!win.isDestroyed()) win.webContents.send(PROFILES_CHANGED, result.state);
+		},
 		onState: state => {
 			const update: IpcSidebarProjects = { state };
 			// Every window and paired phone page: a page that never heard a removal kept the project until a tap.

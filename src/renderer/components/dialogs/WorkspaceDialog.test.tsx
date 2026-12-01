@@ -271,6 +271,8 @@ describe("WorkspaceDialog rows", () => {
 
 	it("offers no folder of a project another local profile owns", async () => {
 		seedTab();
+		// The focused tab is still open in that project (it moved to another profile): not offered as the current one.
+		useSessionStore.setState({ cwd: "/Users/kim/client/app/" });
 		omp.sessions.list.mockResolvedValue([sessionAt("/Users/kim/code/app"), sessionAt("/Users/kim/client/app/web")]);
 		Object.assign(omp, {
 			sidebarProjects: {

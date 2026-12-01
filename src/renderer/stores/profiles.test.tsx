@@ -171,6 +171,40 @@ describe("Move to profile", () => {
 		expect(messages).toContain(translate("sidebar.profile.sameName", { name: "app", profile: "Work" }));
 	});
 
+	it("moves from the profile that owned the project when it opened, though another window switched since", async () => {
+		await render(<ProjectProfileDialog cwd="/work/app" name="app" onClose={() => {}} />);
+		// Another window moved the project to Home and switched to Home: this dialog still names `default`, so the
+		// core can refuse a move from a list that changed.
+		core = {
+			active: "p-home",
+			profiles: [
+				{ id: "default", name: "", createdAt: 1, projects: [] },
+				{ id: "p-work", name: "Work", createdAt: 2, projects: ["/clients/app"] },
+				{ id: "p-home", name: "Home", createdAt: 3, projects: ["/work/app"] },
+			],
+		};
+		await act(async () => {
+			for (const listener of changed) listener(core);
+		});
+		refuse = "profile_stale";
+		const choice = document.querySelector('[data-choice="p-work"]');
+		if (!choice) throw new Error("p-work missing");
+		await act(async () => reactProps(choice).onClick?.({ preventDefault() {}, currentTarget: choice }));
+		const form = document.querySelector("#project-profile-move");
+		if (!form) throw new Error("form missing");
+		await act(async () => reactProps(form).onSubmit({ preventDefault() {} }));
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(profilesCommand).toHaveBeenLastCalledWith({
+			action: "transfer",
+			path: "/work/app",
+			from: "default",
+			to: "p-work",
+		});
+		expect(JSON.stringify(useToastStore.getState().toasts.at(-1))).toContain(translate("ipcError.profile_stale"));
+	});
+
 	it("reports a move another window already made as the core's refusal", async () => {
 		refuse = "profile_stale";
 		await moveTo("p-work");

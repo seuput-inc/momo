@@ -7,7 +7,9 @@
 //! (`mode: "boundary"` in `ipc-policy.ts`), so no remote client changes this computer's profiles or moves its projects.
 //!
 //! Hub method `profiles.view {userData, paths, worktrees}` → `{active, foreign}`: main's sidebar list seen from the
-//! active profile.
+//! active profile. Hub method `profiles.release {userData, paths, scope}` → `{state, released}`: main's list dropped
+//! those projects (`scope: "active"`, the person removed one; `"ended"`, it left by itself), so their owner lets go.
+//! Both are main's own steps on the hub: no page request reaches them (`Request` has no such action).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Profiles, refusal};
+use super::{Profiles, Release, refusal};
 use crate::ipc::port::IpcPort;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Fault, Registry, Reply};
@@ -35,6 +37,24 @@ pub(crate) fn register(registry: &mut Registry) {
             .await
         })
     });
+    registry.add("profiles.release", |call| {
+        Box::pin(async move {
+            let params: ReleaseParams = call.params()?;
+            blocking(move || {
+                Reply::json(&Profiles::new(&params.user_data).release(&params.paths, params.scope)?)
+            })
+            .await
+        })
+    });
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseParams {
+    user_data: PathBuf,
+    #[serde(default)]
+    paths: Vec<String>,
+    scope: Release,
 }
 
 #[derive(Deserialize)]
