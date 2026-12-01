@@ -466,6 +466,24 @@ describe("channel policy and grants", () => {
 		expect(holder.invoke).toHaveBeenCalledWith("notebook:request", expect.anything(), start);
 	});
 
+	it("formats with a repository's command (code on this computer) only for a device that holds workspace", async () => {
+		const request = [
+			{ request: { action: "trust", path: "README.md", digest: "a".repeat(64) }, tabId: "tab-active" },
+		];
+		for (const grants of [["device-self"], WEB_PERMISSIONS.filter(p => p !== "workspace" && p !== "pairing-admin")]) {
+			const without = await rig({ grants: grants as (typeof WEB_PERMISSIONS)[number][] });
+			await without.frame({ t: "inv", id: 1, ch: "fs:format", a: request });
+			await without.settle();
+			expect(without.socket.frames("res").at(-1)).toMatchObject({ id: 1, ok: false, e: { code: "web_forbidden" } });
+			expect(without.invoke).not.toHaveBeenCalled();
+		}
+		const holder = await rig({ grants: ["workspace"] });
+		await holder.frame({ t: "inv", id: 1, ch: "fs:format", a: request });
+		await holder.settle();
+		expect(holder.socket.frames("res").at(-1)).toMatchObject({ id: 1, ok: true });
+		expect(holder.invoke).toHaveBeenCalledWith("fs:format", expect.anything(), request);
+	});
+
 	it("pushes a computer's schedules, webhook keys included, only to a device that may run them", async () => {
 		const admin = await rig({ grants: ["workspace", "extensions-admin"] });
 		const other = await rig({ grants: ["workspace"] });

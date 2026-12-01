@@ -153,14 +153,16 @@ impl Exec {
         // its own, so the end of its timeout or of its request reaches every process of the chain (Orca
         // `gh-exec-file.ts:193-210`). It leaves the core's group, which the owner kills when the core dies: a gh outlives a
         // crashed core only until its own request ends. git stays in the core's group (a clone can run for minutes).
+        // A repository's formatter (`fs.formatRun`) is often such a chain too (`npx prettier`, a `.cmd` shim): on
+        // Windows its tree is ended with `taskkill /T`.
         #[cfg(unix)]
-        let group = self.tool == "gh";
+        let group = matches!(self.tool, "gh" | "format");
         #[cfg(unix)]
         if group {
             command.process_group(0);
         }
         #[cfg(windows)]
-        let group = false;
+        let group = self.tool == "format";
         let mut child = command
             .spawn()
             .map_err(|error| spawn_fault(&runner.bin, cwd, &error))?;
@@ -333,7 +335,17 @@ fn end_process(child: &mut Child, group: bool, force: bool) {
         crate::sys::signal_group(pid, force);
     }
     #[cfg(windows)]
-    let _ = group;
+    if group && let Some(pid) = child.id() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
     if force {
         let _ = child.start_kill();
     } else {

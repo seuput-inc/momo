@@ -71,6 +71,7 @@
 		"extension-update:get-state",
 		"extension-update:now",
 		"fs:list",
+		"fs:format",
 		"fs:media-stream",
 		"fs:mutate",
 		"fs:read",

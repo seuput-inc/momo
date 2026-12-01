@@ -429,6 +429,7 @@ export const IPC_COMMANDS = {
 	FS_STAT: "fs:stat",
 	/** Files panel writes: new file/folder, rename, move to the trash */
 	FS_MUTATE: "fs:mutate",
+	FS_FORMAT: "fs:format",
 	/** Text search across the project's files (stock pi-natives grep, .gitignore-aware) */
 	FS_SEARCH: "fs:search",
 	/** Read an image file as a data URL for markdown <img> rendering (sniffed mime, size cap) */
@@ -1758,6 +1759,50 @@ export interface IpcFsMutateResult {
 	 */
 	uncertain?: boolean;
 }
+
+/**
+ * The Files editor's formatter (#77 unit 11, F05): the command the workspace's `.momo/formatters.json` names for the
+ * file, run by the core on the editor's text only after the person allowed that exact config in that folder.
+ * `inspect` says which command applies and whether it is allowed, `trust` records the person's allowance of the
+ * config they were shown (`digest`), `format` returns the formatted text; nothing here writes the file.
+ */
+export type IpcFsFormatRequest =
+	| { action: "inspect"; path: string }
+	| { action: "trust"; path: string; digest: string }
+	| { action: "format"; path: string; digest: string; content: string };
+
+/** Why a formatter did not run or gave no text; nothing changed either way. */
+export type IpcFsFormatFailure =
+	| "invalid"
+	| "remote"
+	| "no_workspace"
+	| "bad_config"
+	| "not_configured"
+	| "untrusted"
+	| "changed"
+	| "path_refused"
+	| "spawn_failed"
+	| "timeout"
+	| "failed"
+	| "bad_output"
+	| "too_large";
+
+export type IpcFsFormatResult =
+	| {
+			ok: true;
+			action: "inspect";
+			configured: boolean;
+			/** The program and its arguments, as the config names them (`{file}` is the file's workspace path). */
+			command?: string[];
+			/** SHA-256 of the config the person is asked to allow. */
+			digest?: string;
+			trusted: boolean;
+			/** The config asks to format before every save. */
+			onSave: boolean;
+	  }
+	| { ok: true; action: "trust" }
+	| { ok: true; action: "format"; content: string; changed: boolean; formatter: string }
+	| { ok: false; code: IpcFsFormatFailure; error: string };
 
 export interface IpcOpenPathResult {
 	ok: boolean;
@@ -3489,6 +3534,7 @@ export interface OmpApi {
 		mutate(mutation: IpcFsMutation, tabId?: string): Promise<IpcFsMutateResult>;
 		/** Another window's or page's Files panel write changed a project folder's entries (`fs:changed`). */
 		onChanged(callback: (change: IpcFsChanged) => void): () => void;
+		format(request: IpcFsFormatRequest, tabId?: string): Promise<IpcFsFormatResult>;
 		search(request: IpcFsSearchRequest, tabId?: string): Promise<IpcFsSearchResult>;
 		readImage(path: string, tabId?: string): Promise<IpcFsReadImageResult>;
 		/** File bytes for the viewer: 100 MB cap on this device, 11 MB for a paired host's tab. */

@@ -10,6 +10,7 @@ pub(crate) mod bot_package_pick;
 pub(crate) mod disk;
 mod editor;
 pub(crate) mod error;
+mod format;
 mod ignore;
 pub(crate) mod ipc;
 mod launch;
@@ -73,6 +74,13 @@ pub fn register(registry: &mut Registry) {
     registry.add("fs.mutate", |call| {
         Box::pin(blocking(move || mutate::mutate(call)))
     });
+    registry.add("fs.formatInspect", |call| {
+        Box::pin(blocking(move || format::inspect(call)))
+    });
+    registry.add("fs.formatTrust", |call| {
+        Box::pin(blocking(move || format::trust(call)))
+    });
+    registry.add("fs.formatRun", |call| Box::pin(format::run(call)));
     registry.add("editor.prepare", |call| {
         Box::pin(blocking(move || editor::prepare(call)))
     });

@@ -1,6 +1,6 @@
-//! Direct core IPC handlers for all 13 workspace filesystem channels (including binary `Uint8Array`
-//! channels `fs:read-binary`, `fs:save-copy`, `fs:upload-to-host`), `image:to-model` and the notebook kernels'
-//! `notebook:request` (15 channels, H(c), routed `tauri-shell -> momo-core`).
+//! Direct core IPC handlers for all 14 workspace filesystem channels (including binary `Uint8Array`
+//! channels `fs:read-binary`, `fs:save-copy`, `fs:upload-to-host`, and the editor's `fs:format`), `image:to-model`
+//! and the notebook kernels' `notebook:request` (16 channels, H(c), routed `tauri-shell -> momo-core`).
 
 use serde_json::Value;
 
@@ -37,6 +37,12 @@ pub(crate) fn ipc_mutate(ctx: IpcContext, args: Vec<Value>) -> Handled {
 /// `notebook.*` (`crate::notebook`), so a kernel only ever runs a file of the calling tab.
 pub(crate) fn ipc_notebook(ctx: IpcContext, args: Vec<Value>) -> Handled {
     PORT.ask_value("notebook", ctx, args)
+}
+
+/// `fs:format ({request, tabId})` (#77 unit 11): main resolves the file in the tab's folder and asks `fs.format*`
+/// (`format.rs`), where the repository's formatter is allowed, run and bounded.
+pub(crate) fn ipc_format(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    PORT.ask_value("format", ctx, args)
 }
 
 pub(crate) fn ipc_search(ctx: IpcContext, args: Vec<Value>) -> Handled {

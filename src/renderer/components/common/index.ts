@@ -125,7 +125,7 @@ export {
 	type TabsProps,
 	type TabsVariant,
 } from "./Tabs";
-export { TextEditor, type TextEditorLanguage, type TextEditorProps } from "./TextEditor";
+export { TextEditor, type TextEditorHandle, type TextEditorLanguage, type TextEditorProps } from "./TextEditor";
 export { TimeAgo } from "./TimeAgo";
 export { ToastStack } from "./Toast";
 export { Tooltip, type TooltipProps, type TooltipSide } from "./Tooltip";

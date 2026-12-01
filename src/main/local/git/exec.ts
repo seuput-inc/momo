@@ -96,7 +96,7 @@ export interface CoreRunner {
 }
 
 /** `spawnEnv` with `extra` over it, as the plain strings a request carries. */
-async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
+export async function runnerEnv(extra: Record<string, string>): Promise<Record<string, string>> {
 	const env: Record<string, string> = {};
 	for (const [name, value] of Object.entries(await spawnEnv(extra))) if (value !== undefined) env[name] = value;
 	return env;

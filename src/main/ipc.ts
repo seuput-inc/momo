@@ -58,6 +58,7 @@ import type {
 	IpcCloseTabPayload,
 	IpcExtensionUiRespondPayload,
 	IpcFsChanged,
+	IpcFsFormatResult,
 	IpcFsListPayload,
 	IpcFsListResult,
 	IpcFsMediaStreamPayload,
@@ -291,6 +292,7 @@ import type { UploadStore } from "./web/uploads";
 import { WebClientWindow } from "./web/web-client-window";
 import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
+import { failure as formatFailure, formatWorkspace } from "./workspace-format";
 import {
 	FS_BINARY_LOCAL_MAX_BYTES,
 	fsChangeGone,
@@ -3831,6 +3833,19 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					...(typeof payload?.origin === "string" ? { origin: payload.origin } : {}),
 				} satisfies IpcFsChanged);
 			return result;
+		},
+		// The editor's formatter (#77 unit 11): this computer's tabs only; the core decides whether the repository's
+		// command may run and bounds it (workspace-format.ts, crates/core/src/fs/format.rs).
+		format: async (call: CoreIpcPortCall): Promise<IpcFsFormatResult> => {
+			const caller = callerFromPort(call);
+			const payload = call.args?.[0] as { request?: unknown; tabId?: string } | undefined;
+			const target = targetFor(deps, caller, payload?.tabId);
+			if (target?.device) return formatFailure("remote", "Formatting runs only on this computer's tabs");
+			return formatWorkspace(
+				cwdFor(deps, caller, payload?.tabId),
+				payload?.request,
+				path.join(app.getPath("userData"), "formatter-trust.json"),
+			);
 		},
 		search: async (call: CoreIpcPortCall): Promise<IpcFsSearchResult> => {
 			const caller = callerFromPort(call);

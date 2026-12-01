@@ -7,11 +7,20 @@
  */
 
 import type { EditorView } from "@codemirror/view";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { cx } from "../../lib/format";
 import { Spinner } from "./Spinner";
 
 export type TextEditorLanguage = "markdown" | "json" | "text";
+
+/** What a caller may do to the loaded document from outside it. */
+export interface TextEditorHandle {
+	/**
+	 * Replace the whole text as one edit the editor's undo (⌘Z / Ctrl+Z) takes back; only the changed middle moves.
+	 * Answers the document as `onChange` reports it (in `lineBreak`).
+	 */
+	replace(text: string): string;
+}
 
 export interface TextEditorProps {
 	value: string;
@@ -33,6 +42,8 @@ export interface TextEditorProps {
 	/** The line break `onChange` joins lines with (a CRLF file's edits keep CRLF); LF by default. */
 	lineBreak?: "\n" | "\r\n";
 	className?: string;
+	/** Set while the editor is loaded (a formatter's result goes in through it). */
+	handle?: RefObject<TextEditorHandle | null>;
 }
 
 export function TextEditor({
@@ -48,6 +59,7 @@ export function TextEditor({
 	readOnly = false,
 	lineBreak = "\n",
 	className,
+	handle,
 }: TextEditorProps) {
 	const hostRef = useRef<HTMLDivElement>(null);
 	const initialRef = useRef(value);
@@ -136,13 +148,38 @@ export function TextEditor({
 				parent: host,
 			});
 			if (autoFocus) view.focus();
+			if (handle) {
+				const loaded = view;
+				handle.current = {
+					replace: next => {
+						const current = loaded.state.doc.toString();
+						const text = next.replace(/\r\n?/g, "\n");
+						if (current === text) return loaded.state.doc.sliceString(0, undefined, lineBreakRef.current);
+						let from = 0;
+						while (from < current.length && from < text.length && current[from] === text[from]) from++;
+						let tail = 0;
+						while (
+							tail < current.length - from &&
+							tail < text.length - from &&
+							current[current.length - 1 - tail] === text[text.length - 1 - tail]
+						)
+							tail++;
+						loaded.dispatch({
+							changes: { from, to: current.length - tail, insert: text.slice(from, text.length - tail) },
+							userEvent: "input.format",
+						});
+						return loaded.state.doc.sliceString(0, undefined, lineBreakRef.current);
+					},
+				};
+			}
 			setReady(true);
 		});
 		return () => {
 			disposed = true;
+			if (handle) handle.current = null;
 			view?.destroy();
 		};
-	}, [ariaLabel, describedBy, language, lineNumbers, autoFocus]);
+	}, [ariaLabel, describedBy, language, lineNumbers, autoFocus, handle]);
 
 	return (
 		<div

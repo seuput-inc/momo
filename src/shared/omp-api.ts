@@ -1026,6 +1026,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				subscribe<IpcFsChanged>(IPC_EVENTS.FS_CHANGED, change => {
 					if (change.origin !== fsOrigin) callback(change);
 				}),
+			format: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_FORMAT, { request, tabId }),
 			search: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_SEARCH, { request, tabId }),
 			readImage: (path: string, tabId?: string) =>
 				transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId }) as Promise<IpcFsReadImageResult>,

@@ -419,6 +419,10 @@ const OWNED: &[Owned] = &[
         handler: crate::fs::ipc::ipc_mutate,
     },
     Owned {
+        channel: "fs:format",
+        handler: crate::fs::ipc::ipc_format,
+    },
+    Owned {
         channel: "fs:read",
         handler: crate::fs::ipc::ipc_read,
     },
