@@ -39,6 +39,25 @@ export const isWindowsDrivePath = (path: string): boolean => WIN_DRIVE.test(path
 export function normalizeSessionPathKey(path: string, options?: SessionPathMatchOptions): string {
 	if (!path || URI.test(path)) return path;
 	const windowsHost = options?.windows ?? defaultWindowsHost();
+	const cache = windowsHost ? WINDOWS_KEYS : POSIX_KEYS;
+	const cached = cache.get(path);
+	if (cached !== undefined) return cached;
+	if (cache.size >= KEY_CACHE_LIMIT) cache.clear();
+	const key = pathKey(path, windowsHost);
+	cache.set(path, key);
+	return key;
+}
+
+/**
+ * Keys already worked out, per host kind: the sidebar compares every tab with every session on each render, so the
+ * same few hundred paths are normalized again and again (the sidebar-rows invariants went from 2.7 s to 19 s without
+ * this). Cleared whole when full, so it never grows past a bound.
+ */
+const KEY_CACHE_LIMIT = 4096;
+const WINDOWS_KEYS = new Map<string, string>();
+const POSIX_KEYS = new Map<string, string>();
+
+function pathKey(path: string, windowsHost: boolean): string {
 	const normalized =
 		windowsHost && path.startsWith("//") && !path.startsWith("///") ? path.replaceAll("/", "\\") : path;
 	const p = WIN_EXT_UNC.test(normalized)
