@@ -97,6 +97,21 @@ const fn approval_mode_label(mode: ApprovalMode) -> &'static str {
     }
 }
 
+/// What a strict mode lets Antigravity do in Momo, shown once when a session's first turn starts so a denied read
+/// does not look like a fault. Allow rules do not lift it: agy 1.5.20 still denied a `read_file(<path>)` rule
+/// passed with the strict policy.
+pub const fn antigravity_mode_notice(mode: ApprovalMode) -> Option<&'static str> {
+    match mode {
+        ApprovalMode::Ask => Some(
+            "Antigravity can answer here but cannot read or change files: Momo cannot show Antigravity's approval prompts yet, so Antigravity denies every action that needs approval. For work on files, use `agy` in a terminal, where it can ask you.",
+        ),
+        ApprovalMode::ReadOnly => Some(
+            "Antigravity is read only here and plans without acting; it cannot read or change files, because Momo cannot show Antigravity's approval prompts yet. For work on files, use `agy` in a terminal, where it can ask you.",
+        ),
+        ApprovalMode::AutoApprove | ApprovalMode::FullAccess => None,
+    }
+}
+
 /// Reads the first `X.Y.Z` in `agy --version` output (`1.5.20`).
 pub fn parse_agy_version(output: &str) -> Option<(u32, u32, u32)> {
     output.split_whitespace().find_map(|word| {
@@ -447,7 +462,7 @@ impl AntigravityStreamParser {
             TurnFinishReason::Error
         } else if finished_reason == Some("print_timeout") {
             events.push(AgentEvent::Error {
-                code: "antigravity_timeout".to_owned(),
+                code: "antigravity_timeout_warning".to_owned(),
                 message: "Antigravity stopped at its print timeout (--print-timeout): the answer is partial."
                     .to_owned(),
                 retryable: false,
@@ -468,9 +483,9 @@ impl AntigravityStreamParser {
             .collect();
         if !denied.is_empty() {
             events.push(AgentEvent::Error {
-                code: "antigravity_denied".to_owned(),
+                code: "antigravity_denied_warning".to_owned(),
                 message: format!(
-                    "Antigravity denied {} because the action needs approval, and Momo cannot answer Antigravity's approval prompts.",
+                    "Antigravity denied {}: the action needs approval, which Momo cannot give Antigravity yet. For work on files, use `agy` in a terminal, where it can ask you.",
                     denied.join(", ")
                 ),
                 retryable: false,
@@ -1221,6 +1236,7 @@ struct AntigravitySessionRuntime {
     /// Exit signal of the last agy run whose result already reached the session: agy keeps running (saving the
     /// conversation) for a moment after it, and the next turn waits for that instead of killing it.
     settling: StdMutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    mode_notice_shown: std::sync::atomic::AtomicBool,
 }
 
 impl AntigravitySessionRuntime {
@@ -1455,6 +1471,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
                 settling: StdMutex::new(None),
+                mode_notice_shown: std::sync::atomic::AtomicBool::new(false),
             });
             sessions
                 .lock()
@@ -1512,6 +1529,22 @@ impl AgentAdapter for AntigravityCliAdapter {
 
             let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "agy CLI")?;
             let tx = runtime.event_tx.clone();
+            if let Some(notice) = antigravity_mode_notice(runtime.spec.approval_mode)
+                && !runtime
+                    .mode_notice_shown
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let _ = tx
+                    .send((
+                        my_gen,
+                        AgentEvent::Error {
+                            code: "antigravity_mode_notice".to_owned(),
+                            message: notice.to_owned(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+            }
             let stderr_task = spawn_agy_stderr(child.stderr.take(), tx.clone(), my_gen);
 
             if let Some(mut stdin) = child.stdin.take() {
@@ -2282,7 +2315,7 @@ mod tests {
         assert!(events.iter().any(|e| matches!(
             e,
             AgentEvent::Error { code, message, .. }
-                if code == "antigravity_denied" && message.contains("ReadFile")
+                if code == "antigravity_denied_warning" && message.contains("ReadFile")
         )));
     }
 
@@ -2329,7 +2362,7 @@ mod tests {
     fn agy_print_timeout_finishes_as_a_cut_off_answer() {
         // R78 review P2: `finished_reason: print_timeout` with `status: SUCCESS` and exit 0 read as a normal stop.
         let events = parse_fixture(include_str!("fixtures/antigravity/timeout.ndjson"));
-        assert_eq!(error_codes(&events), ["antigravity_timeout"]);
+        assert_eq!(error_codes(&events), ["antigravity_timeout_warning"]);
         assert!(matches!(
             events.last(),
             Some(AgentEvent::TurnFinished {
@@ -2478,6 +2511,23 @@ sleep 1"#;
             ),
             "{second:?}"
         );
+        // The Ask limitation is told once, when the session's first turn starts.
+        let notices: Vec<usize> = [&first, &second]
+            .iter()
+            .map(|seen| {
+                error_codes(seen)
+                    .iter()
+                    .filter(|code| **code == "antigravity_mode_notice")
+                    .count()
+            })
+            .collect();
+        assert_eq!(notices, [1, 0]);
+        assert!(
+            antigravity_mode_notice(ApprovalMode::Ask).is_some_and(|text| {
+                text.contains("cannot read or change files") && text.contains("terminal")
+            })
+        );
+        assert!(antigravity_mode_notice(ApprovalMode::FullAccess).is_none());
         let runs = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
         let runs: Vec<&str> = runs.lines().collect();
         assert_eq!(runs.len(), 2, "{runs:?}");
@@ -2566,7 +2616,9 @@ printf '%s' '{"event":"step_upd'"#;
         let errors: Vec<_> = seen
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::Error { code, message, .. } => Some((code.as_str(), message.as_str())),
+                AgentEvent::Error { code, message, .. } if code != "antigravity_mode_notice" => {
+                    Some((code.as_str(), message.as_str()))
+                }
                 _ => None,
             })
             .collect();

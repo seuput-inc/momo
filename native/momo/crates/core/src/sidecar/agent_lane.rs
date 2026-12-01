@@ -566,7 +566,7 @@ impl AgentTranscriptBridge {
             AgentEvent::Error { code, message, .. } => {
                 frames.push(json!({
                     "type": "notice",
-                    "level": "error",
+                    "level": notice_level(code),
                     "message": message,
                     "source": code,
                 }));
@@ -621,6 +621,17 @@ impl AgentTranscriptBridge {
             AgentEvent::SessionStateChanged { .. } | AgentEvent::Usage { .. } => {}
         }
         frames
+    }
+}
+
+/// Level of the notice an adapter's [`AgentEvent::Error`] becomes: Antigravity's codes ending in `_notice` (how its
+/// approval mode limits the session) are information and those ending in `_warning` (a mode agy did not apply, a
+/// denied action, a cut-off answer) are warnings; every other code is an error.
+fn notice_level(code: &str) -> &'static str {
+    match code.strip_prefix("antigravity_") {
+        Some(rest) if rest.ends_with("_notice") => "info",
+        Some(rest) if rest == "warning" || rest.ends_with("_warning") => "warning",
+        _ => "error",
     }
 }
 
@@ -3139,5 +3150,16 @@ mod tests {
             }
         }
         assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
+    }
+
+    #[test]
+    fn antigravity_mode_notices_and_warnings_are_not_shown_as_errors() {
+        // R78: the Ask limitation is information, a mode agy did not apply is a warning; other codes stay errors.
+        assert_eq!(notice_level("antigravity_mode_notice"), "info");
+        assert_eq!(notice_level("antigravity_warning"), "warning");
+        assert_eq!(notice_level("antigravity_denied_warning"), "warning");
+        assert_eq!(notice_level("antigravity_error"), "error");
+        assert_eq!(notice_level("omp_notice"), "error");
+        assert_eq!(notice_level("cli_exit_error"), "error");
     }
 }
