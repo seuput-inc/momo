@@ -361,7 +361,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.snooze.monday": "다음 주 월요일",
 	"bots.items.snooze.week": "일주일 뒤",
 	"bots.items.snooze.inHours": "{count}시간 뒤",
-	"bots.items.after": "#{number}이(가) 끝나면 시작해요",
+	"bots.items.after": "#{number} 항목이 끝나면 시작해요",
 	"bots.items.afterGone": "없어진 아이템이 끝나야 시작해요",
 	"bots.items.limitUntil": "{when}까지 사용량 한도를 기다려요",
 	"bots.items.limitRow": "한도 · {when}",

@@ -1486,7 +1486,9 @@ describe("WorkBoard delegation depth", () => {
 		expect(row?.getAttribute("data-board-delegation")).toBe("1:3:2");
 		expect(row?.textContent).toContain("Depth 1 → 3 · 2 live below");
 		await act(async () =>
-			useAgentReviewStore.getState().apply({ tabId: "t1", items: [], delegation: { depth: 1, deepest: 1, live: 0 } }),
+			useAgentReviewStore
+				.getState()
+				.apply({ tabId: "t1", items: [], delegation: { depth: 1, deepest: 1, live: 0 } }),
 		);
 		await act(async () => {});
 		expect(pane.querySelector("[data-board-delegation]")).toBeNull();
