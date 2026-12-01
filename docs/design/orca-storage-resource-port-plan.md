@@ -613,7 +613,13 @@ What the macOS take-over closed (same day, after `fa2049e`):
   port).
 - **Tests for rows 26, 27 and 35**: the settings section's 15-second re-read (`AutoCleanupSection.test.tsx`), the
   storage panel listing a locked worktree the removal list never offers (`worktree-orphans.test.ts`), and a terminal
-  record whose write waits for disk space kept by the sweep (`termhistory` test).
+  record whose write waits for disk space kept by the sweep (`termhistory` test). The row 27 test found that the fix
+  had never worked: `git.orphanCandidates` read `include_locked` while main sends `includeLocked`, so a locked
+  worktree was still left out of the panel; the parameter now takes main's name.
+- **git's own maintenance prunes too**: `git maintenance run --auto` (started in the background by `git commit`,
+  `fetch` and others) has a `worktree-prune` task that runs `git worktree prune` outside the prune guard, so a
+  Windows/WSL-shared repository can still lose the other system's worktree entry that way. It is git's behaviour, not
+  a Momo prune, and Orca's guard has the same gap; the guard's test now turns auto maintenance off in its repository.
 
 Still outside the one strict removal: the session's own `worktree_remove` command (an agent's or the close dialog's
 removal of its session worktree, `git.worktreeRemoval` then `git.worktreeRemove`), which existed before this port. It
