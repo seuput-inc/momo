@@ -623,9 +623,43 @@ What the macOS take-over closed (same day, after `fa2049e`):
   Windows/WSL-shared repository can still lose the other system's worktree entry that way. It is git's behaviour, not
   a Momo prune, and Orca's guard has the same gap; the guard's test now turns auto maintenance off in its repository.
 
-Still outside the one strict removal: the session's own `worktree_remove` command (an agent's or the close dialog's
-removal of its session worktree, `git.worktreeRemoval` then `git.worktreeRemove`), which existed before this port. It
-checks dirtiness and `removal_risk` without force, runs the archive hook, then removes with `--force` under the
-repository lock, so a file written between its check and git's removal is not re-checked. It is the person's or agent's
-explicit removal of a session's own worktree, not a cleanup.
+Section 13 brought the session's own `worktree_remove` command and the session exit into the one strict removal.
+
+## 13. After re-review 2 of 1 Dec 2026 (REQUEST_CHANGES, blockers B1–B12)
+
+Each blocker has a test that failed at `fb676b0` and passes after its fix (Rust: `disk::removal`, `git::worktree`
+`exit_and_close_tests`, `git::branches`, `disk::rules`, `disk::saved`, `procs::leftovers`; TypeScript:
+`workspace-removal`, `cleanup-runner`, `session-worktree`, `worktree`, `branches-worktrees`, `host`,
+`CleanupActions`, `disk-care-artifacts`).
+
+- **B1, one removal everywhere**: a session's exit (`git.sessionWorktreeRemove`) and a tab's close
+  (`git.worktreeRemoval` then `git.worktreeRemove`) now call `disk::removal::remove_workspace` with the identity and
+  work their decision read. An exit approves only what its prompt accepted, a forced close only the uncommitted changes
+  and own commits it read; ignored files, submodules, a saved branch and a checkout switched off the tab's branch keep
+  it. A session branch goes with `update-ref -d` at its base commit, only while another ref holds that commit. Any
+  gitlink in the index (initialized or not) counts as a submodule. Autopilot's child cleanup goes through it too
+  (`remove_clean`). Still outside: the sparse checkout's rollback of a worktree the same request made moments before
+  with `--no-checkout` (`add_worktree`), which holds nothing anyone wrote.
+- **B2**: content evidence compares patches with `patch-id --verbatim` (white space counts), per commit and as a
+  squash; `git cherry` is no longer used.
+- **B3**: the default branch is compared by its whole name; `momo/saved` and `omp/saved` themselves are saved names
+  (`saved_branch`).
+- **B4**: the kept answer carries the identity the work was read with, the second confirm sends it back
+  (`approvedIdentity`), and the removal expects exactly it.
+- **B5**: `remove_clean` checks the path is the worktree of the expected repository (common git dir), on the judged
+  branch at the judged tip; `keepBranch` keeps the origin copy.
+- **B6**: a folder git lists as one entry is sealed by a SHA-256 of every entry under it (`folder_digest`).
+- **B7**: `--exclude=<branch>` (the name under `refs/heads/`), counted only when the branch may really go; the second
+  confirm lists every file and commit.
+- **B8**: `sessions-unknown` needs the named second confirm; a failed open's discard and `guardBeforeRemove` keep a
+  worktree when process folders cannot be read.
+- **B9, B10**: `disk/provenance.rs` writes the maker's token into the worktree's own git dir and the ledger
+  `<userData>/disk-care/provenance.json` when a routine's run or an agent child's open makes it; a child's tab release
+  marks it released. The rules and the removal go by that token, never the path.
+- **B11**: Disk care drops a lockfile's `node_modules` only while no package file is newer than 60 s after its
+  `package.json` or the install marker.
+- **B12**: on macOS 27 the kernel hides the environment of Apple's own programs (`KERN_PROCARGS2` gives `/bin/sleep`
+  only its arguments). `procs/hidden.rs` gives such a process the tag of the session process that started it, of the
+  process group a tab's omp leads (registered when the core starts the omp), or of an earlier scan by id and start,
+  and ends it only while its id still names a process with that start.
 
