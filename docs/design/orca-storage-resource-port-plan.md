@@ -677,7 +677,8 @@ Each blocker has a test that failed at `f273c05` and passes after its fix (Rust:
   A force without them, or anything that changed since, refuses with `approval_changed`, and the dialog reads again.
 - **3, merge evidence**: `merge_at` (the rules, Delete and the removal's own check) counts content only when
   `git merge-tree --write-tree` gives the default branch's tree (`branches::merged_by_tree`); patch ids no longer let
-  unpushed work go. `landed_by_content` (the review list, a landed branch's origin copy) is unchanged.
+  unpushed work go. `landed_by_content` (the review list, a landed branch's origin copy) was unchanged; section 15
+  replaces it.
 - **4, Delete anyway**: a second confirm whose identity is not the workspace's now returns the fresh preview and
   deletes nothing, even when what is there has nothing to warn of.
 - **5, the index**: every listed or sealed file carries its staged entries (`staged`: mode, blob, stage from
@@ -694,3 +695,16 @@ Each blocker has a test that failed at `f273c05` and passes after its fix (Rust:
   while that id still has that start. Still missed: a starter that itself lives shorter than the watcher takes to
   list it (it is never recorded, so neither is what it started).
 
+## 15. After the delta review of `88263d3b` (2 Dec 2026, blocker 1)
+
+- **1, landing by patch id**: `landed_by_content` still let a `patch-id --verbatim` match (per commit, or the whole
+  change as one squash) count as landed, and it judged the agent child's safe removal (stop, auto-close, the unused
+  worktree Remove) and the origin copy's deletion (`drop_landed_remote`, after a local merge too). A branch that changed
+  `retail()` read as landed by the base's change to `wholesale()` with the same lines around it: the worktree, the
+  unpushed branch and `origin/topic` went. `landed_by_content`, `patches_all_in`, `squashed_into` and `patch_ids` are
+  gone; every landing judgement is ancestry or `branches::merged_by_tree` (merging adds nothing to the target's
+  tree). A squash or cherry-pick the base edited the same lines of afterwards now reads as not landed and stays: the
+  safe side. Tests that failed at `88263d3b` and pass after: `git::branches`
+  `a_safe_removal_keeps_unpushed_work_that_only_shares_a_patch_id_with_the_base`,
+  `a_safe_removal_keeps_pushed_work_that_only_shares_a_patch_id_with_the_base` and
+  `a_local_merge_keeps_the_remote_copy_that_only_shares_a_patch_id_with_origins_base`.
