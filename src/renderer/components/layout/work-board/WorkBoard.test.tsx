@@ -8,6 +8,7 @@ import { EMPTY_TURN_METER } from "../../../lib/turn-meter";
 import { accountWindows, shortWindowLabel } from "../../../lib/usage-windows";
 import { en } from "../../../locales/en";
 import { ko } from "../../../locales/ko";
+import { useAgentReviewStore } from "../../../stores/agent-review";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
@@ -1471,5 +1472,23 @@ describe("bareEmail", () => {
 		expect(bareEmail("work@example.com (te…")).toBe("work@example.com");
 		expect(bareEmail("work@example.com (Work account)")).toBe("work@example.com");
 		expect(bareEmail("plain label")).toBe("plain label");
+	});
+});
+
+describe("WorkBoard delegation depth", () => {
+	afterEach(() => useAgentReviewStore.getState().reset());
+
+	it("shows how deep this session sits and how many sessions below it are live, and nothing once none is", async () => {
+		useSubagentsStore.getState().setSnapshots([agent("a1", "running", 0)]);
+		useAgentReviewStore.getState().apply({ tabId: "t1", items: [], delegation: { depth: 1, deepest: 3, live: 2 } });
+		await mount();
+		const row = pane.querySelector("[data-board-delegation]");
+		expect(row?.getAttribute("data-board-delegation")).toBe("1:3:2");
+		expect(row?.textContent).toContain("Depth 1 → 3 · 2 live below");
+		await act(async () =>
+			useAgentReviewStore.getState().apply({ tabId: "t1", items: [], delegation: { depth: 1, deepest: 1, live: 0 } }),
+		);
+		await act(async () => {});
+		expect(pane.querySelector("[data-board-delegation]")).toBeNull();
 	});
 });

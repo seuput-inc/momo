@@ -394,9 +394,7 @@ mod tests {
             assert_eq!(bot.memory(), None);
             let text = instructions(&bot, "Claude Code");
             assert!(!text.contains("secret plans"), "{text}");
-            assert!(text.ends_with("<<<
-(empty)
->>>"), "{text}");
+            assert!(text.ends_with("<<<\n(empty)\n>>>"), "{text}");
         }
         for file in ["SOUL.md", "MEMORY.md"] {
             std::fs::remove_file(folder.join(file)).ok();
