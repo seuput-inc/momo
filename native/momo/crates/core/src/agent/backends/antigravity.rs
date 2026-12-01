@@ -4,6 +4,19 @@
 //! NDJSON / ACP lines through [`AntigravityStreamParser`], persists the observed session ID across
 //! turns and hibernation via `--resume`, and cleanly kills active child processes on `interrupt`,
 //! `hibernate`, or `stop`.
+//!
+//! Approval modes ([`antigravity_approval_args`]) and the oldest agy each runs with ([`antigravity_min_version`],
+//! checked when a session starts):
+//!
+//! | Momo mode   | agy flags                                    | agy     | Guarantee                                 |
+//! |-------------|----------------------------------------------|---------|-------------------------------------------|
+//! | Ask         | `--settings {"toolPermission":"strict",…}`   | 1.5.8   | agy denies every action needing approval  |
+//! | Read only   | `--mode plan --settings {"toolPermission":…}`| 1.5.8   | the same; plan mode alone does not block  |
+//! | Auto approve| `--mode auto`                                | 1.3.5 (Windows 1.4.4) | none: agy may fall back, warned |
+//! | Full access | `--dangerously-skip-permissions`             | 1.1.15  | agy runs tools without asking             |
+//!
+//! Momo cannot answer agy's approval prompts (only `agy acp` sends them to a client), so the strict modes are
+//! enforced by agy, and a run whose `init.permission_mode` is not `strict` is stopped before it acts.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,8 +27,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use super::detect::{
-    CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, detect_cli, detect_cli_in,
-    finish_cli_child, format_nonzero_exit, spawn_bounded_stderr, spawn_managed_child,
+    CliCommandSpec, DiscoveryEnv, STDERR_TAIL_LIMIT_BYTES, TurnCancelSlot, build_tokio_command,
+    detect_cli, detect_cli_in, finish_cli_child, format_nonzero_exit, spawn_managed_child,
 };
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore};
@@ -28,17 +41,127 @@ use crate::agent::types::{
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
-/// Maps Momo [`ApprovalMode`] onto the flags agy defines (it has no `--approval-mode`): `Ask` keeps agy's own
-/// default agent mode, `AutoApprove` is `--mode auto` (agy falls back with a warning where Auto is unavailable),
-/// `ReadOnly` is `--mode plan` (research and plan, no edits), `FullAccess` skips tool permission prompts.
+/// agy's `toolPermission` setting under which a headless (`-p`) run denies every action that needs approval:
+/// print mode cannot show agy's approval prompt, so `strict` turns each one into a denied tool step (verified
+/// with agy 1.5.20, including workspace reads). The `init` event reports it as `permission_mode`.
+const AGY_STRICT_PERMISSION_MODE: &str = "strict";
+/// `Ask`: strict tool permission in agy's Default agent mode. agy's own default mode is the user's saved
+/// `agentMode` (Auto since agy 1.5.7), whose edits and commands run without asking.
+const AGY_ASK_SETTINGS: &str = r#"{"toolPermission":"strict","agentMode":""}"#;
+const AGY_STRICT_SETTINGS: &str = r#"{"toolPermission":"strict"}"#;
+
+/// Maps Momo [`ApprovalMode`] onto the flags agy defines (it has no `--approval-mode`).
+///
+/// Momo cannot answer agy's approval prompts: only `agy acp` sends them to a client, and print mode cannot ask.
+/// So `Ask` and `ReadOnly` run under strict tool permission, where agy itself denies every action that needs
+/// approval, and the turn stops if agy's `init` does not report that policy
+/// ([`antigravity_required_permission_mode`]). `ReadOnly` adds `--mode plan`, which alone does not block writes:
+/// agy 1.5.20 still called `write_file` in plan mode. `AutoApprove` is `--mode auto` (agy warns and falls back
+/// to its default mode where Auto is unavailable; Momo shows that warning), `FullAccess` skips agy's permission
+/// prompts.
 pub const fn antigravity_approval_args(mode: ApprovalMode) -> &'static [&'static str] {
     match mode {
-        ApprovalMode::Ask => &[],
+        ApprovalMode::Ask => &["--settings", AGY_ASK_SETTINGS],
         ApprovalMode::AutoApprove => &["--mode", "auto"],
-        ApprovalMode::ReadOnly => &["--mode", "plan"],
+        ApprovalMode::ReadOnly => &["--mode", "plan", "--settings", AGY_STRICT_SETTINGS],
         ApprovalMode::FullAccess => &["--dangerously-skip-permissions"],
     }
 }
+
+/// The `init.permission_mode` agy must report before Momo lets a turn of `mode` run.
+pub const fn antigravity_required_permission_mode(mode: ApprovalMode) -> Option<&'static str> {
+    match mode {
+        ApprovalMode::Ask | ApprovalMode::ReadOnly => Some(AGY_STRICT_PERMISSION_MODE),
+        ApprovalMode::AutoApprove | ApprovalMode::FullAccess => None,
+    }
+}
+
+/// Oldest agy release Momo runs `mode` with, from agy's release notes: `--input-format stream-json` (1.1.15) for
+/// every mode, `--settings` for the strict modes (1.5.8 is the first release that names it), `--mode auto`
+/// (1.3.5 on macOS and Linux, 1.4.4 on Windows 11 24H2 and later).
+pub const fn antigravity_min_version(mode: ApprovalMode, is_windows: bool) -> (u32, u32, u32) {
+    match mode {
+        ApprovalMode::Ask | ApprovalMode::ReadOnly => (1, 5, 8),
+        ApprovalMode::AutoApprove if is_windows => (1, 4, 4),
+        ApprovalMode::AutoApprove => (1, 3, 5),
+        ApprovalMode::FullAccess => (1, 1, 15),
+    }
+}
+
+const fn approval_mode_label(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Ask => "Ask",
+        ApprovalMode::AutoApprove => "Auto approve",
+        ApprovalMode::ReadOnly => "Read only",
+        ApprovalMode::FullAccess => "Full access",
+    }
+}
+
+/// Reads the first `X.Y.Z` in `agy --version` output (`1.5.20`).
+pub fn parse_agy_version(output: &str) -> Option<(u32, u32, u32)> {
+    output.split_whitespace().find_map(|word| {
+        let word = word.trim_start_matches('v');
+        let mut parts = word.splitn(3, '.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch_text = parts.next()?;
+        let digits = patch_text
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(patch_text, |end| &patch_text[..end]);
+        Some((major, minor, digits.parse().ok()?))
+    })
+}
+
+/// Refuses a session whose agy is older than its approval mode needs, so the user reads why instead of a failed
+/// turn. An unknown version (the probe failed or printed no version) is let through: its turn reports the real
+/// failure, and the strict modes still check agy's `init`.
+fn check_agy_version(
+    version: Option<(u32, u32, u32)>,
+    mode: ApprovalMode,
+    is_windows: bool,
+) -> Result<(), AgentError> {
+    let Some(found) = version else { return Ok(()) };
+    let min = antigravity_min_version(mode, is_windows);
+    if found >= min {
+        return Ok(());
+    }
+    Err(AgentError::UnsupportedCapability {
+        backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        capability: format!(
+            "{} with agy {}.{}.{}: Momo needs agy {}.{}.{} or later for this approval mode; run `agy update`",
+            approval_mode_label(mode),
+            found.0,
+            found.1,
+            found.2,
+            min.0,
+            min.1,
+            min.2,
+        ),
+    })
+}
+
+async fn probe_agy_version(
+    binary: &std::path::Path,
+    is_windows: bool,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<(u32, u32, u32)> {
+    let spec = CliCommandSpec::new(
+        binary.to_path_buf(),
+        vec!["--version".to_owned()],
+        is_windows,
+    );
+    let mut cmd = build_tokio_command(&spec, None, env, &[]);
+    cmd.stdin(std::process::Stdio::null());
+    let output = tokio::time::timeout(AGY_VERSION_PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    parse_agy_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+const AGY_VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a turn sent right after the previous result waits for that agy run to exit before stopping it.
+const AGY_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Builds the exact `agy` CLI invocation spec for a structured JSON streaming turn.
 ///
@@ -111,6 +234,13 @@ pub struct AntigravityStreamParser {
     turn_open: bool,
     tool_names: HashMap<String, String>,
     started_tools: HashSet<String>,
+    finished_tools: HashSet<String>,
+    /// `init.permission_mode` of the current run; `Some("")` when its `init` named none.
+    permission_mode: Option<String>,
+    /// Usage of this turn's completed `agent_response` steps, each counted once: agy's `result.usage` adds up
+    /// every turn of a resumed conversation.
+    turn_usage: TokenUsage,
+    usage_steps: HashSet<u64>,
 }
 
 impl AntigravityStreamParser {
@@ -128,11 +258,19 @@ impl AntigravityStreamParser {
             .map(|id| ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Antigravity), id))
     }
 
+    /// The `permission_mode` agy's `init` reported (empty when it named none); `None` before `init`.
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.permission_mode.as_deref()
+    }
+
     /// Resets per-turn state while preserving the observed Antigravity session ID and tool names.
     pub fn reset_turn(&mut self) {
         self.current_turn_id = None;
         self.turn_open = false;
         self.started_tools.clear();
+        self.finished_tools.clear();
+        self.turn_usage = TokenUsage::default();
+        self.usage_steps.clear();
     }
 
     /// Parses one NDJSON line emitted by `agy` into zero or more normalized [`AgentEvent`]s.
@@ -165,8 +303,8 @@ impl AntigravityStreamParser {
     }
 
     /// agy's own stream-json schema (1.1.8+, verified with 1.5.20): `{"event": "init" | "step_update" | "result",
-    /// "<event>": {...}}`. Mapped onto the handlers above; step types not seen in agy's output yet (tool steps) are
-    /// left alone rather than guessed.
+    /// "<event>": {...}}`. `user_input` and `system_message` steps and `agent_response` completions without text
+    /// carry nothing to show; a completed `agent_response` step carries that model call's usage.
     fn handle_agy_event(
         &mut self,
         event: &str,
@@ -178,39 +316,174 @@ impl AntigravityStreamParser {
             self.capture_session_id(body);
         }
         match event {
-            "init" => self.handle_stream_event("init", body.unwrap_or(obj), events),
+            "init" => {
+                let init = body.unwrap_or(obj);
+                self.permission_mode = Some(
+                    non_empty_str(init, "permission_mode")
+                        .unwrap_or("")
+                        .to_owned(),
+                );
+                self.handle_stream_event("init", init, events);
+            }
             "step_update" => {
                 let Some(step) = body else { return };
-                let Some(delta) = non_empty_str(step, "text_delta") else {
-                    return;
-                };
-                let kind = match non_empty_str(step, "step_type") {
-                    Some("agent_response") => "text_delta",
-                    Some(ty) if ty.contains("think") || ty.contains("thought") => "thinking_delta",
-                    _ => return,
-                };
-                let mut normalized = Map::new();
-                normalized.insert("delta".to_owned(), Value::from(delta));
-                self.handle_stream_event(kind, &normalized, events);
+                match non_empty_str(step, "step_type") {
+                    Some("tool") => self.handle_agy_tool_step(step, events),
+                    Some("agent_response") => {
+                        if let Some(delta) = non_empty_str(step, "text_delta") {
+                            let mut normalized = Map::new();
+                            normalized.insert("delta".to_owned(), Value::from(delta));
+                            self.handle_stream_event("text_delta", &normalized, events);
+                        }
+                        self.count_step_usage(step);
+                    }
+                    Some(ty) if ty.contains("think") || ty.contains("thought") => {
+                        if let Some(delta) = non_empty_str(step, "text_delta") {
+                            let mut normalized = Map::new();
+                            normalized.insert("delta".to_owned(), Value::from(delta));
+                            self.handle_stream_event("thinking_delta", &normalized, events);
+                        }
+                    }
+                    _ => {}
+                }
             }
             "result" => {
-                let Some(result) = body else { return };
-                let mut normalized = Map::new();
-                if let Some(usage) = result.get("usage") {
-                    normalized.insert("usage".to_owned(), usage.clone());
+                if let Some(result) = body {
+                    self.finish_agy_result(result, events);
                 }
-                let failed = non_empty_str(result, "status").is_some_and(|s| s != "SUCCESS");
-                normalized.insert("is_error".to_owned(), Value::from(failed));
-                if let Some(error) = non_empty_str(result, "error") {
-                    normalized.insert("error".to_owned(), Value::from(error));
-                }
-                if let Some(reason) = non_empty_str(result, "finished_reason") {
-                    normalized.insert("reason".to_owned(), Value::from(reason));
-                }
-                self.handle_stream_event("result", &normalized, events);
             }
             _ => {}
         }
+    }
+
+    /// A `step_type: "tool"` step: its call id is `<conversation_id>:<step_index>`, `ACTIVE` starts the tool card
+    /// with `tool_info.parameters`, `DONE` finishes it with `tool_info.output` (none for an edit), and `ERROR`
+    /// finishes it as failed with `tool_info.error.message` (agy's form for a denied or failed tool).
+    fn handle_agy_tool_step(&mut self, step: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
+        let Some(index) = step.get("step_index").and_then(Value::as_u64) else {
+            return;
+        };
+        let conversation = non_empty_str(step, "conversation_id")
+            .or(self.session_id.as_deref())
+            .unwrap_or("agy");
+        let call_id = format!("{conversation}:{index}");
+        let info = step.get("tool_info").and_then(Value::as_object);
+        let name = non_empty_str(step, "tool_name")
+            .or_else(|| info.and_then(|info| non_empty_str(info, "name")))
+            .unwrap_or("tool")
+            .to_owned();
+        let state = non_empty_str(step, "state").unwrap_or("ACTIVE");
+        let failed = matches!(state, "ERROR" | "FAILED" | "CANCELED" | "CANCELLED");
+        let finished = failed || state == "DONE";
+
+        if !self.started_tools.contains(&call_id) && !self.finished_tools.contains(&call_id) {
+            self.ensure_turn_open(None, None, events);
+            self.tool_names.insert(call_id.clone(), name.clone());
+            self.started_tools.insert(call_id.clone());
+            events.push(AgentEvent::ToolCallStarted {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                arguments: info
+                    .and_then(|info| info.get("parameters"))
+                    .cloned()
+                    .map(Box::new),
+            });
+        }
+        if !finished || !self.finished_tools.insert(call_id.clone()) {
+            return;
+        }
+        let output = if failed {
+            info.and_then(|info| info.get("error"))
+                .or_else(|| step.get("error"))
+                .and_then(|error| match error {
+                    Value::Object(error) => non_empty_str(error, "message").map(str::to_owned),
+                    other => extract_text_content(other),
+                })
+        } else {
+            info.and_then(|info| info.get("output"))
+                .and_then(extract_text_content)
+        };
+        events.push(AgentEvent::ToolCallFinished {
+            call_id,
+            name: Some(name),
+            output,
+            is_error: failed,
+        });
+    }
+
+    fn count_step_usage(&mut self, step: &Map<String, Value>) {
+        if non_empty_str(step, "state") != Some("DONE") {
+            return;
+        }
+        let (Some(index), Some(usage)) = (
+            step.get("step_index").and_then(Value::as_u64),
+            step.get("usage").and_then(Value::as_object),
+        ) else {
+            return;
+        };
+        if self.usage_steps.insert(index) {
+            add_usage(&mut self.turn_usage, &parse_antigravity_usage(usage));
+        }
+    }
+
+    /// agy's `result`: the turn's own usage (summed from its steps), a failed `status`, `finished_reason`
+    /// (`print_timeout`: the answer is partial; agy 1.4.11+) and the `denied_actions` it could not ask for.
+    fn finish_agy_result(&mut self, result: &Map<String, Value>, events: &mut Vec<AgentEvent>) {
+        let usage = std::mem::take(&mut self.turn_usage);
+        if !usage.is_empty() {
+            events.push(AgentEvent::Usage { usage });
+        }
+        let finished_reason = non_empty_str(result, "finished_reason");
+        let failed = non_empty_str(result, "status").is_some_and(|status| status != "SUCCESS")
+            || finished_reason == Some("error");
+        let reason = if failed {
+            events.push(AgentEvent::Error {
+                code: "antigravity_error".to_owned(),
+                message: non_empty_str(result, "error")
+                    .unwrap_or("Antigravity CLI turn failed")
+                    .to_owned(),
+                retryable: false,
+            });
+            TurnFinishReason::Error
+        } else if finished_reason == Some("print_timeout") {
+            events.push(AgentEvent::Error {
+                code: "antigravity_timeout".to_owned(),
+                message: "Antigravity stopped at its print timeout (--print-timeout): the answer is partial."
+                    .to_owned(),
+                retryable: false,
+            });
+            TurnFinishReason::MaxTokens
+        } else {
+            map_antigravity_finish_reason(finished_reason)
+        };
+        let denied: Vec<&str> = result
+            .get("denied_actions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter_map(|action| {
+                non_empty_str(action, "display_name").or_else(|| non_empty_str(action, "action"))
+            })
+            .collect();
+        if !denied.is_empty() {
+            events.push(AgentEvent::Error {
+                code: "antigravity_denied".to_owned(),
+                message: format!(
+                    "Antigravity denied {} because the action needs approval, and Momo cannot answer Antigravity's approval prompts.",
+                    denied.join(", ")
+                ),
+                retryable: false,
+            });
+        }
+        let turn_id = self.current_turn_id.clone();
+        let resume_handle = self.resume_handle().map(Box::new);
+        self.reset_turn();
+        events.push(AgentEvent::TurnFinished {
+            turn_id,
+            reason,
+            resume_handle,
+        });
     }
 
     fn capture_session_id(&mut self, obj: &Map<String, Value>) {
@@ -641,15 +914,29 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             obj.get("cache_write_tokens")
                 .or_else(|| obj.get("cacheWriteTokens")),
         ),
+        // agy reports reasoning as `thinking_tokens`.
         reasoning_tokens: value_as_u64(
             obj.get("reasoning_tokens")
-                .or_else(|| obj.get("reasoningTokens")),
+                .or_else(|| obj.get("reasoningTokens"))
+                .or_else(|| obj.get("thinking_tokens")),
         ),
         cost_usd: obj
             .get("cost_usd")
             .or_else(|| obj.get("costUsd"))
             .and_then(Value::as_f64),
     }
+}
+
+fn add_usage(total: &mut TokenUsage, step: &TokenUsage) {
+    total.input_tokens += step.input_tokens;
+    total.output_tokens += step.output_tokens;
+    total.cache_read_tokens += step.cache_read_tokens;
+    total.cache_write_tokens += step.cache_write_tokens;
+    total.reasoning_tokens += step.reasoning_tokens;
+    total.cost_usd = match (total.cost_usd, step.cost_usd) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    };
 }
 
 fn map_antigravity_finish_reason(reason: Option<&str>) -> TurnFinishReason {
@@ -700,45 +987,79 @@ pub async fn pump_antigravity_stream<R: AsyncBufRead + Unpin>(
     Ok(parser.resume_handle())
 }
 
+/// What one agy run's stdout left for the turn's closing: whether a `TurnFinished` reached the session, the
+/// failed or cut-off result held back until agy exits (so its exit status and stderr join that one diagnostic),
+/// and the `permission_mode` agy started with when it was not the one the approval mode requires.
+#[derive(Debug, Default)]
+struct PumpOutcome {
+    saw_turn_finished: bool,
+    held_result: Vec<AgentEvent>,
+    policy_breach: Option<String>,
+}
+
+async fn send_tagged(
+    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+    runtime: &AntigravitySessionRuntime,
+    event: AgentEvent,
+) -> bool {
+    if let Err(error) = runtime.observe_event(&event) {
+        let _ = tx
+            .send((
+                my_gen,
+                AgentEvent::Error {
+                    code: error.code().to_owned(),
+                    message: error.to_string(),
+                    retryable: false,
+                },
+            ))
+            .await;
+    }
+    tx.send((my_gen, event)).await.is_ok()
+}
+
 async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
     mut reader: R,
     parser: &mut AntigravityStreamParser,
     tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
     my_gen: Option<u64>,
     runtime: &AntigravitySessionRuntime,
-) -> Result<(Option<ResumeHandle>, bool), AgentError> {
+    required_permission_mode: Option<&str>,
+    exited: &tokio::sync::watch::Receiver<bool>,
+) -> Result<PumpOutcome, AgentError> {
+    let mut outcome = PumpOutcome::default();
     let mut line = String::new();
-    let mut saw_turn_finished = false;
+    let mut bound_id: Option<String> = None;
+    let mut policy_checked = required_permission_mode.is_none();
     loop {
         line.clear();
         let read = reader.read_line(&mut line).await?;
         if read == 0 {
             break;
         }
-        match parser.parse_line(&line) {
-            Ok(events) => {
-                for event in events {
-                    if matches!(event, AgentEvent::TurnFinished { .. }) {
-                        saw_turn_finished = true;
-                    }
-                    if let Err(error) = runtime.observe_event(&event) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
-                    }
-                    if tx.send((my_gen, event)).await.is_err() {
-                        return Ok((parser.resume_handle(), saw_turn_finished));
-                    }
-                }
-            }
+        let events = match parser.parse_line(&line) {
+            Ok(events) => events,
             Err(error) => {
+                let _ = tx
+                    .send((
+                        my_gen,
+                        AgentEvent::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+                continue;
+            }
+        };
+        // The next turn resumes this conversation: bind its id before any event (above all `TurnFinished`)
+        // reaches the session, not after agy exits.
+        if parser.session_id() != bound_id.as_deref()
+            && let Some(handle) = parser.resume_handle()
+        {
+            bound_id = Some(handle.native_id.clone());
+            if let Err(error) = runtime.set_resume_handle(handle) {
                 let _ = tx
                     .send((
                         my_gen,
@@ -751,8 +1072,142 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
                     .await;
             }
         }
+        if !policy_checked {
+            match parser.permission_mode() {
+                Some(mode) if Some(mode) == required_permission_mode => policy_checked = true,
+                Some(mode) => {
+                    outcome.policy_breach = Some(mode.to_owned());
+                    return Ok(outcome);
+                }
+                // Anything agy does before its `init` would run unchecked.
+                None if !events.is_empty() => {
+                    outcome.policy_breach = Some(String::new());
+                    return Ok(outcome);
+                }
+                None => {}
+            }
+        }
+        let closes_abnormally = events.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Error | TurnFinishReason::MaxTokens,
+                    ..
+                }
+            )
+        });
+        if closes_abnormally {
+            outcome.held_result.extend(events);
+            continue;
+        }
+        for event in events {
+            let finished = matches!(event, AgentEvent::TurnFinished { .. });
+            if finished {
+                runtime.mark_settling(exited.clone());
+            }
+            if !send_tagged(tx, my_gen, runtime, event).await {
+                return Ok(outcome);
+            }
+            outcome.saw_turn_finished |= finished;
+        }
     }
-    Ok((parser.resume_handle(), saw_turn_finished))
+    Ok(outcome)
+}
+
+/// Folds agy's exit status and stderr into the held result's diagnostic, leaving out the stderr lines that only
+/// repeat it (`error: <the same message>`) and agy's machine-readable `AGY_ERROR:` line.
+fn fold_exit_into_result(
+    held: &mut [AgentEvent],
+    status: Option<std::process::ExitStatus>,
+    stderr_tail: &str,
+) {
+    let Some(status) = status.filter(|status| !status.success()) else {
+        return;
+    };
+    let Some(AgentEvent::Error { message, .. }) = held
+        .iter_mut()
+        .find(|event| matches!(event, AgentEvent::Error { .. }))
+    else {
+        return;
+    };
+    let known = message.trim().to_owned();
+    let extra: Vec<&str> = stderr_tail
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with("AGY_ERROR:") && !line.contains(&known)
+        })
+        .collect();
+    message.push_str(&format!(
+        " ({})",
+        format_nonzero_exit("agy CLI", status, &extra.join("\n"))
+    ));
+}
+
+/// Drains agy's stderr into a bounded tail like `spawn_bounded_stderr`, and shows each `warning:` line as it
+/// arrives: agy reports there that a chosen mode is not in effect (`warning: --mode auto is not available for
+/// this account; continuing in the default mode.`) and still exits 0.
+fn spawn_agy_stderr(
+    stderr: Option<tokio::process::ChildStderr>,
+    tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+) -> tokio::task::JoinHandle<String> {
+    const LINE_LIMIT: usize = 4096;
+    tokio::spawn(async move {
+        let Some(mut stderr) = stderr else {
+            return String::new();
+        };
+        let mut tail: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
+        let mut current: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = match tokio::io::AsyncReadExt::read(&mut stderr, &mut buf).await {
+                Ok(0) | Err(_) => 0,
+                Ok(n) => n,
+            };
+            let at_eof = n == 0;
+            for &byte in &buf[..n] {
+                if byte == b'\n' {
+                    forward_agy_warning(&tx, my_gen, &current).await;
+                    current.clear();
+                } else if current.len() < LINE_LIMIT {
+                    current.push(byte);
+                }
+            }
+            tail.extend(&buf[..n]);
+            let overflow = tail.len().saturating_sub(STDERR_TAIL_LIMIT_BYTES);
+            if overflow > 0 {
+                tail.drain(..overflow);
+            }
+            if at_eof {
+                forward_agy_warning(&tx, my_gen, &current).await;
+                break;
+            }
+        }
+        let bytes: Vec<u8> = tail.into_iter().collect();
+        String::from_utf8_lossy(&bytes).trim().to_owned()
+    })
+}
+
+async fn forward_agy_warning(
+    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    my_gen: Option<u64>,
+    line: &[u8],
+) {
+    let line = String::from_utf8_lossy(line);
+    let Some(warning) = line.trim().strip_prefix("warning:") else {
+        return;
+    };
+    let _ = tx
+        .send((
+            my_gen,
+            AgentEvent::Error {
+                code: "antigravity_warning".to_owned(),
+                message: format!("Antigravity: {}", warning.trim()),
+                retryable: false,
+            },
+        ))
+        .await;
 }
 
 struct AntigravitySessionRuntime {
@@ -763,9 +1218,30 @@ struct AntigravitySessionRuntime {
     resume_handle: StdMutex<Option<ResumeHandle>>,
     transcript: StdMutex<CliTranscriptJournal>,
     active_cancel: TurnCancelSlot,
+    /// Exit signal of the last agy run whose result already reached the session: agy keeps running (saving the
+    /// conversation) for a moment after it, and the next turn waits for that instead of killing it.
+    settling: StdMutex<Option<tokio::sync::watch::Receiver<bool>>>,
 }
 
 impl AntigravitySessionRuntime {
+    fn mark_settling(&self, exited: tokio::sync::watch::Receiver<bool>) {
+        *self
+            .settling
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(exited);
+    }
+
+    async fn wait_previous_run(&self) {
+        let previous = self
+            .settling
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(mut exited) = previous {
+            let _ = tokio::time::timeout(AGY_SETTLE_TIMEOUT, exited.wait_for(|done| *done)).await;
+        }
+    }
+
     fn cancel_active_turn(&self) -> bool {
         self.active_cancel.cancel()
     }
@@ -954,6 +1430,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                     found: resume.backend,
                 });
             }
+            check_agy_version(
+                probe_agy_version(&binary, is_windows, &spec.env).await,
+                spec.approval_mode,
+                is_windows,
+            )?;
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             let initial_resume = spec.resume.clone();
             let session_id = spec.session_id.clone();
@@ -973,6 +1454,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 resume_handle: StdMutex::new(initial_resume.clone()),
                 transcript: StdMutex::new(transcript),
                 active_cancel: TurnCancelSlot::new(),
+                settling: StdMutex::new(None),
             });
             sessions
                 .lock()
@@ -1013,6 +1495,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             }
             let runtime = runtime?;
             let my_gen = input.turn_gen;
+            runtime.wait_previous_run().await;
             runtime.record_user(&input.prompt, &input.attachments)?;
             let resume_id = runtime
                 .current_resume_handle()
@@ -1028,7 +1511,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &runtime.spec.env, &[]);
 
             let (mut child, mut process_tree) = spawn_managed_child(&mut cmd, "agy CLI")?;
-            let stderr_task = spawn_bounded_stderr(child.stderr.take());
+            let tx = runtime.event_tx.clone();
+            let stderr_task = spawn_agy_stderr(child.stderr.take(), tx.clone(), my_gen);
 
             if let Some(mut stdin) = child.stdin.take() {
                 stdin
@@ -1042,48 +1526,23 @@ impl AgentAdapter for AntigravityCliAdapter {
             })?;
 
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+            let required_permission_mode =
+                antigravity_required_permission_mode(runtime.spec.approval_mode);
 
+            let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
                 let mut parser = AntigravityStreamParser::new();
                 let reader = BufReader::new(stdout);
-                let tx = runtime_bg.event_tx.clone();
                 let mut stream_interrupted = false;
-                let mut saw_turn_finished = false;
+                let mut outcome = PumpOutcome::default();
+                let mut stream_error: Option<AgentError> = None;
 
                 tokio::select! {
-                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg) => {
+                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg, required_permission_mode, &exited_rx) => {
                         match result {
-                            Ok((Some(handle), finished)) => {
-                                if let Err(error) = runtime_bg.set_resume_handle(handle) {
-                                    let _ = tx
-                                        .send((
-                                            my_gen,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: false,
-                                            },
-                                        ))
-                                        .await;
-                                }
-                                saw_turn_finished = finished;
-                            }
-                            Ok((None, finished)) => {
-                                saw_turn_finished = finished;
-                            }
-                            Err(error) => {
-                                let _ = tx
-                                    .send((
-                                        my_gen,
-                                        AgentEvent::Error {
-                                            code: error.code().to_owned(),
-                                            message: error.to_string(),
-                                            retryable: error.is_retryable(),
-                                        },
-                                    ))
-                                    .await;
-                            }
+                            Ok(done) => outcome = done,
+                            Err(error) => stream_error = Some(error),
                         }
                     }
                     _ = &mut cancel_rx => {
@@ -1091,80 +1550,77 @@ impl AgentAdapter for AntigravityCliAdapter {
                     }
                 }
 
+                // A run that started under the wrong permission policy is stopped before any tool step runs.
+                let breach = outcome.policy_breach.take();
                 let (interrupted, exit_status, stderr_tail) = finish_cli_child(
                     &mut child,
                     &mut process_tree,
                     stderr_task,
                     &mut cancel_rx,
-                    stream_interrupted,
+                    stream_interrupted || breach.is_some(),
                 )
                 .await;
+                let _ = exited_tx.send(true);
 
-                if let Some(handle) = parser.resume_handle()
-                    && let Err(error) = runtime_bg.set_resume_handle(handle)
-                {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            AgentEvent::Error {
-                                code: error.code().to_owned(),
-                                message: error.to_string(),
-                                retryable: false,
-                            },
-                        ))
-                        .await;
-                }
-                if interrupted {
-                    let ev = AgentEvent::TurnFinished {
-                        turn_id: input.turn_id,
-                        reason: TurnFinishReason::Interrupted,
-                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                let finish = |reason| AgentEvent::TurnFinished {
+                    turn_id: input.turn_id.clone(),
+                    reason,
+                    resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                };
+                let failure = |code: &str, message: String| AgentEvent::Error {
+                    code: code.to_owned(),
+                    message,
+                    retryable: false,
+                };
+                let mut closing = Vec::new();
+                if let Some(found) = breach {
+                    let found = if found.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        format!("`{found}`")
                     };
-                    if let Err(error) = runtime_bg.observe_event(&ev) {
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: error.code().to_owned(),
-                                    message: error.to_string(),
-                                    retryable: false,
-                                },
-                            ))
-                            .await;
-                    }
-                    let _ = tx.send((my_gen, ev)).await;
+                    closing.push(failure(
+                        "antigravity_policy",
+                        format!(
+                            "Antigravity started with permission mode {found} instead of `{}`, so Momo stopped the turn before it could act. {} mode runs agy under strict tool permission; a `--settings` or permission flag among the session's extra arguments overrides it.",
+                            required_permission_mode.unwrap_or_default(),
+                            approval_mode_label(runtime_bg.spec.approval_mode),
+                        ),
+                    ));
+                    closing.push(finish(TurnFinishReason::Error));
+                } else if interrupted {
+                    closing.push(finish(TurnFinishReason::Interrupted));
+                } else if !outcome.held_result.is_empty() {
+                    fold_exit_into_result(&mut outcome.held_result, exit_status, &stderr_tail);
+                    closing = std::mem::take(&mut outcome.held_result);
+                } else if !outcome.saw_turn_finished {
+                    // No result reached the session (truncated output, a crash, a failed read): close the turn
+                    // with one diagnostic instead of leaving it open.
+                    let message = match (stream_error, exit_status) {
+                        (Some(error), _) => error.to_string(),
+                        (None, Some(status)) if !status.success() => {
+                            format_nonzero_exit("agy CLI", status, &stderr_tail)
+                        }
+                        (None, _) if stderr_tail.is_empty() => {
+                            "agy CLI output ended before its result".to_owned()
+                        }
+                        (None, _) => {
+                            format!("agy CLI output ended before its result: {stderr_tail}")
+                        }
+                    };
+                    closing.push(failure("cli_exit_error", message));
+                    closing.push(finish(TurnFinishReason::Error));
                 } else if let Some(status) = exit_status
                     && !status.success()
                 {
-                    let _ = tx
-                        .send((
-                            my_gen,
-                            AgentEvent::Error {
-                                code: "cli_exit_error".to_owned(),
-                                message: format_nonzero_exit("agy CLI", status, &stderr_tail),
-                                retryable: false,
-                            },
-                        ))
-                        .await;
-                    if !saw_turn_finished {
-                        let ev = AgentEvent::TurnFinished {
-                            turn_id: input.turn_id,
-                            reason: TurnFinishReason::Error,
-                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
-                        };
-                        if let Err(error) = runtime_bg.observe_event(&ev) {
-                            let _ = tx
-                                .send((
-                                    my_gen,
-                                    AgentEvent::Error {
-                                        code: error.code().to_owned(),
-                                        message: error.to_string(),
-                                        retryable: false,
-                                    },
-                                ))
-                                .await;
-                        }
-                        let _ = tx.send((my_gen, ev)).await;
+                    closing.push(failure(
+                        "cli_exit_error",
+                        format_nonzero_exit("agy CLI", status, &stderr_tail),
+                    ));
+                }
+                for event in closing {
+                    if !send_tagged(&tx, my_gen, &runtime_bg, event).await {
+                        break;
                     }
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
@@ -1509,6 +1965,8 @@ mod tests {
                 "stream-json",
                 "--input-format",
                 "stream-json",
+                "--settings",
+                r#"{"toolPermission":"strict","agentMode":""}"#,
                 "-p=",
             ]
         );
@@ -1692,5 +2150,552 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(mismatch.code(), "invalid_resume_handle");
+    }
+
+    fn parse_fixture(fixture: &str) -> Vec<AgentEvent> {
+        let mut parser = AntigravityStreamParser::new();
+        fixture
+            .lines()
+            .flat_map(|line| parser.parse_line(line).unwrap())
+            .collect()
+    }
+
+    fn usages(events: &[AgentEvent]) -> Vec<&TokenUsage> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Usage { usage } => Some(usage),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn error_codes(events: &[AgentEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { code, .. } => Some(code.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn agy_tool_steps_become_tool_cards_once_each() {
+        // R78 review P1: agy 1.5.20 `step_type: "tool"` steps were dropped, so read_file and edit_file never showed.
+        let events = parse_fixture(include_str!("fixtures/antigravity/tool-ask.ndjson"));
+        let started: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCallStarted {
+                    call_id,
+                    name,
+                    arguments,
+                } => Some((
+                    call_id.as_str(),
+                    name.as_str(),
+                    arguments.as_deref().cloned(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let sample = Some(serde_json::json!({"Path": "/work/sample.txt"}));
+        assert_eq!(
+            started,
+            [
+                ("conv-tool:2", "read_file", sample.clone()),
+                ("conv-tool:4", "edit_file", sample),
+            ]
+        );
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCallFinished {
+                    call_id,
+                    name,
+                    output,
+                    is_error,
+                } => Some((
+                    call_id.as_str(),
+                    name.as_deref(),
+                    output.as_deref(),
+                    *is_error,
+                )),
+                _ => None,
+            })
+            .collect();
+        // The edit's DONE carries no output: it stays empty rather than invented.
+        assert_eq!(
+            finished,
+            [
+                (
+                    "conv-tool:2",
+                    Some("read_file"),
+                    Some("1 lines, 11 bytes"),
+                    false
+                ),
+                ("conv-tool:4", Some("edit_file"), None, false),
+            ]
+        );
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "violet-728\n");
+        assert!(error_codes(&events).is_empty(), "{events:?}");
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn agy_denied_tool_step_finishes_as_failed_and_names_the_denied_action() {
+        // Recorded from agy 1.5.20 under Ask (strict tool permission): the read is denied and the turn ends.
+        let events = parse_fixture(include_str!("fixtures/antigravity/strict-denied.ndjson"));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallStarted { call_id, name, .. }
+                if call_id == "conv-strict:2" && name == "read_file"
+        )));
+        let failed: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCallFinished {
+                    call_id,
+                    output,
+                    is_error: true,
+                    ..
+                } => Some((call_id.as_str(), output.as_deref().unwrap_or_default())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "{events:?}");
+        assert_eq!(failed[0].0, "conv-strict:2");
+        assert!(failed[0].1.contains("user denied permission for read_file"));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Error { code, message, .. }
+                if code == "antigravity_denied" && message.contains("ReadFile")
+        )));
+    }
+
+    #[test]
+    fn agy_usage_is_the_turns_own_with_thinking_as_reasoning() {
+        // R78 review P2: a resumed turn's `result.usage` adds up the whole conversation (25,831 / 497), and
+        // `thinking_tokens` was read as 0.
+        let resumed = parse_fixture(include_str!("fixtures/antigravity/resume.ndjson"));
+        assert_eq!(
+            usages(&resumed),
+            [&TokenUsage {
+                input_tokens: 2307,
+                output_tokens: 52,
+                cache_read_tokens: 17369,
+                cache_write_tokens: 0,
+                reasoning_tokens: 48,
+                cost_usd: None,
+            }]
+        );
+        // The resumed turn's user_input and system_message steps show nothing.
+        assert!(!resumed.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallStarted { .. }
+                | AgentEvent::ThinkingDelta { .. }
+                | AgentEvent::Error { .. }
+        )));
+
+        // A first turn's three model calls are each counted once (their sum equals agy's result here).
+        let first = parse_fixture(include_str!("fixtures/antigravity/tool-ask.ndjson"));
+        assert_eq!(
+            usages(&first),
+            [&TokenUsage {
+                input_tokens: 23524,
+                output_tokens: 445,
+                cache_read_tokens: 33769,
+                cache_write_tokens: 0,
+                reasoning_tokens: 281,
+                cost_usd: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn agy_print_timeout_finishes_as_a_cut_off_answer() {
+        // R78 review P2: `finished_reason: print_timeout` with `status: SUCCESS` and exit 0 read as a normal stop.
+        let events = parse_fixture(include_str!("fixtures/antigravity/timeout.ndjson"));
+        assert_eq!(error_codes(&events), ["antigravity_timeout"]);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::MaxTokens,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn ask_and_read_only_run_agy_under_strict_tool_permission() {
+        // R78 review P1: Ask ran in agy's default mode, which edited a file without any approval.
+        for (mode, plan) in [(ApprovalMode::Ask, false), (ApprovalMode::ReadOnly, true)] {
+            let mut spec = SessionSpec::new("tab-agy", "/repo");
+            spec.approval_mode = mode;
+            let args =
+                build_antigravity_command(PathBuf::from("agy"), &spec, None, None, false).args;
+            let settings = args
+                .windows(2)
+                .find(|w| w[0] == "--settings")
+                .map(|w| serde_json::from_str::<Value>(&w[1]).unwrap());
+            assert_eq!(
+                settings.as_ref().and_then(|s| s["toolPermission"].as_str()),
+                Some("strict"),
+                "{args:?}"
+            );
+            assert_eq!(
+                args.windows(2).any(|w| w[0] == "--mode" && w[1] == "plan"),
+                plan
+            );
+            assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"));
+            assert_eq!(antigravity_required_permission_mode(mode), Some("strict"));
+        }
+        for mode in [ApprovalMode::AutoApprove, ApprovalMode::FullAccess] {
+            assert_eq!(antigravity_required_permission_mode(mode), None);
+        }
+    }
+
+    #[test]
+    fn agy_version_gate_names_the_mode_and_the_version_it_needs() {
+        assert_eq!(parse_agy_version("1.5.20\n"), Some((1, 5, 20)));
+        assert_eq!(parse_agy_version("agy v1.4.11-beta"), Some((1, 4, 11)));
+        assert_eq!(parse_agy_version("unknown"), None);
+
+        let err = check_agy_version(Some((1, 5, 7)), ApprovalMode::Ask, false).unwrap_err();
+        assert_eq!(err.code(), "unsupported_capability");
+        let text = err.to_string();
+        assert!(
+            text.contains("Ask") && text.contains("1.5.7") && text.contains("1.5.8"),
+            "{text}"
+        );
+        assert!(check_agy_version(Some((1, 5, 8)), ApprovalMode::Ask, false).is_ok());
+        assert!(check_agy_version(Some((1, 3, 5)), ApprovalMode::AutoApprove, false).is_ok());
+        assert!(check_agy_version(Some((1, 4, 3)), ApprovalMode::AutoApprove, true).is_err());
+        assert!(check_agy_version(Some((1, 1, 15)), ApprovalMode::FullAccess, false).is_ok());
+        assert!(check_agy_version(Some((1, 1, 14)), ApprovalMode::FullAccess, false).is_err());
+        // An unknown version is let through: the turn reports the real failure.
+        assert!(check_agy_version(None, ApprovalMode::Ask, false).is_ok());
+    }
+
+    /// A stand-in `agy` that answers `--version`, records each run's argv in `args.log`, reads the prompt from
+    /// stdin and then runs `body`.
+    #[cfg(unix)]
+    fn fake_agy(dir: &std::path::Path, version: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("agy");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo {version}; exit 0; fi\necho \"$*\" >> \"{}\"\ncat > /dev/null\n{body}\n",
+            dir.join("args.log").display()
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    async fn until_finished(
+        events: &mut crate::agent::adapter::AgentEventStream,
+    ) -> Vec<AgentEvent> {
+        let mut seen = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
+                .await
+                .expect("no TurnFinished in time")
+                .expect("event stream ended");
+            let done = matches!(event, AgentEvent::TurnFinished { .. });
+            seen.push(event);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn fake_session(
+        body: &str,
+        mode: ApprovalMode,
+    ) -> (
+        tempfile::TempDir,
+        AntigravityCliAdapter,
+        AgentSession,
+        crate::agent::adapter::AgentEventStream,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.20", body));
+        let mut spec = SessionSpec::new("tab-fake-agy", dir.path());
+        spec.approval_mode = mode;
+        let mut session = adapter.start(spec).await.unwrap();
+        let events = session.take_events().unwrap();
+        (dir, adapter, session, events)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn next_turn_sent_at_once_resumes_the_same_conversation() {
+        // R78 review P1: the resume id was bound only at stdout EOF (323 ms after the result), so a turn sent at
+        // once started a new conversation.
+        let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"strict"}}'
+echo '{"event":"result","result":{"conversation_id":"conv-fake","status":"SUCCESS","response":"ok"}}'
+sleep 1"#;
+        let (dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
+        adapter
+            .send_turn(&session, TurnInput::text("one"))
+            .await
+            .unwrap();
+        let first = until_finished(&mut events).await;
+        assert!(matches!(
+            first.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Completed,
+                ..
+            })
+        ));
+        adapter
+            .send_turn(&session, TurnInput::text("two"))
+            .await
+            .unwrap();
+        let second = until_finished(&mut events).await;
+        assert!(
+            matches!(
+                second.last(),
+                Some(AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Completed,
+                    ..
+                })
+            ),
+            "{second:?}"
+        );
+        let runs = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+        let runs: Vec<&str> = runs.lines().collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert!(!runs[0].contains("--resume"), "{runs:?}");
+        assert!(runs[1].contains("--resume conv-fake"), "{runs:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_turn_stops_when_agy_did_not_apply_strict_permission() {
+        let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"conv-fake","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"edit_file","tool_info":{"name":"edit_file","parameters":{"Path":"x"}}}}'
+sleep 10"#;
+        let (_dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
+        let started = std::time::Instant::now();
+        adapter
+            .send_turn(&session, TurnInput::text("edit"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(8),
+            "agy was not stopped"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ToolCallStarted { .. })),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|e| matches!(
+                e,
+                AgentEvent::Error { code, message, .. }
+                    if code == "antigravity_policy" && message.contains("request-review")
+            )),
+            "{seen:?}"
+        );
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn truncated_output_then_exit_zero_closes_the_turn_with_an_error() {
+        // R78 review P2: stdout ending without a result left the turn open.
+        let body = r#"echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"strict"}}'
+echo 'progress...'
+printf '%s' '{"event":"step_upd'"#;
+        let (_dir, adapter, session, mut events) = fake_session(body, ApprovalMode::Ask).await;
+        adapter
+            .send_turn(&session, TurnInput::text("hi"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(error_codes(&seen).contains(&"cli_exit_error"), "{seen:?}");
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn structured_failure_and_its_exit_status_are_one_diagnostic() {
+        // R78 review P2: the empty-prompt failure came as `antigravity_error` and again as `cli_exit_error`.
+        let fixture = include_str!("fixtures/antigravity/empty-prompt.ndjson")
+            .replace("request-review", "strict");
+        let body = format!(
+            "cat <<'FIXTURE'\n{fixture}FIXTURE\necho 'error: Error: empty prompt. Usage: agy --print \"your prompt here\"' >&2\nexit 1"
+        );
+        let (_dir, adapter, session, mut events) = fake_session(&body, ApprovalMode::Ask).await;
+        adapter
+            .send_turn(&session, TurnInput::text(" "))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        let errors: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { code, message, .. } => Some((code.as_str(), message.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "antigravity_error");
+        assert!(
+            errors[0].1.starts_with("Error: empty prompt."),
+            "{errors:?}"
+        );
+        assert!(errors[0].1.contains("exited with status 1"), "{errors:?}");
+        assert_eq!(errors[0].1.matches("empty prompt").count(), 1, "{errors:?}");
+        assert!(matches!(
+            seen.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Error,
+                ..
+            })
+        ));
+        // Nothing follows the turn's end.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), events.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn auto_mode_fallback_warning_reaches_the_session() {
+        // R78 review P2: agy warned on stderr that Auto was unavailable, exited 0, and Momo showed nothing.
+        let body = r#"echo 'warning: --mode auto is not available for this account; continuing in the default mode.' >&2
+sleep 0.2
+echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
+echo '{"event":"result","result":{"conversation_id":"conv-fake","status":"SUCCESS","response":"ok"}}'"#;
+        let (_dir, adapter, session, mut events) =
+            fake_session(body, ApprovalMode::AutoApprove).await;
+        adapter
+            .send_turn(&session, TurnInput::text("hi"))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(
+            seen.iter().any(|e| matches!(
+                e,
+                AgentEvent::Error { code, message, .. }
+                    if code == "antigravity_warning" && message.contains("--mode auto is not available")
+            )),
+            "{seen:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn too_old_agy_is_refused_when_the_session_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.4.0", "exit 0"));
+        let err = adapter
+            .start(SessionSpec::new("tab-old-agy", dir.path()))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "unsupported_capability");
+        assert!(err.to_string().contains("agy 1.4.0"), "{err}");
+    }
+
+    /// Short real tool-using turns through the adapter with the installed `agy`, one under Ask and one under Full
+    /// access (run explicitly: `--ignored`).
+    #[tokio::test]
+    #[ignore = "runs the installed agy: two short real model turns"]
+    async fn real_agy_tool_turns_through_the_adapter() {
+        let prompt = "Use your file reading tool to read sample.txt, then append a second line \"checked\" to it with your file edit tool, then reply with its first line.";
+        for mode in [ApprovalMode::Ask, ApprovalMode::FullAccess] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("sample.txt"), "violet-728\n").unwrap();
+            let adapter = AntigravityCliAdapter::new();
+            let mut spec = SessionSpec::new("tab-agy-real-tool", dir.path());
+            spec.approval_mode = mode;
+            let mut session = adapter.start(spec).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text(prompt))
+                .await
+                .unwrap();
+            let mut seen = Vec::new();
+            loop {
+                let event =
+                    tokio::time::timeout(std::time::Duration::from_secs(180), events.recv())
+                        .await
+                        .expect("agy turn timed out")
+                        .expect("event stream ended before the turn finished");
+                let done = matches!(event, AgentEvent::TurnFinished { .. });
+                seen.push(event);
+                if done {
+                    break;
+                }
+            }
+            let started: Vec<&str> = seen
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::ToolCallStarted { call_id, .. } => Some(call_id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let finished: Vec<(&str, bool)> = seen
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::ToolCallFinished {
+                        call_id, is_error, ..
+                    } => Some((call_id.as_str(), *is_error)),
+                    _ => None,
+                })
+                .collect();
+            assert!(!started.is_empty(), "{mode:?}: no tool card: {seen:?}");
+            assert_eq!(
+                started,
+                finished.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                "{mode:?}: every tool card finishes once: {seen:?}"
+            );
+            let after = std::fs::read_to_string(dir.path().join("sample.txt")).unwrap();
+            if mode == ApprovalMode::Ask {
+                assert!(finished.iter().any(|(_, failed)| *failed), "{seen:?}");
+                assert_eq!(after, "violet-728\n", "Ask changed the file");
+            } else {
+                assert!(finished.iter().any(|(_, failed)| !*failed), "{seen:?}");
+                assert!(
+                    after.contains("checked"),
+                    "Full access did not edit: {after:?}"
+                );
+            }
+            adapter.stop(&mut session).await.unwrap();
+        }
     }
 }
