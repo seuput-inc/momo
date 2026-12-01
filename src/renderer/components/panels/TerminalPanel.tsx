@@ -58,10 +58,16 @@ import {
 } from "../../lib/keymap";
 import { openLocalPath, verifyPath } from "../../lib/markdown-path-link";
 import { openExternal } from "../../lib/open-external";
+import {
+	setTerminalFontScale,
+	subscribeTerminalAppearance,
+	terminalFontScale,
+	terminalPalette,
+	withPalette,
+} from "../../lib/terminal-appearance";
 import { markTabOnBell } from "../../lib/terminal-bell";
 import {
 	applyModifiers,
-	clampFontScale,
 	FONT_SCALE_DEFAULT,
 	FONT_SCALE_STEP,
 	fontSizeFor,
@@ -116,22 +122,19 @@ import { TerminalFind, type TerminalSearch } from "./TerminalFind";
 import { TerminalKeyBar } from "./TerminalKeyBar";
 import "@xterm/xterm/css/xterm.css";
 
-const FONT_SCALE_KEY = "omp.terminalFontScale";
 const MAC = PLATFORM === "mac";
 /** How long a close waits to learn whether a command runs before it asks anyway (Orca's 4 s probe deadline). */
 const BUSY_PROBE_MS = 4000;
 
-function readFontScale(): number {
-	try {
-		const stored = Number(window.localStorage.getItem(FONT_SCALE_KEY));
-		return stored > 0 ? clampFontScale(stored) : FONT_SCALE_DEFAULT;
-	} catch {
-		return FONT_SCALE_DEFAULT;
-	}
+/**
+ * xterm's palette for the page's theme: the surface, the text, the selection and the theme's own ANSI 16
+ * (`--omp-ansi-*`), under the colors imported on this device (terminal-appearance.ts).
+ */
+export function terminalTheme(element: HTMLElement): ITheme {
+	return withPalette(appTerminalTheme(element), terminalPalette());
 }
 
-/** xterm's palette for the page's theme: the surface, the text, the selection and the theme's own ANSI 16 (`--omp-ansi-*`). */
-export function terminalTheme(element: HTMLElement): ITheme {
+function appTerminalTheme(element: HTMLElement): ITheme {
 	const style = getComputedStyle(element);
 	const read = (name: string) => style.getPropertyValue(name).trim();
 	const color = (name: string) => read(`--sc-${name}`);
@@ -504,10 +507,12 @@ export function TerminalViewport({
 				fitTimer = setTimeout(resize, 0);
 			});
 			observer.observe(target);
-			const theme = new MutationObserver(() => {
+			const retheme = () => {
 				if (element.current) view.terminal.options.theme = terminalTheme(element.current);
-			});
+			};
+			const theme = new MutationObserver(retheme);
 			theme.observe(document.documentElement, { attributes: true });
+			const stopAppearance = subscribeTerminalAppearance(retheme);
 			applyFontSize();
 			resize();
 			if (latest.current.takeFocus) view.terminal.focus();
@@ -576,6 +581,7 @@ export function TerminalViewport({
 				observer.disconnect();
 				target.removeEventListener(DICTATION_TEXT_EVENT, onDictated);
 				theme.disconnect();
+				stopAppearance();
 				input.dispose();
 				bell?.dispose();
 				title?.dispose();
@@ -822,7 +828,8 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	// A phone's key bar (Esc, Tab, sticky Ctrl/Alt, arrows, symbols) and its text size, 50–200 %.
 	const touch = useShellInput() === "touch";
 	const [keysOpen, setKeysOpen] = useState(() => currentShellMode() === "phone");
-	const [fontScale, setFontScale] = useState(readFontScale);
+	const [fontScale, setFontScale] = useState(terminalFontScale);
+	useEffect(() => subscribeTerminalAppearance(() => setFontScale(terminalFontScale())), []);
 	const [held, setHeld] = useState<HeldModifiers>({ ctrl: false, alt: false });
 	const heldRef = useRef(held);
 	heldRef.current = held;
@@ -830,17 +837,10 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 	const [lease, setLease] = useState<TerminalLeaseState | undefined>();
 	const [claimTick, setClaimTick] = useState(0);
 	const changeFont = useCallback((change: "smaller" | "larger" | "reset") => {
-		setFontScale(scale => {
-			const next = clampFontScale(
-				change === "reset" ? FONT_SCALE_DEFAULT : scale + (change === "larger" ? 1 : -1) * FONT_SCALE_STEP,
-			);
-			try {
-				window.localStorage.setItem(FONT_SCALE_KEY, String(next));
-			} catch {
-				// Storage may be blocked (private mode); the size still applies until the page closes.
-			}
-			return next;
-		});
+		const scale = terminalFontScale();
+		setTerminalFontScale(
+			change === "reset" ? FONT_SCALE_DEFAULT : scale + (change === "larger" ? 1 : -1) * FONT_SCALE_STEP,
+		);
 	}, []);
 	/** Typed data with the held Ctrl/Alt applied; a single key spends them. */
 	const transform = useCallback((data: string) => {

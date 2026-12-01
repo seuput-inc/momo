@@ -34,6 +34,7 @@ import {
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, Kbd } from "../common";
+import { KeymapFileActions } from "./KeymapFileActions";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 
 interface StaticHotkeyRow {
@@ -223,14 +224,15 @@ export function KeyboardSection({ query }: { query: string }) {
 
 	return (
 		<div>
-			{/* Reset all belongs to the page, not to its first group; the line exists only while it shows. */}
-			{hasOverrides && (
-				<div className="mb-2 flex items-center justify-end" data-hotkeys-toolbar>
+			{/* The page's own actions, not its first group's: the keymap as a file, and reset all while there is one. */}
+			<div className="mb-2 flex flex-wrap items-center justify-end gap-2" data-hotkeys-toolbar>
+				<KeymapFileActions />
+				{hasOverrides && (
 					<Button icon={<RotateCcw />} onClick={() => setConfirmingResetAll(true)} size="sm" variant="secondary">
 						{t("hotkeys.remap.resetAll")}
 					</Button>
-				</div>
-			)}
+				)}
+			</div>
 			{groups.length === 0 && <EmptyState icon={<Keyboard />} size="sm" title={t("hotkeys.empty")} />}
 			{groups.map((group, index) => (
 				<SettingsSection

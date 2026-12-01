@@ -126,6 +126,7 @@ pub(crate) fn open_dialog(caller: &Caller, args: &Value) -> Result<Value, Value>
 }
 
 /// `system:save-image (defaultName, mimeType, base64)`: `{saved}`, with `error` when the file could not be written.
+/// Any type the MIME names saves this way (an image, a keymap's JSON).
 pub(crate) fn save_image(caller: &Caller, args: &Value) -> Result<Value, Value> {
     let Some(win) = window(caller) else {
         return Ok(json!({"saved": false}));
@@ -140,7 +141,14 @@ pub(crate) fn save_image(caller: &Caller, args: &Value) -> Result<Value, Value> 
         "" => format!("image.{extension}"),
         base => base.to_owned(),
     };
-    let options = json!({"defaultPath": default_path, "filters": [{"name":"Image","extensions":[extension]}]});
+    // The same dialog saves a keymap file (`application/json`), so the filter names what it holds.
+    let kind = if mime.starts_with("image/") {
+        "Image".to_owned()
+    } else {
+        extension.to_uppercase()
+    };
+    let options =
+        json!({"defaultPath": default_path, "filters": [{"name":kind,"extensions":[extension]}]});
     let Some(path) = save(win, options)? else {
         return Ok(json!({"saved": false}));
     };

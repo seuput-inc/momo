@@ -437,7 +437,8 @@ interface UiStore {
 	hydrateKeymap: () => Promise<void>;
 	/** Replace one action's chords; an empty list removes the override (reset to default). */
 	setKeymapOverride: (actionId: string, chords: string[]) => void;
-	resetKeymapOverrides: () => void;
+	/** Every override replaced by `table` (a keymap file's, Settings › Keyboard); none when absent. */
+	resetKeymapOverrides: (table?: KeymapOverrides) => void;
 }
 
 type KeymapEdit = (table: KeymapOverrides) => KeymapOverrides;
@@ -845,7 +846,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			return next;
 		});
 	},
-	resetKeymapOverrides: () => editKeymap(() => ({})),
+	resetKeymapOverrides: (table = {}) => editKeymap(() => table),
 }));
 
 /**

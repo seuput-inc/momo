@@ -433,6 +433,18 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		aliases: "colorBlindMode color blind 색각 색맹",
 	},
 	{
+		id: "terminalFontScale",
+		section: "appearance",
+		labelKey: "settings.terminal.fontScale",
+		aliases: "terminal text size font zoom 터미널 글자 크기 글꼴 확대",
+	},
+	{
+		id: "terminalColors",
+		section: "appearance",
+		labelKey: "settings.terminal.colors",
+		aliases: "terminal colors palette theme import ghostty kitty warp yaml ansi 터미널 색 색상 테마 가져오기 팔레트",
+	},
+	{
 		id: "desktopPet",
 		section: "appearance",
 		labelKey: "settings.gui.desktopPet",

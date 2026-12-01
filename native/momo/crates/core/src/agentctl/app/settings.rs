@@ -512,4 +512,16 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
             "it frees Preview pages the person may come back to; the person's own choice",
         ),
     ),
+    (
+        "terminalFontScale",
+        Decision::Never(
+            "the terminal's text size is kept in this device's page, not in the prefs an agent writes",
+        ),
+    ),
+    (
+        "terminalColors",
+        Decision::Never(
+            "imported terminal colors are kept in this device's page and come from the person's own files",
+        ),
+    ),
 ];

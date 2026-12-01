@@ -35,6 +35,7 @@ import { webRuntime } from "../../web/runtime";
 import { Badge, Button, Input, Select, SettingInfo } from "../common";
 import { DesktopPetRow } from "../pet/DesktopPetRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
+import { TerminalAppearanceSection } from "./TerminalAppearanceSection";
 import { ThemePicker } from "./ThemePicker";
 import { ThinkingDisplayRow } from "./ThinkingDisplayRow";
 
@@ -244,6 +245,7 @@ export function AppearanceSection() {
 					),
 				)}
 			</SettingsSection>
+			<TerminalAppearanceSection />
 			<SettingsSection title={t("settings.appearance.input")}>
 				<DisplayPreferenceRow field="emojiAutocomplete" />
 				<SettingsSwitchRow
