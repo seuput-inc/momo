@@ -1804,6 +1804,21 @@ impl AgentAdapter for DirectApiAdapter {
                         _ => {}
                     }
                 }
+                // R15: Journaled like the session's own turns, so the session resumed from its journal (a restart,
+                // a relaunch) still has the conversation from before the switch.
+                if let Some(store) = &journal_store {
+                    for message in &initial_history {
+                        store.append_entry(
+                            &journal_id,
+                            &JournalEntry::Message {
+                                seq: next_seq,
+                                timestamp_ms: now_unix_ms(),
+                                message: message.clone(),
+                            },
+                        )?;
+                        next_seq += 1;
+                    }
+                }
             }
 
             let runtime = Arc::new(DirectSessionRuntime {
@@ -3323,6 +3338,44 @@ mod tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded[0].content, "Remember this turn");
         assert_eq!(reloaded[1].content, "Persisted reply");
+    }
+
+    #[tokio::test]
+    async fn r15_switch_history_survives_a_resume_from_the_journal() {
+        // R15: A Direct API tab opened by an account/backend switch is seeded with the previous conversation; a restart
+        // resumes it from the journal with no handoff, and must still have that conversation.
+        let ws = tempfile::tempdir().unwrap();
+        let journal_dir = tempfile::tempdir().unwrap();
+        let adapter1 = DirectApiAdapter::new(DirectApiProvider::OpenAi, Arc::new(NoopToolExecutor))
+            .with_api_key("sk-openai-test")
+            .with_journal_dir(journal_dir.path());
+        let mut spec = SessionSpec::new("tab-r15-switch", ws.path());
+        spec.initial_history = vec![
+            crate::agent::types::HistoryMessage {
+                role: "user".into(),
+                content: "Remember codename ORION".into(),
+            },
+            crate::agent::types::HistoryMessage {
+                role: "assistant".into(),
+                content: "Stored ORION.".into(),
+            },
+        ];
+        let session1 = adapter1.start(spec).await.unwrap();
+        let handle = session1.resume_handle().cloned().expect("journal handle");
+
+        let adapter2 = DirectApiAdapter::new(DirectApiProvider::OpenAi, Arc::new(NoopToolExecutor))
+            .with_api_key("sk-openai-test")
+            .with_journal_dir(journal_dir.path());
+        let _session2 = adapter2
+            .resume(handle, SessionSpec::new("tab-r15-restarted", ws.path()))
+            .await
+            .unwrap();
+        let reloaded = adapter2
+            .session_history("tab-r15-restarted")
+            .expect("reloaded history");
+        assert_eq!(reloaded.len(), 2);
+        assert_eq!(reloaded[0].content, "Remember codename ORION");
+        assert_eq!(reloaded[1].content, "Stored ORION.");
     }
 
     #[tokio::test]
