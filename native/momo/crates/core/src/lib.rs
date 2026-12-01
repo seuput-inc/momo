@@ -43,6 +43,7 @@ pub mod pool;
 pub mod ports;
 pub mod prefs;
 pub mod procs;
+pub mod profiles;
 mod proxy;
 pub mod redact;
 pub mod remote;

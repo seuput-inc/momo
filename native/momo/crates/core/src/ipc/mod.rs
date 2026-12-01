@@ -927,6 +927,10 @@ const OWNED: &[Owned] = &[
         handler: sidecar::ipc_status_get,
     },
     Owned {
+        channel: "profiles:command",
+        handler: crate::profiles::ipc::ipc_profiles_command,
+    },
+    Owned {
         channel: "sidebar-projects:command",
         handler: crate::routines::ipc::ipc_sidebar_projects_command,
     },

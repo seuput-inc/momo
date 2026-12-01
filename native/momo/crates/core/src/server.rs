@@ -266,6 +266,7 @@ pub fn registry() -> Registry {
     crate::models::register(&mut registry);
     crate::omp::register(&mut registry);
     crate::prefs::register(&mut registry);
+    crate::profiles::ipc::register(&mut registry);
     crate::procs::register(&mut registry);
     crate::proxy::register(&mut registry);
     crate::remote::register(&mut registry);

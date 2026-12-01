@@ -201,6 +201,7 @@
 		"sidecar:select-project",
 		"sidecar:set-project",
 		"sidecar:status-get",
+		"profiles:command",
 		"sidebar-projects:command",
 		"ssh-tools:agent",
 		"ssh-tools:command",
