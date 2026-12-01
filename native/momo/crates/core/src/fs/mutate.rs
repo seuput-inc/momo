@@ -1761,23 +1761,17 @@ mod tests {
         assert_eq!(std::fs::read(&back).unwrap(), b"second");
     }
 
-    /// Linux hands a freed inode number to the next new file. Makes a file at `path` that holds `number` again: new
-    /// files are made in `scratch` until one gets it (false when none of 256 does). Made only after the clock passed
-    /// `born` by more than its tick, as a person's next file would be.
+    /// Linux hands a freed inode number to the next new file of the folder's group. Makes a file at `path` that holds
+    /// `number` again: new files are made beside it until one gets it (false when none of 256 does). Made only after
+    /// the clock passed `born` by more than its tick, as a person's next file would be.
     #[cfg(target_os = "linux")]
-    fn file_with_number(
-        scratch: &Path,
-        number: u64,
-        born: std::time::SystemTime,
-        path: &Path,
-    ) -> bool {
+    fn file_with_number(number: u64, born: std::time::SystemTime, path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         while std::time::SystemTime::now() < born + std::time::Duration::from_millis(50) {
             std::thread::yield_now();
         }
-        std::fs::create_dir_all(scratch).unwrap();
         for attempt in 0..256 {
-            let made = scratch.join(format!("new-{attempt}"));
+            let made = path.with_file_name(format!("new-{attempt}"));
             std::fs::write(&made, "new").unwrap();
             if std::fs::metadata(&made).unwrap().ino() == number {
                 std::fs::rename(&made, path).unwrap();
@@ -1800,13 +1794,7 @@ mod tests {
         save(&moved, b"edited", read_of(&moved)).unwrap();
         // The moved file goes aside; a new file at its place gets the number the move named.
         std::fs::rename(&moved, at(&root, "kept.txt").unwrap()).unwrap();
-        let scratch = Path::new(&root).join("scratch");
-        if !file_with_number(
-            &scratch,
-            original.ino(),
-            original.created().unwrap(),
-            &moved,
-        ) {
+        if !file_with_number(original.ino(), original.created().unwrap(), &moved) {
             eprintln!("the filesystem gave the freed number to no new file; nothing to check");
             return;
         }
@@ -1828,16 +1816,19 @@ mod tests {
         let (to, id) = move_to_dest(&root, "a.txt");
         let moved = PathBuf::from(&to);
         save(&moved, b"first", read_of(&moved)).unwrap();
-        let between = std::fs::metadata(&moved).unwrap();
+        let between = std::fs::metadata(&moved).unwrap().ino();
+        // The review's order: another file beside it, then the moved file's second save frees the middle number, which
+        // the other file's next save takes (on ext4 its first).
+        let other = Path::new(&root).join("dest/other.txt");
+        std::fs::write(&other, "other").unwrap();
         save(&moved, b"second", read_of(&moved)).unwrap();
-        // Another file gets the freed number between the two saves, and is saved many times over freed numbers.
-        let other = Path::new(&root).join("other.txt");
-        let scratch = Path::new(&root).join("scratch");
-        if !file_with_number(&scratch, between.ino(), between.created().unwrap(), &other) {
-            std::fs::write(&other, "other").unwrap();
-        }
+        let mut took = false;
         for round in 0..64 {
             save(&other, format!("other {round}").as_bytes(), read_of(&other)).unwrap();
+            took |= std::fs::metadata(&other).unwrap().ino() == between;
+        }
+        if !took {
+            eprintln!("no save of the other file took the freed middle number");
         }
         let back = undo_move(&root, &to, &id).unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), b"second");
