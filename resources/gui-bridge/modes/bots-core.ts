@@ -4,6 +4,7 @@
  * No omp imports: the GUI's vitest loads it directly.
  */
 import { AGENT_MESSAGE_START, MAIL_CUSTOM_TYPE } from "../agent-control-contracts";
+import { parseHostMcp, scopeLine } from "../extensions/mcp-bot-scope";
 import SECTION from "./bot-section.json" with { type: "json" };
 import {
 	BOT_ENTRY,
@@ -81,6 +82,7 @@ export function parseBotContext(params: unknown): BotContext | null {
 		items: briefs(field(params, "items")),
 		needsYou: briefs(field(params, "needsYou")),
 		live: Array.isArray(live) ? live.map(line).filter(Boolean).slice(0, LIST_MAX) : [],
+		hostMcp: parseHostMcp(field(params, "hostMcp")),
 	};
 }
 
@@ -138,6 +140,7 @@ export function botDigest(context: BotContext): string {
 		context.items.length ? `Open items:\n${context.items.map(item).join("\n")}` : "No open items.",
 		context.needsYou.length ? `Waiting on the owner:\n${context.needsYou.map(item).join("\n")}` : "",
 		context.live.length ? `Your other chats at work now: ${context.live.join("; ")}.` : "",
+		scopeLine(context.hostMcp),
 	];
 	return parts.filter(Boolean).join("\n\n");
 }

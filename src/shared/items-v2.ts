@@ -223,6 +223,7 @@ const bot = z.object({
 	workers: z.optional(z.array(worker)),
 	workerLinks: z.optional(z.array(z.object({ session: text, openedBySession: text }))),
 	skillProjects: z.optional(texts),
+	hostMcp: z.optional(z.nullable(texts)),
 	launch: z.optional(texts),
 	specialty: optionalText,
 	itemsSeen: z.optional(nat),
@@ -341,7 +342,14 @@ const legacyShare = z.object({
 	version: key,
 	state: z.object({
 		bots: z.array(
-			z.omit(bot, { workers: true, launch: true, skillProjects: true, legacyPeerRequest: true, chatHome: true }),
+			z.omit(bot, {
+				workers: true,
+				launch: true,
+				skillProjects: true,
+				hostMcp: true,
+				legacyPeerRequest: true,
+				chatHome: true,
+			}),
 		),
 		items: z.array(legacyItem),
 	}),

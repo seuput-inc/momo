@@ -19,7 +19,9 @@ export type McpOffReason =
 	/** That tool's whole provider is turned off in omp (`disabledProviders`). */
 	| { kind: "toolOff"; tool: string; provider: string }
 	/** A project server while project MCP config is turned off (`mcp.enableProjectConfig`). */
-	| { kind: "projectConfigOff" };
+	| { kind: "projectConfigOff" }
+	/** In a bot's chat: a host server its owner did not allow it (`extensions/mcp-bot-scope.ts`). */
+	| { kind: "botScope" };
 
 /** What `mcp_action` `adopt`, `mcp_add`, a sign-in and `/mcp reload` tell main so every live session follows. */
 export interface McpLiveChange {

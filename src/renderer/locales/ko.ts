@@ -6380,6 +6380,7 @@ export const ko: Record<string, string> = {
 	"mcp.reason.toolOff": "omp에서 {tool} 설정 읽기를 꺼 두었어요",
 	"mcp.reason.disabled": "직접 끔",
 	"mcp.reason.projectConfigOff": "프로젝트 MCP 설정 읽기가 꺼져 있어요",
+	"mcp.reason.botScope": "이 봇에는 허용되지 않았어요(봇 설정에서 쓸 MCP 서버를 골라요)",
 	"mcp.reason.alsoIn": "{tool} 설정에서 가져옴",
 	"mcp.signin.required": "로그인이 필요해요",
 	"mcp.signin.expired": "로그인이 만료됐어요",

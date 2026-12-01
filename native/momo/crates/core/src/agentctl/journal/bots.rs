@@ -67,6 +67,10 @@ pub struct BotRecord {
     pub workers: Vec<BotWorker>,
     /// Project folders whose skills its chats load besides its own.
     pub skill_projects: Vec<String>,
+    /// The host MCP servers (their names in this computer's MCP config) its chats may use; None = every one, the
+    /// default and every record from before the setting. The owner's alone (`hostMcp` of `BotsRequest` `update`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_mcp: Option<Vec<String>>,
     /// A move of its folder under way, saved before the directory is renamed (`bot_move.rs`).
     pub moving: Option<FolderMove>,
     /// The rename record: the name it had before a rename whose folder has not followed yet (`bot_move.rs`).
@@ -102,6 +106,45 @@ pub struct ChatPin {
 pub struct FolderMove {
     pub from: String,
     pub to: String,
+}
+
+/// Host MCP servers one bot may be allowed, at most.
+pub const HOST_MCP_MAX: usize = 64;
+/// The longest MCP server name (`extensions.install_mcp`'s bound).
+pub const HOST_MCP_NAME_MAX: usize = 80;
+
+/// The owner's `hostMcp`: null = every host server, a list = only those (trimmed, each once, in the given order).
+/// A name with a control character, a path separator or past `HOST_MCP_NAME_MAX` is refused, never cut.
+pub fn host_mcp_of(value: &serde_json::Value) -> Result<Option<Vec<String>>, String> {
+    let list = match value {
+        serde_json::Value::Null => return Ok(None),
+        serde_json::Value::Array(list) => list,
+        _ => return Err("hostMcp is a list of MCP server names, or null for every one.".into()),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in list {
+        let Some(name) = entry
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return Err("hostMcp names are non-empty text.".into());
+        };
+        if name.chars().count() > HOST_MCP_NAME_MAX
+            || name
+                .chars()
+                .any(|c| c.is_control() || c == '/' || c == '\\')
+        {
+            return Err(format!("{name:?} is not an MCP server name."));
+        }
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.len() > HOST_MCP_MAX {
+        return Err(format!("A bot takes {HOST_MCP_MAX} MCP servers at most."));
+    }
+    Ok(Some(names))
 }
 
 /// Workers shown in the bot's state.
@@ -149,6 +192,13 @@ impl BotRecord {
     /// Whether `session` is one of its chats.
     pub fn has_session(&self, session: &str) -> bool {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)
+    }
+
+    /// Whether its chats may use the host MCP server `server` (a name as this computer's MCP config holds it).
+    pub fn host_mcp_allows(&self, server: &str) -> bool {
+        self.host_mcp
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|name| name == server))
     }
 
     /// Its Look around setting: a record from before the setting keeps on only while it has the schedule.
@@ -560,6 +610,60 @@ pub fn specialty_of(text: &str) -> Option<String> {
         cut.push('…');
     }
     Some(cut)
+}
+
+#[cfg(test)]
+mod host_mcp_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_record_from_before_the_setting_allows_every_host_server() {
+        let legacy: BotRecord =
+            serde_json::from_str(r#"{"id":"bot-1","name":"Helper","folder":"/b"}"#).unwrap();
+        assert_eq!(legacy.host_mcp, None);
+        assert!(legacy.host_mcp_allows("github"));
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("hostMcp")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_list_allows_only_its_names_exactly_and_an_empty_one_none() {
+        let mut bot = BotRecord {
+            host_mcp: Some(vec!["github".into()]),
+            ..BotRecord::default()
+        };
+        assert!(bot.host_mcp_allows("github"));
+        assert!(!bot.host_mcp_allows("GitHub"));
+        assert!(!bot.host_mcp_allows("linear"));
+        bot.host_mcp = Some(Vec::new());
+        assert!(!bot.host_mcp_allows("github"));
+        let encoded = serde_json::to_string(&bot).unwrap();
+        let decoded: BotRecord = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.host_mcp, Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_owners_list_is_trimmed_deduplicated_and_bounded() {
+        assert_eq!(host_mcp_of(&json!(null)), Ok(None));
+        assert_eq!(
+            host_mcp_of(&json!([" github ", "linear", "github"])),
+            Ok(Some(vec!["github".into(), "linear".into()]))
+        );
+        assert!(host_mcp_of(&json!("github")).is_err());
+        assert!(host_mcp_of(&json!([""])).is_err());
+        assert!(host_mcp_of(&json!([1])).is_err());
+        assert!(host_mcp_of(&json!(["../x"])).is_err());
+        assert!(host_mcp_of(&json!(["a\\b"])).is_err());
+        assert!(host_mcp_of(&json!(["a\nb"])).is_err());
+        assert!(host_mcp_of(&json!(["x".repeat(HOST_MCP_NAME_MAX + 1)])).is_err());
+        let many: Vec<String> = (0..=HOST_MCP_MAX).map(|n| format!("s{n}")).collect();
+        assert!(host_mcp_of(&json!(many)).is_err());
+    }
 }
 
 #[cfg(test)]

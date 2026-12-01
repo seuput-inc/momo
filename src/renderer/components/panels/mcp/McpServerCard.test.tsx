@@ -110,6 +110,11 @@ describe("McpServerCard reason line", () => {
 		},
 		{ reason: { kind: "disabled" }, text: "Turned off by you", button: { label: "Turn on", action: "enable" } },
 		{ reason: { kind: "projectConfigOff" }, text: "Project MCP config is turned off", button: null },
+		{
+			reason: { kind: "botScope" },
+			text: "Not allowed for this bot (its settings choose its MCP servers)",
+			button: null,
+		},
 	];
 
 	for (const { reason, text, button } of OFF_CASES) {

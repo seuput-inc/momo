@@ -78,6 +78,11 @@ export interface Bot {
 	workerLinks?: { session: string; openedBySession: string }[];
 	/** Project folders whose skills its chats load besides its own. */
 	skillProjects?: string[];
+	/**
+	 * The host MCP servers (names in this computer's MCP config) its chats may use; null or absent = every one. Only its
+	 * owner on this computer changes it; a paired device never sees it.
+	 */
+	hostMcp?: string[] | null;
 	/** The flags its chats start with (`--approval-mode`, a `--config` overlay); main adds them to every spawn. */
 	launch?: string[];
 	/** Its memory upkeep routine (a schedule id); null when off. */
@@ -435,6 +440,8 @@ export type BotsRequest =
 			chatApproval?: ApprovalMode | null;
 			/** Project folders whose skills its chats load (absolute, `BOT_SKILL_PROJECTS_MAX` at most). */
 			skillProjects?: string[];
+			/** The host MCP servers its chats may use (`BOT_HOST_MCP_MAX` at most); null = every one. */
+			hostMcp?: string[] | null;
 			/** Turn its memory upkeep routine on (daily at `time`, default 03:00) or off. */
 			tidy?: { on: boolean; time?: string };
 			quiet?: BotQuietKind[];

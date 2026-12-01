@@ -8,7 +8,7 @@
  *   = not paused, with the paused banner's words: FK-B23, B24, B25); Schedule (Look around: on, how often, weekdays
  *   only, what to look for, Orca's `bot-look-around.ts:42-62`; Memory upkeep with its time); Items (stale after);
  *   Soul and memory; Access (who can ask, its skills, the projects whose skills its chats load, this computer's MCP
- *   servers); Package (export to a file); Notifications (needs permission, task complete, couldn't finish: FK-B26,
+ *   servers and which of them its chats may use: Orca's `bot-host-mcp-access.ts` opt-in, narrowed per server); Package (export to a file); Notifications (needs permission, task complete, couldn't finish: FK-B26,
  *   FS77); Delete bot (after previewing what goes, FK-B50).
  * - Soul and Memory (`BotSoulEditor.tsx`, `BotFileChangedNotice.tsx`, FK-B21, FS72, FS73, FK-B22): read or edit the
  *   file; saved on Save or ⌘S; a file changed on disk under an edit asks Keep mine or Use theirs; Memory lists its
@@ -37,10 +37,11 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
+import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX, LOOK_EVERY, LOOK_FOCUS_MAX } from "../../../shared/bot-limits";
 import { BOT_QUIET_KINDS, type Bot, type BotFile, type BotQuietKind, type BotsRequest } from "../../../shared/bots";
 import { APPROVAL_MODES } from "../../../shared/tool-approval";
 import { useT } from "../../lib/i18n";
+import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { useBotsStore } from "../../stores/bots";
@@ -92,6 +93,77 @@ function useUpdate(bot: Bot) {
 		void command({ action: "update", id: bot.id, ...change }).catch((error: unknown) =>
 			toastError({ title: t("bots.settings.saveFailed"), error }),
 		);
+}
+
+/**
+ * Which of this computer's MCP servers the bot's chats may use: every one (the default), or only the names listed.
+ * The core keeps it (`BotRecord.host_mcp`) and every live chat drops the rest before the change is answered.
+ */
+function BotHostMcp({ bot, update }: { bot: Bot; update: ReturnType<typeof useUpdate> }) {
+	const t = useT();
+	const [draft, setDraft] = useState("");
+	const allowed = bot.hostMcp ?? null;
+	const add = () => {
+		const name = draft.trim();
+		if (!name || allowed === null) return;
+		if (!allowed.includes(name)) update({ hostMcp: [...allowed, name] });
+		setDraft("");
+	};
+	return (
+		<div className="flex flex-col gap-1" data-bot-host-mcp>
+			<SwitchField
+				checked={allowed === null}
+				description={t("bots.settings.hostMcpAllHint")}
+				label={t("bots.settings.hostMcpAll")}
+				onCheckedChange={all => update({ hostMcp: all ? null : [] })}
+			/>
+			{allowed !== null && (
+				<>
+					{allowed.length === 0 && (
+						<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.settings.hostMcpNone")}</p>
+					)}
+					{allowed.map(name => (
+						<ListRow
+							actions={
+								<IconButton
+									icon={<X />}
+									label={t("bots.settings.hostMcpRemove")}
+									onClick={() => update({ hostMcp: allowed.filter(known => known !== name) })}
+									size="sm"
+								/>
+							}
+							key={name}
+							leading={<Plug aria-hidden className="size-4 text-(--sc-text-muted)" />}
+							size="sm"
+							title={name}
+						/>
+					))}
+					<div className="flex items-center gap-2">
+						<Input
+							aria-label={t("bots.settings.hostMcpName")}
+							controlSize="sm"
+							maxLength={80}
+							onChange={event => setDraft(event.target.value)}
+							onKeyDown={event => {
+								if (event.key === "Enter" && !isImeKeyEvent(event)) add();
+							}}
+							placeholder={t("bots.settings.hostMcpName")}
+							value={draft}
+						/>
+						<Button
+							disabled={!draft.trim() || allowed.length >= BOT_HOST_MCP_MAX}
+							icon={<Plus />}
+							onClick={add}
+							size="sm"
+							variant="ghost"
+						>
+							{t("bots.settings.hostMcpAdd")}
+						</Button>
+					</div>
+				</>
+			)}
+		</div>
+	);
 }
 
 function BotSettingsRoot({
@@ -390,6 +462,7 @@ function BotSettingsRoot({
 							title={t("bots.settings.mcp")}
 							trailing={<ChevronRight aria-hidden className="size-4 text-(--sc-text-subtle)" />}
 						/>
+						<BotHostMcp bot={bot} update={update} />
 					</>
 				)}
 			</section>

@@ -6397,6 +6397,7 @@ export const en: Record<string, string> = {
 	"mcp.reason.toolOff": "Reading {tool}'s config is turned off in omp",
 	"mcp.reason.disabled": "Turned off by you",
 	"mcp.reason.projectConfigOff": "Project MCP config is turned off",
+	"mcp.reason.botScope": "Not allowed for this bot (its settings choose its MCP servers)",
 	"mcp.reason.alsoIn": "Taken from {tool}'s config",
 	"mcp.signin.required": "Sign-in needed",
 	"mcp.signin.expired": "Sign-in expired",

@@ -26,7 +26,8 @@ use super::items::item_store_error;
 use super::schedule::is_absolute;
 use crate::agentctl::journal::attachments::sha256_hex;
 use crate::agentctl::journal::bots::{
-    BotRecord, BotWorker, Bots, STALE_DAYS, WORKERS_KEPT, WorkerOrigin, slug, specialty,
+    BotRecord, BotWorker, Bots, STALE_DAYS, WORKERS_KEPT, WorkerOrigin, host_mcp_of, slug,
+    specialty,
 };
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::looks::{EVERY_CHOICES, FOCUS_MAX, LookSetting, PER_LOOK, TITLE_MAX};
@@ -2022,7 +2023,7 @@ impl AgentControl {
             || (matches!(action.as_str(), "create" | "createFolder")
                 && !allowed_create_fields(&request, &action))
             || (action == "update"
-                && ["reach", "chatApproval", "skillProjects"]
+                && ["reach", "chatApproval", "skillProjects", "hostMcp"]
                     .iter()
                     .any(|key| request.get(*key).is_some()))
         {
@@ -2356,12 +2357,26 @@ impl AgentControl {
                         Some(folders)
                     }
                 };
+                // Which host MCP servers its chats may use: the owner's alone, like the approval mode.
+                let host_mcp = match request.get("hostMcp") {
+                    None => None,
+                    Some(value) => match host_mcp_of(value) {
+                        Ok(allowed) => Some(allowed),
+                        Err(error) => return fail(error),
+                    },
+                };
+                let scope_changed = host_mcp
+                    .as_ref()
+                    .is_some_and(|allowed| *allowed != bot.host_mcp);
                 self.edit_bot(&bot.id, reach, owner, |record| {
                     if let Some(approval) = approval {
                         record.chat_approval = approval;
                     }
                     if let Some(folders) = skill_projects {
                         record.skill_projects = folders;
+                    }
+                    if let Some(allowed) = host_mcp {
+                        record.host_mcp = allowed;
                     }
                     match request.get("model") {
                         Some(Value::Null) => record.model = None,
@@ -2390,6 +2405,11 @@ impl AgentControl {
                 })?;
                 if request["quiet"].is_array() {
                     self.tell_quiet_folders();
+                }
+                // Its live chats follow before the owner hears back: a revoked server is gone from them and refused
+                // there from this answer on (`modes/bots.ts`), not from the next pass of the bots tick.
+                if scope_changed {
+                    self.feed_bots().await;
                 }
                 if let Some(look) = request.get("lookAround").filter(|look| look.is_object()) {
                     self.look_around(&bot.id, &LookPatch::of(look)).await?;
@@ -2551,6 +2571,8 @@ pub(super) fn bot_context(
             .map(|item| brief(item))
             .collect::<Vec<Value>>(),
         "live": live,
+        // Null = every host MCP server; a list = only those (`modes/bots.ts` drops and refuses the rest).
+        "hostMcp": bot.host_mcp,
     })
 }
 

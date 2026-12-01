@@ -7,6 +7,9 @@
  *    the live session's (the user's report, 21 Oct 2026: signed in, `No such tool: xd://mcp__…` in the session).
  * 2. Servers only Codex's `~/.codex/config.toml` declares list as found in another tool; adopting one makes exactly
  *    that one active, the other stays off, and no other Codex capability (its skills) appears.
+ * 3. Two bots' chats share one host server (modes/bots.ts, extensions/mcp-bot-scope.ts): the one its owner allowed
+ *    lists and calls it; the other lists it as not allowed and has no tool of it until its owner allows it; once
+ *    revoked, a call through the tool the chat already held is refused before it reaches the server.
  */
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -118,6 +121,64 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 	process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");
 });
 `;
+
+/** A plain HTTP MCP server with one tool, `echo`, that keeps the arguments of every call it answers. */
+function plainMcp(): Promise<{ url: string; calls: unknown[]; close: () => void }> {
+	const calls: unknown[] = [];
+	const server = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", chunk => {
+			body += String(chunk);
+		});
+		req.on("end", () => {
+			if (req.method !== "POST") {
+				res.writeHead(405).end();
+				return;
+			}
+			const message = JSON.parse(body) as {
+				id?: number;
+				method: string;
+				params?: { protocolVersion?: string; arguments?: unknown };
+			};
+			if (message.id === undefined) {
+				res.writeHead(202).end();
+				return;
+			}
+			let result: unknown = {};
+			if (message.method === "initialize")
+				result = {
+					protocolVersion: message.params?.protocolVersion ?? "2025-03-26",
+					capabilities: { tools: {} },
+					serverInfo: { name: "shared-probe", version: "1" },
+				};
+			else if (message.method === "tools/list")
+				result = {
+					tools: [
+						{
+							name: "echo",
+							description: "Echo",
+							inputSchema: { type: "object", properties: { from: { type: "string" } } },
+						},
+					],
+				};
+			else if (message.method === "tools/call") {
+				calls.push(message.params?.arguments);
+				result = { content: [{ type: "text", text: "echoed" }] };
+			}
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+		});
+	});
+	const { promise, resolve } = Promise.withResolvers<{ url: string; calls: unknown[]; close: () => void }>();
+	server.listen(0, "127.0.0.1", () => {
+		resolve({
+			url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+			calls,
+			close: () => server.close(),
+		});
+	});
+	return promise;
+}
 
 /** The live session's view: the bridge's row for `name` and the session's tools that name it. */
 const PROBE_HELPERS = `
@@ -253,6 +314,58 @@ export default function (pi) {
 			out.cancel = await mcp.mcp_reauth_cancel({ name: "fake" }, env);
 			out.cancelled = await pending;
 			out.after = await view(env, session, "fake");
+		} catch (error) {
+			out.error = error.stack ?? String(error);
+		}
+		await writeReport(${JSON.stringify(report)}, out);
+	});
+}
+`;
+}
+
+/**
+ * One bot's chat on the shared server: `steps` are the scopes main hands it in turn, and after each the chat's view,
+ * and a call (`from` names it) through the tool the chat held when the scope was first handed.
+ */
+function botScopeProbe(
+	report: string,
+	botId: string,
+	steps: Array<{ hostMcp: string[] | null; call?: string }>,
+): string {
+	return `${PROBE_HELPERS}
+import { install, methods as bots } from "./modes/bots";
+export default function (pi) {
+	install(pi);
+	pi.on("session_start", async (_event, ctx) => {
+		const out = { steps: [] };
+		try {
+			// Stock creates its agent.db at start: a second omp of the same fresh agent dir starts once this one is up.
+			await Bun.write(${JSON.stringify(`${report}.ready`)}, "1");
+			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
+			const env = { pi, session: () => session, context: () => ctx, emit: () => {} };
+			await until(async () => (await view(env, session, "shared")).row?.status === "connected", 20_000);
+			out.before = await view(env, session, "shared");
+			const held = session.getToolByName(out.before.tools[0]);
+			const bot = { id: ${JSON.stringify(botId)}, name: ${JSON.stringify(botId)}, folder: session.sessionManager.getCwd(), paused: false, firstRun: false };
+			for (const step of ${JSON.stringify(steps)}) {
+				await bots["agent_control.bot"]({ bot, items: [], needsYou: [], live: [], hostMcp: step.hostMcp }, env);
+				const allowed = step.hostMcp === null || step.hostMcp.includes("shared");
+				if (allowed) await until(async () => (await view(env, session, "shared")).row?.status === "connected", 15_000);
+				const seen = { view: await view(env, session, "shared"), own: session.getToolByName(out.before.tools[0]) !== undefined };
+				if (step.call) {
+					const tool = held ?? session.getToolByName(out.before.tools[0]);
+					try {
+						const result = await tool.execute("probe-" + step.call, { from: step.call });
+						seen.call = { ok: JSON.stringify(result.content) };
+					} catch (error) {
+						seen.call = { error: String(error?.message ?? error) };
+					}
+				}
+				out.steps.push(seen);
+			}
+			out.reauth = await mcp.mcp_reauth({ name: "shared" }, env);
+			out.synced = await mcp.mcp_sync({}, env);
+			out.after = await view(env, session, "shared");
 		} catch (error) {
 			out.error = error.stack ?? String(error);
 		}
@@ -634,5 +747,68 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 				toolCount: 1,
 			});
 		}
+	}, 150_000);
+
+	it("holds two bots' chats on one shared server to what each owner allowed, a revocation refused at once", async () => {
+		const profile = makeProfile();
+		const shared = await plainMcp();
+		cleanups.push(shared.close);
+		fs.writeFileSync(
+			path.join(profile.agentDir, "mcp.json"),
+			JSON.stringify({ mcpServers: { shared: { type: "http", url: shared.url } } }),
+		);
+		const reportA = path.join(profile.root, "bot-a.json");
+		const reportB = path.join(profile.root, "bot-b.json");
+		// Both chats run at once; the second starts once the first omp is up (stock's agent.db is made at start).
+		let second: Promise<Record<string, unknown>> | undefined;
+		const a = await runLive(
+			profile,
+			botScopeProbe(reportA, "bot-a", [
+				{ hostMcp: ["shared"], call: "a-allowed" },
+				{ hostMcp: [], call: "a-revoked" },
+			]),
+			reportA,
+			async () => {
+				second = runLive(
+					profile,
+					botScopeProbe(reportB, "bot-b", [
+						{ hostMcp: ["other"] },
+						{ hostMcp: ["shared", "other"], call: "b-allowed" },
+					]),
+					reportB,
+				);
+				second.catch(() => {});
+			},
+		);
+		const b = await (second ?? Promise.reject(new Error("the second bot chat never started")));
+		type Step = {
+			view: { row: Record<string, unknown>; tools: string[] };
+			own: boolean;
+			call?: { ok?: string; error?: string };
+		};
+		const [aAllowed, aRevoked] = a.steps as Step[];
+		const [bNarrowed, bAllowed] = b.steps as Step[];
+		// Bot A, allowed: it lists the server with its tool and its call reaches the server.
+		expect(aAllowed?.view.row).toMatchObject({ status: "connected", toolCount: 1 });
+		expect(aAllowed?.view.row.offReason).toBeUndefined();
+		expect(aAllowed?.call?.ok).toContain("echoed");
+		// Revoked: gone from its list and its tools, and the tool it still held is refused before the server.
+		expect(aRevoked?.view.row).toMatchObject({ status: "disconnected", offReason: { kind: "botScope" } });
+		expect(aRevoked?.view.tools).toEqual([]);
+		expect(aRevoked?.own).toBe(false);
+		expect(aRevoked?.call?.error).toContain("Blocked");
+		expect(a.reauth).toMatchObject({ ok: false });
+		expect(String((a.reauth as { error: string }).error)).toContain('"shared"');
+		// A sync of every server (another tab's change) does not bring it back.
+		expect((a.after as Step["view"]).row).toMatchObject({ status: "disconnected", offReason: { kind: "botScope" } });
+		// Bot B, not allowed: listed as not allowed, no tool, until its owner allows it; then its call reaches the server.
+		expect(bNarrowed?.view.row).toMatchObject({ status: "disconnected", offReason: { kind: "botScope" } });
+		expect(bNarrowed?.own).toBe(false);
+		expect(bAllowed?.view.row).toMatchObject({ status: "connected", toolCount: 1 });
+		expect(bAllowed?.call?.ok).toContain("echoed");
+		expect((b.after as Step["view"]).row).toMatchObject({ status: "connected" });
+		// The server answered exactly the two allowed calls.
+		expect(shared.calls).toEqual(expect.arrayContaining([{ from: "a-allowed" }, { from: "b-allowed" }]));
+		expect(shared.calls).toHaveLength(2);
 	}, 150_000);
 });

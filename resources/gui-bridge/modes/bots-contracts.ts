@@ -75,6 +75,11 @@ export interface BotContext {
 	needsYou: BotItemBrief[];
 	/** Titles of this bot's other chats that are working now. */
 	live: string[];
+	/**
+	 * The host MCP servers its chats may use (the core's `BotRecord.host_mcp`): null or absent = every one, a list = only
+	 * those (`extensions/mcp-bot-scope.ts`). The owner sets it; an agent never does.
+	 */
+	hostMcp?: string[] | null;
 }
 
 /**

@@ -65,6 +65,7 @@ pub(super) fn peer_bot(mut row: Value) -> Value {
             "picture",
             "launch",
             "skillProjects",
+            "hostMcp",
             "legacyPeerRequest",
             "chatHome",
             "chatPins",

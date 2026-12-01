@@ -17,6 +17,7 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
 import type { UiNode } from "@oh-my-pi/pi-tui/node";
 import { guard } from "../health";
 import type { BridgeEnv, BridgeMethod, BridgeMethods } from "../types";
+import { botMcpScope, botScopeRefusal, scopeAllows, scopeRefusal } from "./mcp-bot-scope";
 import { installMcpConfigRenameRetry } from "./mcp-config-rename";
 import type { McpSyncResult } from "./mcp-contracts";
 import { adoptedEntry, authStateOf, foreignUserChecks, offReasonOf } from "./mcp-core";
@@ -92,12 +93,88 @@ function inputToServerConfig(raw: unknown): MCPServerConfig {
  */
 let mcpReloadChain: Promise<void> = Promise.resolve();
 export function serializeMcpReload<T>(reload: () => Promise<T>): Promise<T> {
-	const result = mcpReloadChain.then(reload, reload);
+	// Every path that (re)connects servers runs here, stock's reload and toggle included: a bot chat's scope is
+	// enforced again before the next one starts.
+	const run = async (): Promise<T> => {
+		try {
+			return await reload();
+		} finally {
+			await dropOutOfScope().catch(() => {});
+		}
+	};
+	const result = mcpReloadChain.then(run, run);
 	mcpReloadChain = result.then(
 		() => undefined,
 		() => undefined,
 	);
 	return result;
+}
+
+// ── A bot chat's host MCP scope ─────────────────────────────────────────────
+// The core hands a bot's chat the servers its owner allows (`BotContext.hostMcp`, modes/bots.ts sets it). This
+// session keeps no other connection: a server outside the scope is disconnected here whenever it connects (startup,
+// a reload, a toggle, stock's own reconnect), so its tools, resources and eval namespace are gone, and a call that
+// slips between connect and drop is refused by the bots module's `tool_call` guard. With a shared MCP daemon only this
+// session's attachment goes; another bot's chat on the same server keeps it.
+
+/** The session whose tools follow the scope (the main session of this omp). */
+let scopeSession: AgentSession | undefined;
+let watchedManager: unknown;
+
+/** Disconnects every server the scope leaves out; their tools leave the session at once. */
+async function dropOutOfScope(): Promise<string[]> {
+	const allowed = botMcpScope();
+	const session = scopeSession;
+	if (allowed === null || !session) return [];
+	const manager = await mcpManager();
+	if (!manager) return [];
+	const dropped: string[] = [];
+	for (const name of manager.getAllServerNames()) {
+		if (scopeAllows(allowed, name)) continue;
+		await manager.disconnectServer(name);
+		dropped.push(name);
+	}
+	if (dropped.length > 0) await session.refreshMCPTools(manager.getTools());
+	return dropped;
+}
+
+/** Drops an out-of-scope server as soon as anything connects it (stock's reconnect never asks the bridge). */
+function watchScope(manager: MCPManager): void {
+	if (watchedManager === manager) return;
+	watchedManager = manager;
+	manager.addConnectionStatusListener(event => {
+		if (event.type !== "connected" || scopeAllows(botMcpScope(), event.serverName)) return;
+		void serializeMcpReload(async () => {}).catch(() => {});
+	});
+}
+
+/**
+ * Makes the session match the scope modes/bots.ts just set (`setBotMcpScope`, before any await, so its `tool_call`
+ * guard holds it at once): what it no longer allows is dropped before this returns (the core answers the owner only
+ * after), what it newly allows (`widened`) connects in the background.
+ */
+export async function applyBotMcpScope(session: AgentSession, widened: boolean): Promise<{ dropped: string[] }> {
+	scopeSession = session;
+	const next = botMcpScope();
+	const manager = await mcpManager();
+	if (!manager) return { dropped: [] };
+	watchScope(manager);
+	const dropped = next === null ? [] : await serializeMcpReload(dropOutOfScope);
+	if (widened) void syncMcpServers(session, next ?? undefined).catch(() => {});
+	return { dropped };
+}
+
+/** The `tool_call` guard's question for a scoped bot chat: why this call must not run, or undefined. */
+export async function scopedToolRefusal(toolName: string, input: unknown): Promise<string | undefined> {
+	const allowed = botMcpScope();
+	if (allowed === null) return undefined;
+	const manager = await mcpManager();
+	return scopeRefusal(allowed, toolName, input, manager?.getTools() ?? [], manager?.getConnectedServers() ?? []);
+}
+
+/** A session action on one server (sign-in, test, reconnect) that a scoped bot chat may not take. */
+function refuseOutOfScope(name: string): void {
+	if (!scopeAllows(botMcpScope(), name)) throw new Error(botScopeRefusal(name));
 }
 
 /**
@@ -203,6 +280,7 @@ async function listMcpServers(session: AgentSession) {
 
 	const authStorage = session.modelRegistry.authStorage;
 	const tools = manager?.getTools() ?? [];
+	const allowed = botMcpScope();
 	const servers = [...names].map(name => {
 		const server = configured.get(name);
 		const config =
@@ -239,6 +317,8 @@ async function listMcpServers(session: AgentSession) {
 			userSourceEnabled: source ? isUserSourceEnabled(source.provider) : true,
 			projectConfigEnabled: enableProjectConfig,
 		});
+		// The person's own reasons first; otherwise a server this bot's owner did not allow says so.
+		const offReasonHere = offReason ?? (scopeAllows(allowed, name) ? undefined : ({ kind: "botScope" } as const));
 		const lastError = failures.get(name);
 		const alsoIn = scope !== undefined ? foreignAlso.get(name) : undefined;
 		return {
@@ -252,7 +332,7 @@ async function listMcpServers(session: AgentSession) {
 			...(config && "command" in config && config.command ? { command: config.command } : {}),
 			...(url ? { url } : {}),
 			authState,
-			...(offReason ? { offReason } : {}),
+			...(offReasonHere ? { offReason: offReasonHere } : {}),
 			...(alsoIn ? { alsoIn } : {}),
 			...(lastError ? { lastError } : {}),
 		};
@@ -317,6 +397,7 @@ async function mcpAction(session: AgentSession, name: string, action: unknown, s
 			return { name, action, status: manager?.getConnectionStatus(name) ?? "disconnected" };
 		}
 		case "reconnect": {
+			refuseOutOfScope(name);
 			const manager = await mcpManager();
 			if (!manager) throw new Error("MCP manager not available.");
 			const connection = await serializeMcpReload(async () => {
@@ -437,8 +518,10 @@ async function syncMcpServers(session: AgentSession, names?: readonly string[]):
 		const known = new Set(manager.getAllServerNames());
 		const targets = names ?? [...new Set([...known, ...Object.keys(configs)])];
 		const connect: Record<string, MCPServerConfig> = {};
+		const allowed = botMcpScope();
 		for (const name of targets) {
-			const config = configs[name];
+			// Outside a bot chat's scope a server counts as not configured here: disconnected, never connected.
+			const config = scopeAllows(allowed, name) ? configs[name] : undefined;
 			const status = manager.getConnectionStatus(name);
 			if (!config) {
 				if (known.has(name) || status !== "disconnected") {
@@ -652,6 +735,7 @@ export const methods: BridgeMethods = {
 			let probeName: string;
 			try {
 				if (name !== undefined) {
+					if (!scopeAllows(botMcpScope(), name)) return { ok: false, error: botScopeRefusal(name) };
 					const found = await findTestTarget(session.sessionManager.getCwd(), name);
 					if (!found) return { ok: false, error: `Server "${name}" not found.` };
 					config = found;
@@ -684,6 +768,7 @@ export const methods: BridgeMethods = {
 		mcp_reauth: async (params, env) => {
 			const name = requireString(paramsOf(params), "name");
 			if (!name.trim()) throw new Error("Server name cannot be empty");
+			if (!scopeAllows(botMcpScope(), name)) return { ok: false, error: botScopeRefusal(name) };
 			// Loaded before the claim: nothing awaits between the busy check and the claim.
 			const { MCPOAuthCancelledError } = await import("../omp/pi-coding-agent/mcp/oauth-reauth");
 			if (activeReauth) return { busy: activeReauth.name };

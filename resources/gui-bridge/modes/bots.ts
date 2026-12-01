@@ -8,8 +8,13 @@
  * - appends the session host's clock to each new prompt (ordinary chats too), sharing the hidden message with the
  *   bot digest when it changes and with the owner reminder every fifth typed turn,
  * - answers what the branch says for the core's first run (`BotChatFacts`: the owner's turns, whether a turn runs,
- *   what became of the kickoff the call names).
+ *   what became of the kickoff the call names),
+ * - holds the chat to the host MCP servers its owner allows (`hostMcp`, extensions/mcp-bot-scope.ts): the payload's
+ *   scope (or, when this omp starts, the newest one the journal kept) drops the rest from the session before the
+ *   payload is answered, and a `tool_call` guard refuses any call that reaches one of them anyway (a subagent's, an
+ *   eval cell's or a tool command's call included).
  */
+import { botMcpScope, setBotMcpScope } from "../extensions/mcp-bot-scope";
 import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 import { turnClock } from "../turn-clock";
@@ -37,10 +42,50 @@ interface BotHost extends PromptSectionHost {
 			ctx: { agent: { kind: string }; sessionManager: { getBranch(): readonly JournalEntry[] } },
 		) => { message: Record<string, unknown> } | undefined,
 	): void;
+	on(
+		event: "session_start" | "session_switch",
+		handler: (
+			event: unknown,
+			ctx: { agent: { kind: string }; sessionManager: { getBranch(): readonly JournalEntry[] } },
+		) => void,
+	): void;
+	on(
+		event: "tool_call",
+		handler: (event: { toolName: string; input?: unknown }) => Promise<{ block: true; reason: string } | undefined>,
+	): void;
+	pi: { AgentRegistry: { global(): { get(id: string): { session: unknown } | undefined } }; MAIN_AGENT_ID: string };
+}
+
+/**
+ * Holds this omp to `hostMcp`: the scope is set before anything awaits (the `tool_call` guard refuses by it at once),
+ * then the MCP module, loaded only when a scope is in play since it loads stock, makes the connections match.
+ */
+async function applyScope(session: unknown, hostMcp: readonly string[] | null): Promise<void> {
+	if (hostMcp === null && botMcpScope() === null) return;
+	const { widened } = setBotMcpScope(hostMcp);
+	const { applyBotMcpScope } = await import("../extensions/mcp");
+	await applyBotMcpScope(session as Parameters<typeof applyBotMcpScope>[0], widened);
 }
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: BotHost): void {
+	// A restarted bot chat keeps its owner's scope from the journal until main hands it the current one. A branch with
+	// no bot payload (a /new in the same tab) keeps the scope this omp holds: the tab is still the bot's.
+	for (const name of ["session_start", "session_switch"] as const) {
+		pi.on(name, (_event, ctx) => {
+			if (ctx.agent.kind !== "main") return;
+			const kept = latestBot(ctx.sessionManager.getBranch());
+			if (!kept) return;
+			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
+			if (session) void applyScope(session, kept.hostMcp ?? null).catch(() => {});
+		});
+	}
+	pi.on("tool_call", async event => {
+		if (botMcpScope() === null) return undefined;
+		const { scopedToolRefusal } = await import("../extensions/mcp");
+		const reason = await scopedToolRefusal(event.toolName, event.input);
+		return reason ? { block: true, reason } : undefined;
+	});
 	registerPromptSection(pi, BOT_SECTION_ID, ctx => {
 		if (ctx.agent.kind !== "main") return undefined;
 		const context = latestBot(ctx.sessionManager.getBranch());
@@ -110,6 +155,8 @@ export const methods = guard("bots", {
 		const facts = chatFacts(branch, typeof kickoff === "string" ? kickoff : undefined, session.isStreaming === true);
 		const changed = !sameBot(latestBot(branch), context);
 		if (changed) manager.appendCustomEntry(BOT_ENTRY, context);
+		// Before the answer: the core tells the owner the change took once every live chat dropped what it revoked.
+		await applyScope(session, context.hostMcp ?? null);
 		if (expected !== undefined) await manager.flush();
 		return { changed, ...facts };
 	},

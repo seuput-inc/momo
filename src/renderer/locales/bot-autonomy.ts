@@ -36,6 +36,13 @@ export const botAutonomyEn: Record<string, string> = {
 	"bots.settings.skillProjectAdd": "Add a project",
 	"bots.settings.mcp": "MCP servers",
 	"bots.settings.mcpHint": "Its chats use this computer's MCP servers, set up in Settings › Tools.",
+	"bots.settings.hostMcpAll": "Every MCP server",
+	"bots.settings.hostMcpAllHint":
+		"Off: its chats use only the servers you list here; the rest are dropped and refused at once. Momo's own memory and computer use stay.",
+	"bots.settings.hostMcpNone": "No MCP server is allowed yet.",
+	"bots.settings.hostMcpName": "Server name",
+	"bots.settings.hostMcpAdd": "Allow",
+	"bots.settings.hostMcpRemove": "Revoke",
 	"bots.settings.package": "Package",
 	"bots.settings.export": "Export to a file",
 	"bots.settings.exportHint":
@@ -86,6 +93,13 @@ export const botAutonomyKo: Record<string, string> = {
 	"bots.settings.skillProjectAdd": "프로젝트 추가",
 	"bots.settings.mcp": "MCP 서버",
 	"bots.settings.mcpHint": "이 봇의 대화는 설정 › 도구에 등록한 이 컴퓨터의 MCP 서버를 써요.",
+	"bots.settings.hostMcpAll": "모든 MCP 서버",
+	"bots.settings.hostMcpAllHint":
+		"끄면 여기 적은 서버만 써요. 나머지는 바로 끊기고 호출도 거절돼요. Momo의 기억과 컴퓨터 사용은 그대로예요.",
+	"bots.settings.hostMcpNone": "아직 허용한 MCP 서버가 없어요.",
+	"bots.settings.hostMcpName": "서버 이름",
+	"bots.settings.hostMcpAdd": "허용",
+	"bots.settings.hostMcpRemove": "철회",
 	"bots.settings.package": "패키지",
 	"bots.settings.export": "파일로 내보내기",
 	"bots.settings.exportHint":

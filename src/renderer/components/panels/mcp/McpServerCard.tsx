@@ -111,6 +111,8 @@ function mcpNote(
 				};
 			case "projectConfigOff":
 				return { texts: [t("mcp.reason.projectConfigOff")] };
+			case "botScope":
+				return { texts: [t("mcp.reason.botScope")] };
 		}
 	}
 	const texts: string[] = [];

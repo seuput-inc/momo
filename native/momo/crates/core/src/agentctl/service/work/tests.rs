@@ -3009,6 +3009,98 @@ async fn only_the_owner_picks_the_approval_mode_and_skill_projects_a_bots_chats_
     assert_eq!(launch(&control), json!([]));
 }
 
+/// Orca's `bot-host-mcp-access.ts`, narrowed per server: only the owner sets which host MCP servers a bot's chats may
+/// use, every live chat is handed the change before the owner's answer (so a revoked server is refused from then on),
+/// and a paired device's feed never carries the list.
+#[tokio::test]
+async fn only_the_owner_narrows_a_bots_host_mcp_and_its_live_chat_has_it_before_the_answer() {
+    let root = Scratch::new();
+    let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;
+    control.bots_tick().await;
+    let last = || bot_calls(&asked).last().map(|call| call.0.clone()).unwrap();
+    assert_eq!(
+        last()["hostMcp"],
+        Value::Null,
+        "every server until the owner narrows it"
+    );
+    assert!(control.bot_named(&id).unwrap().host_mcp_allows("github"));
+
+    let sent = bot_calls(&asked).len();
+    control
+        .bots_command(
+            json!({ "action": "update", "id": id, "hostMcp": [" github ", "linear", "github"] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        bot_calls(&asked).len(),
+        sent + 1,
+        "handed to the live chat within the update"
+    );
+    assert_eq!(last()["hostMcp"], json!(["github", "linear"]));
+    let bot = control.bot_named(&id).unwrap();
+    assert!(bot.host_mcp_allows("linear") && !bot.host_mcp_allows("slack"));
+    assert_eq!(
+        control.bots_state()["bots"][0]["hostMcp"],
+        json!(["github", "linear"])
+    );
+
+    // A revocation reaches the chat before the answer too; an unchanged list asks it nothing.
+    control
+        .bots_command(json!({ "action": "update", "id": id, "hostMcp": ["linear"] }))
+        .await
+        .unwrap();
+    assert_eq!(last()["hostMcp"], json!(["linear"]));
+    let sent = bot_calls(&asked).len();
+    control
+        .bots_command(json!({ "action": "update", "id": id, "hostMcp": ["linear"] }))
+        .await
+        .unwrap();
+    assert_eq!(bot_calls(&asked).len(), sent);
+
+    for wrong in [json!("linear"), json!([""]), json!(["../x"]), json!([7])] {
+        assert!(
+            control
+                .bots_command(json!({ "action": "update", "id": id, "hostMcp": wrong }))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        control.bot_named(&id).unwrap().host_mcp,
+        Some(vec!["linear".to_owned()])
+    );
+
+    // A paired device sees neither the list nor a way to change it.
+    let peer = control
+        .items_query_from(&json!({"protocol":2,"action":"itemsFeed"}))
+        .unwrap();
+    assert!(peer["bots"][0].get("hostMcp").is_none(), "{peer}");
+    assert!(
+        control
+            .bots_from(
+                json!({"action":"update", "id": id, "hostMcp": null}),
+                "dev-b",
+                "MacBook",
+                None
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        control.bot_named(&id).unwrap().host_mcp,
+        Some(vec!["linear".to_owned()])
+    );
+
+    // Back to every server: the chat is told null, and the record carries no list.
+    control
+        .bots_command(json!({ "action": "update", "id": id, "hostMcp": null }))
+        .await
+        .unwrap();
+    assert_eq!(last()["hostMcp"], Value::Null);
+    assert_eq!(control.bot_named(&id).unwrap().host_mcp, None);
+}
+
 /// Orca's `bot-work-store.ts`: a session a bot's chat opened is its worker, with its branch; one of the bot's own chats
 /// never is.
 #[tokio::test]
@@ -3989,6 +4081,7 @@ async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_onc
         json!({"action":"update", "id":ada_id, "reach":["dev-b"]}),
         json!({"action":"update", "id":ada_id, "chatApproval":"always-ask"}),
         json!({"action":"update", "id":ada_id, "skillProjects":[]}),
+        json!({"action":"update", "id":ada_id, "hostMcp":[]}),
     ] {
         assert!(
             host.bots_from(request, "dev-b", "MacBook", None)

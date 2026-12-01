@@ -1054,6 +1054,9 @@ fn off_reason_text(reason: &Map<String, Value>) -> String {
         "offInTool" => format!("turned off in {tool}'s config"),
         "toolOff" => format!("reading {tool}'s config is turned off in omp"),
         "projectConfigOff" => "project MCP config is turned off".into(),
+        "botScope" => {
+            "not allowed for this bot: its owner picks its MCP servers in the bot's Settings, never an agent".into()
+        }
         _ => "undefined".into(),
     }
 }
