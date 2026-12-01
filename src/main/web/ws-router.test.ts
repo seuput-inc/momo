@@ -452,6 +452,20 @@ describe("channel policy and grants", () => {
 		expect(nonReader.socket.frames("evt").map(e => e.ch)).not.toContain(SIDEBAR_PROJECTS_STATE);
 	});
 
+	it("runs a notebook kernel (code on this computer) only for a device that holds workspace", async () => {
+		const start = ["tab-active", { action: "start", path: "a.ipynb" }];
+		const without = await rig({ grants: WEB_PERMISSIONS.filter(p => p !== "workspace" && p !== "pairing-admin") });
+		await without.frame({ t: "inv", id: 1, ch: "notebook:request", a: start });
+		await without.settle();
+		expect(without.socket.frames("res").at(-1)).toMatchObject({ id: 1, ok: false, e: { code: "web_forbidden" } });
+		expect(without.invoke).not.toHaveBeenCalled();
+		const holder = await rig({ grants: ["workspace"] });
+		await holder.frame({ t: "inv", id: 1, ch: "notebook:request", a: start });
+		await holder.settle();
+		expect(holder.socket.frames("res").at(-1)).toMatchObject({ id: 1, ok: true });
+		expect(holder.invoke).toHaveBeenCalledWith("notebook:request", expect.anything(), start);
+	});
+
 	it("pushes a computer's schedules, webhook keys included, only to a device that may run them", async () => {
 		const admin = await rig({ grants: ["workspace", "extensions-admin"] });
 		const other = await rig({ grants: ["workspace"] });

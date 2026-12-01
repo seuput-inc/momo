@@ -398,7 +398,12 @@ describe("notebook HTML output", () => {
 		expect(frame?.tagName).toBe("IFRAME");
 		expect(frame?.getAttribute("sandbox")).toBe("");
 		// A browser reads attribute names in any case; linkedom keeps React's `srcDoc`.
-		expect(frame?.getAttribute("srcdoc") ?? frame?.getAttribute("srcDoc")).toContain("<table>");
+		const doc = frame?.getAttribute("srcdoc") ?? frame?.getAttribute("srcDoc") ?? "";
+		expect(doc).toContain("<table>");
+		// Its own policy comes first, so no image, style sheet or font loads from anywhere, the app's origin included.
+		expect(doc.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
+		expect(doc).toContain("default-src 'none'");
+		expect(doc).not.toMatch(/img-src[^;]*(https?:|\*|'self')/);
 		// The markup never enters this page.
 		expect(container.querySelector("script, table")).toBeNull();
 	});

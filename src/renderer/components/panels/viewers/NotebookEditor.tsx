@@ -6,9 +6,14 @@
  * the Save button, ⌘S, autosave and the conflict rules). The kernel starts on the first run and stops when this view
  * goes (notebook-kernel.ts); a tab of a paired host has none. A load of the disk's version (`generation`) replaces the
  * cells and keeps the kernel, as Jupyter's "Revert" does: what the cells ran stays defined.
+ *
+ * The notebook stays inside what one save can write (`FS_WRITE_MAX_BYTES`): a run whose outputs would pass it is cut
+ * from its end with a note, and its later outputs are not kept (`fitOutputs`), so a cell that prints without end never
+ * makes every save fail. The cells' sources are never cut.
  */
 import { CirclePlay, Plus, RotateCcw, Square } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { Banner, Button, IconButton } from "../../common";
@@ -18,11 +23,13 @@ import {
 	applyFrame,
 	type DocCell,
 	editCell,
+	fitOutputs,
 	type NotebookDoc,
 	notebookText,
 	type RunOutputs,
 	readNotebookDoc,
 	startRun,
+	utf8Bytes,
 } from "./notebook-document";
 import { type KernelView, NotebookKernelSession } from "./notebook-kernel";
 import { parseOutput } from "./parse";
@@ -59,6 +66,12 @@ export function NotebookEditor({
 	onChangeRef.current = onChange;
 	const [kernel, setKernel] = useState<KernelView>({ status: "off", running: null, queued: [], lost: false });
 	const [session, setSession] = useState<NotebookKernelSession | null>(null);
+	/** The runs under way by cell, and the cells whose run was cut at the save limit (later outputs not kept). */
+	const runs = useRef(new Map<string, RunOutputs>());
+	const cut = useRef(new Set<string>());
+	const cutNote = t("notebook.outputCut");
+	const cutNoteRef = useRef(cutNote);
+	cutNoteRef.current = cutNote;
 
 	/** The draft's text waits for the end of this turn: a poll's many frames write the notebook's JSON once. */
 	const pending = useRef(false);
@@ -82,7 +95,24 @@ export function NotebookEditor({
 		queueMicrotask(() => {
 			pending.current = false;
 			// A view replaced (the disk's version loaded) hands nothing to the editor that replaced it.
-			if (alive.current && docRef.current) onChangeRef.current(notebookText(docRef.current));
+			if (!alive.current || !docRef.current) return;
+			let text = notebookText(docRef.current);
+			// A UTF-16 unit is at most 3 bytes of UTF-8: most notebooks are known to fit without counting.
+			if (text.length * 3 > FS_WRITE_MAX_BYTES && utf8Bytes(text) > FS_WRITE_MAX_BYTES) {
+				const fitted = fitOutputs(
+					docRef.current,
+					new Set(runs.current.keys()),
+					FS_WRITE_MAX_BYTES,
+					cutNoteRef.current,
+				);
+				if (fitted.cut.length > 0) {
+					for (const key of fitted.cut) cut.current.add(key);
+					docRef.current = fitted.doc;
+					setDoc(fitted.doc);
+					text = notebookText(fitted.doc);
+				}
+			}
+			onChangeRef.current(text);
 		});
 	};
 	const changeRef = useRef(change);
@@ -99,22 +129,26 @@ export function NotebookEditor({
 
 	useEffect(() => {
 		if (!tabId) return;
-		const runs = new Map<string, RunOutputs>();
+		const live = runs.current;
+		live.clear();
 		const session = new NotebookKernelSession(
 			{
 				request: operation => window.omp.notebook.request(tabId, operation),
 				changed: setKernel,
 				started: key => {
-					runs.set(key, startRun());
+					live.set(key, startRun());
+					cut.current.delete(key);
 					changeRef.current(current => editCell(current, key, { outputs: [], executionCount: null }));
 				},
 				output: (key, frame) => {
-					const run = applyFrame(runs.get(key) ?? startRun(), frame);
-					runs.set(key, run);
+					// A run cut at the save limit keeps what it showed then.
+					if (cut.current.has(key)) return;
+					const run = applyFrame(live.get(key) ?? startRun(), frame);
+					live.set(key, run);
 					changeRef.current(current => editCell(current, key, { outputs: run.outputs }));
 				},
 				done: (key, count) => {
-					runs.delete(key);
+					live.delete(key);
 					if (count !== null) changeRef.current(current => editCell(current, key, { executionCount: count }));
 				},
 			},

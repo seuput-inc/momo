@@ -136,6 +136,80 @@ export function addCell(doc: NotebookDoc, after: string | null): { doc: Notebook
 	return { doc: { ...doc, cells }, key: cell.key };
 }
 
+/** UTF-8 bytes of `text`, without encoding it. */
+export function utf8Bytes(text: string): number {
+	let total = 0;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 0x80) total += 1;
+		else if (code < 0x800) total += 2;
+		else if (code >= 0xd800 && code < 0xdc00 && i + 1 < text.length) {
+			total += 4;
+			i++;
+		} else total += 3;
+	}
+	return total;
+}
+
+/**
+ * `doc` cut to `max` bytes of text by the outputs of the cells in `running` (runs under way) only: their last outputs
+ * go first, a stream is cut at its end, and `note` (a stderr stream) closes each cut cell's outputs. Sources and every
+ * other cell stay exactly as they are: a notebook the person's own text keeps past `max` comes back unchanged, and its
+ * save then fails with the draft kept. A cell that prints without end would otherwise make every save fail.
+ */
+export function fitOutputs(
+	doc: NotebookDoc,
+	running: ReadonlySet<string>,
+	max: number,
+	note: string,
+): { doc: NotebookDoc; cut: string[] } {
+	const cut = new Set<string>();
+	const noted = (current: NotebookDoc): NotebookDoc =>
+		cut.size === 0
+			? current
+			: {
+					...current,
+					cells: current.cells.map(cell =>
+						cut.has(cell.key)
+							? { ...cell, outputs: [...cell.outputs, { output_type: "stream", name: "stderr", text: note }] }
+							: cell,
+					),
+				};
+	let current = doc;
+	// Each round frees at least what it measured over; the note's own bytes may take one more.
+	for (let round = 0; round < 8; round++) {
+		const over = utf8Bytes(notebookText(noted(current))) - max;
+		if (over <= 0) break;
+		const cell = current.cells.findLast(entry => running.has(entry.key) && entry.outputs.length > 0);
+		if (!cell) break;
+		const outputs = [...cell.outputs];
+		let freed = 0;
+		while (outputs.length > 0 && freed < over) {
+			const last = outputs[outputs.length - 1] as NbOutput;
+			// Written nested in the notebook, an output takes more than this measure of it: dropping one frees enough.
+			const written = utf8Bytes(JSON.stringify(writtenOutput(last), null, 1));
+			const text = last.output_type === "stream" ? joined(last.text) : "";
+			// A stream loses characters from its end at no more than the bytes each costs written (quotes, escapes, line
+			// breaks, a little more indentation per line than measured): a short cut is finished in the next round.
+			const perChar = (written + 4 * lines(text).length) / Math.max(1, text.length);
+			const cutChars = Math.ceil((over - freed) / Math.max(1, perChar));
+			if (text && cutChars < text.length) {
+				let end = text.length - cutChars;
+				const code = text.charCodeAt(end - 1);
+				if (code >= 0xd800 && code < 0xdc00) end--;
+				outputs[outputs.length - 1] = { ...last, text: text.slice(0, end) };
+				freed = over;
+			} else {
+				freed += written;
+				outputs.pop();
+			}
+		}
+		cut.add(cell.key);
+		current = editCell(current, cell.key, { outputs });
+	}
+	return cut.size === 0 ? { doc, cut: [] } : { doc: noted(current), cut: [...cut] };
+}
+
 /** A run's outputs as they arrive. */
 export interface RunOutputs {
 	outputs: NbOutput[];

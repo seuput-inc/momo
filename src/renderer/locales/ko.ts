@@ -4409,6 +4409,7 @@ export const ko: Record<string, string> = {
 	"notebook.status.failed": "커널이 시작되지 않았어요.",
 	"notebook.status.exited": "커널이 멈췄어요. 셀을 실행하면 새 커널이 시작돼요.",
 	"notebook.status.unavailable": "이 컴퓨터의 탭에 있는 노트북에서만 셀을 실행할 수 있어요.",
+	"notebook.outputCut": "Momo가 이 출력을 더 저장하지 않았어요: 노트북이 한 번에 저장할 수 있는 2MB를 넘게 돼요.",
 	"notebook.lost": "너무 큰 출력 일부는 표시하지 못했어요.",
 	"fileViewer.officeUnsupported":
 		"이 문서 형식은 여기서 미리 볼 수 없어요. Word, Excel, PowerPoint 파일(.docx, .xlsx, .pptx)은 미리 볼 수 있어요.",
@@ -8405,7 +8406,7 @@ export const ko: Record<string, string> = {
 	"mobileWeb.tier.custom": "사용자 지정",
 	"mobileWeb.tier.label": "{name} 권한 등급",
 	"mobileWeb.perms": "권한 세부 설정",
-	"mobileWeb.perm.workspace": "세션, 파일, git, 터미널",
+	"mobileWeb.perm.workspace": "세션, 파일, git, 터미널, 노트북 셀 (이 컴퓨터에서 코드 실행)",
 	"mobileWeb.perm.settings-write": "설정 변경",
 	"mobileWeb.perm.accounts-admin": "프로바이더 계정 관리",
 	"mobileWeb.perm.extensions-admin": "확장과 일정 관리",

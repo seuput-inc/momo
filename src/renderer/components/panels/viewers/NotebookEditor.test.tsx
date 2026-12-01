@@ -7,6 +7,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import type { NotebookOperation, NotebookResult } from "../../../../shared/notebook-types";
 import { I18nProvider } from "../../../lib/i18n";
 import { NotebookEditor } from "./NotebookEditor";
@@ -160,6 +161,34 @@ describe("NotebookEditor", () => {
 		const saved = JSON.parse(onChange.mock.calls[0]?.[0] ?? "{}");
 		expect(saved.cells[0].outputs[0].text).toHaveLength(200);
 		expect(document.body.querySelector('[data-cell-output="text"]')?.textContent?.endsWith("199\n")).toBe(true);
+	});
+
+	it("keeps a cell that prints without end inside what one save can write, and the cells as typed", async () => {
+		const onChange = vi.fn();
+		await mount("tab-1", onChange);
+		await press("Run cell");
+		await answer("ready");
+		const chunk = (i: number) => ({
+			type: "stream",
+			run: 1,
+			content: { name: "stdout", text: `${i} ${"x".repeat(9_990)}\n` },
+		});
+		// 2.5 MB of output in one poll, then more after the cut.
+		await answer(
+			"ready",
+			Array.from({ length: 250 }, (_, i) => chunk(i)),
+		);
+		const text: string = onChange.mock.calls.at(-1)?.[0] ?? "";
+		expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(FS_WRITE_MAX_BYTES);
+		const saved = JSON.parse(text);
+		expect(saved.cells[0].source).toEqual(["print('old')"]);
+		expect(saved.cells[1]).toEqual({ cell_type: "markdown", metadata: {}, source: ["# Notes"] });
+		expect(saved.cells[0].outputs.at(-1)).toMatchObject({ output_type: "stream", name: "stderr" });
+		onChange.mockClear();
+		await answer("ready", [chunk(250), { type: "done", run: 1, status: "ok", execution_count: 2 }]);
+		const after = JSON.parse(onChange.mock.calls.at(-1)?.[0] ?? "{}");
+		expect(after.cells[0].execution_count).toBe(2);
+		expect(after.cells[0].outputs).toEqual(saved.cells[0].outputs);
 	});
 
 	it("takes the disk's version in place and keeps the kernel", async () => {

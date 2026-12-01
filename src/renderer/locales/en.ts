@@ -4426,6 +4426,7 @@ export const en: Record<string, string> = {
 	"notebook.status.failed": "The kernel didn't start.",
 	"notebook.status.exited": "The kernel stopped. Run a cell to start a new one.",
 	"notebook.status.unavailable": "Cells run only in a notebook of a tab on this computer.",
+	"notebook.outputCut": "Momo kept no more of this output: the notebook would pass the 2 MB one save can write.",
 	"notebook.lost": "Some output was too large to show.",
 	"fileViewer.officeUnsupported":
 		"This document format can't be previewed here. Word, Excel and PowerPoint files (.docx, .xlsx, .pptx) can.",
@@ -8440,7 +8441,7 @@ export const en: Record<string, string> = {
 	"mobileWeb.tier.custom": "Custom",
 	"mobileWeb.tier.label": "Access for {name}",
 	"mobileWeb.perms": "Fine-tune permissions",
-	"mobileWeb.perm.workspace": "Sessions, files, git, terminal",
+	"mobileWeb.perm.workspace": "Sessions, files, git, terminal, notebook cells (runs code here)",
 	"mobileWeb.perm.settings-write": "Change settings",
 	"mobileWeb.perm.accounts-admin": "Manage provider accounts",
 	"mobileWeb.perm.extensions-admin": "Manage extensions and schedules",

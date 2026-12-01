@@ -3,6 +3,7 @@ import {
 	addCell,
 	applyFrame,
 	editCell,
+	fitOutputs,
 	lines,
 	notebookText,
 	type RunOutputs,
@@ -131,5 +132,75 @@ describe("a run's frames as outputs", () => {
 		).toEqual([
 			{ output_type: "error", ename: "KeyboardInterrupt", evalue: "", traceback: ["\u001b[31mKeyboardInterrupt"] },
 		]);
+	});
+});
+
+describe("a notebook held to what one save can write", () => {
+	const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+	const doc = (outputs: Record<string, unknown>[]) => {
+		const read = readNotebookDoc(
+			JSON.stringify({
+				cells: [
+					{ cell_type: "code", metadata: {}, execution_count: 1, source: "kept = 'mine'", outputs: [] },
+					{
+						cell_type: "code",
+						metadata: {},
+						execution_count: null,
+						source: "for i in range(10**9): print(i)",
+						outputs,
+					},
+				],
+				metadata: {},
+				nbformat: 4,
+				nbformat_minor: 4,
+			}),
+		);
+		if (!read) throw new Error("not read");
+		return read;
+	};
+	const NOTE = "Output cut here";
+
+	it("leaves a notebook that fits as it is", () => {
+		const small = doc([{ output_type: "stream", name: "stdout", text: "1\n2\n" }]);
+		const running = small.cells[1]?.key ?? "";
+		const fitted = fitOutputs(small, new Set([running]), 10_000, NOTE);
+		expect(fitted.doc).toBe(small);
+		expect(fitted.cut).toEqual([]);
+	});
+
+	it("cuts a running cell's stream from its end and says so, never a source or another cell", () => {
+		const long = doc([{ output_type: "stream", name: "stdout", text: "é line of output\n".repeat(20_000) }]);
+		const running = long.cells[1]?.key ?? "";
+		const max = 100_000;
+		expect(bytes(notebookText(long))).toBeGreaterThan(max);
+		const fitted = fitOutputs(long, new Set([running]), max, NOTE);
+		const text = notebookText(fitted.doc);
+		expect(bytes(text)).toBeLessThanOrEqual(max);
+		expect(bytes(text)).toBeGreaterThan(max - 2_000);
+		expect(fitted.cut).toEqual([running]);
+		expect(fitted.doc.cells.map(cell => cell.source)).toEqual(long.cells.map(cell => cell.source));
+		const outputs = fitted.doc.cells[1]?.outputs ?? [];
+		expect(String(outputs[0]?.text).startsWith("é line of output\n")).toBe(true);
+		expect(outputs.at(-1)).toEqual({ output_type: "stream", name: "stderr", text: NOTE });
+		expect(JSON.parse(text).cells[0]).toEqual(JSON.parse(notebookText(long)).cells[0]);
+	});
+
+	it("drops a running cell's last outputs whole when they are not text", () => {
+		const image = { output_type: "display_data", data: { "image/png": "A".repeat(30_000) }, metadata: {} };
+		const many = doc([{ output_type: "stream", name: "stdout", text: "start\n" }, image, image, image, image]);
+		const running = many.cells[1]?.key ?? "";
+		const fitted = fitOutputs(many, new Set([running]), 70_000, NOTE);
+		expect(bytes(notebookText(fitted.doc))).toBeLessThanOrEqual(70_000);
+		const outputs = fitted.doc.cells[1]?.outputs ?? [];
+		expect(outputs[0]).toEqual({ output_type: "stream", name: "stdout", text: "start\n" });
+		expect(outputs.filter(output => output.output_type === "display_data").length).toBe(2);
+		expect(outputs.at(-1)?.text).toBe(NOTE);
+	});
+
+	it("never cuts what no run is writing: the person's own text stays even past the limit", () => {
+		const long = doc([{ output_type: "stream", name: "stdout", text: "x\n".repeat(50_000) }]);
+		const fitted = fitOutputs(long, new Set(), 10_000, NOTE);
+		expect(fitted.doc).toBe(long);
+		expect(fitted.cut).toEqual([]);
 	});
 });
