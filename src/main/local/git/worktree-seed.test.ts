@@ -545,6 +545,21 @@ describe.skipIf(process.platform !== "win32")("worktree hook on Windows", () => 
 		expect(fromWorktree?.outputTail).toContain("own");
 		expect(await runWorktreeHook("pre-merge", { primary: repo, worktree: target, cwd: target })).toBeNull();
 	});
+
+	it("runs an approved .cmd under its own name, so %~dpn0 still finds the file beside it", async () => {
+		// The W01 review's blocker 4: an approved script ran as a renamed copy, and `%~dpn0.txt` named a file that
+		// does not exist.
+		await fs.mkdir(path.join(repo, ".momo"));
+		await fs.writeFile(path.join(repo, ".momo", "worktree-setup.txt"), "beside the script\r\n");
+		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), '@type "%~dpn0.txt"\r\n@echo ran as %~nx0\r\n');
+		const target = await freshWorktree("dpn0");
+		await approveMainSetup();
+		const report = await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target });
+		expect(report).toMatchObject({ ok: true, exitCode: 0 });
+		expect(report?.outputTail).toContain("beside the script");
+		expect(report?.outputTail).toContain("ran as worktree-setup.cmd");
+		expect((await fs.readdir(path.join(repo, ".momo"))).sort()).toEqual(["worktree-setup.cmd", "worktree-setup.txt"]);
+	});
 });
 
 describe.skipIf(process.platform === "win32")("worktree setup hook", () => {
@@ -748,6 +763,31 @@ describe.skipIf(process.platform === "win32")("worktree setup approval (W01)", (
 		expect(await trace(target)).toBe(false);
 		// Held again is no failure to report: the new question is the news.
 		expect(dialog.told).toEqual([]);
+	});
+
+	it("runs only the content the dialog showed: one put back to an older approved text meanwhile does not run", async () => {
+		// The W01 review's blocker 2: A approved, B shown, the file put back to A while the dialog was open, then
+		// Allow; the run after it read the file again, found A approved and ran A instead of what the dialog promised.
+		const dialog = hostDialog();
+		await fs.mkdir(path.join(repo, ".momo"));
+		await fs.writeFile(path.join(repo, WORKTREE_HOOK_SCRIPTS.setup), "echo A > ran.txt\n");
+		await approveMainSetup();
+		const target = await freshWorktree("reverted-to-a");
+		await fs.mkdir(path.join(target, ".momo"), { recursive: true });
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo B > ran.txt\n");
+		expect(await runWorktreeHook("setup", { primary: repo, worktree: target, cwd: target })).toMatchObject({
+			held: "ask",
+		});
+		const shown = await dialog.question();
+		expect(shown.question.text).toBe("echo B > ran.txt\n");
+		await fs.writeFile(path.join(target, WORKTREE_HOOK_SCRIPTS.setup), "echo A > ran.txt\n");
+		shown.answer(true);
+		await setupQuestionsSettled();
+		expect(await trace(target)).toBe(false);
+		expect(dialog.pending()).toBe(0);
+		expect(dialog.told).toEqual([
+			{ worktree: target, ok: null, error: expect.stringContaining("changed after it was shown") },
+		]);
 	});
 
 	it("never offers a script that cannot be shown whole, and asks nothing without a window", async () => {

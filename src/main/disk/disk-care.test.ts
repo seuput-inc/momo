@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError, CoreProcess } from "../core/process";
 import { gitSync } from "../local/git/test-repos";
+import { setSetupApproval, setupQuestionsSettled, WORKTREE_HOOK_SCRIPTS } from "../local/git/worktree-seed";
 import { DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS } from "./care";
 import { DAY_MS, diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
 import { listSavedWorktrees, restoreSavedWorktree } from "./saved-worktrees";
@@ -176,6 +177,50 @@ describe("disk care", () => {
 			expect(record).toMatchObject({ path: dir, savedBranch: null, archivedFiles: 1 });
 			await restoreSavedWorktree(record?.id ?? "", w.saved);
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+		},
+		SLOW,
+	);
+
+	it(
+		"restores the archive over what a setup script allowed after the restore wrote, and keeps it until then",
+		async () => {
+			// The W01 review's blocker 1: the restore put the archive back and dropped it at once while the setup script
+			// waited for the person's Allow, and the script that ran after the Allow wrote its default over the `.env`.
+			const dir = await w.worktree("restore-then-allow");
+			await write(dir, ".env", "TOKEN=only-here\n");
+			await w.care(Date.now()).run("user");
+			expect(await exists(dir)).toBe(false);
+			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
+			await write(
+				w.repo,
+				WORKTREE_HOOK_SCRIPTS.setup,
+				process.platform === "win32" ? "@echo TOKEN=default> .env\r\n" : "printf 'TOKEN=default\\n' > .env\n",
+			);
+			const asked = Promise.withResolvers<(allowed: boolean) => void>();
+			setSetupApproval({
+				file: path.join(w.root, "approvals.json"),
+				askOnHost: () => {
+					const answer = Promise.withResolvers<boolean>();
+					asked.resolve(answer.resolve);
+					return answer.promise;
+				},
+			});
+			try {
+				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved);
+				const allow = await asked.promise;
+				// The dialog is open: the archive is still saved, whatever the restore does meanwhile.
+				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record?.id]);
+				allow(true);
+				await restoring;
+				await setupQuestionsSettled();
+			} finally {
+				setSetupApproval({ file: null, askOnHost: null });
+			}
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+			// What the script made is set aside beside it, never deleted.
+			expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe("TOKEN=default");
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 		},
 		SLOW,
 	);

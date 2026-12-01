@@ -23,22 +23,8 @@ fn string_of(value: Option<Retained<NSString>>) -> String {
     value.map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// NSAlert, run as an application-modal dialog (the owner `winId` does not get a sheet: `runModal` blocks the app's
-/// main thread until a button is chosen, which is what the caller waits for). A `cancel` queues an `abortModal` on the
-/// main queue (served in the modal run loop's common modes), which runs only while this alert's own `ModalSession` is
-/// live: the session ends on the main thread as soon as `runModal` returned, so a cancel that arrives late can never
-/// end the next alert's session. The answer is `cancelId`.
-pub fn message_box(
-    _owner: isize,
-    spec: &MessageBoxSpec,
-    cancel: &DialogCancel,
-) -> Result<MessageBoxResult, String> {
-    if cancel.is_cancelled() {
-        return Ok(MessageBoxResult {
-            response: spec.cancel_id,
-            checkbox_checked: spec.checkbox_checked,
-        });
-    }
+/// The NSAlert `message_box` runs for `spec`, configured and not yet shown. Main thread only.
+pub fn alert(spec: &MessageBoxSpec) -> Retained<AnyObject> {
     // SAFETY: NSAlert messages on the main thread; every argument is a live object or a plain value of the declared type.
     unsafe {
         let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
@@ -78,6 +64,29 @@ pub fn message_box(
             let state: isize = isize::from(spec.checkbox_checked);
             let _: () = msg_send![&*checkbox, setState: state];
         }
+        alert
+    }
+}
+
+/// NSAlert, run as an application-modal dialog (the owner `winId` does not get a sheet: `runModal` blocks the app's
+/// main thread until a button is chosen, which is what the caller waits for). A `cancel` queues an `abortModal` on the
+/// main queue (served in the modal run loop's common modes), which runs only while this alert's own `ModalSession` is
+/// live: the session ends on the main thread as soon as `runModal` returned, so a cancel that arrives late can never
+/// end the next alert's session. The answer is `cancelId`.
+pub fn message_box(
+    _owner: isize,
+    spec: &MessageBoxSpec,
+    cancel: &DialogCancel,
+) -> Result<MessageBoxResult, String> {
+    if cancel.is_cancelled() {
+        return Ok(MessageBoxResult {
+            response: spec.cancel_id,
+            checkbox_checked: spec.checkbox_checked,
+        });
+    }
+    let alert = alert(spec);
+    // SAFETY: NSAlert messages on the main thread; every argument is a live object or a plain value of the declared type.
+    unsafe {
         let session = ModalSession::begin();
         let queued = session.clone();
         cancel.arm(move || {

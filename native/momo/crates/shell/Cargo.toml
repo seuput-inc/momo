@@ -35,6 +35,11 @@ name = "momo-launcher"
 path = "src/launcher_main.rs"
 test = false
 
+# The macOS message box's layout (tests/mac_alert.rs): AppKit builds windows on the main thread, so no libtest harness.
+[[test]]
+name = "mac_alert"
+harness = false
+
 [build-dependencies]
 # Windows: the embedded manifest (supportedOS + PerMonitorV2 + long paths; without it CEF's GPU process crash-loops) and the icon.
 embed-resource = "3"

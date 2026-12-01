@@ -82,7 +82,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): clippy and `cargo test` over native/momo.
+  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): clippy and `cargo test` over native/momo,
+  # then the message box layout test of crates/shell.
   native:
     name: native (macos arm64)
     runs-on: macos-latest
@@ -93,6 +94,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
+      # The macOS message box laid out by AppKit itself (crates/shell, a workspace of its own, built without CEF): a long
+      # text scrolls in a fixed-size box and the buttons stay on the screen (tests/mac_alert.rs, the W01 review's blocker 3).
+      - name: Test the message box layout
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --test mac_alert
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
