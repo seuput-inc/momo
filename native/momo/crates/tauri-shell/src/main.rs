@@ -230,7 +230,7 @@ pub mod lifecycle {
     pub static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 }
 
-use registry::{Identity, Registry, trusted_url};
+use registry::{Identity, Registry, plugin_frame_url, trusted_url};
 use serde_json::{Value, json};
 use shell_core::wire::WireError;
 use shell_core::{conn, facts, startup};
@@ -935,7 +935,11 @@ fn create_window(params: &Value) -> Result<Value, WireError> {
             log::log("navigation.denied", json!({"wcId":wc,"url":url.as_str()}));
         }
         // Node's own handler (`will-navigate`) sees every navigation the page starts, as Electron's did, and may refuse it.
-        let prevented = url.as_str() != "about:blank" && node_prevents_navigation(wc, url);
+        // WKWebView also asks here for subframes, which Electron never reported: the plugin editor's own frame is not
+        // Node's to refuse (`allowed` still requires a trusted origin and a finished profile move).
+        let prevented = url.as_str() != "about:blank"
+            && !plugin_frame_url(url.as_str())
+            && node_prevents_navigation(wc, url);
         if profile_bootstrap(url.as_str()) {
             log::log(
                 "profile.migrate.navigation",

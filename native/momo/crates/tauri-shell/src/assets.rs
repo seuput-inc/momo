@@ -95,7 +95,7 @@ fn mime(path: &Path) -> &'static str {
 
 /// The plugin editor's frame (`src/renderer/public/plugin-frame.html`, `PLUGIN_FRAME_URL` in `src/shared/plugin-ui.ts`):
 /// the one renderer file the page may frame, served with `PLUGIN_FRAME_POLICY` instead of the page's policy.
-const PLUGIN_FRAME_FILE: &str = "plugin-frame.html";
+pub(crate) const PLUGIN_FRAME_FILE: &str = "plugin-frame.html";
 /// The editor frame's policy as a header: `PLUGIN_FRAME_CSP` (`src/shared/plugin-ui.ts`) and a sandbox of scripts
 /// alone, so the document is an opaque origin however it is opened. A header, unlike the `about:srcdoc` frame's
 /// `<meta>`, is not intersected with the page's `script-src 'self'`, so the plugin's inline scripts run.
@@ -197,7 +197,10 @@ pub fn serve(root: &Path, request: Request<Vec<u8>>, policy: &str) -> Response<V
         .header(header::CONTENT_TYPE, mime(&relative))
         .header(header::CONTENT_LENGTH, length.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, if frame { "no-store" } else { "no-cache" });
+        .header(
+            header::CACHE_CONTROL,
+            if frame { "no-store" } else { "no-cache" },
+        );
     if frame {
         builder = builder
             .header(header::CONTENT_SECURITY_POLICY, PLUGIN_FRAME_POLICY)
@@ -439,7 +442,11 @@ mod tests {
         fs::write(fixture.0.join("plugin-frame.html"), page).unwrap();
         let frame = fixture.get(&format!("{origin}/plugin-frame.html"));
         assert_eq!(frame.status(), StatusCode::OK);
-        assert_eq!(frame.body(), page.as_bytes(), "the frame's own meta is kept");
+        assert_eq!(
+            frame.body(),
+            page.as_bytes(),
+            "the frame's own meta is kept"
+        );
         assert_eq!(
             frame.headers()[header::CONTENT_SECURITY_POLICY],
             PLUGIN_FRAME_POLICY

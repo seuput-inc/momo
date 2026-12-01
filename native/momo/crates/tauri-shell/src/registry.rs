@@ -301,6 +301,24 @@ pub fn trusted_url(url: &str) -> bool {
     trusted_under(url, dev_server_origin())
 }
 
+/// The plugin editor's frame itself (`assets::PLUGIN_FRAME_FILE` at a trusted origin's root, with no query or
+/// fragment): the one subframe the page loads. macOS WKWebView asks the navigation gate about subframes too, and
+/// Node's `will-navigate` (main-frame only in Electron) would cancel it before `assets::serve` is reached.
+pub fn plugin_frame_url(url: &str) -> bool {
+    plugin_frame_under(url, dev_server_origin())
+}
+
+fn plugin_frame_under(url: &str, dev_origin: Option<&str>) -> bool {
+    url.strip_suffix(crate::assets::PLUGIN_FRAME_FILE)
+        .and_then(|rest| rest.strip_suffix('/'))
+        .is_some_and(|origin| {
+            origin == "app://momo"
+                || (cfg!(windows) && origin == "http://app.localhost")
+                || dev_origin == Some(origin)
+        })
+        && trusted_under(url, dev_origin)
+}
+
 fn trusted_under(url: &str, dev_origin: Option<&str>) -> bool {
     // Parse the authority, not a prefix such as app://momo.attacker/.
     let base = url.split(['?', '#']).next().unwrap_or(url);
@@ -498,6 +516,39 @@ mod tests {
             "https://localhost:5173/",
         ] {
             assert!(!trusted_under(url, Some(origin)), "{url}");
+        }
+    }
+    #[test]
+    fn only_the_exact_plugin_frame_at_a_trusted_origin_skips_will_navigate() {
+        let origin = "http://localhost:5173";
+        assert!(plugin_frame_under("app://momo/plugin-frame.html", None));
+        assert!(plugin_frame_under(
+            "http://localhost:5173/plugin-frame.html",
+            Some(origin)
+        ));
+        assert_eq!(
+            plugin_frame_under("http://app.localhost/plugin-frame.html", None),
+            cfg!(windows)
+        );
+        for url in [
+            "app://momo/plugin-frame.html?x=1",
+            "app://momo/plugin-frame.html?",
+            "app://momo/plugin-frame.html#h",
+            "app://momo/plugin-frame.html?x=/plugin-frame.html",
+            "app://momo/other.html",
+            "app://momo/sub/plugin-frame.html",
+            "app://momo//plugin-frame.html",
+            "app://momo/",
+            "app://momo.attacker/plugin-frame.html",
+            "https://example.com/plugin-frame.html",
+            "https://evil.example/plugin-frame.html",
+            "http://localhost:5173/plugin-frame.html",
+            "http://localhost:51730/plugin-frame.html",
+            "http://app.localhost/plugin-frame.html?x=1",
+            "about:blank",
+        ] {
+            let dev = url.starts_with("http://localhost:51730").then_some(origin);
+            assert!(!plugin_frame_under(url, dev), "{url}");
         }
     }
 }
