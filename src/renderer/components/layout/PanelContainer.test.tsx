@@ -415,6 +415,7 @@ describe("PanelContainer", () => {
 			ompWindow.omp = {
 				fs: {
 					list: vi.fn(async () => ({ ok: true, entries: [], truncated: false })),
+					onChanged: () => () => {},
 					read: vi.fn(async () => ({ ok: true, content: "x", truncated: false, binary: false, size: 1 })),
 				},
 			};
