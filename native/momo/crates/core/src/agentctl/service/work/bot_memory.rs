@@ -580,23 +580,37 @@ fn clauses(words: &str) -> Vec<&str> {
     found
 }
 
+/// Korean endings that, in a clause, forbid what it names ("건드리지 마", "넣지 말고", "추가하면 안 돼").
+const FORBID_ENDINGS: &[&str] = &[
+    "지 마", "지마", "지 말", "지말", "지 않", "지않", "면 안", "안 돼", "안돼", "말고", "말아",
+];
+
+/// Whether `clause` holds one of `words`, English ones as whole words, Korean ones as written, that is not one of the
+/// line's own words (`own`).
+fn holds_word(clause: &str, own: &str, words: &[&str]) -> bool {
+    let found = |text: &str, word: &str| {
+        if word.is_ascii() {
+            has_phrase(text, word)
+        } else {
+            text.contains(word)
+        }
+    };
+    words
+        .iter()
+        .any(|word| found(clause, word) && !found(own, word))
+}
+
+/// Whether one clause (lowercase) forbids what it names, with no "restore" in it ("don't touch X", "X 금지",
+/// "X 건드리지 마"; re-review W1-B5).
+fn clause_forbids(clause: &str, own: &str) -> bool {
+    holds_word(clause, own, FORBIDS) || holds_word(clause, own, FORBID_ENDINGS)
+}
+
 /// Whether one clause (lowercase) asks for memory (`Some(true)`), turns an ask down or forbids it (`Some(false)`), or
 /// does neither (`None`). A forbidding word that is one of the line's own words (`own`) is the line's, not the owner's.
+/// A header that forbids ("Do not touch:", "아래는 금지:") refuses the lines below it.
 fn clause_asks(clause: &str, own: &str) -> Option<bool> {
-    let forbids = FORBIDS.iter().any(|word| {
-        let english = word.is_ascii();
-        let found = if english {
-            has_phrase(clause, word)
-        } else {
-            clause.contains(word)
-        };
-        found
-            && !(if english {
-                has_phrase(own, word)
-            } else {
-                own.contains(word)
-            })
-    });
+    let forbids = holds_word(clause, own, FORBIDS);
     let mut asked = false;
     for ask in MEMORY_ASKS {
         for (at, _) in clause.match_indices(ask) {
@@ -609,12 +623,15 @@ fn clause_asks(clause: &str, own: &str) -> Option<bool> {
     if forbids && (asked || clause.contains("restor") || clause.contains("복원")) {
         return Some(false);
     }
+    if !asked && clause.ends_with(':') && clause_forbids(clause, own) {
+        return Some(false);
+    }
     asked.then_some(true)
 }
 
 /// Whether the owner's words ask to keep or restore `line` (re-review W1-B2, W1-B4): read clause by clause, a clause
-/// that names the line and turns an ask down or forbids it says no, whatever another clause asks; one that names it
-/// and asks says yes. A line that stands alone in its clause (a list under "Please restore:" or "복원 금지:") takes
+/// that names the line and turns an ask down or forbids it ("don't touch it", "건드리지 마", no "restore" needed) says
+/// no, whatever another clause asks; one that names it and asks says yes. A line that stands alone in its clause (a list under "Please restore:" or "복원 금지:") takes
 /// the nearest ask or refusal before it, else after it. When no single clause names it, an ask nothing turns down, with
 /// the line's words across the text, does.
 fn owner_asks_for(line: &str, owner_words: &str) -> bool {
@@ -634,7 +651,13 @@ fn owner_asks_for(line: &str, owner_words: &str) -> bool {
             && !says.contains(&Some(false));
     }
     let direct = |verdict: Option<bool>| named.iter().any(|&at| says[at] == verdict);
-    if direct(Some(false)) {
+    // A clause that names the line and forbids it without asking ("don't touch X", "X 금지") refuses it, whatever
+    // another clause asks (re-review W1-B5).
+    if direct(Some(false))
+        || named
+            .iter()
+            .any(|&at| says[at].is_none() && clause_forbids(clauses[at], &own))
+    {
         return false;
     }
     if direct(Some(true)) {
@@ -2028,6 +2051,38 @@ mod tests {
             "staging endpoint retired\nwhat does this mean?",
         ] {
             assert_eq!(keep_out(&added, &moved, words), added, "{words}");
+        }
+    }
+
+    /// Re-review W1-B5: a clause that names the line and forbids touching or adding it keeps the line out without
+    /// repeating "restore", whatever an earlier clause asks for another line, and so does a prohibition header above it.
+    #[test]
+    fn a_prohibition_that_names_the_line_keeps_it_out_without_a_restore_word() {
+        let moved = vec!["- 2026-11-01 staging endpoint retired".to_owned()];
+        let added = moved.clone();
+        for words in [
+            "Please keep old docs, don't touch staging endpoint retired",
+            "Please restore old docs. Don't touch staging endpoint retired.",
+            "Please restore old docs. Do not add staging endpoint retired.",
+            "Please restore old docs. staging endpoint retired 금지.",
+            "Please restore old docs. staging endpoint retired is forbidden.",
+            "옛 문서 복원해 줘. staging endpoint retired 금지",
+            "옛 문서 복원해 줘. staging endpoint retired 건드리지 마",
+            "Please restore old docs.\nNever touch staging endpoint retired.",
+            "Please restore old docs.\nDon't put staging endpoint retired in MEMORY.md.",
+            "Please restore old docs.\nDo not touch:\nstaging endpoint retired",
+            "옛 문서 복원해 줘.\n아래는 금지:\nstaging endpoint retired",
+            "Restore staging endpoint retired. Actually, don't touch staging endpoint retired.",
+        ] {
+            assert_eq!(keep_out(&added, &moved, words), added, "{words}");
+        }
+        for words in [
+            "Don't worry, please restore staging endpoint retired",
+            "Don't touch old docs, please restore staging endpoint retired",
+            "staging endpoint retired 잊지 말고 복원해 줘",
+            "Do not touch old docs.\nPlease restore:\nstaging endpoint retired",
+        ] {
+            assert!(keep_out(&added, &moved, words).is_empty(), "{words}");
         }
     }
 
