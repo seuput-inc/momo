@@ -118,22 +118,33 @@ export class MoveHistory {
 		return this.#steps.length;
 	}
 
-	record(moved: MoveStep["moved"]): void {
-		if (moved.length === 0) return;
-		this.#steps.push({ moved });
+	/** Records what one move moved; the step, which a toast's Undo names, or null when nothing moved. */
+	record(moved: MoveStep["moved"]): MoveStep | null {
+		if (moved.length === 0) return null;
+		const step = { moved };
+		this.#steps.push(step);
 		if (this.#steps.length > MAX_UNDO_STEPS) this.#steps.shift();
+		return step;
 	}
 
 	clear(): void {
 		this.#steps = [];
 	}
 
-	/** Undo the newest step through `mutate`; what went back and what could not. Throws what `mutate` throws. */
+	/**
+	 * Undo `only` (the step a move's toast was shown for, wherever it is on the history; nothing when it is no longer
+	 * there) or else the newest step, through `mutate`; what went back and what could not. A step that could not go
+	 * back keeps its place. Throws what `mutate` throws.
+	 */
 	async undo(
 		mutate: (mutation: IpcFsMutation) => Promise<IpcFsMutateResult>,
+		only?: MoveStep,
 	): Promise<{ restored: MoveStep["moved"]; failed: IpcFsMoved[] } | null> {
-		const step = this.#steps.pop();
+		const at = only ? this.#steps.indexOf(only) : this.#steps.length - 1;
+		const step = at >= 0 ? this.#steps[at] : undefined;
 		if (!step) return null;
+		this.#steps.splice(at, 1);
+		const keep = (kept: MoveStep) => this.#steps.splice(Math.min(at, this.#steps.length), 0, kept);
 		let result: IpcFsMutateResult;
 		try {
 			result = await mutate({
@@ -142,11 +153,11 @@ export class MoveHistory {
 			});
 		} catch (cause) {
 			// The link may have dropped before or after the host moved anything: keep the step, nothing is known.
-			this.#steps.push(step);
+			keep(step);
 			throw cause;
 		}
 		if (!result.ok || !result.moves) {
-			this.#steps.push(step);
+			keep(step);
 			return {
 				restored: [],
 				failed: step.moved.map(({ to }) => ({ path: to, error: result.error, code: result.code })),
@@ -160,7 +171,7 @@ export class MoveHistory {
 			if (item.to === undefined) left.push(entry);
 			else restored.push({ from: entry.to, to: item.to });
 		});
-		if (left.length > 0) this.#steps.push({ moved: left });
+		if (left.length > 0) keep({ moved: left });
 		return { restored, failed: result.moves.filter(item => item.to === undefined) };
 	}
 }

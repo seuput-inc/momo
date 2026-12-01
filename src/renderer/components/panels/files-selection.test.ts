@@ -192,3 +192,22 @@ it("names each moved entry's identity on undo, so another entry at that path is 
 	expect(undone?.failed.map(item => item.code)).toEqual(["entry_changed"]);
 	expect(history.size).toBe(1);
 });
+
+it("undoes the step a toast was shown for, not a later one (the review of 1 Dec 2026, defect 14)", async () => {
+	const project = fakeProject({ "a.txt": "A", "b.txt": "B" }, ["one", "two"]);
+	const history = new MoveHistory();
+	const first = history.record(
+		moveOutcome(await project.mutate({ op: "move", items: moveItems(["file:a.txt"], "one") })).moved,
+	);
+	history.record(moveOutcome(await project.mutate({ op: "move", items: moveItems(["file:b.txt"], "two") })).moved);
+	expect(first).not.toBeNull();
+	// The first move's toast, pressed after the second move: only a.txt goes back, b.txt's step stays on the history.
+	const undone = await history.undo(project.mutate, first ?? undefined);
+	expect(undone?.restored).toEqual([{ from: "one/a.txt", to: "a.txt" }]);
+	expect(project.disk.files.get("a.txt")).toBe("A");
+	expect(project.disk.files.get("two/b.txt")).toBe("B");
+	expect(history.size).toBe(1);
+	// Pressed again (or after the step left the history): nothing moves.
+	expect(await history.undo(project.mutate, first ?? undefined)).toBeNull();
+	expect(project.disk.files.get("two/b.txt")).toBe("B");
+});

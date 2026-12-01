@@ -665,6 +665,8 @@ export function FilesPanel() {
 	/** Rows picked together (F02); a plain click leaves them. */
 	const [selection, setSelection] = useState<FilesSelection>(NO_SELECTION);
 	const history = useRef(new MoveHistory());
+	/** Numbers each move's toast, so a later move's toast never merges into an earlier one and takes its Undo. */
+	const moveToasts = useRef(0);
 	/** Re-renders when the undo history changes (it lives in the ref). */
 	const [undoSteps, setUndoSteps] = useState(0);
 	const [moving, setMoving] = useState(false);
@@ -807,29 +809,34 @@ export function FilesPanel() {
 				return;
 			}
 			const { moved, failed } = moveOutcome(result);
-			owner.history.record(moved);
+			const step = owner.history.record(moved);
 			if (!current()) return;
 			setUndoSteps(owner.history.size);
 			setSelection(NO_SELECTION);
 			if (folder) expandTo(folder, true);
 			reportStayed(failed, t("filesPanel.moveFailed"));
-			if (moved.length > 0 && failed.length === 0)
+			// The toast's Undo undoes this move, not whichever is newest when it is pressed, and two such toasts never merge.
+			if (step && failed.length === 0)
 				toast({
 					variant: "success",
 					message: t("filesPanel.moved", { count: moved.length }),
-					action: { label: t("filesPanel.undoMove"), run: () => void undoMove(owner) },
+					action: {
+						key: `files-move-${++moveToasts.current}`,
+						label: t("filesPanel.undoMove"),
+						run: () => void undoMove(owner, step),
+					},
 				});
 		} finally {
 			setMoving(false);
 			if (current()) await refreshAfterMove();
 		}
 	};
-	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined }) => {
+	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined }, only?: MoveStep) => {
 		if (owner.history.size === 0) return;
 		const current = () => owner.history === history.current;
 		setMoving(true);
 		try {
-			const undone = await owner.history.undo(mutation => window.omp.fs.mutate(mutation, owner.tabId));
+			const undone = await owner.history.undo(mutation => window.omp.fs.mutate(mutation, owner.tabId), only);
 			if (current()) setSelection(NO_SELECTION);
 			if (undone) reportStayed(undone.failed, t("filesPanel.undoFailed"));
 		} catch (cause) {
