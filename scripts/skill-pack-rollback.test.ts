@@ -94,4 +94,55 @@ describe("a built-in skill pack bump", () => {
 		expect(ran).toBe(false);
 		expect(snapshot(root)).toEqual(before);
 	});
+
+	it("refuses a path that reaches outside the repository through a link, and leaves the outside untouched", () => {
+		const root = repo();
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), "skill-pack-outside-"));
+		roots.push(outside);
+		fs.mkdirSync(path.join(outside, "demo"));
+		fs.writeFileSync(path.join(outside, "demo/secret.txt"), "original-outside\n");
+		const cases: Array<[string, () => void]> = [
+			// A linked parent folder: resources/omp-builtin -> outside.
+			[
+				"resources/omp-builtin/demo",
+				() => {
+					fs.rmSync(path.join(root, "resources/omp-builtin"), { recursive: true });
+					fs.symlinkSync(outside, path.join(root, "resources/omp-builtin"));
+				},
+			],
+			// The target itself a link to outside.
+			[
+				"LICENSES/MIT-linked",
+				() => fs.symlinkSync(path.join(outside, "demo"), path.join(root, "LICENSES/MIT-linked")),
+			],
+			// A broken link at the target: neither treated as absent nor deleted.
+			[
+				"LICENSES/MIT-broken",
+				() => fs.symlinkSync(path.join(outside, "gone"), path.join(root, "LICENSES/MIT-broken")),
+			],
+		];
+		for (const [rel, arrange] of cases) {
+			arrange();
+			let ran = false;
+			expect(() =>
+				withRollback(root, [rel], () => {
+					ran = true;
+					fs.rmSync(path.join(outside, "demo/secret.txt"), { force: true });
+					throw new Error("boom");
+				}),
+			).toThrow(/is not inside/);
+			expect(ran).toBe(false);
+			expect(fs.readFileSync(path.join(outside, "demo/secret.txt"), "utf8")).toBe("original-outside\n");
+		}
+		expect(fs.lstatSync(path.join(root, "LICENSES/MIT-broken")).isSymbolicLink()).toBe(true);
+	});
+
+	it("accepts a repository reached through a linked folder, as the temp folder is on macOS", () => {
+		const real = repo();
+		const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), "skill-pack-link-"));
+		roots.push(linkParent);
+		const linked = path.join(linkParent, "repo");
+		fs.symlinkSync(real, linked);
+		expect(withRollback(linked, PATHS, () => "ok")).toBe("ok");
+	});
 });
