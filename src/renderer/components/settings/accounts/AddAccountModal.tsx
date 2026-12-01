@@ -442,7 +442,7 @@ export function AddAccountModal({ open, onClose, onAdded }: AddAccountModalProps
 									{t("accounts.wizard.openAuthUrl")}
 								</Button>
 								<code
-									className="max-w-full truncate rounded-md bg-(--sc-bg-elevated) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
+									className="max-w-full truncate rounded-md bg-(--sc-elevated) px-2 py-1 font-mono text-sc-xs text-(--sc-text-muted)"
 									data-wizard-auth-url-text
 								>
 									{pendingLogin.authUrl}

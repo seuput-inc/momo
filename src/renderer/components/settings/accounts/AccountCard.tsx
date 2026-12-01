@@ -100,7 +100,7 @@ export function AccountCard({
 				data-account-card={account.id}
 				data-account-enabled={account.enabled ? "true" : "false"}
 			>
-				<span className="flex size-8 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface)">
+				<span className="flex size-8 shrink-0 items-center justify-center rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
 					<BackendMark backend={account.backend} className="size-4" />
 				</span>
 				<div className="min-w-0 flex-1">

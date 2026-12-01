@@ -390,9 +390,9 @@ describe("FallbackModelsSection", () => {
 });
 
 describe("routing and copy", () => {
-	it("owns the three settings in Models & accounts, out of the generic and Agent lists", () => {
+	it("owns the three settings in Orchestration, out of the generic and Agent lists", () => {
 		for (const path of [CHAINS, ON, SWITCH]) {
-			expect(schemaSettingsOwner({ path, tab: "model", group: "Retry & Fallback" })).toBe("models");
+			expect(schemaSettingsOwner({ path, tab: "model", group: "Retry & Fallback" })).toBe("orchestration");
 			expect(CURATED_SCHEMA_ROWS[path]).toBeUndefined();
 		}
 	});

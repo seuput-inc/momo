@@ -37,7 +37,7 @@ const SECTION_ALIASES: Record<SettingsSectionId, string> = {
 	general: "general language notifications profile window side panel sidebar shortcuts github proxy network",
 	appearance: "appearance theme dark light font size density color transcript display",
 	keyboard: "keyboard shortcuts hotkeys keymap",
-	accounts: "accounts providers login logout api key cli claude codex gemini omp 계정 프로바이더 로그인 인증",
+	accounts: "accounts providers sign in login logout api key cli claude codex gemini omp 계정 프로바이더 로그인 인증",
 	orchestration:
 		"orchestration coordinator worker review fast helper roles fallback failover models compare benchmark thinking retry 오케스트레이션 조율 워커 리뷰 폴백 페일오버 역할",
 	permissions: "permissions security approval secrets scan",

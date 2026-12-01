@@ -92,7 +92,7 @@ function ChainEditor({
 			{chain.length === 0 ? (
 				<p className="px-1 py-1 text-sc-xs text-(--sc-text-muted)">{emptyHint}</p>
 			) : (
-				<div className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface)">
+				<div className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-md) border border-(--sc-border) bg-(--sc-surface-1)">
 					{chain.map((ref, index) => {
 						const account = accountById.get(ref.accountId);
 						const model = account?.cachedModels.find(m => m.id === ref.modelId);
