@@ -679,7 +679,8 @@ export const IPC_POLICY: Record<IpcChannel, ChannelPolicy> = {
 	[E.UPDATER_STATUS]: { dir: "push", mode: "pass" },
 	[E.BRIDGE_HEALTH]: { dir: "push", mode: "pass" },
 	[E.DISK_FULL]: { dir: "push", mode: "pass" },
-	[E.FS_CHANGED]: { dir: "push", mode: "pass" },
+	// Its folder and the paths that left: only a device that may read the files (`FS_LIST`) hears of them.
+	[E.FS_CHANGED]: { dir: "push", permission: "workspace", mode: "pass" },
 	[E.REMOTE_STATE]: { dir: "push", mode: "pass" },
 	[E.REMOTE_TAILNET]: { dir: "push", mode: "pass" },
 	[E.WORKTREE_PROMPTS]: { dir: "push", mode: "pass" },

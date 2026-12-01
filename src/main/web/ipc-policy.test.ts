@@ -156,6 +156,12 @@ describe("IPC channel policy", () => {
 		});
 	});
 
+	it("pushes another window's file changes only to a device that may read the files (F02 delta review 4, blocker 2)", () => {
+		const fsChanged = IPC_POLICY[IPC_EVENTS.FS_CHANGED];
+		expect(fsChanged).toMatchObject({ dir: "push", permission: "workspace" });
+		expect(IPC_POLICY[IPC_COMMANDS.FS_LIST]).toMatchObject({ permission: "workspace" });
+	});
+
 	it("says what the web side does for every channel it does not pass through", () => {
 		for (const [channel, policy] of Object.entries(IPC_POLICY) as [IpcChannel, (typeof IPC_POLICY)[IpcChannel]][]) {
 			if (policy.mode === "pass" || policy.mode === "boundary" || policy.mode === "core") continue;

@@ -463,6 +463,26 @@ describe("channel policy and grants", () => {
 		expect(other.socket.frames("evt").map(e => e.ch)).not.toContain(SCHEDULES_STATE);
 	});
 
+	it("pushes another window's file changes, their folder and paths, only to a device that may read the files (F02 delta review 4, blocker 2)", async () => {
+		const change = { cwd: "/home/me/project", gone: ["src/A"], origin: "other-window" };
+		const reader = await rig({ grants: ["workspace"] });
+		const nonReader = await rig({ grants: ["device-self"] });
+		for (const r of [reader, nonReader]) {
+			r.windows.windowFor("dev1").webContents.send(IPC_EVENTS.FS_CHANGED, change);
+			await core().call("web.router.test.pageSend", {
+				wins: [r.windows.windowFor("dev1").webContents.id],
+				ch: IPC_EVENTS.FS_CHANGED,
+				data: change,
+			});
+			await r.host.flush();
+		}
+		expect(reader.socket.frames("evt").filter(e => e.ch === IPC_EVENTS.FS_CHANGED)).toEqual([
+			{ t: "evt", seq: 1, ch: IPC_EVENTS.FS_CHANGED, d: change },
+			{ t: "evt", seq: 2, ch: IPC_EVENTS.FS_CHANGED, d: change },
+		]);
+		expect(nonReader.socket.frames("evt")).toEqual([]);
+	});
+
 	it("lets each channel through exactly when the device holds its permission", { timeout: 60_000 }, async () => {
 		const channels = (Object.entries(IPC_POLICY) as [IpcChannel, (typeof IPC_POLICY)[IpcChannel]][]).filter(
 			([, policy]) => policy.dir !== "push" && policy.mode !== "boundary",
