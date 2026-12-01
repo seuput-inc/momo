@@ -40,6 +40,7 @@ import { useRuntimeTabId } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toastError } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
+import { loadChunk } from "./chunk-load";
 import { saveGuiPreference } from "./display-preferences";
 import { cx } from "./format";
 import { useT } from "./i18n";
@@ -1003,12 +1004,21 @@ const RENDERED_LIMIT = 64;
  * The streaming word fade (markdown-word-fade.tsx) in its own chunk: only a reply that streams uses it, so the phone's
  * first screen does without it. Until it loads, a streaming tail draws its words plain.
  */
-let wordFade: { plugin: typeof import("./markdown-word-fade").rehypeWordFade; components: Components } | undefined;
-let wordFadeLoad: Promise<unknown> | undefined;
-export function loadWordFade(): Promise<unknown> {
-	wordFadeLoad ??= import("./markdown-word-fade").then(module => {
-		wordFade = { plugin: module.rehypeWordFade, components: { ...COMPONENTS, span: module.MarkdownWords } };
-	});
+type WordFadeModule = typeof import("./markdown-word-fade");
+let wordFade: { plugin: WordFadeModule["rehypeWordFade"]; components: Components } | undefined;
+let wordFadeLoad: Promise<WordFadeModule> | undefined;
+/** Loads the fade (`loadChunk`: one retry); a chunk that still fails leaves the words plain and is asked for again next time. */
+export function loadWordFade(): Promise<WordFadeModule> {
+	wordFadeLoad ??= loadChunk(() => import("./markdown-word-fade")).then(
+		module => {
+			wordFade = { plugin: module.rehypeWordFade, components: { ...COMPONENTS, span: module.MarkdownWords } };
+			return module;
+		},
+		(error: unknown) => {
+			wordFadeLoad = undefined;
+			throw error;
+		},
+	);
 	return wordFadeLoad;
 }
 

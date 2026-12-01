@@ -67,9 +67,10 @@ export function StreamingText() {
 	const [fadeModule, setFadeModule] = useState<typeof import("../../lib/markdown-word-fade") | null>(null);
 	useEffect(() => {
 		let live = true;
-		void loadWordFade()
-			.then(() => import("../../lib/markdown-word-fade"))
-			.then(module => live && setFadeModule(module));
+		loadWordFade().then(
+			module => live && setFadeModule(module),
+			() => {},
+		);
 		return () => {
 			live = false;
 		};
