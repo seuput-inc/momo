@@ -33,16 +33,15 @@ fn hex(text: &str, len: usize) -> bool {
 }
 
 fn is_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
+    // A symlink everywhere; on Windows also any reparse point (a junction).
     #[cfg(windows)]
-    {
+    let reparse = {
         use std::os::windows::fs::MetadataExt;
         meta.file_attributes() & 0x400 != 0
-    }
+    };
     #[cfg(not(windows))]
-    false
+    let reparse = false;
+    meta.file_type().is_symlink() || reparse
 }
 
 /// The files of a dump folder by its exact layout, with their bytes and newest write; none when it is anything else.
