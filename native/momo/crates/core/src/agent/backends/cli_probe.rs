@@ -14,11 +14,28 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::claude_cli::{InstructionsFile, build_claude_command, claude_instructions};
-use super::codex_cli::build_codex_exec_command;
+use super::codex_cli::{InstructionsProfile, build_codex_exec_command};
 use super::detect::build_tokio_command;
 use crate::agent::types::{SessionSpec, TurnInput};
 
-const RULES: &str = "<momo-bot>\n첫 줄 \"인용\" \\ back\\slash\n둘째 줄 100% & | < > ^ ( ) !bang! %PATH%\n</momo-bot>";
+/// A bot's instructions as long as a real one runs and longer than any command line carries (cmd.exe's 8,191
+/// characters, CreateProcess's 32,767 bytes as UTF-16): 20,000 characters on many lines, quoted, in Korean, with what
+/// cmd.exe reads (`% ! ^ & | < > ( )`, `%PATH%`).
+fn rules() -> String {
+    let mut text = String::from("<momo-bot>\n");
+    let mut line = 0;
+    while text.chars().count() < 20_000 - "</momo-bot>".len() {
+        line += 1;
+        text.push_str(&format!(
+            "{line:05} 봇의 규칙 줄 \"인용\" \\ back\\slash 100% & | < > ^ ( ) !bang! %PATH% 끝\n"
+        ));
+    }
+    let keep = 20_000 - "</momo-bot>".len();
+    let mut text: String = text.chars().take(keep).collect();
+    text.push_str("</momo-bot>");
+    assert_eq!(text.chars().count(), 20_000);
+    text
+}
 
 /// A loopback HTTP endpoint: every request body is kept, every answer is a 400.
 async fn loopback() -> (String, Arc<Mutex<Vec<String>>>) {
@@ -118,7 +135,8 @@ async fn claude_rules_arrive_intact_through_the_installed_cli() {
     let mut spec = SessionSpec::new("probe", &home);
     spec.extra_args = vec!["--bare".to_owned()];
     let mut turn = TurnInput::text("hello");
-    turn.system_prompt = Some(RULES.to_owned());
+    let rules = rules();
+    turn.system_prompt = Some(rules.clone());
     let file = InstructionsFile::write(claude_instructions(&spec, Some(&turn)).unwrap()).unwrap();
     let command = build_claude_command(
         binary,
@@ -158,7 +176,10 @@ async fn claude_rules_arrive_intact_through_the_installed_cli() {
                 .join("\n")
         })
         .unwrap_or_else(|| request["system"].as_str().unwrap_or_default().to_owned());
-    assert!(system.contains(RULES), "system prompt: {system}");
+    assert!(
+        system.contains(&rules),
+        "system prompt holds the 20,000 characters intact"
+    );
     let said = request["messages"].to_string();
     assert!(!said.contains("momo-bot"), "the user's message: {said}");
     assert!(said.contains("hello"), "the user's message: {said}");
@@ -188,9 +209,12 @@ async fn codex_rules_arrive_intact_through_the_installed_cli() {
     .chain(["--skip-git-repo-check".to_owned()])
     .collect();
     let mut turn = TurnInput::text("hello");
-    turn.system_prompt = Some(RULES.to_owned());
-    let command = build_codex_exec_command(binary, &spec, &turn, None, cfg!(windows))
-        .expect("ReadOnly runs on codex exec");
+    let rules = rules();
+    turn.system_prompt = Some(rules.clone());
+    let profile = InstructionsProfile::write(&home, &rules).unwrap();
+    let command =
+        build_codex_exec_command(binary, &spec, &turn, None, cfg!(windows), Some(&profile))
+            .expect("ReadOnly runs on codex exec");
     eprintln!("cmd shim: {}", command.use_cmd_shim);
     let mut env = home_env(&home);
     env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
@@ -222,8 +246,8 @@ async fn codex_rules_arrive_intact_through_the_installed_cli() {
     };
     let developer = said("developer");
     assert!(
-        developer.iter().any(|text| text.contains(RULES)),
-        "developer: {developer:?}"
+        developer.iter().any(|text| text.contains(&rules)),
+        "a developer message holds the 20,000 characters intact"
     );
     let user = said("user");
     assert!(

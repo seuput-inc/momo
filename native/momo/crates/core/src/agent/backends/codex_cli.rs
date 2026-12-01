@@ -227,6 +227,7 @@ pub fn build_codex_exec_command(
     turn: &TurnInput,
     resume_id: Option<&str>,
     is_windows: bool,
+    instructions: Option<&InstructionsProfile>,
 ) -> Result<CliCommandSpec, AgentError> {
     let policy =
         codex_exec_policy_args(spec.approval_mode).ok_or_else(|| AgentError::InvalidSpec {
@@ -238,6 +239,13 @@ pub fn build_codex_exec_command(
         .filter(|id| !id.is_empty());
 
     let mut args = vec!["exec".to_owned()];
+    // The turn's standing instructions ride Codex's own channel, its `developer_instructions` setting (a developer
+    // message in the thread, never the user's), from a profile file (`-p`, an option of `exec` that `exec resume`
+    // takes only before `resume`): like Claude Code, a resumed thread keeps the ones it started with.
+    if let Some(profile) = instructions {
+        args.push("-p".to_owned());
+        args.push(profile.name().to_owned());
+    }
     args.extend(policy.parent.iter().map(|s| (*s).to_owned()));
     if effective_resume.is_some() {
         args.push("resume".to_owned());
@@ -256,20 +264,6 @@ pub fn build_codex_exec_command(
 
     args.extend(policy.child.iter().map(|s| (*s).to_owned()));
 
-    // The turn's standing instructions ride Codex's own channel, its `developer_instructions` setting (a developer
-    // message in the thread, never the user's): like Claude Code, a resumed thread keeps the ones it started with.
-    if let Some(instructions) = turn
-        .system_prompt
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
-        args.push("-c".to_owned());
-        args.push(format!(
-            "developer_instructions={}",
-            toml_basic_string(instructions)
-        ));
-    }
-
     if effective_resume.is_none() {
         args.push("-C".to_owned());
         args.push(spec.cwd.to_string_lossy().into_owned());
@@ -285,25 +279,108 @@ pub fn build_codex_exec_command(
     Ok(CliCommandSpec::new(binary, args, is_windows))
 }
 
-/// `text` as a TOML basic string, so `-c` reads it as that string whatever it holds, and so the argument holds no
-/// character that a Windows `.cmd` shim (an npm `codex.cmd`, started through cmd.exe) or a command-line parser reads:
-/// line breaks, quotes, backslashes, spaces and cmd's `% ! ^ & | < > ( )` travel as escapes, letters of any script
-/// as they are. Written plainly, cmd.exe expanded `%PATH%` into the instructions and the quotes broke the TOML, so
-/// Codex took the raw text (measured with Codex 0.172 through npm's `codex.cmd`, 1 Dec 2026).
+/// `text` as a TOML basic string.
 fn toml_basic_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
         match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            ch if ch.is_ascii_alphanumeric() || "_-.,:;/+=@#~*?'[]{}$".contains(ch) => out.push(ch),
-            ch if ch.is_ascii() => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch if ch < ' ' || ch == '\u{7f}' => out.push_str(&format!("\\u{:04X}", ch as u32)),
             ch => out.push(ch),
         }
     }
     out.push('"');
     out
+}
+
+const PROFILE_PREFIX: &str = "momo-instructions-";
+const PROFILE_SUFFIX: &str = ".config.toml";
+/// A profile a crash left behind is removed by the next turn once it is this old; Codex reads its profile when it
+/// starts, so a running turn no longer needs its file by then.
+const PROFILE_STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// A turn's standing instructions as a Codex profile, `$CODEX_HOME/<name>.config.toml` holding
+/// `developer_instructions`, which `codex exec -p <name>` layers over the user's config. Never the command line: an
+/// npm `codex.cmd` goes through cmd.exe, whose line stops at 8,191 characters (and expands `%NAME%`), and
+/// CreateProcess stops at 32,767, while a bot's rules, SOUL.md and MEMORY.md index run to many kilobytes. The file
+/// is created owner-only (0600) on macOS and takes the Codex home's ACL on Windows (the user's profile: the user,
+/// SYSTEM and administrators), and is removed when dropped, after the turn's process ends.
+pub struct InstructionsProfile {
+    file: tempfile::NamedTempFile,
+    name: String,
+}
+
+impl InstructionsProfile {
+    pub fn write(codex_home: &Path, text: &str) -> std::io::Result<Self> {
+        use std::io::Write as _;
+        std::fs::create_dir_all(codex_home)?;
+        sweep_profiles(codex_home);
+        let mut file = tempfile::Builder::new()
+            .prefix(PROFILE_PREFIX)
+            .suffix(PROFILE_SUFFIX)
+            .tempfile_in(codex_home)?;
+        file.write_all(
+            format!("developer_instructions = {}\n", toml_basic_string(text)).as_bytes(),
+        )?;
+        file.flush()?;
+        let name = file
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(PROFILE_SUFFIX))
+            .ok_or_else(|| std::io::Error::other("unnamed Codex profile"))?
+            .to_owned();
+        Ok(Self { file, name })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+}
+
+/// Removes the instruction profiles in `codex_home` older than [`PROFILE_STALE`] (left by a crash).
+fn sweep_profiles(codex_home: &Path) {
+    let Ok(entries) = std::fs::read_dir(codex_home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(PROFILE_PREFIX) || !name.ends_with(PROFILE_SUFFIX) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > PROFILE_STALE);
+        if old && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The Codex home a turn runs with: the session's `CODEX_HOME`, else the process's, else `~/.codex`.
+pub fn codex_home(env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    env.iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("CODEX_HOME") && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| {
+            std::env::var_os("CODEX_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
 }
 
 /// Builds the persistent `codex app-server` command spec.
@@ -2134,14 +2211,29 @@ impl AgentAdapter for CodexCliAdapter {
             let resume_id = runtime
                 .current_resume_handle()
                 .map(|handle| handle.native_id);
+            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
+            let instructions = match input
+                .system_prompt
+                .as_deref()
+                .filter(|text| !text.is_empty())
+            {
+                Some(text) => Some(
+                    codex_home(&effective_env)
+                        .ok_or_else(|| AgentError::SpawnFailed {
+                            message: "no Codex home for the turn's instructions".to_owned(),
+                        })
+                        .and_then(|home| Ok(InstructionsProfile::write(&home, text)?))?,
+                ),
+                None => None,
+            };
             let cmd_spec = build_codex_exec_command(
                 runtime.binary.clone(),
                 &runtime.spec,
                 &input,
                 resume_id.as_deref(),
                 runtime.is_windows,
+                instructions.as_ref(),
             )?;
-            let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
             let mut cmd =
                 build_tokio_command(&cmd_spec, Some(&runtime.spec.cwd), &effective_env, &[]);
 
@@ -2170,6 +2262,8 @@ impl AgentAdapter for CodexCliAdapter {
 
             let runtime_bg = Arc::clone(&runtime);
             tokio::spawn(async move {
+                // Held until the turn's process has ended, then removed.
+                let _instructions = instructions;
                 let mut parser = CodexStreamParser::new();
                 let reader = BufReader::new(stdout);
                 let tx = runtime_bg.event_tx.clone();
@@ -2480,58 +2574,91 @@ mod tests {
 
     #[test]
     fn a_turns_instructions_go_in_codexs_developer_instructions_never_in_the_prompt() {
+        let home = crate::fs::disk::make_temp_dir("momo-codex-home-").unwrap();
         let mut spec = SessionSpec::new("tab-codex", "/repo");
         spec.approval_mode = ApprovalMode::AutoApprove;
         let mut turn = TurnInput::text("/review hello");
-        turn.system_prompt = Some(
-            "<momo-bot>\n첫 줄 \"hi\" \\ 100% & | ^ (x) !y! %PATH%\ttab\u{7f}</momo-bot>"
-                .to_owned(),
+        let rules = "<momo-bot>\n첫 줄 \"hi\" \\ 100% & | ^ (x) !y! %PATH%\ttab\u{7f}</momo-bot>"
+            .to_owned();
+        turn.system_prompt = Some(rules.clone());
+        // A profile a crash left an hour ago goes; one of a turn under way stays.
+        let stale = home.join("momo-instructions-crashed.config.toml");
+        std::fs::write(&stale, "developer_instructions = \"old\"\n").unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        let running = InstructionsProfile::write(&home, "other turn").unwrap();
+        let profile = InstructionsProfile::write(&home, &rules).unwrap();
+        assert!(!stale.exists());
+        assert!(running.path().exists());
+        let written = std::fs::read_to_string(profile.path()).unwrap();
+        assert_eq!(
+            written,
+            format!("developer_instructions = {}\n", toml_basic_string(&rules))
+        );
+        assert!(
+            profile.path().parent() == Some(home.as_path())
+                && profile.name().starts_with("momo-instructions-")
         );
         for resume in [None, Some("thr-1")] {
-            let cmd = build_codex_exec_command(PathBuf::from("codex"), &spec, &turn, resume, false)
-                .unwrap();
-            let at = cmd
-                .args
-                .iter()
-                .position(|arg| arg.starts_with("developer_instructions="))
-                .unwrap();
-            assert_eq!(cmd.args[at - 1], "-c");
-            assert_eq!(
-                cmd.args[at],
-                r#"developer_instructions="~3Cmomo-bot~3E\n첫~20줄~20~22hi~22~20~5C~20100~25~20~26~20~7C~20~5E~20~28x~29~20~21y~21~20~25PATH~25\ttab~7F~3C/momo-bot~3E""#
-                    .replace('~', "\\u00")
+            let cmd = build_codex_exec_command(
+                PathBuf::from("codex.cmd"),
+                &spec,
+                &turn,
+                resume,
+                true,
+                Some(&profile),
             );
-            // The two quotes around the TOML string are the only characters a `.cmd` shim's cmd.exe or a
-            // command-line parser reads; the rest is letters, digits and escapes.
-            let value = &cmd.args[at]["developer_instructions=".len()..];
-            let inner = &value[1..value.len() - 1];
+            // `-p <name>` before `resume`, which takes it nowhere else.
+            assert_eq!(cmd.args[..3], ["exec", "-p", profile.name()]);
+            assert_eq!(
+                cmd.args.get(3).map(String::as_str) == Some("resume"),
+                resume.is_some()
+            );
+            // Nothing of the rules on the command line a `.cmd` shim hands to cmd.exe.
             assert!(
-                !inner.chars().any(|ch| " \t\r\n\"%!^&|<>()".contains(ch)),
-                "{inner}"
+                !cmd.args
+                    .iter()
+                    .any(|arg| arg.contains("momo-bot") || arg.contains("/review"))
             );
             assert_eq!(
                 cmd.args.last().unwrap(),
                 "-",
                 "the owner's words go on stdin as typed"
             );
-            assert!(!cmd.args.iter().any(|arg| arg.contains("/review")));
         }
+        let path = profile.path().to_path_buf();
+        drop(profile);
+        assert!(!path.exists(), "the profile goes with the turn");
         let plain = build_codex_exec_command(
             PathBuf::from("codex"),
             &spec,
             &TurnInput::text("hi"),
             None,
             false,
+            None,
         )
         .unwrap();
         assert!(
             !plain
                 .args
                 .iter()
-                .any(|arg| arg.starts_with("developer_instructions="))
+                .any(|arg| arg == "-p" || arg.starts_with("developer_instructions="))
         );
+        assert_eq!(
+            codex_home(&std::collections::BTreeMap::from([(
+                "CODEX_HOME".to_owned(),
+                "/acct/codex".to_owned()
+            )])),
+            Some(PathBuf::from("/acct/codex"))
+        );
+        drop(running);
+        let _ = std::fs::remove_dir_all(home);
     }
-
 
     fn app_server_runtime(
         tab: &str,
