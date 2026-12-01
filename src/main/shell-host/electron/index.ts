@@ -5,7 +5,7 @@
  * level, as they do there.
  */
 import type { UpdateStatus } from "../../../shared/ipc-types";
-import type { UiLanguage } from "../../../shared/ui-language";
+import type { FullUiLanguage } from "../../../shared/ui-language";
 import { core } from "../../core/process";
 import type { DiagnosticBundleDeps } from "../../diagnostic-bundle";
 import type { DiagnosticsDeps } from "../../diagnostics";
@@ -105,7 +105,7 @@ export function serveSessions(sessions: {
 }
 
 /** Main's UI language, which the shell's app menu and tray speak (`app.language`): at start and on every change. */
-export function publishLanguage(language: UiLanguage): void {
+export function publishLanguage(language: FullUiLanguage): void {
 	void client.event("app.language", { language });
 }
 

@@ -192,7 +192,13 @@ export interface GuiSearchItem {
 
 /** Search metadata for renderer-owned settings; points at existing rows, never a second store. */
 export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
-	{ id: "language", section: "general", labelKey: "settings.gui.language", aliases: "language lang 언어" },
+	{
+		id: "language",
+		section: "general",
+		labelKey: "settings.gui.language",
+		// Every shipped language's word for it, so a person stuck in one they cannot read still finds the row.
+		aliases: "language lang 언어 言語 语言 語言 Sprache idioma langue язык dil system",
+	},
 	{
 		id: "replyLanguage",
 		section: "general",

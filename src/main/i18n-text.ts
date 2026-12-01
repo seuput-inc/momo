@@ -4,7 +4,7 @@
  * can hold it against the renderer's names for the same things.
  */
 import NATIVE_LABELS from "../../native/momo/crates/tauri-shell/src/native_labels.json";
-import type { UiLanguage } from "../shared/ui-language";
+import type { FullUiLanguage } from "../shared/ui-language";
 
 export const MAIN_TEXT = {
 	"dialog.openProject": { en: "Open project", ko: "프로젝트 열기" },
@@ -484,6 +484,6 @@ export const MAIN_TEXT = {
 		en: "This Mac architecture does not have a supported installer.",
 		ko: "이 Mac 아키텍처를 지원하는 설치 프로그램이 없어요.",
 	},
-} satisfies Record<string, Record<UiLanguage, string>>;
+} satisfies Record<string, Record<FullUiLanguage, string>>;
 
 export type MainTextKey = keyof typeof MAIN_TEXT;

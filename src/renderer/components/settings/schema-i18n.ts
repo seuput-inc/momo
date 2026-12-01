@@ -1,21 +1,22 @@
 /**
  * Language-aware lookups for backend-provided settings schema text. English
- * comes from the schema itself; the ko overlay falls back to it per entry.
+ * comes from the schema itself; the ko overlay falls back to it per entry, and every other UI language reads English.
  */
 
+import { type FullUiLanguage, fullUiLanguage } from "../../../shared/ui-language";
 import type { Lang } from "../../lib/i18n";
 import { KO_GROUP_TITLES, KO_SETTINGS } from "./schema-ko";
 import { KO_SCHEMA_OPTION_TEXT } from "./schema-option-ko";
 
 type SettingText = { label: string; description?: string };
 
-const SETTINGS: Record<Lang, Record<string, SettingText>> = { en: {}, ko: KO_SETTINGS };
-const GROUP_TITLES: Record<Lang, Record<string, string>> = { en: {}, ko: KO_GROUP_TITLES };
-const OPTION_TEXT: Record<Lang, Readonly<Record<string, string>>> = { en: {}, ko: KO_SCHEMA_OPTION_TEXT };
+const SETTINGS: Record<FullUiLanguage, Record<string, SettingText>> = { en: {}, ko: KO_SETTINGS };
+const GROUP_TITLES: Record<FullUiLanguage, Record<string, string>> = { en: {}, ko: KO_GROUP_TITLES };
+const OPTION_TEXT: Record<FullUiLanguage, Readonly<Record<string, string>>> = { en: {}, ko: KO_SCHEMA_OPTION_TEXT };
 
 // Stock TAB_GROUPS headings already use display labels; ungrouped entries use
 // their stock tab id instead. These renderer labels cover that boundary.
-const TAB_TITLES: Record<string, Record<Lang, string>> = {
+const TAB_TITLES: Record<string, Record<FullUiLanguage, string>> = {
 	tasks: { en: "Tasks", ko: "작업" },
 	memory: { en: "Memory", ko: "메모리" },
 	context: { en: "Context", ko: "컨텍스트" },
@@ -30,11 +31,12 @@ const TAB_TITLES: Record<string, Record<Lang, string>> = {
 
 /** Translated label/description for a setting path, if the language has one. */
 export function schemaSettingText(lang: Lang, path: string): SettingText | undefined {
-	return SETTINGS[lang][path];
+	return SETTINGS[fullUiLanguage(lang)][path];
 }
 
 export function schemaGroupTitle(lang: Lang, group: string): string {
-	const display = TAB_TITLES[group]?.[lang] ?? GROUP_TITLES[lang][group];
+	const text = fullUiLanguage(lang);
+	const display = TAB_TITLES[group]?.[text] ?? GROUP_TITLES[text][group];
 	if (display) return display;
 	return group
 		.replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -44,7 +46,7 @@ export function schemaGroupTitle(lang: Lang, group: string): string {
 
 /** Translated enum option label/description, keyed by its English text. */
 export function schemaOptionText(lang: Lang, text: string): string {
-	return OPTION_TEXT[lang][text] ?? text;
+	return OPTION_TEXT[fullUiLanguage(lang)][text] ?? text;
 }
 
 // Stock MODEL_ROLES (pi-coding-agent config/model-roles.ts) names its built-in
@@ -74,11 +76,11 @@ export const KO_ROLE_NAMES: Readonly<Record<string, string>> = {
 };
 // Stock calls the same two roles Architect/Plan and Commit/Commit messages across versions: English folds them too.
 const EN_ROLE_NAMES: Readonly<Record<string, string>> = { Architect: "Plan", Commit: "Commit messages" };
-const ROLE_NAMES: Record<Lang, Readonly<Record<string, string>>> = { en: EN_ROLE_NAMES, ko: KO_ROLE_NAMES };
+const ROLE_NAMES: Record<FullUiLanguage, Readonly<Record<string, string>>> = { en: EN_ROLE_NAMES, ko: KO_ROLE_NAMES };
 
 /** Display name of a model role: stock's English name, translated for a built-in role. */
 export function modelRoleName(lang: Lang, name: string): string {
-	return ROLE_NAMES[lang][name] ?? name;
+	return ROLE_NAMES[fullUiLanguage(lang)][name] ?? name;
 }
 
 /** Every translated label/description for a setting path, for language-agnostic search. */

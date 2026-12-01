@@ -1,17 +1,25 @@
 import { app } from "electron";
 import { fillText } from "../shared/fill-text";
-import { isUiLanguage, type UiLanguage, uiLanguageFromLocale } from "../shared/ui-language";
+import { type FullUiLanguage, fullUiLanguage, isUiLanguage, uiLanguageFromLocales } from "../shared/ui-language";
 import type { EditLabels } from "./editable-context-menu";
 import { MAIN_TEXT, type MainTextKey } from "./i18n-text";
 import type { OmpFailure } from "./omp-runtime";
 import { prefsFile } from "./prefs-store";
 
-export type MainLanguage = UiLanguage;
+/** Main's strings and the shell's menu and tray are English and Korean: another UI language reads English here. */
+export type MainLanguage = FullUiLanguage;
+
+/** Main's language for the `language` pref's value: a UI language as chosen, else (`system`, unset) the system's. */
+export function mainLanguageOf(preference: unknown): MainLanguage {
+	return fullUiLanguage(
+		isUiLanguage(preference)
+			? preference
+			: uiLanguageFromLocales([...app.getPreferredSystemLanguages(), app.getLocale()]),
+	);
+}
 
 export function getMainLanguage(): MainLanguage {
-	const stored = prefsFile("prefs").get("language");
-	if (isUiLanguage(stored)) return stored;
-	return uiLanguageFromLocale(app.getLocale());
+	return mainLanguageOf(prefsFile("prefs").get("language"));
 }
 
 export function mainT(

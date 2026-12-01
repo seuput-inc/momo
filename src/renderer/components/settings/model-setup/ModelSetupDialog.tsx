@@ -296,7 +296,8 @@ export function ModelSetupDialog() {
 			facts,
 			roles,
 			rows: ruleRows,
-			language: lang === "ko" ? "Korean" : "English",
+			// The research answers in the UI language, named in English ("Japanese", "Chinese (Taiwan)").
+			language: new Intl.DisplayNames(["en"], { type: "language" }).of(lang) ?? "English",
 		});
 		runDevice.current = device;
 		setConfirmOpen(false);

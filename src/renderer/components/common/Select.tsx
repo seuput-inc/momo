@@ -24,6 +24,8 @@ export interface SelectOption {
 	value: string;
 	label: string;
 	disabled?: boolean;
+	/** The label's language when it differs from the page's (a language's own name in a language picker). */
+	lang?: string;
 }
 
 export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "size"> {
@@ -57,7 +59,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
 					id={ids.controlId}
 				>
 					{options?.map(option => (
-						<option disabled={option.disabled} key={option.value} value={option.value}>
+						<option disabled={option.disabled} key={option.value} lang={option.lang} value={option.value}>
 							{option.label}
 						</option>
 					))}

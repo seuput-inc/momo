@@ -10,7 +10,6 @@ import {
 	Bell,
 	Coffee,
 	ExternalLink,
-	Languages,
 	LayoutPanelLeft,
 	PanelRight,
 	Play,
@@ -22,10 +21,9 @@ import {
 import { useEffect, useId, useState } from "react";
 import { CLOSE_TO_TRAY_PREF, KEEP_AWAKE_WORKING_PREF, RESUME_INTERRUPTED_PREF } from "../../../shared/desktop-prefs";
 import type { IpcNotifyTestResult } from "../../../shared/ipc-types";
-import { isUiLanguage, UI_LANGUAGE_NAMES, UI_LANGUAGES } from "../../../shared/ui-language";
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { cx } from "../../lib/format";
-import { useLang, useT } from "../../lib/i18n";
+import { useT } from "../../lib/i18n";
 import { PLATFORM } from "../../lib/keymap";
 import {
 	isNotificationChoice,
@@ -44,6 +42,7 @@ import { ProfileSection } from "./ProfileSection";
 import { ReplyLanguageRow } from "./ReplyLanguageRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
 import { TerminalShellRow } from "./TerminalShellRow";
+import { UiLanguageRow } from "./UiLanguageRow";
 
 const PANEL_SIDES: readonly PanelSide[] = ["right", "left"];
 
@@ -67,7 +66,6 @@ export function useMainPreference(key: string, fallback = false): [boolean, (nex
 
 export function GeneralSection() {
 	const t = useT();
-	const { lang, setLang } = useLang();
 	const notifications = useUiStore(state => state.notifications);
 	const notificationSound = useUiStore(state => state.notificationSound);
 	const notificationVolume = useUiStore(state => state.notificationVolume);
@@ -103,7 +101,6 @@ export function GeneralSection() {
 	const [closeToTray, setCloseToTray] = useMainPreference(CLOSE_TO_TRAY_PREF, true);
 	const [keepAwake, setKeepAwake] = useMainPreference(KEEP_AWAKE_WORKING_PREF, true);
 	const [resumeInterrupted, setResumeInterrupted] = useMainPreference(RESUME_INTERRUPTED_PREF, true);
-	const languageId = useId();
 	const panelId = useId();
 	const panelSideId = useId();
 	const volumeId = useId();
@@ -117,22 +114,7 @@ export function GeneralSection() {
 	return (
 		<>
 			<SettingsSection title={t("settings.general.language")}>
-				<SettingsRow
-					control={
-						<Select
-							id={languageId}
-							onChange={event => {
-								if (isUiLanguage(event.target.value)) setLang(event.target.value);
-							}}
-							options={UI_LANGUAGES.map(value => ({ value, label: UI_LANGUAGE_NAMES[value] }))}
-							value={lang}
-						/>
-					}
-					htmlFor={languageId}
-					icon={<Languages />}
-					id="setting-gui-language"
-					label={t("settings.gui.language")}
-				/>
+				<UiLanguageRow />
 				<ReplyLanguageRow />
 				<OutputStyleRow />
 			</SettingsSection>

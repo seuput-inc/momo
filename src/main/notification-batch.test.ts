@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { UiLanguage } from "../shared/ui-language";
+import type { FullUiLanguage } from "../shared/ui-language";
 import { formatBatchSummary, type NoticeKind, NotificationBatcher } from "./notification-batch";
 
 interface Shown {
@@ -9,7 +9,7 @@ interface Shown {
 	closed: boolean;
 }
 
-function setup(language: UiLanguage = "en") {
+function setup(language: FullUiLanguage = "en") {
 	const shown: Shown[] = [];
 	const timers = new Map<number, { fn: () => void; at: number }>();
 	let nextTimer = 1;

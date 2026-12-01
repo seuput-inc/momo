@@ -73,10 +73,12 @@ export const ENGLISH_MARKER = "<!-- en -->";
 
 /** The part of one section body in `lang`; English falls back to the Korean text when there is none. */
 function pick(body: string, lang: string, fallback = true): string {
+	// The notes are Korean and English: every UI language but Korean reads the English part.
+	const english = lang !== "ko";
 	const lines = body.split("\n");
 	const split = lines.findIndex(line => line.trim() === ENGLISH_MARKER);
-	if (split < 0) return lang === "en" && !fallback ? "" : body.trim();
-	const part = lang === "en" ? lines.slice(split + 1) : lines.slice(0, split);
+	if (split < 0) return english && !fallback ? "" : body.trim();
+	const part = english ? lines.slice(split + 1) : lines.slice(0, split);
 	return part.join("\n").trim() || (fallback ? lines.slice(0, split).join("\n").trim() : "");
 }
 

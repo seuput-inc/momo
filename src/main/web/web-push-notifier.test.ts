@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { IpcTabRunOutcome } from "../../shared/ipc-types";
-import type { UiLanguage } from "../../shared/ui-language";
+import type { FullUiLanguage } from "../../shared/ui-language";
 import {
 	WEB_PUSH_CATEGORIES,
 	type WebPushCategory,
@@ -45,7 +45,7 @@ const subscriptionOf = (deviceId: string): WebPushSubscriptionJson => ({
  * A notifier over a device list the core holds. Pairing is the web edge's, so the phones a test names are written
  * to the folder's `web-devices.json` by `ready()`, which opens the list; call it after the last `phone()`.
  */
-function rig(options: { language?: UiLanguage; away?: () => boolean | undefined; muted?: Set<string> } = {}) {
+function rig(options: { language?: FullUiLanguage; away?: () => boolean | undefined; muted?: Set<string> } = {}) {
 	const folder = mkdtempSync(join(dir, "rig-"));
 	const seeded: WebDevice[] = [];
 	let devices: WebDevices | undefined;

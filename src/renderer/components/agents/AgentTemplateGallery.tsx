@@ -9,6 +9,7 @@
 import { useState } from "react";
 import { AGENT_TEMPLATES, type AgentTemplate } from "../../../shared/agent-templates";
 import type { AgentFileScope, RpcAgentDefinitionInfo, RpcAgentTemplatesInstallResult } from "../../../shared/rpc-types";
+import { fullUiLanguage } from "../../../shared/ui-language";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { toast, toastError } from "../../stores/toast";
@@ -97,14 +98,18 @@ export function AgentTemplateGallery({
 						<li className="flex items-start gap-3 py-3.5" key={template.name}>
 							<div className="min-w-0 flex-1">
 								<div className="flex flex-wrap items-center gap-2">
-									<h3 className="text-sc-md font-medium text-(--sc-text)">{template.title[lang]}</h3>
+									<h3 className="text-sc-md font-medium text-(--sc-text)">
+										{template.title[fullUiLanguage(lang)]}
+									</h3>
 									{existing && (
 										<Badge variant="success">
 											{t("agentStudio.gallery.exists", { source: agentSourceLabel(t, existing.source) })}
 										</Badge>
 									)}
 								</div>
-								<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)">{template.summary[lang]}</p>
+								<p className="mt-0.5 text-sc-sm text-(--sc-text-muted)">
+									{template.summary[fullUiLanguage(lang)]}
+								</p>
 								<p className="mt-1 text-sc-xs text-(--sc-text-subtle)">
 									<span className="font-mono">{template.name}</span>
 									{" · "}

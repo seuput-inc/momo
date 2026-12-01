@@ -1,6 +1,6 @@
 /**
  * DOM test for the language switcher: it must show the current language
- * autonym and toggle the shared i18n context on click (EN → 한국어 → EN).
+ * autonym and step the shared i18n context on click (EN → 한국어 → 日本語 → … → EN).
  * Harness mirrors ForkHandoffDialogs.test.tsx (linkedom + react-dom/client).
  */
 
@@ -8,7 +8,8 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { I18nProvider } from "../../lib/i18n";
+import { UI_LANGUAGE_NAMES, UI_LANGUAGES } from "../../../shared/ui-language";
+import { I18nProvider, loadLocale } from "../../lib/i18n";
 import { LangSwitcher } from "./LangSwitcher";
 
 const { document, window, Event, HTMLElement } = parseHTML("<html><body></body></html>");
@@ -65,22 +66,20 @@ afterEach(async () => {
 });
 
 describe("LangSwitcher", () => {
-	it("shows the current language and toggles EN → 한국어 → EN on click", async () => {
+	it("shows the current language and steps through every language back to EN on click", async () => {
 		await mountSwitcher();
 		const button = document.querySelector("button") as unknown as TestElement;
 		expect(button.textContent).toContain("EN");
 
-		await act(async () => {
-			button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
-		});
-		await flush();
-		expect(button.textContent).toContain("한국어");
-
-		await act(async () => {
-			button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
-		});
-		await flush();
-		expect(button.textContent).toContain("EN");
+		for (const lang of [...UI_LANGUAGES.slice(1), "en" as const]) {
+			await act(async () => {
+				button.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+			});
+			// The next language applies once its dictionary chunk has loaded (lib/i18n.tsx).
+			await act(async () => loadLocale(lang));
+			await flush();
+			expect(button.textContent).toContain(lang === "en" ? "EN" : UI_LANGUAGE_NAMES[lang]);
+		}
 	});
 
 	it("falls back to the system language when the stored one is no longer shipped (omp.lang=zh)", async () => {

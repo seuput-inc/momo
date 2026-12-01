@@ -1,25 +1,47 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { fillText } from "../../shared/fill-text";
-import { isUiLanguage, type UiLanguage, uiLanguageFromLocale } from "../../shared/ui-language";
+import {
+	FULL_UI_LANGUAGES,
+	isUiLanguagePreference,
+	UI_LANGUAGE_SYSTEM,
+	type UiLanguage,
+	type UiLanguagePreference,
+	uiLanguageFromLocales,
+} from "../../shared/ui-language";
 import { loadChunk } from "./chunk-load";
 
 export type Locale = Record<string, string>;
 export type Lang = UiLanguage;
 
 /**
- * Each language is a chunk of its own (en ≈ 350 KB, ko ≈ 290 KB of strings), loaded on first use: a page parses
- * only the language it shows. The entries (main.tsx, the web page's web-boot.ts) load the current one before
- * the first render, and a switch loads the next one before it applies, so no text ever shows as its key.
+ * Each language is a chunk of its own (en ≈ 350 KB, ko ≈ 290 KB, a regional one ≈ 90 KB of strings), loaded on
+ * first use: a page parses only the language it shows, and the first screen carries none of them. The entries
+ * (main.tsx, the web page's web-boot.ts) load the current one before the first render, and a switch loads the next
+ * one before it applies, so no text ever shows as its key.
  */
 const LOCALES: Partial<Record<Lang, Locale>> = {};
 const LOCALE_CHUNKS: Record<Lang, () => Promise<Locale>> = {
 	en: () => import("../locales/en").then(module => module.en),
 	ko: () => import("../locales/ko").then(module => module.ko),
+	ja: () => import("../locales/ja").then(module => module.ja),
+	"zh-CN": () => import("../locales/zh-CN").then(module => module.zhCN),
+	"zh-TW": () => import("../locales/zh-TW").then(module => module.zhTW),
+	de: () => import("../locales/de").then(module => module.de),
+	es: () => import("../locales/es").then(module => module.es),
+	fr: () => import("../locales/fr").then(module => module.fr),
+	"pt-BR": () => import("../locales/pt-BR").then(module => module.ptBR),
+	ru: () => import("../locales/ru").then(module => module.ru),
+	tr: () => import("../locales/tr").then(module => module.tr),
 };
 const pendingLocales: Partial<Record<Lang, Promise<void>>> = {};
 
+/** Whether `lang`'s dictionary holds every key; a regional one reads English for the rest. */
+function fullLocale(lang: Lang): boolean {
+	return (FULL_UI_LANGUAGES as readonly Lang[]).includes(lang);
+}
+
 /** A load that failed (twice: `loadChunk`) is forgotten, so the next use tries again instead of failing forever. */
-export function loadLocale(lang: Lang): Promise<void> {
+function loadOne(lang: Lang): Promise<void> {
 	if (LOCALES[lang]) return Promise.resolve();
 	pendingLocales[lang] ??= loadChunk(LOCALE_CHUNKS[lang]).then(
 		locale => {
@@ -33,26 +55,42 @@ export function loadLocale(lang: Lang): Promise<void> {
 	return pendingLocales[lang];
 }
 
+/** `lang`'s strings, and English beside a regional dictionary so a key it lacks reads English, never the key. */
+export function loadLocale(lang: Lang): Promise<void> {
+	if (fullLocale(lang)) return loadOne(lang);
+	return Promise.all([loadOne(lang), loadOne("en")]).then(() => undefined);
+}
+
 export function localeLoaded(lang: Lang): boolean {
-	return LOCALES[lang] !== undefined;
+	return LOCALES[lang] !== undefined && (fullLocale(lang) || LOCALES.en !== undefined);
 }
 const LANG_KEY = "omp.lang";
 
-function readStoredLanguage(): Lang | undefined {
+function readStoredPreference(): UiLanguagePreference | undefined {
 	try {
 		const stored = localStorage.getItem(LANG_KEY);
-		return isUiLanguage(stored) ? stored : undefined;
+		return isUiLanguagePreference(stored) ? stored : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-function storeLanguage(lang: Lang): void {
+function storePreference(preference: UiLanguagePreference): void {
 	try {
-		localStorage.setItem(LANG_KEY, lang);
+		localStorage.setItem(LANG_KEY, preference);
 	} catch {
 		/* ignore */
 	}
+}
+
+/** The OS (browser) language list's UI language: the first one shipped in `navigator.languages`, else English. */
+export function systemLanguage(): Lang {
+	if (typeof navigator === "undefined") return "en";
+	return uiLanguageFromLocales([...(navigator.languages ?? []), navigator.language]);
+}
+
+function resolvePreference(preference: UiLanguagePreference): Lang {
+	return preference === UI_LANGUAGE_SYSTEM ? systemLanguage() : preference;
 }
 
 /**
@@ -78,11 +116,14 @@ export function setLanguageOverride(lang: Lang | null): void {
 	for (const listener of overrideListeners) listener(lang);
 }
 
-/** The user's own UI language: the saved one, else the system locale's. */
+/** The user's own choice: the saved one, else following the system. */
+function ownPreference(): UiLanguagePreference {
+	return readStoredPreference() ?? UI_LANGUAGE_SYSTEM;
+}
+
+/** The user's own UI language: the saved one, else the system locale list's. */
 function ownLanguage(): Lang {
-	return (
-		readStoredLanguage() ?? uiLanguageFromLocale(typeof navigator !== "undefined" ? navigator.language : undefined)
-	);
+	return resolvePreference(ownPreference());
 }
 
 export function getCurrentLanguage(): Lang {
@@ -104,16 +145,19 @@ export function translate(key: string, params?: Record<string, string | number>)
 
 interface I18nContextValue {
 	lang: Lang;
-	setLang: (lang: Lang) => void;
+	/** The saved choice behind `lang` (`system` follows the OS language list). */
+	preference: UiLanguagePreference;
+	setLang: (preference: UiLanguagePreference) => void;
 	t: (key: string, params?: Record<string, string | number>) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-	const [ownLang, setLangState] = useState<Lang>(ownLanguage);
+	const [preference, setPreference] = useState<UiLanguagePreference>(ownPreference);
+	const [system, setSystem] = useState<Lang>(systemLanguage);
 	const [override, setOverride] = useState<Lang | null>(languageOverride);
-	const lang = override ?? ownLang;
+	const lang = override ?? (preference === UI_LANGUAGE_SYSTEM ? system : preference);
 
 	useEffect(() => {
 		overrideListeners.add(setOverride);
@@ -122,25 +166,41 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 			overrideListeners.delete(setOverride);
 		};
 	}, []);
+	// The OS language list changed: System follows once the new language's strings are here.
+	useEffect(() => {
+		const follow = () => {
+			const next = systemLanguage();
+			void loadLocale(next).then(() => setSystem(next));
+		};
+		window.addEventListener("languagechange", follow);
+		return () => window.removeEventListener("languagechange", follow);
+	}, []);
+	// Screen readers, hyphenation, CJK glyph choice and the spellchecker read the page's language.
+	useEffect(() => {
+		document.documentElement.lang = lang;
+	}, [lang]);
 	const userSelected = useRef(false);
 	/** The user's language changes once its strings are here (saved first, so `translate()` agrees). */
-	const applyOwn = useCallback((next: Lang) => {
-		void loadLocale(next).then(() => {
-			storeLanguage(next);
-			setLangState(next);
+	const applyOwn = useCallback((next: UiLanguagePreference) => {
+		const resolved = resolvePreference(next);
+		void loadLocale(resolved).then(() => {
+			storePreference(next);
+			setPreference(next);
+			// System picked now follows the OS language as it is now.
+			if (next === UI_LANGUAGE_SYSTEM) setSystem(resolved);
 		});
 	}, []);
 
 	useEffect(() => {
 		const prefs = window.omp?.prefs;
 		if (!prefs) return;
-		const stored = readStoredLanguage();
+		const stored = readStoredPreference();
 		let cancelled = false;
 		void prefs
 			.get("language")
 			.then(value => {
 				if (cancelled || userSelected.current) return;
-				if (isUiLanguage(value)) {
+				if (isUiLanguagePreference(value)) {
 					applyOwn(value);
 				} else if (stored) {
 					void prefs.set("language", stored).catch(() => {});
@@ -153,7 +213,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 	}, [applyOwn]);
 
 	const setLang = useCallback(
-		(next: Lang) => {
+		(next: UiLanguagePreference) => {
 			userSelected.current = true;
 			applyOwn(next);
 			void window.omp?.prefs?.set("language", next).catch(() => {});
@@ -166,7 +226,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 		[lang],
 	);
 
-	const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t]);
+	const value = useMemo(() => ({ lang, preference, setLang, t }), [lang, preference, setLang, t]);
 
 	return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
@@ -185,8 +245,12 @@ export function useCurrentLang(): Lang {
 	return useContext(I18nContext)?.lang ?? getCurrentLanguage();
 }
 
-export function useLang(): { lang: Lang; setLang: (lang: Lang) => void } {
+export function useLang(): {
+	lang: Lang;
+	preference: UiLanguagePreference;
+	setLang: (preference: UiLanguagePreference) => void;
+} {
 	const ctx = useContext(I18nContext);
 	if (!ctx) throw new Error("useLang must be used within I18nProvider");
-	return { lang: ctx.lang, setLang: ctx.setLang };
+	return { lang: ctx.lang, preference: ctx.preference, setLang: ctx.setLang };
 }

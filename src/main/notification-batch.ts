@@ -9,7 +9,7 @@
  * banner is closed and one summary replaces it. Stock omp has no such thing (it is a TUI).
  */
 import type { IpcNotifyKind } from "../shared/ipc-types";
-import type { UiLanguage } from "../shared/ui-language";
+import type { FullUiLanguage } from "../shared/ui-language";
 import { MAIN_TEXT } from "./i18n-text";
 
 export type NoticeKind = IpcNotifyKind;
@@ -52,7 +52,7 @@ export interface ShownInfo {
 export interface BatcherDeps {
 	/** Show one notification for a window; `close` withdraws it. `info` is null for a notice with no `kind`. */
 	show: (windowId: number, notice: ShownNotice, info: ShownInfo | null) => { close: () => void };
-	language: () => UiLanguage;
+	language: () => FullUiLanguage;
 	setTimer: (fn: () => void, ms: number) => unknown;
 	clearTimer: (handle: unknown) => void;
 }
@@ -71,7 +71,7 @@ interface Batch {
 	timer: unknown;
 }
 
-function text(key: keyof typeof MAIN_TEXT, language: UiLanguage, params: Record<string, string | number>): string {
+function text(key: keyof typeof MAIN_TEXT, language: FullUiLanguage, params: Record<string, string | number>): string {
 	return MAIN_TEXT[key][language].replace(/\{(\w+)\}/g, (match, name: string) =>
 		name in params ? String(params[name]) : match,
 	);
@@ -81,7 +81,7 @@ function text(key: keyof typeof MAIN_TEXT, language: UiLanguage, params: Record<
 export function formatBatchSummary(
 	counts: BatchCounts,
 	titles: readonly string[],
-	language: UiLanguage,
+	language: FullUiLanguage,
 ): { title: string; body: string } {
 	const parts: string[] = [];
 	if (counts.finished > 0) {

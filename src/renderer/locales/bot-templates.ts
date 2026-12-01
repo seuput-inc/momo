@@ -3,6 +3,7 @@
  * Not in the catalogs: only the templates dialog, New bot and the palette show them, all off the phone's first screen.
  */
 
+import { type FullUiLanguage, fullUiLanguage } from "../../shared/ui-language";
 import type { Lang } from "../lib/i18n";
 
 export type BotTemplateWords = { name: string; line: string; first: string; example: string };
@@ -305,9 +306,9 @@ const ko: Record<string, Words> = {
 	},
 };
 
-const WORDS: Record<Lang, Record<string, Words>> = { en, ko };
+const WORDS: Record<FullUiLanguage, Record<string, Words>> = { en, ko };
 
 /** One template's words in `lang`, English for an id the language lacks. */
 export function botTemplateWords(lang: Lang, id: string): Words {
-	return WORDS[lang][id] ?? en[id] ?? { name: id, line: "", first: "", example: "" };
+	return WORDS[fullUiLanguage(lang)][id] ?? en[id] ?? { name: id, line: "", first: "", example: "" };
 }
