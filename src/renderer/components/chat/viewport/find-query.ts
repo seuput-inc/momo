@@ -37,5 +37,15 @@ export function useFindMatches(text: string): boolean {
 		() => "",
 	);
 	// The same words and the same matching as the bar's count (find-match.ts), so the prompt opens exactly on a match.
-	return useMemo(() => query.trim().length > 0 && findMatches(findableText(text), query).length > 0, [text, query]);
+	return useMemo(() => {
+		if (!query.trim()) return false;
+		// This runs in the row's render, outside the bar's error boundary: a failure leaves the prompt folded, never
+		// takes the transcript down.
+		try {
+			return findMatches(findableText(text), query).length > 0;
+		} catch (error) {
+			console.warn("[find] matching a folded prompt failed", error);
+			return false;
+		}
+	}, [text, query]);
 }

@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { wrapAgentMessage } from "../../../shared/agent-control";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { TOUCH_QUERY } from "../../hooks/shell-queries";
@@ -1096,6 +1096,44 @@ describe("MessageBubble long prompts and find: the bar's matching", () => {
 			await act(async () => setFindQuery(null, "**mixed"));
 			expect(container.querySelector("[data-prompt-folded]")).not.toBeNull();
 		} finally {
+			setFindQuery(null, "");
+			await act(async () => root.unmount());
+			container.remove();
+		}
+	});
+});
+
+describe("MessageBubble long prompts and find: a failure stays inside find", () => {
+	it("keeps the prompt on screen, folded, when matching it throws (round 5 F1)", async () => {
+		const { setFindQuery } = await import("./viewport/find-query");
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		const root = createRoot(container);
+		const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n");
+		const original = String.prototype.toLocaleLowerCase;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						<MessageBubble message={{ role: "user", content: long, timestamp: 81 }} />
+					</I18nProvider>,
+				);
+			});
+			// Find folds text one character at a time: make exactly that throw.
+			const lower = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
+				if (this.length <= 2) throw new Error("injected find failure");
+				return original.call(this);
+			});
+			try {
+				await act(async () => setFindQuery(null, "line 11"));
+			} finally {
+				lower.mockRestore();
+			}
+			expect(container.textContent).toContain("line 1");
+			expect(container.querySelector("[data-prompt-folded]")).not.toBeNull();
+		} finally {
+			warn.mockRestore();
 			setFindQuery(null, "");
 			await act(async () => root.unmount());
 			container.remove();
