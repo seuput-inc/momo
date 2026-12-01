@@ -1,6 +1,8 @@
 path	status	cutover_wave	implementer_and_remaining_work
 src/main/account-rotation.test.ts	tooling	-	Vitest suite: accountRotationDeps.
 src/main/account-rotation.ts	port	3	Hub batch, §1.3(a,c): index.ts wires one synchronous preference write to the current local pool and the tabs served for peers. Move that transaction with its readers, not a separately scheduled rotation broadcast.
+src/main/accounts-bridge.test.ts	tooling	-	Vitest suite: AccountsBridge mirror, fallback-chain resolution, invalidation fan-out and applyTabAccountSelection.
+src/main/accounts-bridge.ts	mixed	3	Rust core owns accounts.json, orchestration.json, secrets and every accounts:*/orchestration:*/tabs:set-selection channel. Main keeps a read-through mirror for launch choices and failover, fans out accounts.changed/orchestration.changed to windows and paired pages, and invalidates the live local sidecars of a disabled or removed account (§1.3a,c). Move with SidecarManager's account state.
 src/main/agent-browsers.test.ts	tooling	-	Vitest suite: findChromiumBrowsers.
 src/main/agent-browsers.ts	mixed	2	The core owns executable discovery, browsers.status, its automatic selection, cache and reprobe change detection. Shell (§1.3c,d) supplies login PATH, install places, the platform's native-host browsers and sends the reprobe notification to live sessions.
 src/main/agent-desktop.test.ts	tooling	-	Vitest suite: the agent-desktop a session runs.
@@ -278,6 +280,7 @@ src/main/initial-cwd.test.ts	tooling	-	Real-core parity for startup cwd selectio
 src/main/initial-cwd.ts	native-client	1	fs.initialCwd selects the explicit path or an existing directory before falling back to home.
 src/main/installer-spawn.test.ts	tooling	-	Vitest suite: spawnDetachedOffThread.
 src/main/installer-spawn.ts	port	1	U1: updater.ts starts the Windows setup through it on a restart (a worker thread, Defender's scan inside CreateProcess) and hands the first attempt to the shell's quit chain (quit_chain.rs). U2 moves the start into the shell, with the setup's real PID and the elevation retry; it moves with that install start (§1.3a,c).
+src/main/ipc-fallback-history.test.ts	tooling	-	Vitest suite: automatic fallback reads history through readHistoryForSwitch in every tab state.
 src/main/ipc.ts	mixed	4	registerIpcHandlers now serves 0 page IPC channels directly on Node ipcMain (0 invoke, 0 send). Every invoke and send channel routes directly through tauri-shell (12 shell-native channels) or momo-core via H(c) (232 channels in channels.json + 1 mode:core web-router channel = 233 total core channels), including prefs:get/set/update-launch-profile, system:open-external/notify, and sidecar:restart (with local prefs:get-launch-profile served directly from Rust prefs::launch_profile::get without a Node hop, and IpcRegistry.runOrOverride preserving runtime e2e ipcMain hooks). Remaining Node port handlers in ipc.ts stay only as CorePort receivers for live Node-owned hub/pool/session services until full Node-process retirement.
 src/main/launch-guard.test.ts	tooling	-	Vitest suite: crash-loop guard.
 src/main/launch-profile-stock.test.ts	tooling	-	Vitest suite: treats the token after each flag as stock's argv parser reads it.
@@ -328,6 +331,7 @@ src/main/notification-batch.test.ts	tooling	-	Vitest suite: NotificationBatcher.
 src/main/notification-batch.ts	port	2	The first notice immediately returns a closable window notification; retract, dropWindow and will-quit cancel the same live batch. Desktop IPC and WebPushNotifier share it. Move with those notification sinks, not an asynchronous timer RPC per notice (§1.3a,c).
 src/main/notify-triage.test.ts	tooling	-	Vitest suite: a completion the judge says waits for the person.
 src/main/notify-triage.ts	mixed	3	The shell owns repeat admission and the judge deadline. §1.3(a,c): the window's local bridge is a live capability; its focus must be read after the judge result with no yield before enqueueing the notice.
+src/main/omp-account-switch.ts	mixed	3	A cross-account set_model (a paired picker choosing another host account) runs the same serialized switch as tabs:set-selection: snapshot, pool record in the core, reopen of the live SidecarManager and rollback. Move with tab-account-selection.ts and the live sidecar handles (§1.3a,c).
 src/main/omp-availability.test.ts	tooling	-	Vitest suite: followSetupState.
 src/main/omp-availability.ts	port	2	§1.3(a,b,c), shell batch: stock-helper.ts records a refused call before admission; index.ts consumes that bit synchronously in followSetupState before restarting tabs and relisting. Move with setup events and worker admission, not across a second state mirror.
 src/main/omp-config-stock.test.ts	tooling	-	Vitest suite: reads stock's default, writes both values, and reads back what it wrote.
@@ -457,6 +461,8 @@ src/main/system-languages.test.ts	tooling	-	Vitest suite: system languages.
 src/main/system-languages.ts	port	4	preview/host.sessionsOf sets the partition's UA, Accept-Language and dictionary before returning it. Startup seeds the default session too; move with session creation and its UA/dictionary snapshot.
 src/main/system-version.test.ts	tooling	-	Vitest suite: systemVersion.
 src/main/system-version.ts	port	1	systemVersion maps OS kernel release to display version; shellEngine derives the shell label from runtime versions.
+src/main/tab-account-selection.test.ts	tooling	-	Vitest suite: serialized tab selection, history snapshot, pool record and rollback.
+src/main/tab-account-selection.ts	mixed	3	Rust core validates the selection and resolves backend and isolated env (tabs.ipcPort.setSelection), and records pool ownership. Main applies it to the live SidecarManager: reads the conversation before the switch, reopens the lane with it as initialHistory, waits for ready and rolls back (§1.3a,c). Move with the live sidecar handles.
 src/main/tab-layout.test.ts	tooling	-	Vitest suite: persisted tab layout.
 src/main/tab-layout.ts	native-client	3	sanitizePersistedTabLayout(s) calls layout hub sanitize in core/src/pool/layout.rs; TS supplies deleted-session and optional probe callbacks and reports dropped entries.
 src/main/tab-release.test.ts	tooling	-	Vitest suite: closeWindowTab.
