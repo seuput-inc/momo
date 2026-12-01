@@ -59,6 +59,21 @@ export const GITHUB_EVENT_KINDS = [
 	"push",
 ] as const;
 export type GithubEventKind = (typeof GITHUB_EVENT_KINDS)[number];
+/** GitHub's conclusions of a finished Actions run a run wait may want (`RUN_CONCLUSIONS` in `routines/github.rs`). */
+export const GITHUB_RUN_CONCLUSIONS = [
+	"success",
+	"failure",
+	"cancelled",
+	"timed_out",
+	"action_required",
+	"neutral",
+	"skipped",
+	"stale",
+	"startup_failure",
+] as const;
+export type GithubRunConclusion = (typeof GITHUB_RUN_CONCLUSIONS)[number];
+/** What ended a wait (`ScheduleRun.outcome`, `Schedule.fired.outcome`). */
+export type ScheduleWaitOutcome = "event_matched" | "deadline_expired";
 export const SESSION_EVENT_KINDS = ["done", "failed", "waiting"] as const;
 /** A session of this computer finished a turn, failed one, or waits for the person's answer. */
 export type SessionEventKind = (typeof SESSION_EVENT_KINDS)[number];
@@ -168,6 +183,14 @@ export type ScheduleEvent =
 			label?: string;
 			/** A bot's GitHub connector: its handle, asked by `bot:<handle>` in an issue, a PR or a comment. */
 			ask?: string;
+			/**
+			 * A wait for one exact Actions run (with `events: ["workflow_finished"]` and no other filter): its run id and
+			 * the repository's immutable id (absent: GitHub names it at the first read, by `repo`). Spent by its first
+			 * event, like a wait; a finish it does not want, or a run still going, keeps it waiting for a rerun.
+			 */
+			run?: { id: number; repoId?: number };
+			/** The conclusion a run wait wants (case aside); absent: any finished run. */
+			conclusion?: GithubRunConclusion;
 	  }
 	/** A file under `path` (absolute; a folder is watched with everything in it) was created, changed or removed. */
 	| { source: "files"; path: string }
@@ -260,6 +283,8 @@ export interface Schedule extends ScheduleDraft {
 	device?: string;
 	/** The host window must turn on this peer-requested template routine before any device can run it. */
 	needsHostActivation?: boolean;
+	/** A spent wait's receipt: the run that spent it, when and how. Gone once the wait is turned on again. */
+	fired?: { run: string; at: string; outcome: ScheduleWaitOutcome };
 }
 
 /** `stopped`: ended by the user or by the app closing; `skipped`: the previous run was still going. */
@@ -290,6 +315,10 @@ export interface ScheduleRun {
 	session?: string;
 	/** The worktree a `worktree` schedule's run ran in. */
 	worktree?: string;
+	/** A wait's run: whether its event came or its deadline passed. */
+	outcome?: ScheduleWaitOutcome;
+	/** Where a bot's connector run was asked to answer (Momo's own headers): `momo_bot reply` answers only there. */
+	asked?: string[];
 }
 
 /** Tokens and USD cost of one run (`ScheduleRun.usage`). */
@@ -476,6 +505,33 @@ function webhookFiltersProblem(event: { where?: WebhookWhere[]; contains?: strin
 	return null;
 }
 
+/** A GitHub id: a positive whole number a JavaScript number holds exactly. */
+const githubId = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/** A run wait's own rules (`github_run_sound` in `schedules/rules.rs`). */
+function githubRunProblem(event: Extract<ScheduleEvent, { source: "github" }>): string | null {
+	const run = event.run;
+	if (run === undefined) return "conclusion needs a run";
+	if (
+		typeof run !== "object" ||
+		run === null ||
+		!githubId(run.id) ||
+		(run.repoId !== undefined && !githubId(run.repoId)) ||
+		Object.keys(run).some(key => key !== "id" && key !== "repoId")
+	)
+		return "run is a GitHub Actions run id (and its repository's id)";
+	if (event.events.length !== 1 || event.events[0] !== "workflow_finished")
+		return "a run wait follows workflow_finished only";
+	if (event.from !== undefined || event.contains !== undefined || event.label !== undefined || event.ask !== undefined)
+		return "a run wait takes no other filter";
+	if (
+		event.conclusion !== undefined &&
+		!GITHUB_RUN_CONCLUSIONS.some(known => known === String(event.conclusion).trim().toLowerCase())
+	)
+		return `conclusion is one of ${GITHUB_RUN_CONCLUSIONS.join(", ")}`;
+	return null;
+}
+
 /** Whether an event trigger is malformed (English, for the agent and the log); null when it is sound. */
 export function scheduleEventProblem(event: ScheduleEvent): string | null {
 	switch (event?.source) {
@@ -496,6 +552,10 @@ export function scheduleEventProblem(event: ScheduleEvent): string | null {
 			)
 				return "from lists GitHub logins";
 			if (event.ask !== undefined && !BOT_HANDLE.test(event.ask)) return "ask is a bot's handle (a-z, 0-9, -)";
+			if (event.run !== undefined || event.conclusion !== undefined) {
+				const runProblem = githubRunProblem(event);
+				if (runProblem) return runProblem;
+			}
 			return [event.contains, event.label].every(
 				value => value === undefined || (typeof value === "string" && value.trim() && value.length <= 200),
 			)
@@ -586,6 +646,8 @@ function describeEvent(event: ScheduleEvent): string {
 		case "webhook":
 			return `on a webhook call${event.signedBy ? ` signed by ${WEBHOOK_SENDER_NAMES[event.signedBy]}` : ""}`;
 		case "github": {
+			if (event.run)
+				return `when GitHub Actions run ${event.run.id} in ${event.repo} finishes${event.conclusion ? ` with ${event.conclusion}` : ""}`;
 			const filters = [
 				event.from?.length ? `from ${event.from.join(", ")}` : null,
 				event.label ? `labeled ${event.label}` : null,

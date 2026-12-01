@@ -85,6 +85,8 @@ interface Options {
 	ready?: Promise<void>;
 	hold?: boolean;
 	now?: () => number;
+	/** How often a manual clock (`now`) checks what is due; an hour by default, so nothing is due unless a test asks. */
+	tickMs?: number;
 	reserve?: ScheduleServiceOptions["reserve"];
 }
 
@@ -133,7 +135,7 @@ export async function fixture(options: Options = {}) {
 		service = new ObservedSchedules({
 			file: join(dir, "schedules.json"),
 			logDir: join(dir, "runs"),
-			tickMs: 3_600_000,
+			tickMs: options.tickMs ?? 3_600_000,
 			launch: async (schedule, files) => launch(schedule, readFileSync(files.prompt, "utf8"), false),
 			wake: async schedule => launch(schedule, schedule.prompt, true),
 			onState: () => {},

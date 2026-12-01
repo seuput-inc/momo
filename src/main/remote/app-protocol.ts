@@ -1038,6 +1038,9 @@ export const SchedulesStateSchema: z.ZodType<SchedulesState> = z.object({
 			createdAt: z.string(),
 			device: z.string().optional(),
 			needsHostActivation: z.boolean().optional(),
+			fired: z
+				.object({ run: z.string(), at: z.string(), outcome: z.enum(["event_matched", "deadline_expired"]) })
+				.optional(),
 		}),
 	),
 	runs: z.array(ScheduleRunSchema),

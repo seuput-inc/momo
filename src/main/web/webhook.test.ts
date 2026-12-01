@@ -257,3 +257,64 @@ describe("POST /hooks/<id> through serve", () => {
 		expect(prompts).toEqual([]);
 	});
 });
+
+describe("POST /hooks/<id> delivery ledger and signatures", () => {
+	/** The schedule service closed and opened again on the same journal, as a relaunch does. */
+	async function relaunch() {
+		await service?.dispose();
+		service = new ScheduleService({
+			file: join(userData, "schedules.json"),
+			logDir: join(userData, "runs"),
+			launch: async (_schedule, files) => {
+				prompts.push(readFileSync(files.prompt, "utf8"));
+				return { stop: () => undefined, done: new Promise(() => undefined) };
+			},
+			onState: () => undefined,
+			tickMs: 3_600_000,
+		});
+		await service.start();
+	}
+
+	it("runs a delivery once across a relaunch: the ledger is in the journal, hashed", async () => {
+		const id = await routine();
+		const delivered = { ...bearer(), "x-github-delivery": "delivery-9f" };
+		expect((await direct(id, delivered, "{}")).status).toBe(202);
+		await expect.poll(() => prompts.length).toBe(1);
+		const journal = readFileSync(join(userData, "schedules.json"), "utf8");
+		expect(journal).toContain('"deliveries"');
+		expect(journal).not.toContain("delivery-9f");
+		await relaunch();
+		// The sender's retry after the relaunch is taken (202, so it stops retrying) and starts nothing.
+		expect((await direct(id, delivered, "{}")).status).toBe(202);
+		const state = await service?.command({ action: "get" });
+		expect(state?.calls?.[id]?.[0]?.verdict).toBe("duplicate");
+		expect(prompts).toHaveLength(1);
+		// Another delivery is another run.
+		expect((await direct(id, { ...bearer(), "x-github-delivery": "delivery-a0" }, "{}")).status).toBe(202);
+		await expect.poll(() => prompts.length).toBe(2);
+	});
+
+	it("refuses a forged signature without a word of the secret and takes a signed replay once", async () => {
+		const id = await routine();
+		await service?.command({ action: "setSecret", id, sender: "github", secret: "hush-hush" });
+		const body = '{"action":"completed"}';
+		const forged = await direct(id, { "x-hub-signature-256": `sha256=${"f".repeat(64)}` }, body);
+		expect(forged.status).toBe(401);
+		expect(forged.body).not.toContain("hush-hush");
+		const malformed = await direct(id, { "x-hub-signature-256": "not-a-signature" }, body);
+		expect(malformed.status).toBe(401);
+		expect(prompts).toEqual([]);
+		// Signed, but naming no delivery: the same signed body again is a replay, taken once.
+		const signature = `sha256=${createHmac("sha256", "hush-hush").update(body).digest("hex")}`;
+		expect((await direct(id, { "x-hub-signature-256": signature }, body)).status).toBe(202);
+		await expect.poll(() => prompts.length).toBe(1);
+		await relaunch();
+		expect((await direct(id, { "x-hub-signature-256": signature }, body)).status).toBe(202);
+		const state = await service?.command({ action: "get" });
+		// The two refusals for the same reason within a minute count on one row.
+		expect(state?.calls?.[id]?.map(call => call.verdict)).toEqual(["duplicate", "started", "refused"]);
+		expect(state?.calls?.[id]?.[2]).toMatchObject({ reason: "wrong signature", count: 2 });
+		expect(JSON.stringify(state)).not.toContain("hush-hush");
+		expect(prompts).toHaveLength(1);
+	});
+});

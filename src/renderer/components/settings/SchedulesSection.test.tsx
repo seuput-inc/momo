@@ -654,6 +654,71 @@ describe("SchedulesSection", () => {
 		);
 	});
 
+	it("saves a GitHub run wait bound to one run, its conclusion and a deadline, and keeps its repository id", async () => {
+		useSessionStore.setState({ cwd: "/work/app" });
+		await mount();
+		await click(document.body.querySelector("[data-schedule-new]"));
+		await type("Name", "After CI");
+		await type("Prompt", "Read the failure and fix it");
+		await change(document.body.querySelector("[data-schedule-repeat]"), "githubRun");
+		await type("Repository", "o/r");
+		await type("Run ID", "7");
+		await change(document.body.querySelector("[data-schedule-github-conclusion]"), "failure");
+		await type("Deadline (optional)", "2099-01-02T03:04");
+		await submitForm();
+		expect(command).toHaveBeenCalledWith(
+			{
+				action: "save",
+				draft: expect.objectContaining({
+					frequency: {
+						kind: "event",
+						event: {
+							source: "github",
+							repo: "o/r",
+							events: ["workflow_finished"],
+							run: { id: 7 },
+							conclusion: "failure",
+						},
+						by: new Date("2099-01-02T03:04").toISOString(),
+					},
+				}),
+			},
+			undefined,
+		);
+	});
+
+	it("shows a spent wait's receipt and each wait run's outcome", async () => {
+		const event = {
+			source: "github" as const,
+			repo: "o/r",
+			events: ["workflow_finished" as const],
+			run: { id: 7, repoId: 42 },
+			conclusion: "failure" as const,
+		};
+		state = {
+			...emptyState(),
+			schedules: [
+				{
+					...SCHEDULE,
+					id: "g1",
+					name: "After CI",
+					enabled: false,
+					frequency: { kind: "event", event },
+					fired: { run: "r7", at: "2026-10-15T09:31:00.000Z", outcome: "deadline_expired" },
+				},
+			],
+			runs: [{ ...RUN, id: "r7", scheduleId: "g1", trigger: "schedule", outcome: "deadline_expired" }],
+			nextRuns: { g1: null },
+		};
+		await mount();
+		const row = document.body.querySelector('[data-schedule="g1"]');
+		expect(row?.textContent).toContain("GitHub Actions run 7 in o/r ending in Failure");
+		expect(row?.querySelector("[data-schedule-next]")?.textContent).toContain("Done: deadline passed");
+		expect(document.body.querySelector('[data-schedule-run-outcome="deadline_expired"]')?.textContent).toContain(
+			"deadline passed",
+		);
+	});
+
 	it("opens a webhook routine's URL, key, signature, actions and recent calls", async () => {
 		const until = new Date(Date.now() + 3_600_000).toISOString();
 		state = {

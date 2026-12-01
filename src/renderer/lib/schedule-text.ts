@@ -103,6 +103,15 @@ function eventSummary(event: ScheduleEvent): string {
 				? translate("schedules.event.webhookSigned", { sender: WEBHOOK_SENDER_NAMES[event.signedBy] })
 				: translate("schedules.event.webhook");
 		case "github":
+			if (event.run)
+				return [
+					translate("schedules.event.githubRun", { run: String(event.run.id), repo: event.repo }),
+					event.conclusion
+						? translate("schedules.event.githubConclusion", {
+								conclusion: translate(`schedules.conclusion.${event.conclusion}`),
+							})
+						: "",
+				].join("");
 			return [
 				translate("schedules.event.github", {
 					events: list(

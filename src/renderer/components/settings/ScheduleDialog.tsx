@@ -1,6 +1,7 @@
 /**
  * Create or edit one scheduled run (Settings › Schedules): name, prompt, project folder, when it runs (an interval, a
- * time of day on chosen weekdays, a cron line, or a webhook call with its "Only when" filters), model, thinking, a
+ * time of day on chosen weekdays, a cron line, a webhook call with its "Only when" filters, or one GitHub Actions run
+ * finishing, a wait that runs once), model, thinking, a
  * fresh worktree per run, --yolo, and whether it starts on. A one-time or other event-triggered schedule (made by an
  * agent) keeps its trigger: the dialog shows it in words and saving sends it back unchanged. A new webhook routine
  * saves an empty key (the core makes it); an edit sends its key back, and the core keeps its signature and old key.
@@ -25,10 +26,18 @@ import { pickWorkspaceDirectory } from "../../lib/workspace-dirs";
 import { ensureBots, useBotsStore } from "../../stores/bots";
 import { Button, Checkbox, FieldLabel, Input, Modal, PathText, Select, SwitchField, TextArea } from "../common";
 import { ModelValueSelect } from "./ModelValueSelect";
+import { GithubRunFields, type GithubRunForm } from "./schedules/GithubRunFields";
 import { opTakesValues, WebhookFilterFields, type WebhookFilters } from "./schedules/WebhookFilterFields";
 
 type IntervalUnit = "minutes" | "hours";
-type TriggerKind = "interval" | "daily" | "cron" | "webhook";
+type TriggerKind = "interval" | "daily" | "cron" | "webhook" | "githubRun";
+
+/** An ISO moment as a `datetime-local` value in this computer's time. */
+function localInput(iso: string): string {
+	const at = new Date(iso);
+	if (Number.isNaN(at.getTime())) return "";
+	return new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 /** What a template or an edited schedule brings into the form. */
 export type ScheduleSeed = Pick<ScheduleDraft, "name" | "prompt" | "frequency"> & Partial<ScheduleDraft>;
@@ -48,6 +57,7 @@ interface Form {
 	/** The webhook's key: empty for a new one (the core makes it), kept on an edit. */
 	key: string;
 	filters: WebhookFilters;
+	githubRun: GithubRunForm;
 	model: string;
 	thinking: ScheduleThinking | "";
 	worktree: boolean;
@@ -62,18 +72,37 @@ function formFor(seed: ScheduleSeed | null, cwd: string): Form {
 	const minutes = frequency?.kind === "interval" ? frequency.minutes : 60;
 	const hours = minutes % 60 === 0;
 	const webhook = frequency?.kind === "event" && frequency.event.source === "webhook" ? frequency.event : null;
+	const runWait =
+		frequency?.kind === "event" && frequency.event.source === "github" && frequency.event.run
+			? frequency.event
+			: null;
+	const runBy = frequency?.kind === "event" && runWait ? frequency.by : undefined;
 	return {
 		name: seed?.name ?? "",
 		prompt: seed?.prompt ?? "",
 		cwd: seed?.cwd ?? cwd,
 		kind: webhook
 			? "webhook"
-			: frequency?.kind === "interval" || frequency?.kind === "cron"
-				? frequency.kind
-				: "daily",
-		// A deadline wait on a webhook is an agent's one-time trigger: kept as it is.
+			: runWait
+				? "githubRun"
+				: frequency?.kind === "interval" || frequency?.kind === "cron"
+					? frequency.kind
+					: "daily",
+		// A deadline wait on a webhook is an agent's one-time trigger: kept as it is. A GitHub run wait is edited here.
 		fixed:
-			frequency?.kind === "once" || (frequency?.kind === "event" && (!webhook || frequency.by)) ? frequency : null,
+			frequency?.kind === "once" || (frequency?.kind === "event" && !runWait && (!webhook || frequency.by))
+				? frequency
+				: null,
+		githubRun: {
+			repo: runWait?.repo ?? "",
+			run: runWait?.run ? String(runWait.run.id) : "",
+			conclusion: runWait?.conclusion ?? "",
+			by: runBy ? localInput(runBy) : "",
+			bound:
+				runWait?.run?.repoId !== undefined
+					? { repo: runWait.repo, run: runWait.run.id, repoId: runWait.run.repoId }
+					: null,
+		},
 		every: String(hours ? minutes / 60 : minutes),
 		unit: hours ? "hours" : "minutes",
 		time: frequency?.kind === "daily" ? frequency.time : "09:00",
@@ -124,6 +153,26 @@ function webhookEvent(form: Form): ScheduleEvent {
 	};
 }
 
+/** A GitHub run wait: one exact run, its repository id kept while the repository and run are the ones it was bound to. */
+function githubRunFrequency(form: GithubRunForm): ScheduleFrequency {
+	const repo = form.repo.trim();
+	const id = Number(form.run.trim());
+	const repoId = form.bound && form.bound.repo === repo && form.bound.run === id ? form.bound.repoId : undefined;
+	const by = form.by ? new Date(form.by) : null;
+	return {
+		kind: "event",
+		event: {
+			source: "github",
+			repo,
+			events: ["workflow_finished"],
+			run: { id, ...(repoId === undefined ? {} : { repoId }) },
+			...(form.conclusion ? { conclusion: form.conclusion } : {}),
+		},
+		// A deadline that does not read as a moment is left as it was typed, so the check names it.
+		...(by ? { by: Number.isNaN(by.getTime()) ? form.by : by.toISOString() } : {}),
+	};
+}
+
 function frequencyOf(form: Form): ScheduleFrequency {
 	if (form.fixed) return form.fixed;
 	const every = Number(form.every);
@@ -136,6 +185,8 @@ function frequencyOf(form: Form): ScheduleFrequency {
 			return { kind: "cron", expr: form.cron.trim() };
 		case "webhook":
 			return { kind: "event", event: webhookEvent(form) };
+		case "githubRun":
+			return githubRunFrequency(form.githubRun);
 	}
 }
 
@@ -339,10 +390,17 @@ export function ScheduleDialog({
 									{ value: "interval", label: t("schedules.repeat.interval") },
 									{ value: "cron", label: t("schedules.repeat.cron") },
 									{ value: "webhook", label: t("schedules.repeat.webhook") },
+									{ value: "githubRun", label: t("schedules.repeat.githubRun") },
 								]}
 								value={form.kind}
 							/>
-							{form.kind === "webhook" ? (
+							{form.kind === "githubRun" ? (
+								<GithubRunFields
+									error={touched && problem === "event" ? t("schedules.problem.githubRun") : undefined}
+									onChange={githubRun => set("githubRun", githubRun)}
+									value={form.githubRun}
+								/>
+							) : form.kind === "webhook" ? (
 								<>
 									{!form.key && (
 										<p className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.webhookHint")}</p>

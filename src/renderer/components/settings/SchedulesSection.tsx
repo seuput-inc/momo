@@ -238,7 +238,9 @@ export function SchedulesSection() {
 							</span>
 							<span className="shrink-0" data-schedule-next>
 								{!schedule.enabled
-									? t("schedules.nextOff")
+									? schedule.fired
+										? t(`schedules.fired.${schedule.fired.outcome}`, { time: formatClock(schedule.fired.at) })
+										: t("schedules.nextOff")
 									: state.paused
 										? t("schedules.nextPaused")
 										: next
@@ -528,6 +530,12 @@ function RunRow({
 					{name}
 					{run.trigger !== "schedule" && (
 						<span className="text-(--sc-text-muted)"> · {t(`schedules.trigger.${run.trigger}`)}</span>
+					)}
+					{run.outcome && (
+						<span className="text-(--sc-text-muted)" data-schedule-run-outcome={run.outcome}>
+							{" "}
+							· {t(`schedules.outcome.${run.outcome}`)}
+						</span>
 					)}
 				</span>
 				<Tooltip content={formatClock(run.startedAt)}>

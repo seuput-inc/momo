@@ -5,6 +5,7 @@
 import { z } from "zod";
 import {
 	GITHUB_EVENT_KINDS,
+	GITHUB_RUN_CONCLUSIONS,
 	SCHEDULE_THINKING_LEVELS,
 	type ScheduleEvent,
 	type ScheduleFrequency,
@@ -39,6 +40,8 @@ export const ScheduleEventSchema: z.ZodType<ScheduleEvent> = z.discriminatedUnio
 		contains: Short.optional(),
 		label: Short.optional(),
 		ask: z.string().max(40).optional(),
+		run: z.object({ id: z.number().int(), repoId: z.number().int().optional() }).optional(),
+		conclusion: z.enum(GITHUB_RUN_CONCLUSIONS).optional(),
 	}),
 	z.object({ source: z.literal("files"), path: Path }),
 	z.object({ source: z.literal("git"), repo: Path, branch: z.string().max(250) }),
@@ -104,4 +107,6 @@ export const ScheduleRunSchema: z.ZodType<ScheduleRun> = z.object({
 		.optional(),
 	session: z.string().optional(),
 	worktree: z.string().optional(),
+	outcome: z.enum(["event_matched", "deadline_expired"]).optional(),
+	asked: z.array(z.string().max(400)).max(50).optional(),
 });
