@@ -89,6 +89,28 @@ describe("agent_control.mail", () => {
 		);
 	});
 
+	it("R16 B5: puts the core's handoff context in front of a mail that wakes the tab", async () => {
+		const context = "Continue this conversation seamlessly. …\nUser: codename ORION\n\nCurrent user message:\n";
+		await mail?.(
+			{ content: "<momo-mail q>", details: { id: "m-ctx", kind: "question" }, triggerTurn: true, context },
+			env(),
+		);
+		const sent = sendMessage.mock.lastCall?.[0] as { content: string };
+		expect(sent.content.startsWith(`${context}<momo-mail q>`)).toBe(true);
+		await mail?.(
+			{
+				content: [{ type: "text", text: "<momo-mail blocks>" }],
+				details: { id: "m-ctx2", kind: "question" },
+				triggerTurn: true,
+				context,
+			},
+			env(),
+		);
+		const blocks = sendMessage.mock.lastCall?.[0] as { content: Array<{ text?: string }> };
+		expect(blocks.content[0]?.text).toBe(context);
+		expect(blocks.content[1]?.text).toBe("<momo-mail blocks>");
+	});
+
 	it("drops a report the journal already holds, and one this process already handed to stock", async () => {
 		const journaled = env({
 			branch: [{ type: "custom_message", customType: MAIL_CUSTOM_TYPE, details: { id: "m2" } }],

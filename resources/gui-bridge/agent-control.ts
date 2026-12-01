@@ -420,6 +420,12 @@ export const methods: BridgeMethods = {
 			if (typeof content === "string") content += `\n${clock}`;
 			else content.push({ type: "text", text: clock });
 		}
+		// `context`: the prior conversation of an account or backend switch, put in front of a mail that wakes the tab by
+		// the core (its handoff, `sidecar/handoff.rs`), as a first prompt carries it.
+		if (typeof record.context === "string" && record.context) {
+			if (typeof content === "string") content = record.context + content;
+			else content.unshift({ type: "text", text: record.context });
+		}
 		const message = { customType: MAIL_CUSTOM_TYPE, content, display: true, details };
 		// A report that asks for a turn (question, blocked, done, review) is read at once; progress and notes wait.
 		if (id && triggerTurn && session.isStreaming) interruptFor(session.agent, `mail:${id}`);

@@ -704,24 +704,29 @@ export class AccountsCoreBridge {
 	}
 
 	/**
-	 * The OMP account a local tab that is not new runs under (a stored conversation, a folder Momo was opened on, a
-	 * saved tab with no account of its own): the coordinator's when it is an OMP account, else the first enabled one.
-	 * No model is named, so a conversation keeps its own.
+	 * The account of `backend` a local tab that is not new runs under (a stored conversation, a folder Momo was opened
+	 * on, a saved tab with no account of its own, such as one saved before accounts existed): the coordinator's when it
+	 * is an account of that backend, else the first enabled one. Never another backend's: a saved tab keeps its backend
+	 * and resume handle. An OMP tab names no model, so a conversation keeps its own; another backend's takes the
+	 * account's default model.
 	 */
-	defaultOmpSelection(): ResolvedAccountSelection | undefined {
+	defaultSelectionFor(backend: IpcAgentBackendId): ResolvedAccountSelection | undefined {
 		const coordinator = this.#orchestration.defaultCoordinator?.accountId;
-		const isOmp = (account: RegisteredAccount) => account.enabled && account.backend.kind === "omp";
-		const account = this.#accounts.find(item => item.id === coordinator && isOmp(item)) ?? this.#accounts.find(isOmp);
+		const matches = (account: RegisteredAccount) => account.enabled && ipcBackendsEqual(account.backend, backend);
+		const account =
+			this.#accounts.find(item => item.id === coordinator && matches(item)) ?? this.#accounts.find(matches);
 		if (!account) return undefined;
-		return {
+		const bare: ResolvedAccountSelection = {
 			accountId: account.id,
 			backend: account.backend,
 			modelId: "",
 			subProvider: null,
-			provider: "omp",
+			provider: account.backend.kind === "omp" ? "omp" : account.backend.provider,
 			modelSpec: "",
 			env: {},
 		};
+		if (account.backend.kind === "omp") return bare;
+		return this.resolveAccountSelection({ accountId: account.id }) ?? bare;
 	}
 
 	defaultCoordinatorBackend(): IpcAgentBackendId | undefined {

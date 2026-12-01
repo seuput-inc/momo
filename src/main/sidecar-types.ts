@@ -109,6 +109,8 @@ export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | 
 	setPendingInitialHistory?(history: Array<{ role: string; content: string }>): void;
 	/** Local sidecars only: await replacement lane readiness or startup failure after a reopening switch. */
 	waitForSwitchSettlement?(timeoutMs?: number): Promise<{ ok: boolean; error?: string }>;
+	/** Local sidecars only: the session file a restored tab reopens, known before it starts (R16 B2). */
+	rememberSessionFile?(path: string): void;
 	/** Local sidecars only: detach & stop a tab whose bound account was disabled or removed. */
 	invalidateAccount?(accountId: string): boolean;
 	/** Local sidecars only: adopt a newly detected non-OMP default backend if this fresh tab was waiting on OMP. */

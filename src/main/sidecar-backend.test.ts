@@ -15,6 +15,8 @@ const coreState = vi.hoisted(() => {
 	const listeners = new Map<string, Set<CoreListener>>();
 	const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 	const openResolvers: Array<() => void> = [];
+	/** What a core method answers instead of `{}` (by method name). */
+	const answers = new Map<string, unknown>();
 	const mockCore = {
 		generation: 1,
 		stops: 0,
@@ -33,7 +35,7 @@ const coreState = vi.hoisted(() => {
 					openResolvers.push(resolve);
 				});
 			}
-			return Promise.resolve({ result: {} });
+			return Promise.resolve({ result: answers.has(method) ? answers.get(method) : {} });
 		}),
 		emit(event: string, data: unknown, bin: Uint8Array | null = null, generation = 1) {
 			for (const listener of listeners.get(event) ?? []) {
@@ -43,10 +45,11 @@ const coreState = vi.hoisted(() => {
 		reset() {
 			calls.length = 0;
 			openResolvers.length = 0;
+			answers.clear();
 			mockCore.call.mockClear();
 		},
 	};
-	return { mockCore, calls, openResolvers };
+	return { mockCore, calls, openResolvers, answers };
 });
 
 vi.mock("./core/process", () => ({
@@ -1175,6 +1178,187 @@ describe("SidecarManager multi-backend wiring", () => {
 		const tab2 = String(open?.params.tab);
 		const seq2 = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq);
 		coreState.mockCore.emit("sidecar.status", { tab: tab2, cmd: seq2, payload: { status: "ready", cwd: "/repo" } });
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	/** A tab picks another account in its account menu (`tabs:set-selection`), with a pool that accepts it. */
+	async function selectAccount(
+		sidecar: InstanceType<typeof SidecarManager>,
+		tab: string,
+		selection: { accountId: string; modelId: string; backend: IpcAgentBackendId },
+	) {
+		const { applyTabAccountSelection } = await import("./tab-account-selection");
+		const pool = {
+			sidecarForTab: () => sidecar as never,
+			setTabBackend: () => true,
+			tabInventory: () => [],
+			resumeFacts: () => [],
+			recordTabSelection: () => true,
+		};
+		return applyTabAccountSelection(
+			{ win: { id: 1 } as never },
+			{ tabId: tab, ...selection },
+			{ sidecarPool: pool as never },
+		);
+	}
+
+	/** The next `sidecar.open` after `before` opens, then reads ready; returns its params. */
+	async function nextOpenReady(before: number) {
+		await vi.waitFor(() => expect(coreState.calls.filter(c => c.method === "sidecar.open").length).toBe(before + 1));
+		const open = coreState.calls.filter(c => c.method === "sidecar.open").at(-1);
+		const tab = String(open?.params.tab);
+		const seq = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq);
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: seq, payload: { status: "ready", cwd: "/repo" } });
+		return open?.params;
+	}
+
+	const SAVED = [
+		{ role: "user", content: [{ type: "text", text: "Remember codename ORION" }] },
+		{ role: "assistant", content: [{ type: "text", text: "Stored ORION." }] },
+	];
+	const SAVED_HISTORY = [
+		{ role: "user", content: "Remember codename ORION" },
+		{ role: "assistant", content: "Stored ORION." },
+	];
+
+	it("R16 B1: a Direct API tab whose account was disabled keeps its conversation after its backend reports exited", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: DIRECT_ANTHROPIC,
+			accountId: "acc_direct",
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: startSeq,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+
+		expect(sidecar.invalidateAccount("acc_direct")).toBe(true);
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.command")).toBe(true));
+		const get = coreState.calls.find(c => c.method === "sidecar.command");
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, seq: get?.params.seq },
+			new Uint8Array(
+				Buffer.from(
+					JSON.stringify({ type: "response", command: "get_messages", success: true, data: { messages: SAVED } }),
+				),
+			),
+		);
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.kill")).toBe(true));
+		// The stopped Direct API backend reports its exit after the stop.
+		const killSeq = Number(coreState.calls.find(c => c.method === "sidecar.kill")?.params.seq);
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: killSeq, payload: { status: "exited", cwd: "/repo" } });
+		expect(sidecar.status).toBe("exited");
+
+		const opensBefore = coreState.calls.filter(c => c.method === "sidecar.open").length;
+		const selected = selectAccount(sidecar, tab, {
+			accountId: "acc_omp",
+			modelId: "anthropic/claude-sonnet-4-6",
+			backend: { kind: "omp" },
+		});
+		const open = await nextOpenReady(opensBefore);
+		expect(open?.initialHistory).toEqual(SAVED_HISTORY);
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	it("R16 B2: a restored tab that never started keeps its saved conversation when its account goes first", async () => {
+		coreState.answers.set("agent.persistedHistory", { messages: SAVED });
+		const resumeHandle = { backend: DIRECT_ANTHROPIC, nativeId: "direct:saved-1" };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: DIRECT_ANTHROPIC,
+			accountId: "acc_direct",
+			resumeHandle,
+		});
+		expect(sidecar.status).toBe("asleep");
+		expect(sidecar.invalidateAccount("acc_direct")).toBe(true);
+
+		const selected = selectAccount(sidecar, "tab-restored", {
+			accountId: "acc_omp",
+			modelId: "anthropic/claude-sonnet-4-6",
+			backend: { kind: "omp" },
+		});
+		const open = await nextOpenReady(0);
+		expect(open?.initialHistory).toEqual(SAVED_HISTORY);
+		expect(coreState.calls.find(c => c.method === "agent.persistedHistory")?.params).toEqual({ resumeHandle });
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	it("R16 B2: a restored OMP tab that never started keeps its session's conversation when its account goes first", async () => {
+		coreState.answers.set("agent.persistedHistory", { messages: SAVED });
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			accountId: "acc_omp",
+		});
+		(sidecar as { rememberSessionFile?: (path: string) => void }).rememberSessionFile?.("/sessions/a.jsonl");
+		expect(sidecar.invalidateAccount("acc_omp")).toBe(true);
+
+		const selected = selectAccount(sidecar, "tab-restored-omp", {
+			accountId: "acc_direct",
+			modelId: "claude-sonnet-4-6",
+			backend: DIRECT_ANTHROPIC,
+		});
+		const open = await nextOpenReady(0);
+		expect(open?.initialHistory).toEqual(SAVED_HISTORY);
+		expect(coreState.calls.find(c => c.method === "agent.persistedHistory")?.params).toEqual({
+			sessionPath: "/sessions/a.jsonl",
+		});
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	it("R16 B4: a saved Direct API tab from before accounts, held at needs_account, resumes its own journal under the picked account", async () => {
+		const resumeHandle = { backend: DIRECT_ANTHROPIC, nativeId: "direct:legacy-1" };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: DIRECT_ANTHROPIC,
+			resumeHandle,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.status", {
+			tab,
+			cmd: startSeq,
+			payload: {
+				status: "error",
+				cwd: "/repo",
+				code: "needs_account",
+				message: "No account configured. Add an account to start a session.",
+				needsAccount: true,
+			},
+		});
+		expect(sidecar.status).toBe("error");
+
+		const selected = selectAccount(sidecar, tab, {
+			accountId: "acc_direct",
+			modelId: "claude-sonnet-4-6",
+			backend: DIRECT_ANTHROPIC,
+		});
+		const open = await nextOpenReady(1);
+		expect(open?.accountId).toBe("acc_direct");
+		expect(open?.backend).toEqual(DIRECT_ANTHROPIC);
+		expect(open?.resumeHandle).toEqual(resumeHandle);
+		expect(open?.initialHistory).toBeUndefined();
 		await expect(selected).resolves.toEqual({ ok: true, error: null });
 		sidecar.dispose();
 	});

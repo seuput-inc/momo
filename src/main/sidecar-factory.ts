@@ -147,10 +147,10 @@ export interface LocalSidecarDeps {
 		  }
 		| undefined;
 	/**
-	 * The OMP account a local tab that is not new (a stored conversation, a folder Momo was opened on, a saved tab with
-	 * no account of its own) runs under, with no model named so a conversation keeps its own.
+	 * The account of `backend` a local tab that is not new (a stored conversation, a folder Momo was opened on, a saved
+	 * tab with no account of its own) runs under: an OMP one names no model, so a conversation keeps its own.
 	 */
-	defaultOmpSelection?: () =>
+	defaultSelectionFor?: (backend: IpcAgentBackendId) =>
 		| {
 				accountId: string;
 				backend: IpcAgentBackendId;
@@ -318,16 +318,22 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				: undefined;
 		// R8 P1-9: Paired-device new tabs (`origin` set) also bind an allowed registered host
 		// account (coordinator/worker) so they start cleanly whenever the host has enabled accounts!
+		// R16 B4: A non-OMP tab saved before accounts existed (v0.1.2: `backend` and `resumeHandle`, no account) runs under
+		// an account of its own backend, so it reopens on its own session instead of stopping at "No account configured".
+		const savedBackendSelection =
+			!deferUntilAccount && !botChat && backend && !restoredAccount?.accountId && !explicitRoleSelection
+				? deps.defaultSelectionFor?.(backend)
+				: undefined;
 		const roleSelection =
 			deferUntilAccount || restoredSelection || explicitRoleSelection || botChat || backend
-				? undefined
+				? savedBackendSelection
 				: isWorkerTab
 					? (deps.resolveRoleSelection?.("worker") ?? deps.defaultCoordinatorSelection?.())
 					: fresh || web || origin
 						? deps.defaultCoordinatorSelection?.()
 						: // R15: An existing conversation or a folder opened in a window is an OMP tab too: without an
 							// account the core holds it at "No account configured" although accounts exist.
-							deps.defaultOmpSelection?.();
+							deps.defaultSelectionFor?.({ kind: "omp" });
 		const activeSelection = restoredSelection ?? explicitRoleSelection ?? roleSelection;
 		const savedDefault = activeSelection?.backend ?? deps.defaultBackend?.();
 		const detectedDefault = deferUntilAccount

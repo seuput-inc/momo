@@ -474,7 +474,7 @@ describe("localSidecarFactory", () => {
 				subProvider: null,
 				env: {},
 			}),
-			defaultOmpSelection: () => ompSel,
+			defaultSelectionFor: backend => (backend.kind === "omp" ? ompSel : undefined),
 		});
 		create("/w/opened-folder", "agent", false);
 		const opened = created.at(-1);
@@ -483,6 +483,61 @@ describe("localSidecarFactory", () => {
 		expect(opened?.model).toBeUndefined();
 		create("/w/new-tab", "agent", true);
 		expect(created.at(-1)?.accountId).toBe("acc_claude");
+	});
+
+	it("R16 B4: a saved non-OMP tab from before accounts (backend and resume handle, no account) binds an account of its backend", () => {
+		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
+		const asked: unknown[] = [];
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-r16.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => true,
+			defaultCoordinatorSelection: () => ({
+				accountId: "acc_omp",
+				backend: { kind: "omp" as const },
+				modelSpec: "",
+				subProvider: null,
+				env: {},
+			}),
+			defaultSelectionFor: backend => {
+				asked.push(backend);
+				return backend.kind === "direct_api"
+					? { accountId: "acc_direct", backend, modelSpec: "claude-sonnet-4-6", subProvider: null, env: {} }
+					: undefined;
+			},
+		});
+		const resumeHandle = { backend: direct, nativeId: "direct:legacy-1" };
+		create(
+			"/w/legacy",
+			"agent",
+			false,
+			undefined,
+			false,
+			undefined,
+			"tab-legacy",
+			undefined,
+			undefined,
+			direct,
+			resumeHandle,
+		);
+		const legacy = created.at(-1);
+		expect(asked).toContainEqual(direct);
+		expect(legacy?.accountId).toBe("acc_direct");
+		expect(legacy?.backend).toEqual(direct);
+		expect(legacy?.resumeHandle).toEqual(resumeHandle);
+		expect(legacy?.model).toBe("claude-sonnet-4-6");
 	});
 
 	it("codex R8: normal user tabs use coordinator (never worker from tabId) and paired-device tabs bind a host account or fail closed at 0 accounts", () => {

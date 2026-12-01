@@ -10,3 +10,14 @@ export function parseSlashCommand(text: string): { name: string; args: string; t
 		? { name: body, args: "", text }
 		: { name: body.slice(0, separator), args: body.slice(separator + 1).trim(), text };
 }
+
+/**
+ * Whether stock reads `text` as a slash command. Its command name is the text up to the first whitespace or colon
+ * (`parseSlashCommand`), and no command name holds a `/`: text that starts with an absolute path (`/Users/me/x is my
+ * folder`) goes to the model as plain text. The core's handoff reads it the same way (`sidecar/handoff.rs` `carries`).
+ */
+export function isSlashCommandText(text: string): boolean {
+	if (!text.startsWith("/")) return false;
+	const name = text.slice(1).split(/[\s:]/, 1)[0] ?? "";
+	return !name.includes("/");
+}

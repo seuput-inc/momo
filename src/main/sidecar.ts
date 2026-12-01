@@ -839,6 +839,36 @@ interface Fences {
 }
 
 /**
+ * A conversation in stock's transcript shape (`get_messages`, a journal or session file the core read), as the compact
+ * `{role, content}` text a switch hands the next account: user and assistant text only, the last 40 messages.
+ */
+function compactHistory(rawMessages: unknown[]): Array<{ role: string; content: string }> {
+	const history: Array<{ role: string; content: string }> = [];
+	for (const entry of rawMessages) {
+		if (!entry || typeof entry !== "object") continue;
+		const row = entry as Record<string, unknown>;
+		const role = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
+		if (role !== "user" && role !== "assistant") continue;
+		let text = "";
+		if (typeof row.content === "string") {
+			text = row.content.trim();
+		} else if (Array.isArray(row.content)) {
+			text = row.content
+				.map(part => {
+					if (!part || typeof part !== "object") return "";
+					const block = part as Record<string, unknown>;
+					return typeof block.text === "string" ? block.text : "";
+				})
+				.filter(Boolean)
+				.join("\n")
+				.trim();
+		}
+		if (text) history.push({ role, content: text });
+	}
+	return history.slice(-40);
+}
+
+/**
  * One tab's omp: the client of its lane in the core (`native/momo/crates/core/src/sidecar`, which spawns omp,
  * owns its stdio and its bridge socket and runs the ready/restart/stop state machine) and the mirror of what the lane
  * says, written from its events and, for the few calls whose effect the TypeScript always had at once, from the call.
@@ -869,6 +899,8 @@ export class SidecarManager extends EventEmitter {
 	#switchEpoch = 0;
 	/** R15-11: The read of the conversation of a tab whose account went away, made before its omp stopped. */
 	#invalidationRead: Promise<void> | undefined;
+	/** R16 B2: The session file a restored tab reopens, known before it ever starts (`rememberSessionFile`, `restart`). */
+	#savedSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
@@ -1098,11 +1130,18 @@ export class SidecarManager extends EventEmitter {
 		// - starting / restarting: wait until it is ready, then read it;
 		// - error / exited: it cannot be read (Core wakes only an asleep lane), so a tab that holds a conversation
 		//   refuses the switch; one that never had any (e.g. its first launch failed) switches with no history;
-		// - waiting (needs an account): the conversation read when its account was disabled or removed
-		//   (`invalidateAccount`), else none (nothing ran).
-		if (this.#status === "waiting") {
+		// - no account (waiting; or an error/exit after its account was disabled or removed, R16 B1; or the core's
+		//   "No account configured", R16 B4): nothing runs that could be read. The conversation read when its account
+		//   went away (`invalidateAccount`), else the one it saved (journal or session file, R16 B2), else none.
+		if (
+			this.#status === "waiting" ||
+			this.#deferUntilAccount ||
+			(this.#status === "error" && this.#statusDetail.needsAccount === true)
+		) {
 			await this.#invalidationRead;
-			return { ok: true, history: this.#options.initialHistory ?? [] };
+			const staged = this.#options.initialHistory ?? [];
+			if (staged.length > 0) return { ok: true, history: staged };
+			return this.#readSaved();
 		}
 		const unread = "Could not read the tab's conversation before switching; restart the tab and try again";
 		if (this.#status === "asleep") {
@@ -1151,41 +1190,51 @@ export class SidecarManager extends EventEmitter {
 				};
 			}
 			const data = response.data as { messages?: unknown; entries?: unknown } | undefined;
-			const rawMessages = Array.isArray(data?.messages)
-				? data.messages
-				: Array.isArray(data?.entries)
-					? data.entries
-					: [];
-			const history: Array<{ role: string; content: string }> = [];
-			for (const entry of rawMessages) {
-				if (!entry || typeof entry !== "object") continue;
-				const row = entry as Record<string, unknown>;
-				const role = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
-				if (role !== "user" && role !== "assistant") continue;
-				let text = "";
-				if (typeof row.content === "string") {
-					text = row.content.trim();
-				} else if (Array.isArray(row.content)) {
-					text = row.content
-						.map(part => {
-							if (!part || typeof part !== "object") return "";
-							const block = part as Record<string, unknown>;
-							return typeof block.text === "string" ? block.text : "";
-						})
-						.filter(Boolean)
-						.join("\n")
-						.trim();
-				}
-				if (text) history.push({ role, content: text });
-			}
+			const history = compactHistory(
+				Array.isArray(data?.messages) ? data.messages : Array.isArray(data?.entries) ? data.entries : [],
+			);
 			if (history.length > 0) this.#heldConversation = true;
-			return { ok: true, history: history.slice(-40) };
+			return { ok: true, history };
 		} catch (err) {
 			return {
 				ok: false,
 				error: err instanceof Error ? err.message : String(err),
 			};
 		}
+	}
+
+	/** R16 B2: What the tab saved and could resume: its journal (another backend) or its session file (stock OMP). */
+	#savedReference(): { resumeHandle: unknown } | { sessionPath: string } | null {
+		if (this.#options.backend && this.#options.backend.kind !== "omp" && this.#options.resumeHandle !== undefined) {
+			return { resumeHandle: this.#options.resumeHandle };
+		}
+		const file = this.#sessionPath ?? this.#savedSessionFile;
+		return file ? { sessionPath: file } : null;
+	}
+
+	/**
+	 * R16 B2: The conversation a tab that runs nothing saved (it never started in this launch, or its account went away
+	 * first), read by the core from disk (`agent.persistedHistory`) without starting anything. A failed read refuses the
+	 * switch: a switch never discards a conversation it did not read.
+	 */
+	async #readSaved(): Promise<
+		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
+	> {
+		const reference = this.#savedReference();
+		if (!reference) return { ok: true, history: [] };
+		try {
+			const { result } = await core().call<{ messages?: unknown }>("agent.persistedHistory", reference);
+			const history = compactHistory(Array.isArray(result?.messages) ? result.messages : []);
+			if (history.length > 0) this.#heldConversation = true;
+			return { ok: true, history };
+		} catch (err) {
+			return { ok: false, error: err instanceof Error ? err.message : String(err) };
+		}
+	}
+
+	/** R16 B2: The session file a restored tab reopens when it starts (the pool knows it before anything runs). */
+	rememberSessionFile(path: string): void {
+		if (path) this.#savedSessionFile = path;
 	}
 
 	/** Stages prior conversation history to be delivered on the next `sidecar.open` call. */
@@ -1275,8 +1324,15 @@ export class SidecarManager extends EventEmitter {
 				if (read.ok && read.history.length > 0) this.setPendingInitialHistory(read.history);
 				if (this.#opened) this.kill();
 			});
-		} else if (this.#opened) {
-			this.kill();
+		} else {
+			// R16 B2: Nothing runs that could be read (a restored tab that never started): what it saved is read now.
+			if (this.#opened) this.kill();
+			this.#invalidationRead = this.#savedReference()
+				? this.#readSaved().then(read => {
+						if (this.#switchEpoch === epoch && read.ok && read.history.length > 0)
+							this.setPendingInitialHistory(read.history);
+					})
+				: undefined;
 		}
 		this.#setStatus("waiting", { message: "needs_account" });
 		return true;
@@ -1323,6 +1379,7 @@ export class SidecarManager extends EventEmitter {
 		this.#guestExitUnknown = false;
 		if (!opts?.preserveSession) {
 			this.#sessionPath = null;
+			this.#savedSessionFile = null;
 			this.#isNew = true;
 			this.#session = null;
 			this.#heldConversation = false;
@@ -2963,6 +3020,7 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (cwd) this.#options = { ...this.#options, cwd };
 		if (this.#disposed) return;
+		if (resumeSessionPath) this.#savedSessionFile = resumeSessionPath;
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
 			this.#setStatus("waiting", { message: "needs_account" });

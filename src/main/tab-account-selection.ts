@@ -423,11 +423,16 @@ async function applyTabAccountSelectionInner(
 		return { ok: true, error: null };
 	}
 
-	const snap = await maybeSnapshotHistory();
+	// R16 B4: A Direct API tab no account is bound to (saved before accounts existed, or its account went away) resumes
+	// its own journal under the account picked for it, as a same-backend Direct API account change does: nothing to hand
+	// over, nothing to read.
+	const resumesOwnSession = !prevAccountId && resolved.backend.kind === "direct_api";
+	const snap = resumesOwnSession ? { ok: true as const, history: [] } : await maybeSnapshotHistory();
 	if (!snap.ok) {
 		return { ok: false, error: snap.error };
 	}
 	const initialHistory = snap.history;
+	if (resumesOwnSession) sidecar.setPendingInitialHistory?.([]);
 
 	// Verify pool ownership/idle BEFORE reopening lane; roll back pool if sidecar refuses reopen.
 	if (sidecarPool.recordTabSelection) {
@@ -449,6 +454,7 @@ async function applyTabAccountSelectionInner(
 			model: resolved.modelSpec,
 			subProvider: resolved.subProvider,
 			env: resolved.env,
+			...(resumesOwnSession ? { preserveSession: true } : {}),
 			...(initialHistory.length > 0 ? { initialHistory } : {}),
 		}) ?? false;
 

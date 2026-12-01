@@ -223,6 +223,19 @@ describe("planComposerSubmit", () => {
 		expect(omp.rpc.followUp).not.toHaveBeenCalled();
 	});
 
+	it("R16 B6: sends text that starts with an absolute path as plain text, not as a slash command", async () => {
+		const omp = installMockOmp();
+		const message = "/Users/example/project is my folder. What codename did I give you?";
+		const running = planComposerSubmit({ message, images: [], isStreaming: true, commands: [] });
+		if (running.kind !== "send") throw new Error("expected send");
+		await running.request();
+		expect(omp.rpc.steer).toHaveBeenCalledWith(message, []);
+		const idle = planComposerSubmit({ message, images: [], isStreaming: false, commands: [] });
+		if (idle.kind !== "send") throw new Error("expected send");
+		await idle.request();
+		expect(omp.rpc.prompt).toHaveBeenLastCalledWith(message, [], "steer");
+	});
+
 	describe("when the host decides (a shared tab, or a page on a phone)", () => {
 		it("sends a plain message as one prompt that steers a run, whatever this window thinks is running", async () => {
 			const omp = installMockOmp();

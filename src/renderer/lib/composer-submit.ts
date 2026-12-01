@@ -15,7 +15,7 @@ import { buildCurrentCommandMenu, type CommandAffordance } from "./command-regis
 import { translate } from "./i18n";
 import { runManualMaintenance } from "./messages";
 import { unavailableSkillTokens } from "./skill-tokens";
-import { parseSlashCommand } from "./slash-command";
+import { isSlashCommandText, parseSlashCommand } from "./slash-command";
 import type { TabRpc } from "./tab-rpc";
 
 /** Builtin slash commands that replace the session server-side. */
@@ -143,7 +143,7 @@ export function planComposerSubmit(input: {
 	hostDecides?: boolean;
 }): ComposerSubmit {
 	const { message, images, isStreaming, commands, rpc = window.omp.rpc } = input;
-	const isSlashCommand = (input.typed ?? message).startsWith("/");
+	const isSlashCommand = isSlashCommandText(input.typed ?? message);
 	if (isSlashCommand && isStreaming) {
 		const commandName = parseSlashCommand(message)?.name;
 		if (commandName !== undefined && SESSION_REPLACING_COMMANDS[commandName]) {

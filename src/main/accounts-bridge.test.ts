@@ -315,9 +315,49 @@ describe("AccountsCoreBridge (Rust Core single source of truth)", () => {
 			{ accounts: [claude, ompOff, omp], revision: 1 },
 			{ config: config("acc_claude"), revision: 1 },
 		);
-		expect(bridge.defaultOmpSelection()).toMatchObject({ accountId: "acc_omp", modelSpec: "" });
+		expect(bridge.defaultSelectionFor({ kind: "omp" })).toMatchObject({ accountId: "acc_omp", modelSpec: "" });
 		bridge.applySnapshotForTest({ accounts: [claude], revision: 2 }, { config: config("acc_claude"), revision: 2 });
-		expect(bridge.defaultOmpSelection()).toBeUndefined();
+		expect(bridge.defaultSelectionFor({ kind: "omp" })).toBeUndefined();
+	});
+
+	it("R16 B4: binds a saved tab with no account to the coordinator of its backend, else the first enabled one of it", () => {
+		const dir = makeTempDir();
+		const openAi = sampleAccount("acc_openai", { kind: "direct_api", provider: "open_ai" }, { modelId: "gpt-5" });
+		const anthropicOff = sampleAccount(
+			"acc_anth_off",
+			{ kind: "direct_api", provider: "anthropic" },
+			{ enabled: false },
+		);
+		const anthropic = sampleAccount("acc_anth", { kind: "direct_api", provider: "anthropic" });
+		const anthropic2 = sampleAccount("acc_anth2", { kind: "direct_api", provider: "anthropic" });
+		const bridge = new AccountsCoreBridge(dir);
+		const config = (accountId: string) => ({
+			defaultCoordinator: { accountId, modelId: "claude-sonnet-4-6", subProvider: null },
+			worker: null,
+			review: null,
+			fastHelper: null,
+			fallback: { enabled: false, triggers: [], defaultChain: [], roleChains: {} },
+		});
+		bridge.applySnapshotForTest(
+			{ accounts: [openAi, anthropicOff, anthropic, anthropic2], revision: 1 },
+			{ config: config("acc_openai"), revision: 1 },
+		);
+		const saved = { kind: "direct_api" as const, provider: "anthropic" as const };
+		expect(bridge.defaultSelectionFor(saved)).toMatchObject({
+			accountId: "acc_anth",
+			backend: saved,
+			modelSpec: "claude-sonnet-4-6",
+		});
+		bridge.applySnapshotForTest(
+			{ accounts: [openAi, anthropicOff, anthropic, anthropic2], revision: 2 },
+			{ config: config("acc_anth2"), revision: 2 },
+		);
+		expect(bridge.defaultSelectionFor(saved)?.accountId).toBe("acc_anth2");
+		bridge.applySnapshotForTest(
+			{ accounts: [openAi, anthropicOff], revision: 3 },
+			{ config: config("acc_openai"), revision: 3 },
+		);
+		expect(bridge.defaultSelectionFor(saved)).toBeUndefined();
 	});
 
 	it("resolves specialist orchestration roles (worker/review/fastHelper) and fallback chains cleanly", () => {

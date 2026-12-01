@@ -864,6 +864,9 @@ export class SidecarPool {
 					item.resumeHandle ?? undefined,
 					restoredAccount,
 				);
+				// R16 B2: Its saved session is read from disk if its account goes away before it ever starts.
+				if (typeof item.sessionPath === "string" && item.sessionPath)
+					sidecar.rememberSessionFile?.(item.sessionPath);
 				const status = sidecar.status;
 				// Before anything can start it: the gate must be in place for the first `ready`.
 				const gate =
