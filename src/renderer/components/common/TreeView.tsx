@@ -175,7 +175,12 @@ export function TreeView({
 		);
 	}
 
-	const selectedVisible = rows.some(row => row.node.id === selectedId);
+	// One Tab stop however many rows are picked (aria-selected marks them all): the row in focus, else the first
+	// picked row shown, else the first row (the review of 1 Dec 2026, defect 20).
+	const stop =
+		rows.find(row => row.node.id === selectedId)?.node.id ??
+		rows.find(row => picked?.has(row.node.id))?.node.id ??
+		rows[0]?.node.id;
 	return (
 		<div aria-multiselectable={picked && true} className={`py-1 ${className ?? ""}`.trim()} ref={listRef} role="tree">
 			{rows.map((row, index) => {
@@ -199,7 +204,7 @@ export function TreeView({
 								"--tree-depth": row.depth,
 							} as CSSProperties
 						}
-						tabIndex={(selectedVisible ? selected : index === 0) ? 0 : -1}
+						tabIndex={row.node.id === stop ? 0 : -1}
 					>
 						{row.hasChildren ? (
 							<button
