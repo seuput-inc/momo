@@ -557,12 +557,27 @@ const FORBIDS: &[&str] = &[
     "not restore",
 ];
 
-/// The owner's words as clauses: split at `.`, `!`, `?`, `;` and line ends.
-fn clauses(words: &str) -> impl Iterator<Item = &str> {
-    words
-        .split(['\n', '.', '!', '?', ';'])
-        .map(str::trim)
-        .filter(|clause| !clause.is_empty())
+/// The owner's words as clauses: split at `!`, `?`, `;`, line ends, and a `.` or `,` that ends a sentence or a phrase
+/// (followed by a space or the end), so a dot inside a file name, host or version (`config.json`, `20.11`) does not
+/// cut the line's words away from the ask before them (re-review W1-B4).
+fn clauses(words: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut chars = words.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = match c {
+            '\n' | '!' | '?' | ';' => true,
+            '.' | ',' => chars.peek().is_none_or(|(_, next)| next.is_whitespace()),
+            _ => false,
+        };
+        if ends {
+            found.push(words[start..at].trim());
+            start = at + c.len_utf8();
+        }
+    }
+    found.push(words[start..].trim());
+    found.retain(|clause| !clause.is_empty());
+    found
 }
 
 /// Whether one clause (lowercase) asks for memory (`Some(true)`), turns an ask down or forbids it (`Some(false)`), or
@@ -597,31 +612,45 @@ fn clause_asks(clause: &str, own: &str) -> Option<bool> {
     asked.then_some(true)
 }
 
-/// Whether the owner's words ask to keep or restore `line` (re-review W1-B2): read clause by clause, a clause that
-/// names the line and turns an ask down or forbids it says no, whatever another clause asks; one that names it and asks
-/// says yes. When no single clause names it, an ask nothing turns down, with the line's words across the text, does.
+/// Whether the owner's words ask to keep or restore `line` (re-review W1-B2, W1-B4): read clause by clause, a clause
+/// that names the line and turns an ask down or forbids it says no, whatever another clause asks; one that names it
+/// and asks says yes. A line that stands alone in its clause (a list under "Please restore:" or "복원 금지:") takes
+/// the nearest ask or refusal before it, else after it. When no single clause names it, an ask nothing turns down, with
+/// the line's words across the text, does.
 fn owner_asks_for(line: &str, owner_words: &str) -> bool {
     let words = owner_words.to_lowercase();
     let own = line.to_lowercase();
-    let mut named = false;
-    let mut asked = false;
-    for clause in clauses(&words) {
-        if coverage(line, clause) < OWNER_ASKED {
-            continue;
-        }
-        named = true;
-        match clause_asks(clause, &own) {
-            Some(false) => return false,
-            Some(true) => asked = true,
-            None => {}
-        }
+    let clauses = clauses(&words);
+    let says: Vec<Option<bool>> = clauses
+        .iter()
+        .map(|clause| clause_asks(clause, &own))
+        .collect();
+    let named: Vec<usize> = (0..clauses.len())
+        .filter(|&at| coverage(line, clauses[at]) >= OWNER_ASKED)
+        .collect();
+    if named.is_empty() {
+        return coverage(line, &words) >= OWNER_ASKED
+            && says.contains(&Some(true))
+            && !says.contains(&Some(false));
     }
-    if named {
-        return asked;
+    let direct = |verdict: Option<bool>| named.iter().any(|&at| says[at] == verdict);
+    if direct(Some(false)) {
+        return false;
     }
-    coverage(line, &words) >= OWNER_ASKED
-        && clauses(&words).any(|clause| clause_asks(clause, &own) == Some(true))
-        && clauses(&words).all(|clause| clause_asks(clause, &own) != Some(false))
+    if direct(Some(true)) {
+        return true;
+    }
+    let heard: Vec<Option<bool>> = named
+        .iter()
+        .map(|&at| {
+            says[..at]
+                .iter()
+                .rev()
+                .find_map(|said| *said)
+                .or_else(|| says[at + 1..].iter().find_map(|said| *said))
+        })
+        .collect();
+    heard.contains(&Some(true)) && !heard.contains(&Some(false))
 }
 
 /// The lines of `added` a tidy-up moved out (`moved`), by their words or near enough, that `owner_words` does not ask
@@ -1953,6 +1982,53 @@ mod tests {
         // A prohibition word that is the line's own words does not turn the ask down.
         let never = vec!["- 2026-11-01 never deploy on fridays".to_owned()];
         assert!(keep_out(&never, &never, "restore never deploy on fridays").is_empty());
+    }
+
+    /// Re-review W1-B4: a dot inside a file name, host or version does not end the clause, a line standing alone
+    /// under the instruction above it takes that instruction, and a comma ends a clause so a "don't" about another
+    /// thing does not turn this line's ask down.
+    #[test]
+    fn a_restore_ask_reads_dotted_words_lines_below_it_and_commas() {
+        for (line, words) in [
+            (
+                "- 2026-11-01 config.json sets retry timeout",
+                "Please restore config.json sets retry timeout",
+            ),
+            (
+                "- 2026-11-01 staging.example.com endpoint retired",
+                "Restore staging.example.com endpoint retired",
+            ),
+            (
+                "- 2026-11-01 node 20.11 required for native builds",
+                "Keep node 20.11 required for native builds",
+            ),
+        ] {
+            let moved = vec![line.to_owned()];
+            assert!(keep_out(&moved, &moved, words).is_empty(), "{words}");
+        }
+        let moved = vec!["- 2026-11-01 staging endpoint retired".to_owned()];
+        let added = moved.clone();
+        for words in [
+            "Please restore this line:\n- 2026-11-01 staging endpoint retired",
+            "아래 기억 다시 복원해 줘:\nstaging endpoint retired",
+            "Do not restore old docs.\nPlease restore:\nstaging endpoint retired",
+            "staging endpoint retired\n위 줄 복원해 줘",
+            "Don't touch old docs, please restore staging endpoint retired",
+            "Don't worry, please restore staging endpoint retired",
+        ] {
+            assert!(keep_out(&added, &moved, words).is_empty(), "{words}");
+        }
+        for words in [
+            "Do not restore:\nstaging endpoint retired",
+            "아래 기억 복원 금지:\nstaging endpoint retired",
+            "Please restore:\nold docs\nDo not restore:\nstaging endpoint retired",
+            "staging endpoint retired, 복원 금지",
+            "Do not restore staging endpoint retired",
+            "staging endpoint retired 복원 금지",
+            "staging endpoint retired\nwhat does this mean?",
+        ] {
+            assert_eq!(keep_out(&added, &moved, words), added, "{words}");
+        }
     }
 
     /// Re-review W1-B3: an opening fence indented four columns or more is text, not a fence, so it never turns the real
