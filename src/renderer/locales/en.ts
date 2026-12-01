@@ -2754,6 +2754,8 @@ export const en: Record<string, string> = {
 	"extDialog.ask.unanswered": "{count} unanswered",
 	"extDialog.ask.multiHint": "Select all that apply",
 	"extDialog.ask.region": "Question: {title}",
+	"extDialog.ask.regionStep": "Question {step} of {total}: {title}",
+	"extDialog.ask.stepOf": "{step} of {total}",
 	"extDialog.ask.steps": "Questions",
 	"extDialog.openUrl.title": "Open a link",
 	"extDialog.openUrl.open": "Open in browser",

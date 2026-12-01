@@ -123,19 +123,19 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			tabId => window.omp.rpc.commandForTab(tabId, { type: "prompt", message: "fixture ask" }),
 			unfocused,
 		);
-		// The card is named as a question by the one on screen: its header, so the name follows the steps.
-		const askStep = (header: string) =>
-			unfocusedPane.getByRole("region", { name: `Question: ${header}`, exact: true });
-		await expect(askStep("Target")).toContainText("Where should this deploy?");
+		// The card is named as a question by the one on screen (its header) and its step, so the name follows the steps.
+		const askStep = (header: string, step: number) =>
+			unfocusedPane.getByRole("region", { name: `Question ${step} of 3: ${header}`, exact: true });
+		await expect(askStep("Target", 1)).toContainText("Where should this deploy?");
 		await expect(unfocusedPane).toHaveAttribute("data-active", "false");
 		await expect.poll(async () => (await tabs()).find(tab => tab.active)?.tabId).toBe(first);
-		await askStep("Target").locator("[data-choice]").nth(1).click();
-		const checks = askStep("Checks");
+		await askStep("Target", 1).locator("[data-choice]").nth(1).click();
+		const checks = askStep("Checks", 2);
 		await expect(checks).toContainText("Which checks should run first?");
 		await checks.locator("[data-choice]").nth(0).click();
 		await checks.locator("[data-choice]").nth(2).click();
 		await checks.getByRole("button", { name: "Next", exact: true }).click();
-		const notify = askStep("Notify");
+		const notify = askStep("Notify", 3);
 		await notify.locator("[data-choice]").nth(0).click();
 		await notify.getByRole("button", { name: "Submit", exact: true }).click();
 		await expect(unfocusedPane.locator("[data-ask-steps]")).toHaveCount(0);

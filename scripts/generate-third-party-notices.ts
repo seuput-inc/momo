@@ -331,7 +331,7 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 		],
 	],
 	[
-		"src/renderer/components/chat/viewport/find-query.ts and find-reveal.ts (folded rows open on a match; nested boxes scroll to it)",
+		"src/renderer/components/chat/viewport/find-query.ts, find-match.ts and find-reveal.ts (folded rows open on a match; nested boxes scroll to it)",
 		[`${ORCA_NC}/viewport/find/native-chat-find-query.ts`, `${ORCA_NC}/viewport/find/native-chat-find-visibility.ts`],
 	],
 	[
@@ -354,6 +354,10 @@ const ORCA_CHAT_PORT_FILES: Array<[momo: string, orca: string[]]> = [
 	[
 		"src/renderer/components/dialogs/prompt/QuestionCard.tsx (the question card's keys: up and down over the options and the answer field, left and right between questions)",
 		[`${ORCA_NC}/prompts/use-native-chat-question-keys.ts`],
+	],
+	[
+		"src/renderer/components/dialogs/prompt/QuestionCard.tsx (the question card's name and header say its step: \"Question 2 of 3\", \"2 of 3\" after an answered step's check)",
+		[`${ORCA_NC}/prompts/NativeChatQuestionCardHeader.tsx`],
 	],
 	[
 		"src/renderer/components/layout/composer/CompletionList.tsx (the / and @ menus: group headings, two-line rows, matches in bold text)",

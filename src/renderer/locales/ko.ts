@@ -2746,6 +2746,8 @@ export const ko: Record<string, string> = {
 	"extDialog.ask.unanswered": "{count}개 미응답",
 	"extDialog.ask.multiHint": "해당하는 항목을 모두 고르세요",
 	"extDialog.ask.region": "질문: {title}",
+	"extDialog.ask.regionStep": "질문 {total}개 중 {step}번째: {title}",
+	"extDialog.ask.stepOf": "{total}개 중 {step}",
 	"extDialog.ask.steps": "질문 목록",
 	"extDialog.openUrl.title": "링크 열기",
 	"extDialog.openUrl.open": "브라우저에서 열기",

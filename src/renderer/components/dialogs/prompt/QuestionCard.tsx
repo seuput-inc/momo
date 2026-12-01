@@ -233,19 +233,31 @@ export function QuestionCard({
 				</>
 			}
 			headerAside={
+				// Orca's question header: an answered step's ✓, then where in the card this question is, in words.
 				total > 1 ? (
-					<span
-						className="rounded-full border border-(--sc-border-subtle) bg-(--sc-elevated) px-2 py-0.5 font-mono text-sc-xs text-(--sc-text-muted) tabular-nums"
-						data-ask-step-counter
-					>
-						{step + 1} / {total}
+					<span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sc-xs font-medium text-(--sc-text-muted) tabular-nums">
+						{isAnswered(step) && (
+							<Check
+								aria-label={t("extDialog.ask.stepAnswered")}
+								className="size-3 text-(--sc-success)"
+								data-ask-step-answered=""
+								role="img"
+								strokeWidth={3}
+							/>
+						)}
+						<span data-ask-step-counter>{t("extDialog.ask.stepOf", { step: step + 1, total })}</span>
 					</span>
 				) : undefined
 			}
 			icon={MessageCircleQuestion}
 			label={title}
 			labelId={titleId}
-			regionLabel={t("extDialog.ask.region", { title })}
+			// A card of several questions says which one it is on in its name (Orca's question card label).
+			regionLabel={
+				total > 1
+					? t("extDialog.ask.regionStep", { title, step: step + 1, total })
+					: t("extDialog.ask.region", { title })
+			}
 			onConfirm={confirm}
 			onCancel={onCancel}
 			onDigit={n => {

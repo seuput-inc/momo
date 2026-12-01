@@ -503,7 +503,12 @@ describe("ExtensionDialog ask", () => {
 		expect(buttonWithText("Submit")).toBeUndefined();
 		// The card is titled by the current question's header and named as a question waiting for an answer; the step
 		// chip says the header too, the body does not repeat it.
-		expect(card().getAttribute("aria-label")).toBe(translate("extDialog.ask.region", { title: "Target" }));
+		expect(card().getAttribute("aria-label")).toBe(
+			translate("extDialog.ask.regionStep", { title: "Target", step: 1, total: 2 }),
+		);
+		expect(card().querySelector("[data-ask-step-counter]")?.textContent).toBe(
+			translate("extDialog.ask.stepOf", { step: 1, total: 2 }),
+		);
 		expect(
 			(
 				card()
@@ -611,18 +616,24 @@ describe("ExtensionDialog ask", () => {
 		};
 		// A question without a header titles the card by its question, which the body then does not draw again.
 		expect(card().getAttribute("aria-label")).toBe(
-			translate("extDialog.ask.region", { title: "Where should this deploy?" }),
+			translate("extDialog.ask.regionStep", { title: "Where should this deploy?", step: 1, total: 3 }),
 		);
 		expect(card().textContent?.match(/Where should this deploy\?/g)).toHaveLength(1);
 		await press("2");
 		await afterAutoAdvance();
 		expect(card().textContent).toContain("Which checks should run first?");
 		expect(card().getAttribute("aria-label")).toBe(
-			translate("extDialog.ask.region", { title: "Which checks should run first?" }),
+			translate("extDialog.ask.regionStep", { title: "Which checks should run first?", step: 2, total: 3 }),
 		);
+		// The step it left was answered: the header shows ✓ only for the step on screen, which is not yet.
+		expect(card().querySelector("[data-ask-step-counter]")?.textContent).toBe(
+			translate("extDialog.ask.stepOf", { step: 2, total: 3 }),
+		);
+		expect(card().querySelector("[data-ask-step-answered]")).toBeNull();
 		await press("1");
 		await press("3");
 		expect(card().textContent).toContain("Which checks should run first?");
+		expect(card().querySelector("[data-ask-step-answered]")).not.toBeNull();
 		// Next is the form's submit button on a step that is not the last (linkedom does not submit on click).
 		expect(buttonWithText(translate("extDialog.ask.next"))).toBeDefined();
 		const submitStep = async () => {
