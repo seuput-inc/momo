@@ -190,7 +190,11 @@ pub(super) fn quoted_memory(memory: Option<&str>) -> String {
         loaded.push(fill(&words.memory_more, &[("count", &count)]));
     }
     let loaded = loaded.join("\n");
-    let body = if loaded.is_empty() { "(empty)" } else { loaded.as_str() };
+    let body = if loaded.is_empty() {
+        "(empty)"
+    } else {
+        loaded.as_str()
+    };
     let mut longest = 0;
     let mut run = 0;
     for c in body.chars() {
@@ -360,7 +364,10 @@ mod tests {
         )));
         let long: String = (0..205).map(|n| format!("- fact {n}\n")).collect();
         let quoted = quoted_memory(Some(&long));
-        assert!(quoted.contains("- fact 199\n(5 more lines in MEMORY.md not loaded)\n>>>"), "{quoted}");
+        assert!(
+            quoted.contains("- fact 199\n(5 more lines in MEMORY.md not loaded)\n>>>"),
+            "{quoted}"
+        );
         assert_eq!(js_slice("a😀b", 2), "a");
         assert_eq!(
             fill(

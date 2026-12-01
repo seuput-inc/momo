@@ -106,7 +106,11 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
             None,
         )
         .await;
-    assert!(cycle.is_error && cycle.text.contains("wait on each other"), "{}", cycle.text);
+    assert!(
+        cycle.is_error && cycle.text.contains("wait on each other"),
+        "{}",
+        cycle.text
+    );
 
     // Refused while the predecessor is not done: no tab, no message.
     let (args, call) = open(&deploy, "early");
@@ -129,7 +133,10 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
         )
         .await;
     assert!(!done.is_error, "{}", done.text);
-    assert_eq!(delivered(&mails, &format!("item-ready-{deploy}-{review}")), 1);
+    assert_eq!(
+        delivered(&mails, &format!("item-ready-{deploy}-{review}")),
+        1
+    );
     let (a_args, a_call) = open(&deploy, "start-a");
     let (b_args, b_call) = open(&deploy, "start-b");
     let (a, b) = tokio::join!(
@@ -149,7 +156,10 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
         .bots_command(json!({ "action": "item", "id": review, "status": "done" }))
         .await
         .unwrap();
-    assert_eq!(delivered(&mails, &format!("item-ready-{deploy}-{review}")), 1);
+    assert_eq!(
+        delivered(&mails, &format!("item-ready-{deploy}-{review}")),
+        1
+    );
 }
 
 /// An item of Ada's with an open question, and the question's id.
@@ -164,7 +174,14 @@ async fn asking(control: &AgentControl) -> (String, u64) {
         )
         .await;
     assert!(!out.is_error, "{}", out.text);
-    let question = control.items().get(&id).unwrap().question.clone().unwrap().id;
+    let question = control
+        .items()
+        .get(&id)
+        .unwrap()
+        .question
+        .clone()
+        .unwrap()
+        .id;
     (id, question)
 }
 
@@ -256,7 +273,9 @@ async fn a_late_result_after_the_owner_stopped_the_item_leaves_it_stopped() {
     crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     // The owner stops it.
     control
-        .bots_command(json!({ "action": "item", "id": id, "status": "canceled", "note": "not needed" }))
+        .bots_command(
+            json!({ "action": "item", "id": id, "status": "canceled", "note": "not needed" }),
+        )
         .await
         .unwrap();
     // The worker's turn still ends with a result.
@@ -293,7 +312,12 @@ async fn a_usage_limit_wait_survives_a_restart_without_a_second_start() {
     *receiver.lock().unwrap() = Some(control.clone());
     let id = add(&control, "Translate the docs", None).await;
     let (args, call) = open(&id, "go");
-    assert!(!control.run("bot1", "momo_session_open", args, call).await.is_error);
+    assert!(
+        !control
+            .run("bot1", "momo_session_open", args, call)
+            .await
+            .is_error
+    );
     assert_eq!(count(&asked, "spawn", None), 1);
     // The worker waits for its account's usage limit (main's scheduled retry), across the app's restart.
     let reset = 1_900_000_000_000.0_f64;
@@ -334,7 +358,10 @@ async fn a_usage_limit_wait_survives_a_restart_without_a_second_start() {
     control.bots_tick().await;
     let after = read(&control);
     assert_eq!(after.status, "working");
-    assert_eq!(after.limit_until, before.limit_until, "the waiting reason stays");
+    assert_eq!(
+        after.limit_until, before.limit_until,
+        "the waiting reason stays"
+    );
     // The bot tries to start it again while it waits: the held worker answers, no second one starts.
     let (args, call) = open(&id, "again");
     let again = control.run("bot1", "momo_session_open", args, call).await;

@@ -166,7 +166,9 @@ pub(crate) fn predecessor(
     let mut at = Some(first.id.clone());
     while let Some(id) = at {
         if Some(id.as_str()) == of {
-            return fail("after would make the items wait on each other; pick an item that does not wait on this one.");
+            return fail(
+                "after would make the items wait on each other; pick an item that does not wait on this one.",
+            );
         }
         if !seen.insert(id.clone()) {
             break;
@@ -831,7 +833,8 @@ impl AgentControl {
                                 question.recommended = args.recommended;
                             }
                         }
-                        if let Some(wait) = args.wait.as_deref().filter(|wait| !wait.trim().is_empty())
+                        if let Some(wait) =
+                            args.wait.as_deref().filter(|wait| !wait.trim().is_empty())
                         {
                             item.wait = Some(ItemWait {
                                 text: wait.to_owned(),
@@ -1031,8 +1034,7 @@ impl AgentControl {
                         && item.work.as_ref().is_none_or(|work| {
                             !work.released
                                 && (work.accepted_tab.as_deref() == Some(caller.tab_id.as_str())
-                                    || path.is_some()
-                                        && work.session.as_deref() == path.as_deref())
+                                    || path.is_some() && work.session.as_deref() == path.as_deref())
                         })
                 })
             })

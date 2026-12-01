@@ -5,7 +5,6 @@
 
 mod bot_flow;
 mod bot_memory;
-mod wave2;
 mod bot_provenance;
 #[cfg(target_os = "linux")]
 mod item_cost;
@@ -13,6 +12,7 @@ mod item_mail;
 mod items_feed;
 mod owner_replay;
 mod peer_create;
+mod wave2;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
