@@ -109,7 +109,9 @@ test("@smoke Model roles lists every purpose with its use, and a role is set thr
 		const settings = page.locator("[data-settings-page]");
 		await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 		await settings.locator('[data-settings-section="orchestration"]').click();
-		const roles = settings.locator("#settings-orchestration-roles, #settings-models-roles");
+		// Stock's own model roles sit under Orchestration › Advanced, below the accounts' roles.
+		await settings.locator("[data-orchestration-section] [data-settings-advanced] > summary").click();
+		const roles = settings.locator("#settings-models-roles");
 		await expect(roles.locator("[data-setting-row]").first()).toBeVisible();
 		for (const group of ["Conversation", "Agent work"])
 			await expect(roles.getByRole("group", { name: group })).toBeVisible();

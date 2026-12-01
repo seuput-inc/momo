@@ -292,8 +292,11 @@ test("@smoke connects two computers over the tailnet with no code, runs a prompt
 				async () => (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.device === deviceId)?.status,
 			)
 			.toBe("starting");
-		// Settings for the offline host's tab say so instead of showing stale values.
+		// Settings for the offline host's tab say so instead of showing stale values. Accounts is this device's section
+		// (SECTION_SCOPE): the notice shows in a host section.
 		await openModels();
+		await expect(a.locator("[data-host-offline]")).toHaveCount(0);
+		await settings.locator('[data-settings-section="agent"]').click();
 		await expect(a.locator("[data-host-offline]")).toContainText("Host B is offline");
 		await expect(settings.getByText("host-b-provider", { exact: true })).toHaveCount(0);
 		expect(client.errors).toEqual([]);
