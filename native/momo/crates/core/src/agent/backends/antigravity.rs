@@ -2674,8 +2674,10 @@ sleep 1"#;
     #[tokio::test]
     async fn ask_turn_stops_when_agy_did_not_apply_strict_permission() {
         // R78 re-review P1: the message was written before `init` was checked, so agy could start on it. This
-        // agy reads stdin from its start, so it records a message sent before its `init`.
-        let body = r#"READ_STDIN 2>/dev/null &
+        // agy reads stdin from its start (on fd 3: a background job's own stdin is /dev/null in `sh`), so it
+        // records a message sent before its `init`.
+        let body = r#"exec 3<&0
+READ_STDIN <&3 2>/dev/null &
 sleep 0.3
 echo '{"event":"init","conversation_id":"conv-fake","init":{"permission_mode":"request-review"}}'
 echo '{"event":"step_update","step_update":{"conversation_id":"conv-fake","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"edit_file","tool_info":{"name":"edit_file","parameters":{"Path":"x"}}}}'
@@ -2724,7 +2726,8 @@ sleep 10"#;
     #[tokio::test]
     async fn ask_turn_is_refused_without_its_message_when_agy_reports_no_policy() {
         // R78 re-review P1: when agy ends without `init`, the policy in effect was never known.
-        let body = r#"READ_STDIN 2>/dev/null &
+        let body = r#"exec 3<&0
+READ_STDIN <&3 2>/dev/null &
 echo 'error: sign in to Antigravity first' >&2
 sleep 0.3
 exit 1"#;
