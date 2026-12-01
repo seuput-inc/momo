@@ -250,6 +250,7 @@ import { SidebarProjects } from "./sidebar-projects";
 import type { RecoveryStuck, SidecarManager } from "./sidecar";
 import { deviceLanguage, localSidecarFactory } from "./sidecar-factory";
 import { SidecarPool } from "./sidecar-pool";
+import type { BotLaunch } from "./sidecar-types";
 import { installSlowSteps, loopMaxMs } from "./slow-steps";
 import { nextSnowflake } from "./snowflake";
 import { wakeSshTools } from "./ssh/ipc";
@@ -1057,7 +1058,7 @@ const appStartup = app.whenReady().then(async () => {
 	const sessionWake: IpcDeps["sessionWake"] = { current: null };
 	const sessionNote: IpcDeps["sessionNote"] = { current: null };
 	const hostBots: IpcDeps["hostBots"] = { current: null };
-	const botLaunchFor = Promise.withResolvers<(cwd: string) => Promise<string[]>>();
+	const botLaunchFor = Promise.withResolvers<(cwd: string) => Promise<BotLaunch>>();
 	const tabReport: IpcDeps["tabReport"] = { current: null };
 	const agentOpening: IpcDeps["agentOpening"] = { current: null };
 	/** Tabs a lost core took that are still not ready, gathered for one notification (`recovery.stuck*`). */
@@ -1273,7 +1274,7 @@ const appStartup = app.whenReady().then(async () => {
 		creditSpendPref: () => prefsStore().get(CREDIT_SPEND_PREF),
 		momoRolesFile: join(app.getPath("userData"), MOMO_ROLES_FILE),
 		launchFlags: cwd => prefsStore().launchFlags(cwd),
-		botLaunchArgs: async cwd => (await botLaunchFor.promise)(cwd),
+		botLaunch: async cwd => (await botLaunchFor.promise)(cwd),
 		itemsFile: join(app.getPath("userData"), "items.json"),
 		// ai-memory's `session-end` (the handoff) needs omp's own shutdown, which only a closed stdin triggers.
 		gracefulStopMs: () => (aiMemoryService?.state().phase === "ready" ? 4_000 : 0),

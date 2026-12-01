@@ -20,6 +20,8 @@ import * as net from "node:net";
 import { isMainThread } from "node:worker_threads";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { ALL_FEATURES, type AreaFailure, type FeatureId, mergeAreaFailures, UnsupportedOmpError } from "./capabilities";
+import { guardBotMcpScope } from "./extensions/mcp-bot-guard";
+import { BOT_HOST_MCP_ENV, seedBotMcpScope } from "./extensions/mcp-bot-scope";
 import { probe } from "./health";
 import { ITEM_WORK, ItemToolFence, installItemToolFence } from "./item-work";
 import { A2UI_ENABLED } from "./modes/a2ui-contracts";
@@ -354,6 +356,9 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	if (descriptor !== undefined) processBind.fence ??= new ItemToolFence(descriptor);
 	const fence = processBind.fence;
 	installItemToolFence(pi, fence);
+	// A bot chat's host MCP scope from its spawn on (extensions/mcp-bot-scope.ts): a fresh chat has no journal and its
+	// first payload comes with the core's next bot pass, while stock connects every server and a turn can call one.
+	seedBotMcpScope(process.env[BOT_HOST_MCP_ENV]);
 	// Every bind (main, a subagent's rebind, a task worker) before stock builds that session: see waste-guards-wait.ts.
 	try {
 		registerWait(pi);
@@ -374,6 +379,9 @@ export default async function guiBridge(pi: ExtensionAPI): Promise<void> {
 	}
 	const first = Promise.withResolvers<LoadedMethods | undefined>();
 	processBind.bound = first.promise;
+	// The bots module adds the same guard when it loads; on the main agent it is here before the first turn can run
+	// (a turn stock's restore continues runs no `before_agent_start`, so the gates below do not hold it).
+	guardBotMcpScope(pi);
 	// The area modules load at their first use, not while omp starts: the first connection (main connects at
 	// stock's `ready`), the first prompt (the gates below) or a subagent's rebind. Loaded here, their imports ran on
 	// omp's one thread in the middle of its startup: `ready` came 69 ms later (median of 15 interleaved spawns with

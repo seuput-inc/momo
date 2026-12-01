@@ -1,21 +1,36 @@
 /**
  * Which host MCP servers a bot's chat may use (the core's `BotRecord.host_mcp`, handed in `BotContext.hostMcp`), as
- * this omp process holds it, and the pure rules that enforce it. Dependency-free: modes/bots.ts sets it, the MCP
- * module (extensions/mcp.ts) drops the servers it leaves out and lists them as `botScope`, and the GUI's vitest loads
- * it directly.
+ * this omp process holds it, and the pure rules that enforce it. Dependency-free: index.ts seeds it from the spawn's
+ * `OMP_GUI_BOT_HOST_MCP`, modes/bots.ts sets it from each payload (or the journal), the `tool_call` guard
+ * (mcp-bot-guard.ts) refuses by it, the MCP module (extensions/mcp.ts) drops the servers it leaves out and lists them
+ * as `botScope`, and the GUI's vitest loads it directly.
  *
  * One omp process runs one session and owns one MCP manager, so the scope is process-wide; every subagent of the
  * session shares it. Null = every host server (an ordinary chat, a bot whose owner never narrowed it).
  */
 
 let scope: readonly string[] | null = null;
+/** Whether the core has said this omp's scope (at spawn or since): from then on a journal's copy no longer counts. */
+let told = false;
 
 export function botMcpScope(): readonly string[] | null {
 	return scope;
 }
 
-/** Replaces the scope; returns the names a narrowing took away and whether it allows a server it did not before. */
-export function setBotMcpScope(next: readonly string[] | null): { revoked: string[]; widened: boolean } {
+/** Whether the scope this omp holds is the core's word (spawn seed or a payload), not a journal's older copy. */
+export function botMcpScopeTold(): boolean {
+	return told;
+}
+
+/**
+ * Replaces the scope; returns the names a narrowing took away and whether it allows a server it did not before.
+ * `from: "journal"`: the newest scope the session's journal kept, which stands only until the core says one.
+ */
+export function setBotMcpScope(
+	next: readonly string[] | null,
+	from: "core" | "journal" = "core",
+): { revoked: string[]; widened: boolean } {
+	if (from === "core") told = true;
 	const before = scope;
 	scope = next === null ? null : [...new Set(next)];
 	if (before === null) return { revoked: [], widened: false };
@@ -25,6 +40,31 @@ export function setBotMcpScope(next: readonly string[] | null): { revoked: strin
 		revoked: before.filter(name => !kept.includes(name)),
 		widened: kept.some(name => !before.includes(name)),
 	};
+}
+
+/**
+ * The scope a bot chat's omp starts with (the core's `bot_launch_for`, set at every spawn in a bot's folder): JSON
+ * null for every server or a list of names. Absent outside a bot's folder.
+ */
+export const BOT_HOST_MCP_ENV = "OMP_GUI_BOT_HOST_MCP";
+
+/** `BOT_HOST_MCP_ENV`'s value: undefined when absent, else what `parseHostMcp` reads (unreadable allows nothing). */
+export function parseHostMcpSeed(raw: string | undefined): string[] | null | undefined {
+	if (raw === undefined) return undefined;
+	try {
+		return parseHostMcp(JSON.parse(raw));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Holds this omp to the scope its spawn carried, from the extension factory on (index.ts): a fresh bot chat has no
+ * journal yet and its first payload comes only with the core's next bot pass. A payload since then wins.
+ */
+export function seedBotMcpScope(raw: string | undefined): void {
+	const seed = parseHostMcpSeed(raw);
+	if (seed !== undefined && !told) setBotMcpScope(seed);
 }
 
 /**
@@ -44,7 +84,15 @@ export function scopeAllows(allowed: readonly string[] | null, server: string): 
 export function parseHostMcp(value: unknown): string[] | null {
 	if (value === null || value === undefined) return null;
 	if (!Array.isArray(value)) return [];
-	return [...new Set(value.filter((name): name is string => typeof name === "string" && name.trim() !== ""))];
+	// Trimmed like the core's `host_mcp_of`, so a hand-edited journal names the same servers.
+	return [
+		...new Set(
+			value
+				.filter((name): name is string => typeof name === "string")
+				.map(name => name.trim())
+				.filter(Boolean),
+		),
+	];
 }
 
 /** Stock's MCP tool names start so (`mcp__<server>_<tool>`, `tool-bridge.ts`). */

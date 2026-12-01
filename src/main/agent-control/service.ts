@@ -81,6 +81,7 @@ import { CoreError, core } from "../core/process";
 import type { PeerItemAsk, PeerItemCheck, PeerItemStep, PeerItemVerdict } from "../remote/item-work";
 import { RpcTimeoutError } from "../rpc-client";
 import type { Pace } from "../session-pace";
+import type { BotLaunch } from "../sidecar-types";
 import type { FileEdits } from "../web/file-edit-reports";
 import type { BranchEvidence, BranchFacts, LandingFacts, MergeOutcome, WorktreeRef, WorktreeRemoval } from "./branches";
 import type { MailDelivery } from "./mail";
@@ -1029,7 +1030,7 @@ export class AgentControl {
 		return this.#call("itemsLegacyAudience", this.#itemsAudience);
 	}
 
-	botLaunchFor(cwd: string): Promise<string[]> {
+	botLaunchFor(cwd: string): Promise<BotLaunch> {
 		return this.#call("botLaunchFor", { cwd });
 	}
 

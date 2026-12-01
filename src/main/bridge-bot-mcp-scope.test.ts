@@ -5,12 +5,14 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	BOT_HOST_MCP_ENV,
 	botMcpScope,
 	MOMO_OWN_MCP_SERVERS,
 	mcpServerOfTool,
 	parseHostMcp,
+	parseHostMcpSeed,
 	scopeAllows,
 	scopeLine,
 	scopeRefusal,
@@ -35,6 +37,8 @@ describe("a bot chat's host MCP scope", () => {
 		expect(parseHostMcp(["github", "github", "", 3, " "])).toEqual(["github"]);
 		expect(parseHostMcp("github")).toEqual([]);
 		expect(parseHostMcp({ github: true })).toEqual([]);
+		// Trimmed as the core's `host_mcp_of` trims, so a hand-edited journal names the same server.
+		expect(parseHostMcp([" github ", "github", "\tlinear\n"])).toEqual(["github", "linear"]);
 	});
 
 	it("allows every server without a scope and only the listed ones with one, names compared exactly", () => {
@@ -111,5 +115,39 @@ describe("a bot chat's host MCP scope", () => {
 		const every = parseBotContext({ bot, items: [], needsYou: [], live: [] });
 		expect(every?.hostMcp).toBeNull();
 		expect(botNote(every!, [], "hi")?.content).not.toContain("MCP");
+	});
+
+	it("reads the spawn's scope: absent is none given, null every server, a list those, anything unreadable nothing", () => {
+		expect(parseHostMcpSeed(undefined)).toBeUndefined();
+		expect(parseHostMcpSeed("null")).toBeNull();
+		expect(parseHostMcpSeed("[]")).toEqual([]);
+		expect(parseHostMcpSeed('[" linear "]')).toEqual(["linear"]);
+		expect(parseHostMcpSeed("")).toEqual([]);
+		expect(parseHostMcpSeed("{nope")).toEqual([]);
+		// The name the core sets (`BOT_HOST_MCP_ENV` of service/work/bots.rs).
+		const root = path.join(__dirname, "../..");
+		const core = readFileSync(path.join(root, "native/momo/crates/core/src/agentctl/service/work/bots.rs"), "utf8");
+		expect(/pub\(crate\) const BOT_HOST_MCP_ENV: &str = "([^"]+)";/.exec(core)?.[1]).toBe(BOT_HOST_MCP_ENV);
+	});
+
+	it("holds a fresh omp to its spawn's scope until a payload says otherwise, and a journal's copy never overrides either", async () => {
+		vi.resetModules();
+		const scope = await import("../../resources/gui-bridge/extensions/mcp-bot-scope");
+		expect(scope.botMcpScopeTold()).toBe(false);
+		scope.setBotMcpScope(["github"], "journal");
+		expect(scope.botMcpScopeTold()).toBe(false);
+		scope.seedBotMcpScope("[]");
+		expect(scope.botMcpScope()).toEqual([]);
+		expect(scope.botMcpScopeTold()).toBe(true);
+		// A second bind of the same omp (a subagent's) does not put the spawn's scope back over a payload's.
+		scope.setBotMcpScope(["linear"]);
+		scope.seedBotMcpScope("[]");
+		expect(scope.botMcpScope()).toEqual(["linear"]);
+		vi.resetModules();
+		const plain = await import("../../resources/gui-bridge/extensions/mcp-bot-scope");
+		plain.seedBotMcpScope(undefined);
+		expect(plain.botMcpScope()).toBeNull();
+		expect(plain.botMcpScopeTold()).toBe(false);
+		vi.resetModules();
 	});
 });

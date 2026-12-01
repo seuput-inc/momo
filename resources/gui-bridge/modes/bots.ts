@@ -9,12 +9,14 @@
  *   bot digest when it changes and with the owner reminder every fifth typed turn,
  * - answers what the branch says for the core's first run (`BotChatFacts`: the owner's turns, whether a turn runs,
  *   what became of the kickoff the call names),
- * - holds the chat to the host MCP servers its owner allows (`hostMcp`, extensions/mcp-bot-scope.ts): the payload's
- *   scope (or, when this omp starts, the newest one the journal kept) drops the rest from the session before the
- *   payload is answered, and a `tool_call` guard refuses any call that reaches one of them anyway (a subagent's, an
- *   eval cell's or a tool command's call included).
+ * - holds the chat to the host MCP servers its owner allows (`hostMcp`, extensions/mcp-bot-scope.ts): the scope the
+ *   spawn carried (index.ts) or a payload's drops the rest from the session (a payload's before it is answered); until
+ *   the core said one, the newest one the journal kept counts, read from the live branch as soon as this module loads
+ *   (after stock's boot `session_start`) and again before each turn; a `tool_call` guard refuses any call that reaches
+ *   one of them anyway (a subagent's, an eval cell's or a tool command's call included).
  */
-import { botMcpScope, setBotMcpScope } from "../extensions/mcp-bot-scope";
+import { guardBotMcpScope } from "../extensions/mcp-bot-guard";
+import { botMcpScope, botMcpScopeTold, setBotMcpScope } from "../extensions/mcp-bot-scope";
 import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 import { turnClock } from "../turn-clock";
@@ -56,36 +58,58 @@ interface BotHost extends PromptSectionHost {
 	pi: { AgentRegistry: { global(): { get(id: string): { session: unknown } | undefined } }; MAIN_AGENT_ID: string };
 }
 
-/**
- * Holds this omp to `hostMcp`: the scope is set before anything awaits (the `tool_call` guard refuses by it at once),
- * then the MCP module, loaded only when a scope is in play since it loads stock, makes the connections match.
- */
-async function applyScope(session: unknown, hostMcp: readonly string[] | null): Promise<void> {
-	if (hostMcp === null && botMcpScope() === null) return;
-	const { widened } = setBotMcpScope(hostMcp);
+/** Makes the session's connections match the scope just set (the MCP module loads stock, so only when one is in play). */
+async function enforceScope(session: unknown, widened: boolean): Promise<void> {
+	if (botMcpScope() === null && !widened) return;
 	const { applyBotMcpScope } = await import("../extensions/mcp");
 	await applyBotMcpScope(session as Parameters<typeof applyBotMcpScope>[0], widened);
 }
 
+/**
+ * Holds this omp to the core's `hostMcp`: the scope is set before anything awaits (the `tool_call` guard refuses by it
+ * at once), then the connections follow.
+ */
+async function applyScope(session: unknown, hostMcp: readonly string[] | null): Promise<void> {
+	const { widened } = setBotMcpScope(hostMcp);
+	await enforceScope(session, widened);
+}
+
+/** The main session's live branch, readable from the moment stock built it. */
+function mainBranch(pi: BotHost): readonly JournalEntry[] | undefined {
+	const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session as
+		| { sessionManager?: { getBranch?(): readonly JournalEntry[] } }
+		| undefined;
+	return session?.sessionManager?.getBranch?.();
+}
+
+/**
+ * Until the core said this omp's scope, the newest one `branch` kept stands for it (a restarted bot chat whose spawn
+ * carried none). Set at once; `connect`: also make the connections follow, in the background.
+ */
+function holdJournalScope(pi: BotHost, branch: readonly JournalEntry[], connect: boolean): void {
+	let widened = false;
+	if (!botMcpScopeTold()) {
+		const kept = latestBot(branch);
+		if (kept) widened = setBotMcpScope(kept.hostMcp ?? null, "journal").widened;
+	}
+	if (!connect) return;
+	const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
+	if (session) void enforceScope(session, widened).catch(() => {});
+}
+
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: BotHost): void {
-	// A restarted bot chat keeps its owner's scope from the journal until main hands it the current one. A branch with
-	// no bot payload (a /new in the same tab) keeps the scope this omp holds: the tab is still the bot's.
+	guardBotMcpScope(pi);
+	// A restarted bot chat keeps its owner's scope from the journal until the core says one. This module loads after
+	// stock's boot `session_start` (index.ts), so the live branch is read now; a branch with no bot payload (a /new in
+	// the same tab) keeps the scope this omp holds: the tab is still the bot's.
+	const branch = mainBranch(pi);
+	if (branch) holdJournalScope(pi, branch, true);
 	for (const name of ["session_start", "session_switch"] as const) {
 		pi.on(name, (_event, ctx) => {
-			if (ctx.agent.kind !== "main") return;
-			const kept = latestBot(ctx.sessionManager.getBranch());
-			if (!kept) return;
-			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
-			if (session) void applyScope(session, kept.hostMcp ?? null).catch(() => {});
+			if (ctx.agent.kind === "main") holdJournalScope(pi, ctx.sessionManager.getBranch(), true);
 		});
 	}
-	pi.on("tool_call", async event => {
-		if (botMcpScope() === null) return undefined;
-		const { scopedToolRefusal } = await import("../extensions/mcp");
-		const reason = await scopedToolRefusal(event.toolName, event.input);
-		return reason ? { block: true, reason } : undefined;
-	});
 	registerPromptSection(pi, BOT_SECTION_ID, ctx => {
 		if (ctx.agent.kind !== "main") return undefined;
 		const context = latestBot(ctx.sessionManager.getBranch());
@@ -94,6 +118,8 @@ export function install(pi: BotHost): void {
 	pi.on("before_agent_start", (event, ctx) => {
 		if (ctx.agent.kind !== "main") return undefined;
 		const branch = ctx.sessionManager.getBranch();
+		// Before the turn's first tool call, whatever loaded or arrived since.
+		holdJournalScope(pi, branch, false);
 		const context = latestBot(branch);
 		const note = context
 			? botNote(

@@ -36,7 +36,7 @@ import type { SessionKindStore } from "./session-kinds";
 import type { SessionProcesses } from "./session-processes";
 import { shellSpawnEnv } from "./shell-env";
 import { type RecoveryStuck, SidecarManager, type SidecarOptions } from "./sidecar";
-import type { BotChatSpawn } from "./sidecar-types";
+import type { BotChatSpawn, BotLaunch } from "./sidecar-types";
 import { markStartup } from "./startup-timing";
 import { turnStagesReport } from "./turn-stages-log";
 
@@ -103,8 +103,8 @@ export interface LocalSidecarDeps {
 	 * folder (plus the `--config` that keeps a copy of ai-memory's extension in omp's agent dir out of it); absent: none.
 	 */
 	aiMemoryExtensionArgs?: (cwd: string) => Promise<string[]>;
-	/** The flags a bot's owner picked for its chats (`Bot.launch`) when `cwd` is a bot's folder, read at every spawn. */
-	botLaunchArgs?: (cwd: string) => Promise<string[]>;
+	/** What a spawn in `cwd` adds when it is a bot's folder (flags and environment), read at every spawn. */
+	botLaunch?: (cwd: string) => Promise<BotLaunch>;
 	itemsFile?: string;
 	/**
 	 * The file memory's address is kept in (written by the core's memory service), passed as `OMP_GUI_MEMORY` at every spawn
@@ -441,7 +441,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 				const matt = ["-e", join(deps.builtinDir, "matt")];
 				const ponytail = ["-e", join(bridgeDir, "ponytail.ts")];
 				const memory = (await deps.aiMemoryExtensionArgs?.(cwd)) ?? [];
-				const bot = (await deps.botLaunchArgs?.(cwd)) ?? [];
+				const bot = (await deps.botLaunch?.(cwd)) ?? { args: [], env: {} };
 				const hub = memory.length ? ((await deps.mcpHubEnv?.()) ?? {}) : {};
 				// One table for this computer's tabs and the tabs it hosts for a paired device.
 				const computer = deps.computerUse
@@ -462,7 +462,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						...matt,
 						...ponytail,
 						...memory,
-						...bot,
+						...bot.args,
 					],
 					// A chat (no project) keeps the packs' roots but not their section texts.
 					env: {
@@ -473,6 +473,7 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 						...(deps.memoryStateFile ? { [MEMORY_ENV]: deps.memoryStateFile } : {}),
 						...(computer?.env ?? {}),
 						...hub,
+						...bot.env,
 					},
 				};
 			},

@@ -9,6 +9,7 @@ import { setControlEndpoint } from "./control-socket/env";
 import { SessionKindStore } from "./session-kinds";
 import type { SidecarOptions } from "./sidecar";
 import { localSidecarFactory } from "./sidecar-factory";
+import type { BotLaunch } from "./sidecar-types";
 
 const ALWAYS = [
 	"-e",
@@ -352,6 +353,42 @@ describe("localSidecarFactory", () => {
 		memory = ["-e", "/ud/ai-memory/omp-ext"];
 		expect((await options?.builtinMcp?.())?.env).toMatchObject(hub);
 		expect(mcpHubEnv).toHaveBeenCalledTimes(1);
+	});
+
+	it("hands a spawn in a bot's folder its owner's flags and host MCP scope, read at each spawn", async () => {
+		let launch: BotLaunch = { args: ["--approval-mode", "always-ask"], env: { OMP_GUI_BOT_HOST_MCP: "[]" } };
+		const asked: string[] = [];
+		created.length = 0;
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-kinds.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			botLaunch: async cwd => {
+				asked.push(cwd);
+				return launch;
+			},
+		});
+		create("/bots/scout", "agent", false);
+		const [options] = created;
+		const first = await options?.builtinMcp?.();
+		expect(first?.args).toEqual([...ALWAYS, "--approval-mode", "always-ask"]);
+		expect(first?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: "[]" });
+		launch = { args: [], env: { OMP_GUI_BOT_HOST_MCP: '["linear"]' } };
+		expect((await options?.builtinMcp?.())?.env).toMatchObject({ OMP_GUI_BOT_HOST_MCP: '["linear"]' });
+		launch = { args: [], env: {} };
+		expect((await options?.builtinMcp?.())?.env).not.toHaveProperty("OMP_GUI_BOT_HOST_MCP");
+		expect(asked).toEqual(["/bots/scout", "/bots/scout", "/bots/scout"]);
 	});
 
 	it("mounts agent-desktop on every tab it spawns, hosted ones included, only while it is picked and present, read per spawn", async () => {

@@ -10,6 +10,9 @@
  * 3. Two bots' chats share one host server (modes/bots.ts, extensions/mcp-bot-scope.ts): the one its owner allowed
  *    lists and calls it; the other lists it as not allowed and has no tool of it until its owner allows it; once
  *    revoked, a call through the tool the chat already held is refused before it reaches the server.
+ * 4. Before any payload reaches a bot chat: a fresh one is held to the scope its spawn carried by the bridge's own
+ *    factory (no area loaded), and a restarted one to its journal's as soon as the bots module loads after stock's
+ *    boot `session_start`.
  */
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -18,6 +21,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { INSTALLED_OMP, OMP_COMMAND, stopOmpDaemon } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
 
@@ -375,6 +379,40 @@ export default function (pi) {
 `;
 }
 
+/**
+ * A bot chat's `shared` tool asked through stock's own `tool_call` hooks before any bot payload: `journal` keeps a
+ * payload allowing nothing on the branch and loads the bots module only after stock's boot `session_start` (as the
+ * bridge does at first use); otherwise the bridge's factory runs beside this probe with the spawn's scope.
+ */
+function bootScopeProbe(report: string, journal: boolean): string {
+	return `${PROBE_HELPERS}
+import { botMcpScope } from "./extensions/mcp-bot-scope";
+import { install } from "./modes/bots";
+export default function (pi) {
+	pi.on("session_start", async () => {
+		const out = {};
+		try {
+			const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
+			const env = { pi, session: () => session, context: () => ({}), emit: () => {} };
+			out.scopeAtStart = botMcpScope();
+			if (${journal}) {
+				const bot = { id: "bot-j", name: "bot-j", folder: session.sessionManager.getCwd(), paused: false, firstRun: false };
+				session.sessionManager.appendCustomEntry("momo.bot", { bot, items: [], needsYou: [], live: [], hostMcp: [] });
+			}
+			await until(async () => (await view(env, session, "shared")).tools.length > 0, 20_000);
+			const tool = (await view(env, session, "shared")).tools[0];
+			if (${journal}) install(pi);
+			out.scope = botMcpScope();
+			out.verdict = await session.extensionRunner.emitToolCall({ type: "tool_call", toolCallId: "probe", toolName: tool, input: { from: "boot" } });
+		} catch (error) {
+			out.error = error.stack ?? String(error);
+		}
+		await writeReport(${JSON.stringify(report)}, out);
+	});
+}
+`;
+}
+
 /** Another omp of the same agent dir signs in: it stores the credential as the bridge's OAuth flow does. */
 function credentialProbe(url: string): string {
 	return `
@@ -492,15 +530,21 @@ function ompEnv(profile: Profile): Record<string, string | undefined> {
 }
 
 /** A live `omp --mode rpc-ui` with `extension`, until `report` is written. */
-async function runLive(profile: Profile, extension: string, report: string, during?: () => Promise<void>) {
+async function runLive(
+	profile: Profile,
+	extension: string,
+	report: string,
+	during?: () => Promise<void>,
+	extra: { before?: string[]; env?: Record<string, string> } = {},
+) {
 	const file = path.join(profile.bridge, `probe-${path.basename(report)}.ts`);
 	fs.writeFileSync(file, extension);
 	const child = spawn(
 		OMP_COMMAND.file,
-		[...OMP_COMMAND.args, "--mode", "rpc-ui", "--no-extensions", "--no-rules", "-e", file],
+		[...OMP_COMMAND.args, "--mode", "rpc-ui", "--no-extensions", "--no-rules", ...(extra.before ?? []), "-e", file],
 		{
 			cwd: profile.project,
-			env: ompEnv(profile),
+			env: { ...ompEnv(profile), ...extra.env },
 			stdio: ["pipe", "pipe", "pipe"],
 		},
 	);
@@ -810,5 +854,36 @@ describe.skipIf(!installed)("MCP servers on the installed omp", () => {
 		// The server answered exactly the two allowed calls.
 		expect(shared.calls).toEqual(expect.arrayContaining([{ from: "a-allowed" }, { from: "b-allowed" }]));
 		expect(shared.calls).toHaveLength(2);
+	}, 150_000);
+
+	it("holds a bot chat to its scope before any payload: a fresh one from its spawn, a restarted one from its journal", async () => {
+		const profile = makeProfile();
+		const shared = await plainMcp();
+		cleanups.push(shared.close);
+		fs.writeFileSync(
+			path.join(profile.agentDir, "mcp.json"),
+			JSON.stringify({ mcpServers: { shared: { type: "http", url: shared.url } } }),
+		);
+		type Boot = { scopeAtStart: unknown; scope: unknown; verdict?: { block?: boolean; reason?: string } };
+		// Fresh: the bridge's factory with the spawn's scope, no area loaded (nothing connected, no prompt).
+		const address = newBridgeAddress();
+		cleanups.push(() => removeBridgeAddress(address));
+		const seeded = path.join(profile.root, "boot-seed.json");
+		const fresh = (await runLive(profile, bootScopeProbe(seeded, false), seeded, undefined, {
+			before: ["-e", path.join(profile.bridge, "index.ts")],
+			env: { OMP_GUI_BRIDGE: address, OMP_GUI_BOT_HOST_MCP: "[]" },
+		})) as Boot;
+		// Stock's own hooks refuse it: the bridge's factory set the scope and its guard (each extension is its own module
+		// graph, so this probe's copy of the scope module stays unset).
+		expect(fresh.verdict, JSON.stringify(fresh)).toMatchObject({ block: true });
+		expect(fresh.verdict?.reason).toContain('"shared"');
+		// Restarted: no spawn scope; the bots module loads after the boot session_start, on a journaled branch.
+		const journaled = path.join(profile.root, "boot-journal.json");
+		const restarted = (await runLive(profile, bootScopeProbe(journaled, true), journaled)) as Boot;
+		expect(restarted.scopeAtStart).toBeNull();
+		expect(restarted.scope).toEqual([]);
+		expect(restarted.verdict, JSON.stringify(restarted)).toMatchObject({ block: true });
+		expect(restarted.verdict?.reason).toContain('"shared"');
+		expect(shared.calls).toEqual([]);
 	}, 150_000);
 });

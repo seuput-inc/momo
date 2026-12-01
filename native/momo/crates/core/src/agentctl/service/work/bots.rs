@@ -56,6 +56,9 @@ const LOOK_DEFAULT_FOCUS: &str = "Anything waiting on your owner: reviews asked 
 const APPROVAL_MODES: [&str; 4] = ["yolo", "write", "always-ask-cached", "always-ask"];
 /// Projects whose skills a bot's chats load, at most.
 const SKILL_PROJECTS_MAX: usize = 20;
+/// The environment variable a bot chat's omp starts with its owner's host MCP scope in (the bridge's
+/// `extensions/mcp-bot-scope.ts` `BOT_HOST_MCP_ENV`).
+pub(crate) const BOT_HOST_MCP_ENV: &str = "OMP_GUI_BOT_HOST_MCP";
 /// What the memory upkeep routine asks of the bot (Orca's bot tidy-up, `BotTidyUpSection.tsx`): its changes, which the
 /// core checks and writes (`bot_memory.rs`: the topic files and the archive first, then MEMORY.md; the history row the
 /// bot page reviews and undoes), never the files edited by the model. It asks for no copy of anything.
@@ -461,11 +464,16 @@ impl AgentControl {
         flags
     }
 
-    pub(crate) fn bot_launch_for(&self, cwd: &str) -> Vec<String> {
-        self.bots()
-            .of_folder(cwd)
-            .map(|bot| self.bot_launch(bot, true))
-            .unwrap_or_default()
+    /// What a spawn in `cwd` adds when it is a bot's folder (main's `botLaunchFor`): the flags (`bot_launch`) and the
+    /// environment, which carries the host MCP servers the owner allows (`BOT_HOST_MCP_ENV`: JSON null = every one, a
+    /// list = only those), so the chat is held to them from its omp's start, before its first bot pass.
+    pub(crate) fn bot_launch_for(&self, cwd: &str) -> Value {
+        let bots = self.bots();
+        let Some(bot) = bots.of_folder(cwd) else {
+            return json!({ "args": [], "env": {} });
+        };
+        let scope = serde_json::to_string(&bot.host_mcp).unwrap_or_else(|_| "[]".to_owned());
+        json!({ "args": self.bot_launch(bot, true), "env": { BOT_HOST_MCP_ENV: scope } })
     }
 
     /// The bot `key` names (its name or id).

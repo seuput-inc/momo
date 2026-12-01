@@ -26,6 +26,16 @@ export interface DesktopSlotProcess {
 	stop(restart: boolean): void;
 }
 
+/**
+ * What a spawn in a bot's folder adds (the core's `botLaunchFor`): the flags its owner picked (`Bot.launch`) and the
+ * environment, which holds the chat to the host MCP servers its owner allows from its omp's start
+ * (`OMP_GUI_BOT_HOST_MCP`, gui-bridge `extensions/mcp-bot-scope.ts`). Both empty outside a bot's folder.
+ */
+export interface BotLaunch {
+	args: string[];
+	env: Record<string, string>;
+}
+
 /** Host-private launch authorization, never taken from a tab payload or persisted in its layout. */
 export interface BotChatSpawn {
 	botChatId: string;

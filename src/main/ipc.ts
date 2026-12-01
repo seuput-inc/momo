@@ -257,7 +257,7 @@ import { readClipboardText } from "./shell-host/shell-calls";
 import type { SidebarProjects } from "./sidebar-projects";
 import { deviceLanguage } from "./sidecar-factory";
 import type { SidecarPool } from "./sidecar-pool";
-import type { SidecarLike } from "./sidecar-types";
+import type { BotLaunch, SidecarLike } from "./sidecar-types";
 import { registerSshToolsIpc } from "./ssh/ipc";
 import { markStartupFromRenderer } from "./startup-timing";
 import { stockHelperRequest } from "./stock-helper";
@@ -332,7 +332,7 @@ export interface IpcDeps {
 	itemsWebRouter: () =>
 		| Pick<WsRouter, "readItemsFeed" | "itemsV2Changed" | "hasLegacyItemReaders" | "readLegacyItems">
 		| undefined;
-	setBotLaunchFor(lookup: (cwd: string) => Promise<string[]>): void;
+	setBotLaunchFor(lookup: (cwd: string) => Promise<BotLaunch>): void;
 	desktopItemFeeds: ItemFeedViewers<number>;
 	/**
 	 * The tabs this computer runs for paired devices (LocalHostServices): this computer's windows open one of their
