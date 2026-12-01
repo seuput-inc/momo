@@ -17,6 +17,10 @@ import { OmpProcesses } from "./omp-processes";
 import type { OmpResolution } from "./omp-runtime";
 import { SidecarManager } from "./sidecar";
 import { ANSWERS_COMMANDS, DIES_WITH_TEST, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount } from "./test-omp-account";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 /** How an omp is spawned: on POSIX in a group of its own. */
 const OMP_SPAWN_GROUP = { detached: process.platform !== "win32" } as const;
@@ -58,6 +62,7 @@ ${body}
 /** A tab on `bin` that keeps `file` and stops quickly (`stopGraceMs`); its omp reached `ready` when this returns. */
 async function readyTab(bin: string, cwd: string, file: string): Promise<SidecarManager> {
 	const sidecar = new SidecarManager({
+		accountId: testOmpAccountId,
 		omp: ompAt(bin),
 		cwd,
 		ledgerFile: file,

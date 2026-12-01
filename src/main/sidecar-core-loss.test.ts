@@ -13,6 +13,10 @@ import { core } from "./core/process";
 import type { OmpResolution } from "./omp-runtime";
 import { type BotCallSource, SidecarManager } from "./sidecar";
 import { ANSWERS_COMMANDS, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount } from "./test-omp-account";
+
+/** The core starts an omp tab only for a registered account, also the core that replaces one here. */
+const testOmpAccountId = await testOmpAccount();
 
 const TABS = 4;
 
@@ -71,6 +75,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 				sessionPath: session,
 			});
 			const manager = new SidecarManager({
+				accountId: testOmpAccountId,
 				cwd,
 				omp: ompAt(bin),
 				bridgeDir: cwd,
@@ -120,6 +125,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 		const sidecars = sessions.map(
 			() =>
 				new SidecarManager({
+					accountId: testOmpAccountId,
 					omp: ompAt(binaryPath),
 					cwd: tempDir,
 					// As the app's tabs: through the app's start queue, and after the session's owner let go.
@@ -181,6 +187,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 		let hang = false;
 		const reports: Array<{ step: string; details: Record<string, unknown> }> = [];
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			// After the loss, one of the start's inputs never settles.
@@ -215,6 +222,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 		let hang = false;
 		const skipped: string[] = [];
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			proxyEnv: () => (hang ? Promise.withResolvers<Record<string, string>>().promise : Promise.resolve({})),
@@ -247,6 +255,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 		let hang = false;
 		const stuck: unknown[] = [];
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			// After the loss, the wait for the session's owner (no bound of the start's own) never ends.
@@ -282,6 +291,7 @@ createInterface({ input: process.stdin }).on("line", line => {
 		const steps: string[] = [];
 		const stuck: unknown[] = [];
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: ompAt(binaryPath),
 			cwd: tempDir,
 			recoveryNoticeMs: 1_000,

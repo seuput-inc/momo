@@ -770,6 +770,7 @@ const appStartup = app.whenReady().then(async () => {
 		resourcesPath: app.isPackaged ? process.resourcesPath : devResourcesDir,
 	});
 	core().leftBehindFile = join(app.getPath("userData"), "left-behind-worktrees.json");
+	core().userDataDir = app.getPath("userData");
 	// Boot momo-core asynchronously in parallel with launch protection so a slow cold start (e.g., Windows Defender
 	// scanning a freshly updated unsigned binary) completes before the first synchronous hub call (prefsStore) instead
 	// of hitting HUB_WAIT_LIMIT_MS (4 s).

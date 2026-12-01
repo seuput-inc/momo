@@ -14,6 +14,10 @@ import type { SidecarStatusPayload } from "../shared/rpc-types";
 import type { OmpResolution } from "./omp-runtime";
 import { type SidecarFailureReport, SidecarManager } from "./sidecar";
 import { RM_TEMP } from "./test-fake-omp";
+import { testOmpAccount } from "./test-omp-account";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 const DBG_TERMINATE_PROCESS = 1073807364;
 
@@ -62,6 +66,7 @@ async function endingOmp(
 function boot(binaryPath: string, tempDir: string) {
 	const reportFailure = vi.fn<(report: SidecarFailureReport) => void>();
 	const sidecar = new SidecarManager({
+		accountId: testOmpAccountId,
 		omp: ompAt(binaryPath),
 		cwd: tempDir,
 		reportFailure,

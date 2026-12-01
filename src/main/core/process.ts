@@ -390,6 +390,11 @@ export class CoreProcess {
 	 * before the first start). Unset, the core leaves nothing behind and such a removal keeps git's failure.
 	 */
 	leftBehindFile: string | null = null;
+	/**
+	 * `<userData>`, named to every core this starts (`MOMO_USER_DATA`): the core knows the accounts profile before its
+	 * first request, so a tab that opens again in a replacing core is started for its registered account.
+	 */
+	userDataDir: string | null = null;
 
 	constructor(options: CoreProcessOptions) {
 		this.#binary = options.binary;
@@ -650,6 +655,8 @@ export class CoreProcess {
 			MOMO_CLIENTS: clients.address,
 			MOMO_CLIENTS_TOKEN: clients.token,
 			...(this.leftBehindFile ? { MOMO_LEFT_BEHIND: this.leftBehindFile } : {}),
+			// Never one inherited from the environment this process runs in (a Momo session's shell).
+			MOMO_USER_DATA: this.userDataDir ?? undefined,
 		};
 		const ready = Promise.withResolvers<void>();
 		ready.promise.catch(() => undefined);

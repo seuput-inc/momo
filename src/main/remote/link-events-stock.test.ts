@@ -11,8 +11,12 @@ import type { OmpResolution } from "../omp-runtime";
 import { SidecarManager } from "../sidecar";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "../test-bridge-probe";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
 import { createLinkEventDecoder, createLinkEventEncoder } from "./link-events";
 import { writeCaptured } from "./link-events-capture";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 vi.mock("./link-events", async importOriginal =>
 	(await import("./link-events-capture")).captureModule(await importOriginal<object>()),
@@ -177,7 +181,7 @@ async function replayed(frames: Frame[]): Promise<AgentSessionEvent[]> {
 		ok: true,
 		runtime: { bin, version: "18.12.6", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 	});
-	const sidecar = new SidecarManager({ omp, cwd: dir });
+	const sidecar = new SidecarManager({ accountId: testOmpAccountId, omp, cwd: dir });
 	cleanups.push(async () => {
 		sidecar.dispose();
 		await sidecar.whenExited();

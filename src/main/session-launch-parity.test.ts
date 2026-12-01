@@ -66,7 +66,11 @@ import { type LocalSidecarFactory, localSidecarFactory } from "./sidecar-factory
 import { SidecarPool } from "./sidecar-pool";
 import { TAB_LAYOUT_VERSION } from "./tab-layout";
 import { writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount, testOmpSelection } from "./test-omp-account";
 import type { ClientWindow } from "./web/client-window";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 /**
  * The omp the lane spawns: answers `ready`, then `get_state` with the session it is on (its `--session`, else a new
@@ -178,6 +182,8 @@ afterEach(async () => {
 /** The factory index.ts builds, with every switch on and a value for every setting. */
 function factory(): LocalSidecarFactory {
 	const create = localSidecarFactory({
+		// The core starts an omp tab only for a registered account: new tabs bind the test's OMP account.
+		defaultCoordinatorSelection: () => testOmpSelection(testOmpAccountId),
 		// The lanes' crash ladder, shortened: a restart comes within a tenth of a second.
 		tuning: { restartDelaysMs: [100, 100, 100] },
 		bridgeDir: "/bridge",
@@ -204,7 +210,23 @@ function factory(): LocalSidecarFactory {
 		memoryStateFile: "/ud/memory-recall.json",
 	});
 	return (...args) => {
-		const sidecar = create(...args);
+		// Every tab is bound to the test's account, as a tab of the app's saved layout carries its own.
+		const restored = args[11] ?? { accountId: testOmpAccountId };
+		const [cwd, kind, fresh, origin, web, botChat, itemWorkerTab, parent, wslTag, backend, resumeHandle] = args;
+		const sidecar = create(
+			cwd,
+			kind,
+			fresh,
+			origin,
+			web,
+			botChat,
+			itemWorkerTab,
+			parent,
+			wslTag,
+			backend,
+			resumeHandle,
+			restored,
+		);
 		made.push(sidecar);
 		return sidecar;
 	};

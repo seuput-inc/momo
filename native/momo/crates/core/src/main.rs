@@ -82,6 +82,14 @@ fn main() -> ExitCode {
     } else {
         momo_core::server::Peer::Main
     };
+    // The accounts profile main names (`MOMO_USER_DATA`) is known before the first request: a tab main opens in a core
+    // that just replaced an ended one starts only for a registered account, and the shell's `ipc.start` (which names
+    // the same folder) may come after that tab's start.
+    if let Some(dir) = std::env::var_os("MOMO_USER_DATA").filter(|dir| !dir.is_empty()) {
+        let dir = std::path::Path::new(&dir);
+        momo_core::agent::ipc::configure_profile_dir(dir);
+        momo_core::accounts::configure_profile_dir(dir);
+    }
     let served = runtime.block_on(async {
         // Main's synchronous calls (the pool, turn resume) come over their own connection.
         momo_core::hub::listen_from_env();

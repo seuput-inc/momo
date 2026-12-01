@@ -5,6 +5,10 @@ import { expect, it } from "vitest";
 import type { RpcGetQueueResult } from "../../shared/rpc-types";
 import { SidecarManager } from "../sidecar";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 it("edits the chip the window saw on this spawn, without intercepting direct stock commands", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "queue-wire-"));
@@ -47,6 +51,7 @@ it("edits the chip the window saw on this spawn, without intercepting direct sto
 	`,
 	);
 	const sc = new SidecarManager({
+		accountId: testOmpAccountId,
 		cwd: dir,
 		omp: async () => ({
 			ok: true,

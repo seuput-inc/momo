@@ -23,9 +23,13 @@ import { createSubagentTranscripts, type SubagentTranscripts } from "../../rende
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { SidecarManager } from "../sidecar";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
 import { closeSessions, onHostLinkTraffic, openSession } from "./link-traffic-test-rig";
 import type { RemoteSidecar } from "./remote-sidecar";
 import type { Computer } from "./test-devices";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 const PRINT = process.env.OMP_GUI_LINK_TRAFFIC === "1";
 const OUT = process.env.OMP_GUI_TRANSCRIPT_READS_OUT;
@@ -343,6 +347,7 @@ async function windowHours() {
 			await mkdir(workDir);
 			await writeWork(workDir, index + 1);
 			const sidecar = new SidecarManager({
+				accountId: testOmpAccountId,
 				omp: async () => ({
 					ok: true,
 					runtime: { bin, version: "18.6.1", run: async () => ({ code: 0, stdout: "", stderr: "" }) },

@@ -23,6 +23,11 @@ import {
 } from "./shell-env";
 import { SidecarManager } from "./sidecar";
 import { ANSWERS_COMMANDS, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount } from "./test-omp-account";
+
+/** The core starts an omp tab only for a registered account; a test may have restarted the core since. */
+const testOmpAccountId = await testOmpAccount();
+beforeEach(() => testOmpAccount().then(() => undefined));
 
 /**
  * shell-env contract: GUI-spawned processes must see the user's login-shell
@@ -373,6 +378,7 @@ describe("SidecarManager spawn env", () => {
 		const shellProbed = path.join(tempDir, "shell-probed");
 
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.6.1", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -409,6 +415,7 @@ describe("SidecarManager spawn env", () => {
 		);
 		let language = "Korean";
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -446,6 +453,7 @@ describe("SidecarManager spawn env", () => {
 		let browser: AgentBrowser = { kind: "ego" };
 		let probe: () => AgentBrowser | Promise<AgentBrowser> = () => browser;
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -500,6 +508,7 @@ describe("SidecarManager spawn env", () => {
 			`import * as fs from "node:fs/promises";\nawait fs.writeFile(${JSON.stringify(envPath)}, process.env.PATH ?? "");\nprocess.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1, supportedProtocolVersions: [1] }) + "\\n");\n${ANSWERS_COMMANDS}\n`,
 		);
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -533,6 +542,7 @@ describe("SidecarManager spawn env", () => {
 		setEnv("OTEL_SDK_DISABLED", "false");
 		setEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318");
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -565,6 +575,7 @@ describe("SidecarManager spawn env", () => {
 		deleteEnv("BUN_RUNTIME_TRANSPILER_CACHE_PATH");
 		let userCache: string | undefined;
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -600,6 +611,7 @@ describe("SidecarManager spawn env", () => {
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		let language: string | undefined = "Korean";
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -628,6 +640,7 @@ describe("SidecarManager spawn env", () => {
 		const logPath = path.join(tempDir, "bridge.jsonl");
 		const binaryPath = await writeFakeOmp(tempDir, loggingBridgeOmp(logPath));
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -668,6 +681,7 @@ describe("SidecarManager spawn env", () => {
 		let mode: AccountRotationMode = "even";
 		const ledger = path.join(tempDir, "account-rotation.json");
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -703,6 +717,7 @@ describe("SidecarManager spawn env", () => {
 		);
 		let profile: UserProfile = { name: "Sam", experience: "junior" };
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -738,6 +753,7 @@ describe("SidecarManager spawn env", () => {
 		);
 		let settings: NextPromptSettings = { suggestions: true, inline: true };
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -777,6 +793,7 @@ describe("SidecarManager spawn env", () => {
 		let settings: AutoTitleSettings = { enabled: true, evolve: true, suppressed: false };
 		const create = () =>
 			new SidecarManager({
+				accountId: testOmpAccountId,
 				omp: async () => ({
 					ok: true,
 					runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -834,6 +851,7 @@ describe("SidecarManager spawn env", () => {
 		let enabled = true;
 		const create = (withOption: boolean) =>
 			new SidecarManager({
+				accountId: testOmpAccountId,
 				omp: async () => ({
 					ok: true,
 					runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -891,6 +909,7 @@ describe("SidecarManager spawn env", () => {
 		);
 		let mode: DelegationMode = "swarm";
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -932,6 +951,7 @@ describe("SidecarManager spawn env", () => {
 		const saved = Object.fromEntries(Object.keys(parent).map(key => [key, process.env[key]]));
 		Object.assign(process.env, parent);
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
@@ -972,6 +992,7 @@ describe("SidecarManager spawn env", () => {
 			log: () => {},
 		});
 		const sidecar = new SidecarManager({
+			accountId: testOmpAccountId,
 			omp: async () => ({
 				ok: true,
 				runtime: { bin: binaryPath, version: "18.8.0", run: async () => ({ code: 0, stdout: "", stderr: "" }) },

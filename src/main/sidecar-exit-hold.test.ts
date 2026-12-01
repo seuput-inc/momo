@@ -13,6 +13,10 @@ import { expect, it, vi } from "vitest";
 import type { OmpResolution } from "./omp-runtime";
 import { SidecarManager } from "./sidecar";
 import { ANSWERS_COMMANDS, RM_TEMP, writeFakeOmp } from "./test-fake-omp";
+import { testOmpAccount } from "./test-omp-account";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 /** The stop's grace in the core (`tuning.stopGraceMs`): short, so the wait past it is real but brief. */
 const STOP_GRACE_MS = 300;
@@ -48,7 +52,12 @@ it("is not killed at the stop's bound while it says it waits to save, and ends b
 		ok: true,
 		runtime: { bin, version: "18.6.1", run: async () => ({ code: 0, stdout: "", stderr: "" }) },
 	});
-	const sidecar = new SidecarManager({ omp, cwd: dir, tuning: { stopGraceMs: STOP_GRACE_MS } });
+	const sidecar = new SidecarManager({
+		accountId: testOmpAccountId,
+		omp,
+		cwd: dir,
+		tuning: { stopGraceMs: STOP_GRACE_MS },
+	});
 	try {
 		const ready = Promise.withResolvers<void>();
 		sidecar.on("status", ({ status }: { status: string }) => {

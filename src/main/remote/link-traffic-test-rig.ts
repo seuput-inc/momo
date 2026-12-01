@@ -19,11 +19,15 @@ import { SessionSummaries } from "../session-summaries";
 import { SidecarManager } from "../sidecar";
 import type { SidecarLike } from "../sidecar-types";
 import { RM_TEMP, writeFakeOmp } from "../test-fake-omp";
+import { testOmpAccount } from "../test-omp-account";
 import { type HostAsk, RemoteHost } from "./host-server";
 import { type HostServicesDeps, LocalHostServices } from "./host-services";
 import type { RemoteSidecar } from "./remote-sidecar";
 import { type Computer, DevicesRig } from "./test-devices";
 import { Link, type TrafficHandler } from "./wire";
+
+/** The core starts an omp tab only for a registered account. */
+const testOmpAccountId = await testOmpAccount();
 
 const FRAME_OVERHEAD = 32;
 
@@ -270,7 +274,14 @@ function hostServices(
 ): LocalHostServices {
 	return new LocalHostServices({
 		createSidecar: (cwd, kind, fresh) => {
-			const sidecar = new SidecarManager({ omp: ompAt(bin), cwd, kind, fresh, ...(bridgeDir ? { bridgeDir } : {}) });
+			const sidecar = new SidecarManager({
+				accountId: testOmpAccountId,
+				omp: ompAt(bin),
+				cwd,
+				kind,
+				fresh,
+				...(bridgeDir ? { bridgeDir } : {}),
+			});
 			sidecar.on("events", (batch: AgentSessionEvent[]) => raw.events.push(...batch));
 			sidecar.on("subagentFrame", (frame: SubagentFrame) => raw.frames.push(frame));
 			return sidecar as unknown as SidecarLike;
