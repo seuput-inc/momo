@@ -265,6 +265,10 @@ mod tests {
         }
     }
 
+    /// A picked session's processes are ended by their id and start (`procs.end` `only`), which Linux reads from `ps`'s
+    /// elapsed seconds, a different number on every scan; Linux runs tests and CI only, as for
+    /// `procs::tests::ends_only_the_processes_pinned_by_their_start`.
+    #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
         const ENV_TAG: &str = "33333333333333333333333333333333";

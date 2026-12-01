@@ -254,6 +254,28 @@ pub(crate) fn waiting_content(file: &Path) -> Option<Vec<u8>> {
     SAVES.lock().kept.get(file).map(|kept| kept.bytes.clone())
 }
 
+/// Tests: `file` waits for space with `bytes`, as after a save that found the disk full (no retry is started); `None`
+/// stops it waiting.
+#[cfg(test)]
+pub(crate) fn set_waiting_for_test(file: &Path, bytes: Option<&[u8]>) {
+    let mut state = SAVES.lock();
+    match bytes {
+        Some(bytes) => {
+            state.kept.insert(
+                file.to_path_buf(),
+                Kept {
+                    bytes: bytes.to_vec(),
+                    mode: Some(0o600),
+                    dir_mode: 0o700,
+                },
+            );
+        }
+        None => {
+            state.kept.remove(file);
+        }
+    }
+}
+
 /// Removes a file `write_kept` writes, with any content still waiting for space (`Saves::remove`).
 pub(crate) fn remove_kept(file: &Path) -> std::io::Result<()> {
     SAVES.remove(file)

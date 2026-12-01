@@ -431,6 +431,25 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    /// Review row 35: a gone session's record whose newest content still waits for space on a full disk stays; once
+    /// that write is no longer waiting, the sweep takes it.
+    #[test]
+    fn a_sweep_keeps_a_record_whose_write_waits_for_space() {
+        let dir = temp("waiting");
+        save(&dir, &[record("/s/gone.jsonl", "w1", 1.0, "old")]).unwrap();
+        let file = dir.join(format!("{}-w1.json", session_key("/s/gone.jsonl")));
+        let month = SystemTime::now() + Duration::from_secs(31 * 24 * 60 * 60);
+        let newer = serde_json::to_vec(&record("/s/gone.jsonl", "w1", 1.0, "newer")).unwrap();
+        crate::disk::saves::set_waiting_for_test(&file, Some(&newer));
+        let swept = sweep(&dir, Some(&[]), month);
+        crate::disk::saves::set_waiting_for_test(&file, None);
+        assert_eq!(swept.removed, 0);
+        assert!(file.exists());
+        assert_eq!(sweep(&dir, Some(&[]), month).removed, 1);
+        assert!(!file.exists());
+        fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
     #[cfg(unix)]
     #[test]
     fn files_and_folder_are_private() {

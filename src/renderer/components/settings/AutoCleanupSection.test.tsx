@@ -88,6 +88,37 @@ describe("Automatic cleanup settings", () => {
 		expect(one("[data-auto-cleanup-preview]")).toBeUndefined();
 	});
 
+	it("reads the report again every 15 s while open, so another window's run shows, and stops once closed (review row 26)", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		let ranElsewhere = false;
+		sessions.use.mockImplementation(async () => {
+			const report = autoCleanupFixture(true);
+			return ranElsewhere ? report : { ...report, runs: report.runs.slice(1) };
+		});
+		try {
+			seen = true;
+			await mount();
+			expect(one("[data-auto-cleanup-status]")?.textContent).toContain(
+				"deleted nothing: it only listed 2 workspaces",
+			);
+			ranElsewhere = true;
+			await act(async () => vi.advanceTimersByTime(14_000));
+			await flush();
+			expect(one("[data-auto-cleanup-status]")?.textContent).toContain("deleted nothing");
+			await act(async () => vi.advanceTimersByTime(1_000));
+			await flush();
+			expect(one("[data-auto-cleanup-status]")?.textContent).toContain("deleted 2 workspaces and freed");
+			await act(async () => root?.unmount());
+			root = null;
+			const reads = sessions.use.mock.calls.length;
+			await act(async () => vi.advanceTimersByTime(60_000));
+			expect(sessions.use.mock.calls.length).toBe(reads);
+		} finally {
+			vi.useRealTimers();
+			sessions.use.mockImplementation(async () => autoCleanupFixture(seen));
+		}
+	});
+
 	it("has every rule's switch with the owner's defaults and the sentence about branches", async () => {
 		seen = true;
 		await mount();

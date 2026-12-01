@@ -981,7 +981,7 @@ pub(crate) async fn git_remove(
         };
         let folder = std::path::PathBuf::from(target);
         let held = folder.clone();
-        if blocking(move || remove_when_free(&folder)).await? {
+        if blocking(move || remove_when_free(&folder, HELD_FOLDER_MS)).await? {
             return Ok(succeeded());
         }
         if let Some(file) = super::left_behind::file()
@@ -1030,12 +1030,11 @@ async fn left_behind(git: &Git, primary: &str, target: &str) -> Result<bool, Fau
     .await
 }
 
-/// Removes `folder` (never following a link out of it) once no process holds it, trying until `HELD_FOLDER_MS` ran out:
+/// Removes `folder` (never following a link out of it) once no process holds it, trying until `held_ms` ran out:
 /// the holder's exit has no event to wait on.
-#[cfg(windows)]
-fn remove_when_free(folder: &Path) -> bool {
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_millis(HELD_FOLDER_MS);
+#[cfg(any(windows, test))]
+fn remove_when_free(folder: &Path, held_ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(held_ms);
     let scope = crate::server::Scope::detached();
     loop {
         if crate::disk::tree::remove(folder, false, &scope).is_ok() {
@@ -1368,6 +1367,29 @@ mod tests {
         assert!(!tree.exists());
         assert!(!listed.contains("refs/heads/held"), "{listed}");
         let _ = std::fs::remove_dir_all(&primary);
+    }
+}
+
+/// Review row 34: what git's failed removal leaves behind on Windows goes only as an empty folder; a file in it, left by
+/// git or written since, is never deleted by the core.
+#[cfg(test)]
+mod left_folder_tests {
+    use super::remove_when_free;
+
+    #[test]
+    fn removes_only_an_empty_folder_and_never_a_file_in_it() {
+        let root = std::env::temp_dir().join(format!("momo-left-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let held = root.join("worktree");
+        std::fs::create_dir_all(held.join("src")).unwrap();
+        std::fs::write(held.join("src/.env"), "TOKEN=written-after-git-checked\n").unwrap();
+        assert!(!remove_when_free(&held, 300));
+        assert!(held.join("src/.env").exists());
+        let empty = root.join("emptied");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(remove_when_free(&empty, 300));
+        assert!(!empty.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

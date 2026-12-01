@@ -1,10 +1,12 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { gitSync } from "./local/git/test-repos";
 import { LocalCommandError } from "./local/types";
-import { listOrphanWorktrees, sessionOpenFolders, setOpenFoldersSource } from "./worktree-orphans";
+import { linkedWorktrees, listOrphanWorktrees, sessionOpenFolders, setOpenFoldersSource } from "./worktree-orphans";
 
 import {
+	addWorktree,
 	byBranch,
 	deps,
 	installOrphansRig,
@@ -68,6 +70,23 @@ describe("listOrphanWorktrees", () => {
 		expect((await listOrphanWorktrees(repo, deps)).worktrees).toEqual([]);
 		await expect(listOrphanWorktrees(root, deps)).rejects.toMatchObject({ code: "not_a_repo" });
 	});
+});
+
+describe("linkedWorktrees", () => {
+	it(
+		"lists a locked worktree for the storage panel, which the removal list never offers (review row 27)",
+		async () => {
+			const locked = await fs.realpath(addWorktree("locked"));
+			const free = await fs.realpath(addWorktree("free"));
+			gitSync(repo, "worktree", "lock", "--reason", "kept by hand", locked);
+			const listed = await linkedWorktrees(repo);
+			expect(listed.map(worktree => worktree.path).sort()).toEqual([free, locked].sort());
+			expect(listed.find(worktree => worktree.path === locked)?.branch).toBe("omp/gui/locked");
+			const { worktrees } = await listOrphanWorktrees(repo, deps);
+			expect(worktrees.map(worktree => worktree.path)).toEqual([free]);
+		},
+		SLOW,
+	);
 });
 
 describe("sessionOpenFolders", () => {

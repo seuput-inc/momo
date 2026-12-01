@@ -290,6 +290,31 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
     })
 }
 
+/// Tests stand in for another program writing into the workspace after it was judged and before it goes.
+#[cfg(test)]
+type Write = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+pub(crate) static AFTER_JUDGING: std::sync::Mutex<Vec<(String, Write)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn after_judging(path: &str) {
+    let due: Vec<Write> = {
+        let mut hooks = AFTER_JUDGING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (due, rest) = std::mem::take(&mut *hooks)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(at, _)| at == path);
+        *hooks = rest;
+        due.into_iter().map(|(_, hook)| hook).collect()
+    };
+    for hook in due {
+        hook();
+    }
+}
+
 fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
     let mut items = items.to_vec();
     items.sort();
@@ -439,6 +464,8 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
             true
         }
     };
+    #[cfg(test)]
+    after_judging(&now.path);
     let flags: &[&str] = if force { &["--force"] } else { &[] };
     let output = crate::git::worktree::git_remove(
         git,
@@ -891,6 +918,67 @@ pub(crate) mod tests {
             .unwrap();
         assert!(evidence.ahead > 0);
         assert!(!evidence.merged() && !evidence.unchanged());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Another program writing into the workspace after the judging and before git removes it.
+    fn write_after_judging(path: &str, write: impl FnOnce() + Send + 'static) {
+        AFTER_JUDGING
+            .lock()
+            .unwrap()
+            .push((path.to_owned(), Box::new(write)));
+    }
+
+    /// Review row 13: what lands between the judging and git's removal keeps the workspace, re-proven as the last step
+    /// before git: an ignored file (git deletes those without a word), a commit on a detached HEAD (only the worktree's
+    /// own git dir holds it), and under Delete anyway a file saved after the approval (forced git would take it).
+    #[tokio::test]
+    async fn keeps_a_workspace_written_to_between_the_judging_and_the_removal() {
+        let root = temp("window");
+        let (_, env) = repo_with(&root, "env", "env-late");
+        let id = identity(&git(), &s(&env)).await.unwrap();
+        let file = env.join(".env");
+        write_after_judging(&id.path, move || {
+            std::fs::write(file, "TOKEN=written-late\n").unwrap();
+        });
+        let message = kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(message.contains("changed while it was judged"), "{message}");
+        assert!(env.join(".env").exists());
+
+        let (_, detached) = repo_with(&root, "detached", "to-detach");
+        run(&detached, &["checkout", "-q", "--detach"]);
+        run(&detached, &["branch", "-q", "-D", "to-detach"]);
+        let id = identity(&git(), &s(&detached)).await.unwrap();
+        let dir = detached.clone();
+        write_after_judging(&id.path, move || {
+            commit(&dir, "late.txt", "committed late\n")
+        });
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(detached.join("late.txt").exists());
+
+        let (_, dirty) = repo_with(&root, "dirty", "dirty-late");
+        std::fs::write(dirty.join("draft.md"), "draft\n").unwrap();
+        let id = identity(&git(), &s(&dirty)).await.unwrap();
+        let seen = work(&git(), &id, true).await.unwrap();
+        let mut forced = request(id.clone(), false);
+        forced.approved = Some(Approval {
+            dirty: seen.dirty,
+            ignored: seen.ignored,
+            commits: seen.commits,
+        });
+        let file = dirty.join("late.md");
+        write_after_judging(&id.path, move || std::fs::write(file, "late\n").unwrap());
+        kept(remove_workspace(&git(), &forced).await);
+        assert!(dirty.join("late.md").exists() && dirty.join("draft.md").exists());
+
+        // Nothing written meanwhile: it goes, and the same approval still removes the dirty one.
+        let (_, clean) = repo_with(&root, "clean", "clean");
+        let id = identity(&git(), &s(&clean)).await.unwrap();
+        remove_workspace(&git(), &request(id, false)).await.unwrap();
+        assert!(!clean.exists());
+        std::fs::remove_file(dirty.join("late.md")).unwrap();
+        remove_workspace(&git(), &forced).await.unwrap();
+        assert!(!dirty.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
