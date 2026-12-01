@@ -928,7 +928,8 @@ impl AgentControl {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
         }
         if changed.status == "done" && found.status != "done" {
-            self.successors_ready(&[changed.id.clone()]).await;
+            self.successors_ready(std::slice::from_ref(&changed.id))
+                .await;
         }
         self.items_changed(context_changed(&found, &changed, now));
         Ok(format!(
