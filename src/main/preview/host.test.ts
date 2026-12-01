@@ -6,7 +6,14 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_TAB_LIMIT, type PreviewRequest, VISUAL_SCHEME } from "../../shared/preview";
-import { type PreviewHostHandlers, type PreviewRelayTunnel, registerPreviewHost } from "./host";
+import type { PreviewProfile } from "../../shared/preview-profiles";
+import type { PreviewProfileHost } from "../shell-host/shell-calls";
+import {
+	type PreviewHostHandlers,
+	type PreviewRelayTunnel,
+	previewProfileRefusal,
+	registerPreviewHost,
+} from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";
@@ -19,6 +26,13 @@ const electron = vi.hoisted(() => ({
 	preview: null as PreviewHostHandlers | null,
 	partitions: new Map<string, unknown>(),
 	requested: [] as string[],
+	/** Every page closed, in order (`webContents.close`). */
+	closed: [] as number[],
+	/** The folder picker's answer (`dialog.showOpenDialog`). */
+	openDialog: (async () => ({ canceled: true, filePaths: [] })) as (
+		win: unknown,
+		options: unknown,
+	) => Promise<{ canceled: boolean; filePaths: string[] }>,
 }));
 
 class FakeSession extends EventEmitter {
@@ -130,6 +144,7 @@ class FakeContents extends EventEmitter {
 	}
 	close(): void {
 		this.closed = true;
+		electron.closed.push(this.id);
 	}
 }
 
@@ -188,7 +203,7 @@ let visualPages: VisualPages | undefined;
 // The factory only builds lookups; the fakes above are used when the host calls them.
 vi.mock("electron", () => ({
 	app: { getPath: () => "/tmp", getPreferredSystemLanguages: () => ["de-DE"] },
-	dialog: {},
+	dialog: { showOpenDialog: (win: unknown, options: unknown) => electron.openDialog(win, options) },
 	BrowserWindow: { fromWebContents: (sender: FakeContents) => sender.window },
 	session: {
 		fromPartition: (name: string) => {
@@ -282,6 +297,8 @@ beforeEach(() => {
 	electron.preview = null;
 	electron.partitions.clear();
 	electron.requested.length = 0;
+	electron.closed.length = 0;
+	electron.openDialog = async () => ({ canceled: true, filePaths: [] });
 });
 
 describe("preview host", () => {
@@ -1334,5 +1351,224 @@ describe("preview DevTools dock", () => {
 		pages()[0]?.emit("render-process-gone", {}, { reason: "crashed" });
 		await expect(ask({ action: "devtools", open: true })).rejects.toThrow("No page to inspect");
 		expect(docks()).toHaveLength(0);
+	});
+});
+
+describe("persistent Preview profiles", () => {
+	const WORK = "0123456789abcdef0123456789abcdef";
+	const HOME = "fedcba9876543210fedcba9876543210";
+	const TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	const UNKNOWN = "cccccccccccccccccccccccccccccccc";
+	const FOLDER = "C:\\ext";
+	const profile = (id: string, name: string): PreviewProfile => ({
+		id,
+		name,
+		created: 1,
+		deleting: false,
+		extensions: [],
+	});
+
+	/** The shell's side, recording what main asked of it. */
+	function shell() {
+		const calls: string[] = [];
+		let profiles = [profile(WORK, "Work"), profile(HOME, "Home")];
+		const host: PreviewProfileHost = {
+			list: async () => ({ profiles }),
+			create: async name => {
+				calls.push(`create ${name}`);
+				const made = profile("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name);
+				profiles = [...profiles, made];
+				return { profile: made };
+			},
+			delete: async id => {
+				calls.push(`delete ${id} after ${electron.closed.length} closes`);
+				profiles = profiles.filter(kept => kept.id !== id);
+				return { deleted: id };
+			},
+			stageExtension: async (owner, path) => {
+				calls.push(`stage ${owner} ${path}`);
+				return {
+					review: { token: TOKEN, profile: owner, name: "Ext", version: "1.0", permissions: [], dangerous: [] },
+				};
+			},
+			commitExtension: async (owner, token, consent) => {
+				calls.push(`commit ${owner} ${token} ${consent}`);
+				return { extension: { key: token, name: "Ext", version: "1.0", permissions: [], dangerous: [] } };
+			},
+			discardExtension: async (owner, token) => calls.push(`discard ${owner} ${token}`),
+			revokeExtension: async (owner, key) => calls.push(`revoke ${owner} ${key}`),
+		};
+		return { host, calls };
+	}
+
+	function registerWith(host: PreviewProfileHost) {
+		const visuals = {
+			parse: parseVisualUrl,
+			view: (id: string) => (id === WEB_VISUAL ? { version: 1 } : null),
+			url: (id: string) => (id === WEB_VISUAL ? WEB_URL : null),
+			forTab: () => [WEB_VISUAL],
+			addToTab: async () => true,
+		};
+		registerPreviewHost(
+			handlers => {
+				electron.preview = handlers;
+			},
+			() => false,
+			visuals as never,
+			undefined,
+			undefined,
+			undefined,
+			host,
+		);
+		const preview = electron.preview;
+		if (!preview) throw new Error("preview host not registered");
+		return preview;
+	}
+
+	/** A window's own renderer, as `callerFromCorePort` makes it. */
+	const desktop = (win: FakeWindow) => ({ win, browserWindow: win, sender: win.webContents }) as never;
+
+	it("keeps the ephemeral default and opens each profile's tab in that profile's own session", async () => {
+		registerWith(shell().host);
+		const { ask, pages, win } = openWindow();
+		const first = await ask({ action: "clearProblems" });
+		expect(first.profile).toBeNull();
+		await ask({ action: "newTab", profile: WORK, url: "https://example.com/" });
+		const state = await ask({ action: "newTab", profile: HOME });
+		const [ephemeral, work, home] = pages();
+		expect(ephemeral?.session).toBe(sessionOf(`preview-${win.id}`));
+		expect(work?.session).toBe(sessionOf(`preview-profile-${WORK}`));
+		expect(home?.session).toBe(sessionOf(`preview-profile-${HOME}`));
+		// Three sessions, none shared: the window's in-memory one and each profile's own.
+		expect(new Set([ephemeral?.session, work?.session, home?.session]).size).toBe(3);
+		expect(state.profile).toEqual({ id: HOME, name: "Home" });
+		expect(state.tabs.map(tab => tab.profile)).toEqual([undefined, "Work", "Home"]);
+		// A plain new tab is still ephemeral.
+		expect((await ask({ action: "newTab" })).profile).toBeNull();
+		// A profile's session denies every permission, as the ephemeral ones do.
+		const workSession = sessionOf(`preview-profile-${WORK}`);
+		expect(workSession.checkHandler?.({}, "geolocation")).toBe(false);
+		// A popup of a profile's page opens in the same profile (a sign-in window reaches the same cookies).
+		work?.openHandler?.({ url: "https://accounts.example.com/" });
+		expect(pages().at(-1)?.session).toBe(workSession);
+		// An unknown profile is refused.
+		await expect(ask({ action: "newTab", profile: UNKNOWN })).rejects.toThrow("Unknown Preview profile");
+	});
+
+	it("refuses paired devices and web pages: no profile, extension or profile tab for them", async () => {
+		const { host, calls } = shell();
+		const preview = registerWith(host);
+		const win = new FakeWindow();
+		const viewer = { win, browserWindow: null, sender: { id: 99, once: () => {} }, connId: "c1" } as never;
+		const relayed = { win, browserWindow: win, sender: win.webContents, connId: "c1" } as never;
+		const foreign = { win, browserWindow: win, sender: new FakeContents() } as never;
+		for (const caller of [viewer, relayed, foreign]) {
+			expect(previewProfileRefusal(caller)).toMatch("this computer's own Momo window");
+			for (const request of [
+				{ action: "list" },
+				{ action: "create", name: "x" },
+				{ action: "delete", id: WORK },
+				{ action: "pickExtension", profile: WORK },
+				{ action: "addExtension", profile: WORK, token: TOKEN, consent: true },
+				{ action: "revokeExtension", profile: WORK, key: TOKEN },
+			])
+				await expect(preview.profiles(caller, request)).rejects.toThrow("this computer's own Momo window");
+		}
+		expect(calls).toEqual([]);
+		expect(previewProfileRefusal(desktop(win))).toBeNull();
+		// A paired viewer's tab never opens in a profile either.
+		await expect(
+			preview.command({ win: null, browserWindow: null, sender: { id: 98 }, connId: "c2" } as never, {
+				action: "newTab",
+				profile: WORK,
+			}),
+		).rejects.toThrow();
+		// A malformed request never reaches the shell.
+		for (const bad of [
+			{ action: "delete", id: "../x" },
+			{ action: "create", name: "" },
+			{ action: "addExtension", profile: WORK, token: TOKEN },
+			{ action: "list", extra: 1 },
+		])
+			await expect(preview.profiles(desktop(win), bad)).rejects.toThrow("Invalid Preview profiles request");
+		expect(calls).toEqual([]);
+	});
+
+	it("deleting a profile closes its tabs in every window, DevTools first, before the shell removes it", async () => {
+		const { host, calls } = shell();
+		const preview = registerWith(host);
+		const one = openWindow();
+		const two = openWindow();
+		await one.ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
+		await one.ask({ action: "newTab", profile: WORK });
+		await one.ask({ action: "devtools", open: true });
+		await two.ask({ action: "newTab", profile: WORK });
+		await two.ask({ action: "newTab", profile: HOME });
+		const [dock] = one.docks();
+		const work = one.pages()[1];
+		if (!dock || !work) throw new Error("a docked profile page expected");
+		// The profile's DevTools live in its own session, as its page does.
+		expect(dock.webContents.session).toBe(sessionOf(`preview-profile-${WORK}`));
+		const list = (await preview.profiles(desktop(one.win), { action: "delete", id: WORK })) as PreviewProfile[];
+		expect(list.map(kept => kept.id)).toEqual([HOME]);
+		// DevTools before their page; all three closed before the shell was asked.
+		expect(electron.closed.indexOf(dock.webContents.id)).toBeLessThan(electron.closed.indexOf(work.id));
+		expect(calls).toEqual([`delete ${WORK} after 3 closes`]);
+		// The ephemeral tabs and the other profile's stay.
+		const after = await one.ask({ action: "clearProblems" });
+		expect(after.tabs.map(tab => tab.profile)).toEqual([undefined]);
+		const other = await two.ask({ action: "clearProblems" });
+		expect(other.tabs.map(tab => tab.profile)).toEqual([undefined, "Home"]);
+		await expect(one.ask({ action: "newTab", profile: WORK })).rejects.toThrow("Unknown Preview profile");
+	});
+
+	it("closing a window with a profile page's DevTools docked closes the DevTools before the page", async () => {
+		registerWith(shell().host);
+		const { ask, docks, pages, win } = openWindow();
+		await ask({ action: "layout", bounds: { x: 0, y: 0, width: 800, height: 600 }, visible: true });
+		await ask({ action: "newTab", profile: WORK });
+		await ask({ action: "devtools", open: true });
+		const [dock] = docks();
+		const work = pages()[1];
+		if (!dock || !work) throw new Error("a docked profile page expected");
+		win.emit("closed");
+		expect(electron.closed.indexOf(dock.webContents.id)).toBeLessThan(electron.closed.indexOf(work.id));
+		// The profile keeps what it stored: only the ephemeral sessions are cleared.
+		expect(sessionOf(`preview-profile-${WORK}`).clears).toBe(0);
+		expect(sessionOf(`preview-${win.id}`).clears).toBe(1);
+	});
+
+	it("asks for an extension's folder in the caller's own window and adds it only as the shell checked it", async () => {
+		const { host, calls } = shell();
+		const preview = registerWith(host);
+		const win = new FakeWindow();
+		expect(await preview.profiles(desktop(win), { action: "pickExtension", profile: WORK })).toBeNull();
+		let asked: unknown = null;
+		electron.openDialog = async owner => {
+			asked = owner;
+			return { canceled: false, filePaths: [FOLDER] };
+		};
+		const review = await preview.profiles(desktop(win), { action: "pickExtension", profile: WORK });
+		expect(asked).toBe(win);
+		expect(review).toMatchObject({ token: TOKEN, profile: WORK });
+		await preview.profiles(desktop(win), { action: "addExtension", profile: WORK, token: TOKEN, consent: false });
+		await preview.profiles(desktop(win), { action: "revokeExtension", profile: WORK, key: TOKEN });
+		expect(calls).toEqual([`stage ${WORK} ${FOLDER}`, `commit ${WORK} ${TOKEN} false`, `revoke ${WORK} ${TOKEN}`]);
+		await expect(preview.profiles(desktop(win), { action: "pickExtension", profile: UNKNOWN })).rejects.toThrow(
+			"Unknown Preview profile",
+		);
+	});
+
+	it("never shows a visual in a profile's page", async () => {
+		registerWith(shell().host);
+		const { ask, pages, win } = openWindow();
+		const state = await ask({ action: "newTab", profile: WORK });
+		await ask({ action: "closeTab", id: state.tabs[0]?.id });
+		const [only] = pages();
+		expect(only?.session).toBe(sessionOf(`preview-profile-${WORK}`));
+		await ask({ action: "showVisual", tabId: "tab", visualId: WEB_VISUAL });
+		const web = pages().find(page => page.loaded.includes(WEB_URL));
+		expect(web?.session).toBe(sessionOf(`preview-${win.id}`));
+		expect(only?.loaded).not.toContain(WEB_URL);
 	});
 });

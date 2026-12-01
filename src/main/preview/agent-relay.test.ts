@@ -32,7 +32,7 @@ class FakeDebugger extends EventEmitter {
 	}
 }
 
-function setup() {
+function setup(options: { persistentProfile?: boolean } = {}) {
 	const fake = new FakeDebugger();
 	const posted: Array<Record<string, unknown>> = [];
 	const activity: string[] = [];
@@ -52,6 +52,7 @@ function setup() {
 		method => {
 			activity.push(method);
 		},
+		options,
 	);
 	const rpc = async (id: number, body: Record<string, unknown>) => {
 		extension.handle(JSON.stringify({ t: "rpc", id, ...body }));
@@ -418,5 +419,32 @@ describe("preview relay extension", () => {
 		expect(refusedCommand("Page.navigate", { url: "https://example.com/" }, true)).toBeNull();
 		expect(refusedCommand("Page.navigate", { url: "about:blank" }, true)).toBeNull();
 		expect(refusedCommand("Page.navigate", { url: "file:///etc/passwd" }, true)).toMatch(/http\(s\)/);
+	});
+
+	it("never hands a persistent profile's cookies (its sign-ins) to the agent, and leaves an ephemeral page's alone", () => {
+		for (const method of [
+			"Network.getAllCookies",
+			"Network.getCookies",
+			"Network.setCookie",
+			"Network.deleteCookies",
+			"Storage.getCookies",
+			"Storage.setCookies",
+			"Storage.clearDataForOrigin",
+		]) {
+			expect(refusedCommand(method, {}, false, true), method).toMatch(/sign-ins/);
+			expect(refusedCommand(method, {}), method).toBeNull();
+		}
+		// The page itself stays the agent's to drive.
+		expect(refusedCommand("Network.enable", {}, false, true)).toBeNull();
+		expect(refusedCommand("Runtime.evaluate", {}, false, true)).toBeNull();
+	});
+
+	it("refuses cookie methods on a persistent profile's page through the extension itself", async () => {
+		const { fake, rpc } = setup({ persistentProfile: true });
+		await rpc(1, { op: "attach", tabId: 7 });
+		const answer = await rpc(2, { op: "send", tabId: 7, method: "Network.getAllCookies", params: {} });
+		expect(answer?.ok).toBe(false);
+		expect(String(answer?.error)).toMatch(/sign-ins/);
+		expect(fake.sent.some(entry => entry.method === "Network.getAllCookies")).toBe(false);
 	});
 });
