@@ -179,6 +179,8 @@ pub fn default_profile_journal_dir() -> PathBuf {
 pub struct AdapterRegistry {
     adapters: BTreeMap<BackendId, Arc<dyn AgentAdapter>>,
     preference_order: Vec<BackendId>,
+    /// The profile's session journals every non-OMP adapter writes (`with_default_backends_and_tools_and_journal`).
+    journal_store: Option<Arc<JournalStore>>,
 }
 
 impl Default for AdapterRegistry {
@@ -192,6 +194,7 @@ impl AdapterRegistry {
         Self {
             adapters: BTreeMap::new(),
             preference_order: DEFAULT_PREFERENCE_ORDER.to_vec(),
+            journal_store: None,
         }
     }
 
@@ -257,7 +260,39 @@ impl AdapterRegistry {
             }
             registry.register(Arc::new(adapter));
         }
+        registry.journal_store = journal_store;
         registry
+    }
+
+    /// R16 B2: The conversation a non-OMP session journaled, read without starting it (a tab whose account went away
+    /// before it ever started still hands its conversation to the next account): stock OMP transcript messages, empty
+    /// when there is no journal. The journal id is the one the adapter writes: `direct:<id>` for Direct API, the hashed
+    /// CLI id otherwise.
+    pub fn persisted_messages(
+        &self,
+        handle: &super::types::ResumeHandle,
+    ) -> Vec<serde_json::Value> {
+        let Some(store) = &self.journal_store else {
+            return Vec::new();
+        };
+        let journal_id = match handle.backend {
+            BackendId::Omp => return Vec::new(),
+            BackendId::DirectApi(_) => {
+                super::journal::parse_direct_journal_id(&handle.native_id).to_owned()
+            }
+            backend => super::journal::cli_journal_id(backend, &handle.native_id),
+        };
+        if !store.exists(&journal_id).unwrap_or(false) {
+            return Vec::new();
+        }
+        store
+            .load(&journal_id)
+            .ok()
+            .filter(|snapshot| snapshot.backend.is_none_or(|b| b == handle.backend))
+            .map(|snapshot| {
+                super::journal::conversation_messages_to_omp_transcript(snapshot.messages)
+            })
+            .unwrap_or_default()
     }
 
     /// Registers an adapter under its [`AgentAdapter::id`], returning any replaced adapter.
@@ -730,6 +765,48 @@ mod tests {
         assert_eq!(
             snapshot.messages[1].content,
             "Also remember project codename momo."
+        );
+    }
+
+    #[test]
+    fn r16_a_journal_is_read_back_without_starting_its_session() {
+        // R16 B2: a restored Direct API tab whose account went away before it started still has its conversation.
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{JournalEntry, JournalHeader};
+        use crate::agent::types::ResumeHandle;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = AdapterRegistry::with_local_tools_in(dir.path());
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let store = JournalStore::new(dir.path());
+        store
+            .create_if_absent(&JournalHeader::new("saved-1", backend))
+            .unwrap();
+        for (seq, message) in [
+            ConversationMessage::user("Remember codename ORION"),
+            ConversationMessage::assistant("Stored ORION."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store
+                .append_entry(
+                    "saved-1",
+                    &JournalEntry::Message {
+                        seq: seq as u64 + 1,
+                        timestamp_ms: 1,
+                        message,
+                    },
+                )
+                .unwrap();
+        }
+        let messages = registry.persisted_messages(&ResumeHandle::new(backend, "direct:saved-1"));
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"][0]["text"], "Remember codename ORION");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert!(
+            registry
+                .persisted_messages(&ResumeHandle::new(backend, "direct:missing"))
+                .is_empty()
         );
     }
 }

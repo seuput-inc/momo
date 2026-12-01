@@ -25,7 +25,7 @@
 //! | Entry | Handling |
 //! |---|---|
 //! | open (`initial_history`) | [`Handoff::stage`] |
-//! | `get_messages` before the first prompt | answered from [`Handoff::staged`] |
+//! | `get_messages` while pending | offline / WSL: answered from [`Handoff::pending`]; native: A then the session ([`merge_snapshot`]) |
 //! | correlated `prompt` / `abort_and_prompt` (native) | [`Handoff::take`] → [`Handoff::own`] (`Key::Stock`); answer → [`ran`] |
 //! | correlated `prompt` (WSL guest) | take → own (`Key::Guest`); the guest queue settles it (`Msg::GuestSettled`) |
 //! | `switch_session` / `new_session` / `fork` / `branch` / `handoff` / `open_session` | take → own; answer → commit, no-op or verify |
@@ -36,6 +36,7 @@
 //! | WSL guest queue | a caller gone by dequeue is never sent; outcome follows the guest |
 //! | answers after the deadline / from a gone caller | settled and observed like any answer |
 //! | queue `steer` / `follow_up` | start no run: never touch the handoff |
+//! | `agent_control.mail` that wakes the tab (`triggerTurn` / `aside`) | take → own (`Key::Bridge`); a duplicate gives it back |
 //! | auto-fallback (main) | reads history through `snapshotHistoryForSwitch` like a direct switch |
 
 use serde_json::Value;
@@ -95,13 +96,90 @@ pub(super) fn ran(answer: &Value) -> bool {
 }
 
 /// Whether an input carries the handoff: a slash command (stock reads `text.startsWith("/")` for its built-ins, skills,
-/// prompt templates and extension commands) goes as typed, and the handoff waits for the next input.
+/// prompt templates and extension commands) goes as typed, and the handoff waits for the next input. R16 B6: stock
+/// names the command by the text up to the first whitespace or colon (`parseSlashCommand`), and no command name holds a
+/// `/`: an input that starts with an absolute path (`/Users/me/x is my folder`) is plain text to the model, and carries it.
 pub(super) fn carries(message: &str) -> bool {
-    !message.starts_with('/')
+    let Some(body) = message.strip_prefix('/') else {
+        return true;
+    };
+    let name = body
+        .split(|c: char| c.is_whitespace() || c == ':')
+        .next()
+        .unwrap_or("");
+    name.contains('/')
+}
+
+/// R16 B7: A switch's snapshot (`get_messages`) while the handoff is still pending: the prior conversation first, then
+/// what the session already holds (a slash command's turn and its reply ran while A stayed staged). A user message that
+/// already carried A (delivered, its answer not in yet) keeps only its own text, so A is not repeated. A failed read
+/// answers A alone, as before. `None`: not a response it can read.
+pub(super) fn merge_snapshot(pending: &[HistoryMessage], answer: &str) -> Option<String> {
+    let mut response: Value = serde_json::from_str(answer).ok()?;
+    let own = if response["success"] == true {
+        response["data"]["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let preamble = prefix(pending);
+    let mut messages: Vec<Value> = pending
+        .iter()
+        .filter(|m| !m.content.trim().is_empty())
+        .map(|m| serde_json::json!({"role": m.role, "content": [{"type": "text", "text": m.content}]}))
+        .collect();
+    for mut message in own {
+        if message["role"] == "user" {
+            match &mut message["content"] {
+                Value::String(text) => {
+                    if let Some(rest) = text.strip_prefix(preamble.as_str()) {
+                        *text = rest.to_owned();
+                    }
+                }
+                Value::Array(blocks) => {
+                    for block in blocks.iter_mut() {
+                        if let Some(rest) = block["text"]
+                            .as_str()
+                            .and_then(|t| t.strip_prefix(preamble.as_str()))
+                        {
+                            block["text"] = Value::from(rest.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        messages.push(message);
+    }
+    response["success"] = Value::from(true);
+    if let Some(object) = response.as_object_mut() {
+        object.remove("error");
+    }
+    response["data"] = serde_json::json!({ "messages": messages });
+    Some(response.to_string())
 }
 
 /// The bridge method that starts a turn of its own and takes the handoff as `context` (`modes/goal.ts`).
 pub(super) const GUIDED_GOAL: &str = "modes.guided_goal";
+
+/// Another session's mail (`agent-control.ts`): one that wakes the tab takes the handoff as `context` too (R16 B5).
+pub(super) const MAIL: &str = "agent_control.mail";
+
+/// Whether a bridge method that carried the handoff delivered it: it answered, and not as a mail it already held
+/// (`{duplicate: true}`: nothing was sent, so the handoff waits for the next input).
+pub(super) fn bridge_ran(
+    answer: &Result<Option<Box<serde_json::value::RawValue>>, crate::server::Fault>,
+) -> bool {
+    match answer {
+        Ok(Some(raw)) => {
+            serde_json::from_str::<Value>(raw.get()).map_or(true, |v| v["duplicate"] != true)
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
 
 /// The text a turn started outside stock's `prompt` puts in front of its own message: `prefix + message` is what
 /// [`crate::agent::types::format_history_handoff_prompt`] makes of `message`.
@@ -315,5 +393,51 @@ mod tests {
         ];
         assert!(transcript_holds(&rows, "q1") && transcript_holds(&rows, "q2"));
         assert!(!transcript_holds(&rows, "q3"));
+    }
+
+    #[test]
+    fn an_absolute_path_is_plain_text_and_a_command_name_is_not() {
+        // R16 B6: stock names a command by the text up to the first space or colon; no command name has a `/`.
+        for path in [
+            "/Users/example/project is my folder. What codename did I give you?",
+            "/home/me/x",
+            "/tmp/a:b c",
+            "//double",
+        ] {
+            assert!(carries(path), "{path}");
+        }
+        for command in [
+            "/skill:review the diff",
+            "/model",
+            "/compact focus a/b",
+            "/",
+            "/plan x/y",
+        ] {
+            assert!(!carries(command), "{command}");
+        }
+        assert!(carries("plain"));
+    }
+
+    #[test]
+    fn a_snapshot_merges_a_with_the_session_and_strips_a_delivered_preamble() {
+        let a = history();
+        let delivered = format!("{}what now?", prefix(&a));
+        let answer = json!({"type": "response", "command": "get_messages", "success": true, "data": {"messages": [
+            {"role": "user", "content": "/skill:x"},
+            {"role": "assistant", "content": "done"},
+            {"role": "user", "content": [{"type": "text", "text": delivered}]},
+        ]}});
+        let merged: Value =
+            serde_json::from_str(&merge_snapshot(&a, &answer.to_string()).unwrap()).unwrap();
+        let rows = merged["data"]["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["content"][0]["text"], "A");
+        assert_eq!(rows[1]["content"], "/skill:x");
+        assert_eq!(rows[3]["content"][0]["text"], "what now?");
+        let failed = json!({"type": "response", "success": false, "error": "busy"});
+        let merged: Value =
+            serde_json::from_str(&merge_snapshot(&a, &failed.to_string()).unwrap()).unwrap();
+        assert_eq!(merged["success"], true);
+        assert_eq!(merged["data"]["messages"].as_array().unwrap().len(), 1);
     }
 }

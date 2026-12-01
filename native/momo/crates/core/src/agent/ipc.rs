@@ -59,6 +59,43 @@ pub fn register(registry: &mut Registry) {
     registry.add("agent.detectBackends", rpc_detect_backends);
     registry.add("agent.resolveBackend", rpc_resolve_backend);
     registry.add("agent.healthCheck", rpc_health_check);
+    registry.add("agent.persistedHistory", rpc_persisted_history);
+}
+
+/// `agent.persistedHistory {resumeHandle?, sessionPath?}` → `{messages}`: R16 B2, the saved conversation of a tab that
+/// has not started (its account was disabled or removed first), so a switch to another account carries it. A non-OMP
+/// tab is read from its journal, a stock OMP tab from its session file (`.jsonl` only); nothing saved reads empty.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PersistedHistoryRequest {
+    resume_handle: Option<super::types::ResumeHandle>,
+    session_path: Option<String>,
+}
+
+fn rpc_persisted_history(call: Call) -> Answer {
+    let request: PersistedHistoryRequest = match call.params::<Option<PersistedHistoryRequest>>() {
+        Ok(req) => req.unwrap_or_default(),
+        Err(fault) => return Box::pin(async move { Err(fault) }),
+    };
+    Box::pin(async move {
+        let registry = Arc::clone(shared_service().registry());
+        let messages = tokio::task::spawn_blocking(move || {
+            if let Some(handle) = request
+                .resume_handle
+                .filter(|h| h.backend != BackendId::Omp)
+            {
+                return registry.persisted_messages(&handle);
+            }
+            request
+                .session_path
+                .filter(|path| path.ends_with(".jsonl"))
+                .map(|path| crate::sidecar::stock_session_tail(&path))
+                .unwrap_or_default()
+        })
+        .await
+        .map_err(|error| Fault::new("internal", error.to_string()))?;
+        Reply::json(&serde_json::json!({ "messages": messages }))
+    })
 }
 
 #[derive(Deserialize)]

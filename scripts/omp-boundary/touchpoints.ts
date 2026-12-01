@@ -2288,6 +2288,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		files: [
 			"native/momo/crates/core/src/sessions/rules.rs",
 			"native/momo/crates/core/src/wsl_copy/wire.rs",
+			"native/momo/crates/core/src/sidecar/lane.rs",
+			"native/momo/crates/core/src/agent/ipc.rs",
 			"src/main/session-index.ts",
 			"resources/gui-bridge/stock-helper/sessions.ts",
 			"resources/gui-bridge/wsl/checkpoint.ts",

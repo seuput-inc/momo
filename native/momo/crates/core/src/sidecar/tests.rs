@@ -118,6 +118,9 @@ fn fake_omp(mode: &str) {
             say(LIMITS);
         }
     }
+    // The session's own transcript, as stock's `get_messages` answers it: what each prompt that ran added, cleared by a
+    // session change.
+    let mut transcript: Vec<Value> = Vec::new();
     let mut queue = (mode == "queue").then(|| {
         [
             Vec::from(["repeat", "repeat", "edit"].map(String::from)),
@@ -183,10 +186,15 @@ fn fake_omp(mode: &str) {
                 {
                     std::thread::sleep(Duration::from_millis(300));
                 }
-                reply(json!({
-                    "cancelled": command["sessionPath"].as_str().is_some_and(|p| p.contains("CANCEL"))
-                }))
+                let cancelled = command["sessionPath"]
+                    .as_str()
+                    .is_some_and(|p| p.contains("CANCEL"));
+                if !cancelled {
+                    transcript.clear();
+                }
+                reply(json!({ "cancelled": cancelled }))
             }
+            "get_messages" => reply(json!({ "messages": transcript })),
             "bot_call" => {
                 say(
                     r#"{"type":"host_tool_call","botId":"spoof","botCallSpawn":1,"name":"test","args":{}}"#,
@@ -284,6 +292,8 @@ fn fake_omp(mode: &str) {
             "prompt" => {
                 let user = json!({ "role": "user", "content": "hi", "timestamp": 1 });
                 let assistant = json!({ "role": "assistant", "content": "ok", "timestamp": 2 });
+                transcript.push(json!({ "role": "user", "content": command["message"] }));
+                transcript.push(json!({ "role": "assistant", "content": "ok" }));
                 say(&json!({ "type": "agent_start" }).to_string());
                 say(&json!({ "type": "message_end", "message": user }).to_string());
                 say(&json!({ "type": "message_end", "message": assistant }).to_string());
@@ -426,6 +436,9 @@ async fn bridge_connection(stream: BoxedIo) {
         note(&format!("bridge {method}"));
         if method == "modes.guided_goal" {
             note(&format!("guided {}", request["params"]));
+        }
+        if method == "agent_control.mail" {
+            note(&format!("mail {}", request["params"]));
         }
         if method == "fixture.queueTail" {
             let tag = &request["params"]["tag"];
@@ -2951,5 +2964,138 @@ async fn codex_r15_a_guided_goal_carries_the_handoff_once() {
     .await
     .unwrap();
     assert!(!logged_prompt(&rig, "Second input").contains("Remember codename ORION"));
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r16_a_mail_wake_carries_the_handoff_once() {
+    // R16 B5: Another session's mail that wakes the tab (`agent_control.mail`, `triggerTurn`) starts a turn in the bridge,
+    // not through stock's `prompt`: it must carry A in front of the mail, and the next input must not carry A again.
+    let mut rig = handoff_rig_in("r16-mail-wake", "ok+bridge").await;
+    let spawn = rig.spawn_id();
+    rig.tab_call(
+        "sidecar.bridge",
+        json!({"spawnId": spawn, "method": "agent_control.mail", "params": {
+            "content": "<momo-mail>Which codename did they give you?</momo-mail>",
+            "details": {"id": "m1", "kind": "question"},
+            "triggerTurn": true,
+        }}),
+    )
+    .await
+    .unwrap();
+    let log = std::fs::read_to_string(rig.dir.join("omp.log")).unwrap();
+    let mail = log
+        .lines()
+        .find(|line| line.starts_with("mail "))
+        .expect("the bridge got the mail");
+    assert!(
+        mail.contains("Remember codename ORION")
+            && mail.contains("Which codename did they give you?"),
+        "the mail wake must carry A as its context: {mail}"
+    );
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "Second input" } }),
+    )
+    .await
+    .unwrap();
+    assert!(!logged_prompt(&rig, "Second input").contains("Remember codename ORION"));
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r16_a_mail_that_starts_no_turn_leaves_the_handoff_for_the_next_input() {
+    // R16 B5: A progress report to an idle tab (no `triggerTurn`) is shown, not read by the model: A stays staged.
+    let mut rig = handoff_rig_in("r16-mail-quiet", "ok+bridge").await;
+    let spawn = rig.spawn_id();
+    rig.tab_call(
+        "sidecar.bridge",
+        json!({"spawnId": spawn, "method": "agent_control.mail", "params": {
+            "content": "progress 50%",
+            "details": {"id": "m2", "kind": "progress"},
+            "triggerTurn": false,
+        }}),
+    )
+    .await
+    .unwrap();
+    let log = std::fs::read_to_string(rig.dir.join("omp.log")).unwrap();
+    let mail = log
+        .lines()
+        .find(|line| line.starts_with("mail "))
+        .expect("the bridge got the mail");
+    assert!(
+        !mail.contains("ORION"),
+        "a no-turn mail must not take A: {mail}"
+    );
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "What is the codename?" } }),
+    )
+    .await
+    .unwrap();
+    assert!(logged_prompt(&rig, "What is the codename?").contains("Remember codename ORION"));
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r16_a_path_leading_first_input_carries_the_handoff() {
+    // R16 B6: An absolute path is not a slash command (stock sends it to the model as plain text): the first input that
+    // starts with one carries A at once.
+    let mut rig = handoff_rig("r16-path").await;
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "/Users/example/project is my folder. What codename did I give you?" } }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        logged_prompt(&rig, "is my folder").contains("Remember codename ORION"),
+        "a path-leading input must carry the handoff"
+    );
+    finish(rig).await;
+}
+
+#[tokio::test]
+async fn codex_r16_a_switch_after_a_slash_turn_keeps_a_and_the_slash_turn() {
+    // R16 B7: A slash command (a prompt template, a skill) ran a turn while A stayed staged: the next switch's snapshot
+    // is A, then that turn and its reply, in order.
+    let mut rig = handoff_rig("r16-slash-snapshot").await;
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": "/skill:review the diff" } }),
+    )
+    .await
+    .unwrap();
+    let snapshot = rig
+        .tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "get_messages" } }),
+        )
+        .await
+        .unwrap();
+    let texts: Vec<String> = snapshot["response"]["data"]["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("messages: {snapshot}"))
+        .iter()
+        .map(|m| match &m["content"] {
+            Value::String(text) => text.clone(),
+            Value::Array(blocks) => blocks
+                .iter()
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "Remember codename ORION",
+            "Stored codename ORION.",
+            "/skill:review the diff",
+            "ok"
+        ],
+        "A, then the slash turn and its reply: {snapshot}"
+    );
     finish(rig).await;
 }

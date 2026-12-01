@@ -79,7 +79,7 @@ const INPUT_COMMANDS: [&str; 2] = ["prompt", "abort_and_prompt"];
 
 /// The messages at the end of a stock session file (`{"type":"message","message":{role, content}}` lines), for the
 /// handoff authority's check of a lost answer (R14). Reads at most the last 1 MiB.
-fn stock_session_tail(file: &str) -> Vec<Value> {
+pub(crate) fn stock_session_tail(file: &str) -> Vec<Value> {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(file) else {
         return Vec::new();
@@ -1848,7 +1848,14 @@ impl Lane {
                 // as `context` in front of its kickoff, and owns it until the bridge says whether the turn started.
                 let mut params = params;
                 let mut carried = None;
-                if method == handoff::GUIDED_GOAL
+                // R16 B5: Another session's mail that wakes the tab (`agent_control.mail` with `triggerTurn`, or as an
+                // aside) is read by the model the same way, so it carries the handoff in front of its content.
+                let mail_turn = method == handoff::MAIL
+                    && params.as_deref().is_some_and(|raw| {
+                        serde_json::from_str::<Value>(raw.get())
+                            .is_ok_and(|v| v["triggerTurn"] == true || v["deliverAs"] == "aside")
+                    });
+                if (method == handoff::GUIDED_GOAL || mail_turn)
                     && !self.handoff.staged().is_empty()
                     && let Some(mut object) =
                         params
@@ -1877,7 +1884,7 @@ impl Lane {
                     if let Some(key) = carried {
                         let _ = inbox.send(Msg::HandoffResolved {
                             key,
-                            ran: answer.is_ok(),
+                            ran: handoff::bridge_ran(&answer),
                         });
                     }
                     let _ = reply.send(answer);
@@ -2233,8 +2240,11 @@ impl Lane {
                         handle.set_account_id(acct.clone());
                     }
                     let native_id = handle.native_id.clone();
-                    self.agent.resume_handle = Some(handle);
+                    self.agent.resume_handle = Some(handle.clone());
                     self.set_tab_session(Some(native_id), false);
+                    // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
+                    // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
+                    self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
                 }
                 let session_scope = self
                     .agent
@@ -3314,8 +3324,11 @@ impl Lane {
         }
         // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
         // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context. R15-4: also while the first input that
-        // carries it is in flight (sent, not yet admitted), when another switch can still be made.
+        // carries it is in flight (sent, not yet admitted), when another switch can still be made. R16 B7: a running
+        // native omp is asked as well, and its answer is merged behind A (`handoff::merge_snapshot`): a slash command's
+        // turn that ran while A stayed staged is part of the conversation too.
         if !self.handoff.pending().is_empty()
+            && (self.wsl_active.is_some() || self.running.is_none())
             && let Ok(request) = serde_json::from_str::<Value>(command.get())
             && request["type"] == "get_messages"
         {
@@ -3930,8 +3943,16 @@ impl Lane {
         }
         match pending.waiter {
             Waiter::Caller(seq, reply) => {
+                // R16 B7: A snapshot while the handoff is pending is A, then the session's own turns.
+                let text =
+                    if pending.command.ty == "get_messages" && !self.handoff.pending().is_empty() {
+                        handoff::merge_snapshot(self.handoff.pending(), &text)
+                            .unwrap_or_else(|| text.into_owned())
+                    } else {
+                        text.into_owned()
+                    };
                 // The answer is an event, in the order omp wrote it among the frames; the request answers behind it.
-                self.answer_event(seq, Some(text.into_owned().into_bytes()));
+                self.answer_event(seq, Some(text.into_bytes()));
                 let _ = reply.send(Ok(()));
             }
             Waiter::Queue {
@@ -5379,5 +5400,96 @@ mod codex_r10_lane_tests {
         };
         lane.session_change_settled(&key, &other);
         assert!(!lane.handoff.held());
+    }
+
+    struct SeededDirectAdapter;
+
+    impl AgentAdapter for SeededDirectAdapter {
+        fn id(&self) -> BackendId {
+            BackendId::DirectApi(crate::agent::types::DirectApiProvider::Anthropic)
+        }
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::direct_api()
+        }
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async move {
+                InstalledBackend::available(
+                    self.id(),
+                    crate::agent::types::DiscoverySource::EnvironmentCredentials,
+                )
+            })
+        }
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            let backend = self.id();
+            let caps = self.capabilities();
+            Box::pin(async move {
+                let (_tx, rx) = tokio::sync::mpsc::channel(8);
+                Ok(
+                    AgentSession::new(spec.session_id, backend, caps, rx).with_resume_handle(
+                        crate::agent::types::ResumeHandle::new(backend, "direct:seeded-1"),
+                    ),
+                )
+            })
+        }
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_r16_a_new_direct_api_journal_reaches_the_pool_before_any_turn() {
+        // R16 B3: A switch into Direct API writes its journal (seeded with the prior conversation) at start. Its resume
+        // handle must reach the pool then, not only at the first turn or at sleep: a quit before any message would
+        // otherwise relaunch the tab on a new, empty journal.
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _frames_tx, mut frames) = Events::capture();
+        let backend = BackendId::DirectApi(crate::agent::types::DirectApiProvider::Anthropic);
+        let mut agent = AgentBackend::new(backend, Some("claude-sonnet-4-6".into()), None, None);
+        agent.start_in_flight = true;
+        let mut lane = bare_lane("tab-r16-seeded", inbox, events, agent);
+        lane.quiet = false;
+        let adapter: Arc<dyn AgentAdapter> = Arc::new(SeededDirectAdapter);
+        let session = adapter
+            .start(SessionSpec::new("tab-r16-seeded", "/repo"))
+            .await
+            .unwrap();
+        let epoch = lane.agent.current_start_epoch();
+        lane.on_agent_started(
+            1,
+            epoch,
+            Ok(StartedAgent {
+                adapter,
+                session,
+                events: None,
+                history: Vec::new(),
+                committed_switch: None,
+            }),
+            None,
+        );
+        let mut handles = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            let (head, _) = frame.parts();
+            let head: Value = serde_json::from_slice(head).unwrap();
+            if head["event"] == "sidecar.resumeHandle" {
+                handles.push(head["data"]["resumeHandle"]["nativeId"].clone());
+            }
+        }
+        assert_eq!(handles, [json!("direct:seeded-1")]);
     }
 }
