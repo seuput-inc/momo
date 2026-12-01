@@ -115,7 +115,14 @@ interface Entry {
 	/** The entry's identity in the listing it was taken from (`FsTreeEntry.id`), where its computer gives one. */
 	id?: string;
 }
-type Editing = { op: "createFile" | "createFolder"; parent: string } | { op: "rename"; path: string };
+/** A name field: a new entry's in `parent`, or the rename of `entry`, held to the identity it was opened with. */
+type Editing = { op: "createFile" | "createFolder"; parent: string } | { op: "rename"; entry: Entry };
+
+/** `editing` still has its row: the renamed entry, or the folder a new entry goes into. */
+function editingListed(editing: Editing, ids: Map<EntryId, string | undefined>): boolean {
+	if (editing.op === "rename") return stillListed(editing.entry, ids);
+	return editing.parent === "" || ids.has(`dir:${editing.parent}`);
+}
 
 /** A git status letter on a tree row: Modified, Added, Deleted, Renamed, Untracked, Conflicted. */
 export type GitMark = "M" | "A" | "D" | "R" | "U" | "C";
@@ -744,10 +751,19 @@ export function FilesPanel() {
 		});
 	}, []);
 
-	/** Drops every picked row, the anchor, the clicked row and the Trash confirm's entries that `gone` names. */
+	/**
+	 * Drops every picked row, the anchor, the clicked row, the Trash confirm's entries, the open row menu and the name
+	 * field whose row `gone` names: none of them may act on another entry made later at its path (the F02 delta review
+	 * 5).
+	 */
 	const dropWhere = useCallback(
 		(gone: (id: EntryId) => boolean) => {
 			keepTrashing(entry => !gone(`${entry.kind}:${entry.path}`));
+			setMenu(current => (current && gone(`${current.entry.kind}:${current.entry.path}`) ? null : current));
+			setEditing(current => {
+				if (current?.op === "rename") return gone(`${current.entry.kind}:${current.entry.path}`) ? null : current;
+				return current?.parent && gone(`dir:${current.parent}`) ? null : current;
+			});
 			setSelection(current => {
 				const picked = new Set([...current.picked].filter(id => !gone(id)));
 				const anchor = current.anchor && picked.has(current.anchor) ? current.anchor : null;
@@ -768,6 +784,14 @@ export function FilesPanel() {
 			setGit(NO_GIT);
 		}
 	}, [runtime, cwd]);
+	/** A failed read shows no rows: nothing taken from the ones shown before may act on what is there now. */
+	const forgetRows = useCallback(() => {
+		listed.current = new Map();
+		dropWhere(() => true);
+		setEditing(null);
+		setTree([]);
+		setTruncated(false);
+	}, [dropWhere]);
 	const load = useCallback(async () => {
 		const version = ++listVersion.current;
 		setLoading(true);
@@ -780,8 +804,7 @@ export function FilesPanel() {
 			if (version !== listVersion.current) return;
 			if (!result.ok) {
 				setError(result);
-				setTree([]);
-				setTruncated(false);
+				forgetRows();
 				return;
 			}
 			// A row that left the folder, or whose path now holds another entry (made since by another window, another
@@ -799,18 +822,19 @@ export function FilesPanel() {
 			// An open Trash confirm holds to the entries it was opened for: one that left or was replaced at its path
 			// leaves it (blocker 1 of the F02 delta review 4).
 			keepTrashing(entry => stillListed(entry, after));
+			setMenu(current => (current && !stillListed(current.entry, after) ? null : current));
+			setEditing(current => (current && !editingListed(current, after) ? null : current));
 			setTree(result.entries);
 			setTruncated(result.truncated);
 			rememberRead(device, treeKey, result.entries, !showIgnored && result.entries.length <= TREE_PERSIST_MAX);
 		} catch (err) {
 			if (version !== listVersion.current) return;
 			setError(err);
-			setTree([]);
-			setTruncated(false);
+			forgetRows();
 		} finally {
 			if (version === listVersion.current) setLoading(false);
 		}
-	}, [tabId, device, treeKey, hideDotfiles, showIgnored, dropWhere, keepTrashing]);
+	}, [tabId, device, treeKey, hideDotfiles, showIgnored, dropWhere, keepTrashing, forgetRows]);
 
 	useEffect(() => {
 		const shown = lastRead<FsTreeEntry[]>(device, treeKey) ?? [];
@@ -821,6 +845,7 @@ export function FilesPanel() {
 		setSelection(NO_SELECTION);
 		setEditing(null);
 		setTrashing(null);
+		setMenu(null);
 		void load();
 		return () => {
 			listVersion.current++;
@@ -1043,9 +1068,16 @@ export function FilesPanel() {
 		reportStayed(failed, t("filesPanel.changeFailed"));
 		await refreshAfterMove();
 	};
-	/** Opens the Trash confirm for `entries`, each held to the identity it is listed with now. */
-	const askTrash = (entries: Entry[]) =>
-		setTrashing(entries.map(entry => ({ ...entry, id: listed.current.get(`${entry.kind}:${entry.path}`) })));
+	/**
+	 * Opens the Trash confirm for `entries`, each held to the identity it is listed with now. One taken with its
+	 * identity (a row's menu) keeps it, and is left out once its path holds another entry.
+	 */
+	const askTrash = (entries: Entry[]) => {
+		const held = entries
+			.filter(entry => !("id" in entry) || stillListed(entry, listed.current))
+			.map(entry => ("id" in entry ? entry : { ...entry, id: listed.current.get(`${entry.kind}:${entry.path}`) }));
+		if (held.length > 0) setTrashing(held);
+	};
 	const pickedEntries = (): Entry[] =>
 		[...selection.picked].map(id => ({ kind: id.startsWith("dir:") ? "dir" : "file", path: entryPath(id) }));
 	const togglePick = (id: EntryId) =>
@@ -1057,7 +1089,7 @@ export function FilesPanel() {
 	};
 	const startRename = (entry: Entry) => {
 		setQuery("");
-		setEditing({ op: "rename", path: entry.path });
+		setEditing({ op: "rename", entry });
 	};
 	/** Folder new entries go into: the selected folder, else the project root. */
 	const createParent = selectedId?.startsWith("dir:") ? selectedId.slice(4) : "";
@@ -1232,7 +1264,7 @@ export function FilesPanel() {
 		const toNode = (entry: FsTreeEntry): TreeNode => {
 			const id = `${entry.kind}:${entry.path}`;
 			const isDir = entry.kind === "dir";
-			const renaming = editing?.op === "rename" && editing.path === entry.path;
+			const renaming = editing?.op === "rename" && editing.entry.path === entry.path;
 			const children = entry.children?.map(toNode) ?? [];
 			if (isDir && editing && editing.op !== "rename" && editing.parent === entry.path)
 				children.unshift(createNode(editing.op, entry.path));
@@ -1276,7 +1308,10 @@ export function FilesPanel() {
 				) : undefined,
 				onClick: renaming ? undefined : () => onNodeClick(id),
 				onMenu: anchor =>
-					setMenu({ anchor, entry: { kind: entry.kind === "dir" ? "dir" : "file", path: entry.path } }),
+					setMenu({
+						anchor,
+						entry: { kind: entry.kind === "dir" ? "dir" : "file", path: entry.path, id: entry.id },
+					}),
 				onDragStart: renaming
 					? undefined
 					: event => {

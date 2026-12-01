@@ -919,3 +919,137 @@ it("closes an open Trash confirm whose entry another app replaced at its path, a
 	await act(async () => {});
 	expect(calls).toEqual([]);
 });
+
+/** A host that answers only Trash, and the writes it was sent with the tab each went to. */
+function trashHost() {
+	const calls: Array<[IpcFsMutation, string | undefined]> = [];
+	const mutate = async (mutation: IpcFsMutation, tabId?: string): Promise<IpcFsMutateResult> => {
+		calls.push([mutation, tabId]);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	return { calls, mutate };
+}
+
+/** Presses the open row menu's Move to Trash, if there is one, and then the confirm's, if one opened. */
+async function trashFromMenu(): Promise<void> {
+	await press(menuItem("Move to Trash"), "click");
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+}
+
+it("closes src/A's open row menu once another window's Undo replaced it, and trashes nothing (delta review 5, blocker 1)", async () => {
+	const host = trashHost();
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, host.mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await press(container.querySelector('[data-tree-id="dir:src/A"]'), "contextmenu");
+	expect(menuItem("Move to Trash")).not.toBeNull();
+	// Window 1's Undo moves src/A back out, then makes a new src/A with its name.
+	listed = [known(dir("src"), "src"), known(dir("A"), "a-1"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: ["src/A"], origin: "other-window" });
+	});
+	await act(async () => {});
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("A"), "a-1"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: [], origin: "other-window" });
+	});
+	await act(async () => {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(menuItem("Move to Trash")).toBeNull();
+	await trashFromMenu();
+	expect(host.calls).toEqual([]);
+});
+
+it("closes a row menu whose entry the next read finds replaced at its path, and trashes nothing (delta review 5, blocker 1)", async () => {
+	const host = trashHost();
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, host.mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await press(container.querySelector('[data-tree-id="dir:src/A"]'), "contextmenu");
+	// No word of it reaches this window; the next read finds another entry at src/A.
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: [], origin: "other-window" });
+	});
+	await act(async () => {});
+	expect(menuItem("Move to Trash")).toBeNull();
+	await trashFromMenu();
+	expect(host.calls).toEqual([]);
+});
+
+it("closes a row menu when the panel switches to another tab's folder, and trashes nothing there (delta review 5, blocker 1)", async () => {
+	const host = trashHost();
+	useTabsStore.setState({
+		tabs: [
+			{ id: "t1", cwd: "/wt-1" },
+			{ id: "t2", cwd: "/wt-2" },
+		] as never,
+	});
+	setFocusedSessionRuntime("t1");
+	try {
+		// Both worktrees hold src/A.
+		const container = await mount(() => [dir("src", [dir("src/A")]), dir("B")], false, host.mutate);
+		await act(async () => {});
+		await clickRow(container, "dir:src", {});
+		await press(container.querySelector('[data-tree-id="dir:src/A"]'), "contextmenu");
+		expect(menuItem("Move to Trash")).not.toBeNull();
+		await act(async () => {
+			setFocusedSessionRuntime("t2");
+			useTabsStore.setState({
+				tabs: [
+					{ id: "t1", cwd: "/wt-1/" },
+					{ id: "t2", cwd: "/wt-2" },
+				] as never,
+			});
+		});
+		await act(async () => {});
+		expect(container.querySelector("[data-files-tree]")?.closest(".omp-explorer")?.textContent).toContain("wt-2");
+		expect(menuItem("Move to Trash")).toBeNull();
+		await trashFromMenu();
+		expect(host.calls).toEqual([]);
+	} finally {
+		setFocusedSessionRuntime(null);
+		useTabsStore.setState({ tabs: [] });
+	}
+});
+
+it("closes a rename field whose row another window took away or replaced at its path (delta review 5, blocker 1)", async () => {
+	vi.stubGlobal("requestAnimationFrame", () => 0);
+	vi.stubGlobal("cancelAnimationFrame", () => {});
+	onTestFinished(() => {
+		vi.unstubAllGlobals();
+	});
+	const host = trashHost();
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, host.mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	const renameSrcA = async () => {
+		await press(container.querySelector('[data-tree-id="dir:src/A"]'), "contextmenu");
+		await press(menuItem("Rename"), "click");
+		expect(container.querySelector("[data-files-name-field]")).not.toBeNull();
+	};
+	// Replaced at its path, read without a word.
+	await renameSrcA();
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("B"), "b")];
+	await press(button(container, "Refresh file tree"), "click");
+	await act(async () => {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(container.querySelector("[data-files-name-field]")).toBeNull();
+	// Taken away by another window's write, which says so.
+	await renameSrcA();
+	listed = [known(dir("src"), "src"), known(dir("A"), "a-2"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: ["src/A"], origin: "other-window" });
+	});
+	await act(async () => {});
+	listed = [known(dir("src", [known(dir("src/A"), "a-3")]), "src"), known(dir("A"), "a-2"), known(dir("B"), "b")];
+	await press(button(container, "Refresh file tree"), "click");
+	await act(async () => {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(container.querySelector("[data-files-name-field]")).toBeNull();
+	expect(host.calls).toEqual([]);
+});
