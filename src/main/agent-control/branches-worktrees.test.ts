@@ -28,7 +28,22 @@ import {
 installBranchesRig();
 
 describe("discardNewWorktree", () => {
-	const guard = () => guardBeforeRemove(null);
+	// Which programs work in a folder is known here and none does: an unknown keeps the worktree (re-review B8).
+	const guard = () => guardBeforeRemove([]);
+
+	it("re-review B8: keeps a worktree when which programs use it cannot be read (Windows), however it is discarded", async () => {
+		const blind = await agentWorktree("blind");
+		const removal = await discardOpenedWorktree(blind, {
+			openFolders: () => [],
+			processes: async () => null,
+			ompsExited: async () => true,
+		});
+		expect(removal).toBeNull();
+		await fs.stat(blind.path);
+		expect(await discardNewWorktree(blind, guardBeforeRemove(null))).toBeNull();
+		await fs.stat(blind.path);
+		expect(gitSync(repo, "branch", "--list", blind.branch)).toContain(blind.branch);
+	});
 
 	it("takes back a worktree and branch nobody used, even when the parent's main is behind the branch's base", async () => {
 		await staleParentMain();

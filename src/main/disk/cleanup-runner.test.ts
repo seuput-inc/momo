@@ -354,6 +354,52 @@ describe("automatic cleanup runner", () => {
 		},
 		SLOW,
 	);
+
+	it(
+		"re-review B9/B10: deletes a finished run's and a released worker's worktree by its maker's token, never one made later at that path",
+		async () => {
+			const onlyMakers = {
+				...defaultAutoCleanupRules(),
+				merged: { enabled: false },
+				unchanged: { enabled: false, afterDays: 1 },
+			};
+			await upgraded(3 * DAY_MS, true, { rules: onlyMakers });
+			const ledger = path.join(w.userData, "disk-care", "provenance.json");
+			const mark = (dir: string, kind: string, owner: string) =>
+				coreGit("disk.provenanceMark", { file: ledger, path: dir, kind, owner }, 1, 30_000);
+			const routine = await w.worktree("routine");
+			const worker = await w.worktree("worker");
+			const reused = await w.worktree("reused");
+			await mark(routine, "automation-run", "schedule-1");
+			await mark(worker, "orchestration-worker", "tab-1");
+			await mark(reused, "automation-run", "schedule-2");
+			await coreHeld(
+				"disk.provenanceRelease",
+				{ file: ledger, kind: "orchestration-worker", owner: "tab-1" },
+				30_000,
+			);
+			// The second run's worktree went; a person made one of their own at the same path.
+			gitSync(w.repo, "worktree", "remove", reused);
+			gitSync(w.repo, "worktree", "add", "-q", "-b", "personal", reused, "main");
+			for (const dir of [routine, worker, reused]) await age(dir, Date.now() - 2 * DAY_MS);
+			const { instance } = runner(
+				[
+					{ path: routine, branch: "omp/agent/routine" },
+					{ path: worker, branch: "omp/agent/worker" },
+					{ path: reused, branch: "personal" },
+				],
+				() => ({}),
+				{ facts: async () => ({ activity: {}, automationRuns: [routine, reused], provenance: ledger }) },
+			);
+			const run = await instance.run("hourly");
+			expect(rowOf(run, routine)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "automation-run" });
+			expect(rowOf(run, worker)).toMatchObject({ ...REMOVED_OR_UNKNOWN, reason: "orchestration-worker" });
+			expect(rowOf(run, reused)?.outcome).not.toBe("removed");
+			expect(await exists(path.join(reused, "package.json"))).toBe(true);
+			expect(gitSync(w.repo, "branch", "--list", "personal")).toContain("personal");
+		},
+		SLOW,
+	);
 });
 
 describe("automatic cleanup schedule", () => {

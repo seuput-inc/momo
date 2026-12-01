@@ -92,6 +92,25 @@ describe("removeWorktree", () => {
 		await removeWorktree({ path: wt.path }, bridge, outside);
 		expect(await pathExists(wt.path)).toBe(false);
 	});
+	it("re-review B1: a forced close never deletes an ignored file no other copy has, nor a checkout on another branch", async () => {
+		await initRepo(outside);
+		await fs.writeFile(path.join(outside, ".gitignore"), ".env.local\n");
+		gitSync(outside, "add", ".gitignore");
+		gitSync(outside, "commit", "-q", "-m", "ignore");
+		const wt = await stockShapedWorktree(outside, root, "forced-local");
+		await fs.writeFile(path.join(wt.path, ".env.local"), "TOKEN=mine\n");
+		await expect(removeWorktree({ path: wt.path, force: true }, bridge, outside)).rejects.toMatchObject({
+			code: "worktree_remove_failed",
+		});
+		expect(await fs.readFile(path.join(wt.path, ".env.local"), "utf8")).toBe("TOKEN=mine\n");
+		const moved = await stockShapedWorktree(outside, root, "switched");
+		await fs.writeFile(path.join(moved.path, "draft.md"), "draft\n");
+		gitSync(moved.path, "switch", "-q", "-c", "elsewhere");
+		await expect(
+			removeWorktree({ path: moved.path, force: true, branch: moved.branch } as never, bridge, outside),
+		).rejects.toMatchObject({ code: "worktree_remove_failed" });
+		expect(await fs.readFile(path.join(moved.path, "draft.md"), "utf8")).toBe("draft\n");
+	});
 	it("refuses an unforced delete of a submodule checkout whose edits the person's ignore setting hides", async () => {
 		const sub = path.join(scratch, "projects", "lib");
 		await initRepo(sub);
@@ -105,6 +124,11 @@ describe("removeWorktree", () => {
 		await expect(removeWorktree({ path: wt.path }, bridge, outside)).rejects.toMatchObject({
 			code: "worktree_dirty",
 			message: expect.stringContaining("submodule"),
+		});
+		expect(await fs.readFile(path.join(wt.path, "lib", "wip.txt"), "utf8")).toBe("submodule work\n");
+		// Re-review B1: forced too.
+		await expect(removeWorktree({ path: wt.path, force: true }, bridge, outside)).rejects.toMatchObject({
+			code: "worktree_remove_failed",
 		});
 		expect(await fs.readFile(path.join(wt.path, "lib", "wip.txt"), "utf8")).toBe("submodule work\n");
 	});

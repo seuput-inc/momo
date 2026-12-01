@@ -142,6 +142,8 @@ function setup(
 		reads?: Record<string, { name: string; mimeType: string; dataBase64: string }>;
 		/** This computer's upload folder (`AgentControlHostDeps.uploads`). */
 		uploads?: AgentControlHostDeps["uploads"];
+		/** Who made a child's worktree (re-review B10). */
+		workerWorktrees?: unknown;
 	} = {},
 ) {
 	const win = window();
@@ -265,6 +267,7 @@ function setup(
 		sendOutboxFile: options.sendOutboxFile,
 		botsFile: options.botsFile,
 		uploads: options.uploads,
+		...(options.workerWorktrees ? { workerWorktrees: options.workerWorktrees } : {}),
 		sessionFatesFile: options.sessionFatesFile,
 		fileEdits: fileEdits.reports,
 		releaseTab: async (target, tabId, unlessDirty, _expectedTurn, stillUnsaved) => {
@@ -609,6 +612,25 @@ describe("AgentControlRuntime", () => {
 			worktree: { path: "/wt/agent-1", branch: "omp/agent/agent-1" },
 		});
 		expect(runtime.parentOf("new00003")).toEqual({ callerTabId: "main0001" });
+	});
+
+	it("re-review B10: writes down the worktree it made for a child as that child's, and the child's release", async () => {
+		const made: Array<[string, string]> = [];
+		const releases: string[] = [];
+		const { runtime, win, activity } = setup({
+			workerWorktrees: {
+				made: async (path: string, owner: string) => {
+					made.push([path, owner]);
+				},
+				released: async (owner: string) => {
+					releases.push(owner);
+				},
+			},
+		});
+		await runtime.run(win, "main0001", T.open, { worktree: true });
+		expect(made).toEqual([["/wt/agent-1", "new00003"]]);
+		for (const observer of activity) observer({ type: "released", tabId: "new00003" });
+		await expect.poll(() => releases, { timeout: 5_000 }).toEqual(["new00003"]);
 	});
 
 	it("records the caller as the opener of a session the tool opens, and hands the spawn its task", async () => {

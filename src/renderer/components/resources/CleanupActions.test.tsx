@@ -35,9 +35,18 @@ const ENV_WORK = {
 		modifiedMs: 1,
 	})),
 	ignoredComplete: true,
-	commits: ["c1", "c2"],
+	commits: ["c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "c2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
 	submodules: false,
 	locked: false,
+};
+/** Who the core read the env-only workspace as: the second confirm carries it back (re-review B4). */
+const ENV_IDENTITY = {
+	path: "/Users/me/.omp/wt/momo-env-only",
+	primary: "/Users/me/src/momo",
+	admin: "/Users/me/src/momo/.git/worktrees/momo-env-only",
+	head: "c2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	branch: "spike/env",
+	tip: "c2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 };
 const act$ = vi.fn(async (action: ResourcesAction) => {
 	if (action.kind !== "remove") return { kind: "failed", message: "test" };
@@ -48,6 +57,7 @@ const act$ = vi.fn(async (action: ResourcesAction) => {
 			blockers: ["ignored-files"],
 			needsApproval: ["ignored-files"],
 			work: ENV_WORK,
+			identity: ENV_IDENTITY,
 			branchKept: true,
 		};
 	return { kind: "removed", path: action.path, branch: "fix/flaky-sidebar", branchDeleted: true };
@@ -150,16 +160,23 @@ describe("Clean up (Storage tab)", () => {
 		expect(act$.mock.calls[0]?.[0]).toMatchObject({ kind: "remove", path: "/Users/me/.omp/wt/momo-env-only" });
 		expect(act$.mock.calls[0]?.[0]).not.toHaveProperty("approvedWork");
 		const text = one("[data-resources-force-confirm]")?.textContent ?? "";
-		// Every file counted, names up to eight, and commits the kept branch holds are not called lost.
-		expect(text).toContain("9 files git ignores that have no other copy: .env");
-		expect(text).toContain("and 1 more");
+		// Every file counted, and commits the kept branch holds are not called lost.
+		expect(text).toContain("9 files git ignores that have no other copy");
 		expect(text).toContain("2 commits on no remote: the branch spike/env stays and keeps them");
+		// Re-review B7: every name and every commit Delete anyway covers is there to read, none cut off.
+		const listed = all("[data-resources-force-confirm] [data-resources-approved-item]").map(item =>
+			item.textContent?.trim(),
+		);
+		for (const file of ENV_WORK.ignored) expect(listed).toContain(file.path);
+		for (const commit of ENV_WORK.commits) expect(listed.some(item => item && commit.startsWith(item))).toBe(true);
+		expect(text).not.toContain("more");
 		await click(buttonNamed("Delete anyway"));
 		expect(act$.mock.calls[1]?.[0]).toMatchObject({
 			kind: "remove",
 			path: "/Users/me/.omp/wt/momo-env-only",
 			approved: ["ignored-files"],
 			approvedWork: ENV_WORK,
+			approvedIdentity: ENV_IDENTITY,
 		});
 	});
 });

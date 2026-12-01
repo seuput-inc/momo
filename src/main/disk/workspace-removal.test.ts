@@ -8,7 +8,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { CleanupBlocker, ResourcesActionResult } from "../../shared/ipc-types";
+import type { CleanupBlocker, ResourcesAction, ResourcesActionResult } from "../../shared/ipc-types";
 import { gitSync } from "../local/git/test-repos";
 import { type CleanupFacts, ResourceUsageService } from "../resource-usage";
 import { diskCareWorld, exists, SLOW, write } from "./disk-care-fixture";
@@ -70,12 +70,15 @@ async function deleteByHand(
 	const first = await service([one]).act({ kind: "remove", path: one.path });
 	if (first.kind !== "kept" || !first.work) return first;
 	await edit?.();
+	// The second confirm carries who the first one read (re-review B4).
+	const approvedIdentity = (first as { identity?: unknown }).identity;
 	return service([one]).act({
 		kind: "remove",
 		path: one.path,
 		approved: first.needsApproval ?? [],
 		approvedWork: first.work,
-	});
+		...(approvedIdentity ? { approvedIdentity } : {}),
+	} as ResourcesAction);
 }
 
 const branches = () => gitSync(w.repo, "branch", "--list", "--format=%(refname:short)").split("\n");
@@ -240,6 +243,43 @@ describe("Delete workspace by hand", () => {
 			});
 			kept(refused, "archive-hook");
 			expect(await exists(hooked.path)).toBe(true);
+		},
+		SLOW,
+	);
+
+	it(
+		"re-review B4: keeps a workspace whose branch switched while Delete anyway was open",
+		async () => {
+			const one = await worktree("before");
+			await write(one.path, "notes.md", "unique draft");
+			const result = await deleteByHand(one, async () => {
+				gitSync(one.path, "switch", "-q", "-c", "after");
+			});
+			expect(result.kind, JSON.stringify(result)).toBe("kept");
+			expect(await fs.readFile(path.join(one.path, "notes.md"), "utf8")).toBe("unique draft");
+		},
+		SLOW,
+	);
+
+	it(
+		"re-review B8: deletes while the session list cannot be read only after a confirm that names it",
+		async () => {
+			const one = await worktree("unavailable");
+			const blind = { sessionsKnown: false } as Partial<CleanupFacts>;
+			const first = await service([one], blind).act({ kind: "remove", path: one.path });
+			expect(first.kind, JSON.stringify(first)).toBe("kept");
+			if (first.kind === "kept") expect(first.needsApproval).toContain("sessions-unknown");
+			expect(await exists(one.path)).toBe(true);
+			if (first.kind !== "kept" || !first.work) return;
+			const second = await service([one], blind).act({
+				kind: "remove",
+				path: one.path,
+				approved: first.needsApproval ?? [],
+				approvedWork: first.work,
+				approvedIdentity: (first as { identity?: unknown }).identity,
+			} as ResourcesAction);
+			expect(second.kind, JSON.stringify(second)).toBe("removed");
+			expect(await exists(one.path)).toBe(false);
 		},
 		SLOW,
 	);

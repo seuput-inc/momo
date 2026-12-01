@@ -87,18 +87,30 @@ describe("snapshotSessionWorktree", () => {
 });
 
 describe("removeSessionWorktree", () => {
-	it("removes the checkout with its ignored files and deletes an unmoved branch", async () => {
+	it("removes a clean checkout and deletes its unmoved branch", async () => {
 		const wt = await stockShapedWorktree(repo, root, "bye");
-		await fs.writeFile(path.join(wt.path, ".env"), "SECRET=1\n");
-		await removeSessionWorktree(wt, false);
+		const decided = await snapshotSessionWorktree(wt, "remove");
+		await removeSessionWorktree(wt, false, { expect: decided.expect });
 		expect(await exists(wt.path)).toBe(false);
 		expect(git(repo, "branch", "--list", wt.branch)).toBe("");
 		expect(git(repo, "worktree", "list")).not.toContain(wt.path);
 	});
 
+	it("re-review B1: keeps a checkout holding an ignored file no other copy has, and its branch", async () => {
+		const wt = await stockShapedWorktree(repo, root, "secret");
+		await fs.writeFile(path.join(wt.path, ".env"), "SECRET=1\n");
+		const decided = await snapshotSessionWorktree(wt, "remove");
+		await expect(removeSessionWorktree(wt, false, { expect: decided.expect })).rejects.toMatchObject({
+			code: "worktree_remove_failed",
+		});
+		expect(await fs.readFile(path.join(wt.path, ".env"), "utf8")).toBe("SECRET=1\n");
+		expect(git(repo, "branch", "--list", wt.branch)).toContain(wt.branch);
+	});
+
 	it("keeps a moved branch", async () => {
 		const wt = await stockShapedWorktree(repo, root, "kept-branch");
-		await removeSessionWorktree(wt, true);
+		const decided = await snapshotSessionWorktree(wt, "remove");
+		await removeSessionWorktree(wt, true, { expect: decided.expect });
 		expect(await exists(wt.path)).toBe(false);
 		expect(git(repo, "branch", "--list", wt.branch)).toContain(wt.branch);
 	});
