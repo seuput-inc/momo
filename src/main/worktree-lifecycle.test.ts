@@ -316,7 +316,7 @@ describe("WorktreeLifecycle", () => {
 		await fs.writeFile(path.join(wt.path, "work.txt"), "unsaved");
 		lifecycle.released("tab", Promise.resolve());
 		await expect
-			.poll(() => ui.prompts())
+			.poll(() => ui.prompts(), ASKED)
 			.toEqual([
 				expect.objectContaining({
 					kind: "exit",
