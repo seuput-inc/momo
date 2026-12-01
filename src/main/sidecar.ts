@@ -867,6 +867,8 @@ export class SidecarManager extends EventEmitter {
 	#heldConversation = false;
 	/** R11 P1-1: Bumped only by a genuinely newer account/backend switch (or account invalidation), never by a normal spawn. */
 	#switchEpoch = 0;
+	/** R15-11: The read of the conversation of a tab whose account went away, made before its omp stopped. */
+	#invalidationRead: Promise<void> | undefined;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
@@ -1096,7 +1098,12 @@ export class SidecarManager extends EventEmitter {
 		// - starting / restarting: wait until it is ready, then read it;
 		// - error / exited: it cannot be read (Core wakes only an asleep lane), so a tab that holds a conversation
 		//   refuses the switch; one that never had any (e.g. its first launch failed) switches with no history;
-		// - waiting (needs an account): nothing ran, no history.
+		// - waiting (needs an account): the conversation read when its account was disabled or removed
+		//   (`invalidateAccount`), else none (nothing ran).
+		if (this.#status === "waiting") {
+			await this.#invalidationRead;
+			return { ok: true, history: this.#options.initialHistory ?? [] };
+		}
 		const unread = "Could not read the tab's conversation before switching; restart the tab and try again";
 		if (this.#status === "asleep") {
 			const woke = await this.wake();
@@ -1119,7 +1126,13 @@ export class SidecarManager extends EventEmitter {
 		if (this.#status !== "ready" || !this.#rpcClient) {
 			return { ok: true, history: [] };
 		}
-		const client = this.#rpcClient;
+		return this.#readHistory(this.#rpcClient, timeoutMs);
+	}
+
+	async #readHistory(
+		client: RpcClient,
+		timeoutMs: number,
+	): Promise<{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }> {
 		const TIMEOUT = Symbol("snapshot_timeout");
 		try {
 			const response = await Promise.race([
@@ -1239,7 +1252,11 @@ export class SidecarManager extends EventEmitter {
 	 */
 	invalidateAccount(accountId: string): boolean {
 		if (this.#disposed || this.#accountId !== accountId) return false;
+		// R15-11: The person picks another account next, of any backend: read the conversation before the omp stops,
+		// so that account continues it (staged as the next open's `initialHistory`).
+		const reader = this.#status === "ready" && this.#opened ? this.#rpcClient : null;
 		this.#switchEpoch += 1;
+		const epoch = this.#switchEpoch;
 		this.#accountId = undefined;
 		this.#subProvider = null;
 		this.#accountEnv = undefined;
@@ -1251,7 +1268,14 @@ export class SidecarManager extends EventEmitter {
 			accountEnv: undefined,
 			deferUntilAccount: true,
 		};
-		if (this.#opened) {
+		if (reader) {
+			this.#invalidationRead = this.#readHistory(reader, 5000).then(read => {
+				// A newer switch replaced the lane meanwhile: it stopped the omp itself.
+				if (this.#switchEpoch !== epoch) return;
+				if (read.ok && read.history.length > 0) this.setPendingInitialHistory(read.history);
+				if (this.#opened) this.kill();
+			});
+		} else if (this.#opened) {
 			this.kill();
 		}
 		this.#setStatus("waiting", { message: "needs_account" });

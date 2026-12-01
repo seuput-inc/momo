@@ -58,14 +58,15 @@ type HistoryRead = { ok: true; history: Array<{ role: string; content: string }>
 
 /**
  * R14: The one history read every switch path uses (direct `tab:set-backend`, account selection, auto-fallback):
- * every tab state but `waiting` (needs an account: nothing ran) goes through `snapshotHistoryForSwitch`, which reads
- * it or refuses the switch (asleep: woken; starting: awaited; error/exited with a conversation: refused).
+ * every tab state goes through `snapshotHistoryForSwitch`, which reads it or refuses the switch (asleep: woken;
+ * starting: awaited; error/exited with a conversation: refused; waiting: what was read when its account went away,
+ * R15-11).
  */
 export async function readHistoryForSwitch(sidecar: {
 	status: string;
 	snapshotHistoryForSwitch?: () => Promise<HistoryRead>;
 }): Promise<HistoryRead> {
-	if (sidecar.status === "waiting" || typeof sidecar.snapshotHistoryForSwitch !== "function") {
+	if (typeof sidecar.snapshotHistoryForSwitch !== "function") {
 		return { ok: true, history: [] };
 	}
 	return sidecar.snapshotHistoryForSwitch();
@@ -320,7 +321,6 @@ async function applyTabAccountSelectionInner(
 	const maybeSnapshotHistory = async (): Promise<
 		{ ok: true; history: Array<{ role: string; content: string }> } | { ok: false; error: string }
 	> => {
-		if (wasNeedsAccount) return { ok: true, history: [] };
 		const snap = await readHistoryForSwitch(sidecar);
 		if (!isCurrentEpoch()) return { ok: false, error: "Tab selection superseded" };
 		return snap;

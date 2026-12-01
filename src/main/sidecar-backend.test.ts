@@ -1110,6 +1110,75 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("R15-11: a tab whose account was removed keeps its conversation into the next account's backend", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+			accountId: "acc_codex",
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: startSeq,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+
+		// Settings › Accounts: the tab's account is removed; the tab waits for another one.
+		expect(sidecar.invalidateAccount("acc_codex")).toBe(true);
+		expect(sidecar.status).toBe("waiting");
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.command")).toBe(true));
+		const get = coreState.calls.find(c => c.method === "sidecar.command");
+		expect((get?.params.command as { type?: string } | undefined)?.type).toBe("get_messages");
+		const messages = [
+			{ role: "user", content: "Remember codename ORION" },
+			{ role: "assistant", content: "Stored ORION." },
+		];
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, seq: get?.params.seq },
+			new Uint8Array(
+				Buffer.from(
+					JSON.stringify({ type: "response", command: "get_messages", success: true, data: { messages } }),
+				),
+			),
+		);
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.kill")).toBe(true));
+
+		// The person picks an account of another backend.
+		const { applyTabAccountSelection } = await import("./tab-account-selection");
+		const pool = {
+			sidecarForTab: () => sidecar as never,
+			setTabBackend: () => true,
+			tabInventory: () => [],
+			resumeFacts: () => [],
+			recordTabSelection: () => true,
+		};
+		const opensBefore = coreState.calls.filter(c => c.method === "sidecar.open").length;
+		const selected = applyTabAccountSelection(
+			{ win: { id: 1 } as never },
+			{ tabId: tab, accountId: "acc_claude", modelId: "claude-sonnet", backend: DIRECT_ANTHROPIC },
+			{ sidecarPool: pool as never },
+		);
+		await vi.waitFor(() =>
+			expect(coreState.calls.filter(c => c.method === "sidecar.open").length).toBe(opensBefore + 1),
+		);
+		const open = coreState.calls.filter(c => c.method === "sidecar.open").at(-1);
+		expect(open?.params.initialHistory).toEqual(messages);
+		const tab2 = String(open?.params.tab);
+		const seq2 = Number(coreState.calls.filter(c => c.method === "sidecar.start").at(-1)?.params.seq);
+		coreState.mockCore.emit("sidecar.status", { tab: tab2, cmd: seq2, payload: { status: "ready", cwd: "/repo" } });
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
 	it("R13-6: an error tab that never held a conversation (first launch failed) may switch", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),
