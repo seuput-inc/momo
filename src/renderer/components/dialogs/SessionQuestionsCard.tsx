@@ -20,9 +20,9 @@ export type SessionInlineQuestionRow = Extract<QuestionRow, { source: "item" | "
 
 import { useInlineQuestionsUi } from "../../stores/inline-questions";
 import { Button, InlineNotice } from "../common";
-import { useAskDock } from "./ask-dock";
 import { useChildAsking } from "./ChildAsks";
 import { isDialogRequest } from "./ExtensionDialog";
+import { useAskDock } from "./prompt/ask-dock";
 
 function setTabLoadFailed(tabId: string, failed: boolean): void {
 	useInlineQuestionsUi.setState(s =>

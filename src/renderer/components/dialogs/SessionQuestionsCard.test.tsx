@@ -17,8 +17,8 @@ import { useUiStore } from "../../stores/ui";
 import { useItemsUi } from "../bots/items/item-store";
 import { QuestionInbox } from "../bots/QuestionInbox";
 import { InboxCount } from "../layout/sidebar/InboxCount";
-import { AskDockSlot } from "./ask-dock";
 import { ChildAsks } from "./ChildAsks";
+import { AskDockSlot } from "./prompt/ask-dock";
 import { SessionQuestionsCard } from "./SessionQuestionsCard";
 
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, HTMLButtonElement, Node } =

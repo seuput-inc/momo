@@ -29,7 +29,7 @@ import {
 	useItemsUi,
 } from "../bots/items/item-store";
 import { Badge, Button, IconButton, InlineNotice, StatusDot, Tabs } from "../common";
-import { PromptCard } from "./PromptCard";
+import { PromptCard } from "./prompt/PromptCard";
 import type { SessionInlineQuestionRow } from "./SessionQuestionsCard";
 
 type ItemRow = Extract<SessionInlineQuestionRow, { source: "item" }>;
