@@ -33,12 +33,14 @@ describe("preview profiles contract", () => {
 			action: "create",
 			name: "Work",
 		});
-		expect(parsePreviewProfilesRequest({ action: "addExtension", profile: ID, token: TOKEN, consent: true })).toEqual({
-			action: "addExtension",
-			profile: ID,
-			token: TOKEN,
-			consent: true,
-		});
+		expect(parsePreviewProfilesRequest({ action: "addExtension", profile: ID, token: TOKEN, consent: true })).toEqual(
+			{
+				action: "addExtension",
+				profile: ID,
+				token: TOKEN,
+				consent: true,
+			},
+		);
 		for (const bad of [
 			null,
 			"list",

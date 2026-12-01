@@ -701,7 +701,10 @@ export function PreviewPanel() {
 								tooltip: tab.profile
 									? `${t("panel.preview.profiles.badge", { name: tab.profile })} · ${tab.url || title}`
 									: tab.url || title,
-								attrs: { "data-preview-tab": tab.id, ...(tab.profile ? { "data-preview-tab-profile": tab.profile } : {}) },
+								attrs: {
+									"data-preview-tab": tab.id,
+									...(tab.profile ? { "data-preview-tab-profile": tab.profile } : {}),
+								},
 								className: "max-w-48 min-w-24",
 								onClose: () => command({ action: "closeTab", id: tab.id }),
 								closeLabel: t("panel.preview.closeTab", { title }),

@@ -11,7 +11,8 @@ import type { PreviewExtensionReview, PreviewProfile, PreviewProfilesRequest } f
 import { I18nProvider } from "../../lib/i18n";
 import PreviewProfilesDialog from "./PreviewProfilesDialog";
 
-const { document, window, Event, HTMLElement, HTMLInputElement, Element, Node } = parseHTML("<html><body></body></html>");
+const { document, window, Event, HTMLElement, HTMLInputElement, Element, Node } =
+	parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
 Object.assign(globals, {
 	document,

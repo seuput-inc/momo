@@ -5691,7 +5691,8 @@ export const ko: Record<string, string> = {
 	"panel.preview.devtools": "개발자 도구",
 	"panel.preview.profiles.menu": "프로필…",
 	"panel.preview.profiles.title": "미리보기 프로필",
-	"panel.preview.profiles.intro": "새 탭은 임시예요. 창을 닫으면 아무것도 남지 않아요. 영속 프로필은 로그인과 확장을 이 컴퓨터에 남기고, 다른 프로필과 서로 섞이지 않아요.",
+	"panel.preview.profiles.intro":
+		"새 탭은 임시예요. 창을 닫으면 아무것도 남지 않아요. 영속 프로필은 로그인과 확장을 이 컴퓨터에 남기고, 다른 프로필과 서로 섞이지 않아요.",
 	"panel.preview.profiles.temporary": "임시 (기본)",
 	"panel.preview.profiles.temporaryDesc": "로그인, 쿠키, 확장을 남기지 않아요.",
 	"panel.preview.profiles.persistent": "영속",
@@ -5702,7 +5703,8 @@ export const ko: Record<string, string> = {
 	"panel.preview.profiles.openTab": "탭 열기",
 	"panel.preview.profiles.delete": "삭제",
 	"panel.preview.profiles.deleteTitle": "“{name}”을 삭제할까요?",
-	"panel.preview.profiles.deleteMessage": "이 프로필의 탭이 닫히고, 이 컴퓨터에 남긴 로그인, 사이트 데이터, 확장이 모두 완전히 삭제돼요.",
+	"panel.preview.profiles.deleteMessage":
+		"이 프로필의 탭이 닫히고, 이 컴퓨터에 남긴 로그인, 사이트 데이터, 확장이 모두 완전히 삭제돼요.",
 	"panel.preview.profiles.deleting": "일부 파일을 아직 지우는 중이에요.",
 	"panel.preview.profiles.extensions": "확장",
 	"panel.preview.profiles.noExtensions": "확장이 없어요. 확장은 이 프로필에서만 실행돼요.",

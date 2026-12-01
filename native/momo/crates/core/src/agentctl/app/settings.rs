@@ -493,7 +493,8 @@ pub static ROW_NOT_WRITTEN: &[(&str, Decision)] = &[
         Decision::Never(
             "a pet on the person's screen, and the picture it shows; the person's own choice",
         ),
-    ),    (
+    ),
+    (
         "previewHomePage",
         Decision::Never(
             "the Preview's home page and search engine are the person's own browsing choices; the agent opens pages with its own browser tool",

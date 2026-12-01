@@ -63,7 +63,10 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 	const create = (event: FormEvent) => {
 		event.preventDefault();
 		if (!valid) return;
-		void run(() => window.omp.preview.profiles({ action: "create", name: valid }), () => setName(""));
+		void run(
+			() => window.omp.preview.profiles({ action: "create", name: valid }),
+			() => setName(""),
+		);
 	};
 	const pickExtension = (profile: string) =>
 		void run(
@@ -85,7 +88,11 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 						token: current.token,
 						consent: current.dangerous.length > 0 && consent,
 					})
-				: window.omp.preview.profiles({ action: "discardExtension", profile: current.profile, token: current.token }),
+				: window.omp.preview.profiles({
+						action: "discardExtension",
+						profile: current.profile,
+						token: current.token,
+					}),
 		);
 	};
 	const reviewedProfile = profiles?.find(profile => profile.id === review?.profile)?.name ?? "";
@@ -101,8 +108,12 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 				<div className="flex flex-col gap-3" data-preview-profiles>
 					<div className="flex min-w-0 items-center gap-2 rounded-(--sc-radius-md) border border-(--sc-divider) p-2">
 						<div className="min-w-0 flex-1">
-							<div className="text-sc-sm font-medium text-(--sc-text)">{t("panel.preview.profiles.temporary")}</div>
-							<div className="text-sc-xs text-(--sc-text-muted)">{t("panel.preview.profiles.temporaryDesc")}</div>
+							<div className="text-sc-sm font-medium text-(--sc-text)">
+								{t("panel.preview.profiles.temporary")}
+							</div>
+							<div className="text-sc-xs text-(--sc-text-muted)">
+								{t("panel.preview.profiles.temporaryDesc")}
+							</div>
 						</div>
 						{onOpenTab && (
 							<Button onClick={() => onOpenTab(null)} size="sm" variant="secondary">
@@ -149,18 +160,26 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 										</Button>
 									</div>
 									{profile.deleting && (
-										<div className="text-sc-xs text-(--sc-warning)">{t("panel.preview.profiles.deleting")}</div>
+										<div className="text-sc-xs text-(--sc-warning)">
+											{t("panel.preview.profiles.deleting")}
+										</div>
 									)}
 									<div className="flex flex-col gap-1 ps-6">
 										<div className="text-sc-xs font-medium text-(--sc-text-secondary)">
 											{t("panel.preview.profiles.extensions")}
 										</div>
 										{profile.extensions.length === 0 ? (
-											<div className="text-sc-xs text-(--sc-text-muted)">{t("panel.preview.profiles.noExtensions")}</div>
+											<div className="text-sc-xs text-(--sc-text-muted)">
+												{t("panel.preview.profiles.noExtensions")}
+											</div>
 										) : (
 											<ul className="flex flex-col gap-1">
 												{profile.extensions.map(extension => (
-													<li className="flex min-w-0 items-center gap-2" data-preview-extension={extension.key} key={extension.key}>
+													<li
+														className="flex min-w-0 items-center gap-2"
+														data-preview-extension={extension.key}
+														key={extension.key}
+													>
 														<Puzzle aria-hidden className="size-3.5 shrink-0 text-(--sc-text-muted)" />
 														<span className="min-w-0 flex-1 truncate text-sc-xs text-(--sc-text)">
 															{extension.name} {extension.version}
@@ -255,7 +274,10 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 				onClose={() => closeReview(false)}
 				open={open && review !== null}
 				size="sm"
-				title={t("panel.preview.profiles.reviewTitle", { name: review?.name ?? "", version: review?.version ?? "" })}
+				title={t("panel.preview.profiles.reviewTitle", {
+					name: review?.name ?? "",
+					version: review?.version ?? "",
+				})}
 			>
 				<div className="flex flex-col gap-2 text-sc-sm text-(--sc-text-secondary)" data-preview-extension-review>
 					<div>{t("panel.preview.profiles.reviewProfile", { profile: reviewedProfile })}</div>
@@ -277,7 +299,11 @@ export default function PreviewProfilesDialog({ open, onClose, onOpenTab }: Prev
 								{t("panel.preview.profiles.dangerous", { list: review.dangerous.join(", ") })}
 							</div>
 							<label className="flex items-center gap-2" htmlFor={consentId}>
-								<Checkbox checked={consent} id={consentId} onChange={event => setConsent(event.target.checked)} />
+								<Checkbox
+									checked={consent}
+									id={consentId}
+									onChange={event => setConsent(event.target.checked)}
+								/>
 								{t("panel.preview.profiles.consent")}
 							</label>
 						</>

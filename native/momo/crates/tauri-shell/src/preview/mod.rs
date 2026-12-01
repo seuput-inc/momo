@@ -264,6 +264,9 @@ enum Message {
     },
     /// A `previewProfile.*` call: on this queue, so no page of a profile is made while it is deleted.
     Profile(host::Call),
+    /// A persistent profile's page closed: its browser ends when no page of it is left (checked on this queue, so a
+    /// page being made for it is never cut off).
+    ProfileIdle(String),
 }
 struct Queued {
     call: host::Call,
@@ -498,6 +501,10 @@ async fn serve(
                 profiles::handle(&pages, call).await;
                 continue;
             }
+            Message::ProfileIdle(partition) => {
+                profiles::end_if_idle(&pages, &partition).await;
+                continue;
+            }
             Message::CloseParent { win, done } => {
                 let children = runtime().registry.lock().expect("registry").children(win);
                 let order = teardown_order(&pages, children);
@@ -638,7 +645,7 @@ async fn serve(
                 call.err("gone", "Preview service is stopping");
                 continue;
             }
-            Message::Native(_) => continue,
+            Message::Native(_) | Message::ProfileIdle(_) => continue,
         };
         host::forget_cancel(call.id());
         if matches!(call.method.as_str(), "view.create" | "win.create")
@@ -1791,6 +1798,13 @@ async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
             .retain(|_, route| route.wc != wc);
         pages.entries.lock().expect("Preview pages").remove(&wc);
         crate::close_record(wc);
+        // A persistent profile's browser runs only while a page of it is open.
+        if shell_preview::profiles::profile_of(&entry.partition).is_some() {
+            let _ = runtime()
+                .preview
+                .send
+                .send(Message::ProfileIdle(entry.partition.clone()));
+        }
         Ok(())
     };
     cleanup::settle(native_cleanup, page_cleanup)

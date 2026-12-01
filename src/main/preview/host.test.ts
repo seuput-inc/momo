@@ -8,12 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_TAB_LIMIT, type PreviewRequest, VISUAL_SCHEME } from "../../shared/preview";
 import type { PreviewProfile } from "../../shared/preview-profiles";
 import type { PreviewProfileHost } from "../shell-host/shell-calls";
-import {
-	type PreviewHostHandlers,
-	type PreviewRelayTunnel,
-	previewProfileRefusal,
-	registerPreviewHost,
-} from "./host";
+import { type PreviewHostHandlers, type PreviewRelayTunnel, previewProfileRefusal, registerPreviewHost } from "./host";
 import { AwakeClock, PreviewMemorySaver, setPreviewMemorySaver } from "./memory-saver";
 import { type CapturedImage, PREVIEW_CHECK_BEHIND_MS } from "./preview-check";
 import { parseVisualUrl } from "./visual-navigation";

@@ -2639,7 +2639,8 @@ export const en: Record<string, string> = {
 	"settings.gui.previewSearchTemplate": "Custom search address",
 	"settings.gui.previewSearchTemplateInvalid": "Use an http or https address with one %s where the words go.",
 	"settings.gui.previewProfiles": "Preview profiles",
-	"settings.gui.previewProfilesDesc": "Tabs are temporary by default. Persistent profiles keep sign-ins and extensions, each apart from the others.",
+	"settings.gui.previewProfilesDesc":
+		"Tabs are temporary by default. Persistent profiles keep sign-ins and extensions, each apart from the others.",
 	"settings.gui.previewProfilesManage": "Manage…",
 	"settings.gui.panelSide": "Side panel position",
 	"settings.gui.panelSideDesc": "The session list stays on the left.",
@@ -5706,7 +5707,8 @@ export const en: Record<string, string> = {
 	"panel.preview.devtools": "Developer tools",
 	"panel.preview.profiles.menu": "Profiles…",
 	"panel.preview.profiles.title": "Preview profiles",
-	"panel.preview.profiles.intro": "A new tab is temporary: it keeps nothing once its window closes. A persistent profile keeps its sign-ins and extensions on this computer, apart from every other profile.",
+	"panel.preview.profiles.intro":
+		"A new tab is temporary: it keeps nothing once its window closes. A persistent profile keeps its sign-ins and extensions on this computer, apart from every other profile.",
 	"panel.preview.profiles.temporary": "Temporary (default)",
 	"panel.preview.profiles.temporaryDesc": "Keeps no sign-in, cookie or extension.",
 	"panel.preview.profiles.persistent": "Persistent",
@@ -5717,7 +5719,8 @@ export const en: Record<string, string> = {
 	"panel.preview.profiles.openTab": "Open a tab",
 	"panel.preview.profiles.delete": "Delete",
 	"panel.preview.profiles.deleteTitle": "Delete “{name}”?",
-	"panel.preview.profiles.deleteMessage": "Its tabs close, and everything it kept on this computer (sign-ins, site data, extensions) is deleted for good.",
+	"panel.preview.profiles.deleteMessage":
+		"Its tabs close, and everything it kept on this computer (sign-ins, site data, extensions) is deleted for good.",
 	"panel.preview.profiles.deleting": "Some of its files are still being removed.",
 	"panel.preview.profiles.extensions": "Extensions",
 	"panel.preview.profiles.noExtensions": "No extensions. They run only in this profile.",

@@ -35,10 +35,10 @@ import {
 	VISUAL_SCHEME,
 } from "../../shared/preview";
 import {
-	parsePreviewProfilesRequest,
 	type PreviewProfile,
 	type PreviewProfileRef,
 	type PreviewProfilesResults,
+	parsePreviewProfilesRequest,
 	previewProfilePartition,
 } from "../../shared/preview-profiles";
 import { core } from "../core/process";
@@ -888,7 +888,8 @@ export function registerPreviewHost(
 		profile: PreviewProfileRef | null = null,
 	): PreviewPage => {
 		// A persistent profile is for this computer's own window and web pages only (never a visual).
-		if (profile && (!win || kind !== "web")) throw new Error("A persistent profile's page is a web page of an app window");
+		if (profile && (!win || kind !== "web"))
+			throw new Error("A persistent profile's page is a web page of an app window");
 		const pageSession = profile ? profileSession(profile.id) : sessions[kind];
 		const webPreferences = {
 			session: pageSession,
@@ -1381,7 +1382,8 @@ export function registerPreviewHost(
 				const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
 				const folder = picked.canceled ? undefined : picked.filePaths[0];
 				if (!folder) return null;
-				return (await shell.stageExtension(request.profile, folder)).review satisfies PreviewProfilesResults["pickExtension"];
+				return (await shell.stageExtension(request.profile, folder))
+					.review satisfies PreviewProfilesResults["pickExtension"];
 			}
 			case "addExtension":
 				await shell.commitExtension(request.profile, request.token, request.consent);

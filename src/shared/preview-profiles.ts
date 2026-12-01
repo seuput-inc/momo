@@ -94,7 +94,6 @@ export function previewProfilePartition(id: string): string {
 export function previewProfileName(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const name = value.trim();
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: a control character is exactly what is refused.
 	if (!name || [...name].length > PREVIEW_PROFILE_NAME_MAX || /[\u0000-\u001f\u007f-\u009f]/.test(name)) return null;
 	return name;
 }
@@ -125,11 +124,15 @@ export function parsePreviewProfilesRequest(raw: unknown): PreviewProfilesReques
 				? { action: "addExtension", profile: request.profile, token: request.token, consent: request.consent }
 				: null;
 		case "discardExtension":
-			return keys === "action,profile,token" && isPreviewProfileKey(request.profile) && isPreviewProfileKey(request.token)
+			return keys === "action,profile,token" &&
+				isPreviewProfileKey(request.profile) &&
+				isPreviewProfileKey(request.token)
 				? { action: "discardExtension", profile: request.profile, token: request.token }
 				: null;
 		case "revokeExtension":
-			return keys === "action,key,profile" && isPreviewProfileKey(request.profile) && isPreviewProfileKey(request.key)
+			return keys === "action,key,profile" &&
+				isPreviewProfileKey(request.profile) &&
+				isPreviewProfileKey(request.key)
 				? { action: "revokeExtension", profile: request.profile, key: request.key }
 				: null;
 		default:

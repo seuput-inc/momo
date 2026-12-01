@@ -160,6 +160,34 @@ async fn end(id: &str) -> Result<(), String> {
     status.map(|_| ()).map_err(|error| error.to_string())
 }
 
+/// Whether any open page (by its partition), DevTools views included, is one of `partition`'s.
+fn still_open<'a>(open: impl IntoIterator<Item = &'a str>, partition: &str) -> bool {
+    open.into_iter().any(|owner| owner == partition)
+}
+
+/// Ends profile `partition`'s browser when no page of it is left (its last one just closed). Runs on the Preview
+/// queue, so no page of it is being made meanwhile.
+pub(super) async fn end_if_idle(pages: &Arc<Pages>, partition: &str) {
+    let Some(id) = profile_of(partition) else {
+        return;
+    };
+    let open = still_open(
+        pages
+            .entries
+            .lock()
+            .expect("Preview pages")
+            .values()
+            .map(|entry| entry.partition.as_str()),
+        partition,
+    );
+    if open {
+        return;
+    }
+    if let Err(error) = end(id).await {
+        crate::log::log("preview.profile.end", json!({"error":error}));
+    }
+}
+
 /// Ends every profile browser: the Preview service is stopping and every page is closed.
 pub(super) async fn end_all() -> Result<(), String> {
     let ids: Vec<String> = RUNNING.lock().await.keys().cloned().collect();
@@ -364,7 +392,7 @@ async fn answer(pages: &Arc<Pages>, call: &host::Call) -> Result<Value, WireErro
 
 #[cfg(test)]
 mod tests {
-    use super::close_order;
+    use super::{close_order, still_open};
     use crate::preview::{devtools_admissible, devtools_first};
 
     const WORK: &str = "preview-profile-0123456789abcdef0123456789abcdef";
@@ -384,6 +412,14 @@ mod tests {
         assert_eq!(close_order(pages.clone(), WORK), vec![6, 3, 5]);
         assert_eq!(close_order(pages, HOME), vec![7, 4]);
         assert!(close_order(vec![(1, "preview-1".to_owned(), false)], WORK).is_empty());
+    }
+
+    #[test]
+    fn a_profile_browser_ends_only_once_no_page_of_that_profile_is_left() {
+        assert!(still_open([WORK, "preview-1"], WORK));
+        // Another profile's or a temporary page keeps nothing of this one alive.
+        assert!(!still_open([HOME, "preview-1", "preview-visual-1"], WORK));
+        assert!(!still_open([], WORK));
     }
 
     #[test]
