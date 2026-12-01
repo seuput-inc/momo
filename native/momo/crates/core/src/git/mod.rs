@@ -381,8 +381,9 @@ struct CandidatesParams {
     root: Option<String>,
     open: Vec<String>,
     only: Option<String>,
-    /// List a locked worktree too (the storage panel measures it; a removal never takes it).
-    #[serde(default)]
+    /// List a locked worktree too (the storage panel measures it; a removal never takes it). Main sends it as
+    /// `includeLocked`, the one camelCase field here.
+    #[serde(default, rename = "includeLocked")]
     include_locked: bool,
 }
 
