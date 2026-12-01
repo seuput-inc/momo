@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MAIL_CUSTOM_TYPE } from "../../resources/gui-bridge/agent-control-contracts";
-import { readBotFile } from "../../resources/gui-bridge/modes/bots";
+import { readBotFile } from "../../resources/gui-bridge/modes/bot-files";
 import { BOT_ENTRY, BOT_NOTE_TYPE, type BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
 import {
 	botNote,

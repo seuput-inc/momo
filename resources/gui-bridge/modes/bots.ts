@@ -10,11 +10,10 @@
  * - answers what the branch says for the core's first run (`BotChatFacts`: the owner's turns, whether a turn runs,
  *   what became of the kickoff the call names).
  */
-import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 import { turnClock } from "../turn-clock";
+import { readBotFile } from "./bot-files";
 import {
 	BOT_ENTRY,
 	BOT_HOME_PERSIST,
@@ -37,25 +36,6 @@ interface BotHost extends PromptSectionHost {
 			ctx: { agent: { kind: string }; sessionManager: { getBranch(): readonly JournalEntry[] } },
 		) => { message: Record<string, unknown> } | undefined,
 	): void;
-}
-
-/** The largest bot file a chat reads (the core's `SOUL_BYTES_MAX`, `sidecar/bot_rules.rs`). */
-const BOT_FILE_MAX = 200_000;
-
-/**
- * `name` in the bot's folder: a regular file of the folder itself, never one a link points at (what is outside the
- * bot's folder never reaches the provider), of at most `BOT_FILE_MAX` bytes; null when missing, a link, too big or
- * unreadable. The core reads a chat's files on another backend the same way (`BotRules::soul`).
- */
-export function readBotFile(folder: string, name: string): string | null {
-	try {
-		const path = join(folder, name);
-		const stat = lstatSync(path);
-		if (!stat.isFile() || stat.size > BOT_FILE_MAX) return null;
-		return readFileSync(path, "utf8");
-	} catch {
-		return null;
-	}
 }
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
