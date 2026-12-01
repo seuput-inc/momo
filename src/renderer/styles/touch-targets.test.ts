@@ -111,7 +111,7 @@ describe("the prompt card on touch", () => {
 			rule('html[data-input="touch"] :is([data-choice-list] > button, [data-ask-step], [data-ask-note])'),
 		).toMatch(/min-height:\s*var\(--sc-row-touch\)/);
 		expect(read("../components/common/ChoiceList.tsx")).toContain("data-choice-list");
-		const ask = read("../components/dialogs/ExtensionDialog.tsx");
+		const ask = read("../components/dialogs/prompt/QuestionCard.tsx");
 		expect(ask).toContain('"data-ask-step": index');
 		expect(ask).toContain("data-ask-note");
 	});
@@ -390,7 +390,7 @@ describe("controls close enough to take each other's taps", () => {
 		);
 		// A multi-question card's step tabs 10 px apart, outranking the segmented bar's 2 px bound; a phone's figure
 		// header buttons (24 px) 14 px apart.
-		declares("../components/dialogs/ExtensionDialog.tsx", "data-ask-steps");
+		declares("../components/dialogs/prompt/QuestionCard.tsx", "data-ask-steps");
 		expect(rule('html[data-input="touch"] [data-ask-steps][role="tablist"][data-segmented]')).toMatch(
 			/gap:\s*10px;[^}]*--hit-gap-x:\s*10px/,
 		);
