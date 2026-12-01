@@ -256,13 +256,16 @@ describe("a branch squash-merged into the parent's main", () => {
 		expect(await landingFacts(wt)).toMatchObject({ landed: true, squashed: true, clean: false });
 	});
 
-	it("counts as landed by patch equivalence when main has moved on over the same files (a cherry-pick)", async () => {
+	it("counts a cherry-pick as landed by content until main edits the same lines", async () => {
 		const wt = await agentWorktree("sq3");
 		await commitIn(wt.path, "a.ts", "a\n");
 		await commitIn(repo, "unrelated.ts", "u\n");
 		gitSync(repo, "cherry-pick", wt.branch);
-		await commitIn(repo, "a.ts", "a\nlater\n");
 		expect(await landingFacts(wt)).toMatchObject({ landed: true, squashed: true });
+		// Only merging tells: a patch id is the same for the same change at another place, so once merging conflicts
+		// the branch is kept as not landed.
+		await commitIn(repo, "a.ts", "a\nlater\n");
+		expect((await landingFacts(wt)).landed).toBe(false);
 	});
 
 	it("keeps a branch with real unmerged work unlanded, even when part of it was squashed", async () => {
@@ -279,14 +282,15 @@ describe("a branch squash-merged into the parent's main", () => {
 		expect((await landingFacts(other)).landed).toBe(false);
 	});
 
-	it("counts a squash as landed after main edited the same lines (neither merge-tree nor cherry can tell)", async () => {
+	it("keeps a squash unlanded after main edited the same lines (only merge-tree proves content, never a patch id)", async () => {
 		const wt = await agentWorktree("sq8");
 		await commitIn(wt.path, "a.ts", "a\n");
 		await commitIn(wt.path, "a.ts", "a\nb\n");
 		squashMerge(wt);
 		await commitIn(repo, "a.ts", "a\nb\nlater\n");
-		expect(await landingFacts(wt)).toMatchObject({ landed: true, squashed: true });
-		expect(await branchFacts(wt)).toMatchObject({ merged: true, commitsAhead: 0 });
+		expect((await landingFacts(wt)).landed).toBe(false);
+		expect(await removeSafeWorktree(wt)).toBeNull();
+		expect(gitSync(repo, "branch", "--list", wt.branch)).not.toBe("");
 	});
 
 	it("keeps a squash unlanded when its content was changed during the squash", async () => {

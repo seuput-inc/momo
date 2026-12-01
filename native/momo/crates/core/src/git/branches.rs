@@ -21,11 +21,9 @@ use crate::fs::order::js_trim;
 use crate::run::{Opts, Output};
 use crate::server::Fault;
 
-/// Each git that `text` runs, a merge, the merge trees and the patch reads may take this long.
+/// Each git that `text` runs, a merge and the merge trees may take this long.
 const TIMEOUT_MS: u64 = 120_000;
 const MAX_FILES: usize = 200;
-/// Bytes of patch text one landing check reads; a bigger diff is not judged landed by it.
-const PATCH_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONTENT_VERDICTS: usize = 256;
 /// Each network git of the remote copy's cleanup (`ls-remote`, `fetch`, `push`) may take this long, as main's own push
@@ -180,7 +178,7 @@ async fn read_base(git: &Git, base_cwd: &str) -> Result<Base, Fault> {
     })
 }
 
-/// Verdicts of `landed_by_content` and `merged_by_tree` per (target, tip) commit pair: both are immutable, and the review sweep asks every
+/// Verdicts of `merged_by_tree` per (target, tip) commit pair: both are immutable, and the review sweep asks every
 /// 10 s. The oldest goes first.
 #[derive(Default)]
 struct Verdicts {
@@ -286,129 +284,12 @@ async fn merges_add_nothing(git: &Git, cwd: &str, target: &str, tip: &str) -> Re
     Ok(target_tree.code == 0 && trimmed(&target_tree) == merged_tree)
 }
 
-/// Every commit of `tip` (`target..tip`) has a patch-equivalent among the commits `target` gained since they parted
-/// (`tip..target`): a rebase or cherry-pick landed it. Compared with `patch-id --verbatim`, white space included, never
-/// `git cherry`, whose patch ids ignore it: `label="two words"` is not the change `label="twowords"` made. A merge
-/// commit, or a commit whose patch is empty, has no such id, so it never counts as landed this way.
-async fn patches_all_in(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
-    let own = format!("{target}..{tip}");
-    let theirs = format!("{tip}..{target}");
-    let capped = Opts {
-        timeout_ms: Some(TIMEOUT_MS),
-        max_bytes: Some(PATCH_BYTES),
-        ..Opts::default()
-    };
-    let count = ["rev-list", "--count", &own];
-    let mine_log = ["log", "-p", "--no-merges", "--format=commit %H", &own];
-    let their_log = ["log", "-p", "--no-merges", "--format=commit %H", &theirs];
-    let (count, mine, theirs) = tokio::try_join!(
-        git.run(cwd, &count, capped),
-        git.run(cwd, &mine_log, capped),
-        git.run(cwd, &their_log, capped),
-    )?;
-    let commits: usize = match js_trim(&count.text()).parse() {
-        Ok(commits) if count.code == 0 && commits > 0 => commits,
-        _ => return Ok(false),
-    };
-    if mine.code != 0 || theirs.code != 0 || mine.truncated || theirs.truncated {
-        return Ok(false);
-    }
-    let (mine, theirs) = tokio::try_join!(
-        patch_ids(git, cwd, &mine.stdout),
-        patch_ids(git, cwd, &theirs.stdout)
-    )?;
-    let (Some(mine), Some(theirs)) = (mine, theirs) else {
-        return Ok(false);
-    };
-    Ok(mine.len() == commits && mine.iter().all(|id| theirs.contains(id)))
-}
-
-/// The first column of each line of `git patch-id` output.
-fn patch_id_column(output: &str) -> Vec<&str> {
-    output
-        .split('\n')
-        .map(|line| line.split(' ').next().unwrap_or_default())
-        .filter(|id| !id.is_empty())
-        .collect()
-}
-
-/// Pipes `input` through `git patch-id --verbatim` (stable, and white space counts); the ids of its patches.
-async fn patch_ids(git: &Git, cwd: &str, input: &[u8]) -> Result<Option<Vec<String>>, Fault> {
-    let opts = Opts {
-        timeout_ms: Some(TIMEOUT_MS),
-        max_bytes: Some(PATCH_BYTES),
-        input: Some(input),
-        ..Opts::default()
-    };
-    let result = git.run(cwd, &["patch-id", "--verbatim"], opts).await?;
-    if result.code != 0 {
-        return Ok(None);
-    }
-    let text = result.text();
-    Ok(Some(
-        patch_id_column(&text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-    ))
-}
-
-/// A squash merge: the whole change `tip` made since its merge-base with `target` has the patch-id of one commit that
-/// `target` gained since, white space included (`patch_ids`). Holds after `target` edited the same lines, where the
-/// merge-tree and per-commit tests fail.
-async fn squashed_into(git: &Git, cwd: &str, target: &str, tip: &str) -> Result<bool, Fault> {
-    let found = git.raw(cwd, &["merge-base", target, tip]).await?;
-    let base = trimmed(&found);
-    if found.code != 0 || base.is_empty() {
-        return Ok(false);
-    }
-    let capped = Opts {
-        timeout_ms: Some(TIMEOUT_MS),
-        max_bytes: Some(PATCH_BYTES),
-        ..Opts::default()
-    };
-    let range = format!("{base}..{target}");
-    let diff_args = ["diff", base.as_str(), tip];
-    let log_args = ["log", "-p", "--no-merges", "--format=commit %H", &range];
-    let (own, log) = tokio::try_join!(
-        git.run(cwd, &diff_args, capped),
-        git.run(cwd, &log_args, capped),
-    )?;
-    if own.code != 0 || log.code != 0 || own.truncated || log.truncated || own.stdout.is_empty() {
-        return Ok(false);
-    }
-    let (mine, theirs) = tokio::try_join!(
-        patch_ids(git, cwd, &own.stdout),
-        patch_ids(git, cwd, &log.stdout)
-    )?;
-    let id = mine.and_then(|ids| ids.into_iter().next());
-    Ok(id.is_some_and(|id| theirs.is_some_and(|theirs| theirs.contains(&id))))
-}
-
-/// Whether `target` already holds what `tip` changed although `tip` is not in its history: merging adds nothing, its
-/// whole patch is one commit of `target` (a squash), or every commit has a patch-equivalent there (a rebase or
-/// cherry-pick). Both are commit ids, so the verdict is kept.
-pub(crate) async fn landed_by_content(
-    git: &Git,
-    cwd: &str,
-    target: &str,
-    tip: &str,
-) -> Result<bool, Fault> {
-    let key = format!("{target} {tip}");
-    if let Some(known) = verdicts().known.get(&key) {
-        return Ok(*known);
-    }
-    let verdict = merges_add_nothing(git, cwd, target, tip).await?
-        || patches_all_in(git, cwd, target, tip).await?
-        || squashed_into(git, cwd, target, tip).await?;
-    remember(key, verdict);
-    Ok(verdict)
-}
-
-/// Whether merging `tip` into `target` changes nothing in `target`'s tree (`git merge-tree --write-tree`, in memory,
-/// no file of a checkout touched): the only proof of content that lets unpushed work go. A patch id never does: the
-/// same change at another place with the same lines around it has the same `patch-id --verbatim`. A conflict, or a
-/// merged tree that differs anywhere, says no. Kept per commit pair as `landed_by_content` is.
+/// Whether `target` already holds what `tip` changed although `tip` is not in its history (a squash, a rebase, a
+/// cherry-pick): merging `tip` into `target` changes nothing in `target`'s tree (`git merge-tree --write-tree`, in
+/// memory, no file of a checkout touched). The only proof of content anything judges landing by. A patch id never is:
+/// the same change at another place with the same lines around it has the same `patch-id --verbatim`. A conflict, or a
+/// merged tree that differs anywhere, says no, so work `target` edited the same lines of since reads as not landed.
+/// Both are commit ids, so the verdict is kept.
 pub(crate) async fn merged_by_tree(
     git: &Git,
     cwd: &str,
@@ -479,7 +360,7 @@ async fn landing(git: &Git, cwd: &str, base: &Base, tip: &str) -> Result<Landing
         });
     }
     for target in upstream.iter().chain([head]) {
-        if landed_by_content(git, cwd, target, tip).await? {
+        if merged_by_tree(git, cwd, target, tip).await? {
             return Ok(Landing {
                 landed: true,
                 squashed: true,
@@ -1079,7 +960,7 @@ async fn remote_base(git: &Git, cwd: &str) -> Result<RemoteBase, Fault> {
 }
 
 /// Delete `branch`'s copy on `origin` once its work landed there: only when the tip `origin` holds is in the tip of
-/// `origin/<base>` it holds now, by ancestry or by content (`landed_by_content`), never judged against a local branch,
+/// `origin/<base>` it holds now, by ancestry or by content (`merged_by_tree`), never judged against a local branch,
 /// so a merge here that was never pushed keeps it. The push deletes with a lease on the very tip judged, so a copy that
 /// moved since stays. None when there is no `origin` or it holds no such branch; else what happened and why. Never
 /// deletes any other branch, nor the base.
@@ -1217,7 +1098,7 @@ pub(super) async fn drop_landed_remote(
         }
     }
     let landed = contains(git, cwd, &base_tip, &tip).await?
-        || (accepted_on_dev.is_none() && landed_by_content(git, cwd, &base_tip, &tip).await?);
+        || (accepted_on_dev.is_none() && merged_by_tree(git, cwd, &base_tip, &tip).await?);
     if !landed {
         let short = tip.get(..9).unwrap_or(&tip);
         return kept(
@@ -1647,11 +1528,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reads_patch_id_and_merge_tree_output_as_the_typescript_did() {
-        for row in captured("patchIds") {
-            let expected: Vec<String> = serde_json::from_value(row[1].clone()).unwrap();
-            assert_eq!(patch_id_column(row[0].as_str().unwrap()), expected);
-        }
+    fn reads_merge_tree_output_as_the_typescript_did() {
         for row in captured("conflicts") {
             let expected: Vec<String> = serde_json::from_value(row[1].clone()).unwrap();
             assert_eq!(conflicted(row[0].as_str().unwrap()), expected);
@@ -1859,6 +1736,112 @@ pub(crate) mod tests {
             on_origin(&root, "omp/agent/y"),
             "keepBranch deleted origin's copy"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `fees.rs` with two functions that share the same lines around the fee each one sets.
+    fn fees(retail: u32, wholesale: u32) -> String {
+        let block = |fee: u32| {
+            format!(
+                "    let a = 1;\n    let b = 2;\n    let c = 3;\n    let fee = {fee};\n    let d = 4;\n    let e = 5;\n    let f = 6;\n"
+            )
+        };
+        format!(
+            "fn retail() {{\n{}}}\n\nfn wholesale() {{\n{}}}\n",
+            block(retail),
+            block(wholesale)
+        )
+    }
+
+    fn commit_fees(dir: &std::path::Path, retail: u32, wholesale: u32) {
+        use crate::disk::removal_tests_support::run;
+        std::fs::write(dir.join("fees.rs"), fees(retail, wholesale)).unwrap();
+        run(dir, &["add", "fees.rs"]);
+        run(dir, &["commit", "-q", "-m", "fees"]);
+    }
+
+    /// Delta review 88263d3b blocker 1: clone `a` of `origin` with `fees.rs` on `main`, and a linked worktree on
+    /// `topic` that changed only `retail`, pushed to `origin` when `push_topic`. Then `main` changes only `wholesale`
+    /// and goes to `origin`: both changes have the same `patch-id --verbatim`, yet `main` holds nothing of `topic`.
+    fn same_patch_id(name: &str, push_topic: bool) -> (std::path::PathBuf, WorktreeRef) {
+        use crate::disk::removal_tests_support::run;
+        let root = two_clones(name);
+        let a = root.join("a");
+        commit_fees(&a, 10, 10);
+        run(&a, &["push", "-q", "origin", "main"]);
+        let child = root.join("child");
+        let p = child.to_str().unwrap();
+        run(&a, &["worktree", "add", "-q", "-b", "topic", p, "main"]);
+        commit_fees(&child, 20, 10);
+        if push_topic {
+            run(&a, &["push", "-q", "origin", "topic"]);
+        }
+        commit_fees(&a, 10, 20);
+        run(&a, &["push", "-q", "origin", "main"]);
+        let worktree = WorktreeRef {
+            path: p.to_owned(),
+            branch: "topic".to_owned(),
+            base_cwd: a.to_string_lossy().into_owned(),
+        };
+        (root, worktree)
+    }
+
+    fn has_branch(dir: &std::path::Path, branch: &str) -> bool {
+        let listed = crate::disk::removal_tests_support::run(
+            dir,
+            &["branch", "--list", "--format=%(refname)", branch],
+        );
+        !listed.trim().is_empty()
+    }
+
+    /// Case A: an unpushed `topic` whose change only shares a patch id with `main`'s has not landed: its worktree and
+    /// its branch, whose commit nothing else holds, stay.
+    #[tokio::test]
+    async fn a_safe_removal_keeps_unpushed_work_that_only_shares_a_patch_id_with_the_base() {
+        let (root, worktree) = same_patch_id("patch-id-unpushed", false);
+        let git = crate::git::run::tests::git();
+        let removed = remove_safe(&git, &worktree, false, None).await.unwrap();
+        assert_eq!(removed, None);
+        assert!(
+            std::path::Path::new(&worktree.path)
+                .join("fees.rs")
+                .exists()
+        );
+        assert!(has_branch(&root.join("a"), "topic"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Case B: the same with `topic` pushed: the worktree, the local branch and its copy on `origin` all stay.
+    #[tokio::test]
+    async fn a_safe_removal_keeps_pushed_work_that_only_shares_a_patch_id_with_the_base() {
+        let (root, worktree) = same_patch_id("patch-id-pushed", true);
+        let git = crate::git::run::tests::git();
+        let removed = remove_safe(&git, &worktree, false, None).await.unwrap();
+        assert_eq!(removed, None);
+        assert!(
+            std::path::Path::new(&worktree.path)
+                .join("fees.rs")
+                .exists()
+        );
+        assert!(has_branch(&root.join("a"), "topic"));
+        assert!(on_origin(&root, "topic"), "origin lost topic");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Case C: a local merge of the pushed `topic` into `main`, before `main` goes to `origin`: `origin/main` holds only
+    /// the `wholesale` change with the same patch id, so `origin/topic` has not landed and stays.
+    #[tokio::test]
+    async fn a_local_merge_keeps_the_remote_copy_that_only_shares_a_patch_id_with_origins_base() {
+        let (root, worktree) = same_patch_id("patch-id-merge", true);
+        let git = crate::git::run::tests::git();
+        let merged = merge(&git, &worktree, "main", "").await.unwrap();
+        let Merged::Done { merged, remote, .. } = merged else {
+            panic!("the merge conflicted");
+        };
+        assert!(merged);
+        let outcome = remote.map(|copy| copy.outcome);
+        assert_eq!(outcome, Some(RemoteOutcome::NotLanded));
+        assert!(on_origin(&root, "topic"), "origin lost topic");
         let _ = std::fs::remove_dir_all(&root);
     }
 
