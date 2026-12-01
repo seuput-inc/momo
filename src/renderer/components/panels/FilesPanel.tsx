@@ -84,6 +84,7 @@ import { PanelToolbar } from "./PanelChrome";
 import { EDITABLE_KINDS, FileEditor } from "./viewers/FileEditor";
 import { FileIcon, FileViewer } from "./viewers/FileViewer";
 import { viewerKind } from "./viewers/file-kind";
+import { hasKeptDraft } from "./viewers/kept-drafts";
 import type { FileInfo } from "./viewers/viewer-chrome";
 
 const MAX_FILES = 2000;
@@ -424,7 +425,16 @@ function FilePreview({
 	const [revision, setRevision] = useState(0);
 	const [gone, setGone] = useState(false);
 	const [confirmRun, setConfirmRun] = useState(false);
-	const [editing, setEditing] = useState(false);
+	// A draft an earlier page kept for this file (a conflict or a failed save when it went) opens in the editor,
+	// which brings it back with its conflict, and keeps the file's tab as editing does (B2).
+	const [keptOnOpen] = useState(() => {
+		const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
+		return EDITABLE_KINDS[viewerKind(path)] === true && hasKeptDraft(tab?.device, tab?.cwd ?? "", path);
+	});
+	const [editing, setEditing] = useState(keptOnOpen);
+	useEffect(() => {
+		if (keptOnOpen) keepFileOpen(path);
+	}, [keptOnOpen, keepFileOpen, path]);
 	const [dirty, setDirty] = useState(false);
 	/** Set by "Discard" just before the editor goes, so it closes without writing its draft. */
 	const discarded = useRef(false);

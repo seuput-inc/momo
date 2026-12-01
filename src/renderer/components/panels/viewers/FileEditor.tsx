@@ -14,10 +14,12 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { FS_WRITE_MAX_BYTES } from "../../../../shared/ipc-types";
 import { inlineFailure } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
+import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { Banner, Button, InlineNotice, TextEditor, type TextEditorLanguage } from "../../common";
 import { FileEditorSaves } from "./file-editor-saves";
 import type { ViewerKind } from "./file-kind";
+import { keptDrafts } from "./kept-drafts";
 import { offerUnsavedDraft } from "./unsaved-draft";
 import { ViewerLoading } from "./viewer-chrome";
 
@@ -27,6 +29,7 @@ const READ_ONLY_REASONS = {
 	binary: "fileViewer.editBinary",
 	encoding: "fileViewer.editEncoding",
 	lineEndings: "fileViewer.editLineEndings",
+	unverified: "fileViewer.editUnverified",
 } as const;
 
 /** Viewer kinds whose file is plain text the editor can hold. */
@@ -73,6 +76,8 @@ export function FileEditor({
 	discardedRef.current = discarded;
 
 	useEffect(() => {
+		// Whose computer and which folder the file is read in, as the tab says when the editor opens.
+		const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
 		const editor = new FileEditorSaves({
 			stat: () => window.omp.fs.stat(path, tabId),
 			read: () => window.omp.fs.read(path, FS_WRITE_MAX_BYTES, tabId),
@@ -83,7 +88,7 @@ export function FileEditor({
 						path,
 						content,
 						expectedMtimeMs: expected.mtimeMs,
-						...(expected.version ? { expectedVersion: expected.version } : {}),
+						expectedVersion: expected.version,
 						...(force ? { force: true } : {}),
 					},
 					tabId,
@@ -91,8 +96,10 @@ export function FileEditor({
 			changed: rerender,
 			saved: (mtimeMs, size) => onSavedRef.current(mtimeMs, size),
 			failed: error => toastError({ title: tRef.current("fileViewer.saveFailed"), error }),
-			// Closed with a draft no save could write: the text goes to the clipboard on one click, never lost unseen.
-			unsaved: draft => offerUnsavedDraft(path.split("/").pop() ?? path, draft, tRef.current),
+			// Closed with a draft no save could write: the text goes to the clipboard on one click, never lost unseen, and
+			// the page's storage keeps it for the next time the file is edited, past a reload or a restart (B2).
+			unsaved: (draft, kept) => offerUnsavedDraft(path.split("/").pop() ?? path, draft, tRef.current, kept),
+			kept: keptDrafts(tab?.device, tab?.cwd ?? "", path),
 		});
 		setSaves(editor);
 		void editor.load();

@@ -8,7 +8,23 @@
 import { EditorState } from "@codemirror/state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { IpcFsMutateResult } from "../../../../shared/ipc-types";
-import { AUTOSAVE_DELAY_MS, FileEditorSaves } from "./file-editor-saves";
+import { AUTOSAVE_DELAY_MS, FileEditorSaves, type KeptDraft, type KeptDraftStore } from "./file-editor-saves";
+
+/** The page's storage for one file's kept draft, which outlives the page (a reload, a restart). */
+function pageStorage(): KeptDraftStore & { held: KeptDraft | null } {
+	const store = {
+		held: null as KeptDraft | null,
+		read: () => (store.held ? { ...store.held } : null),
+		write: (draft: KeptDraft) => {
+			store.held = { ...draft };
+			return true;
+		},
+		clear: () => {
+			store.held = null;
+		},
+	};
+	return store;
+}
 
 interface Write {
 	content: string;
@@ -30,6 +46,8 @@ function fakeDisk(initial: string) {
 		readFails: false,
 		/** The core read the whole file but it is not UTF-8 (`fs.readText` `lossy`). */
 		lossy: false,
+		/** A host from before F01: its read says neither `version` nor `lossy`, whatever the bytes are. */
+		legacy: false,
 	};
 	/** The core's version of the bytes on disk (its SHA-256 there; the text itself stands in here). */
 	const version = () => `v:${disk.content}`;
@@ -58,8 +76,14 @@ function fakeDisk(initial: string) {
 			disk.hold = false;
 			for (const run of held.splice(0)) run();
 		},
-		deps(failed: unknown[] = [], saved: Array<[number, number]> = [], unsaved: string[] = []) {
+		deps(
+			failed: unknown[] = [],
+			saved: Array<[number, number]> = [],
+			unsaved: string[] = [],
+			kept: KeptDraftStore | undefined = undefined,
+		) {
 			return {
+				...(kept ? { kept } : {}),
 				stat: async () => ({ ok: true, mtimeMs: disk.mtimeMs, size: disk.content.length }),
 				read: async () => {
 					const gate = disk.readGate;
@@ -73,8 +97,7 @@ function fakeDisk(initial: string) {
 						truncated: false,
 						binary: false,
 						size: disk.content.length,
-						version: version(),
-						...(disk.lossy ? { lossy: true } : {}),
+						...(disk.legacy ? {} : { version: version(), ...(disk.lossy ? { lossy: true } : {}) }),
 					};
 				},
 				write: (
@@ -402,4 +425,107 @@ it("writes a CRLF file's edits with CRLF, also text pasted with LF", async () =>
 	// A plain LF file stays LF.
 	const unix = fakeDisk("a\nb");
 	expect((await open(unix.deps())).lineBreak).toBe("\n");
+});
+
+it("keeps a file from a host that names no version read-only, so its bytes are never written (B1)", async () => {
+	// A host from before F01 answers an EUC-KR "한글" decoded with U+FFFD and says neither `lossy` nor `version`: the
+	// editor took it as text and autosave wrote U+FFFD over the Korean bytes.
+	const korean = fakeDisk("\uFFFD\uFFFD\uFFFD\uFFFD");
+	korean.disk.legacy = true;
+	const editor = await open(korean.deps());
+	expect(editor.view).toEqual({ status: "readOnly", reason: "unverified" });
+	editor.edit("\uFFFD\uFFFD\uFFFD\uFFFD!");
+	await idle();
+	await editor.save();
+	await editor.save({ force: true });
+	expect(korean.disk.writes).toEqual([]);
+	expect(korean.disk.content).toBe("\uFFFD\uFFFD\uFFFD\uFFFD");
+});
+
+it("brings a conflict's draft back with the conflict after the page reloads, until the person resolves it (B2)", async () => {
+	// The page reloaded with the conflict bar up: the draft lived only on a toast of the page that went, so the
+	// reloaded page showed the disk's text and nothing to recover (and nine toasts evicted the oldest draft anyway).
+	const file = fakeDisk("plan");
+	const page = pageStorage();
+	const unsaved: string[] = [];
+	const editor = await open(file.deps([], [], unsaved, page));
+	editor.edit("plan, mine");
+	file.outside("plan, theirs");
+	await idle();
+	expect(editor.conflict).toBe(true);
+	// The page goes (pagehide): no save can write the draft.
+	editor.close({ flush: true });
+	expect(unsaved).toEqual(["plan, mine"]);
+	expect(file.disk.content).toBe("plan, theirs");
+
+	const reloaded = await open(file.deps([], [], [], page));
+	expect(reloaded.view).toEqual({ status: "ready" });
+	expect(reloaded.draft).toBe("plan, mine");
+	expect(reloaded.conflict).toBe(true);
+	expect(reloaded.dirty).toBe(true);
+	// Autosave never writes over the outside change on its own.
+	await idle();
+	expect(file.disk.content).toBe("plan, theirs");
+	// A second reload still finds it: only the person's answer lets it go.
+	reloaded.close({ flush: true });
+	const again = await open(file.deps([], [], [], page));
+	expect(again.draft).toBe("plan, mine");
+	expect(again.conflict).toBe(true);
+	await again.save({ force: true });
+	expect(file.disk.content).toBe("plan, mine");
+	expect(page.held).toBeNull();
+});
+
+it("keeps a draft whose save failed across a reload, and lets it go when Reload or Discard drops it (B2)", async () => {
+	const file = fakeDisk("base");
+	const page = pageStorage();
+	const editor = await open(file.deps([], [], [], page));
+	editor.edit("base, offline");
+	file.disk.linkDown = true;
+	await idle();
+	// The page reloads before the link is back: the draft is kept, and the disk still holds its base.
+	editor.close({ flush: true });
+	file.disk.linkDown = false;
+	const reloaded = await open(file.deps([], [], [], page));
+	expect(reloaded.draft).toBe("base, offline");
+	expect(reloaded.conflict).toBe(false);
+	// Its base is still on disk: autosave writes it.
+	await idle();
+	expect(file.disk.content).toBe("base, offline");
+	expect(page.held).toBeNull();
+
+	// A conflict's Reload drops the kept draft; so does Discard.
+	const second = await open(file.deps([], [], [], page));
+	second.edit("mine");
+	file.outside("theirs");
+	await idle();
+	second.close({ flush: true });
+	const third = await open(file.deps([], [], [], page));
+	expect(third.conflict).toBe(true);
+	await third.load("discard");
+	expect(third.draft).toBe("theirs");
+	expect(page.held).toBeNull();
+	third.edit("theirs, mine");
+	file.outside("theirs, again");
+	await idle();
+	third.close({ flush: false });
+	expect(page.held).toBeNull();
+	const fourth = await open(file.deps([], [], [], page));
+	expect(fourth.draft).toBe("theirs, again");
+	expect(fourth.dirty).toBe(false);
+});
+
+it("forgets a kept draft the closing page's save wrote after all (B2)", async () => {
+	// The page went while its flush was on the way: the draft was kept in case it never landed; it did.
+	const file = fakeDisk("start");
+	const page = pageStorage();
+	const editor = await open(file.deps([], [], [], page));
+	editor.edit("start, flushed");
+	page.write({ base: "v:start", draft: "start, flushed" });
+	file.outside("start, flushed");
+	const reopened = await open(file.deps([], [], [], page));
+	expect(reopened.draft).toBe("start, flushed");
+	expect(reopened.dirty).toBe(false);
+	expect(reopened.conflict).toBe(false);
+	expect(page.held).toBeNull();
 });

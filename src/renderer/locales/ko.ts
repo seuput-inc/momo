@@ -4346,12 +4346,16 @@ export const ko: Record<string, string> = {
 	"fileViewer.unsavedTitle": "저장하지 못한 파일: {name}",
 	"fileViewer.unsavedBody":
 		"디스크의 파일이 바뀌었거나 저장이 실패한 채로 편집기가 닫혔어요. 사라지기 전에 텍스트를 복사하세요.",
+	"fileViewer.unsavedKeptBody":
+		"디스크의 파일이 바뀌었거나 저장이 실패한 채로 편집기가 닫혔어요. 편집한 텍스트는 보관되어 이 파일을 다시 편집하면 돌아와요. 지금 복사할 수도 있어요.",
 	"fileViewer.copyUnsaved": "텍스트 복사",
 	"fileViewer.editorLabel": "{name} 내용",
 	"fileViewer.editTooLarge": "2MB가 넘는 파일이라 여기서 편집할 수 없어요.",
 	"fileViewer.editBinary": "텍스트 파일이 아니라서 여기서 편집할 수 없어요.",
 	"fileViewer.editEncoding": "UTF-8 텍스트가 아니라서 여기서 편집하면 글자가 바뀌어요.",
 	"fileViewer.editLineEndings": "줄바꿈 방식이 섞인 파일이라 여기서 편집하면 줄바꿈이 바뀌어요.",
+	"fileViewer.editUnverified":
+		"이 파일이 있는 컴퓨터의 Momo가 이전 버전이라 파일 내용을 그대로 확인할 수 없어 여기서 편집할 수 없어요. 그 컴퓨터의 Momo를 업데이트하면 편집할 수 있어요.",
 	"fileViewer.changedOnDisk": "파일을 연 뒤에 디스크에서 내용이 바뀌었어요. 편집한 내용은 그대로 있어요.",
 	"fileViewer.overwrite": "그래도 저장",
 	"fileViewer.reloadDisk": "디스크 버전 불러오기",

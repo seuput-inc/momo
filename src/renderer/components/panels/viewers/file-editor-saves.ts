@@ -21,9 +21,17 @@
  *   keeps the editor as it is.
  * - The draft is the file's bytes: a file that is not UTF-8 (`lossy`) or mixes line endings stays read-only, and a
  *   CRLF file's edits are written with CRLF (`lineBreak`), so a save never rewrites what the person did not touch.
+ *   So does a file whose read names no `version` (a host from before F01, which says nothing of `lossy` either and
+ *   decodes an EUC-KR file with U+FFFD): only a host that hashed the whole file's bytes vouches that the text is them
+ *   (the review of 1 Dec 2026, B1).
  * - Closing the editor never drops the draft silently: `close({flush: true})` writes what is unsaved (and again after
  *   a save in flight lands); only the person's Discard closes without it, and a draft no save can write is offered to
  *   the clipboard (`unsaved`).
+ * - A draft the disk does not hold yet outlives the page (B2): while a conflict or a failed write holds it, and from
+ *   the moment the editor closes with it, it is kept in the page's storage (`kept`, with the version it was typed
+ *   on) until a save writes it, a Reload takes the disk's text or the person discards it. A reloaded page or a
+ *   restarted app that opens the file again gets it back: over the same version as an unsaved draft autosave writes,
+ *   over another as the conflict, never written over the outside change on its own.
  *
  * The autosave rules (suspend on a marked conflict, keep the draft typed during a save, ignore the echo of the
  * editor's own write) follow Orca's editor autosave (stablyai/orca, src/renderer/src/components/editor/autosave,
@@ -47,25 +55,40 @@ export type FileEditorView =
 	| { status: "loading" }
 	/** `cause` is the failed result or the thrown error. */
 	| { status: "error"; cause: unknown }
-	| { status: "readOnly"; reason: "tooLarge" | "binary" | "encoding" | "lineEndings" }
+	| { status: "readOnly"; reason: "tooLarge" | "binary" | "encoding" | "lineEndings" | "unverified" }
 	| { status: "ready" };
+
+/** A draft the disk does not hold, kept beyond the page, and the version of the file it was typed on. */
+export interface KeptDraft {
+	base: string;
+	draft: string;
+}
+
+/** Where one file's kept draft lives (the page's storage, `kept-drafts.ts`). */
+export interface KeptDraftStore {
+	read(): KeptDraft | null;
+	/** False when it could not be kept (the storage is full or refused). */
+	write(kept: KeptDraft): boolean;
+	clear(): void;
+}
 
 export interface FileEditorSavesDeps {
 	stat(): Promise<IpcFsStatResult>;
 	read(): Promise<IpcFsReadResult>;
-	write(
-		content: string,
-		expected: { mtimeMs: number; version: string | undefined },
-		force: boolean,
-	): Promise<IpcFsMutateResult>;
+	write(content: string, expected: { mtimeMs: number; version: string }, force: boolean): Promise<IpcFsMutateResult>;
 	/** Anything shown changed: view, draft, saving, conflict. */
 	changed(): void;
 	/** The write landed: its modification time and byte size. */
 	saved(mtimeMs: number, size: number): void;
 	/** A write failed for a reason other than `changed_on_disk`. */
 	failed(cause: unknown): void;
-	/** The editor closed with a draft no save could write (a conflict, a failure): offer it to the person. */
-	unsaved?(draft: string): void;
+	/**
+	 * The editor closed with a draft no save could write (a conflict, a failure): offer it to the person. `kept`: it
+	 * is also in the page's storage and comes back when the file is opened again.
+	 */
+	unsaved?(draft: string, kept: boolean): void;
+	/** Keeps a draft the disk does not hold beyond the page (B2); none keeps it in memory only. */
+	kept?: KeptDraftStore;
 	setTimer?: (run: () => void, ms: number) => unknown;
 	clearTimer?: (timer: unknown) => void;
 }
@@ -76,8 +99,13 @@ export class FileEditorSaves {
 	/** The text on disk as of `#mtimeMs`, as far as this editor knows. */
 	#saved = "";
 	#mtimeMs = 0;
-	/** SHA-256 of `#saved` as the core reported it; undefined from an older host, which is held to the time. */
+	/**
+	 * SHA-256 of `#saved` as the core reported it (of the text a kept draft was typed on, when it comes back over another
+	 * version as the conflict); the editor takes no typing without it (B1).
+	 */
 	#version: string | undefined = undefined;
+	/** The draft is in `deps.kept` (this editor wrote it there or brought it back from there). */
+	#kept = false;
 	#draft = "";
 	/** Counts the person's edits; a reload or a save compares it to see whether typing happened meanwhile. */
 	#edits = 0;
@@ -147,7 +175,7 @@ export class FileEditorSaves {
 		if (mode === "open") this.#conflict = false;
 		if (mode === "discard") {
 			this.#reloading = true;
-			this.#deps.changed();
+			this.#changed();
 		}
 		this.#cancelTimer();
 		const current = () => !this.#disposed && !this.#closing && load === this.#loads;
@@ -171,6 +199,7 @@ export class FileEditorSaves {
 			if (read.binary) return unread({ status: "readOnly", reason: "binary" }, read);
 			if (read.truncated) return unread({ status: "readOnly", reason: "tooLarge" }, read);
 			if (read.lossy) return unread({ status: "readOnly", reason: "encoding" }, read);
+			if (typeof read.version !== "string") return unread({ status: "readOnly", reason: "unverified" }, read);
 			const lineBreak = lineBreakOf(read.content);
 			if (lineBreak === null) return unread({ status: "readOnly", reason: "lineEndings" }, read);
 			if (mode === "disk" && typedSince() && this.#draft !== this.#saved) {
@@ -184,6 +213,8 @@ export class FileEditorSaves {
 			this.#failed = false;
 			this.#draft = read.content;
 			this.#lineBreak = lineBreak;
+			// The first text this editor shows: a draft an earlier page kept for the file comes back over it.
+			if (!shown) this.#restore(read.content, read.version);
 			this.#generation++;
 			this.#show({ status: "ready" });
 		} catch (cause) {
@@ -192,7 +223,7 @@ export class FileEditorSaves {
 			// The latest read ends the Reload's, also one that overtook it (an outside change read meanwhile).
 			if (load === this.#loads && this.#reloading) {
 				this.#reloading = false;
-				this.#deps.changed();
+				this.#changed();
 			}
 		}
 	}
@@ -203,7 +234,7 @@ export class FileEditorSaves {
 		this.#draft = text;
 		this.#edits++;
 		this.#failed = false;
-		this.#deps.changed();
+		this.#changed();
 		this.#schedule();
 	}
 
@@ -228,14 +259,16 @@ export class FileEditorSaves {
 		}
 		if (auto && (this.#conflict || this.#failed || this.#held)) return;
 		if (!force && this.#draft === this.#saved) return;
+		const version = this.#version;
+		if (version === undefined) return;
 		this.#cancelTimer();
 		const content = this.#draft;
 		this.#saving = true;
-		this.#deps.changed();
+		this.#changed();
 		try {
-			const result = await this.#deps.write(content, { mtimeMs: this.#mtimeMs, version: this.#version }, force);
+			const result = await this.#deps.write(content, { mtimeMs: this.#mtimeMs, version }, force);
 			if (this.#disposed) return;
-			if (result.ok && typeof result.mtimeMs === "number") {
+			if (result.ok && typeof result.mtimeMs === "number" && typeof result.version === "string") {
 				// Only the text this write carried is saved; a draft typed meanwhile stays unsaved and is saved next.
 				this.#saved = content;
 				this.#mtimeMs = result.mtimeMs;
@@ -257,12 +290,12 @@ export class FileEditorSaves {
 		}
 		const again = this.#again;
 		this.#again = false;
-		this.#deps.changed();
+		this.#changed();
 		if (this.#closing) {
 			// Closed while this write was on its way: what is still unsaved (typed meanwhile, or an undo back to the
 			// text on disk before) is written now; a draft no save can write is offered to the person.
 			if (this.#draft === this.#saved) return;
-			if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft);
+			if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft, this.#kept);
 			else await this.save();
 			return;
 		}
@@ -295,7 +328,7 @@ export class FileEditorSaves {
 		if (this.#draft !== this.#saved) {
 			this.#conflict = true;
 			this.#cancelTimer();
-			this.#deps.changed();
+			this.#changed();
 			return;
 		}
 		await this.load("disk");
@@ -309,12 +342,17 @@ export class FileEditorSaves {
 		this.#cancelTimer();
 		this.#held = false;
 		if (!flush || this.#view.status !== "ready") {
+			// The person's Discard lets a kept draft go too.
+			if (!flush) this.#deps.kept?.clear();
+			this.#kept = false;
 			this.#disposed = true;
 			return;
 		}
 		this.#closing = true;
+		// The page may go before any save below lands (a reload, a quit): the draft is kept first.
+		this.#keep();
 		if (this.#saving || this.#draft === this.#saved) return;
-		if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft);
+		if (this.#conflict || this.#failed) this.#deps.unsaved?.(this.#draft, this.#kept);
 		else void this.save();
 	}
 
@@ -323,9 +361,51 @@ export class FileEditorSaves {
 		this.close({ flush: false });
 	}
 
+	/** A draft an earlier page kept for this file, over the text just read (`content`, of `version`). */
+	#restore(content: string, version: string): void {
+		const kept = this.#deps.kept?.read();
+		if (!kept) return;
+		// The closing page's save wrote it after all.
+		if (kept.draft === content) {
+			this.#deps.kept?.clear();
+			return;
+		}
+		this.#draft = kept.draft;
+		this.#kept = true;
+		// Typed on another version than the disk's now: the conflict, as it was when the page went. The draft's version
+		// stays the one it was typed on, so a plain save is still `changed_on_disk` and a second reload finds it again.
+		if (kept.base !== version) {
+			this.#conflict = true;
+			this.#version = kept.base;
+		}
+	}
+
+	/**
+	 * The page's copy follows the draft: written while the disk cannot take it (a conflict, a failed write, a close)
+	 * and while one is held, dropped once the disk holds the draft (a save, a Reload).
+	 */
+	#keep(): void {
+		const kept = this.#deps.kept;
+		if (!kept || this.#disposed || this.#view.status !== "ready" || this.#version === undefined) return;
+		if (!this.dirty) {
+			if (this.#kept) kept.clear();
+			this.#kept = false;
+			return;
+		}
+		if (!(this.#kept || this.#conflict || this.#failed || this.#closing)) return;
+		this.#kept = kept.write({ base: this.#version, draft: this.#draft });
+		// Never an older draft left behind where this one could not go.
+		if (!this.#kept) kept.clear();
+	}
+
+	#changed(): void {
+		this.#keep();
+		this.#deps.changed();
+	}
+
 	#show(view: FileEditorView): void {
 		this.#view = view;
-		this.#deps.changed();
+		this.#changed();
 		this.#schedule();
 	}
 

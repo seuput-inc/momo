@@ -4360,12 +4360,16 @@ export const en: Record<string, string> = {
 	"fileViewer.unsavedTitle": "{name} was not saved",
 	"fileViewer.unsavedBody":
 		"The editor closed while the file had changed on disk or a save failed. Copy your text before it is gone.",
+	"fileViewer.unsavedKeptBody":
+		"The editor closed while the file had changed on disk or a save failed. Your text is kept and comes back when you edit the file again; you can also copy it now.",
 	"fileViewer.copyUnsaved": "Copy text",
 	"fileViewer.editorLabel": "Contents of {name}",
 	"fileViewer.editTooLarge": "This file is over 2 MB, so it can't be edited here.",
 	"fileViewer.editBinary": "This file isn't text, so it can't be edited here.",
 	"fileViewer.editEncoding": "This file isn't UTF-8 text, so editing it here would change its characters.",
 	"fileViewer.editLineEndings": "This file mixes line endings, so editing it here would change them.",
+	"fileViewer.editUnverified":
+		"The computer this file is on runs an older Momo that can't vouch for the file's bytes, so it can't be edited here. Update Momo there to edit it.",
 	"fileViewer.changedOnDisk": "This file changed on disk since you opened it. Your edits are still here.",
 	"fileViewer.overwrite": "Save anyway",
 	"fileViewer.reloadDisk": "Load the disk version",

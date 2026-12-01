@@ -11,11 +11,12 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 let offers = 0;
 
-export function offerUnsavedDraft(name: string, draft: string, t: Translate): void {
+export function offerUnsavedDraft(name: string, draft: string, t: Translate, kept = false): void {
 	toast({
 		variant: "warning",
 		title: t("fileViewer.unsavedTitle", { name }),
-		message: t("fileViewer.unsavedBody"),
+		// Kept in the page's storage too (`kept-drafts.ts`): the file's editor brings it back.
+		message: t(kept ? "fileViewer.unsavedKeptBody" : "fileViewer.unsavedBody"),
 		durationMs: Number.POSITIVE_INFINITY,
 		action: {
 			key: `file-unsaved-${++offers}`,
@@ -23,9 +24,9 @@ export function offerUnsavedDraft(name: string, draft: string, t: Translate): vo
 			run: () =>
 				void copyText(draft).then(
 					copied => {
-						if (!copied) offerUnsavedDraft(name, draft, t);
+						if (!copied) offerUnsavedDraft(name, draft, t, kept);
 					},
-					() => offerUnsavedDraft(name, draft, t),
+					() => offerUnsavedDraft(name, draft, t, kept),
 				),
 		},
 	});
