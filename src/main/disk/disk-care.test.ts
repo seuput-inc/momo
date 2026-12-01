@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError, CoreProcess } from "../core/process";
+import { coreGit } from "../local/git/exec";
 import { gitSync } from "../local/git/test-repos";
 import { setSetupApproval, setupQuestionsSettled, WORKTREE_HOOK_SCRIPTS } from "../local/git/worktree-seed";
 import { DISK_CARE_FIRST_DELAY_MS, DISK_CARE_INTERVAL_MS } from "./care";
@@ -220,6 +221,117 @@ describe("disk care", () => {
 			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
 			// What the script made is set aside beside it, never deleted.
 			expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe("TOKEN=default");
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+		},
+		SLOW,
+	);
+
+	it(
+		"keeps the archive saved through a second question the first Allow opened, and restores it after that one",
+		async () => {
+			// The delta review's B1: the script changed while its first question was open, the Allow asked again about the
+			// new content, and the restore put the archive back and dropped it before that second answer; the new
+			// content's Allow then wrote its default over the person's `.env`.
+			const dir = await w.worktree("restore-ask-twice");
+			await write(dir, ".env", "TOKEN=only-here\n");
+			await w.care(Date.now()).run("user");
+			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
+			const archived = path.join(w.saved.dir, "saved", record?.id ?? "", "files", ".env");
+			expect(await fs.readFile(archived, "utf8")).toBe("TOKEN=only-here\n");
+			const hook = (value: string) =>
+				process.platform === "win32" ? `@echo TOKEN=${value}> .env\r\n` : `printf 'TOKEN=${value}\\n' > .env\n`;
+			await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("first-default"));
+			const second = Promise.withResolvers<(allowed: boolean) => void>();
+			let questions = 0;
+			setSetupApproval({
+				file: path.join(w.root, "approvals.json"),
+				askOnHost: async () => {
+					questions += 1;
+					if (questions === 1) {
+						// Edited while the first dialog is open: its Allow finds content nobody approved and asks again.
+						await write(w.repo, WORKTREE_HOOK_SCRIPTS.setup, hook("second-default"));
+						return true;
+					}
+					const answer = Promise.withResolvers<boolean>();
+					second.resolve(answer.resolve);
+					return answer.promise;
+				},
+			});
+			try {
+				let restored = false;
+				const restoring = restoreSavedWorktree(record?.id ?? "", w.saved).then(result => {
+					restored = true;
+					return result;
+				});
+				const allow = await second.promise;
+				// Give a restore that does not wait for the second answer the time to finish.
+				for (let turn = 0; turn < 20 && !restored; turn += 1) await new Promise(resolve => setTimeout(resolve, 50));
+				expect(restored).toBe(false);
+				expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record?.id]);
+				expect(await fs.readFile(archived, "utf8")).toBe("TOKEN=only-here\n");
+				allow(true);
+				await restoring;
+				await setupQuestionsSettled();
+			} finally {
+				setSetupApproval({ file: null, askOnHost: null });
+			}
+			expect(questions).toBe(2);
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
+			expect((await fs.readFile(path.join(dir, ".env.momo-before-restore"), "utf8")).trim()).toBe(
+				"TOKEN=second-default",
+			);
+			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
+		},
+		SLOW,
+	);
+
+	it(
+		"finishes a restore the app quit during on the next try, and never takes over another checkout at that path",
+		async () => {
+			// The delta review's B2: quitting while the restore waited for the setup question left its checkout, and
+			// every later Restore stopped at `path_exists` with the archive still saved.
+			const dir = await w.worktree("restore-after-quit");
+			await write(dir, ".env", "TOKEN=only-here\n");
+			await w.care(Date.now()).run("user");
+			const [record] = await listSavedWorktrees(w.repo, w.saved);
+			expect(record).toMatchObject({ path: dir, archivedFiles: 1 });
+			if (!record) return;
+			const refused = () =>
+				restoreSavedWorktree(record.id, w.saved).then(
+					() => "restored",
+					(error: { code?: string }) => error.code,
+				);
+
+			// Not this record's checkout: a folder of its own, then the same repository on another branch.
+			await write(dir, "mine.txt", "kept\n");
+			expect(await refused()).toBe("path_exists");
+			expect(await fs.readFile(path.join(dir, "mine.txt"), "utf8")).toBe("kept\n");
+			await fs.rm(dir, { recursive: true });
+			gitSync(w.repo, "worktree", "add", "-q", "-b", "elsewhere", dir, "main");
+			expect(await refused()).toBe("path_exists");
+			expect(gitSync(dir, "branch", "--show-current")).toBe("elsewhere");
+			expect(await exists(path.join(dir, ".env"))).toBe(false);
+			gitSync(w.repo, "worktree", "remove", "--force", dir);
+
+			// What the quit left: the restore's own checkout, nothing after it (no seeding, no setup, no archive).
+			await coreGit(
+				"disk.restoreCheckout",
+				{
+					path: record.path,
+					repo: record.repo,
+					branch: record.branch,
+					head: record.head,
+					savedBranch: record.savedBranch,
+					staged: record.staged ?? null,
+				},
+				6,
+			);
+			expect(await exists(path.join(dir, ".env"))).toBe(false);
+			expect((await listSavedWorktrees(w.repo, w.saved)).map(saved => saved.id)).toEqual([record.id]);
+			const again = await restoreSavedWorktree(record.id, w.saved);
+			expect(again).toMatchObject({ path: dir, archive: { restored: 1, skipped: 0 } });
+			expect(await fs.readFile(path.join(dir, ".env"), "utf8")).toBe("TOKEN=only-here\n");
 			expect(await listSavedWorktrees(w.repo, w.saved)).toEqual([]);
 		},
 		SLOW,

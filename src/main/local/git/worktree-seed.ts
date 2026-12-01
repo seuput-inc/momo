@@ -102,12 +102,13 @@ export async function setupQuestionsSettled(): Promise<void> {
 
 /**
  * Resolves once the question `worktree`'s setup script waits on is answered and, after an Allow, its run there ended
- * (ran, failed or refused); at once when it waits on none. A restore waits on it before it puts its archive back
- * (`restoreSavedWorktree`), so the archived files go over what the script made and are never lost to it.
+ * (ran, failed or refused), including any question that run opened about content changed meanwhile; at once when it
+ * waits on none. A restore waits on it before it puts its archive back (`restoreSavedWorktree`), so the archived files
+ * go over what the script made and are never lost to it. `except`: the question whose Allow is asking again.
  */
-export function setupDecided(worktree: string): Promise<void> {
-	for (const open of asking.values()) {
-		const waiting = open.worktrees.get(worktree);
+export function setupDecided(worktree: string, except?: string): Promise<void> {
+	for (const [key, open] of asking) {
+		const waiting = key === except ? undefined : open.worktrees.get(worktree);
 		if (waiting) return waiting.decided.promise;
 	}
 	return Promise.resolve();
@@ -235,8 +236,11 @@ function askSetupApproval(
 			try {
 				// Exactly the content the dialog showed (blocker 2), never what the file holds by now.
 				const report = await runWorktreeHook("setup", { ...worktree, approved: sha256 });
-				// Held again (the script changed since it was read): its new question is the news, not a failure.
-				if (!report?.held) tellOnHost?.(worktree.worktree, report);
+				// Held again (the script changed since it was read): its new question is the news, not a failure, and
+				// this worktree is decided only with that question's answer and run (the delta review's B1). Resolving
+				// with that promise locks this one to it, so the resolves below cannot end the wait early.
+				if (report?.held === "ask") worktree.decided.resolve(setupDecided(worktree.worktree, key));
+				else if (!report?.held) tellOnHost?.(worktree.worktree, report);
 			} catch (error) {
 				tellOnHost?.(worktree.worktree, null, error instanceof Error ? error.message : String(error));
 			} finally {

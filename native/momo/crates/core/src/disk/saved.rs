@@ -747,15 +747,136 @@ pub struct CheckedOut {
 
 /// `git worktree add` at the old path, on its branch when the branch still points where it did and no other worktree
 /// has it checked out, else detached at the saved HEAD; then the saved changes as uncommitted work and what was staged
-/// back in the index. The directory identity holds across main's seeding and setup hook.
+/// back in the index. The directory identity holds across main's seeding and setup hook. A folder already at the path
+/// is refused (`path_exists`) unless it is this record's own checkout a restore made and never finished
+/// (`unfinished_checkout`); that one is taken up where it stopped.
 pub async fn checkout(git: &Git, record: Checkout) -> Result<CheckedOut, Fault> {
     let path = record.path.clone();
-    if blocking(move || std::fs::symlink_metadata(&path).is_ok()).await? {
-        return Err(Fault::new(
+    let found =
+        blocking(move || std::fs::symlink_metadata(&path).map(|meta| meta.is_dir())).await?;
+    let exists = || {
+        Fault::new(
             "path_exists",
             format!("{} already exists; nothing was restored.", record.path),
-        ));
+        )
+    };
+    let reused = match found {
+        Err(_) => None,
+        Ok(true) => Some(
+            unfinished_checkout(git, &record)
+                .await?
+                .ok_or_else(exists)?,
+        ),
+        Ok(false) => return Err(exists()),
+    };
+    let on_branch = match reused {
+        Some(on_branch) => on_branch,
+        None => add_checkout(git, &record).await?,
+    };
+    if let Some(saved_branch) = &record.saved_branch {
+        let reference = format!("refs/heads/{saved_branch}");
+        let saved_sha =
+            js_trim(&git.text(&record.repo, &["rev-parse", &reference]).await?).to_owned();
+        if saved_sha != record.head {
+            // Two-tree read-tree moves the working tree from HEAD to the saved commit (deletions too); the reset puts
+            // the index back on HEAD, so the saved work is uncommitted again; then what was staged goes back into the
+            // index alone (read-tree without -u leaves the working tree as it is). A checkout taken up again got the
+            // saved work already unless its tree is still exactly HEAD's; the index steps give the same index again.
+            if reused.is_none() || pristine(git, &record.path).await? {
+                git.text(&record.path, &["read-tree", "-m", "-u", "HEAD", &saved_sha])
+                    .await?;
+            }
+            git.text(&record.path, &["reset", "-q"]).await?;
+            if let Some(staged) = &record.staged {
+                git.text(&record.path, &["read-tree", staged]).await?;
+            }
+        }
     }
+    let path = PathBuf::from(record.path);
+    let root = blocking(move || {
+        entry::directory(&path)
+            .and_then(|f| entry::identity(&f))
+            .map_err(|e| fault(&e, "open", &path))
+    })
+    .await??;
+    Ok(CheckedOut { on_branch, root })
+}
+
+/// Whether the folder at `record.path` is this record's own checkout from a restore that never finished (the app quit
+/// while the restore waited for the setup question, the W01 delta review's B2): a linked worktree of `record.repo`
+/// whose top level is that very folder, at the saved HEAD, on the saved branch or detached. `Some(on_branch)` then;
+/// None for anything else (another folder, repository, branch or commit), which the restore never touches.
+async fn unfinished_checkout(git: &Git, record: &Checkout) -> Result<Option<bool>, Fault> {
+    let here = git
+        .raw(
+            &record.path,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-dir",
+                "--git-common-dir",
+                "HEAD",
+            ],
+        )
+        .await?;
+    let repo = git
+        .raw(
+            &record.repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .await?;
+    if here.code != 0 || repo.code != 0 {
+        return Ok(None);
+    }
+    let here = here.text();
+    let [top, git_dir, common, head] = here.lines().map(js_trim).collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let same = |a: &str, b: &str| {
+        matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    };
+    let (top, git_dir, common, repo_common, path) = (
+        top.to_owned(),
+        git_dir.to_owned(),
+        common.to_owned(),
+        js_trim(&repo.text()).to_owned(),
+        record.path.clone(),
+    );
+    let ours = blocking(move || {
+        same(&top, &path) && same(&common, &repo_common) && !same(&git_dir, &common)
+    })
+    .await?;
+    if !ours || head != record.head {
+        return Ok(None);
+    }
+    let symbolic = git
+        .raw(&record.path, &["symbolic-ref", "-q", "HEAD"])
+        .await?;
+    let on = js_trim(&symbolic.text()).to_owned();
+    Ok(match (symbolic.code, &record.branch) {
+        (0, Some(branch)) if on == format!("refs/heads/{branch}") => Some(true),
+        (0, _) => None,
+        _ => Some(false),
+    })
+}
+
+/// Whether the worktree at `path` holds nothing but HEAD's tree (no change, staged or not, and no untracked file).
+async fn pristine(git: &Git, path: &str) -> Result<bool, Fault> {
+    let status = git
+        .text(
+            path,
+            &["status", "--porcelain", "-z", "--untracked-files=all"],
+        )
+        .await?;
+    Ok(status.is_empty())
+}
+
+/// The restore's new checkout at the record's path; whether it is on the saved branch.
+async fn add_checkout(git: &Git, record: &Checkout) -> Result<bool, Fault> {
     let (tip, checked_out) = match &record.branch {
         Some(branch) => {
             let reference = format!("refs/heads/{branch}");
@@ -795,30 +916,7 @@ pub async fn checkout(git: &Git, record: Checkout) -> Result<CheckedOut, Fault> 
             format!("git worktree add failed: {}", js_trim(&added.stderr)),
         ));
     }
-    if let Some(saved_branch) = &record.saved_branch {
-        let reference = format!("refs/heads/{saved_branch}");
-        let saved_sha =
-            js_trim(&git.text(&record.repo, &["rev-parse", &reference]).await?).to_owned();
-        if saved_sha != record.head {
-            // Two-tree read-tree moves the working tree from HEAD to the saved commit (deletions too); the reset puts
-            // the index back on HEAD, so the saved work is uncommitted again; then what was staged goes back into the
-            // index alone (read-tree without -u leaves the working tree as it is).
-            git.text(&record.path, &["read-tree", "-m", "-u", "HEAD", &saved_sha])
-                .await?;
-            git.text(&record.path, &["reset", "-q"]).await?;
-            if let Some(staged) = &record.staged {
-                git.text(&record.path, &["read-tree", staged]).await?;
-            }
-        }
-    }
-    let path = PathBuf::from(record.path);
-    let root = blocking(move || {
-        entry::directory(&path)
-            .and_then(|f| entry::identity(&f))
-            .map_err(|e| fault(&e, "open", &path))
-    })
-    .await??;
-    Ok(CheckedOut { on_branch, root })
+    Ok(on_branch)
 }
 
 /// Before rolling an aborted save back, prove its tree still has source entries. A missing checkout is not a veto
@@ -1318,6 +1416,155 @@ mod tests {
         );
         assert!(!archive_dir.exists());
         assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_restore_takes_up_its_own_unfinished_checkout_and_refuses_any_other_folder_there() {
+        // The W01 delta review's B2: the app quit while the restore waited for the setup question, and every later
+        // Restore of the record stopped at `path_exists` on the checkout that restore had made.
+        let dir = crate::fs::disk::make_temp_dir("momo-core-restore-again-").unwrap();
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        sh_git(&repo, &["init", "-q", "-b", "main"]);
+        sh_git(&repo, &["config", "core.autocrlf", "false"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        sh_git(&repo, &["add", "."]);
+        sh_git(&repo, &["commit", "-q", "-m", "init"]);
+        let head = sh_git(&repo, &["rev-parse", "HEAD"]);
+        sh_git(&repo, &["branch", "feat"]);
+        // The saved work: a.txt edited and b.txt new, on a branch of its own.
+        sh_git(&repo, &["checkout", "-q", "-b", "saved"]);
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        fs::write(repo.join("b.txt"), "new\n").unwrap();
+        sh_git(&repo, &["add", "."]);
+        sh_git(&repo, &["commit", "-q", "-m", "saved"]);
+        sh_git(&repo, &["checkout", "-q", "main"]);
+        let wt = dir.join("wt");
+        let record = || Checkout {
+            path: wt.to_string_lossy().into_owned(),
+            repo: repo.to_string_lossy().into_owned(),
+            branch: Some("feat".into()),
+            head: head.clone(),
+            saved_branch: Some("saved".into()),
+            staged: None,
+        };
+        let git = crate::git::run::tests::git();
+        let refused = |result: Result<CheckedOut, Fault>| match result {
+            Err(fault) => fault.code == "path_exists",
+            Ok(_) => false,
+        };
+
+        assert!(checkout(&git, record()).await.unwrap().on_branch);
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
+        // Tried again after the quit: the same checkout, its saved work once, nothing else made.
+        let again = checkout(&git, record()).await.unwrap();
+        assert!(again.on_branch);
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(wt.join("b.txt")).unwrap(), "new\n");
+        assert_eq!(sh_git(&wt, &["diff", "--cached", "--name-only"]), "");
+        assert_eq!(
+            sh_git(&repo, &["worktree", "list", "--porcelain"])
+                .matches("worktree ")
+                .count(),
+            2
+        );
+
+        // Stopped right after `worktree add`: the saved work goes in now.
+        sh_git(
+            &repo,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        sh_git(
+            &repo,
+            &["worktree", "add", "-q", &wt.to_string_lossy(), "feat"],
+        );
+        assert!(checkout(&git, record()).await.unwrap().on_branch);
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(wt.join("b.txt")).unwrap(), "new\n");
+        sh_git(
+            &repo,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+
+        // Never another folder: the same repository on another branch or commit, another repository, a plain folder or
+        // a file. Each stays as it was.
+        sh_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "other",
+                &wt.to_string_lossy(),
+                &head,
+            ],
+        );
+        assert!(refused(checkout(&git, record()).await));
+        assert_eq!(sh_git(&wt, &["branch", "--show-current"]), "other");
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+        sh_git(
+            &repo,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        sh_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                "saved",
+            ],
+        );
+        assert!(refused(checkout(&git, record()).await));
+        sh_git(
+            &repo,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        let clone = dir.join("clone");
+        sh_git(
+            &dir,
+            &[
+                "clone",
+                "-q",
+                &repo.to_string_lossy(),
+                &clone.to_string_lossy(),
+            ],
+        );
+        sh_git(
+            &clone,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                &wt.to_string_lossy(),
+                &head,
+            ],
+        );
+        assert!(refused(checkout(&git, record()).await));
+        assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
+        sh_git(
+            &clone,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join("mine.txt"), "kept\n").unwrap();
+        assert!(refused(checkout(&git, record()).await));
+        assert_eq!(fs::read_to_string(wt.join("mine.txt")).unwrap(), "kept\n");
+        fs::remove_dir_all(&wt).unwrap();
+        fs::write(&wt, "file\n").unwrap();
+        assert!(refused(checkout(&git, record()).await));
+        assert_eq!(fs::read_to_string(&wt).unwrap(), "file\n");
+        assert_eq!(
+            sh_git(&repo, &["worktree", "list", "--porcelain"])
+                .matches("worktree ")
+                .count(),
+            1
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
