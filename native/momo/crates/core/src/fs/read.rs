@@ -43,6 +43,10 @@ struct Text {
     /// (`fs.mutate` `write` `expectedVersion`).
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
+    /// The whole file was read but its bytes are not UTF-8: `content` decoded them with U+FFFD, so writing it back
+    /// would replace them (an EUC-KR or Latin-1 file). The editor keeps such a file read-only (F01).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lossy: bool,
 }
 
 /// A text file up to `maxBytes`; a NUL in the read region means binary, and the content comes back empty. A
@@ -68,6 +72,7 @@ pub fn read_text(params: &TextParams) -> Result<Reply, Fault> {
             binary: true,
             size: meta.len(),
             version: None,
+            lossy: false,
         });
     }
     let shown = &bytes[..bytes.len().min(max as usize)];
@@ -78,6 +83,7 @@ pub fn read_text(params: &TextParams) -> Result<Reply, Fault> {
         binary: false,
         size: meta.len(),
         version: (!truncated).then(|| crate::sha256_hex(shown)),
+        lossy: !truncated && std::str::from_utf8(shown).is_err(),
     })
 }
 
@@ -428,6 +434,28 @@ mod tests {
         (&[0xf0, 0x80, 0x80], &[0xfffd, 0xfffd, 0xfffd]),
         (&[0xe1, 0x80, 0x41], &[0xfffd, 0x41]),
     ];
+
+    #[test]
+    fn a_whole_text_that_is_not_utf8_says_its_content_is_not_its_bytes() {
+        // F01: an EUC-KR file read as text came back as U+FFFD, and saving an edit of it replaced every Korean byte.
+        let dir = tempfile::tempdir().unwrap();
+        let read = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let params = super::TextParams {
+                path: path.to_str().unwrap().to_owned(),
+                max_bytes: None,
+            };
+            let reply = super::read_text(&params).unwrap();
+            serde_json::from_str::<serde_json::Value>(reply.result.get()).unwrap()
+        };
+        // "한글" in EUC-KR.
+        let korean = read("euc-kr.txt", &[0xc7, 0xd1, 0xb1, 0xdb, 0x0a]);
+        assert_eq!(korean["lossy"], true);
+        let utf8 = read("utf-8.txt", "한글\r\n".as_bytes());
+        assert_eq!(utf8.get("lossy"), None);
+        assert_eq!(utf8["content"], "한글\r\n");
+    }
 
     #[test]
     fn decodes_a_cut_or_broken_text_as_node_does() {

@@ -3311,10 +3311,17 @@ mod dpapi {
     }
 }
 
-/// Copies `from`'s ACL, extended attributes, mode and owner onto `to` (`copyfile` with `COPYFILE_METADATA`): what a
-/// save's temp file must carry before it takes the file's place (F01, `fs/mutate.rs` `write_file`).
+/// Copies `from`'s ACL and extended attributes onto `to` (`copyfile` with `COPYFILE_ACL | COPYFILE_XATTR`), and its
+/// flags (`before`'s `st_flags`: hidden, no-dump): what a save's temp file must carry before it takes the file's place
+/// on macOS (F01, `fs/mutate.rs` `carry_metadata`, which keeps owner and mode itself). Not `COPYFILE_STAT`, which also
+/// copies the old modification time onto the new bytes.
 #[cfg(target_os = "macos")]
-pub fn copy_metadata(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+pub fn copy_metadata(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    before: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::os::macos::fs::MetadataExt;
     use std::os::unix::ffi::OsStrExt;
     let c = |path: &std::path::Path| {
         std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -3327,10 +3334,66 @@ pub fn copy_metadata(from: &std::path::Path, to: &std::path::Path) -> std::io::R
             from.as_ptr(),
             to.as_ptr(),
             std::ptr::null_mut(),
-            libc::COPYFILE_METADATA,
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
         )
     };
     if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // The flags the owner sets; the system's own (compressed, tracked, the `SF_` ones) belong to the old file. Locked
+    // and append-only files were refused as read-only before.
+    let flags = before.st_flags() & (libc::UF_NODUMP | libc::UF_HIDDEN);
+    if flags != 0 {
+        // SAFETY: `to` is a NUL-terminated path that lives across the call.
+        if unsafe { libc::chflags(to.as_ptr(), flags) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Puts `replacement` in `replaced`'s place with what the replaced file carries besides its bytes: its ACL, attributes,
+/// creation time, short name and alternate data streams (`ReplaceFileW`, no backup, no merge error ignored). A failure
+/// leaves `replaced` as it was (F01, `fs/mutate.rs` `write_file`).
+#[cfg(windows)]
+pub fn replace_file(
+    replaced: &std::path::Path,
+    replacement: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut c_void,
+            reserved: *mut c_void,
+        ) -> i32;
+    }
+    // `\\?\` spellings: unlike std, `ReplaceFileW` takes no path past `MAX_PATH` without them.
+    let wide = |path: &std::path::Path| {
+        wide_path(
+            path.to_str()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?,
+        )
+    };
+    let (replaced, replacement) = (wide(replaced)?, wide(replacement)?);
+    // SAFETY: both buffers are NUL-terminated UTF-16 that live across the call; no backup, and the two reserved
+    // pointers are null as documented.
+    let replaced_ok = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if replaced_ok == 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())

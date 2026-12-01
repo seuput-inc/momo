@@ -2007,6 +2007,8 @@ export const en: Record<string, string> = {
 	"ipcError.read_only": "The file is read-only, so it was not saved.",
 	"ipcError.hard_linked":
 		"The file has other hard links, and saving here would separate it from them, so it was not saved.",
+	"ipcError.metadata_not_kept":
+		"The file's owner, permissions or attributes couldn't be kept on the saved copy, so it was not saved.",
 	"ipcError.image_too_large": "The image is too large to show.",
 	"ipcError.unsupported_image": "That file isn't a supported image.",
 	"ipcError.file_too_large": "The file is too large to open here.",
@@ -4362,6 +4364,8 @@ export const en: Record<string, string> = {
 	"fileViewer.editorLabel": "Contents of {name}",
 	"fileViewer.editTooLarge": "This file is over 2 MB, so it can't be edited here.",
 	"fileViewer.editBinary": "This file isn't text, so it can't be edited here.",
+	"fileViewer.editEncoding": "This file isn't UTF-8 text, so editing it here would change its characters.",
+	"fileViewer.editLineEndings": "This file mixes line endings, so editing it here would change them.",
 	"fileViewer.changedOnDisk": "This file changed on disk since you opened it. Your edits are still here.",
 	"fileViewer.overwrite": "Save anyway",
 	"fileViewer.reloadDisk": "Load the disk version",

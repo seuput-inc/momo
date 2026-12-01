@@ -300,27 +300,50 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     identity && a.len() == b.len() && disk::mtime_ms(a) == disk::mtime_ms(b)
 }
 
-/// Identities a save replaced: the file's identity before (`dev:ino`, Windows `volume:index`) to the one its new bytes
-/// have. A save gives the file a new identity (the rename of its temp file); a move's undo that names the identity the
-/// file moved with follows these, so a file edited and saved after its move still goes back (F02's undo, F01's save).
-/// This process's only: after a restart such an undo is refused as `entry_changed`, never wrong.
-static REPLACED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-    std::sync::LazyLock::new(Default::default);
+/// What a save replaced, by the identity its new bytes have (`dev:ino`, Windows `volume:index`) to the file's identity
+/// before. A save gives the file a new identity (the rename of its temp file); a move's undo that names the identity the
+/// file moved with walks these back from the entry it finds, so a file edited and saved after its move still goes back
+/// (F02's undo, F01's save). Keyed by the new identity, a live file's when it is recorded: the old identity is freed by
+/// the save and the system gives its number to the next new file, whose own save must not overwrite this record (the
+/// first shape of this map, keyed by the old identity, lost the chain that way on Linux). This process's only: after a
+/// restart such an undo is refused as `entry_changed`, never wrong.
+static SAVED_FROM: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
 
-/// What `expect` (an identity a move answered) is now, after the saves that replaced it.
-fn current_identity(expect: &str) -> String {
-    let replaced = REPLACED
+/// A save gave the file `old` the identity `new`.
+fn record_save(old: String, new: String) {
+    let mut saved_from = SAVED_FROM
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut id = expect.to_owned();
+    if saved_from.len() >= 4096 {
+        saved_from.clear();
+    }
+    // A record already under `new` is a stale one, of a file whose number the system has since reused: replaced.
+    if old == new {
+        saved_from.remove(&new);
+    } else {
+        saved_from.insert(new, old);
+    }
+}
+
+/// The entry whose identity is `id` is the one a move answered as `expect`, itself or through the saves since.
+fn same_entry(id: &str, expect: &str) -> bool {
+    let saved_from = SAVED_FROM
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut at = id;
     // Bounded: a chain never loops, but a corrupt one must not hang.
     for _ in 0..1000 {
-        match replaced.get(&id) {
-            Some(next) => id = next.clone(),
-            None => break,
+        if at == expect {
+            return true;
+        }
+        match saved_from.get(at) {
+            Some(before) => at = before,
+            None => return false,
         }
     }
-    id
+    false
 }
 
 /// An open file's identity as a move answers it, and how many hard links it has.
@@ -338,18 +361,87 @@ fn identity_of(file: &std::fs::File) -> std::io::Result<(String, u64)> {
     }
 }
 
+/// Gives the save's temp file `out` (at `temp`) what the file `real` it replaces carries besides its bytes (defect 05,
+/// the owner's decision not to drop any silently): its owner and group (before the mode, which a change of owner would
+/// strip of its set-id bits), its mode, on Linux its extended attributes (a POSIX ACL among them), on macOS its ACL,
+/// extended attributes and flags. An error is one it could not carry, and the save stops.
+#[cfg(unix)]
+fn carry_metadata(
+    real: &Path,
+    temp: &Path,
+    out: &std::fs::File,
+    before: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let made = out.metadata()?;
+    if (made.uid(), made.gid()) != (before.uid(), before.gid()) {
+        std::os::unix::fs::fchown(out, Some(before.uid()), Some(before.gid()))?;
+    }
+    out.set_permissions(std::fs::Permissions::from_mode(before.mode() & 0o7777))?;
+    #[cfg(target_os = "linux")]
+    copy_xattrs(real, out)?;
+    #[cfg(target_os = "macos")]
+    crate::sys::copy_metadata(real, temp, before)?;
+    let _ = (real, temp);
+    Ok(())
+}
+
+/// Linux: every extended attribute of `real` the new file does not already hold alike (its SELinux label, an ACL its
+/// folder gave it) is set on `out`; a filesystem without them has none to carry.
+#[cfg(target_os = "linux")]
+fn copy_xattrs(real: &Path, out: &std::fs::File) -> std::io::Result<()> {
+    use rustix::io::Errno;
+    /// One xattr call's answer, growing the buffer while it is too small for it.
+    fn sized(
+        mut read: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
+    ) -> rustix::io::Result<Vec<u8>> {
+        let mut buffer = vec![0; 256];
+        loop {
+            match read(&mut buffer) {
+                Ok(length) => {
+                    buffer.truncate(length);
+                    return Ok(buffer);
+                }
+                Err(Errno::RANGE) if buffer.len() < 1 << 24 => buffer.resize(buffer.len() * 4, 0),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let names = match sized(|buffer| rustix::fs::listxattr(real, buffer)) {
+        Ok(names) => names,
+        Err(Errno::NOTSUP) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for name in names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let value = sized(|buffer| rustix::fs::getxattr(real, name, buffer))?;
+        if sized(|buffer| rustix::fs::fgetxattr(out, name, buffer)).is_ok_and(|held| held == value)
+        {
+            continue;
+        }
+        rustix::fs::fsetxattr(out, name, &value, rustix::fs::XattrFlags::empty())?;
+    }
+    Ok(())
+}
+
 /// Replaces the regular file `real` (its real path) with `content` only while it still holds what `expected` names
 /// (F01, the review of 1 Dec 2026): the new bytes go to a temp file in the same folder, are flushed to the disk, and
 /// take the file's place by one rename after the file is checked once more; any failure (a full disk, a quota, a
 /// killed process) leaves the original as it was and removes the temp file this call made. The modification time
-/// answered is the new bytes' own, read from the temp file before the rename. What no check can close is another
-/// program replacing the file in the moment between the last check and the rename.
+/// answered is the new bytes' own, read from the temp file before the rename (on Windows from the file just after the
+/// replace, which merges into it). What no check can close is another program replacing the file in the moment
+/// between the last check and the rename.
 ///
-/// What the rename could not keep is never dropped silently (the re-review of 1 Dec 2026, defects 04 and 05): a file
-/// its owner made read-only is not saved (`read_only`), and neither is one with other hard links (`hard_linked`), which
-/// the new file would split from; the file's mode is kept, and on macOS its ACL and extended attributes too
-/// (`copyfile`'s metadata), a save that cannot copy them failing as it is. Bytes are read only to compare a `Version`
-/// and only up to `cap`, the most an editor reads: a file grown past it cannot hold the version (defect 15).
+/// What the rename could not keep is never dropped silently (the re-review of 1 Dec 2026, defects 04 and 05; the
+/// owner's decision): a file its owner made read-only (a mode, an attribute, an ACL that denies writing) is not saved
+/// (`read_only`), and neither is one with other hard links (`hard_linked`), which the new file would split from. The
+/// new file takes what the old one carries besides its bytes: on Unix its owner, group and mode, on Linux its extended
+/// attributes (a POSIX ACL among them), on macOS its ACL, extended attributes and flags (`carry_metadata`); on Windows
+/// `ReplaceFileW` puts it in place with the old one's ACL, attributes, creation time and alternate data streams. A save
+/// that cannot carry them fails (`metadata_not_kept`) and leaves the file as it was. Bytes are read only to compare a
+/// `Version` and only up to `cap`, the most an editor reads: a file grown past it cannot hold the version (defect 15).
 fn write_file(
     real: &Path,
     content: &[u8],
@@ -374,6 +466,19 @@ fn write_file(
         if !before.is_file() {
             return Err(Fault::new("not_a_file", "Not a file"));
         }
+        let read_only = || Fault::new("read_only", "The file is read-only");
+        // On Windows the file is opened for writing, though only read: the read-only attribute and an ACL that denies
+        // writing both refuse it, where the replace would have gone through anyway.
+        #[cfg(windows)]
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(real)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied => read_only(),
+                _ => io("open")(error),
+            })?;
+        #[cfg(not(windows))]
         let mut file = std::fs::File::open(real).map_err(io("open"))?;
         let (old_id, links) = identity_of(&file).map_err(io("stat"))?;
         if links > 1 {
@@ -383,11 +488,8 @@ fn write_file(
             ));
         }
         #[cfg(unix)]
-        let read_only = rustix::fs::access(real, rustix::fs::Access::WRITE_OK).is_err();
-        #[cfg(not(unix))]
-        let read_only = before.permissions().readonly();
-        if read_only {
-            return Err(Fault::new("read_only", "The file is read-only"));
+        if rustix::fs::access(real, rustix::fs::Access::WRITE_OK).is_err() {
+            return Err(read_only());
         }
         let unchanged = match expected {
             Expected::Any => true,
@@ -418,38 +520,48 @@ fn write_file(
             options.mode(before.permissions().mode() & 0o7777);
         }
         // Only a temp file this call made is ever removed: a name that was taken is someone else's (defect 11).
-        let mut out = options.open(&temp).map_err(io("open"))?;
-        let written = (|| {
-            #[cfg(unix)]
-            out.set_permissions(before.permissions())
-                .map_err(io("chmod"))?;
+        let out = options.open(&temp).map_err(io("open"))?;
+        let written = (|mut out: std::fs::File| {
             std::io::Write::write_all(&mut out, content).map_err(io("write"))?;
+            #[cfg(unix)]
+            carry_metadata(real, &temp, &out, &before).map_err(|_| {
+                Fault::new(
+                    "metadata_not_kept",
+                    "The file's owner, permissions or attributes could not be kept",
+                )
+            })?;
             out.sync_all().map_err(io("fsync"))?;
-            #[cfg(target_os = "macos")]
-            crate::sys::copy_metadata(real, &temp).map_err(io("copyfile"))?;
+            #[cfg(unix)]
             let after = out.metadata().map_err(io("stat"))?;
+            #[cfg(unix)]
             let (new_id, _) = identity_of(&out).map_err(io("stat"))?;
+            // Closed before Windows replaces with it (and on Unix as soon as it is in place).
+            drop(out);
             // The file still the one the check read: never over bytes someone wrote meanwhile, never a name brought
             // back after it was deleted or renamed.
             let now = std::fs::symlink_metadata(real).map_err(|_| changed_on_disk())?;
             if !same_file(&before, &now) {
                 return Err(changed_on_disk());
             }
-            std::fs::rename(&temp, real).map_err(io("rename"))?;
             #[cfg(unix)]
-            if let Ok(folder) = std::fs::File::open(parent) {
-                let _ = folder.sync_all();
+            {
+                std::fs::rename(&temp, real).map_err(io("rename"))?;
+                if let Ok(folder) = std::fs::File::open(parent) {
+                    let _ = folder.sync_all();
+                }
             }
-            let mut replaced = REPLACED
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if replaced.len() >= 4096 {
-                replaced.clear();
-            }
-            replaced.insert(old_id, new_id);
+            // The replace merges the old file's ACL, attributes and streams into the new one, so its time and
+            // identity are read after it, from the file now at the name.
+            #[cfg(windows)]
+            let (after, new_id) = {
+                crate::sys::replace_file(real, &temp).map_err(io("rename"))?;
+                let saved = std::fs::File::open(real).map_err(io("open"))?;
+                let after = saved.metadata().map_err(io("stat"))?;
+                (after, identity_of(&saved).map_err(io("stat"))?.0)
+            };
+            record_save(old_id, new_id);
             Ok(disk::mtime_ms(&after))
-        })();
-        drop(out);
+        })(out);
         if written.is_err() {
             let _ = std::fs::remove_file(&temp);
         }
@@ -533,7 +645,7 @@ fn move_into(
         let from =
             rustix::fs::statat(&from_dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| gone())?;
         let id = format!("{}:{}", from.st_dev, from.st_ino);
-        if expect.is_some_and(|expect| current_identity(expect) != id) {
+        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -618,7 +730,7 @@ fn move_into(
                 .map_err(|_| gone())?;
             identity(&entry, source)?
         };
-        if expect.is_some_and(|expect| current_identity(expect) != id) {
+        if expect.is_some_and(|expect| !same_entry(&id, expect)) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -1273,6 +1385,76 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"saved");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_file_its_acl_makes_read_only_is_not_saved() {
+        // Defect 04 on Windows: an ACL that denies writing, with no read-only attribute, still let the rename replace
+        // the file (the folder allowed deleting it).
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let icacls = |args: &[&str]| {
+            let status = std::process::Command::new("icacls")
+                .arg(&file)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        // Everyone (S-1-1-0) may not write the data.
+        icacls(&["/deny", "*S-1-1-0:(WD,AD)"]);
+        let refused = save(&file, b"edited", read_of(&file));
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        assert_eq!(refused.unwrap_err().code, "read_only");
+        assert_eq!(std::fs::read(&file).unwrap(), b"A");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_keeps_the_streams_and_attributes_beside_the_bytes() {
+        // Defect 05 on Windows: the rename gave the name a new file, dropping the old one's alternate data streams (a
+        // download's Zone.Identifier, a tool's notes) and attributes such as hidden.
+        use std::os::windows::fs::MetadataExt;
+        const HIDDEN: u32 = 0x2;
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let stream = PathBuf::from(format!("{}:note", file.display()));
+        std::fs::write(&stream, "kept").unwrap();
+        let status = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let (mtime, _) = save(&file, b"edited", read_of(&file)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+        assert_eq!(std::fs::read(&stream).unwrap(), b"kept");
+        let meta = std::fs::metadata(&file).unwrap();
+        assert_ne!(meta.file_attributes() & HIDDEN, 0);
+        // The time answered is still the saved file's own, so the disk watch takes it as this save's echo.
+        assert_eq!(mtime, disk::mtime_ms(&meta));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_keeps_the_extended_attributes() {
+        // Defect 05 on Linux: the rename gave the name a new file without the old one's extended attributes (its
+        // POSIX ACL among them).
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        match rustix::fs::setxattr(&file, "user.momo", b"kept", rustix::fs::XattrFlags::empty()) {
+            Ok(()) => {}
+            // A filesystem without user attributes (tmpfs on an old kernel) has nothing to keep.
+            Err(rustix::io::Errno::NOTSUP) => return,
+            Err(error) => panic!("{error}"),
+        }
+        save(&file, b"edited", read_of(&file)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+        let mut value = [0_u8; 16];
+        let length = rustix::fs::getxattr(&file, "user.momo", &mut value[..]).unwrap();
+        assert_eq!(&value[..length], b"kept");
+    }
+
     #[test]
     fn a_folder_is_not_a_file_to_save() {
         // Defect 26: on Windows the folder was opened as a file first and the error said nothing of a folder.
@@ -1280,6 +1462,37 @@ mod tests {
         let folder = PathBuf::from(at(&root, "src").unwrap());
         let refused = save(&folder, b"x", Expected::Any).unwrap_err();
         assert_eq!(refused.code, "not_a_file");
+    }
+
+    #[test]
+    fn a_saved_files_undo_survives_its_old_number_given_to_another_file_and_saved() {
+        // The save frees the file's old identity and the system gives its number to the next new file (at once on
+        // Linux). That file's own save overwrote the record the moved file's undo walked, and the undo was refused.
+        let (_dir, root) = project();
+        let real_root = disk::realpath(&root).unwrap();
+        let MovedTo { to, id, .. } = move_into(
+            &real_root,
+            &root,
+            at(&root, "a.txt").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+            None,
+        )
+        .unwrap();
+        let moved = PathBuf::from(&to);
+        save(&moved, b"edited", read_of(&moved)).unwrap();
+        // Another file got the freed number and was saved in its turn.
+        record_save(id.clone().unwrap(), "0:another".to_owned());
+        let MovedTo { to: back, .. } = move_into(
+            &real_root,
+            &root,
+            Some(&to),
+            Some(&root),
+            id.as_deref(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"edited");
     }
 
     #[test]

@@ -5,6 +5,7 @@
  * the time differs, unless forced). The races follow Orca's editor-autosave-conflict-flow.test.ts (stablyai/orca,
  * MIT; THIRD_PARTY_NOTICES.txt).
  */
+import { EditorState } from "@codemirror/state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { IpcFsMutateResult } from "../../../../shared/ipc-types";
 import { AUTOSAVE_DELAY_MS, FileEditorSaves } from "./file-editor-saves";
@@ -27,6 +28,8 @@ function fakeDisk(initial: string) {
 		/** The next read waits for `readGate` (a slow host). */
 		readGate: null as Promise<void> | null,
 		readFails: false,
+		/** The core read the whole file but it is not UTF-8 (`fs.readText` `lossy`). */
+		lossy: false,
 	};
 	/** The core's version of the bytes on disk (its SHA-256 there; the text itself stands in here). */
 	const version = () => `v:${disk.content}`;
@@ -71,6 +74,7 @@ function fakeDisk(initial: string) {
 						binary: false,
 						size: disk.content.length,
 						version: version(),
+						...(disk.lossy ? { lossy: true } : {}),
 					};
 				},
 				write: (
@@ -338,4 +342,64 @@ it("offers a draft no save can write when the editor closes, and Discard drops i
 	await idle();
 	expect(file.disk.content).toBe("x, theirs");
 	expect(unsaved).toEqual(["x, mine"]);
+});
+
+it("ends the Reload's read-only spell when an outside change's read overtakes it", async () => {
+	// The conflict's Reload left the text field read-only for good when an outside change read meanwhile became the
+	// latest load: every later keystroke was dropped.
+	const file = fakeDisk("one");
+	const editor = await open(file.deps());
+	editor.edit("one, mine");
+	file.outside("two");
+	await idle();
+	expect(editor.conflict).toBe(true);
+	// Typed back to the text it loaded: the conflict stays, the draft is clean.
+	editor.edit("one");
+	const { promise, resolve } = Promise.withResolvers<void>();
+	file.disk.readGate = promise;
+	const reload = editor.load("discard");
+	await vi.advanceTimersByTimeAsync(0);
+	expect(editor.reloading).toBe(true);
+	file.outside("three");
+	await editor.diskChanged();
+	resolve();
+	await reload;
+	expect(editor.draft).toBe("three");
+	expect(editor.reloading).toBe(false);
+	editor.edit("three, typed");
+	await idle();
+	expect(file.disk.content).toBe("three, typed");
+});
+
+it("keeps a file that is not UTF-8 or mixes line endings read-only, and never writes it", async () => {
+	// Saving them rewrote what the person never touched: every non-UTF-8 byte as U+FFFD, every line break as one kind.
+	const korean = fakeDisk("\uFFFD\uFFFD\n");
+	korean.disk.lossy = true;
+	const lossy = await open(korean.deps());
+	expect(lossy.view).toEqual({ status: "readOnly", reason: "encoding" });
+	const mixed = fakeDisk("one\r\ntwo\nthree\r\n");
+	const mixes = await open(mixed.deps());
+	expect(mixes.view).toEqual({ status: "readOnly", reason: "lineEndings" });
+	for (const editor of [lossy, mixes]) {
+		editor.edit("changed");
+		await editor.save({ force: true });
+	}
+	await idle();
+	expect([korean.disk.writes, mixed.disk.writes]).toEqual([[], []]);
+});
+
+it("writes a CRLF file's edits with CRLF, also text pasted with LF", async () => {
+	// The text field joined every line with LF, so one keystroke rewrote all of a Windows file's line breaks.
+	const file = fakeDisk("one\r\ntwo\r\n");
+	const editor = await open(file.deps());
+	expect(editor.lineBreak).toBe("\r\n");
+	// As TextEditor does: CodeMirror's document, given back with the file's own line break.
+	const state = EditorState.create({ doc: editor.draft });
+	const pasted = state.update({ changes: { from: state.doc.length, insert: "three\nfour" } }).state;
+	editor.edit(pasted.doc.sliceString(0, undefined, editor.lineBreak));
+	await idle();
+	expect(file.disk.content).toBe("one\r\ntwo\r\nthree\r\nfour");
+	// A plain LF file stays LF.
+	const unix = fakeDisk("a\nb");
+	expect((await open(unix.deps())).lineBreak).toBe("\n");
 });

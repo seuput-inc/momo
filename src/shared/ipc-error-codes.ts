@@ -53,9 +53,11 @@ export const IPC_ERROR_CODES = [
 	"invalid_path",
 	"invalid_regex",
 	"changed_on_disk",
-	// A save refused rather than dropping what its file has: read-only, or other hard links (F01).
+	// A save refused rather than dropping what its file has: read-only, other hard links, or an owner, permissions or
+	// attributes the saved file could not keep (F01).
 	"read_only",
 	"hard_linked",
+	"metadata_not_kept",
 	"invalid_stats_path",
 	"invalid_preference_key",
 	"invalid_launch_profile",

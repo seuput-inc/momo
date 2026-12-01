@@ -1613,6 +1613,11 @@ export interface IpcFsReadResult {
 	code?: IpcErrorCode;
 	/** SHA-256 of the whole file when the read holds all of it: what a save of an edit expects (`expectedVersion`). */
 	version?: string;
+	/**
+	 * The whole file was read but is not UTF-8: `content` decoded it with U+FFFD, so saving it would replace those bytes.
+	 * The editor keeps such a file read-only (F01).
+	 */
+	lossy?: boolean;
 }
 
 export interface IpcFsStatResult {

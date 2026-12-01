@@ -30,6 +30,8 @@ export interface TextEditorProps {
 	autoFocus?: boolean;
 	/** Takes no typing while true (the Files editor's Reload reading the disk). */
 	readOnly?: boolean;
+	/** The line break `onChange` joins lines with (a CRLF file's edits keep CRLF); LF by default. */
+	lineBreak?: "\n" | "\r\n";
 	className?: string;
 }
 
@@ -44,6 +46,7 @@ export function TextEditor({
 	onSave,
 	autoFocus,
 	readOnly = false,
+	lineBreak = "\n",
 	className,
 }: TextEditorProps) {
 	const hostRef = useRef<HTMLDivElement>(null);
@@ -54,6 +57,8 @@ export function TextEditor({
 	onSaveRef.current = onSave;
 	const readOnlyRef = useRef(readOnly);
 	readOnlyRef.current = readOnly;
+	const lineBreakRef = useRef(lineBreak);
+	lineBreakRef.current = lineBreak;
 	const [ready, setReady] = useState(false);
 
 	useEffect(() => {
@@ -123,7 +128,9 @@ export function TextEditor({
 						},
 					}),
 					EditorView.updateListener.of(update => {
-						if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+						// CodeMirror splits on any break and joins with LF; the text is given back with the document's own.
+						if (update.docChanged)
+							onChangeRef.current(update.state.doc.sliceString(0, undefined, lineBreakRef.current));
 					}),
 				],
 				parent: host,

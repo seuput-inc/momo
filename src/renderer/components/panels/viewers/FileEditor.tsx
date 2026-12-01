@@ -21,6 +21,14 @@ import type { ViewerKind } from "./file-kind";
 import { offerUnsavedDraft } from "./unsaved-draft";
 import { ViewerLoading } from "./viewer-chrome";
 
+/** Why a file opens read-only in the editor, as the banner says it. */
+const READ_ONLY_REASONS = {
+	tooLarge: "fileViewer.editTooLarge",
+	binary: "fileViewer.editBinary",
+	encoding: "fileViewer.editEncoding",
+	lineEndings: "fileViewer.editLineEndings",
+} as const;
+
 /** Viewer kinds whose file is plain text the editor can hold. */
 export const EDITABLE_KINDS: Partial<Record<ViewerKind, true>> = {
 	markdown: true,
@@ -127,7 +135,7 @@ export function FileEditor({
 		return (
 			<div className="p-3">
 				<Banner live variant="warning">
-					{t(state.reason === "binary" ? "fileViewer.editBinary" : "fileViewer.editTooLarge")}
+					{t(READ_ONLY_REASONS[state.reason])}
 				</Banner>
 			</div>
 		);
@@ -179,6 +187,7 @@ export function FileEditor({
 					className="h-full"
 					key={saves.generation}
 					language={language}
+					lineBreak={saves.lineBreak}
 					lineNumbers
 					onChange={text => saves.edit(text)}
 					onSave={() => void saves.save()}

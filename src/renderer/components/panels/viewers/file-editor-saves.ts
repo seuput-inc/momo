@@ -16,8 +16,11 @@
  * - A save names the version the editor read or last wrote (`expectedVersion`, the SHA-256 the core reports): the
  *   core writes only while the file still holds those bytes, through a temp file and one rename, so two writers of
  *   one version never both win and a failed write (a full disk) leaves the file as it was (`fs/mutate.rs`).
- * - The conflict's Reload drops only what was typed before the click: typing during the read stays, over the new
- *   disk version; a read that fails then keeps the editor as it is.
+ * - The conflict's Reload drops what was typed before the click and takes the disk's version as base and draft; the
+ *   text field takes no typing while it reads, so the dropped draft never reaches the disk, and a read that fails
+ *   keeps the editor as it is.
+ * - The draft is the file's bytes: a file that is not UTF-8 (`lossy`) or mixes line endings stays read-only, and a
+ *   CRLF file's edits are written with CRLF (`lineBreak`), so a save never rewrites what the person did not touch.
  * - Closing the editor never drops the draft silently: `close({flush: true})` writes what is unsaved (and again after
  *   a save in flight lands); only the person's Discard closes without it, and a draft no save can write is offered to
  *   the clipboard (`unsaved`).
@@ -28,6 +31,15 @@
  */
 import type { IpcFsMutateResult, IpcFsReadResult, IpcFsStatResult } from "../../../../shared/ipc-types";
 
+/**
+ * The one line break `text` uses, which its edits must keep: CRLF only when every break is CRLF, LF when no CR is in
+ * it, and null for a mix (or lone CRs) that no single break can keep.
+ */
+export function lineBreakOf(text: string): "\n" | "\r\n" | null {
+	if (!text.includes("\r")) return "\n";
+	return /\r(?!\n)|(?<!\r)\n/.test(text) ? null : "\r\n";
+}
+
 /** Quiet time after the last keystroke before autosave writes the draft. */
 export const AUTOSAVE_DELAY_MS = 1000;
 
@@ -35,7 +47,7 @@ export type FileEditorView =
 	| { status: "loading" }
 	/** `cause` is the failed result or the thrown error. */
 	| { status: "error"; cause: unknown }
-	| { status: "readOnly"; reason: "tooLarge" | "binary" }
+	| { status: "readOnly"; reason: "tooLarge" | "binary" | "encoding" | "lineEndings" }
 	| { status: "ready" };
 
 export interface FileEditorSavesDeps {
@@ -88,6 +100,8 @@ export class FileEditorSaves {
 	#closing = false;
 	/** The conflict's Reload is reading the disk: the editor takes no typing until it is in. */
 	#reloading = false;
+	/** The line break the loaded file uses; the text field writes its edits with it. */
+	#lineBreak: "\n" | "\r\n" = "\n";
 
 	constructor(deps: FileEditorSavesDeps) {
 		this.#deps = deps;
@@ -111,6 +125,9 @@ export class FileEditorSaves {
 	/** The conflict's Reload is reading: the text field is read-only meanwhile. */
 	get reloading(): boolean {
 		return this.#reloading;
+	}
+	get lineBreak(): "\n" | "\r\n" {
+		return this.#lineBreak;
 	}
 	get dirty(): boolean {
 		return this.#view.status === "ready" && this.#draft !== this.#saved;
@@ -153,6 +170,9 @@ export class FileEditorSaves {
 			if (!read.ok) return unread({ status: "error", cause: read }, read);
 			if (read.binary) return unread({ status: "readOnly", reason: "binary" }, read);
 			if (read.truncated) return unread({ status: "readOnly", reason: "tooLarge" }, read);
+			if (read.lossy) return unread({ status: "readOnly", reason: "encoding" }, read);
+			const lineBreak = lineBreakOf(read.content);
+			if (lineBreak === null) return unread({ status: "readOnly", reason: "lineEndings" }, read);
 			if (mode === "disk" && typedSince() && this.#draft !== this.#saved) {
 				this.#conflict = true;
 				return this.#show(this.#view);
@@ -163,12 +183,14 @@ export class FileEditorSaves {
 			this.#conflict = false;
 			this.#failed = false;
 			this.#draft = read.content;
+			this.#lineBreak = lineBreak;
 			this.#generation++;
 			this.#show({ status: "ready" });
 		} catch (cause) {
 			if (current()) unread({ status: "error", cause }, cause);
 		} finally {
-			if (mode === "discard" && load === this.#loads && this.#reloading) {
+			// The latest read ends the Reload's, also one that overtook it (an outside change read meanwhile).
+			if (load === this.#loads && this.#reloading) {
 				this.#reloading = false;
 				this.#deps.changed();
 			}

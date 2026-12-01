@@ -142,13 +142,17 @@ export async function readWorkspaceFile(
 	if (typeof payload?.path !== "string" || payload.path.length === 0) return fail("Invalid path", "invalid_path");
 	const target = resolveReadPath(cwd, payload.path);
 	if ("error" in target) return fail(target.error, target.code);
-	const read = await ask<{ content: string; truncated: boolean; binary: boolean; size: number; version?: string }>(
-		"fs.readText",
-		{
-			path: target.abs,
-			maxBytes: payload.maxBytes,
-		},
-	);
+	const read = await ask<{
+		content: string;
+		truncated: boolean;
+		binary: boolean;
+		size: number;
+		version?: string;
+		lossy?: boolean;
+	}>("fs.readText", {
+		path: target.abs,
+		maxBytes: payload.maxBytes,
+	});
 	if (!read.ok) return fail(read.error, read.code);
 	return { ok: true, ...read.result };
 }
