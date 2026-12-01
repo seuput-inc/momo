@@ -177,7 +177,6 @@ mod tests {
     // One variable per test: `endAll` ends every tag no live session holds, so tests running at once must not see
     // each other's tags.
     const ENV_ALL: &str = "MOMO_TEST_LEFTOVERS_ALL";
-    const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
     const ENV_CLOSED: &str = "MOMO_TEST_LEFTOVERS_CLOSED";
     const LIVE: &str = "11111111111111111111111111111111";
     const CLOSED: &str = "22222222222222222222222222222222";
@@ -271,6 +270,7 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
+        const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
         const ENV_TAG: &str = "33333333333333333333333333333333";
         let mut omp = long(ENV_PICKED, ENV_TAG);
         let mut child = long(ENV_PICKED, ENV_TAG);
