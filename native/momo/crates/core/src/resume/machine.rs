@@ -162,9 +162,23 @@ struct Retrying {
 enum Timer {
     Fire(String, Ar),
     Look(String, Ar),
-    /// A relaunch's continuation of a turn that waited for a provider's limit, due at the time its marker recorded.
+    /// A relaunch's continuation of a turn that waited for a provider's limit, due at the time its marker recorded; it
+    /// also looks every `limit_look_ms` before then whether the limit lifted (re-review W2-B1).
     Launch(String, Action, HeldFor),
 }
+
+/// A relaunch's continuation of a limit wait held until its marker's time (`defer_launch`).
+struct Deferred {
+    /// The timer that runs its next look or its start; any other `Timer::Launch` of the tab is stale.
+    timer: u64,
+    until: f64,
+    /// The session's model and fallback chains at its first look: a change starts it early, as it does a live wait.
+    setup: Option<String>,
+}
+
+/// The longest one timer main sets runs (re-review W2-B2): Node's `setTimeout` runs a delay past 2^31 - 1 ms (24.8
+/// days) after 1 ms, so a longer wait is set in pieces, each timer looking again whether its time came.
+const TIMER_MAX_MS: f64 = 24.0 * 3_600_000.0;
 
 /// How many continuations after its omp died one tab gets within `EXIT_WINDOW_MS`; past that a cut turn waits for the
 /// person (the owner's decision, 25 Nov 2026: an omp that keeps dying under the same turn makes no progress).
@@ -234,8 +248,8 @@ struct State {
     exit_runs: HashMap<String, Vec<(f64, String)>>,
     /// Cut-off turns that wait for the person's Continue or Dismiss.
     offers: OrdMap<Offer>,
-    /// Launch continuations of limit waits held until their marker's time, by the timer that starts each.
-    deferred: OrdMap<u64>,
+    /// Launch continuations of limit waits held until their marker's time.
+    deferred: OrdMap<Deferred>,
     timers: HashMap<u64, Timer>,
     listeners: HashMap<u64, Listener>,
     next: u64,
@@ -539,7 +553,7 @@ impl Inst {
     fn schedule(&self, ms: f64, task: Timer) -> u64 {
         let timer = self.next_id();
         self.st.borrow_mut().timers.insert(timer, task);
-        self.push(json!({"k": "schedule", "timer": timer, "ms": ms}));
+        self.push(json!({"k": "schedule", "timer": timer, "ms": ms.clamp(0.0, TIMER_MAX_MS)}));
         timer
     }
 
@@ -607,7 +621,13 @@ impl Inst {
         for fact in &current {
             if fact.running {
                 self.st.borrow_mut().pending.remove(&fact.tab_id);
+                // A new turn ends the relaunch's held wait with its timer (re-review W2-B3).
+                self.end_deferred(&fact.tab_id);
             }
+        }
+        let deferred = self.st.borrow().deferred.keys();
+        for tab in deferred.iter().filter(|tab| !present.contains(*tab)) {
+            self.end_deferred(tab);
         }
         // A closed tab has nothing left to continue: its launch marker (held offline, or still waiting for its omp)
         // leaves the file now, not when the network returns, and its bookkeeping goes with it.
@@ -2189,14 +2209,7 @@ impl Inst {
                             armed.setup = setup.clone();
                         }
                     }
-                    // Only a read that names the session's provider can say its limit is gone.
-                    let lifted = reading.as_ref().is_some_and(|reading| {
-                        reading.provider.is_some()
-                            && reading.reports.as_ref().is_some_and(|reports| {
-                                quota_reset_at(reports, reading.provider.as_deref(), me.now())
-                                    .is_none()
-                            })
-                    });
+                    let lifted = me.lifted(reading.as_ref());
                     if setup.is_some() && setup != armed.borrow().setup {
                         Some("setup")
                     } else if lifted {
@@ -2222,6 +2235,16 @@ impl Inst {
         }
         self.log("limit", details);
         self.fire(tab, armed).await
+    }
+
+    /// Whether a limit wait's read says the limit is gone: only a read that names the session's provider can.
+    fn lifted(&self, reading: Option<&LimitReading>) -> bool {
+        reading.is_some_and(|reading| {
+            reading.provider.is_some()
+                && reading.reports.as_ref().is_some_and(|reports| {
+                    quota_reset_at(reports, reading.provider.as_deref(), self.now()).is_none()
+                })
+        })
     }
 
     fn still_holds(&self, tab: &str, armed: &Ar) -> bool {
@@ -2349,7 +2372,7 @@ impl Inst {
                 let _ = me.look_task(tab, armed).await;
             }),
             Some(Timer::Launch(tab, action, since)) => start(async move {
-                let _ = me.launch_due(tab, action, since).await;
+                let _ = me.launch_due(tab, action, since, timer).await;
             }),
             None => {}
         }
@@ -2378,12 +2401,7 @@ impl Inst {
                 && st.pending.contains(tab)
         };
         // A relaunch's continuation held for its limit's time: its timer and its row go.
-        let deferred = self.st.borrow_mut().deferred.remove(tab);
-        if let Some(timer) = deferred {
-            self.st.borrow_mut().timers.remove(&timer);
-            self.push(json!({"k": "cancelTimer", "timer": timer}));
-            self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
-        }
+        self.end_deferred(tab);
         self.bump_cancel(tab);
         self.end_ready_waits(tab);
         {
@@ -2777,11 +2795,22 @@ impl Inst {
 
     /// Holds a relaunch's continuation of a limit wait until `until` (re-review W2-2: a retry before the provider's reset
     /// only meets the limit again): shown as the limit wait it was, its marker kept in the file with its time, and
-    /// called off as any held continuation is (`drop_wait`).
+    /// called off as any held continuation is (`drop_wait`). Like a live wait it looks every `limit_look_ms` whether the
+    /// limit lifted earlier (W2-B1).
     fn defer_launch(&self, tab: &str, action: Action, since: HeldFor, until: f64) {
         let ms = until - self.now();
-        let timer = self.schedule(ms, Timer::Launch(tab.to_owned(), action, since));
-        self.st.borrow_mut().deferred.insert(tab.to_owned(), timer);
+        let timer = self.schedule(
+            self.launch_look_in(ms),
+            Timer::Launch(tab.to_owned(), action, since),
+        );
+        self.st.borrow_mut().deferred.insert(
+            tab.to_owned(),
+            Deferred {
+                timer,
+                until,
+                setup: None,
+            },
+        );
         self.show_resuming();
         self.push(json!({"k": "setScheduled", "tab": tab, "retry": {"at": until, "attempt": 1, "limit": true}}));
         let mut details = Map::new();
@@ -2795,19 +2824,128 @@ impl Inst {
         self.log("limit", details);
     }
 
-    /// A held relaunch continuation's time came: it goes on as the launch would have, unless it was called off.
-    async fn launch_due(self: Rc<Self>, tab: String, action: Action, since: HeldFor) -> R<()> {
-        if self.st.borrow_mut().deferred.remove(&tab).is_none() {
+    /// When a held relaunch continuation `ms` from its time looks next: at its time when that is near, else a pace on.
+    fn launch_look_in(&self, ms: f64) -> f64 {
+        let ms = ms.max(0.0);
+        if self.limit_look_ms > 0.0 {
+            ms.min(self.limit_look_ms)
+        } else {
+            ms
+        }
+    }
+
+    /// The tab's held relaunch continuation is over (called off, or a new turn started): its timer goes, and its row
+    /// unless a newer wait of the tab shows its own (re-review W2-B3).
+    fn end_deferred(&self, tab: &str) {
+        let Some(deferred) = self.st.borrow_mut().deferred.remove(tab) else {
+            return;
+        };
+        self.st.borrow_mut().timers.remove(&deferred.timer);
+        self.push(json!({"k": "cancelTimer", "timer": deferred.timer}));
+        if !self.st.borrow().scheduled.contains(tab) {
+            self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
+        }
+        self.show_resuming();
+    }
+
+    /// Whether `timer` is the one the tab's held relaunch continuation waits on.
+    fn deferred_on(&self, tab: &str, timer: u64) -> bool {
+        self.st
+            .borrow()
+            .deferred
+            .get(tab)
+            .is_some_and(|deferred| deferred.timer == timer)
+    }
+
+    /// A held relaunch continuation's timer ran. Before its time this is a look, as a live wait's (`look_task`): it
+    /// starts early when stock's usage reports no longer say the provider is limited or the session's model or fallback
+    /// chains changed, else it looks again a pace later. At its time it goes on as the launch would have. A timer the
+    /// wait no longer waits on (called off, replaced) does nothing, and never clears a newer wait's row.
+    async fn launch_due(
+        self: Rc<Self>,
+        tab: String,
+        action: Action,
+        since: HeldFor,
+        timer: u64,
+    ) -> R<()> {
+        if !self.deferred_on(&tab, timer) {
             return Ok(());
         }
-        self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
+        // The first wait of a task a timer starts: a question answered with a promise (`look_task`).
+        let env = Self::parse_env(
+            self.ask_later("look", json!({"tab": tab, "want": ["now"]}))
+                .await?,
+        )?;
+        let early = self.stretch(env, |me| {
+            me.st
+                .borrow()
+                .deferred
+                .get(&tab)
+                .is_some_and(|deferred| me.now() < deferred.until)
+        });
+        let mut why = "due";
+        if early {
+            let reading = self.read_limit(&tab).await?;
+            let env = self.look(Some(&tab), &["now"]).await?;
+            let decided = self.stretch(env, |me| {
+                // Called off, or ended by a new turn, while the omp answered.
+                if !me.deferred_on(&tab, timer) {
+                    return Err(());
+                }
+                let setup = reading.as_ref().and_then(|reading| reading.setup.clone());
+                let (until, held) = {
+                    let st = me.st.borrow();
+                    let deferred = st.deferred.get(&tab).expect("checked above");
+                    (deferred.until, deferred.setup.clone())
+                };
+                let left = until - me.now();
+                if left <= 0.0 {
+                    return Ok("due");
+                }
+                if held.is_some() && setup.is_some() && setup != held {
+                    return Ok("setup");
+                }
+                if me.lifted(reading.as_ref()) {
+                    return Ok("usage");
+                }
+                let next = me.schedule(
+                    me.launch_look_in(left),
+                    Timer::Launch(tab.clone(), action, since.clone()),
+                );
+                me.st.borrow_mut().deferred.insert(
+                    tab.clone(),
+                    Deferred {
+                        timer: next,
+                        until,
+                        setup: held.or(setup),
+                    },
+                );
+                // The look that just ran leaves its timer behind: main may let go.
+                me.push(json!({"k": "forgetTimer", "timer": timer}));
+                Err(())
+            });
+            let Ok(reason) = decided else { return Ok(()) };
+            why = reason;
+        }
+        if !self.deferred_on(&tab, timer) {
+            return Ok(());
+        }
+        self.st.borrow_mut().deferred.remove(&tab);
+        if !self.st.borrow().scheduled.contains(&tab) {
+            self.push(json!({"k": "setScheduled", "tab": tab, "retry": null}));
+        }
         if !self.st.borrow().pending.contains(&tab) || self.frozen() {
             return Ok(());
         }
         let mut details = Map::new();
         details.insert("tab".into(), json!(tab));
-        details.insert("wait".into(), json!("due"));
-        details.insert("by".into(), json!("relaunch"));
+        if why == "due" {
+            details.insert("wait".into(), json!("due"));
+            details.insert("by".into(), json!("relaunch"));
+        } else {
+            details.insert("wait".into(), json!("lifted"));
+            details.insert("by".into(), json!(why));
+        }
         self.log("limit", details);
         self.show_resuming();
         let env = self.look(Some(&tab), &["fact", "network"]).await?;

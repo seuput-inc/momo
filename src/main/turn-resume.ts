@@ -300,6 +300,12 @@ export function isTransientError(message: string | undefined): boolean {
 	return pure("isTransientError", { message });
 }
 
+/**
+ * The longest single timer the resume sets (re-review W2-B2): Node runs a `setTimeout` past 2^31 - 1 ms (24.8 days)
+ * after 1 ms, so a longer wait is set in pieces, each looking again whether its time came. The core caps its own the same.
+ */
+export const TIMER_MAX_MS = 24 * 3_600_000;
+
 /** The wait before each scheduled retry, in order: 30 s, 2 min, 10 min; the last one repeats for as long as the failure stays transient. */
 export const SCHEDULED_RETRY_DELAYS_MS: readonly number[] = [30_000, 120_000, 600_000];
 
@@ -757,10 +763,21 @@ export class TurnResume {
 				break;
 			case "schedule": {
 				const timer = item.timer as number;
-				const cancel = deps.scheduledRetry.schedule(() => {
-					if (this.#id !== null) this.#atQuit(() => this.#call("timer", { timer }));
-				}, item.ms as number);
-				this.#timers.set(timer, cancel);
+				const due = deps.now() + (item.ms as number);
+				// A wait past `TIMER_MAX_MS` is set in pieces: a piece that ran before the time sets the next one.
+				const arm = (ms: number): (() => void) =>
+					deps.scheduledRetry.schedule(
+						() => {
+							const left = due - deps.now();
+							if (ms === TIMER_MAX_MS && left > 0) {
+								this.#timers.set(timer, arm(Math.min(left, TIMER_MAX_MS)));
+								return;
+							}
+							if (this.#id !== null) this.#atQuit(() => this.#call("timer", { timer }));
+						},
+						Math.min(Math.max(ms, 0), TIMER_MAX_MS),
+					);
+				this.#timers.set(timer, arm(Math.min(item.ms as number, TIMER_MAX_MS)));
 				break;
 			}
 			// The core let go of a handle without cancelling it (it overwrote it): the cancel function is not kept.

@@ -59,6 +59,8 @@ interface WorldOptions {
 	autopilot?: boolean;
 	/** What the last process left in the marker file. */
 	marker?: ResumeMarker;
+	/** How often a limit wait looks whether the limit lifted; default {@link LIMIT_LOOK_MS}. */
+	limitLookMs?: number;
 }
 
 type World = ReturnType<typeof world>;
@@ -143,6 +145,7 @@ function world(patch: Partial<ResumeFact> = {}, options: WorldOptions = {}) {
 		frozen: () => state.frozen,
 		scheduledRetry: {
 			delays: SCHEDULED_RETRY_DELAYS_MS,
+			...(options.limitLookMs === undefined ? {} : { limitLookMs: options.limitLookMs }),
 			schedule: (run, ms) => {
 				const timer = setTimeout(run, ms);
 				return () => clearTimeout(timer);
@@ -560,5 +563,87 @@ describe("a limit wait across a relaunch", () => {
 		await w.end(WEEKLY_LIMIT);
 		expect(w.shown.at(-1)).toMatchObject({ at: Date.now() + WEEKLY_LIMIT_MS, limit: true });
 		expect(w.markers()).toEqual(["limit"]);
+	});
+
+	/** The marker a process that armed a limit wait until `until` left behind. */
+	const limitMarker = (until: number): ResumeMarker => ({
+		window: 1,
+		tab: "old",
+		sessionPath: "/s/a.jsonl",
+		cwd: "/work",
+		kind: "agent",
+		startedAt: 1,
+		reason: "limit",
+		until,
+	});
+	const limitLogs = (w: World) => w.logs.filter(([message]) => message === "limit").map(([, details]) => details);
+
+	it("looks every ten minutes after a relaunch too, and goes on early once the limit lifts", async () => {
+		// Re-review W2-B1: a reset pass spent, or another account free, after a clean restart.
+		const until = Date.now() + 2 * 24 * HOUR;
+		const w = world({}, { marker: limitMarker(until) });
+		await advance(0);
+		expect(w.shown.at(-1)).toMatchObject({ at: until, limit: true });
+		await advance(2 * LIMIT_LOOK_MS);
+		expect(w.sent("get_usage")).toBe(2);
+		expect(w.sent("retry")).toBe(0);
+		w.state.usage = () => [report()];
+		await advance(LIMIT_LOOK_MS);
+		expect(w.sent("retry")).toBe(1);
+		expect(w.shown.at(-1)).toBeUndefined();
+		expect(limitLogs(w).at(-1)).toEqual({ tab: TAB, wait: "lifted", by: "usage" });
+	});
+
+	it("goes on early after a relaunch when the session's model changes", async () => {
+		const w = world({}, { marker: limitMarker(Date.now() + 2 * 24 * HOUR) });
+		await advance(LIMIT_LOOK_MS);
+		expect(w.sent("retry")).toBe(0);
+		w.state.model = { provider: "anthropic", id: "claude-opus-5-5" };
+		await advance(LIMIT_LOOK_MS);
+		expect(w.sent("retry")).toBe(1);
+		expect(limitLogs(w).at(-1)).toEqual({ tab: TAB, wait: "lifted", by: "setup" });
+	});
+
+	it.each<[string, number | undefined]>([
+		["looking every ten minutes", undefined],
+		["with looks rarer than a timer can run", 40 * 24 * HOUR],
+	])("holds a 30-day wait through a relaunch for all of it, %s", async (_name, limitLookMs) => {
+		// Re-review W2-B2: Node runs a timer past 2^31 - 1 ms after 1 ms; the wait must still hold until its time.
+		const until = Date.now() + 2_592_000_000;
+		const w = world(
+			{},
+			{ marker: limitMarker(until), usage: () => [report(until)], ...(limitLookMs ? { limitLookMs } : {}) },
+		);
+		await advance(10);
+		expect(w.sent("retry")).toBe(0);
+		await advance(until - Date.now() - 1000);
+		expect(w.sent("retry")).toBe(0);
+		expect(w.shown.at(-1)).toMatchObject({ at: until, limit: true });
+		await advance(1000);
+		expect(w.sent("retry")).toBe(1);
+		expect(limitLogs(w).at(-1)).toEqual({ tab: TAB, wait: "due", by: "relaunch" });
+	});
+
+	it("is replaced by a new turn's own wait, whose row and Cancel the old time leaves alone", async () => {
+		// Re-review W2-B3: a prompt an hour into a restored 2-hour wait meets the limit again, until later.
+		const until = Date.now() + 2 * HOUR;
+		const w = world({}, { marker: limitMarker(until) });
+		await advance(0);
+		expect(w.shown.at(-1)).toMatchObject({ at: until, limit: true });
+		await advance(HOUR);
+		w.start();
+		await w.end(`429 Too Many Requests retry-after-ms=${5 * HOUR}`);
+		const later = w.shown.at(-1);
+		expect(later).toMatchObject({ at: Date.now() + 5 * HOUR, limit: true });
+		await advance(HOUR + 1000);
+		expect(w.shown.at(-1)).toEqual(later);
+		expect(w.sent("retry")).toBe(0);
+		expect(w.markers()).toEqual(["limit"]);
+		expect(w.state.markers[0]).toMatchObject({ until: later?.at });
+		w.resume.cancelWait(TAB);
+		await advance(0);
+		expect(w.shown.at(-1)).toBeUndefined();
+		await advance(5 * HOUR);
+		expect(w.sent("retry")).toBe(0);
 	});
 });
