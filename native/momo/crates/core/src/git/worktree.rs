@@ -1370,6 +1370,111 @@ mod tests {
     }
 }
 
+/// Re-review B1: a session's exit and a tab's close remove a worktree through the one strict removal: an ignored file
+/// no other copy holds, a branch an earlier Momo saved work to and a submodule's own work all keep it.
+#[cfg(test)]
+mod exit_and_close_tests {
+    use super::*;
+    use crate::disk::removal_tests_support::{real, repo_with, run};
+    use crate::git::run::tests::git;
+    use std::path::PathBuf;
+
+    fn temp(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("momo-exit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        real(&root)
+    }
+
+    fn s(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn lifecycle(root: &Path, repo: &Path, wt: &Path, branch: &str) -> Lifecycle {
+        Lifecycle {
+            path: s(wt),
+            branch: branch.to_owned(),
+            source_cwd: s(repo),
+            base_commit: run(repo, &["rev-parse", "main"]).trim().to_owned(),
+            root: s(root),
+        }
+    }
+
+    /// Exits as main does: snapshot, then (the policy said remove) the removal.
+    async fn exit(worktree: &Lifecycle) -> Result<(), Fault> {
+        let snapshot = snapshot(&git(), worktree, ExitPolicy::Remove).await?;
+        let removal = session_removal(&git(), worktree).await?;
+        session_remove(
+            &git(),
+            &removal.primary,
+            &worktree.path,
+            &worktree.branch,
+            removal.target.as_deref(),
+            snapshot.state.moved,
+            30_000,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_session_exit_keeps_an_ignored_file_no_other_copy_holds() {
+        let root = temp("env");
+        let (repo, wt) = repo_with(&root, "wt", "session");
+        std::fs::write(wt.join(".env"), "TOKEN=only-here\n").unwrap();
+        let _ = exit(&lifecycle(&root, &repo, &wt, "session")).await;
+        assert_eq!(
+            std::fs::read_to_string(wt.join(".env")).unwrap(),
+            "TOKEN=only-here\n"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_session_exit_never_deletes_a_saved_branch() {
+        let root = temp("saved");
+        let (repo, wt) = repo_with(&root, "wt", "omp/saved/demo");
+        let _ = exit(&lifecycle(&root, &repo, &wt, "omp/saved/demo")).await;
+        assert!(
+            !run(&repo, &["branch", "--list", "omp/saved/demo"])
+                .trim()
+                .is_empty()
+        );
+        assert!(wt.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_forced_tab_close_never_deletes_a_submodule_draft() {
+        let root = temp("submodule");
+        let lib = root.join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        run(&lib, &["init", "-q", "-b", "main"]);
+        std::fs::write(lib.join("lib.txt"), "lib\n").unwrap();
+        run(&lib, &["add", "lib.txt"]);
+        run(&lib, &["commit", "-q", "-m", "lib"]);
+        let (_, wt) = repo_with(&root, "wt", "with-sub");
+        run(
+            &wt,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                lib.to_str().unwrap(),
+                "lib",
+            ],
+        );
+        run(&wt, &["commit", "-q", "-m", "submodule"]);
+        std::fs::write(wt.join("lib/draft.md"), "only in the submodule\n").unwrap();
+        if let Ok(cleared) = removal(&git(), &s(&wt), &s(&root), true).await {
+            let _ = remove(&git(), &cleared.primary, &cleared.path, 30_000).await;
+        }
+        assert!(wt.join("lib/draft.md").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
 /// Review row 34: what git's failed removal leaves behind on Windows goes only as an empty folder; a file in it, left by
 /// git or written since, is never deleted by the core.
 #[cfg(test)]

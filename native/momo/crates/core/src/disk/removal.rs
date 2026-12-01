@@ -1054,6 +1054,127 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// Re-review B1: a submodule the worktree never initialized is still a gitlink in its index, whose commit only the
+    /// submodule's own repository may hold; it keeps the workspace as an initialized one does.
+    #[tokio::test]
+    async fn an_uninitialized_gitlink_counts_as_a_submodule() {
+        let root = temp("gitlink");
+        let (repo, _) = repo_with(&root, "first", "first");
+        let head = run(&repo, &["rev-parse", "HEAD"]);
+        let cacheinfo = format!("160000,{},lib", head.trim());
+        run(&repo, &["update-index", "--add", "--cacheinfo", &cacheinfo]);
+        run(&repo, &["commit", "-q", "-m", "gitlink"]);
+        let (_, wt) = repo_with(&root, "wt", "with-gitlink");
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        assert!(work(&git(), &id, true).await.unwrap().submodules);
+        kept(remove_workspace(&git(), &request(id, false)).await);
+        assert!(wt.exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Re-review B2: a change that differs only in white space is not the same change. `git cherry` and a plain
+    /// `patch-id` ignore white space, so `"two words"` read as landed by `"twowords"` and the unpushed branch went.
+    #[tokio::test]
+    async fn work_that_differs_only_in_white_space_has_not_landed() {
+        use super::super::cleanup::merge_evidence;
+        let root = temp("whitespace");
+        let (repo, topic) = repo_with(&root, "topic", "topic");
+        commit(&topic, "label.txt", "label=\"two words\"\n");
+        commit(&repo, "label.txt", "label=\"twowords\"\n");
+        let evidence = merge_evidence(&git(), &s(&topic), Some("topic"), &s(&repo))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!evidence.head_in_default, "{evidence:?}");
+        let id = identity(&git(), &s(&topic)).await.unwrap();
+        let tip = id.tip.clone().unwrap();
+        let _ = remove_workspace(&git(), &request(id, true)).await;
+        assert_eq!(run(&repo, &["rev-parse", "topic"]).trim(), tip);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Re-review B3: the default branch is compared by its whole name (`release/stable`, not `stable`), and a branch
+    /// named exactly `momo/saved` or `omp/saved` is a saved one too.
+    #[tokio::test]
+    async fn keeps_a_default_branch_with_a_slash_and_the_bare_saved_names() {
+        let root = temp("names");
+        let (repo, stable) = repo_with(&root, "stable", "release/stable");
+        commit(&stable, "s.txt", "stable work\n");
+        // origin's default branch is `release/stable`, and it holds that work by content (a squash).
+        run(&repo, &["checkout", "-q", "-b", "squash", "main"]);
+        run(&repo, &["merge", "-q", "--squash", "release/stable"]);
+        run(&repo, &["commit", "-q", "-m", "squash"]);
+        run(
+            &repo,
+            &["update-ref", "refs/remotes/origin/release/stable", "HEAD"],
+        );
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/release/stable",
+            ],
+        );
+        run(&repo, &["checkout", "-q", "main"]);
+        let id = identity(&git(), &s(&stable)).await.unwrap();
+        let tip = id.tip.clone().unwrap();
+        let _ = remove_workspace(&git(), &request(id, true)).await;
+        assert_eq!(run(&repo, &["rev-parse", "release/stable"]).trim(), tip);
+        for name in ["momo/saved", "omp/saved"] {
+            let (_, saved) = repo_with(&root, &name.replace('/', "-"), name);
+            let id = identity(&git(), &s(&saved)).await.unwrap();
+            kept(remove_workspace(&git(), &request(id, true)).await);
+            assert!(saved.exists());
+            assert!(!run(&repo, &["branch", "--list", name]).trim().is_empty());
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Re-review B6: an untracked folder git lists as one entry (a cloned repository inside the worktree) is sealed by
+    /// every file in it: a file edited inside after the approval keeps the workspace, though the folder's own size and
+    /// time did not change.
+    #[tokio::test]
+    async fn an_approval_covers_every_file_of_an_untracked_nested_repository() {
+        let root = temp("nested");
+        let (_, wt) = repo_with(&root, "wt", "nested");
+        let nested = wt.join("vendor");
+        std::fs::create_dir_all(&nested).unwrap();
+        run(&nested, &["init", "-q", "-b", "main"]);
+        commit(&nested, "n.txt", "aaaa\n");
+        let id = identity(&git(), &s(&wt)).await.unwrap();
+        let seen = work(&git(), &id, true).await.unwrap();
+        assert!(!seen.dirty.is_empty());
+        std::fs::write(nested.join("n.txt"), "bbbb\n").unwrap();
+        let mut forced = request(id, false);
+        forced.approved = Some(Approval {
+            dirty: seen.dirty,
+            ignored: seen.ignored,
+            commits: seen.commits,
+        });
+        assert!(remove_workspace(&git(), &forced).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(nested.join("n.txt")).unwrap(),
+            "bbbb\n"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Re-review B7: with the branch going, a commit only that branch holds is work the removal loses, and is listed.
+    #[tokio::test]
+    async fn lists_the_commits_only_a_branch_that_goes_holds() {
+        let root = temp("unique");
+        let (repo, draft) = repo_with(&root, "draft", "draft");
+        commit(&draft, "d.txt", "draft\n");
+        run(&repo, &["merge", "-q", "--squash", "draft"]);
+        run(&repo, &["commit", "-q", "-m", "squash draft"]);
+        let id = identity(&git(), &s(&draft)).await.unwrap();
+        let own = work(&git(), &id, false).await.unwrap();
+        assert_eq!(own.commits, vec![id.head.clone()]);
+        assert!(work(&git(), &id, true).await.unwrap().commits.is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[tokio::test]
     async fn keeps_a_detached_head_whose_commits_nothing_else_holds() {
         let root = temp("detached");

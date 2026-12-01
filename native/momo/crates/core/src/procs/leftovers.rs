@@ -172,6 +172,7 @@ async fn end_all(params: AllParams, scope: Scope) -> Result<Report, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
     use std::process::{Child, Command, Stdio};
 
     // One variable per test: `endAll` ends every tag no live session holds, so tests running at once must not see
@@ -182,8 +183,85 @@ mod tests {
     const CLOSED: &str = "22222222222222222222222222222222";
     /// A tag another Momo (another profile) wrote: not this app's to end.
     const FOREIGN: &str = "33333333333333333333333333333333";
+    /// Set for the stand-in of a session's omp (`a_sessions_omp`).
+    const STAND_IN: &str = "MOMO_TEST_LEFTOVERS_STAND_IN";
 
-    fn long(env: &str, tag: &str) -> Child {
+    /// A session as Momo starts one: its omp (here this test binary, tagged, leading a process group of its own as
+    /// `sys::own_group` starts a tab's omp) and a long system program the omp started (`sleep`, `ping` on Windows),
+    /// which inherits the tag. On macOS 27 the kernel hides the environment of Apple's own programs (`/bin/sleep`),
+    /// so that program's tag is known only from the omp that started it.
+    struct Session {
+        omp: Child,
+        program: u32,
+    }
+
+    impl Session {
+        fn start(env: &str, tag: &str) -> Session {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "procs::leftovers::tests::a_sessions_omp",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(env, tag)
+                .env(STAND_IN, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            let mut omp = command.spawn().unwrap();
+            let out = std::io::BufReader::new(omp.stdout.take().unwrap());
+            let program = out
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| line.strip_prefix("program ")?.trim().parse().ok())
+                .expect("the stand-in names the program it started");
+            Session { omp, program }
+        }
+
+        fn omp(&self) -> u32 {
+            self.omp.id()
+        }
+
+        /// The omp ends as a closed tab's does; what it started stays, left to the system.
+        fn close(&mut self) {
+            let _ = self.omp.kill();
+            let _ = self.omp.wait();
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            let _ = self.omp.kill();
+            let _ = self.omp.wait();
+            #[cfg(unix)]
+            crate::sys::signal(self.program, true);
+            #[cfg(windows)]
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &self.program.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    #[test]
+    #[ignore = "the omp of a session the leftovers tests start: it starts a long program and waits for it"]
+    fn a_sessions_omp() {
+        if std::env::var_os(STAND_IN).is_none() {
+            return;
+        }
         let mut command = if cfg!(windows) {
             let mut command = Command::new("ping");
             command.args(["-n", "120", "127.0.0.1"]);
@@ -194,46 +272,60 @@ mod tests {
             command
         };
         command
-            .env(env, tag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Each in a console of its own, as a session's processes are: asking one to end never reaches another.
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        command.spawn().unwrap()
+        let mut program = command.spawn().unwrap();
+        println!("program {}", program.id());
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = program.wait();
     }
 
     fn alive(child: &mut Child) -> bool {
         matches!(child.try_wait(), Ok(None))
     }
 
-    async fn wait_tagged(env: &str, tags: &[&str], count: usize) {
+    /// Scans until each `(pid, tag)` reads with its tag.
+    async fn wait_tagged(env: &str, wanted: &[(u32, &str)]) {
         for _ in 0..100 {
             let rows = scan(env, 10_000, Scope::detached(), HashSet::new(), false)
                 .await
                 .unwrap();
-            let found = rows
-                .iter()
-                .filter(|row| row.tag.as_deref().is_some_and(|tag| tags.contains(&tag)))
-                .count();
-            if found >= count {
+            if wanted.iter().all(|(pid, tag)| {
+                rows.iter()
+                    .any(|row| row.pid == *pid && row.tag.as_deref() == Some(*tag))
+            }) {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        panic!("the tagged processes never showed");
+        panic!("the tagged processes never showed: {wanted:?}");
+    }
+
+    fn ended(report: &Report, pid: u32) -> bool {
+        report.ended.iter().any(|ended| ended.pid == pid)
     }
 
     #[tokio::test]
     async fn end_all_ends_only_what_no_live_session_holds() {
-        let mut live = long(ENV_ALL, LIVE);
-        let mut closed = long(ENV_ALL, CLOSED);
-        let mut foreign = long(ENV_ALL, FOREIGN);
-        wait_tagged(ENV_ALL, &[LIVE, CLOSED, FOREIGN], 3).await;
+        let mut live = Session::start(ENV_ALL, LIVE);
+        let mut closed = Session::start(ENV_ALL, CLOSED);
+        let mut foreign = Session::start(ENV_ALL, FOREIGN);
+        wait_tagged(
+            ENV_ALL,
+            &[
+                (live.program, LIVE),
+                (closed.omp(), CLOSED),
+                (closed.program, CLOSED),
+                (foreign.program, FOREIGN),
+            ],
+        )
+        .await;
         let report = end_all(
             AllParams {
                 env: Some(ENV_ALL.into()),
@@ -246,22 +338,20 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(ended(&report, closed.omp()), "{report:?}");
+        // Re-review B12: the system program the closed session's omp started goes with it.
+        assert!(ended(&report, closed.program), "{report:?}");
         assert!(
-            report.ended.iter().any(|e| e.pid == closed.id()),
+            !ended(&report, live.omp()) && !ended(&report, live.program),
             "{report:?}"
         );
-        assert!(
-            report.ended.iter().all(|e| e.pid != live.id()),
-            "{report:?}"
-        );
-        let _ = closed.wait();
-        assert!(alive(&mut live), "a live session's process was touched");
+        let _ = closed.omp.wait();
+        assert!(alive(&mut live.omp), "a live session's process was touched");
         // Review row 21: another profile's process under the same account stays.
-        assert!(alive(&mut foreign), "another app's process was touched");
-        for child in [&mut live, &mut foreign] {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        assert!(
+            alive(&mut foreign.omp) && !ended(&report, foreign.program),
+            "another app's process was touched"
+        );
     }
 
     /// A picked session's processes are ended by their id and start (`procs.end` `only`), which Linux reads from `ps`'s
@@ -272,10 +362,13 @@ mod tests {
     async fn end_session_refuses_a_live_session_unless_picked_and_then_keeps_its_omp() {
         const ENV_PICKED: &str = "MOMO_TEST_LEFTOVERS_PICKED";
         const ENV_TAG: &str = "33333333333333333333333333333333";
-        let mut omp = long(ENV_PICKED, ENV_TAG);
-        let mut child = long(ENV_PICKED, ENV_TAG);
-        wait_tagged(ENV_PICKED, &[ENV_TAG], 2).await;
-        let omp_pid = omp.id();
+        let mut session = Session::start(ENV_PICKED, ENV_TAG);
+        wait_tagged(
+            ENV_PICKED,
+            &[(session.omp(), ENV_TAG), (session.program, ENV_TAG)],
+        )
+        .await;
+        let omp_pid = session.omp();
         let ask = |picked| SessionParams {
             env: Some(ENV_PICKED.into()),
             tag: ENV_TAG.into(),
@@ -289,24 +382,26 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.code, "live_session");
-        assert!(alive(&mut omp) && alive(&mut child));
+        assert!(alive(&mut session.omp));
         let report = end_session(ask(true), Scope::detached()).await.unwrap();
+        assert!(ended(&report, session.program), "{report:?}");
+        // The stand-in waits for its program: it returns once that ended.
+        let _ = session.omp.wait();
         assert!(
-            report.ended.iter().any(|e| e.pid == child.id()),
-            "{report:?}"
+            !ended(&report, omp_pid),
+            "the picked session's omp was ended"
         );
-        let _ = child.wait();
-        assert!(alive(&mut omp), "the picked session's omp was ended");
-        let _ = omp.kill();
-        let _ = omp.wait();
     }
 
     #[tokio::test]
     async fn end_session_of_a_closed_session_ends_all_of_it() {
         const GONE: &str = "44444444444444444444444444444444";
-        let mut first = long(ENV_CLOSED, GONE);
-        let mut second = long(ENV_CLOSED, GONE);
-        wait_tagged(ENV_CLOSED, &[GONE], 2).await;
+        let mut first = Session::start(ENV_CLOSED, GONE);
+        let mut second = Session::start(ENV_CLOSED, GONE);
+        wait_tagged(ENV_CLOSED, &[(first.program, GONE), (second.program, GONE)]).await;
+        // Re-review B12: the session closed; its omps are gone and what they started now belongs to the system.
+        first.close();
+        second.close();
         let report = end_session(
             SessionParams {
                 env: Some(ENV_CLOSED.into()),
@@ -322,10 +417,8 @@ mod tests {
         .await
         .unwrap();
         // Both, and on Windows the console host each one's hidden console has, which carries the tag too.
-        for pid in [first.id(), second.id()] {
-            assert!(report.ended.iter().any(|e| e.pid == pid), "{report:?}");
+        for pid in [first.program, second.program] {
+            assert!(ended(&report, pid), "{report:?}");
         }
-        let _ = first.wait();
-        let _ = second.wait();
     }
 }

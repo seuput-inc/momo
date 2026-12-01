@@ -1311,6 +1311,50 @@ mod tests {
         super::super::removal::tests::run(dir, args);
     }
 
+    /// Re-review B9: a finished routine run names only the folder it ran in; a personal worktree made later at that path
+    /// is not the run's, and the automation rule never takes it.
+    #[tokio::test]
+    async fn a_personal_worktree_at_a_finished_runs_path_is_not_the_runs() {
+        let root = temp("automation");
+        let (repo, wt) = super::super::removal::tests::repo_with(&root, "routine", "personal");
+        let path = wt.to_string_lossy().into_owned();
+        let facts: Facts = serde_json::from_value(json!({ "automationRuns": [path] })).unwrap();
+        let state = read_state(&root.join("cleanup.json"), 1).unwrap();
+        let targets = vec![Target {
+            path: path.clone(),
+            repo: Some(repo.to_string_lossy().into_owned()),
+            repo_name: None,
+            branch: Some("personal".into()),
+            main: false,
+        }];
+        let context = Context {
+            terminals_known: true,
+            sessions_known: true,
+            ..Context::default()
+        };
+        let git = crate::git::run::tests::git();
+        let now = crate::clock::now_ms();
+        let planned = plan(
+            &git,
+            &state,
+            targets,
+            &context,
+            &facts,
+            now,
+            &Scope::detached(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !planned.rows[0]
+                .rule_reasons
+                .contains(&RuleReason::AutomationRun),
+            "{:?}",
+            planned.rows[0].rule_reasons
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[tokio::test]
     async fn plans_a_real_repository_preview_first_and_floors_activity_at_the_upgrade() {
         let root = temp("plan");

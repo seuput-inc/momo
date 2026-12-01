@@ -607,6 +607,64 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Writes `text` to `file` and dates it `ago` before now.
+    fn written(file: &Path, text: &str, ago: std::time::Duration) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        let at = std::time::SystemTime::now() - ago;
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    /// Re-review B11: a `node_modules` someone patched by hand after it was installed is not what the lockfile makes
+    /// again: disk care keeps it. One nobody touched since its install still goes.
+    #[test]
+    fn keeps_a_node_modules_patched_after_its_install_and_drops_an_untouched_one() {
+        let dir = std::env::temp_dir().join(format!("momo-core-patched-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let installed = std::time::Duration::from_secs(4 * 86_400);
+        let scope = Scope::detached();
+        let entry = || Droppable {
+            path: "node_modules/".into(),
+            reason: "lockfile-dependencies".into(),
+        };
+        let patched = dir.join("patched");
+        for file in ["package.json", "index.js"] {
+            written(
+                &patched.join("node_modules/left-pad").join(file),
+                "{}",
+                installed,
+            );
+        }
+        written(
+            &patched.join("node_modules/left-pad/index.js"),
+            "// patched by hand\n",
+            std::time::Duration::from_secs(86_400),
+        );
+        let dropped = drop_entries(&patched.to_string_lossy(), vec![entry()], &scope).unwrap();
+        assert!(dropped.is_empty(), "{:?}", dropped.len());
+        assert_eq!(
+            fs::read_to_string(patched.join("node_modules/left-pad/index.js")).unwrap(),
+            "// patched by hand\n"
+        );
+        let untouched = dir.join("untouched");
+        for file in ["package.json", "index.js"] {
+            written(
+                &untouched.join("node_modules/left-pad").join(file),
+                "{}",
+                installed,
+            );
+        }
+        let dropped = drop_entries(&untouched.to_string_lossy(), vec![entry()], &scope).unwrap();
+        assert_eq!(dropped.len(), 1);
+        assert!(!untouched.join("node_modules").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[cfg(unix)]
     #[test]
     fn archives_files_and_links_privately_and_puts_them_back() {

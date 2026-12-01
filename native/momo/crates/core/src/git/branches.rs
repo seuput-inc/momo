@@ -1725,6 +1725,97 @@ pub(crate) mod tests {
         let _ = std::fs::remove_file(&marker);
         let _ = std::fs::remove_file(started);
     }
+    /// A bare `origin` holding `main` and two clones of it, `a` and `b`, under a fresh real folder.
+    fn two_clones(name: &str) -> std::path::PathBuf {
+        use crate::disk::removal_tests_support::{real, run};
+        let root = std::env::temp_dir().join(format!("momo-core-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("seed")).unwrap();
+        let root = real(&root);
+        let seed = root.join("seed");
+        run(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("a.txt"), "a\n").unwrap();
+        run(&seed, &["add", "a.txt"]);
+        run(&seed, &["commit", "-q", "-m", "base"]);
+        run(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        run(&seed, &["remote", "add", "origin", "../origin.git"]);
+        run(&seed, &["push", "-q", "origin", "main"]);
+        run(&root, &["clone", "-q", "origin.git", "a"]);
+        run(&root, &["clone", "-q", "origin.git", "b"]);
+        root
+    }
+
+    fn on_origin(root: &std::path::Path, branch: &str) -> bool {
+        let listed = crate::disk::removal_tests_support::run(
+            &root.join("a"),
+            &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+        );
+        !listed.trim().is_empty()
+    }
+
+    /// Re-review B5: a recorded child worktree whose folder another clone now uses at the same path is not the child's:
+    /// neither that clone's worktree nor its origin's branch of the same name goes.
+    #[tokio::test]
+    async fn a_safe_removal_never_takes_another_clones_worktree_at_the_recorded_path() {
+        use crate::disk::removal_tests_support::run;
+        let root = two_clones("reused-path");
+        let (a, b) = (root.join("a"), root.join("b"));
+        run(&b, &["push", "-q", "origin", "main:refs/heads/omp/agent/x"]);
+        let path = root.join("child");
+        let p = path.to_str().unwrap();
+        run(
+            &a,
+            &["worktree", "add", "-q", "-b", "omp/agent/x", p, "main"],
+        );
+        let recorded = WorktreeRef {
+            path: p.to_owned(),
+            branch: "omp/agent/x".to_owned(),
+            base_cwd: a.to_string_lossy().into_owned(),
+        };
+        run(&a, &["worktree", "remove", p]);
+        run(&b, &["worktree", "add", "-q", "-b", "other", p, "main"]);
+        let git = crate::git::run::tests::git();
+        let _ = remove_safe(&git, &recorded, true, None).await;
+        assert!(
+            path.join("a.txt").exists(),
+            "the other clone's worktree went"
+        );
+        assert!(
+            on_origin(&root, "omp/agent/x"),
+            "the other clone's origin lost its branch"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Re-review B5: `keep_branch` keeps the branch, its copy on `origin` included.
+    #[tokio::test]
+    async fn a_safe_removal_that_keeps_the_branch_keeps_its_copy_on_origin() {
+        use crate::disk::removal_tests_support::run;
+        let root = two_clones("keep-remote");
+        let a = root.join("a");
+        let path = root.join("child");
+        let p = path.to_str().unwrap();
+        run(
+            &a,
+            &["worktree", "add", "-q", "-b", "omp/agent/y", p, "main"],
+        );
+        run(&a, &["push", "-q", "origin", "omp/agent/y"]);
+        let worktree = WorktreeRef {
+            path: p.to_owned(),
+            branch: "omp/agent/y".to_owned(),
+            base_cwd: a.to_string_lossy().into_owned(),
+        };
+        let git = crate::git::run::tests::git();
+        let removed = remove_safe(&git, &worktree, true, None).await.unwrap();
+        assert_eq!(removed.map(|done| done.removal), Some(Removal::BranchKept));
+        assert!(!path.exists());
+        assert!(
+            on_origin(&root, "omp/agent/y"),
+            "keepBranch deleted origin's copy"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A unified diff's section for `file` with `lines` added lines.
     fn section(file: &str, lines: usize) -> String {
         let mut out =
