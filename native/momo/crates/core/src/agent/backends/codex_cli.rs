@@ -3721,6 +3721,7 @@ mod tests {
                         let (wrote_in, wrote_out, asked, _) =
                             turn(session, adapter, false, None).await;
                         report.push(format!("{mode:?} resumed={resumed}: inside={wrote_in} outside={wrote_out} asked={asked}"));
+                        println!("{}", report.last().unwrap());
                         let wants_inside =
                             wants_inside && !(windows && mode != ApprovalMode::FullAccess);
                         assert_eq!(
@@ -3731,6 +3732,7 @@ mod tests {
                     }
                     Err(error) => {
                         report.push(format!("{mode:?} resumed={resumed}: refused: {error}"));
+                        println!("{}", report.last().unwrap());
                         assert!(
                             mode == ApprovalMode::AutoApprove
                                 && error.to_string().contains("Auto-approve cannot run"),
@@ -3770,12 +3772,16 @@ mod tests {
                 let (wrote_in, wrote_out, asked, _) =
                     turn(session, adapter, true, Some(decision)).await;
                 report.push(format!("Ask resumed={resumed} approve={approve}: inside={wrote_in} outside={wrote_out} asked={asked}"));
-                assert_eq!(asked, 1, "Ask resumed={resumed}");
+                println!("{}", report.last().unwrap());
+                // Where Codex runs the thread read-only (Windows without its sandbox), the inside
+                // write is asked too, and both follow the person's answer.
+                let (wants_asked, wants_inside) = if windows { (2, approve) } else { (1, true) };
+                assert_eq!(asked, wants_asked, "Ask resumed={resumed}");
                 assert_eq!(
                     wrote_out, approve,
                     "Ask resumed={resumed} approve={approve}"
                 );
-                assert_eq!(wrote_in, !windows, "Ask resumed={resumed}");
+                assert_eq!(wrote_in, wants_inside, "Ask resumed={resumed}");
             }
         }
         println!(
