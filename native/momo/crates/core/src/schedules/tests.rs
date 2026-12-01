@@ -2115,3 +2115,25 @@ fn a_run_wait_is_one_exact_run_and_nothing_else() {
     assert_eq!(saved["conclusion"], "failure");
     assert!(play.engine.fire(&id, MATCHED, 0));
 }
+
+#[test]
+fn a_slack_event_over_the_socket_asks_once_across_a_relaunch_and_the_signed_path() {
+    let mut play = Play::new(0);
+    let id = slack_routine(&mut play);
+    let line = "Slack · <#C9> · from <@U1> · reply with momo_bot reply to slack:slack-a/C9/5.1";
+    assert!(play.engine.fire_once(&id, "event:Ev7", line, 0));
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    assert_eq!(play.starts_after_receipt, [true]);
+    play.end_last(Some(0), None);
+    // Slack sends it again on the next connection after a relaunch: taken, nothing asks again.
+    play.relaunch(HOUR);
+    assert!(play.engine.fire_once(&id, "event:Ev7", line, play.now));
+    play.settle();
+    assert_eq!(play.launches.len(), 1);
+    // The same event signed to `/hooks/<id>` is the same delivery.
+    let ask = r#"{"type":"event_callback","event_id":"Ev7","event":{"type":"app_mention","user":"U1","channel":"C9","ts":"5.1","text":"<@UB> hi"}}"#;
+    let at_s = play.now / 1000;
+    assert_eq!(play.hook(&id, &slack_call("shh", at_s, ask)), "duplicate");
+    assert_eq!(play.launches.len(), 1);
+}

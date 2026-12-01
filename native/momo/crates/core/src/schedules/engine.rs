@@ -1028,6 +1028,22 @@ impl Engine {
         true
     }
 
+    /// `fire` for an event its source names (`delivery`, e.g. Slack's `event:<event_id>`): taken once into the
+    /// routine's delivery ledger, the same one its signed `POST /hooks/<id>` calls go through, and written before the run
+    /// starts, so a redelivery after a crash, a relaunch or over the other path starts nothing. False as `fire`.
+    pub(crate) fn fire_once(&mut self, id: &str, delivery: &str, detail: &str, now: i64) -> bool {
+        self.now = now;
+        let Some(at) = self.routine(id) else {
+            return false;
+        };
+        if self.charged(at).is_none() && !self.new_delivery(id, delivery.to_owned()) {
+            return true;
+        }
+        self.take_event(at, detail);
+        self.changed();
+        true
+    }
+
     /// A routine's event: a run now, or (true) kept for one more run after the running one.
     fn take_event(&mut self, at: usize, detail: &str) -> bool {
         let id = id_of(&self.schedules[at]).to_owned();

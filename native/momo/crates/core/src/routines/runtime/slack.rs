@@ -3,7 +3,10 @@
 //! public address. The same app's events may also come signed to `POST /hooks/<id>` (`schedules/engine.rs`).
 //!
 //! Each `events_api` envelope is acknowledged only after its event was handed to the engine (a run started, kept for
-//! after the running one) or passed over on purpose; Slack's `event_id` keeps a redelivered event from asking twice.
+//! after the running one) or passed over on purpose; Slack's `event_id` keeps a redelivered event from asking twice:
+//! the engine takes it into the routine's delivery ledger (`Engine::fire_once`, the one its signed `/hooks/<id>` calls
+//! use, kept in the journal), so an event Slack sends again after a crash or a relaunch, or over the other path, does
+//! not ask again either.
 //! A dropped socket is opened again after 1 s, doubling to a minute, and at once when the computer wakes or comes back
 //! online (`routines.wake`). Without an app-level token the source only waits, asking main again every few minutes.
 
@@ -138,11 +141,11 @@ async fn session(
             Some("events_api") => {
                 match connectors::slack_event(event, &envelope["payload"]) {
                     SlackEvent::Asked { id, line } if !seen.contains(&id) => {
-                        seen.push_back(id);
+                        seen.push_back(id.clone());
                         if seen.len() > SEEN_MAX {
                             seen.pop_front();
                         }
-                        if !context.publish(json!({}), &[line]) {
+                        if !context.fire_once(&format!("event:{id}"), &line) {
                             return Ok(());
                         }
                     }

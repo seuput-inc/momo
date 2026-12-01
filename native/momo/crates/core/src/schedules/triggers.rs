@@ -277,6 +277,14 @@ impl Context {
         .is_some()
     }
 
+    /// An event its source names (`Engine::fire_once`): taken once across restarts and paths.
+    pub fn fire_once(&self, delivery: &str, line: &str) -> bool {
+        self.enter(|_, engine, _, now| {
+            engine.fire_once(&self.token.id, delivery, line, now);
+        })
+        .is_some()
+    }
+
     /// A GitHub run wait's answer to its deadline's check (`Engine::verified`), with the mark it reached.
     pub fn verified(&self, ask: u64, mark: Value, matched: Option<String>, note: &str) -> bool {
         self.enter(|triggers, engine, _, now| {
