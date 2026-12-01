@@ -191,6 +191,52 @@ describe("NotebookEditor", () => {
 		expect(after.cells[0].outputs).toEqual(saved.cells[0].outputs);
 	});
 
+	it.each([
+		["stream", { type: "stream", run: 1, content: { name: "stdout", text: "x".repeat(2_500_000) } }],
+		[
+			"display_data",
+			{ type: "display_data", run: 1, content: { data: { "image/png": "A".repeat(2_500_000) }, metadata: {} } },
+		],
+		[
+			"execute_result",
+			{
+				type: "execute_result",
+				run: 1,
+				content: { data: { "text/plain": "한".repeat(800_000) }, metadata: {}, execution_count: 2 },
+			},
+		],
+		["error", { type: "error", run: 1, content: { ename: "E", evalue: "", traceback: ["t".repeat(2_500_000)] } }],
+	])("cuts a run's %s past the limit that ends in the same poll", async (_kind, frame) => {
+		const onChange = vi.fn();
+		await mount("tab-1", onChange);
+		await press("Run cell");
+		await answer("ready");
+		await answer("ready", [frame, { type: "done", run: 1, status: "ok", execution_count: 2 }]);
+		const text: string = onChange.mock.calls.at(-1)?.[0] ?? "";
+		expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(FS_WRITE_MAX_BYTES);
+		const saved = JSON.parse(text);
+		expect(saved.cells[0]).toMatchObject({ source: ["print('old')"], execution_count: 2 });
+		expect(saved.cells[0].outputs.at(-1)).toMatchObject({ output_type: "stream", name: "stderr" });
+		expect(saved.cells[1]).toEqual({ cell_type: "markdown", metadata: {}, source: ["# Notes"] });
+	});
+
+	it("leaves the draft alone when a run's frames come for a cell the disk's version replaced", async () => {
+		const onChange = vi.fn();
+		await mount("tab-1", onChange);
+		await press("Run cell");
+		await answer("ready");
+		// The disk's version, written as Jupyter's own indent would not be, loads while the cell still runs.
+		const disk = JSON.stringify(JSON.parse(NOTEBOOK), null, 2);
+		await mount("tab-1", onChange, { text: disk, generation: 2 });
+		onChange.mockClear();
+		await answer("ready", [
+			{ type: "stream", run: 1, content: { name: "stdout", text: "late\n" } },
+			{ type: "done", run: 1, status: "ok", execution_count: 2 },
+		]);
+		expect(onChange).not.toHaveBeenCalled();
+		expect(document.body.querySelector('[data-cell-output="text"]')).toBeNull();
+	});
+
 	it("takes the disk's version in place and keeps the kernel", async () => {
 		await mount("tab-1");
 		await press("Run cell");

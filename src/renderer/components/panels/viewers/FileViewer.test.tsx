@@ -403,6 +403,8 @@ describe("notebook HTML output", () => {
 		// Its own policy comes first, so no image, style sheet or font loads from anywhere, the app's origin included.
 		expect(doc.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
 		expect(doc).toContain("default-src 'none'");
+		// No base URL or form target of its own either.
+		expect(doc).toContain("base-uri 'none'; form-action 'none'");
 		expect(doc).not.toMatch(/img-src[^;]*(https?:|\*|'self')/);
 		// The markup never enters this page.
 		expect(container.querySelector("script, table")).toBeNull();

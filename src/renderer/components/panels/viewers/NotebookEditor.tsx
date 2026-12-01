@@ -69,6 +69,8 @@ export function NotebookEditor({
 	/** The runs under way by cell, and the cells whose run was cut at the save limit (later outputs not kept). */
 	const runs = useRef(new Map<string, RunOutputs>());
 	const cut = useRef(new Set<string>());
+	/** The cells given output since the notebook was last fitted: a run whose end came in the same poll is fitted too. */
+	const touched = useRef(new Set<string>());
 	const cutNote = t("notebook.outputCut");
 	const cutNoteRef = useRef(cutNote);
 	cutNoteRef.current = cutNote;
@@ -88,23 +90,21 @@ export function NotebookEditor({
 		const current = docRef.current;
 		if (!current) return;
 		const next = edit(current);
+		if (next === current) return;
 		docRef.current = next;
 		setDoc(next);
 		if (pending.current) return;
 		pending.current = true;
 		queueMicrotask(() => {
 			pending.current = false;
+			const running = new Set([...runs.current.keys(), ...touched.current]);
+			touched.current.clear();
 			// A view replaced (the disk's version loaded) hands nothing to the editor that replaced it.
 			if (!alive.current || !docRef.current) return;
 			let text = notebookText(docRef.current);
 			// A UTF-16 unit is at most 3 bytes of UTF-8: most notebooks are known to fit without counting.
 			if (text.length * 3 > FS_WRITE_MAX_BYTES && utf8Bytes(text) > FS_WRITE_MAX_BYTES) {
-				const fitted = fitOutputs(
-					docRef.current,
-					new Set(runs.current.keys()),
-					FS_WRITE_MAX_BYTES,
-					cutNoteRef.current,
-				);
+				const fitted = fitOutputs(docRef.current, running, FS_WRITE_MAX_BYTES, cutNoteRef.current);
 				if (fitted.cut.length > 0) {
 					for (const key of fitted.cut) cut.current.add(key);
 					docRef.current = fitted.doc;
@@ -145,6 +145,7 @@ export function NotebookEditor({
 					if (cut.current.has(key)) return;
 					const run = applyFrame(live.get(key) ?? startRun(), frame);
 					live.set(key, run);
+					touched.current.add(key);
 					changeRef.current(current => editCell(current, key, { outputs: run.outputs }));
 				},
 				done: (key, count) => {
@@ -268,7 +269,7 @@ export function NotebookEditor({
 										if (event.key === "Enter" && event.shiftKey) {
 											event.preventDefault();
 											runCell(cell);
-										} else if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
+										} else if (event.key.toLowerCase() === "s" && (event.metaKey || event.ctrlKey)) {
 											event.preventDefault();
 											onSave();
 										}

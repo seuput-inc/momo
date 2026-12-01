@@ -121,6 +121,8 @@ export function editCell(
 	key: string,
 	change: Partial<Pick<DocCell, "source" | "outputs" | "executionCount">>,
 ): NotebookDoc {
+	// A cell gone (the disk's version loaded while it ran) leaves the notebook as it is.
+	if (!doc.cells.some(cell => cell.key === key)) return doc;
 	return { ...doc, cells: doc.cells.map(cell => (cell.key === key ? { ...cell, ...change } : cell)) };
 }
 
@@ -151,11 +153,87 @@ export function utf8Bytes(text: string): number {
 	return total;
 }
 
+/** The UTF-8 bytes and line breaks of a value as `JSON.stringify(value, null, 1)` writes it. */
+interface Written {
+	bytes: number;
+	breaks: number;
+}
+
+function written(value: unknown): Written {
+	const text = JSON.stringify(value, null, 1);
+	let breaks = 0;
+	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) breaks++;
+	return { bytes: utf8Bytes(text), breaks };
+}
+
 /**
- * `doc` cut to `max` bytes of text by the outputs of the cells in `running` (runs under way) only: their last outputs
- * go first, a stream is cut at its end, and `note` (a stderr stream) closes each cut cell's outputs. Sources and every
- * other cell stay exactly as they are: a notebook the person's own text keeps past `max` comes back unchanged, and its
- * save then fails with the draft kept. A cell that prints without end would otherwise make every save fail.
+ * A list of `count` values, written as `bytes` and `breaks` in all, as the value of a key indented by `indent` spaces:
+ * each value on its own lines one space further in, a comma after all but the last, the bracket closing at `indent`.
+ */
+function writtenList(count: number, bytes: number, breaks: number, indent: number): Written {
+	if (count === 0) return { bytes: 2, breaks: 0 };
+	return { bytes: bytes + (indent + 1) * (breaks + count) + 2 * count + indent + 2, breaks: breaks + count + 1 };
+}
+
+/** Where a notebook's text writes a cell's `outputs` key, and a stream output's `text` key. */
+const OUTPUTS_INDENT = 3;
+const TEXT_INDENT = 1;
+
+/** The largest `n` in `lo..hi` with `fits(n)`, `fits` holding up to some point and not after it; `lo` holds or is kept. */
+function largest(lo: number, hi: number, fits: (n: number) => boolean): number {
+	while (lo < hi) {
+		const mid = lo + Math.ceil((hi - lo) / 2);
+		if (fits(mid)) lo = mid;
+		else hi = mid - 1;
+	}
+	return lo;
+}
+
+/** `text`'s first `end` UTF-16 units, one fewer when the last would be half of a surrogate pair. */
+function whole(text: string, end: number): number {
+	const code = text.charCodeAt(end - 1);
+	return end < text.length && code >= 0xd800 && code < 0xdc00 ? end - 1 : end;
+}
+
+/**
+ * A stream output's written measure for each length of its text kept from the start: its lines are measured once,
+ * so a length costs a search of them and the one line it ends inside.
+ */
+function streamMeasure(output: NbOutput): { at: (end: number) => Written } {
+	const text = joined(output.text);
+	const empty = written(writtenOutput({ ...output, text: "" }));
+	const parts = lines(text);
+	const ends = new Float64Array(parts.length);
+	const sums = new Float64Array(parts.length + 1);
+	let offset = 0;
+	parts.forEach((part, i) => {
+		offset += part.length;
+		ends[i] = offset;
+		sums[i + 1] = (sums[i] as number) + utf8Bytes(JSON.stringify(part));
+	});
+	return {
+		at: end => {
+			// The lines whole within `end`, then what of the next one it reaches.
+			const full = largest(0, parts.length, n => n === 0 || (ends[n - 1] as number) <= end);
+			const from = full === 0 ? 0 : (ends[full - 1] as number);
+			const rest = end > from ? utf8Bytes(JSON.stringify(text.slice(from, end))) : 0;
+			const list = writtenList(full + (end > from ? 1 : 0), (sums[full] as number) + rest, 0, TEXT_INDENT);
+			// The empty output's `"text": []` gives way to the list.
+			return { bytes: empty.bytes - 2 + list.bytes, breaks: empty.breaks + list.breaks };
+		},
+	};
+}
+
+/**
+ * `doc` cut to `max` bytes of text by the outputs of the cells in `running` (runs under way, or ended since the
+ * notebook was last fitted) only: their last outputs go first, a stream is cut at its end, and `note` (a stderr stream)
+ * closes each cut cell's outputs when it fits too. Sources and every other cell stay exactly as they are: whenever the
+ * notebook fits without those cells' outputs, what comes back fits; a notebook the person's own text keeps past `max`
+ * does not, and its save then fails with the draft kept. A cell that prints without end would otherwise make every
+ * save fail.
+ *
+ * The cut is the exact one: the notebook's written bytes are known for any number of a cell's outputs kept and any
+ * length of a stream's text, so a search finds the most that fits, never a character more, and never half of one.
  */
 export function fitOutputs(
 	doc: NotebookDoc,
@@ -163,51 +241,47 @@ export function fitOutputs(
 	max: number,
 	note: string,
 ): { doc: NotebookDoc; cut: string[] } {
-	const cut = new Set<string>();
-	const noted = (current: NotebookDoc): NotebookDoc =>
-		cut.size === 0
-			? current
-			: {
-					...current,
-					cells: current.cells.map(cell =>
-						cut.has(cell.key)
-							? { ...cell, outputs: [...cell.outputs, { output_type: "stream", name: "stderr", text: note }] }
-							: cell,
-					),
-				};
+	if (utf8Bytes(notebookText(doc)) <= max) return { doc, cut: [] };
+	const noteOutput: NbOutput = { output_type: "stream", name: "stderr", text: note };
+	const noteWritten = written(writtenOutput(noteOutput));
+	const cut: string[] = [];
 	let current = doc;
-	// Each round frees at least what it measured over; the note's own bytes may take one more.
-	for (let round = 0; round < 8; round++) {
-		const over = utf8Bytes(notebookText(noted(current))) - max;
-		if (over <= 0) break;
-		const cell = current.cells.findLast(entry => running.has(entry.key) && entry.outputs.length > 0);
-		if (!cell) break;
-		const outputs = [...cell.outputs];
-		let freed = 0;
-		while (outputs.length > 0 && freed < over) {
-			const last = outputs[outputs.length - 1] as NbOutput;
-			// Written nested in the notebook, an output takes more than this measure of it: dropping one frees enough.
-			const written = utf8Bytes(JSON.stringify(writtenOutput(last), null, 1));
-			const text = last.output_type === "stream" ? joined(last.text) : "";
-			// A stream loses characters from its end at no more than the bytes each costs written (quotes, escapes, line
-			// breaks, a little more indentation per line than measured): a short cut is finished in the next round.
-			const perChar = (written + 4 * lines(text).length) / Math.max(1, text.length);
-			const cutChars = Math.ceil((over - freed) / Math.max(1, perChar));
-			if (text && cutChars < text.length) {
-				let end = text.length - cutChars;
-				const code = text.charCodeAt(end - 1);
-				if (code >= 0xd800 && code < 0xdc00) end--;
-				outputs[outputs.length - 1] = { ...last, text: text.slice(0, end) };
-				freed = over;
-			} else {
-				freed += written;
-				outputs.pop();
-			}
+	for (const cell of [...doc.cells].reverse()) {
+		if (!running.has(cell.key) || cell.outputs.length === 0) continue;
+		if (cut.length > 0 && utf8Bytes(notebookText(current)) <= max) break;
+		// The notebook with this cell's outputs as `[]`, and what its first outputs take written.
+		const bare = utf8Bytes(notebookText(editCell(current, cell.key, { outputs: [] }))) - 2;
+		const before: Written[] = [{ bytes: 0, breaks: 0 }];
+		for (const output of cell.outputs) {
+			const part = written(writtenOutput(output));
+			const sum = before.at(-1) as Written;
+			before.push({ bytes: sum.bytes + part.bytes, breaks: sum.breaks + part.breaks });
 		}
-		cut.add(cell.key);
+		const size = (kept: number, extra: readonly Written[]): number => {
+			let { bytes, breaks } = before[kept] as Written;
+			for (const part of extra) {
+				bytes += part.bytes;
+				breaks += part.breaks;
+			}
+			return bare + writtenList(kept + extra.length, bytes, breaks, OUTPUTS_INDENT).bytes;
+		};
+		// The note's bytes are kept for it first; with no room for it, the cell's outputs fit without one.
+		const tail = size(0, [noteWritten]) <= max ? [noteWritten] : [];
+		const kept = largest(0, cell.outputs.length, n => size(n, tail) <= max);
+		const outputs = cell.outputs.slice(0, kept);
+		const next = cell.outputs[kept];
+		if (next?.output_type === "stream") {
+			const text = joined(next.text);
+			const stream = streamMeasure(next);
+			const fits = (n: number) => n === 0 || size(kept, [stream.at(whole(text, n)), ...tail]) <= max;
+			const end = whole(text, largest(0, text.length - 1, fits));
+			if (end > 0) outputs.push({ ...next, text: text.slice(0, end) });
+		}
+		if (tail.length > 0) outputs.push(noteOutput);
+		cut.push(cell.key);
 		current = editCell(current, cell.key, { outputs });
 	}
-	return cut.size === 0 ? { doc, cut: [] } : { doc: noted(current), cut: [...cut] };
+	return cut.length === 0 ? { doc, cut: [] } : { doc: current, cut };
 }
 
 /** A run's outputs as they arrive. */

@@ -11,7 +11,7 @@ import { useT } from "../../../lib/i18n";
 import { ZoomableImage } from "../../common";
 import type { NotebookOutput } from "./parse";
 
-const OUTPUT_POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">`;
+const OUTPUT_POLICY = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'">`;
 
 export function NotebookOutputs({ outputs, cell }: { outputs: readonly NotebookOutput[]; cell: number }) {
 	const t = useT();
