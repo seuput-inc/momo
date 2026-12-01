@@ -3311,6 +3311,31 @@ mod dpapi {
     }
 }
 
+/// Copies `from`'s ACL, extended attributes, mode and owner onto `to` (`copyfile` with `COPYFILE_METADATA`): what a
+/// save's temp file must carry before it takes the file's place (F01, `fs/mutate.rs` `write_file`).
+#[cfg(target_os = "macos")]
+pub fn copy_metadata(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &std::path::Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (from, to) = (c(from)?, c(to)?);
+    // SAFETY: both are NUL-terminated paths that live across the call; a null state is copyfile's documented default.
+    let status = unsafe {
+        libc::copyfile(
+            from.as_ptr(),
+            to.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_METADATA,
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Moves `from` to `to` only while nothing is at `to` (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, which
 /// std's `rename` passes): an entry there is `AlreadyExists`, never replaced (F02, `fs/mutate.rs`).
 #[cfg(windows)]

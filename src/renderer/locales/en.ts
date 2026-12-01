@@ -2004,6 +2004,9 @@ export const en: Record<string, string> = {
 	"ipcError.empty_path": "No file path was given.",
 	"ipcError.not_absolute_path": "That path isn't a full (absolute) path.",
 	"ipcError.not_a_file": "That path isn't a file.",
+	"ipcError.read_only": "The file is read-only, so it was not saved.",
+	"ipcError.hard_linked":
+		"The file has other hard links, and saving here would separate it from them, so it was not saved.",
 	"ipcError.image_too_large": "The image is too large to show.",
 	"ipcError.unsupported_image": "That file isn't a supported image.",
 	"ipcError.file_too_large": "The file is too large to open here.",

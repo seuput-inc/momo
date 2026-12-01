@@ -300,14 +300,62 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     identity && a.len() == b.len() && disk::mtime_ms(a) == disk::mtime_ms(b)
 }
 
+/// Identities a save replaced: the file's identity before (`dev:ino`, Windows `volume:index`) to the one its new bytes
+/// have. A save gives the file a new identity (the rename of its temp file); a move's undo that names the identity the
+/// file moved with follows these, so a file edited and saved after its move still goes back (F02's undo, F01's save).
+/// This process's only: after a restart such an undo is refused as `entry_changed`, never wrong.
+static REPLACED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// What `expect` (an identity a move answered) is now, after the saves that replaced it.
+fn current_identity(expect: &str) -> String {
+    let replaced = REPLACED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut id = expect.to_owned();
+    // Bounded: a chain never loops, but a corrupt one must not hang.
+    for _ in 0..1000 {
+        match replaced.get(&id) {
+            Some(next) => id = next.clone(),
+            None => break,
+        }
+    }
+    id
+}
+
+/// An open file's identity as a move answers it, and how many hard links it has.
+fn identity_of(file: &std::fs::File) -> std::io::Result<(String, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        Ok((format!("{}:{}", meta.dev(), meta.ino()), meta.nlink()))
+    }
+    #[cfg(not(unix))]
+    {
+        let (volume, index, links) = crate::sys::file_identity(file)?;
+        Ok((format!("{volume}:{index}"), u64::from(links)))
+    }
+}
+
 /// Replaces the regular file `real` (its real path) with `content` only while it still holds what `expected` names
 /// (F01, the review of 1 Dec 2026): the new bytes go to a temp file in the same folder, are flushed to the disk, and
 /// take the file's place by one rename after the file is checked once more; any failure (a full disk, a quota, a
-/// killed process) leaves the original as it was and removes the temp file. The modification time answered is the
-/// new bytes' own, read from the temp file before the rename. What no check can close is another program replacing
-/// the file in the moment between the last check and the rename. The file keeps its mode; a hard link to it does not
-/// follow the new bytes.
-fn write_file(real: &Path, content: &[u8], expected: &Expected) -> Result<(f64, String), Fault> {
+/// killed process) leaves the original as it was and removes the temp file this call made. The modification time
+/// answered is the new bytes' own, read from the temp file before the rename. What no check can close is another
+/// program replacing the file in the moment between the last check and the rename.
+///
+/// What the rename could not keep is never dropped silently (the re-review of 1 Dec 2026, defects 04 and 05): a file
+/// its owner made read-only is not saved (`read_only`), and neither is one with other hard links (`hard_linked`), which
+/// the new file would split from; the file's mode is kept, and on macOS its ACL and extended attributes too
+/// (`copyfile`'s metadata), a save that cannot copy them failing as it is. Bytes are read only to compare a `Version`
+/// and only up to `cap`, the most an editor reads: a file grown past it cannot hold the version (defect 15).
+fn write_file(
+    real: &Path,
+    content: &[u8],
+    expected: &Expected,
+    cap: u64,
+) -> Result<(f64, String), Fault> {
     let spelled = disk::spelled(real);
     let io = |op: &'static str| {
         let spelled = spelled.clone();
@@ -321,48 +369,66 @@ fn write_file(real: &Path, content: &[u8], expected: &Expected) -> Result<(f64, 
     };
     let held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let result = (|| {
-        let mut file = std::fs::File::open(real).map_err(io("open"))?;
-        let before = file.metadata().map_err(io("stat"))?;
+        // A folder is no file to save, before anything opens it as one (defect 26).
+        let before = std::fs::metadata(real).map_err(io("stat"))?;
         if !before.is_file() {
             return Err(Fault::new("not_a_file", "Not a file"));
         }
-        let mut current = Vec::with_capacity(before.len() as usize);
-        std::io::Read::read_to_end(&mut file, &mut current).map_err(io("read"))?;
-        drop(file);
+        let mut file = std::fs::File::open(real).map_err(io("open"))?;
+        let (old_id, links) = identity_of(&file).map_err(io("stat"))?;
+        if links > 1 {
+            return Err(Fault::new(
+                "hard_linked",
+                "The file has other hard links; saving would separate it from them",
+            ));
+        }
+        #[cfg(unix)]
+        let read_only = rustix::fs::access(real, rustix::fs::Access::WRITE_OK).is_err();
+        #[cfg(not(unix))]
+        let read_only = before.permissions().readonly();
+        if read_only {
+            return Err(Fault::new("read_only", "The file is read-only"));
+        }
         let unchanged = match expected {
             Expected::Any => true,
-            Expected::Version(version) => crate::sha256_hex(&current) == *version,
             Expected::Mtime(mtime) => disk::mtime_ms(&before) == *mtime,
+            Expected::Version(_) if before.len() > cap => false,
+            Expected::Version(version) => {
+                let mut current = Vec::with_capacity(before.len() as usize);
+                std::io::Read::read_to_end(&mut file, &mut current).map_err(io("read"))?;
+                crate::sha256_hex(&current) == *version
+            }
         };
+        drop(file);
         if !unchanged {
             return Err(changed_on_disk());
         }
         let parent = real
             .parent()
             .ok_or_else(|| Fault::new("invalid_path", "No folder"))?;
-        let name = real
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
         let mut suffix = [0_u8; 6];
         crate::sys::random(&mut suffix).map_err(io("open"))?;
-        let temp = parent.join(format!(".{name}.momo-save-{}", crate::hex(&suffix)));
+        // A short name of its own, whatever the file's (a 255-character name stays saveable, defect 16).
+        let temp = parent.join(format!(".momo-save-{}", crate::hex(&suffix)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(before.permissions().mode() & 0o7777);
+        }
+        // Only a temp file this call made is ever removed: a name that was taken is someone else's (defect 11).
+        let mut out = options.open(&temp).map_err(io("open"))?;
         let written = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                options.mode(before.permissions().mode() & 0o7777);
-            }
-            let mut out = options.open(&temp).map_err(io("open"))?;
             #[cfg(unix)]
             out.set_permissions(before.permissions())
                 .map_err(io("chmod"))?;
             std::io::Write::write_all(&mut out, content).map_err(io("write"))?;
             out.sync_all().map_err(io("fsync"))?;
+            #[cfg(target_os = "macos")]
+            crate::sys::copy_metadata(real, &temp).map_err(io("copyfile"))?;
             let after = out.metadata().map_err(io("stat"))?;
-            drop(out);
+            let (new_id, _) = identity_of(&out).map_err(io("stat"))?;
             // The file still the one the check read: never over bytes someone wrote meanwhile, never a name brought
             // back after it was deleted or renamed.
             let now = std::fs::symlink_metadata(real).map_err(|_| changed_on_disk())?;
@@ -374,8 +440,16 @@ fn write_file(real: &Path, content: &[u8], expected: &Expected) -> Result<(f64, 
             if let Ok(folder) = std::fs::File::open(parent) {
                 let _ = folder.sync_all();
             }
+            let mut replaced = REPLACED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if replaced.len() >= 4096 {
+                replaced.clear();
+            }
+            replaced.insert(old_id, new_id);
             Ok(disk::mtime_ms(&after))
         })();
+        drop(out);
         if written.is_err() {
             let _ = std::fs::remove_file(&temp);
         }
@@ -459,7 +533,7 @@ fn move_into(
         let from =
             rustix::fs::statat(&from_dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| gone())?;
         let id = format!("{}:{}", from.st_dev, from.st_ino);
-        if expect.is_some_and(|expect| expect != id) {
+        if expect.is_some_and(|expect| current_identity(expect) != id) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -544,7 +618,7 @@ fn move_into(
                 .map_err(|_| gone())?;
             identity(&entry, source)?
         };
-        if expect.is_some_and(|expect| expect != id) {
+        if expect.is_some_and(|expect| current_identity(expect) != id) {
             return Err(Fault::new(
                 "entry_changed",
                 "Another entry is at this place now",
@@ -746,7 +820,8 @@ pub fn mutate(call: Call) -> Result<Reply, Fault> {
             } else {
                 Expected::Mtime(expected_mtime_ms)
             };
-            let (mtime_ms, version) = write_file(&real_source, &content, &expected)?;
+            let (mtime_ms, version) =
+                write_file(&real_source, &content, &expected, params.max_write_bytes)?;
             Reply::json(&Done {
                 abs: source,
                 trash: false,
@@ -1081,18 +1156,18 @@ mod tests {
         let file = PathBuf::from(at(&root, "a.txt").unwrap());
         let read = version_of(&file);
         let (mtime, version) =
-            write_file(&file, b"mine", &Expected::Version(read.clone())).unwrap();
+            write_file(&file, b"mine", &Expected::Version(read.clone()), u64::MAX).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"mine");
         assert_eq!(version, version_of(&file));
         // The time answered is the new bytes' own.
         assert_eq!(mtime, disk::mtime_ms(&std::fs::metadata(&file).unwrap()));
         // Another writer that read the old version loses, whatever the time says, and changes nothing.
-        let lost = write_file(&file, b"theirs", &Expected::Version(read)).unwrap_err();
+        let lost = write_file(&file, b"theirs", &Expected::Version(read), u64::MAX).unwrap_err();
         assert_eq!(lost.code, "changed_on_disk");
         assert_eq!(std::fs::read(&file).unwrap(), b"mine");
         // A file deleted meanwhile is never brought back under its old name.
         std::fs::remove_file(&file).unwrap();
-        assert!(write_file(&file, b"again", &Expected::Version(version)).is_err());
+        assert!(write_file(&file, b"again", &Expected::Version(version), u64::MAX).is_err());
         assert!(!file.exists());
         // No temp file is left beside it either way.
         let left: Vec<_> = std::fs::read_dir(&root)
@@ -1117,6 +1192,7 @@ mod tests {
                             &file,
                             format!("{side} {round}").as_bytes(),
                             &Expected::Version(read),
+                            u64::MAX,
                         )
                     })
                 })
@@ -1142,10 +1218,97 @@ mod tests {
         let read = version_of(&file);
         // A folder that takes no new file stands in for a full disk: the new bytes cannot be written beside it.
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let failed = write_file(&file, b"never", &Expected::Version(read));
+        let failed = write_file(&file, b"never", &Expected::Version(read), u64::MAX);
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(failed.is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"src B");
+    }
+
+    /// A save as the editor makes it.
+    fn save(file: &Path, content: &[u8], expected: Expected) -> Result<(f64, String), Fault> {
+        write_file(file, content, &expected, u64::MAX)
+    }
+
+    fn read_of(file: &Path) -> Expected {
+        Expected::Version(version_of(file))
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_saved_and_says_why() {
+        // Defect 04: the temp-and-rename save replaced a file its owner had made read-only.
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions.clone()).unwrap();
+        let refused = save(&file, b"edited", read_of(&file));
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        assert_eq!(refused.unwrap_err().code, "read_only");
+        assert_eq!(std::fs::read(&file).unwrap(), b"A");
+    }
+
+    #[test]
+    fn a_file_with_other_hard_links_is_not_split_from_them() {
+        // Defect 05: the save gave the name a new file, so every other link kept the old bytes.
+        let (_dir, root) = project();
+        let file = PathBuf::from(at(&root, "a.txt").unwrap());
+        let alias = PathBuf::from(at(&root, "src/alias.txt").unwrap());
+        std::fs::hard_link(&file, &alias).unwrap();
+        let refused = save(&file, b"edited", read_of(&file));
+        assert_eq!(refused.unwrap_err().code, "hard_linked");
+        assert_eq!(std::fs::read(&file).unwrap(), b"A");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"A");
+    }
+
+    #[test]
+    fn a_file_with_the_longest_name_saves() {
+        // Defect 16: the temp file's name carried the whole original name and passed the 255 limit.
+        let (_dir, root) = project();
+        let name = format!("{}.md", "n".repeat(240));
+        let file = std::path::Path::new(&root).join(&name);
+        std::fs::write(&file, "long").unwrap();
+        save(&file, b"saved", read_of(&file)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"saved");
+    }
+
+    #[test]
+    fn a_folder_is_not_a_file_to_save() {
+        // Defect 26: on Windows the folder was opened as a file first and the error said nothing of a folder.
+        let (_dir, root) = project();
+        let folder = PathBuf::from(at(&root, "src").unwrap());
+        let refused = save(&folder, b"x", Expected::Any).unwrap_err();
+        assert_eq!(refused.code, "not_a_file");
+    }
+
+    #[test]
+    fn a_move_still_undoes_after_the_file_was_saved_here() {
+        // F02's guard: a save gives the file a new identity, which the move's undo must still take as the same file.
+        let (_dir, root) = project();
+        let real_root = disk::realpath(&root).unwrap();
+        let MovedTo { to, id, .. } = move_into(
+            &real_root,
+            &root,
+            at(&root, "a.txt").as_deref(),
+            at(&root, "dest").as_deref(),
+            None,
+            None,
+        )
+        .unwrap();
+        let moved = PathBuf::from(&to);
+        save(&moved, b"edited", read_of(&moved)).unwrap();
+        save(&moved, b"again", read_of(&moved)).unwrap();
+        let MovedTo { to: back, .. } = move_into(
+            &real_root,
+            &root,
+            Some(&to),
+            Some(&root),
+            id.as_deref(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), b"again");
     }
 
     #[test]

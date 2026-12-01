@@ -1995,6 +1995,8 @@ export const ko: Record<string, string> = {
 	"ipcError.empty_path": "파일 경로가 비어 있어요.",
 	"ipcError.not_absolute_path": "전체(절대) 경로가 아니에요.",
 	"ipcError.not_a_file": "파일이 아닌 경로예요.",
+	"ipcError.read_only": "읽기 전용 파일이라 저장하지 않았어요.",
+	"ipcError.hard_linked": "다른 하드 링크가 있는 파일이라, 여기서 저장하면 링크가 끊어져서 저장하지 않았어요.",
 	"ipcError.image_too_large": "이미지가 너무 커서 표시할 수 없어요.",
 	"ipcError.unsupported_image": "지원하지 않는 이미지 파일이에요.",
 	"ipcError.file_too_large": "파일이 너무 커서 여기서 열 수 없어요.",
