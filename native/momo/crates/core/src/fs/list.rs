@@ -46,6 +46,8 @@ struct Node {
     name: String,
     path: String,
     dir: bool,
+    /// The entry's identity (`disk::entry_ids`), which another entry made later with this path never shares.
+    id: Option<String>,
     children: Vec<usize>,
 }
 
@@ -73,10 +75,14 @@ impl Serialize for TreeEntry<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let node = self.node;
-        let mut map = serializer.serialize_map(Some(if node.dir { 4 } else { 3 }))?;
+        let fields = 3 + usize::from(node.dir) + usize::from(node.id.is_some());
+        let mut map = serializer.serialize_map(Some(fields))?;
         map.serialize_entry("name", &node.name)?;
         map.serialize_entry("path", &node.path)?;
         map.serialize_entry("kind", if node.dir { "dir" } else { "file" })?;
+        if let Some(id) = &node.id {
+            map.serialize_entry("id", id)?;
+        }
         if node.dir {
             map.serialize_entry(
                 "children",
@@ -206,8 +212,9 @@ impl Walk {
                     folder.scope
                 };
                 entries.sort_by(|a, b| order.compare(&a.name, &b.name));
+                let ids = disk::entry_ids(&folder.abs, &entries);
                 let mut files = Vec::new();
-                for entry in entries {
+                for (entry, id) in entries.into_iter().zip(ids) {
                     if self.hide_dotfiles && entry.name.starts_with('.') {
                         continue;
                     }
@@ -225,7 +232,7 @@ impl Walk {
                         continue;
                     }
                     if is_dir {
-                        let id = self.push(entry.name, rel.clone(), true);
+                        let id = self.push(entry.name, rel.clone(), true, id);
                         self.attach(folder.parent, &mut top, id);
                         if depth < max_depth {
                             next.push(Pending {
@@ -240,7 +247,7 @@ impl Walk {
                         break;
                     } else {
                         self.file_count += 1;
-                        files.push(self.push(entry.name, rel, false));
+                        files.push(self.push(entry.name, rel, false, id));
                     }
                 }
                 for id in files {
@@ -253,11 +260,12 @@ impl Walk {
         top
     }
 
-    fn push(&mut self, name: String, path: String, dir: bool) -> usize {
+    fn push(&mut self, name: String, path: String, dir: bool, id: Option<String>) -> usize {
         self.nodes.push(Node {
             name,
             path,
             dir,
+            id,
             children: Vec::new(),
         });
         self.nodes.len() - 1
@@ -431,6 +439,51 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         assert_eq!(text, "original");
+    }
+
+    #[test]
+    fn a_row_keeps_its_identity_and_a_new_entry_with_its_name_gets_another() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("src/A")).unwrap();
+        fs::write(root.join("src/f.txt"), "").unwrap();
+        let ids = || {
+            let params = serde_json::from_value(serde_json::json!({
+                "root": root, "dir": root, "prefix": "",
+                "caps": {"default": 50, "max": 50}, "locale": "en-US",
+            }))
+            .unwrap();
+            let reply = list(&params).unwrap();
+            let tree: Value = serde_json::from_str(reply.result.get()).unwrap();
+            let named = |rows: &Value, name: &str| {
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["name"] == name)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let src = named(&tree["entries"], "src")["children"].clone();
+            let id = |name: &str| named(&src, name)["id"].as_str().map(str::to_owned);
+            (
+                id("A").expect("a folder's id"),
+                id("f.txt").expect("a file's id"),
+            )
+        };
+        let before = ids();
+        assert_eq!(ids(), before, "the same entries keep their ids");
+        assert_ne!(before.0, before.1);
+        // An undo moves them away (they still exist elsewhere); new ones are made with their names.
+        fs::rename(root.join("src/A"), root.join("A")).unwrap();
+        fs::rename(root.join("src/f.txt"), root.join("f.txt")).unwrap();
+        fs::create_dir(root.join("src/A")).unwrap();
+        fs::write(root.join("src/f.txt"), "").unwrap();
+        let after = ids();
+        assert_ne!(
+            after.0, before.0,
+            "a new folder at the path is another entry"
+        );
+        assert_ne!(after.1, before.1, "a new file at the path is another entry");
     }
 
     #[test]

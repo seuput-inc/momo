@@ -11,7 +11,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import type { FsTreeEntry, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
+import type { FsTreeEntry, IpcFsChanged, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import { I18nProvider } from "../../lib/i18n";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -31,6 +31,8 @@ Object.assign(globalThis as Record<string, unknown>, {
 });
 
 let root: Root | null = null;
+/** The panels' ears for `fs:changed`, another window's or page's write. */
+const fsChanged = new Set<(change: IpcFsChanged) => void>();
 
 afterEach(async () => {
 	if (root) await act(async () => root?.unmount());
@@ -61,6 +63,10 @@ async function mount(
 				// The viewer's read never settles: these tests look at the header and strip only.
 				read: () => Promise.withResolvers<never>().promise,
 				mutate,
+				onChanged: (callback: (change: IpcFsChanged) => void) => {
+					fsChanged.add(callback);
+					return () => fsChanged.delete(callback);
+				},
 			},
 		},
 	});
@@ -753,6 +759,100 @@ it("lets the panel that came back go of a row a toast's Undo moved away (delta r
 	await act(async () => {});
 	expect(calls[1]).toMatchObject({ op: "move", items: [{ path: "src/A", parent: "" }] });
 	// A new src/A is made with the name, and the tree is read again.
+	listed = [dir("src", [dir("src/A")]), dir("A"), dir("B")];
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
+	expect(calls.slice(2)).toEqual([{ op: "trash", path: "B" }]);
+});
+
+/** `entry` as main lists it, with the identity of the one entry at its path now. */
+const known = (entry: FsTreeEntry, id: string): FsTreeEntry => ({ ...entry, id });
+
+it("never carries a row's selection over to a new entry another window made at its path (delta review 3, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	// This window shows src/A, which another window moved there.
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await clickRow(container, "dir:src/A", {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')?.getAttribute("aria-selected")).toBe("true");
+	// The other window's Undo moves it back and a new src/A is made with the name; this window is never told.
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("A"), "a-1"), known(dir("B"), "b")];
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
+	expect(calls).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("lets go of what another window's write took away and reads the tree again (delta review 3, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	// A host that gives no identities: the other window's word is what tells this one.
+	let listed: FsTreeEntry[] = [dir("src", [dir("src/A")]), dir("B")];
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await clickRow(container, "dir:src/A", {});
+	listed = [dir("src"), dir("A"), dir("B")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: ["src/A"], origin: "other-window" });
+	});
+	await act(async () => {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).toBeNull();
+	listed = [dir("src", [dir("src/A")]), dir("A"), dir("B")];
+	await press(button(container, "Refresh file tree"), "click");
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
+	expect(calls).toEqual([{ op: "trash", path: "B" }]);
+});
+
+it("drops a row a toast's Undo moved away from the panel that came back at once, never left to click (delta review 3, blocker 2)", async () => {
+	const calls: IpcFsMutation[] = [];
+	let listed: FsTreeEntry[] = [dir("src"), dir("A"), dir("B")];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		if (mutation.op === "trash") return { ok: true, path: mutation.path };
+		if (mutation.op === "move")
+			listed =
+				mutation.items[0]?.parent === "src"
+					? [dir("src", [dir("src/A")]), dir("B")]
+					: [dir("src"), dir("A"), dir("B")];
+		return movedInto(mutation);
+	};
+	useToastStore.setState({ toasts: [] });
+	onTestFinished(() => useToastStore.setState({ toasts: [] }));
+	const first = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(first, "dir:A", { metaKey: true });
+	await press(first.querySelector('[data-tree-id="dir:src"]'), "contextmenu");
+	await press(menuItem("Move 1 selected here"), "click");
+	await act(async () => {});
+	expect(calls).toMatchObject([{ op: "move", items: [{ path: "A", parent: "src" }] }]);
+	// Files → Changes → Files, and src is opened in the panel that came back.
+	await act(async () => root?.unmount());
+	root = null;
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await clickRow(container, "dir:src", {});
+	await clickRow(container, "dir:src/A", {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')?.getAttribute("aria-selected")).toBe("true");
+	const undo = useToastStore.getState().toasts.find(item => item.action?.label === "Undo move");
+	await act(async () => undo?.action?.run());
+	await act(async () => {});
+	expect(calls[1]).toMatchObject({ op: "move", items: [{ path: "src/A", parent: "" }] });
+	// No Refresh: src/A left, so its row is gone and cannot be clicked.
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).toBeNull();
+	expect(container.querySelector('[data-tree-id="dir:A"]')).not.toBeNull();
+	await clickRow(container, "dir:src/A", {});
 	listed = [dir("src", [dir("src/A")]), dir("A"), dir("B")];
 	await press(button(container, "Refresh file tree"), "click");
 	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();

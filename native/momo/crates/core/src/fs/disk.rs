@@ -132,6 +132,38 @@ pub fn entries(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Each of `entries`' identity in `folder` (`None` where the system gives none): what a row keeps across listings, so
+/// the Files panel tells an entry from another one made later with its name. POSIX: the entry's device and inode,
+/// with its birth time where the file system keeps one (an inode freed by a delete may be reused at once); Windows:
+/// its file id, read for the whole folder at once.
+pub fn entry_ids(folder: &Path, entries: &[Entry]) -> Vec<Option<String>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        entries
+            .iter()
+            .map(|entry| {
+                let meta = fs::symlink_metadata(folder.join(&entry.raw)).ok()?;
+                let born = meta
+                    .created()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|since| format!(":{}", since.as_nanos()))
+                    .unwrap_or_default();
+                Some(format!("{}:{}{born}", meta.dev(), meta.ino()))
+            })
+            .collect()
+    }
+    #[cfg(windows)]
+    {
+        let ids = crate::sys::folder_entry_ids(folder).unwrap_or_default();
+        entries
+            .iter()
+            .map(|entry| ids.get(&entry.raw).map(|id| format!("{id:x}")))
+            .collect()
+    }
+}
+
 #[cfg(not(windows))]
 fn kind(entry: &fs::DirEntry) -> io::Result<Kind> {
     let file_type = entry.file_type()?;

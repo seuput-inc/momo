@@ -114,6 +114,7 @@ import type {
 	IpcBenchmarkRunResult,
 	IpcExtensionUiPayload,
 	IpcFileEditReportPayload,
+	IpcFsChanged,
 	IpcFsListResult,
 	IpcFsMediaStreamResult,
 	IpcFsReadBinaryResult,
@@ -297,6 +298,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			timeoutMs: timeoutMs ?? timeoutForCommand(cmd),
 		});
 
+	/** This window's or page's name on its Files panel writes: their `fs:changed` comes back to the others only. */
+	const fsOrigin = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 	function subscribe<T>(channel: string, callback: (data: T) => void): () => void {
 		return transport.on(channel, data => {
 			// Node aborts the remaining listeners of an emit once one throws, so a
@@ -1004,7 +1007,11 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			read: (path: string, maxBytes?: number, tabId?: string) =>
 				transport.invoke(IPC_COMMANDS.FS_READ, { path, maxBytes, tabId }) as Promise<IpcFsReadResult>,
 			stat: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_STAT, { path, tabId }),
-			mutate: (mutation, tabId) => transport.invoke(IPC_COMMANDS.FS_MUTATE, { mutation, tabId }),
+			mutate: (mutation, tabId) => transport.invoke(IPC_COMMANDS.FS_MUTATE, { mutation, tabId, origin: fsOrigin }),
+			onChanged: callback =>
+				subscribe<IpcFsChanged>(IPC_EVENTS.FS_CHANGED, change => {
+					if (change.origin !== fsOrigin) callback(change);
+				}),
 			search: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_SEARCH, { request, tabId }),
 			readImage: (path: string, tabId?: string) =>
 				transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId }) as Promise<IpcFsReadImageResult>,

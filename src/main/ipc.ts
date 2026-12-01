@@ -55,6 +55,7 @@ import type {
 	IpcBenchmarkRunResult,
 	IpcCloseTabPayload,
 	IpcExtensionUiRespondPayload,
+	IpcFsChanged,
 	IpcFsListPayload,
 	IpcFsListResult,
 	IpcFsMediaStreamPayload,
@@ -279,6 +280,7 @@ import type { WsRouter } from "./web/ws-router";
 import type { SpawnWindow, WindowManager } from "./window";
 import {
 	FS_BINARY_LOCAL_MAX_BYTES,
+	fsChangeGone,
 	listWorkspace,
 	mutateLinkFailure,
 	mutateWorkspace,
@@ -3681,21 +3683,26 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		},
 		// Files panel writes; a paired host's tab writes on that host (which trashes through its own shell). A lost answer
 		// (the link dropped, the host did not answer in time) is `uncertain`, never a refusal: the host may have done it.
+		// One that changed entries tells every other window and page (`fs:changed`), whose Files panel showing the same
+		// folder lets go of what left and reads it again (blocker 1 of the F02 delta review 3).
 		mutate: async (call: CoreIpcPortCall): Promise<IpcFsMutateResult> => {
 			const caller = callerFromPort(call);
-			const payload = call.args?.[0] as { mutation: IpcFsMutation; tabId?: string } | undefined;
+			const payload = call.args?.[0] as { mutation: IpcFsMutation; tabId?: string; origin?: string } | undefined;
 			const target = targetFor(deps, caller, payload?.tabId);
-			if (target?.device) {
-				return remoteFs(
-					{ ...target, device: target.device },
-					"fs.mutate",
-					{ mutation: payload?.mutation },
-					mutateLinkFailure,
-				);
-			}
-			return mutateWorkspace(cwdFor(deps, caller, payload?.tabId), payload?.mutation as IpcFsMutation, abs =>
-				shell.trashItem(abs),
-			);
+			const mutation = payload?.mutation as IpcFsMutation;
+			const cwd = target?.device ? target.sidecar.cwd : cwdFor(deps, caller, payload?.tabId);
+			const result = target?.device
+				? await remoteFs({ ...target, device: target.device }, "fs.mutate", { mutation }, mutateLinkFailure)
+				: await mutateWorkspace(cwd, mutation, abs => shell.trashItem(abs));
+			const gone = fsChangeGone(mutation, result);
+			if (gone && cwd)
+				everywhere(IPC_EVENTS.FS_CHANGED, {
+					...(target?.device ? { device: target.device } : {}),
+					cwd,
+					gone,
+					...(typeof payload?.origin === "string" ? { origin: payload.origin } : {}),
+				} satisfies IpcFsChanged);
+			return result;
 		},
 		search: async (call: CoreIpcPortCall): Promise<IpcFsSearchResult> => {
 			const caller = callerFromPort(call);

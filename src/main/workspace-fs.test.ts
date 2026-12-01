@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	fsChangeGone,
 	listDirectories,
 	listWorkspace,
 	mutateLinkFailure,
@@ -800,4 +801,34 @@ describe("the release review of F02 (blockers 2, 5, 6)", () => {
 			code: "remote_unknown_device",
 		});
 	});
+});
+
+it("names what a landed write took away for the other windows, and nothing for a write that changed no entries (delta review 3, blocker 1)", () => {
+	const move = {
+		op: "move" as const,
+		items: [
+			{ path: "A", parent: "src" },
+			{ path: "b", parent: "src" },
+		],
+	};
+	expect(
+		fsChangeGone(move, {
+			ok: true,
+			moves: [
+				{ path: "A", to: "src/A" },
+				{ path: "b", code: "exists" },
+			],
+		}),
+	).toEqual(["A"]);
+	expect(fsChangeGone({ op: "moveResult", opId: "x" }, { ok: true, moves: [{ path: "src/A", to: "A" }] })).toEqual([
+		"src/A",
+	]);
+	expect(fsChangeGone({ op: "trash", path: "B" }, { ok: true, path: "B" })).toEqual(["B"]);
+	expect(fsChangeGone({ op: "rename", path: "A", name: "kept" }, { ok: true, path: "kept" })).toEqual(["A"]);
+	expect(fsChangeGone({ op: "createFolder", parent: "", name: "new" }, { ok: true, path: "new" })).toEqual([]);
+	expect(fsChangeGone(move, { ok: false, uncertain: true })).toBeNull();
+	expect(fsChangeGone({ op: "trash", path: "B" }, { ok: false, error: "denied" })).toBeNull();
+	expect(
+		fsChangeGone({ op: "write", path: "a", content: "", expectedMtimeMs: 1 }, { ok: true, path: "a" }),
+	).toBeNull();
 });

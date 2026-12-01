@@ -2623,6 +2623,98 @@ pub fn file_identity(file: &std::fs::File) -> std::io::Result<(u32, u64, u32)> {
     ))
 }
 
+/// Each entry of a folder by name with its file id on the volume (`FILE_ID_BOTH_DIR_INFO`), read through one handle on
+/// the folder in a few calls: the identity `fs.list` gives a row, which another entry made later with its name never
+/// shares (an entry's creation time does: NTFS hands a name's old one to a new entry made soon after under it). An
+/// entry whose file system gives no id (0) is left out.
+#[cfg(windows)]
+pub fn folder_entry_ids(
+    folder: &std::path::Path,
+) -> std::io::Result<std::collections::HashMap<std::ffi::OsString, u64>> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_LIST_DIRECTORY: u32 = 0x1;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ID_BOTH_DIRECTORY_INFO: i32 = 10;
+    const FILE_ID_BOTH_DIRECTORY_RESTART_INFO: i32 = 11;
+    const ERROR_NO_MORE_FILES: i32 = 18;
+    /// `FILE_ID_BOTH_DIR_INFO`'s fields before the name: `NextEntryOffset` at 0, `FileNameLength` at 60, `FileId` at
+    /// 96 and `FileName` at 104.
+    const NAME_LENGTH_AT: usize = 60;
+    const FILE_ID_AT: usize = 96;
+    const NAME_AT: usize = 104;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            class: i32,
+            buffer: *mut c_void,
+            bytes: u32,
+        ) -> i32;
+    }
+
+    let directory = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)?;
+    // 64 KiB in `u64`s: the records start at 8-byte boundaries.
+    let mut buffer = vec![0u64; 8192];
+    let bytes = buffer.len() * 8;
+    let byte = |buffer: &[u64], at: usize| (buffer[at / 8] >> ((at % 8) * 8)) as u8;
+    let number = |buffer: &[u64], at: usize, width: usize| {
+        (0..width).fold(0u64, |value, index| {
+            value | (u64::from(byte(buffer, at + index)) << (index * 8))
+        })
+    };
+    let mut ids = std::collections::HashMap::new();
+    let mut class = FILE_ID_BOTH_DIRECTORY_RESTART_INFO;
+    loop {
+        // SAFETY: the handle is the open folder's and outlives the call; `buffer` is `bytes` long, 8-byte aligned and
+        // only written by the call.
+        let filled = unsafe {
+            GetFileInformationByHandleEx(
+                directory.as_raw_handle(),
+                class,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        };
+        if filled == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+                break;
+            }
+            return Err(error);
+        }
+        class = FILE_ID_BOTH_DIRECTORY_INFO;
+        let mut entry = 0;
+        while entry + NAME_AT <= bytes {
+            let next = number(&buffer, entry, 4) as usize;
+            let length = number(&buffer, entry + NAME_LENGTH_AT, 4) as usize;
+            let id = number(&buffer, entry + FILE_ID_AT, 8);
+            let end = (entry + NAME_AT + length).min(bytes);
+            let name: Vec<u16> = (entry + NAME_AT..end)
+                .step_by(2)
+                .map(|at| number(&buffer, at, 2) as u16)
+                .collect();
+            if id != 0 && name != [u16::from(b'.')] && name != [u16::from(b'.'); 2] {
+                ids.insert(OsString::from_wide(&name), id);
+            }
+            if next == 0 {
+                break;
+            }
+            entry += next;
+        }
+    }
+    Ok(ids)
+}
+
 /// libuv's `lstat` counts a Windows link by the UTF-8 bytes of its target text, not the reparse entry's `EndOfFile`.
 #[cfg(windows)]
 pub fn file_link_size(file: &std::fs::File) -> std::io::Result<u64> {

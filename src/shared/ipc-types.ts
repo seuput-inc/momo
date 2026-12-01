@@ -215,6 +215,8 @@ export const IPC_EVENTS = {
 	BRIDGE_HEALTH: "bridge-health:changed",
 	/** The files main could not save for lack of space changed; payload is the whole DiskFullState. */
 	DISK_FULL: "disk-full:state",
+	/** A Files panel write (`fs:mutate`) changed a project folder's entries; payload is IpcFsChanged. */
+	FS_CHANGED: "fs:changed",
 	/** Remote devices state changed (host role and paired hosts); payload is the whole RemoteState. */
 	REMOTE_STATE: "remote:state",
 	/** The tailnet's computers changed while a window watches them; payload is the whole TailnetComputer[]. */
@@ -1569,6 +1571,11 @@ export interface FsTreeEntry {
 	/** Workspace-relative path using POSIX separators. */
 	path: string;
 	kind: "file" | "dir";
+	/**
+	 * The entry's identity where its computer gives one (device, inode and birth on POSIX; the file id on Windows):
+	 * another entry made later at this path has another, so the Files panel never carries a row's selection over to it.
+	 */
+	id?: string;
 	/** Directories only; omitted or empty beyond the depth cap. */
 	children?: FsTreeEntry[];
 }
@@ -1694,6 +1701,19 @@ export interface IpcFsMoved {
 	parentId?: string;
 	code?: IpcErrorCode;
 	error?: string;
+}
+
+/**
+ * The `fs:changed` push: a Files panel write in some window or page changed the entries of the project folder `cwd`
+ * on `device` (absent: this computer). Every other Files panel showing that folder lets go of `gone` (and what is
+ * inside), entries moved, renamed or trashed from where they were, and reads the folder again.
+ */
+export interface IpcFsChanged {
+	device?: string;
+	cwd: string;
+	gone: string[];
+	/** The window or page that wrote, so its own panel (which already knows) is not told again. */
+	origin?: string;
 }
 
 export interface IpcFsMutateResult {
@@ -3113,6 +3133,8 @@ export interface OmpApi {
 		read(path: string, maxBytes?: number, tabId?: string): Promise<IpcFsReadResult>;
 		stat(path: string, tabId?: string): Promise<IpcFsStatResult>;
 		mutate(mutation: IpcFsMutation, tabId?: string): Promise<IpcFsMutateResult>;
+		/** Another window's or page's Files panel write changed a project folder's entries (`fs:changed`). */
+		onChanged(callback: (change: IpcFsChanged) => void): () => void;
 		search(request: IpcFsSearchRequest, tabId?: string): Promise<IpcFsSearchResult>;
 		readImage(path: string, tabId?: string): Promise<IpcFsReadImageResult>;
 		/** File bytes for the viewer: 100 MB cap on this device, 11 MB for a paired host's tab. */

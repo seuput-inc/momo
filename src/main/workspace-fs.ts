@@ -18,6 +18,7 @@ import type {
 	IpcFsListResult,
 	IpcFsMoved,
 	IpcFsMutateResult,
+	IpcFsMutation,
 	IpcFsReadBinaryPayload,
 	IpcFsReadBinaryResult,
 	IpcFsReadImagePayload,
@@ -406,6 +407,18 @@ function mutateFail(error: string, code?: IpcErrorCode): IpcFsMutateResult {
 export function mutateLinkFailure(error: string, code: IpcErrorCode | undefined): IpcFsMutateResult {
 	const uncertain = code === "remote_offline" || code === "remote_timeout";
 	return { ...mutateFail(error, code), ...(uncertain ? { uncertain } : {}) };
+}
+
+/**
+ * What a Files panel write that landed took away from where it was, which `fs:changed` tells the other windows and
+ * pages: the entries a move (or its undo, or the answer `moveResult` found) moved, the renamed or trashed one; none
+ * for a new entry. Null for a write that changed no entries (a refusal, a lost answer, a file's new contents).
+ */
+export function fsChangeGone(mutation: IpcFsMutation | undefined, result: IpcFsMutateResult): string[] | null {
+	if (!result.ok || result.uncertain || !mutation || mutation.op === "write") return null;
+	if (mutation.op === "rename" || mutation.op === "trash") return [mutation.path];
+	if (mutation.op === "createFile" || mutation.op === "createFolder") return [];
+	return (result.moves ?? []).filter(item => item.to !== undefined && item.to !== item.path).map(item => item.path);
 }
 
 /**

@@ -266,22 +266,38 @@ function markDrop(tree: Element, row: Element | null): void {
 /** Each move's toast key, unique in this page however often the panel mounts (blocker 4 of the F02 release review). */
 let moveToastSeq = 0;
 
-/** Each mounted panel's ear for entries a move, an undo, a rename or a trash took away, with the folder it shows. */
-const goneListeners = new Set<(scope: string, paths: string[]) => void>();
+/**
+ * Each mounted panel's ear for entries a move, an undo, a rename or a trash took away, with the folder it shows and,
+ * once the change landed, the panel that made it.
+ */
+const goneListeners = new Set<(scope: string, paths: string[], landed: object | null) => void>();
 
 /** The project folder on its computer a panel shows; a move names the one it started in. */
 function filesScope(device: string | undefined, cwd: string): string {
-	return `${device ?? ""}|${cwd.replace(/[\\/]+$/, "")}`;
+	return `${device ?? ""}|${cwd.replace(/\\/g, "/").replace(/\/+$/, "")}`;
 }
 
 /**
  * Tells every mounted panel showing `scope` that `paths` (and what is inside them) are gone from where they were: the
  * one there now, which may have mounted again after the change began (a toast's Undo outlives its panel), lets go of
- * them (blocker 1 of the F02 delta review 2).
+ * them (blocker 1 of the F02 delta review 2). `landed`, the panel whose change landed: every other one reads its tree
+ * again, so a row that left never stays to be clicked (blocker 2 of delta review 3).
  */
-function announceGone(scope: string, paths: string[]): void {
+function announceGone(scope: string, paths: string[], landed: object | null = null): void {
 	if (paths.length === 0) return;
-	for (const listener of goneListeners) listener(scope, paths);
+	for (const listener of goneListeners) listener(scope, paths, landed);
+}
+
+/** Every row of `entries` by its id, with the entry's identity where its computer gives one (`FsTreeEntry.id`). */
+function identities(
+	entries: FsTreeEntry[],
+	out = new Map<EntryId, string | undefined>(),
+): Map<EntryId, string | undefined> {
+	for (const entry of entries) {
+		out.set(`${entry.kind}:${entry.path}`, entry.id);
+		if (entry.children) identities(entry.children, out);
+	}
+	return out;
 }
 
 /** How long to wait before asking again what became of a move whose answer was lost; the last one repeats. */
@@ -705,6 +721,21 @@ export function FilesPanel() {
 	/** Re-renders when the undo history changes (it lives in the ref). */
 	const [undoSteps, setUndoSteps] = useState(0);
 	const [moving, setMoving] = useState(false);
+	/** This mounted panel, as `announceGone` names the one whose change landed. */
+	const self = useRef({}).current;
+	/** The shown tree's rows with their identities, which the next listing is held against. */
+	const listed = useRef(new Map<EntryId, string | undefined>());
+
+	/** Drops every picked row, the anchor and the clicked row that `gone` names. */
+	const dropWhere = useCallback((gone: (id: EntryId) => boolean) => {
+		setSelection(current => {
+			const picked = new Set([...current.picked].filter(id => !gone(id)));
+			const anchor = current.anchor && picked.has(current.anchor) ? current.anchor : null;
+			if (picked.size === current.picked.size && anchor === current.anchor) return current;
+			return { picked, anchor };
+		});
+		setSelectedId(current => (current && gone(current) ? null : current));
+	}, []);
 
 	const loadGit = useCallback(async () => {
 		if (!runtime) return;
@@ -731,6 +762,18 @@ export function FilesPanel() {
 				setTruncated(false);
 				return;
 			}
+			// A row that left the folder, or whose path now holds another entry (made since by another window, another
+			// app, a paired device), is never still selected or picked: the next pick or Trash would take the other one
+			// (blocker 1 of the F02 delta review 3).
+			const before = listed.current;
+			const after = identities(result.entries);
+			listed.current = after;
+			dropWhere(id => {
+				if (!after.has(id)) return true;
+				const was = before.get(id);
+				const now = after.get(id);
+				return was !== undefined && now !== undefined && was !== now;
+			});
 			setTree(result.entries);
 			setTruncated(result.truncated);
 			rememberRead(device, treeKey, result.entries, !showIgnored && result.entries.length <= TREE_PERSIST_MAX);
@@ -742,10 +785,12 @@ export function FilesPanel() {
 		} finally {
 			if (version === listVersion.current) setLoading(false);
 		}
-	}, [tabId, device, treeKey, hideDotfiles, showIgnored]);
+	}, [tabId, device, treeKey, hideDotfiles, showIgnored, dropWhere]);
 
 	useEffect(() => {
-		setTree(lastRead<FsTreeEntry[]>(device, treeKey) ?? []);
+		const shown = lastRead<FsTreeEntry[]>(device, treeKey) ?? [];
+		listed.current = identities(shown);
+		setTree(shown);
 		setExpanded(new Set());
 		setSelectedId(null);
 		setSelection(NO_SELECTION);
@@ -788,25 +833,35 @@ export function FilesPanel() {
 	 * F02 release review; B1 and B2 of its delta review). Reached through `announceGone`, so the panel mounted when the
 	 * change lands lets go too.
 	 */
-	const letGo = useCallback((paths: string[]) => {
-		const gone = (id: string) => paths.some(path => isWithin(entryPath(id), path));
-		setSelection(current => {
-			const picked = new Set([...current.picked].filter(id => !gone(id)));
-			if (picked.size === current.picked.size) return current;
-			return { picked, anchor: current.anchor && picked.has(current.anchor) ? current.anchor : null };
-		});
-		setSelectedId(current => (current && gone(current) ? null : current));
-	}, []);
+	const letGo = useCallback(
+		(paths: string[]) => dropWhere(id => paths.some(path => isWithin(entryPath(id), path))),
+		[dropWhere],
+	);
 	const scope = filesScope(device, cwd);
 	useEffect(() => {
-		const listener = (from: string, paths: string[]) => {
-			if (from === scope) letGo(paths);
+		const reload = () => {
+			void load();
+			void loadGit();
+		};
+		// This page's panels: one whose change landed in another panel (the one a toast's Undo outlived) reads its tree
+		// again (blocker 2 of the F02 delta review 3).
+		const listener = (from: string, paths: string[], landed: object | null) => {
+			if (from !== scope) return;
+			letGo(paths);
+			if (landed && landed !== self) reload();
 		};
 		goneListeners.add(listener);
+		// Another window's or page's write in this folder (blocker 1 of delta review 3).
+		const stop = window.omp.fs.onChanged(change => {
+			if (filesScope(change.device, change.cwd) !== scope) return;
+			letGo(change.gone);
+			reload();
+		});
 		return () => {
 			goneListeners.delete(listener);
+			stop();
 		};
-	}, [scope, letGo]);
+	}, [scope, letGo, load, loadGit, self]);
 	const mutate = async (mutation: IpcFsMutation) => {
 		const from = scope;
 		setEditing(null);
@@ -819,7 +874,7 @@ export function FilesPanel() {
 				return;
 			}
 			// Again once it landed: the row may have been clicked while it was on its way (blocker 2 of delta review 2).
-			if (mutation.op === "rename" || mutation.op === "trash") announceGone(from, [mutation.path]);
+			if (mutation.op === "rename" || mutation.op === "trash") announceGone(from, [mutation.path], self);
 			await load();
 			void loadGit();
 			if (mutation.op === "trash") {
@@ -852,7 +907,7 @@ export function FilesPanel() {
 	const moveTo = async (ids: Iterable<EntryId>, folder: string) => {
 		const items = moveItems(ids, folder);
 		if (items.length === 0 || moving) return;
-		const owner = { history: history.current, tabId: tabId ?? undefined, scope };
+		const owner = { history: history.current, tabId: tabId ?? undefined, scope, panel: self };
 		const current = () => owner.history === history.current;
 		setMoving(true);
 		// The picked rows and the clicked one inside what moves are let go at once: whatever the answer, they may be
@@ -882,6 +937,7 @@ export function FilesPanel() {
 			announceGone(
 				owner.scope,
 				moved.map(item => item.from),
+				owner.panel,
 			);
 			const step = owner.history.record(moved);
 			if (!current()) return;
@@ -904,7 +960,10 @@ export function FilesPanel() {
 			if (current()) await refreshAfterMove();
 		}
 	};
-	const undoMove = async (owner = { history: history.current, tabId: tabId ?? undefined, scope }, only?: MoveStep) => {
+	const undoMove = async (
+		owner = { history: history.current, tabId: tabId ?? undefined, scope, panel: self },
+		only?: MoveStep,
+	) => {
 		if (owner.history.size === 0) return;
 		const current = () => owner.history === history.current;
 		setMoving(true);
@@ -916,6 +975,7 @@ export function FilesPanel() {
 				announceGone(
 					owner.scope,
 					undone.restored.map(item => item.from),
+					owner.panel,
 				);
 				reportStayed(undone.failed, t("filesPanel.undoFailed"));
 			}
@@ -952,6 +1012,7 @@ export function FilesPanel() {
 		announceGone(
 			from,
 			entries.map(entry => entry.path).filter(path => !failed.some(item => item.path === path)),
+			self,
 		);
 		reportStayed(failed, t("filesPanel.changeFailed"));
 		await refreshAfterMove();
