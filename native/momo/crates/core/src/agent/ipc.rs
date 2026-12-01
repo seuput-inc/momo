@@ -5,8 +5,9 @@
 //! main hop), plus matching core RPC methods (`agent.listBackends`, `agent.detectBackends`,
 //! `agent.resolveBackend`, `agent.healthCheck`).
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -60,6 +61,76 @@ pub fn register(registry: &mut Registry) {
     registry.add("agent.resolveBackend", rpc_resolve_backend);
     registry.add("agent.healthCheck", rpc_health_check);
     registry.add("agent.persistedHistory", rpc_persisted_history);
+    registry.add("agent.keepSavedSession", rpc_keep_saved_session);
+}
+
+/// R16 B2a: The stock session files open tabs saved (main names each one it may later read without a running omp).
+static SAVED_SESSIONS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
+/// R16 B2a: What those files held when their isolated account was removed (its profile, files and all, is deleted
+/// next), read in their place from then on, so the tab's switch to another account still carries its conversation.
+static REMOVED_SESSIONS: LazyLock<Mutex<HashMap<String, Vec<Value>>>> =
+    LazyLock::new(Mutex::default);
+
+/// `agent.keepSavedSession {sessionPath}`: a tab's saved stock session file, kept readable if its account's isolated
+/// profile is removed ([`keep_saved_sessions_under`]).
+fn rpc_keep_saved_session(call: Call) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params {
+        session_path: String,
+    }
+    let params = call.params::<Params>();
+    Box::pin(async move {
+        keep_saved_session(params?.session_path);
+        Reply::json(&serde_json::json!({}))
+    })
+}
+
+pub(crate) fn keep_saved_session(path: String) {
+    if path.ends_with(".jsonl") {
+        SAVED_SESSIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path);
+    }
+}
+
+/// R16 B2a: Before an isolated account's profile `dir` is deleted, the tails of the open tabs' saved sessions inside it
+/// are kept in memory for `agent.persistedHistory`. Credentials and files still go; only the tail a switch reads stays.
+pub(crate) fn keep_saved_sessions_under(dir: &Path) {
+    let canonical = dir.canonicalize().ok();
+    let inside: Vec<String> = SAVED_SESSIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .filter(|path| {
+            let path = Path::new(path.as_str());
+            path.starts_with(dir)
+                || canonical
+                    .as_deref()
+                    .is_some_and(|dir| path.canonicalize().is_ok_and(|path| path.starts_with(dir)))
+        })
+        .cloned()
+        .collect();
+    for path in inside {
+        let tail = crate::sidecar::stock_session_tail(&path);
+        REMOVED_SESSIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path, tail);
+    }
+}
+
+/// A saved stock session's trailing messages: as kept when its account was removed, else from its file.
+pub(crate) fn saved_session_messages(path: &str) -> Vec<Value> {
+    if let Some(kept) = REMOVED_SESSIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(path)
+    {
+        return kept.clone();
+    }
+    crate::sidecar::stock_session_tail(path)
 }
 
 /// `agent.persistedHistory {resumeHandle?, sessionPath?}` → `{messages}`: R16 B2, the saved conversation of a tab that
@@ -89,7 +160,7 @@ fn rpc_persisted_history(call: Call) -> Answer {
             request
                 .session_path
                 .filter(|path| path.ends_with(".jsonl"))
-                .map(|path| crate::sidecar::stock_session_tail(&path))
+                .map(|path| saved_session_messages(&path))
                 .unwrap_or_default()
         })
         .await

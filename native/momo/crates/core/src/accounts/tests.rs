@@ -2938,3 +2938,47 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
     );
     fs::remove_dir(&aws_cfg).unwrap();
 }
+
+#[test]
+fn codex_r16_b2a_removing_an_isolated_omp_account_keeps_an_open_tabs_saved_session_readable() {
+    // R16 B2a: A restored background tab (never started) belongs to an isolated OMP account. Removing the account deletes
+    // its profile, session files included, before main asks for the tab's saved conversation: it must still read it.
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let added = reg.add_omp(AddOmpRequest {
+        label: "OMP Isolated B2a".into(),
+        mode: OmpAddMode::Isolated,
+    });
+    assert!(added.ok);
+    let account = added.account.unwrap();
+    let agent_dir = PathBuf::from(
+        &reg.resolve_session(&account.id).unwrap().isolated_env["PI_CODING_AGENT_DIR"],
+    );
+    let sessions = agent_dir.join("sessions").join("--repo--");
+    fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("2026-12-01_b2a.jsonl");
+    let lines = [
+        json!({"type": "session", "id": "b2a"}),
+        json!({"type": "message", "message": {"role": "user", "content": "Remember codename VEGA"}}),
+        json!({"type": "message", "message": {"role": "assistant", "content": "Stored VEGA."}}),
+    ];
+    fs::write(
+        &file,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let path = file.to_string_lossy().into_owned();
+    crate::agent::ipc::keep_saved_session(path.clone());
+    assert_eq!(crate::agent::ipc::saved_session_messages(&path).len(), 2);
+
+    let removed = reg.remove(&account.id);
+    assert!(removed.ok, "{:?}", removed.error);
+    assert!(!file.exists(), "the isolated profile is still deleted");
+    let messages = crate::agent::ipc::saved_session_messages(&path);
+    assert_eq!(
+        messages.len(),
+        2,
+        "the tab's conversation must survive the removal"
+    );
+    assert_eq!(messages[0]["content"], "Remember codename VEGA");
+}

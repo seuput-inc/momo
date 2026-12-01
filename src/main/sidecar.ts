@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { basename, join } from "node:path";
+import { MAIL_CUSTOM_TYPE } from "../../resources/gui-bridge/agent-control-contracts";
 import type { McpLiveChange } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import { type AutoTitleSettings, titleSuppressedByEnv } from "../../resources/gui-bridge/modes/auto-title-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
@@ -840,14 +841,17 @@ interface Fences {
 
 /**
  * A conversation in stock's transcript shape (`get_messages`, a journal or session file the core read), as the compact
- * `{role, content}` text a switch hands the next account: user and assistant text only, the last 40 messages.
+ * `{role, content}` text a switch hands the next account: user and assistant text only, the last 40 messages. Another
+ * session's mail (stock's `custom` message `momo.mail`) is a user turn: a mail that woke the tab carries the prior
+ * conversation it was handed (R16 B5) and the question the reply answers.
  */
 function compactHistory(rawMessages: unknown[]): Array<{ role: string; content: string }> {
 	const history: Array<{ role: string; content: string }> = [];
 	for (const entry of rawMessages) {
 		if (!entry || typeof entry !== "object") continue;
 		const row = entry as Record<string, unknown>;
-		const role = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
+		const stockRole = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
+		const role = stockRole === "custom" && row.customType === MAIL_CUSTOM_TYPE ? "user" : stockRole;
 		if (role !== "user" && role !== "assistant") continue;
 		let text = "";
 		if (typeof row.content === "string") {
@@ -901,6 +905,8 @@ export class SidecarManager extends EventEmitter {
 	#invalidationRead: Promise<void> | undefined;
 	/** R16 B2: The session file a restored tab reopens, known before it ever starts (`rememberSessionFile`, `restart`). */
 	#savedSessionFile: string | null = null;
+	/** R16 B2a: The last saved session file named to the core (`#keepSavedSession`). */
+	#keptSessionFile: string | null = null;
 	/** The lane exists in the core (`sidecar.open` was sent and has not ended). */
 	#opened = false;
 	#botLaunch: { id: string; port: number; path: string | null } | undefined;
@@ -1234,7 +1240,21 @@ export class SidecarManager extends EventEmitter {
 
 	/** R16 B2: The session file a restored tab reopens when it starts (the pool knows it before anything runs). */
 	rememberSessionFile(path: string): void {
-		if (path) this.#savedSessionFile = path;
+		if (!path) return;
+		this.#savedSessionFile = path;
+		this.#keepSavedSession(path);
+	}
+
+	/**
+	 * R16 B2a: The core keeps what this saved session file holds if its account's isolated profile is removed (deleted
+	 * before this tab hears of it), so `#readSaved` still reads the conversation. Once per file.
+	 */
+	#keepSavedSession(path: string | null): void {
+		if (!path || path === this.#keptSessionFile) return;
+		this.#keptSessionFile = path;
+		void core()
+			.call("agent.keepSavedSession", { sessionPath: path })
+			.catch(() => {});
 	}
 
 	/** Stages prior conversation history to be delivered on the next `sidecar.open` call. */
@@ -2027,6 +2047,7 @@ export class SidecarManager extends EventEmitter {
 		if (this.#disposed) return;
 		this.#sessionPath = event.sessionPath;
 		this.#isNew = event.isNew;
+		this.#keepSavedSession(event.sessionPath);
 	}
 
 	#onBridgeState(event: BridgeStateEvent): void {
@@ -3020,7 +3041,10 @@ export class SidecarManager extends EventEmitter {
 		}
 		if (cwd) this.#options = { ...this.#options, cwd };
 		if (this.#disposed) return;
-		if (resumeSessionPath) this.#savedSessionFile = resumeSessionPath;
+		if (resumeSessionPath) {
+			this.#savedSessionFile = resumeSessionPath;
+			this.#keepSavedSession(resumeSessionPath);
+		}
 		if (this.#deferUntilAccount) {
 			// Strict 0-account deferral applies to restored tabs too: never spawn OMP without a registered account.
 			this.#setStatus("waiting", { message: "needs_account" });

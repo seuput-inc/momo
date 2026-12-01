@@ -13,11 +13,15 @@ export function parseSlashCommand(text: string): { name: string; args: string; t
 
 /**
  * Whether stock reads `text` as a slash command. Its command name is the text up to the first whitespace or colon
- * (`parseSlashCommand`), and no command name holds a `/`: text that starts with an absolute path (`/Users/me/x is my
- * folder`) goes to the model as plain text. The core's handoff reads it the same way (`sidecar/handoff.rs` `carries`).
+ * (`parseSlashCommand`), and it runs the text only when that name is one of its commands: text that starts with an
+ * absolute path (`/Users/me/x is my folder`, `/tmp is my folder`) goes to the model as plain text. `commandNames` are
+ * the session's commands (stock's catalog and the GUI's own); without them (not read yet) a name without a `/` counts
+ * as a command. The core's handoff reads it the same way (`sidecar/handoff.rs` `carries`).
  */
-export function isSlashCommandText(text: string): boolean {
+export function isSlashCommandText(text: string, commandNames?: ReadonlySet<string>): boolean {
 	if (!text.startsWith("/")) return false;
 	const name = text.slice(1).split(/[\s:]/, 1)[0] ?? "";
-	return !name.includes("/");
+	if (name.includes("/")) return false;
+	if (!commandNames || !name || name === "skill") return true;
+	return commandNames.has(name);
 }

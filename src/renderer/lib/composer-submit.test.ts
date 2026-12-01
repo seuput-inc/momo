@@ -236,6 +236,27 @@ describe("planComposerSubmit", () => {
 		expect(omp.rpc.prompt).toHaveBeenLastCalledWith(message, [], "steer");
 	});
 
+	it("R16 B6: sends a single-segment path no command names as plain text, and a real command as typed", async () => {
+		const omp = installMockOmp();
+		const commands = withGuiCommands([
+			{ name: "model", aliases: ["models"], description: "Model", source: "builtin" },
+			{ name: "tmpl", description: "Template", source: "custom" },
+			{ name: "skill:review", description: "Review", source: "skill" },
+		]);
+		const message = "/tmp is my temporary directory. What codename did I give you?";
+		const running = planComposerSubmit({ message, images: [], isStreaming: true, commands });
+		if (running.kind !== "send") throw new Error("expected send");
+		await running.request();
+		expect(omp.rpc.steer).toHaveBeenCalledWith(message, []);
+		for (const command of ["/models", "/tmpl draft", "/skill:review the diff"]) {
+			const typed = planComposerSubmit({ message: command, images: [], isStreaming: true, commands });
+			if (typed.kind !== "send") throw new Error("expected send");
+			await typed.request();
+			expect(omp.rpc.prompt).toHaveBeenLastCalledWith(command, []);
+		}
+		expect(omp.rpc.steer).toHaveBeenCalledTimes(1);
+	});
+
 	describe("when the host decides (a shared tab, or a page on a phone)", () => {
 		it("sends a plain message as one prompt that steers a run, whatever this window thinks is running", async () => {
 			const omp = installMockOmp();

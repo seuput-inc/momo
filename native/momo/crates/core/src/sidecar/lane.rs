@@ -78,7 +78,9 @@ const SESSION_CHANGING_COMMANDS: [&str; 6] = [
 const INPUT_COMMANDS: [&str; 2] = ["prompt", "abort_and_prompt"];
 
 /// The messages at the end of a stock session file (`{"type":"message","message":{role, content}}` lines), for the
-/// handoff authority's check of a lost answer (R14). Reads at most the last 1 MiB.
+/// handoff authority's check of a lost answer (R14). Reads at most the last 1 MiB. A cut into the file starts at the
+/// first whole line after it (the byte before the cut decides whether the cut is already a line start), so a cut inside
+/// a line or a multi-byte character costs only that line, never the rest (R16 B2b).
 pub(crate) fn stock_session_tail(file: &str) -> Vec<Value> {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = std::fs::File::open(file) else {
@@ -86,15 +88,24 @@ pub(crate) fn stock_session_tail(file: &str) -> Vec<Value> {
     };
     let len = f.metadata().map_or(0, |m| m.len());
     let start = len.saturating_sub(1 << 20);
-    if f.seek(SeekFrom::Start(start)).is_err() {
+    if f.seek(SeekFrom::Start(start.saturating_sub(1))).is_err() {
         return Vec::new();
     }
-    let mut text = String::new();
-    if f.read_to_string(&mut text).is_err() {
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() {
         return Vec::new();
     }
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    let whole = if start == 0 {
+        &bytes[..]
+    } else {
+        bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(&[][..], |at| &bytes[at + 1..])
+    };
+    whole
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .filter(|entry| entry["type"] == "message")
         .map(|entry| entry["message"].clone())
         .collect()
@@ -1027,6 +1038,13 @@ impl Lane {
     fn emit_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
         if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
             self.handoff.evidence();
+        }
+        // R16 B6: The session's command catalog decides which `/name` input is a command (`handoff::carries`).
+        if bot_spawn.is_none()
+            && frame.ty.as_deref() == Some("available_commands_update")
+            && let Ok(update) = serde_json::from_slice::<Value>(&frame.raw)
+        {
+            self.handoff.observe_commands(&update);
         }
         if self.quiet {
             return;
@@ -2548,11 +2566,20 @@ impl Lane {
                 self.finish_ready(None);
             }
             Notice::Frame(frame) => self.emit_frame(value_frame(&frame), None),
+            Notice::Commands(update) => self.handoff.observe_commands(&update),
             Notice::Answer(seq, value, reply) => {
                 if value["command"] == "get_state" {
                     self.observe_guest_state(&value);
                 }
-                self.answer_event(seq, Some(value.to_string().into_bytes()));
+                // R16 B7 (WSL): A snapshot while the handoff is pending is A, then the guest's own turns.
+                let text = value.to_string();
+                let text =
+                    if value["command"] == "get_messages" && !self.handoff.pending().is_empty() {
+                        handoff::merge_snapshot(self.handoff.pending(), &text).unwrap_or(text)
+                    } else {
+                        text
+                    };
+                self.answer_event(seq, Some(text.into_bytes()));
                 let _ = reply.send(Ok(()));
             }
             Notice::Closed { reason, fallback } => {
@@ -3325,10 +3352,28 @@ impl Lane {
         // R11 P1-2: Before its first prompt an OMP lane's own transcript is empty: a snapshot for a re-switch reads the
         // handoff it has not delivered yet, so `A -> OMP -> C` keeps A's context. R15-4: also while the first input that
         // carries it is in flight (sent, not yet admitted), when another switch can still be made. R16 B7: a running
-        // native omp is asked as well, and its answer is merged behind A (`handoff::merge_snapshot`): a slash command's
-        // turn that ran while A stayed staged is part of the conversation too.
+        // omp (native or the WSL guest) is asked as well, and its answer is merged behind A (`handoff::merge_snapshot`):
+        // a slash command's turn that ran while A stayed staged is part of the conversation too. A guest that cannot
+        // take the read answers A alone.
         if !self.handoff.pending().is_empty()
-            && (self.wsl_active.is_some() || self.running.is_none())
+            && let Some(guest) = &self.wsl_active
+            && let Ok(request) = serde_json::from_str::<Value>(command.get())
+            && request["type"] == "get_messages"
+        {
+            let Err((reply, _)) = guest.request(seq, command, reply, None) else {
+                return;
+            };
+            let out = handoff::merge_snapshot(
+                self.handoff.pending(),
+                &json!({"id":format!("gui-{seq}"),"type":"response","command":"get_messages","success":false}).to_string(),
+            )
+            .unwrap_or_default();
+            self.answer_event(seq, Some(out.into_bytes()));
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        if !self.handoff.pending().is_empty()
+            && self.running.is_none()
             && let Ok(request) = serde_json::from_str::<Value>(command.get())
             && request["type"] == "get_messages"
         {
@@ -3390,7 +3435,7 @@ impl Lane {
                 && let Some(msg) = map
                     .get("message")
                     .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())
-                && handoff::carries(&msg)
+                && self.handoff.carries(&msg)
             {
                 let augmented =
                     crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);
@@ -3459,7 +3504,7 @@ impl Lane {
         if INPUT_COMMANDS.contains(&info.ty.as_str())
             && !self.handoff.staged().is_empty()
             && let Some(msg) = text("message")
-            && handoff::carries(&msg)
+            && self.handoff.carries(&msg)
         {
             let augmented =
                 crate::agent::types::format_history_handoff_prompt(self.handoff.staged(), &msg);
@@ -5135,6 +5180,78 @@ mod codex_r10_lane_tests {
         );
         assert_eq!(messages[1]["role"], "assistant");
         // The snapshot reads the handoff; the first prompt still delivers it.
+        assert_eq!(lane.handoff.staged().len(), 2);
+    }
+
+    #[test]
+    fn codex_r16_b2b_a_long_korean_session_cut_inside_a_character_keeps_its_trailing_messages() {
+        // R16 B2b: A valid UTF-8 session over 1 MiB whose 1 MiB cut lands on a continuation byte of a Korean character
+        // must still read its trailing messages (it read none: the cut tail was not valid UTF-8).
+        let mut body = Vec::new();
+        for i in 0..400 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let text = format!("{i}번째 메시지: {}", "한국어 대화 내용입니다. ".repeat(200));
+            let line = json!({"type": "message", "message": {"role": role, "content": text}});
+            body.extend_from_slice(line.to_string().as_bytes());
+            body.push(b'\n');
+        }
+        assert!(body.len() > 1 << 20);
+        let file = (0..8)
+            .map(|pad| {
+                let mut file = body.clone();
+                file.extend_from_slice(
+                    format!("{{\"type\":\"pad\",\"p\":\"{}\"}}\n", "x".repeat(pad)).as_bytes(),
+                );
+                file
+            })
+            .find(|file| (0x80..0xC0).contains(&file[file.len() - (1 << 20)]))
+            .expect("a cut on a continuation byte");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, &file).unwrap();
+        let messages = stock_session_tail(path.to_str().unwrap());
+        assert!(messages.len() >= 40, "read {} messages", messages.len());
+        assert!(
+            messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("399번째"),
+            "the last message is the session's last"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_r16_b7_wsl_snapshot_merges_a_with_the_guest_slash_turn() {
+        // R16 B7 (WSL): A stays staged while a stock template/skill turn ran in the guest. The switch's snapshot asks the
+        // guest and answers A, then that completed turn (it answered A alone and dropped the turn).
+        let (mut lane, _rx, _keep, mut frames) = omp_handoff_lane("tab-r16-wsl-snapshot");
+        let (guest, mut queue) = wsl_lane::Active::capturing();
+        lane.wsl_active = Some(guest);
+        let (reply, answered) = oneshot::channel();
+        let command = RawValue::from_string(r#"{"type":"get_messages"}"#.into()).unwrap();
+        lane.stock(21, &command, None, reply);
+        let request = queue
+            .try_recv()
+            .expect("the snapshot must ask the WSL guest");
+        assert_eq!(request.fixture_type(), "get_messages");
+        let guest_answer = json!({"type": "response", "command": "get_messages", "success": true, "id": "gui-21",
+        "data": {"messages": [
+            {"role": "user", "content": "/skill:review the diff"},
+            {"role": "assistant", "content": [{"type": "text", "text": "Reviewed."}]},
+        ]}});
+        lane.wsl_notice(request.guest_answer(guest_answer));
+        answered.await.unwrap().unwrap();
+        let frame = frames.try_recv().unwrap();
+        let (_, bin) = frame.parts();
+        let response: Value = serde_json::from_slice(bin.unwrap()).unwrap();
+        let messages = response["data"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4, "{response}");
+        assert_eq!(
+            messages[0]["content"][0]["text"],
+            "Account A: codename ORION"
+        );
+        assert_eq!(messages[2]["content"], "/skill:review the diff");
+        assert_eq!(messages[3]["content"][0]["text"], "Reviewed.");
         assert_eq!(lane.handoff.staged().len(), 2);
     }
 

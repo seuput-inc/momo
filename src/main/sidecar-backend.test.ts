@@ -1363,6 +1363,107 @@ describe("SidecarManager multi-backend wiring", () => {
 		sidecar.dispose();
 	});
 
+	it("R16 B2a: a restored tab names its saved session to the core, which keeps it if the account's profile is removed", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			accountId: "acc_omp_isolated",
+		});
+		(sidecar as { rememberSessionFile?: (path: string) => void }).rememberSessionFile?.(
+			"/accounts/omp/acc_omp_isolated/sessions/a.jsonl",
+		);
+		await vi.waitFor(() =>
+			expect(coreState.calls.find(c => c.method === "agent.keepSavedSession")?.params).toEqual({
+				sessionPath: "/accounts/omp/acc_omp_isolated/sessions/a.jsonl",
+			}),
+		);
+		sidecar.dispose();
+	});
+
+	it("R16 B4: a Direct API tab held for an account picks one of another provider: its journal is read and handed over", async () => {
+		coreState.answers.set("agent.persistedHistory", { messages: SAVED });
+		const resumeHandle = { backend: DIRECT_ANTHROPIC, nativeId: "direct:legacy-2" };
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: false,
+			backend: DIRECT_ANTHROPIC,
+			resumeHandle,
+			deferUntilAccount: true,
+		});
+		const openai = { kind: "direct_api" as const, provider: "open_ai" as const };
+		const selected = selectAccount(sidecar, "tab-legacy-openai", {
+			accountId: "acc_openai",
+			modelId: "gpt-5",
+			backend: openai,
+		});
+		const open = await nextOpenReady(0);
+		expect(open?.backend).toEqual(openai);
+		expect(open?.resumeHandle).toBeUndefined();
+		expect(open?.initialHistory).toEqual(SAVED_HISTORY);
+		expect(coreState.calls.find(c => c.method === "agent.persistedHistory")?.params).toEqual({ resumeHandle });
+		await expect(selected).resolves.toEqual({ ok: true, error: null });
+		sidecar.dispose();
+	});
+
+	it("R16 B5: a mail that woke the tab with the prior conversation survives the next switch with its reply", async () => {
+		const sidecar = new SidecarManager({
+			omp: async () => ({ ok: false, error: "omp not needed" }),
+			cwd: "/repo",
+			fresh: true,
+			backend: CODEX_BACKEND,
+		});
+		sidecar.start();
+		const tab = String(coreState.calls.find(c => c.method === "sidecar.open")?.params.tab);
+		const startSeq = Number(coreState.calls.find(c => c.method === "sidecar.start")?.params.seq);
+		coreState.mockCore.emit("sidecar.spawned", {
+			tab,
+			cmd: startSeq,
+			spawnId: startSeq,
+			wrapped: false,
+			executionHost: "agent",
+			pid: null,
+		});
+		coreState.mockCore.emit("sidecar.status", { tab, cmd: startSeq, payload: { status: "ready", cwd: "/repo" } });
+		const read = sidecar.snapshotHistoryForSwitch(1_000);
+		await vi.waitFor(() => expect(coreState.calls.some(c => c.method === "sidecar.command")).toBe(true));
+		const get = coreState.calls.find(c => c.method === "sidecar.command");
+		const handed =
+			"Continue this conversation seamlessly. Prior conversation history before account switch:\nUser: Remember codename ORION\nAssistant: Stored ORION.\n\nCurrent user message:\n";
+		const messages = [
+			{
+				role: "custom",
+				customType: "momo.mail",
+				display: true,
+				content: [
+					{ type: "text", text: handed },
+					{ type: "text", text: "[Mail from worker] Which codename should the release use?" },
+				],
+			},
+			{ role: "assistant", content: [{ type: "text", text: "Use ORION." }] },
+			{ role: "custom", customType: "other.extension", display: true, content: "not a turn" },
+		];
+		coreState.mockCore.emit(
+			"sidecar.answer",
+			{ tab, seq: get?.params.seq },
+			new Uint8Array(
+				Buffer.from(
+					JSON.stringify({ type: "response", command: "get_messages", success: true, data: { messages } }),
+				),
+			),
+		);
+		const snapshot = await read;
+		expect(snapshot.ok).toBe(true);
+		const history = snapshot.ok ? snapshot.history : [];
+		expect(history).toHaveLength(2);
+		expect(history[0]?.role).toBe("user");
+		expect(history[0]?.content).toContain("Remember codename ORION");
+		expect(history[0]?.content).toContain("Which codename should the release use?");
+		expect(history[1]).toEqual({ role: "assistant", content: "Use ORION." });
+		sidecar.dispose();
+	});
+
 	it("R13-6: an error tab that never held a conversation (first launch failed) may switch", async () => {
 		const sidecar = new SidecarManager({
 			omp: async () => ({ ok: false, error: "omp not needed" }),

@@ -2727,6 +2727,12 @@ impl AccountRegistry {
         }
         drop(guard);
 
+        // R16 B2a: Main reads an open tab's saved session once it hears of the removal, by which time the profile below
+        // may be gone: what those sessions hold is kept first.
+        if let Some(dir) = &verified_dir {
+            crate::agent::ipc::keep_saved_sessions_under(dir);
+        }
+
         // Item 10: Always emit `accounts.changed` (with `removedAccountId`) and
         // `orchestration.changed` IMMEDIATELY once metadata commits — EVEN IF post-commit vault or
         // directory cleanup hits an OS error — so Main ALWAYS kills/invalidates open sidecars!

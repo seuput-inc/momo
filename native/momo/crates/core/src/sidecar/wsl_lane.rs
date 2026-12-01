@@ -151,8 +151,14 @@ impl Project {
 pub(super) enum Notice {
     Ready(Value),
     Frame(Value),
+    /// The guest's command catalog (its `available_commands_update`, names and aliases only), for the handoff's
+    /// reading of a `/name` input; never shown to main.
+    Commands(Value),
     Answer(u64, Value, StockReply),
-    Closed { reason: Reason, fallback: bool },
+    Closed {
+        reason: Reason,
+        fallback: bool,
+    },
 }
 struct Sink {
     inbox: mpsc::UnboundedSender<Msg>,
@@ -283,6 +289,15 @@ impl Request {
     /// The message the guest would receive.
     pub fn fixture_text(&self) -> &str {
         self.value["message"].as_str().unwrap_or_default()
+    }
+    /// The command type the guest would receive.
+    pub fn fixture_type(&self) -> &str {
+        self.value["type"].as_str().unwrap_or_default()
+    }
+    /// The guest's answer reaches the lane as `Notice::Answer` with this request's `seq` and caller.
+    pub fn guest_answer(mut self, answer: Value) -> Notice {
+        let reply = self.take_reply().expect("a waiting caller");
+        Notice::Answer(self.seq, answer, reply)
     }
     /// The guest answered this request with `outcome`.
     pub fn guest_answered(mut self, outcome: GuestOutcome) {
@@ -550,6 +565,8 @@ impl Relay {
 struct Peer {
     stdin: ChildStdin,
     frames: mpsc::Receiver<Value>,
+    /// The catalog stock listed while the lane was still admitting it (it lists it as it starts), told once ready.
+    commands: Option<Value>,
     _child: tokio::process::Child,
 }
 impl Peer {
@@ -561,6 +578,7 @@ impl Peer {
         Self {
             stdin: stock.stdin,
             frames: frames(BufReader::new(stock.stdout)),
+            commands: None,
             _child: stock.child,
         }
     }
@@ -569,6 +587,7 @@ impl Peer {
         write(&mut self.stdin, &command).await?;
         tokio::time::timeout(WAIT, async {
             while let Some(v) = self.frames.recv().await {
+                self.note(&v);
                 if v["type"] == "response" && v["id"] == id && v["command"] == command["type"] {
                     return if v["success"] == true {
                         Ok(v)
@@ -581,6 +600,19 @@ impl Peer {
         })
         .await?
     }
+    /// Keeps the command catalog of a frame read before the lane serves (names and aliases only).
+    fn note(&mut self, frame: &Value) {
+        if frame["type"] == "available_commands_update"
+            && let Some(names) = super::handoff::command_names(frame)
+        {
+            self.commands = Some(catalog(names));
+        }
+    }
+}
+
+/// A catalog as the lane reads it (`handoff::Handoff::observe_commands`): names only.
+fn catalog(names: std::collections::BTreeSet<String>) -> Value {
+    json!({"commands": names.into_iter().map(|name| json!({"name": name})).collect::<Vec<_>>()})
 }
 
 async fn checkpoint(
@@ -655,6 +687,7 @@ async fn run(
     let mut peer = Peer::new(stock);
     tokio::time::timeout(WAIT, async {
         while let Some(frame) = peer.frames.recv().await {
+            peer.note(&frame);
             if frame["type"] == "ready" {
                 return Ok(());
             }
@@ -721,6 +754,11 @@ async fn run(
     sink.post(Notice::Ready(outward))
         .await
         .map_err(|_| Reason::Unavailable)?;
+    if let Some(commands) = peer.commands.take() {
+        sink.post(Notice::Commands(commands))
+            .await
+            .map_err(|_| Reason::Unavailable)?;
+    }
     let result = serve(
         guest,
         slot,
@@ -825,6 +863,11 @@ async fn serve(
                         sink.post(Notice::Answer(req.seq,out,reply)).await?;
                     }
                     Some("host_tool_call") => { if let Some(out) = boundary::host_tool(&v) { write(&mut peer.stdin,&out).await?; } }
+                    Some("available_commands_update") => {
+                        if let Some(names) = super::handoff::command_names(&v) {
+                            sink.post(Notice::Commands(catalog(names))).await?;
+                        }
+                    }
                     Some("prompt_result") => {
                         if let Some(out) = boundary::prompt_result(&v, |guest_id| prompt_ids.take(guest_id)) {
                             sink.post(Notice::Frame(out)).await?;

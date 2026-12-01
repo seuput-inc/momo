@@ -339,8 +339,10 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const detectedDefault = deferUntilAccount
 			? undefined
 			: (deps.detectedDefaultBackend ?? detectedDefaultAgentBackend)();
+		// R16 B4: A tab held for an account (none is enabled) keeps the backend it saved, so the account picked for it
+		// continues its own session (`resumeHandle`) when it is of that backend; nothing starts until one is picked.
 		const effectiveBackend = deferUntilAccount
-			? undefined
+			? backend
 			: resolveEffectiveBackend(backend ?? restoredSelection?.backend, {
 					fresh,
 					origin,

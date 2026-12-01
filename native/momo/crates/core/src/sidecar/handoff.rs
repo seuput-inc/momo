@@ -39,6 +39,8 @@
 //! | `agent_control.mail` that wakes the tab (`triggerTurn` / `aside`) | take → own (`Key::Bridge`); a duplicate gives it back |
 //! | auto-fallback (main) | reads history through `snapshotHistoryForSwitch` like a direct switch |
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use crate::agent::types::HistoryMessage;
@@ -83,6 +85,8 @@ struct Verify {
 #[derive(Default)]
 pub(super) struct Handoff {
     staged: Vec<HistoryMessage>,
+    /// The session's slash command catalog, as omp last listed it ([`carries`]).
+    commands: Option<BTreeSet<String>>,
     owner: Option<Owner>,
     verify: Option<Verify>,
     epoch: u64,
@@ -95,11 +99,13 @@ pub(super) fn ran(answer: &Value) -> bool {
         && answer["data"]["agentInvoked"] != false
 }
 
-/// Whether an input carries the handoff: a slash command (stock reads `text.startsWith("/")` for its built-ins, skills,
-/// prompt templates and extension commands) goes as typed, and the handoff waits for the next input. R16 B6: stock
-/// names the command by the text up to the first whitespace or colon (`parseSlashCommand`), and no command name holds a
-/// `/`: an input that starts with an absolute path (`/Users/me/x is my folder`) is plain text to the model, and carries it.
-pub(super) fn carries(message: &str) -> bool {
+/// Whether an input carries the handoff: a slash command goes as typed, and the handoff waits for the next input. Stock
+/// names the command by the text up to the first whitespace or colon (`parseSlashCommand`) and runs it only when that
+/// name is one of its commands (built-ins, `/skill:*`, extension commands, prompt templates); any other text, also one
+/// that starts with an absolute path (`/tmp is my folder`, `/Users/me/x`), is plain text to the model and carries it
+/// (R16 B6). `commands` is the session's own catalog (its `available_commands_update`); before omp has told it, a name
+/// without a `/` is taken for a command, as stock may run it.
+pub(super) fn carries(message: &str, commands: Option<&BTreeSet<String>>) -> bool {
     let Some(body) = message.strip_prefix('/') else {
         return true;
     };
@@ -107,7 +113,29 @@ pub(super) fn carries(message: &str) -> bool {
         .split(|c: char| c.is_whitespace() || c == ':')
         .next()
         .unwrap_or("");
-    name.contains('/')
+    if name.is_empty() || name == "skill" {
+        return false;
+    }
+    if name.contains('/') {
+        return true;
+    }
+    commands.is_some_and(|commands| !commands.contains(name))
+}
+
+/// The command names (and aliases) of an `available_commands_update` frame, `None` when it lists none it can read.
+pub(super) fn command_names(frame: &Value) -> Option<BTreeSet<String>> {
+    let names: BTreeSet<String> = frame["commands"]
+        .as_array()?
+        .iter()
+        .flat_map(|command| {
+            let aliases = command["aliases"].as_array().into_iter().flatten();
+            std::iter::once(&command["name"]).chain(aliases)
+        })
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty() && name.len() <= 128)
+        .map(str::to_owned)
+        .collect();
+    Some(names)
 }
 
 /// R16 B7: A switch's snapshot (`get_messages`) while the handoff is still pending: the prior conversation first, then
@@ -208,6 +236,18 @@ pub(super) fn transcript_holds(messages: &[Value], sent: &str) -> bool {
 }
 
 impl Handoff {
+    /// omp listed its commands (`available_commands_update`): later inputs are read against them.
+    pub fn observe_commands(&mut self, frame: &Value) {
+        if let Some(names) = command_names(frame) {
+            self.commands = Some(names);
+        }
+    }
+
+    /// Whether this input carries the handoff ([`carries`] against the session's catalog).
+    pub fn carries(&self, message: &str) -> bool {
+        carries(message, self.commands.as_ref())
+    }
+
     pub fn stage(&mut self, history: Vec<HistoryMessage>) {
         self.staged = history;
     }
@@ -397,25 +437,43 @@ mod tests {
 
     #[test]
     fn an_absolute_path_is_plain_text_and_a_command_name_is_not() {
-        // R16 B6: stock names a command by the text up to the first space or colon; no command name has a `/`.
-        for path in [
-            "/Users/example/project is my folder. What codename did I give you?",
-            "/home/me/x",
-            "/tmp/a:b c",
-            "//double",
-        ] {
-            assert!(carries(path), "{path}");
+        // R16 B6: stock names a command by the text up to the first space or colon; no command name has a `/`. With the
+        // session's catalog, a `/name` it does not list (`/tmp`) is plain text too.
+        let catalog = command_names(&json!({"commands": [
+            {"name": "model", "aliases": ["models"], "source": "builtin"},
+            {"name": "compact", "source": "builtin"},
+            {"name": "plan", "source": "builtin"},
+            {"name": "skill:review", "source": "skill"},
+            {"name": "tmpl", "source": "custom"},
+        ]}))
+        .unwrap();
+        for catalog in [None, Some(&catalog)] {
+            for path in [
+                "/Users/example/project is my folder. What codename did I give you?",
+                "/home/me/x",
+                "/tmp/a:b c",
+                "//double",
+            ] {
+                assert!(carries(path, catalog), "{path}");
+            }
+            for command in [
+                "/skill:review the diff",
+                "/skill:missing",
+                "/model",
+                "/models",
+                "/compact focus a/b",
+                "/",
+                "/plan x/y",
+            ] {
+                assert!(!carries(command, catalog), "{command}");
+            }
+            assert!(carries("plain", catalog));
         }
-        for command in [
-            "/skill:review the diff",
-            "/model",
-            "/compact focus a/b",
-            "/",
-            "/plan x/y",
-        ] {
-            assert!(!carries(command), "{command}");
+        for single in ["/tmp is my temporary directory.", "/etc", "/var: logs"] {
+            assert!(!carries(single, None), "{single} before the catalog");
+            assert!(carries(single, Some(&catalog)), "{single}");
         }
-        assert!(carries("plain"));
+        assert!(!carries("/tmpl draft", Some(&catalog)));
     }
 
     #[test]

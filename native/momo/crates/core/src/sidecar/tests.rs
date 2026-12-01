@@ -116,6 +116,12 @@ fn fake_omp(mode: &str) {
                 serve_bridge(address);
             }
             say(LIMITS);
+            // Stock lists its commands as it starts (`rpc-mode.ts` `emitAvailableCommandsUpdate`).
+            if mode == "catalog" {
+                say(
+                    r#"{"type":"available_commands_update","commands":[{"name":"model","aliases":["models"],"source":"builtin"},{"name":"skill:review","source":"skill"},{"name":"tmpl","source":"custom"}]}"#,
+                );
+            }
         }
     }
     // The session's own transcript, as stock's `get_messages` answers it: what each prompt that ran added, cleared by a
@@ -2485,6 +2491,40 @@ fn logged_prompt(rig: &Rig, message: &str) -> String {
         .find(|line| line.contains("\"type\":\"prompt\"") && line.contains(message))
         .unwrap_or_else(|| panic!("prompt {message:?} logged"))
         .to_owned()
+}
+
+#[tokio::test]
+async fn codex_r16_b6_a_single_segment_path_carries_the_handoff_and_a_real_command_does_not() {
+    // R16 B6: `/tmp is my temporary directory…` names no command of this session (its catalog): stock sends it to the
+    // model as text, so it carries A's handoff at once. A real command (a built-in, its alias, a template, a skill) still
+    // goes as typed, and A waits for the next input.
+    let mut rig = handoff_rig_in("r16-b6-single-segment", "catalog").await;
+    for command in ["/model", "/models", "/tmpl draft", "/skill:review the diff"] {
+        rig.tab_call(
+            "sidecar.command",
+            json!({ "command": { "type": "prompt", "message": command } }),
+        )
+        .await
+        .unwrap();
+        let sent = logged_prompt(&rig, command.split(' ').next().unwrap());
+        assert!(
+            !sent.contains("ORION"),
+            "{command} must go as typed: {sent}"
+        );
+    }
+    let question = "/tmp is my temporary directory. What codename did I give you?";
+    rig.tab_call(
+        "sidecar.command",
+        json!({ "command": { "type": "prompt", "message": question } }),
+    )
+    .await
+    .unwrap();
+    let sent = logged_prompt(&rig, "What codename did I give you?");
+    assert!(
+        sent.contains("Remember codename ORION"),
+        "the first plain message must carry A: {sent}"
+    );
+    finish(rig).await;
 }
 
 #[tokio::test]

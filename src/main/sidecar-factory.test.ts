@@ -621,6 +621,29 @@ describe("localSidecarFactory", () => {
 		expect(zeroOpts?.deferUntilAccount).toBe(true);
 		expect(zeroOpts?.accountId).toBeUndefined();
 
+		// R16 B4: A v0.1.2 Direct API tab (`backend` and `resumeHandle`, no account) restored while no account is enabled
+		// waits for one with its saved backend and journal, so a matching Direct API account resumes that journal.
+		const legacyBackend = { kind: "direct_api" as const, provider: "anthropic" as const };
+		const legacyHandle = { backend: legacyBackend, nativeId: "direct:legacy-b4" };
+		create(
+			"/w/legacy-direct",
+			"agent",
+			false,
+			undefined,
+			false,
+			undefined,
+			"tab-legacy-b4",
+			undefined,
+			undefined,
+			legacyBackend,
+			legacyHandle,
+		);
+		const legacyOpts = created.at(-1);
+		expect(legacyOpts?.deferUntilAccount).toBe(true);
+		expect(legacyOpts?.accountId).toBeUndefined();
+		expect(legacyOpts?.backend).toEqual(legacyBackend);
+		expect(legacyOpts?.resumeHandle).toEqual(legacyHandle);
+
 		// R9 P1-8: Phone web tab (`web: true`) with an active non-OMP coordinator selection MUST keep
 		// its configured non-OMP backend (never collapsing to `undefined` / stock OMP)!
 		hasAccounts = true;

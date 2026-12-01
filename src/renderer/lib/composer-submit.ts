@@ -127,6 +127,16 @@ function runGuiMcpVerb(message: string, commands: AvailableCommand[]): boolean |
 	return runGuiAffordance(item.affordance, rest.join(" ") || undefined);
 }
 
+/** Every name a typed `/name` may run: stock's catalog, the GUI's own commands and their aliases (R16 B6). */
+function commandNames(commands: AvailableCommand[]): Set<string> {
+	const names = new Set<string>(GUI_CONFIRMATION_COMMANDS);
+	for (const command of [...commands, ...buildCurrentCommandMenu(commands)]) {
+		names.add(command.name);
+		for (const alias of command.aliases ?? []) names.add(alias);
+	}
+	return names;
+}
+
 export function planComposerSubmit(input: {
 	message: string;
 	/** The draft as the user saw it (paste markers folded); a slash command is read from it. Defaults to `message`. */
@@ -143,7 +153,11 @@ export function planComposerSubmit(input: {
 	hostDecides?: boolean;
 }): ComposerSubmit {
 	const { message, images, isStreaming, commands, rpc = window.omp.rpc } = input;
-	const isSlashCommand = isSlashCommandText(input.typed ?? message);
+	const typed = input.typed ?? message;
+	const isSlashCommand = isSlashCommandText(
+		typed,
+		typed.startsWith("/") && commands.length > 0 ? commandNames(commands) : undefined,
+	);
 	if (isSlashCommand && isStreaming) {
 		const commandName = parseSlashCommand(message)?.name;
 		if (commandName !== undefined && SESSION_REPLACING_COMMANDS[commandName]) {
