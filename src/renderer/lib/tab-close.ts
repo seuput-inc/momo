@@ -143,6 +143,11 @@ export async function closeTabsInScope(keepId: string, scope: CloseScope): Promi
 			!tabOwnsUnsavedEdits(tab.id),
 	);
 	if (store.activeTabId !== keepId) await store.switchTab(keepId);
-	for (const tab of closable) await useTabsStore.getState().closeTab(tab.id);
-	return others.length - closable.length;
+	let kept = others.length - closable.length;
+	for (const tab of closable) {
+		// One close can leave the next one dissolving the split that holds the Files editor's unsaved edits.
+		if (tabOwnsUnsavedEdits(tab.id)) kept++;
+		else await useTabsStore.getState().closeTab(tab.id);
+	}
+	return kept;
 }

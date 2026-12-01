@@ -27,6 +27,7 @@ import {
 	type PaneView,
 	placeSplitLeaf,
 	readRememberedSplits,
+	rememberSplit,
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
@@ -38,6 +39,7 @@ import {
 	updateSplitRatio,
 	viewAfterPick,
 	WINDOW_SINGLE_VIEWS,
+	withoutSplitTab,
 } from "../../shared/split-layout";
 
 export type { PaneView, SplitAxis, SplitLayout, SplitPlacement } from "../../shared/split-layout";
@@ -274,13 +276,19 @@ function closeRefusal(
 	return tabOwnsUnsavedEdits(id) ? "unsaved-edits" : null;
 }
 
-/** The Files editor's unsaved edits are `tabId`'s: they are its files, or the editor is a pane of its view. */
+/**
+ * Closing `tabId` would drop the Files editor's unsaved edits: they are its files, the editor is a pane of its view,
+ * or the editor is another tab's pane in a split (on screen or remembered) that closing this tab dissolves.
+ */
 export function tabOwnsUnsavedEdits(tabId: string): boolean {
 	const ui = useUiStore.getState();
-	return (
-		ui.fileEditDirty &&
-		(ui.fileEditTabId === tabId || paneViewLeaf(useTabsStore.getState(), "files", tabId) !== undefined)
-	);
+	if (!ui.fileEditDirty) return false;
+	if (ui.fileEditTabId === tabId) return true;
+	const state = useTabsStore.getState();
+	return dropsDirtyFiles(state, {
+		split: state.split ? withoutSplitTab(state.split, tabId) : null,
+		rememberedSplits: forgetSplitTab(state.rememberedSplits, tabId),
+	});
 }
 
 /** TAB_STATUS pushes applied in this window so far, and the count when each tab's latest one was applied. */
@@ -340,6 +348,15 @@ function dropsDirtyFiles(
 	const files = paneViewLeaf(before, "files");
 	if (!files || !useUiStore.getState().fileEditDirty) return false;
 	return paneViewLeaf(after, "files", files.tabId) === undefined;
+}
+
+/** `splits` with the leaves `keys` taken out (a split left with one pane dissolves and goes). */
+function withoutRememberedLeaves(splits: readonly SplitLayout[], keys: ReadonlySet<string>): SplitLayout[] {
+	return splits.flatMap(split => {
+		if (!splitLeaves(split).some(leaf => keys.has(leafKey(leaf)))) return [split];
+		const rest = asSplitLayout(mapSplitLeaves(split, leaf => (keys.has(leafKey(leaf)) ? null : leaf)));
+		return rest ? [rest] : [];
+	});
 }
 
 /**
@@ -796,14 +813,23 @@ export interface TabsStore {
 	openPaneView: (view: PaneView, placement: SplitPlacement, tabId?: string, targetKey?: string) => Promise<void>;
 	/** Move the pane `key` beside `targetKey` (a drag of its header): the same pane, never a new one. */
 	movePane: (key: string, targetKey: string, placement: SplitPlacement) => Promise<void>;
-	/** Focus the pane `key` of the split on screen (its tab takes the window's focus). */
+	/**
+	 * Focus the pane `key` (its tab takes the window's focus). A pane of a split remembered off screen brings that split
+	 * back first ("Go to pane" on the side panel's pointer to it).
+	 */
 	focusPane: (key: string) => Promise<void>;
+	/**
+	 * The Files editor's pane, in a split remembered off screen, comes back to the side panel (a file opened from
+	 * another session): the pane leaves that split, the file just opened stays. Its edits were discarded already.
+	 */
+	releaseFilesPane: () => Promise<void>;
 	unsplit: (keepTabId?: string) => Promise<void>;
 	/** Take the pane `key` out of the split (a tab id is its chat pane). */
 	removePane: (key: string) => Promise<void>;
 	/**
-	 * Take panes out of the split. The Files editor's unsaved edits ask first (`holdPaneClose`): nothing is taken
-	 * until the person discards them. A session whose last pane goes leaves the split and keeps running in its tab.
+	 * Take panes out of the split on screen or a remembered one. The Files editor's unsaved edits ask first
+	 * (`holdUntilDiscard`): nothing is taken until the person discards them. A session whose last pane goes leaves the
+	 * split and keeps running in its tab.
 	 */
 	removePanes: (keys: readonly string[]) => Promise<void>;
 	/** Close-scope commands on a pane (Orca's `useTabGroupCloseScopeCommands`): the other panes, or those before or after. */
@@ -1349,7 +1375,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// ask first).
 		const remembered = forgetSplitTab(state.rememberedSplits, id);
 		if (dropsDirtyFiles(state, { split, rememberedSplits: remembered })) {
-			useUiStore.getState().holdPaneClose([]);
+			useUiStore.getState().holdUntilDiscard(() => get().splitTab(id, placement, targetKey));
 			return;
 		}
 		set({ paneFocus: id });
@@ -1374,7 +1400,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const files = view === "files" ? paneViewLeaf(state, "files") : undefined;
 		if (view === "files" && ui.fileEditDirty && files?.tabId !== owner) {
 			// The editor (in the side panel, or another tab's pane) would be drawn anew: its edits ask first.
-			ui.holdPaneClose(files ? [leafKey(files)] : []);
+			ui.holdUntilDiscard(() => get().openPaneView(view, placement, tabId, targetKey));
 			return;
 		}
 		if (view === "files" && !files && owner !== state.activeTabId) useUiStore.setState(CLOSED_FILE_VIEW);
@@ -1403,7 +1429,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// The view's owner joins this split, so it leaves the one it was remembered in.
 		const next = { split, remembered: forgetSplitTab(remembered, owner) };
 		if (dropsDirtyFiles(state, { split, rememberedSplits: next.remembered })) {
-			ui.holdPaneClose([]);
+			ui.holdUntilDiscard(() => get().openPaneView(view, placement, tabId, targetKey));
 			return;
 		}
 		set({ paneFocus: key });
@@ -1434,41 +1460,73 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	focusPane: async key => {
 		const state = get();
 		const leaf = state.split ? findSplitLeaf(state.split, key) : undefined;
-		if (!leaf) return;
+		if (leaf) {
+			set({ paneFocus: key });
+			if (leaf.tabId !== state.activeTabId) await get().switchTab(leaf.tabId);
+			return;
+		}
+		const home = state.rememberedSplits.find(split => findSplitLeaf(split, key));
+		const kept = home && findSplitLeaf(home, key);
+		if (!home || !kept) return;
 		set({ paneFocus: key });
-		if (leaf.tabId !== state.activeTabId) await get().switchTab(leaf.tabId);
+		// A pick of the pane's tab brings its remembered split back (`viewAfterPick`); the focused tab's own one comes
+		// back the same way, the split on screen remembered in its place.
+		if (kept.tabId !== state.activeTabId) {
+			await get().switchTab(kept.tabId);
+			return;
+		}
+		const rest = state.rememberedSplits.filter(split => split !== home);
+		await focusTab(
+			state.activeTabId,
+			kept.tabId,
+			{ split: home, remembered: state.split ? rememberSplit(rest, state.split) : rest },
+			state.tabs,
+		);
+	},
+
+	releaseFilesPane: async () => {
+		const state = get();
+		const files = paneViewLeaf({ split: null, rememberedSplits: state.rememberedSplits }, "files");
+		if (!files || !state.activeTabId) return;
+		set({ rememberedSplits: withoutRememberedLeaves(state.rememberedSplits, new Set([leafKey(files)])) });
+		await routeTabView(state.activeTabId, visibleTabIds(state), state.split).catch(() => get().reconcileTabs());
 	},
 
 	removePane: key => get().removePanes([key]),
 
 	removePanes: async keys => {
 		const state = get();
-		if (!state.split) return;
-		const taken = new Set(keys.filter(key => findSplitLeaf(state.split!, key)));
-		if (taken.size === 0) return;
-		const { remaining, removed } = panesAfterRemoval(state.split, taken);
-		// Every pane closed: the focused tab is shown alone.
 		const fallback = state.activeTabId;
-		if (!remaining && !fallback) return;
-		const ui = useUiStore.getState();
-		if (ui.fileEditDirty && removed.some(leaf => leaf.view === "files")) {
-			ui.holdPaneClose([...taken]);
+		if (!fallback) return;
+		// Panes of a split remembered off screen (the side panel's "Show in side panel" on a pane it points to).
+		const offScreen = new Set(keys.filter(key => state.rememberedSplits.some(split => findSplitLeaf(split, key))));
+		const rememberedSplits =
+			offScreen.size > 0 ? withoutRememberedLeaves(state.rememberedSplits, offScreen) : state.rememberedSplits;
+		const taken = new Set(keys.filter(key => state.split && findSplitLeaf(state.split, key)));
+		if (taken.size === 0 && offScreen.size === 0) return;
+		// Every pane on screen closed: the focused tab is shown alone.
+		const { remaining, removed } =
+			state.split && taken.size > 0
+				? panesAfterRemoval(state.split, taken)
+				: { remaining: state.split, removed: [] };
+		const shown: SplitNode = remaining ?? { tabId: fallback };
+		const split = asSplitLayout(shown);
+		if (dropsDirtyFiles(state, { split, rememberedSplits })) {
+			useUiStore.getState().holdUntilDiscard(() => get().removePanes(keys));
 			return;
 		}
-		const shown: SplitNode = remaining ?? { tabId: fallback! };
-		const split = asSplitLayout(shown);
 		const ids = split ? splitTabIds(split) : [(shown as SplitLeaf).tabId];
-		const focused = state.activeTabId && ids.includes(state.activeTabId) ? state.activeTabId : ids[0]!;
-		const files = removed.find(leaf => leaf.view === "files");
+		const focused = ids.includes(fallback) ? fallback : ids[0]!;
+		const files = [
+			...removed,
+			...state.rememberedSplits.flatMap(splitLeaves).filter(leaf => offScreen.has(leafKey(leaf))),
+		].find(leaf => leaf.view === "files");
 		// The Files editor goes back to the side panel, where it shows the focused tab's files.
-		if (
-			files &&
-			files.tabId !== focused &&
-			!paneViewLeaf({ split, rememberedSplits: state.rememberedSplits }, "files")
-		)
+		if (files && files.tabId !== focused && !paneViewLeaf({ split, rememberedSplits }, "files"))
 			useUiStore.setState(CLOSED_FILE_VIEW);
 		set({
 			split,
+			rememberedSplits,
 			paneFocus: split && state.paneFocus && findSplitLeaf(split, state.paneFocus) ? state.paneFocus : null,
 		});
 		if (focused !== state.activeTabId) {
@@ -1506,11 +1564,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const files = state.split ? splitLeaves(state.split).find(leaf => leaf.view === "files") : undefined;
 		if (files && ui.fileEditDirty) {
 			// Exit split view drops the Files pane with the rest: its unsaved edits ask first.
-			ui.holdPaneClose(
-				splitLeaves(state.split!)
-					.map(leafKey)
-					.filter(key => key !== tabId),
-			);
+			ui.holdUntilDiscard(() => get().unsplit(keepTabId));
 			return;
 		}
 		if (
@@ -1608,8 +1662,16 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			closedTabIds.add(id);
 		};
 		if (!rejectIfBusy) {
+			const held = useUiStore.getState().pendingFileSwitch;
 			const leaving = leaveView();
 			if (leaving) await leaving;
+			// Leaving the view waited on the Files editor's unsaved edits (they went unsaved meanwhile): the tab stays,
+			// and "Discard" closes it.
+			const holding = useUiStore.getState().pendingFileSwitch;
+			if (holding !== null && holding !== held) {
+				useUiStore.getState().holdTabClose(id);
+				return;
+			}
 			if (expectedTurn === undefined) forget();
 		}
 		let failure: unknown = null;

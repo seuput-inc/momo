@@ -86,6 +86,7 @@ import { PreviewStart } from "./PreviewStart";
 import { PreviewStreamView } from "./PreviewStreamView";
 import { PreviewSuggestions, useAddressSuggestions } from "./PreviewSuggestions";
 import { usePreviewLayout } from "./use-preview-layout";
+import { usePreviewShown } from "./view-pane-shown";
 
 const SCHEME_ICONS = { system: Monitor, light: Sun, dark: Moon } as const;
 
@@ -140,7 +141,8 @@ export function PreviewPanel() {
 	const worktree = useTabsStore(s => s.tabs.find(tab => tab.id === (tabId ?? s.activeTabId))?.worktree?.path ?? null);
 	const requested = useUiStore(s => s.previewUrl);
 	const latest = useToolsStore(latestBashPreviewUrl);
-	const visible = useUiStore(s => s.panelVisible && s.panelTab === "preview" && s.destination === "session");
+	// A pane of the split shows it while it is drawn, whatever the side panel shows (view-pane-shown.ts).
+	const visible = usePreviewShown();
 	const [state, dispatch] = useReducer(reducePreviewState, EMPTY_PREVIEW);
 	const [input, setInput] = useState(requested ?? latest ?? "");
 	const [invalid, setInvalid] = useState(false);

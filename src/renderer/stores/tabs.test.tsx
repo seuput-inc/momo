@@ -46,6 +46,7 @@ import {
 import { openBotChat } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
 import { translate } from "../lib/i18n";
+import { closeTabsInScope } from "../lib/tab-close";
 import { useTabHistoryStore } from "../lib/tab-history";
 import { acceptsActiveTabEvents } from "../lib/tab-routing";
 import { readUnreadMarks, UNREAD_MARKS_KEY } from "../lib/unread-marks";
@@ -3029,9 +3030,33 @@ describe("desktop workspace panes: a tab's views beside the chats", () => {
 		setFocusedSessionRuntime("t0");
 	}
 	const keys = () => splitLeaves(useTabsStore.getState().split!).map(leafKey);
+	/** "Discard" on the editor's confirm, then what SplitWorkspace's `useDiscardFollowUps` does with the held request. */
+	async function discard() {
+		useUiStore.getState().resolveFileSwitch(true);
+		const { discardedRetry, discardedForTabClose } = useUiStore.getState();
+		useUiStore.setState({ discardedRetry: null, discardedForTabClose: null });
+		if (discardedRetry) await discardedRetry();
+		if (discardedForTabClose) await useTabsStore.getState().closeTab(discardedForTabClose);
+	}
+	/** `[t1 | t0#files]`: t0's Files pane beside t1, t0's own chat closed, the editor holding unsaved edits. */
+	async function partnerOfFiles() {
+		await useTabsStore.getState().splitTab("t1", "right");
+		await useTabsStore.getState().openPaneView("files", "right", "t0", "t1");
+		await useTabsStore.getState().removePane("t0");
+		expect(keys()).toEqual(["t1", "t0#files"]);
+		useUiStore.setState({ fileEditDirty: true, fileEditTabId: "t0", filePreviewPath: "/t0/a.ts" });
+	}
 
 	afterEach(() => {
-		useUiStore.setState({ fileEditDirty: false, fileEditTabId: null, pendingFileSwitch: null });
+		useUiStore.setState({
+			fileEditDirty: false,
+			fileEditTabId: null,
+			pendingFileSwitch: null,
+			discardedRetry: null,
+			discardedForTabClose: null,
+			filesPaneTabId: null,
+			filesPaneOffScreen: false,
+		});
 	});
 
 	it("lays out seven sessions and the focused tab's Files, terminal and Preview in one split", async () => {
@@ -3115,7 +3140,7 @@ describe("desktop workspace panes: a tab's views beside the chats", () => {
 		]) {
 			await close();
 			expect(useTabsStore.getState().split).toBe(split);
-			expect(useUiStore.getState().pendingFileSwitch).toHaveProperty("discardedForPaneClose");
+			expect(useUiStore.getState().pendingFileSwitch).toHaveProperty("discardedRetry");
 			useUiStore.getState().resolveFileSwitch(false);
 			useUiStore.setState({ fileEditDirty: true });
 		}
@@ -3124,11 +3149,9 @@ describe("desktop workspace panes: a tab's views beside the chats", () => {
 		expect(useTabsStore.getState().tabs.some(tab => tab.id === "t1")).toBe(true);
 		expect(useUiStore.getState().pendingFileSwitch).toEqual({ discardedForTabClose: "t1" });
 		useUiStore.getState().resolveFileSwitch(false);
-		// "Discard": the held close goes ahead.
+		// "Discard": the held close goes ahead (SplitWorkspace's `useDiscardFollowUps` runs the held request again).
 		await useTabsStore.getState().removePane("t1#files");
-		useUiStore.getState().resolveFileSwitch(true);
-		expect(useUiStore.getState().discardedForPaneClose).toEqual(["t1#files"]);
-		await useTabsStore.getState().removePanes(useUiStore.getState().discardedForPaneClose!);
+		await discard();
 		expect(keys()).toEqual(["t0", "t1"]);
 	});
 
@@ -3170,10 +3193,11 @@ describe("desktop workspace panes: a tab's views beside the chats", () => {
 		const before = useTabsStore.getState().split;
 		await useTabsStore.getState().splitTab("t1", "bottom", "t2");
 		expect(useTabsStore.getState().split).toBe(before);
-		expect(useUiStore.getState().pendingFileSwitch).toEqual({ discardedForPaneClose: [] });
-		useUiStore.setState({ fileEditDirty: false, pendingFileSwitch: null });
-		await useTabsStore.getState().splitTab("t1", "bottom", "t2");
+		expect(useUiStore.getState().pendingFileSwitch).toHaveProperty("discardedRetry");
+		// "Discard" finishes the drop itself: the edits are not dropped for nothing.
+		await discard();
 		expect(splitTabIds(useTabsStore.getState().split!)).toEqual(["t2", "t1", "t3"]);
+		expect(tabsModule.paneViewLeaf(useTabsStore.getState(), "files")).toBeUndefined();
 	});
 
 	it("a tab laid out by a view alone focuses that view", async () => {
@@ -3189,6 +3213,139 @@ describe("desktop workspace panes: a tab's views beside the chats", () => {
 		expect(keys()).toEqual(["t0#terminal", "t1"]);
 		useTabsStore.setState({ paneFocus: null });
 		expect(tabsModule.focusedPaneKey(useTabsStore.getState())).toBe("t0#terminal");
+	});
+
+	it("closing the other tab of a split holding a Files pane with unsaved edits asks first, on screen or remembered", async () => {
+		const { omp } = installMockOmp();
+		seedMany(3);
+		await partnerOfFiles();
+		const split = useTabsStore.getState().split;
+		expect(tabsModule.tabOwnsUnsavedEdits("t1")).toBe(true);
+		// On screen: tab ×, ⌘W.
+		await useTabsStore.getState().closeTab("t1");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toContain("t1");
+		expect(useTabsStore.getState().split).toBe(split);
+		expect(useUiStore.getState().pendingFileSwitch).toEqual({ discardedForTabClose: "t1" });
+		// Cancel: the tab, the layout and the edits stay.
+		useUiStore.getState().resolveFileSwitch(false);
+		expect(useUiStore.getState().fileEditDirty).toBe(true);
+		expect(keys()).toEqual(["t1", "t0#files"]);
+		// Remembered: t2 alone, then t1's close.
+		await useTabsStore.getState().switchTab("t2");
+		expect(useTabsStore.getState().split).toBeNull();
+		await useTabsStore.getState().closeTab("t1");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(tabsModule.paneViewLeaf(useTabsStore.getState(), "files")).toEqual({ tabId: "t0", view: "files" });
+		expect(useUiStore.getState().pendingFileSwitch).toEqual({ discardedForTabClose: "t1" });
+		useUiStore.getState().resolveFileSwitch(false);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t1", "t2"]);
+		// "Discard": the held close goes ahead.
+		await useTabsStore.getState().closeTab("t1");
+		await discard();
+		expect(omp.tabs.close).toHaveBeenCalledExactlyOnceWith("t1");
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t2"]);
+	});
+
+	it("Close other tabs keeps a tab whose close would dissolve the split holding the unsaved Files pane", async () => {
+		const { omp } = installMockOmp();
+		seedMany(3);
+		await partnerOfFiles();
+		const kept = await closeTabsInScope("t0", "others");
+		// t2 goes; t1 stays, its split with t0's Files pane and the edits intact.
+		expect(omp.tabs.close).toHaveBeenCalledExactlyOnceWith("t2");
+		expect(kept).toBe(1);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t1"]);
+		expect(tabsModule.paneViewLeaf(useTabsStore.getState(), "files")).toEqual({ tabId: "t0", view: "files" });
+		expect(useUiStore.getState().fileEditDirty).toBe(true);
+		expect(useUiStore.getState().pendingFileSwitch).toBeNull();
+	});
+
+	it("Go to pane and Show in side panel reach a pane of a remembered split", async () => {
+		installMockOmp();
+		seedMany(4);
+		await useTabsStore.getState().openPaneView("files", "right");
+		await useTabsStore.getState().openPaneView("terminal", "bottom", "t0", "t0");
+		// t1 | t2 on screen, [t0 | t0#terminal / t0#files] remembered.
+		await useTabsStore.getState().switchTab("t1");
+		await useTabsStore.getState().splitTab("t2", "right");
+		expect(useTabsStore.getState().rememberedSplits).toHaveLength(1);
+		await useTabsStore.getState().focusPane("t0#files");
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(tabsModule.focusedPaneKey(useTabsStore.getState())).toBe("t0#files");
+		expect(splitTabIds(useTabsStore.getState().split!)).toEqual(["t0"]);
+		expect(splitTabIds(useTabsStore.getState().rememberedSplits[0]!)).toEqual(["t1", "t2"]);
+		// Back to t1's split; the terminal pane of the remembered one goes, the other panes stay remembered.
+		await useTabsStore.getState().switchTab("t1");
+		await useTabsStore.getState().removePane("t0#terminal");
+		const remembered = useTabsStore.getState().rememberedSplits.map(split => splitLeaves(split).map(leafKey));
+		expect(remembered).toEqual([["t0", "t0#files"]]);
+		expect(splitTabIds(useTabsStore.getState().split!)).toEqual(["t1", "t2"]);
+		// The Files pane goes too: the remembered split dissolves, and t1 stays in focus.
+		await useTabsStore.getState().removePane("t0#files");
+		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+	});
+
+	it("the focused tab's own remembered split comes back for Go to pane", async () => {
+		installMockOmp();
+		seedMany(2);
+		await useTabsStore.getState().openPaneView("preview", "right");
+		useTabsStore.setState({ split: null, rememberedSplits: [useTabsStore.getState().split!] });
+		await useTabsStore.getState().focusPane("t0#preview");
+		expect(keys()).toEqual(["t0", "t0#preview"]);
+		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
+		expect(tabsModule.focusedPaneKey(useTabsStore.getState())).toBe("t0#preview");
+	});
+
+	it("a file opened from another session while the Files pane is remembered comes back to the side panel", async () => {
+		installMockOmp();
+		seedMany(2);
+		await useTabsStore.getState().openPaneView("files", "right");
+		await useTabsStore.getState().switchTab("t1");
+		useUiStore.setState({ filesPaneTabId: "t0", filesPaneOffScreen: true, panelVisible: false, filesPaneWanted: 0 });
+		useUiStore.getState().openFilePreview("/t1/b.ts");
+		const ui = useUiStore.getState();
+		expect(ui).toMatchObject({ panelVisible: true, panelTab: "files", filePreviewPath: "/t1/b.ts" });
+		expect(ui.filesPaneWanted).toBe(1);
+		await useTabsStore.getState().releaseFilesPane();
+		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(useUiStore.getState().filePreviewPath).toBe("/t1/b.ts");
+		// With unsaved edits the hand-back waits for "Discard" with the file, even the file it already shows.
+		useUiStore.setState({ fileEditDirty: true, filePreviewPath: "/t0/a.ts", filesPaneWanted: 0 });
+		useUiStore.getState().openFilePreview("/t0/a.ts");
+		expect(useUiStore.getState().filesPaneWanted).toBe(0);
+		useUiStore.getState().resolveFileSwitch(true);
+		expect(useUiStore.getState().filesPaneWanted).toBe(1);
+	});
+
+	it("Discard finishes the layout change that waited on the Files editor's unsaved edits", async () => {
+		installMockOmp();
+		seedMany(3);
+		// Files handed to another tab: t0's pane remembered, Files opened beside t1.
+		await useTabsStore.getState().openPaneView("files", "right");
+		await useTabsStore.getState().switchTab("t1");
+		useUiStore.setState({ fileEditDirty: true, fileEditTabId: "t0" });
+		await useTabsStore.getState().openPaneView("files", "right");
+		expect(useTabsStore.getState().split).toBeNull();
+		await discard();
+		expect(keys()).toEqual(["t1", "t1#files"]);
+		expect(tabsModule.paneViewLeaf(useTabsStore.getState(), "files", "t0")).toBeUndefined();
+		// Exit split view.
+		useUiStore.setState({ fileEditDirty: true, fileEditTabId: "t1" });
+		await useTabsStore.getState().unsplit("t1");
+		expect(keys()).toEqual(["t1", "t1#files"]);
+		await discard();
+		expect(useTabsStore.getState().split).toBeNull();
+		// A pane of a remembered split, its edits discarded.
+		await useTabsStore.getState().openPaneView("files", "right");
+		await useTabsStore.getState().switchTab("t2");
+		useUiStore.setState({ fileEditDirty: true, fileEditTabId: "t1" });
+		await useTabsStore.getState().removePane("t1#files");
+		expect(useTabsStore.getState().rememberedSplits).toHaveLength(1);
+		await discard();
+		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
 	});
 
 	it("keeps the Files pane's open file across a session switch while the window holds that pane", async () => {

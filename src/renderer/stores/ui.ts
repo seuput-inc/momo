@@ -35,9 +35,20 @@ export function panelEditorDirty(state: Pick<UiStore, "fileEditDirty" | "filesPa
 	return state.fileEditDirty && state.filesPaneTabId === null;
 }
 
-/** Where a file opens: the Files pane of a split shows it where there is one, else the side panel's Files view. */
-function filesShown(state: Pick<UiStore, "filesPaneTabId">): Partial<Pick<UiStore, "panelTab" | "panelVisible">> {
-	return state.filesPaneTabId === null ? { panelTab: "files", panelVisible: true } : {};
+/**
+ * Where a file opens. With no Files pane, the side panel's Files view. With a Files pane in the split on screen, that
+ * pane, brought into view (`filesPaneWanted`: one pane at a time draws it). With a Files pane in a split remembered off
+ * screen, the editor comes back to the side panel (`release`: SplitWorkspace takes the pane out), which goes with the
+ * file and so waits for "Discard" with it while the editor holds unsaved edits.
+ */
+function filesShown(state: Pick<UiStore, "filesPaneTabId" | "filesPaneOffScreen" | "filesPaneWanted">): {
+	shown: Partial<UiStore>;
+	release: Partial<UiStore>;
+} {
+	const panel = { panelTab: "files" as const, panelVisible: true };
+	if (state.filesPaneTabId === null) return { shown: panel, release: {} };
+	const wanted = { filesPaneWanted: state.filesPaneWanted + 1 };
+	return state.filesPaneOffScreen ? { shown: panel, release: wanted } : { shown: wanted, release: {} };
 }
 
 export const CLOSED_FILE_VIEW: Pick<
@@ -186,16 +197,21 @@ interface UiStore {
 	/** A tab whose close waits for "Discard": it owns the Files editor's unsaved edits. Set by `holdTabClose`. */
 	holdTabClose: (tabId: string) => void;
 	/**
-	 * Split panes (`leafKey`s) whose close waits for "Discard": the Files editor's pane goes with them. SplitWorkspace
-	 * takes them out once the edits are discarded.
+	 * A change of the layout that waits for "Discard" because it would draw the Files editor anew or take its pane out
+	 * (a pane's close, Exit split view, a drop, Files opened beside another session, Show in side panel). `retry` is
+	 * the whole request: once the edits are discarded SplitWorkspace runs it again (`discardedRetry`), and it goes ahead.
 	 */
-	holdPaneClose: (keys: readonly string[]) => void;
-	discardedForPaneClose: string[] | null;
+	holdUntilDiscard: (retry: () => unknown) => void;
+	discardedRetry: (() => unknown) | null;
 	/**
 	 * The tab whose Files view is a pane of this window's splits (SplitWorkspace keeps it): the editor lives there, not
 	 * in the side panel, so opening a file shows it in that pane and a panel switch never draws the editor anew.
 	 */
 	filesPaneTabId: string | null;
+	/** That pane is in a split remembered off screen: a file opened now brings the editor back to the side panel. */
+	filesPaneOffScreen: boolean;
+	/** Bumped by a file opened while there is a Files pane: SplitWorkspace brings that pane into view or back. */
+	filesPaneWanted: number;
 	/** The tab to close now that its edits were discarded; the side panel takes it and calls `closeTab`. */
 	discardedForTabClose: string | null;
 	/** Terminal session the Terminal panel selects once it lists it ("Run in terminal", /cleanse); cleared then. */
@@ -525,8 +541,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	fileEditTabId: null,
 	pendingFileSwitch: null,
 	discardedForTabClose: null,
-	discardedForPaneClose: null,
+	discardedRetry: null,
 	filesPaneTabId: null,
+	filesPaneOffScreen: false,
+	filesPaneWanted: 0,
 	terminalFocusId: null,
 	terminalNew: { seq: 0 },
 	quickTerminalOpen: false,
@@ -599,9 +617,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 			filePreviewLine: options?.line ?? null,
 			fileTabs: withFileTab(get().fileTabs, path, options?.keep === true),
 		};
-		const shown = filesShown(get());
-		if (get().fileEditDirty && path !== get().filePreviewPath) set({ pendingFileSwitch: next, ...shown });
-		else set({ ...next, ...shown });
+		const { shown, release } = filesShown(get());
+		// Bringing an off-screen pane's editor back draws it anew: its edits ask first even for the file it shows.
+		if (get().fileEditDirty && (path !== get().filePreviewPath || get().filesPaneOffScreen))
+			set({ pendingFileSwitch: { ...next, ...release }, ...shown });
+		else set({ ...next, ...shown, ...release });
 	},
 	keepFileOpen: path =>
 		set({ fileTabs: get().fileTabs.map(tab => (tab.path === path ? { path, preview: false } : tab)) }),
@@ -621,19 +641,19 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	},
 	revealInFiles: path => {
 		const next = { filesRevealPath: path, filePreviewPath: null, filePreviewLine: null };
-		const shown = filesShown(get());
-		if (get().fileEditDirty) set({ pendingFileSwitch: next, ...shown });
-		else set({ ...next, ...shown });
+		const { shown, release } = filesShown(get());
+		if (get().fileEditDirty) set({ pendingFileSwitch: { ...next, ...release }, ...shown });
+		else set({ ...next, ...shown, ...release });
 	},
 	openFilesSearch: () => {
 		const next = { filesSearchSeq: get().filesSearchSeq + 1, filePreviewPath: null, filePreviewLine: null };
-		const shown = filesShown(get());
-		if (get().fileEditDirty) set({ pendingFileSwitch: next, ...shown });
-		else set({ ...next, ...shown });
+		const { shown, release } = filesShown(get());
+		if (get().fileEditDirty) set({ pendingFileSwitch: { ...next, ...release }, ...shown });
+		else set({ ...next, ...shown, ...release });
 	},
 	setFileEditDirty: dirty => set({ fileEditDirty: dirty }),
 	holdTabClose: tabId => set({ pendingFileSwitch: { discardedForTabClose: tabId } }),
-	holdPaneClose: keys => set({ pendingFileSwitch: { discardedForPaneClose: [...keys] } }),
+	holdUntilDiscard: retry => set({ pendingFileSwitch: { discardedRetry: retry } }),
 	setFileEditTabId: fileEditTabId => set({ fileEditTabId }),
 	resolveFileSwitch: proceed => {
 		const pending = get().pendingFileSwitch;

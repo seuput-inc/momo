@@ -9,10 +9,12 @@ import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useRef, use
 import {
 	type CloseScope,
 	closeScopeKeys,
+	findSplitLeaf,
 	leafKey,
 	type PaneView,
 	type SplitLeaf,
 	splitLeaves,
+	splitTabIds,
 } from "../../../shared/split-layout";
 import { isDrawerMode } from "../../hooks/shell-queries";
 import { useShellMode } from "../../hooks/use-shell-mode";
@@ -22,10 +24,11 @@ import { useT } from "../../lib/i18n";
 import { combinedTitle, type TitleParts } from "../../lib/session-title";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
-import { useTabsStore } from "../../stores/tabs";
+import { focusedPaneKey, paneViewLeaf, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { Button, ContextMenu, type ContextMenuAnchor, type ContextMenuItem, IconButton, SessionTitle } from "../common";
 import { PanelActionsContext } from "../panels/PanelChrome";
+import { ViewPaneShown } from "../panels/view-pane-shown";
 import { PanelViewSlot } from "./panel-view-slot";
 
 type Translate = ReturnType<typeof useT>;
@@ -115,26 +118,60 @@ export function paneMenuItems(t: Translate, leaf: SplitLeaf): ContextMenuItem[] 
 }
 
 /**
+ * Run a layout change that may wait on the Files editor's unsaved edits; when it does, "Discard" runs `retry` (the whole
+ * request, the part after the layout change included) in place of the change alone. True when it waits.
+ */
+async function heldForDiscard(change: () => Promise<void>, retry: () => unknown): Promise<boolean> {
+	const before = useUiStore.getState().pendingFileSwitch;
+	await change();
+	const held = useUiStore.getState().pendingFileSwitch;
+	if (held === null || held === before) return false;
+	useUiStore.getState().holdUntilDiscard(retry);
+	return true;
+}
+
+/**
  * "Open {view} beside the session" (the session tab menu, the command palette): the focused tab's view moves into the
  * split beside the pane in focus, and the side panel, if it showed that view, closes (the view has one surface).
  */
 export async function openViewBeside(view: PaneView): Promise<void> {
 	const before = useTabsStore.getState().split;
-	await useTabsStore.getState().openPaneView(view, "right");
+	// Held by unsaved edits: once they are discarded the whole request runs again.
+	if (
+		await heldForDiscard(
+			() => useTabsStore.getState().openPaneView(view, "right"),
+			() => openViewBeside(view),
+		)
+	)
+		return;
+	// Nothing to move: the panel stays as it was.
+	if (useTabsStore.getState().split === before) return;
 	const ui = useUiStore.getState();
-	// Held by unsaved edits, or nothing to move: the panel stays as it was.
-	if (ui.pendingFileSwitch !== null || useTabsStore.getState().split === before) return;
 	if (ui.panelVisible && ui.panelTab === view) ui.togglePanel();
 }
 
-/** Hand a view pane back to the side panel: the pane goes (its unsaved edits ask first) and the panel shows the view. */
+/**
+ * Hand a view pane back to the side panel: the pane goes from the split on screen or a remembered one (its unsaved
+ * edits ask first, and "Discard" finishes the hand-back) and the panel shows the view, of the pane's tab while that
+ * tab is still on screen, else of the tab in focus.
+ */
 export async function showInPanel(leaf: SplitLeaf): Promise<void> {
 	if (!leaf.view) return;
-	const tabs = useTabsStore.getState();
-	await tabs.removePane(leafKey(leaf));
-	// Held by unsaved edits: the pane stays until they are discarded.
-	if (tabs.split && useTabsStore.getState().split === tabs.split) return;
-	if (useTabsStore.getState().activeTabId !== leaf.tabId) await useTabsStore.getState().switchTab(leaf.tabId);
+	const key = leafKey(leaf);
+	const placed = (state: ReturnType<typeof useTabsStore.getState>) =>
+		[state.split, ...state.rememberedSplits].some(split => split !== null && findSplitLeaf(split, key) !== undefined);
+	if (
+		await heldForDiscard(
+			() => useTabsStore.getState().removePane(key),
+			() => showInPanel(leaf),
+		)
+	)
+		return;
+	const after = useTabsStore.getState();
+	// The pane could not go (main refused the view): the panel stays as it was.
+	if (placed(after)) return;
+	const onScreen = after.split ? splitTabIds(after.split).includes(leaf.tabId) : false;
+	if (onScreen && after.activeTabId !== leaf.tabId) await after.switchTab(leaf.tabId);
 	useUiStore.getState().setPanelTab(leaf.view);
 }
 
@@ -217,11 +254,14 @@ export function ViewPane({
 	parts,
 	split,
 	focused,
+	shown = true,
 }: {
 	leaf: SplitLeaf & { view: PaneView };
 	parts: TitleParts;
 	split: boolean;
 	focused: boolean;
+	/** Its slot draws it (false: its host is kept off screen, the Files pane of a split not on screen). */
+	shown?: boolean;
 }) {
 	const t = useT();
 	const key = leafKey(leaf);
@@ -270,7 +310,9 @@ export function ViewPane({
 				{leaf.view === "files" && <FilesPaneOwner tabId={leaf.tabId} />}
 				<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 					<PanelActionsContext.Provider value={actions}>
-						<PanelViewSlot panelTab={leaf.view} subagent={null} />
+						<ViewPaneShown.Provider value={shown}>
+							<PanelViewSlot panelTab={leaf.view} subagent={null} />
+						</ViewPaneShown.Provider>
 					</PanelActionsContext.Provider>
 				</div>
 			</section>
@@ -364,21 +406,45 @@ export function PaneSlot({ host, children }: { host: HTMLDivElement; children?: 
 }
 
 /**
- * "Discard" on the confirm a close raised: the Files editor's edits are gone, so the close goes ahead. A tab's close
- * (`holdTabClose`) and a pane's (`holdPaneClose`) wait here, where the workspace always is, so a close held while the
- * side panel is shut still happens.
+ * "Discard" on the confirm a close or a layout change raised: the Files editor's edits are gone, so what waited goes
+ * ahead. A tab's close (`holdTabClose`) and any layout change (`holdUntilDiscard`: a pane's close, Exit split view, a
+ * drop, Files handed to another tab, Show in side panel) wait here, where the workspace always is, so one held while
+ * the side panel is shut still happens.
  */
 export function useDiscardFollowUps(): void {
 	const discardedForTabClose = useUiStore(s => s.discardedForTabClose);
-	const discardedForPaneClose = useUiStore(s => s.discardedForPaneClose);
+	const discardedRetry = useUiStore(s => s.discardedRetry);
 	useEffect(() => {
 		if (discardedForTabClose === null) return;
 		useUiStore.setState({ discardedForTabClose: null });
 		void useTabsStore.getState().closeTab(discardedForTabClose);
 	}, [discardedForTabClose]);
 	useEffect(() => {
-		if (discardedForPaneClose === null) return;
-		useUiStore.setState({ discardedForPaneClose: null });
-		if (discardedForPaneClose.length > 0) void useTabsStore.getState().removePanes(discardedForPaneClose);
-	}, [discardedForPaneClose]);
+		if (discardedRetry === null) return;
+		useUiStore.setState({ discardedRetry: null });
+		void discardedRetry();
+	}, [discardedRetry]);
+}
+
+/**
+ * A file opened while the Files editor is a pane (`ui.filesPaneWanted`): that pane shows it. A pane of the split on
+ * screen comes into view where the window draws one pane at a time; one in a split remembered off screen hands the
+ * editor back to the side panel, which the open already turned to Files (`ui.ts` `filesShown`).
+ */
+export function useFilesPaneWanted(single: boolean): void {
+	const wanted = useUiStore(s => s.filesPaneWanted);
+	const answered = useRef(wanted);
+	useEffect(() => {
+		if (wanted === answered.current) return;
+		answered.current = wanted;
+		const tabs = useTabsStore.getState();
+		const files = paneViewLeaf(tabs, "files");
+		if (!files) return;
+		const key = leafKey(files);
+		if (!tabs.split || !findSplitLeaf(tabs.split, key)) {
+			void tabs.releaseFilesPane();
+			return;
+		}
+		if (single && focusedPaneKey(tabs) !== key) void tabs.focusPane(key);
+	}, [wanted, single]);
 }

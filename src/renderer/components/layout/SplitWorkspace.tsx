@@ -50,6 +50,7 @@ import {
 	paneDragProps,
 	paneTitleParts,
 	useDiscardFollowUps,
+	useFilesPaneWanted,
 	usePaneViewsActive,
 	useRetainedHosts,
 	ViewPane,
@@ -433,11 +434,13 @@ export function SplitWorkspace() {
 	// The Files editor is retained while any split of the window holds it (its draft lives in its pane, on screen or
 	// not); the side panel points to it meanwhile (PanelContainer).
 	const filesLeaf = paneViews ? paneViewLeaf({ split, rememberedSplits }, "files") : undefined;
+	const filesOffScreen = filesLeaf !== undefined && !(split && findSplitLeaf(split, leafKey(filesLeaf)));
 	useEffect(() => {
-		useUiStore.setState({ filesPaneTabId: filesLeaf?.tabId ?? null });
-	}, [filesLeaf?.tabId]);
-	useEffect(() => () => useUiStore.setState({ filesPaneTabId: null }), []);
+		useUiStore.setState({ filesPaneTabId: filesLeaf?.tabId ?? null, filesPaneOffScreen: filesOffScreen });
+	}, [filesLeaf?.tabId, filesOffScreen]);
+	useEffect(() => () => useUiStore.setState({ filesPaneTabId: null, filesPaneOffScreen: false }), []);
 	useDiscardFollowUps();
+	useFilesPaneWanted(single);
 
 	useEffect(() => {
 		const onTabDrag = (event: Event) => {
@@ -486,6 +489,7 @@ export function SplitWorkspace() {
 				focused={focusKey === leafKey(leaf)}
 				leaf={leaf as SplitLeaf & { view: PaneView }}
 				parts={parts}
+				shown={drawnLeaves.some(drawnLeaf => leafKey(drawnLeaf) === leafKey(leaf))}
 				split={isSplit}
 			/>
 		);

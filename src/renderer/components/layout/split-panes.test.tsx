@@ -14,14 +14,28 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 
-vi.mock("./panel-view-slot", () => ({
-	PanelViewSlot: ({ panelTab }: { panelTab: string }) => <div data-view-slot={panelTab} />,
-	preloadPanelViews: () => Promise.resolve(),
-}));
+vi.mock("./panel-view-slot", async () => {
+	const { usePreviewShown } = await import("../panels/view-pane-shown");
+	return {
+		// The view reads whether its pane is drawn as the Preview does (`usePreviewShown`).
+		PanelViewSlot: ({ panelTab }: { panelTab: string }) => (
+			<div data-preview-shown={String(usePreviewShown())} data-view-slot={panelTab} />
+		),
+		preloadPanelViews: () => Promise.resolve(),
+	};
+});
 
-const { PaneSlot, PaneViewElsewhere, paneMenuItems, useDiscardFollowUps, useRetainedHosts, ViewPane } = await import(
-	"./split-panes"
-);
+const {
+	openViewBeside,
+	PaneSlot,
+	PaneViewElsewhere,
+	paneMenuItems,
+	showInPanel,
+	useDiscardFollowUps,
+	useFilesPaneWanted,
+	useRetainedHosts,
+	ViewPane,
+} = await import("./split-panes");
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis, { document, window, Event, HTMLElement, Element, Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -53,7 +67,18 @@ afterEach(async () => {
 	container.remove();
 	focused = null;
 	useTabsStore.getState().reset();
-	useUiStore.setState({ panelTab: "files", panelVisible: false, pendingFileSwitch: null });
+	useUiStore.setState({
+		panelTab: "files",
+		panelVisible: false,
+		pendingFileSwitch: null,
+		fileEditDirty: false,
+		fileEditTabId: null,
+		discardedRetry: null,
+		discardedForTabClose: null,
+		filesPaneTabId: null,
+		filesPaneOffScreen: false,
+		destination: "session",
+	});
 });
 
 /** How many times each pane's content was created: a pane drawn anew counts twice. */
@@ -129,11 +154,12 @@ describe("retained pane hosts", () => {
 
 function seed(split: SplitNode | null, active = "t0") {
 	useTabsStore.setState({
+		// Starting tabs: a switch to one routes main's view and reads nothing of its session yet.
 		tabs: ["t0", "t1", "t2"].map(id => ({
 			kind: "agent" as const,
 			id,
 			cwd: `/${id}`,
-			status: "ready" as const,
+			status: "starting" as const,
 			unreadDone: false,
 		})),
 		activeTabId: active,
@@ -219,14 +245,150 @@ describe("a close held by the Files editor's unsaved edits", () => {
 			await act(async () => useUiStore.setState({ discardedForTabClose: "t0" }));
 			expect(closeTab).toHaveBeenCalledExactlyOnceWith("t0");
 			expect(useUiStore.getState().discardedForTabClose).toBeNull();
-			await act(async () => useUiStore.setState({ discardedForPaneClose: ["t1#files", "t2"] }));
+			// A layout change runs again whole once the edits are gone.
+			const retry = vi.fn(() => useTabsStore.getState().removePanes(["t1#files", "t2"]));
+			await act(async () => useUiStore.getState().holdUntilDiscard(retry));
+			expect(retry).not.toHaveBeenCalled();
+			await act(async () => useUiStore.getState().resolveFileSwitch(true));
+			expect(retry).toHaveBeenCalledOnce();
 			expect(removePanes).toHaveBeenCalledExactlyOnceWith(["t1#files", "t2"]);
-			expect(useUiStore.getState().discardedForPaneClose).toBeNull();
-			// A move that only waited on the edits (nothing to take out) does nothing more.
-			await act(async () => useUiStore.setState({ discardedForPaneClose: [] }));
-			expect(removePanes).toHaveBeenCalledTimes(1);
+			expect(useUiStore.getState().discardedRetry).toBeNull();
 		} finally {
 			useTabsStore.setState({ closeTab: original.closeTab, removePanes: original.removePanes });
 		}
+	});
+});
+
+function mockOmp() {
+	const omp = { tabs: { setView: vi.fn(async () => true), setActive: vi.fn(async () => true) } };
+	window.omp = omp as never;
+	return omp;
+}
+
+const pressed = (label: string) =>
+	act(async () =>
+		(
+			[...container.querySelectorAll("button")].find(button =>
+				button.textContent?.includes(label),
+			) as unknown as globalThis.HTMLElement
+		).click(),
+	);
+
+describe("a view pane's own visibility", () => {
+	it("tells its view whether the pane is drawn, whatever the side panel shows", async () => {
+		seed(pair("columns", chat("t0"), { tabId: "t0", view: "preview" }));
+		useUiStore.setState({ panelVisible: false, panelTab: "diff" });
+		await render(<ViewPane focused leaf={{ tabId: "t0", view: "preview" }} parts={{ title: "Alpha" }} split />);
+		expect(container.querySelector("[data-view-slot]")?.getAttribute("data-preview-shown")).toBe("true");
+		await render(
+			<ViewPane focused leaf={{ tabId: "t0", view: "preview" }} parts={{ title: "Alpha" }} shown={false} split />,
+		);
+		expect(container.querySelector("[data-view-slot]")?.getAttribute("data-preview-shown")).toBe("false");
+		await act(async () => useUiStore.setState({ destination: "settings" }));
+		await render(<ViewPane focused leaf={{ tabId: "t0", view: "preview" }} parts={{ title: "Alpha" }} split />);
+		expect(container.querySelector("[data-view-slot]")?.getAttribute("data-preview-shown")).toBe("false");
+	});
+});
+
+describe("the side panel's pointer to a pane of a remembered split", () => {
+	const filesOfT0: SplitLeaf & { view: "files" } = { tabId: "t0", view: "files" };
+
+	it("Go to pane brings the split back with that pane in focus", async () => {
+		mockOmp();
+		seed(pair("columns", chat("t1"), chat("t2")), "t1");
+		useTabsStore.setState({ rememberedSplits: [pair("columns", chat("t0"), filesOfT0) as never] });
+		await render(<PaneViewElsewhere leaf={filesOfT0} />);
+		await pressed("Go to pane");
+		const tabs = useTabsStore.getState();
+		expect(tabs.activeTabId).toBe("t0");
+		expect(splitLeaves(tabs.split!).map(leafKey)).toEqual(["t0", "t0#files"]);
+		expect(tabs.paneFocus).toBe("t0#files");
+		expect(tabs.rememberedSplits.map(split => splitLeaves(split).map(leafKey))).toEqual([["t1", "t2"]]);
+	});
+
+	it("Show in side panel takes the pane out of the remembered split and stays on the session in focus", async () => {
+		for (const view of ["files", "terminal", "preview"] as const) {
+			mockOmp();
+			seed(null, "t1");
+			const leaf = { tabId: "t0", view };
+			useTabsStore.setState({ rememberedSplits: [pair("columns", chat("t0"), leaf) as never] });
+			await render(<PaneViewElsewhere leaf={leaf} />);
+			await pressed("Show in side panel");
+			const tabs = useTabsStore.getState();
+			expect(tabs.rememberedSplits).toEqual([]);
+			expect(tabs.activeTabId).toBe("t1");
+			expect(tabs.split).toBeNull();
+			expect(useUiStore.getState()).toMatchObject({ panelTab: view, panelVisible: true });
+			useUiStore.setState({ panelVisible: false });
+		}
+	});
+});
+
+describe("Discard finishes what waited on the Files editor's unsaved edits", () => {
+	it("Open Files beside the session, from an editor with unsaved edits in the side panel", async () => {
+		mockOmp();
+		seed(null);
+		useUiStore.setState({ panelVisible: true, panelTab: "files", fileEditDirty: true, fileEditTabId: "t0" });
+		await render(<FollowUps />);
+		await act(async () => openViewBeside("files"));
+		expect(useTabsStore.getState().split).toBeNull();
+		expect(useUiStore.getState().pendingFileSwitch).not.toBeNull();
+		// Cancel keeps everything as it was.
+		await act(async () => useUiStore.getState().resolveFileSwitch(false));
+		expect(useUiStore.getState().fileEditDirty).toBe(true);
+		await act(async () => openViewBeside("files"));
+		await act(async () => useUiStore.getState().resolveFileSwitch(true));
+		expect(splitLeaves(useTabsStore.getState().split!).map(leafKey)).toEqual(["t0", "t0#files"]);
+		// The panel showed Files, which now has its pane: it closes.
+		expect(useUiStore.getState().panelVisible).toBe(false);
+	});
+
+	it("Show in side panel on a Files pane with unsaved edits", async () => {
+		mockOmp();
+		seed(pair("columns", chat("t0"), { tabId: "t0", view: "files" }));
+		useUiStore.setState({ panelVisible: false, fileEditDirty: true, fileEditTabId: "t0" });
+		await render(<FollowUps />);
+		await act(async () => showInPanel({ tabId: "t0", view: "files" }));
+		expect(useTabsStore.getState().split).not.toBeNull();
+		expect(useUiStore.getState().panelVisible).toBe(false);
+		await act(async () => useUiStore.getState().resolveFileSwitch(true));
+		expect(useTabsStore.getState().split).toBeNull();
+		expect(useUiStore.getState()).toMatchObject({ panelTab: "files", panelVisible: true });
+	});
+});
+
+function Wanted({ single }: { single: boolean }) {
+	useFilesPaneWanted(single);
+	return null;
+}
+
+describe("a file opened while the Files editor is a pane", () => {
+	it("hands an off-screen pane back to the side panel with the file just opened", async () => {
+		mockOmp();
+		seed(null, "t1");
+		useTabsStore.setState({
+			rememberedSplits: [pair("columns", chat("t0"), { tabId: "t0", view: "files" }) as never],
+		});
+		useUiStore.setState({ filesPaneTabId: "t0", filesPaneOffScreen: true });
+		await render(<Wanted single={false} />);
+		await act(async () => useUiStore.getState().openFilePreview("/t1/b.ts"));
+		expect(useTabsStore.getState().rememberedSplits).toEqual([]);
+		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(useUiStore.getState()).toMatchObject({
+			filePreviewPath: "/t1/b.ts",
+			panelTab: "files",
+			panelVisible: true,
+		});
+	});
+
+	it("brings a pane of the split on screen into view where the window draws one pane", async () => {
+		mockOmp();
+		seed(pair("columns", chat("t1"), { tabId: "t0", view: "files" }), "t1");
+		useUiStore.setState({ filesPaneTabId: "t0", filesPaneOffScreen: false });
+		await render(<Wanted single />);
+		await act(async () => useUiStore.getState().openFilePreview("/t0/a.ts"));
+		expect(useTabsStore.getState().paneFocus).toBe("t0#files");
+		expect(useTabsStore.getState().activeTabId).toBe("t0");
+		expect(useUiStore.getState().panelVisible).toBe(false);
 	});
 });
