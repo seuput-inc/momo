@@ -343,6 +343,20 @@ export const GUI_SEARCH_ITEMS: readonly GuiSearchItem[] = [
 		aliases: "link preview browser open links 링크 미리보기 브라우저",
 	},
 	{
+		id: "previewHomePage",
+		section: "general",
+		labelKey: "settings.gui.previewHome",
+		aliases:
+			"preview home page start page new tab url address browser 미리보기 홈 페이지 시작 페이지 새 탭 주소 브라우저",
+	},
+	{
+		id: "previewSearch",
+		section: "general",
+		labelKey: "settings.gui.previewSearch",
+		aliases:
+			"preview search engine google duckduckgo bing custom address bar omnibox 미리보기 검색 엔진 구글 덕덕고 빙 직접 지정 주소창",
+	},
+	{
 		id: "panelSide",
 		section: "general",
 		labelKey: "settings.gui.panelSide",

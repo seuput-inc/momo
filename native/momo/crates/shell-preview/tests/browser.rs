@@ -861,6 +861,130 @@ impl PageInitializer for NavigationGate {
     }
 }
 
+/// Chromium's own DevTools for one of two pages: the frontend inspects that page only, survives the other page closing,
+/// ends with the page it inspects, and closing it leaves its page alive.
+async fn devtools_dock(browser: &Browser, fixture: &Fixture) -> Result<(), String> {
+    let partition = browser
+        .create_partition()
+        .await
+        .map_err(|e| e.to_string())?;
+    let viewport = Viewport {
+        width: 480,
+        height: 240,
+        device_scale_factor: 2.0,
+    };
+    let exists = |target: String| async move {
+        let targets = browser
+            .command("Target.getTargets", json!({}), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<bool, String>(
+            targets["targetInfos"]
+                .as_array()
+                .is_some_and(|infos| infos.iter().any(|info| info["targetId"] == target)),
+        )
+    };
+    let other = browser
+        .create_page(&partition, viewport)
+        .await
+        .map_err(|e| e.to_string())?;
+    let inspected = browser
+        .create_page(&partition, viewport)
+        .await
+        .map_err(|e| e.to_string())?;
+    other
+        .navigate(&fixture.url)
+        .await
+        .map_err(|e| e.to_string())?;
+    inspected
+        .navigate(&fixture.url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let devtools = browser
+        .open_devtools(&inspected, viewport)
+        .await
+        .map_err(|e| format!("open DevTools: {e:?}"))?;
+    check!(
+        devtools.target_id != inspected.target_id && devtools.target_id != other.target_id,
+        "DevTools reused a page target"
+    );
+    let scheme = devtools
+        .evaluate("location.protocol", false)
+        .await
+        .map_err(|e| e.to_string())?;
+    check!(
+        scheme == "devtools:",
+        "DevTools frontend is not Chromium's own: {scheme}"
+    );
+    let frame = devtools
+        .capture(json!({"format":"png"}))
+        .await
+        .map_err(|e| format!("capture DevTools: {e:?}"))?;
+    check!(!frame.is_empty(), "DevTools frontend painted nothing");
+    other.close().await.map_err(|e| e.to_string())?;
+    check!(
+        exists(devtools.target_id.clone()).await?,
+        "closing the other page ended the inspected page's DevTools"
+    );
+    inspected.close().await.map_err(|e| e.to_string())?;
+    let ended = timeout(Duration::from_secs(10), async {
+        while exists(devtools.target_id.clone()).await? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<(), String>(())
+    })
+    .await;
+    check!(
+        matches!(ended, Ok(Ok(()))),
+        "DevTools outlived the page it inspects"
+    );
+    devtools
+        .close()
+        .await
+        .map_err(|e| format!("close ended DevTools: {e:?}"))?;
+
+    let kept = browser
+        .create_page(&partition, viewport)
+        .await
+        .map_err(|e| e.to_string())?;
+    kept.navigate(&fixture.url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let closed = browser
+        .open_devtools(&kept, viewport)
+        .await
+        .map_err(|e| e.to_string())?;
+    closed
+        .close_until_gone(Duration::from_secs(5))
+        .await
+        .map_err(|e| e.to_string())?;
+    let alive = kept
+        .evaluate("document.title", false)
+        .await
+        .map_err(|e| e.to_string())?;
+    check!(
+        alive == "Preview fixture",
+        "closing DevTools took its page with it: {alive}"
+    );
+    let reopened = browser
+        .open_devtools(&kept, viewport)
+        .await
+        .map_err(|e| e.to_string())?;
+    check!(
+        reopened.target_id != closed.target_id,
+        "a closed DevTools frontend came back"
+    );
+    reopened
+        .close_until_gone(Duration::from_secs(5))
+        .await
+        .map_err(|e| e.to_string())?;
+    kept.close().await.map_err(|e| e.to_string())?;
+    browser
+        .close_partition(&partition)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 async fn navigation_lifecycle(
     browser: &Browser,
     fixture: &Fixture,
@@ -968,6 +1092,7 @@ async fn real_chromium_preview() {
     let task_scratch = scratch.clone();
     let result = tokio::spawn(async move {
         scenario(&task_browser, &task_fixture, &task_scratch).await?;
+        devtools_dock(&task_browser, &task_fixture).await?;
         navigation_lifecycle(&task_browser, &task_fixture, &gate).await
     })
     .await;

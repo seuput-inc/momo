@@ -6663,6 +6663,24 @@ Left rail code adapted from the same Orca commit (d75eb51c), with changes:
   Orca's destinations, Settings and Help as two buttons in place of the account menu, counts in place
   of the unread dot, no More menu)
 
+Preview inspection and navigation adapted from the same Orca commit (d75eb51c), with changes:
+
+- the DevTools dock in src/main/preview/host.ts (openDevtools, closeDevtools, splitDevtoolsDock),
+  native/momo/crates/tauri-shell/src/preview/mod.rs (create_devtools) and
+  native/momo/crates/shell-preview/src/browser.rs (open_devtools), from
+  src/renderer/src/components/browser-pane/devtools-dock/BrowserDevToolsDock.tsx,
+  browser-devtools-docked-pages.ts and use-browser-devtools-dock-bounds.ts (Chromium's own DevTools
+  docked under the one page they inspect, opened in the headless Preview browser with
+  Target.openDevTools; no separate window, side dock or resize handle)
+- src/shared/preview-search.ts, src/renderer/components/settings/PreviewNavigationRows.tsx and
+  src/renderer/stores/preview-navigation.ts, from
+  src/renderer/src/components/settings/browser/BrowserHomePageSetting.tsx,
+  browser-home-page-draft-state.ts, BrowserSearchEngineSetting.tsx and
+  src/shared/browser/navigation/browser-url.ts (a home page for new tabs; the Google, DuckDuckGo and
+  Bing search addresses; a custom %s address added; no Kagi)
+- the refused schemes of previewAddress in src/shared/preview.ts, from
+  src/shared/browser/navigation/browser-url.ts (normalizeBrowserNavigationUrl)
+
 Orca's license (LICENSES/MIT-orca.txt, the LICENSE file at the commits named above):
 
 MIT License

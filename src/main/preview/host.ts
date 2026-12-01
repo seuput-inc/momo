@@ -75,6 +75,24 @@ const PAGE_OPENS_WINDOW_MS = 2000;
 const PROBLEM_TEXT_MAX = 2000;
 /** A `data-choice` click counts for the agent only after a real mouse or key release on that page this recently (C143). */
 const GESTURE_WINDOW_MS = 1000;
+/** The share of the panel's height docked DevTools take under their page, and the least either keeps. */
+const DEVTOOLS_DOCK_SHARE = 0.4;
+const DEVTOOLS_DOCK_MIN = 120;
+/**
+ * The panel's box split between a page and its docked DevTools: the page on top, DevTools below. A panel too low for
+ * both keeps the page and its DevTools at half each.
+ */
+export function splitDevtoolsDock(bounds: PreviewBounds): { page: PreviewBounds; dock: PreviewBounds } {
+	const dockHeight =
+		bounds.height >= DEVTOOLS_DOCK_MIN * 2
+			? Math.max(DEVTOOLS_DOCK_MIN, Math.min(bounds.height - DEVTOOLS_DOCK_MIN, bounds.height * DEVTOOLS_DOCK_SHARE))
+			: bounds.height / 2;
+	const pageHeight = Math.round(bounds.height - dockHeight);
+	return {
+		page: { ...bounds, height: pageHeight },
+		dock: { x: bounds.x, y: bounds.y + pageHeight, width: bounds.width, height: bounds.height - pageHeight },
+	};
+}
 /** Widest region screenshot sent to the agent, in pixels. */
 const REGION_MAX_WIDTH = 1600;
 /** The Preview check looks for its page this often, and gives `capturePage` at least this long. */
@@ -240,6 +258,11 @@ interface PreviewPage {
 	freed: { url: string } | null;
 	/** Its title changed while it was hidden and not loading, since its last commit (Memory Saver's background activity). */
 	backgroundActivity: boolean;
+	/**
+	 * Chromium's DevTools for this page, docked under it in the app window (`state.devtools`), and what takes their
+	 * listeners off this page; null when closed.
+	 */
+	devtools: { view: WebContentsView; release: () => void } | null;
 }
 
 interface AgentLink {
@@ -530,10 +553,18 @@ export function registerPreviewHost(
 		for (const page of host.pages) {
 			if (page === host.active) continue;
 			page.view?.setVisible(false);
+			// A page's DevTools stay with it while another tab shows, out of sight.
+			page.devtools?.view.setVisible(false);
 		}
 		const page = host.active;
 		if (!page.view) return;
-		const fitted = fitPreviewFrame(host.layout.bounds, PREVIEW_VIEWPORTS[page.state.viewport]);
+		const split = page.devtools ? splitDevtoolsDock(host.layout.bounds) : null;
+		if (page.devtools && split)
+			applyPreviewLayout(page.devtools.view, split.dock, host.layout.visible && !page.state.crashed, {
+				width,
+				height,
+			});
+		const fitted = fitPreviewFrame(split?.page ?? host.layout.bounds, PREVIEW_VIEWPORTS[page.state.viewport]);
 		applyPreviewLayout(page.view, fitted.bounds, host.layout.visible, { width, height });
 		const { contents } = page;
 		const factor = Math.max(MIN_FRAME_SCALE, page.state.zoom * fitted.scale);
@@ -593,8 +624,67 @@ export function registerPreviewHost(
 		if (safe && Date.now() - page.lastInput <= GESTURE_WINDOW_MS)
 			publish(host, page, { notice: { kind: "link", url: safe } });
 	};
-	/** Ends the page's view or offscreen window and its stream; a freed page has none left. */
+	/**
+	 * Take `page`'s docked DevTools away: their view leaves the window and its page closes, which closes Chromium's
+	 * frontend (the shell waits until Chromium dropped it, so the next dock of this page gets a fresh one).
+	 */
+	const closeDevtools = (host: PreviewHost, page: PreviewPage) => {
+		const docked = page.devtools;
+		if (!docked) return;
+		page.devtools = null;
+		page.state = { ...page.state, devtools: false };
+		docked.release();
+		if (host.win && !host.win.isDestroyed()) host.win.contentView.removeChildView(docked.view);
+		if (!docked.view.webContents.isDestroyed()) docked.view.webContents.close();
+	};
+	/**
+	 * Dock Chromium's own DevTools for `page` under it (Orca's DevTools dock): a view of the app window whose page the
+	 * shell opens as that page's frontend (`webPreferences.inspect`, shell-preview `open_devtools`), so it inspects
+	 * this page alone and ends with it. A paired web page's offscreen pages have no dock.
+	 */
+	const openDevtools = (host: PreviewHost, page: PreviewPage) => {
+		if (page.devtools) return;
+		if (!host.win || !page.view) throw new Error("DevTools dock is for the desktop app");
+		if (page.contents.isDestroyed() || page.state.crashed) throw new Error("No page to inspect");
+		const webPreferences: Electron.WebPreferences & { inspect: number } = {
+			session: host.sessions[page.state.session],
+			nodeIntegration: false,
+			contextIsolation: true,
+			sandbox: true,
+			webSecurity: true,
+			navigateOnDragDrop: false,
+			inspect: page.contents.id,
+		};
+		const dock = new WebContentsView({ webPreferences });
+		dock.setVisible(false);
+		host.win.contentView.addChildView(dock);
+		// The frontend ended by itself (its own close button) or the shell could not open it: the dock goes with it.
+		const ended = () => {
+			if (page.devtools?.view !== dock) return;
+			closeDevtools(host, page);
+			place(host);
+			send(host);
+		};
+		// The shell names the frontend that ended (`{devtools: <its page id>}`), which Electron's typing of this event
+		// leaves out: an older frontend's end never takes a newer dock.
+		const inspected: NodeJS.EventEmitter = page.contents;
+		const closedByFrontend = (_event: unknown, details?: { devtools?: number }) => {
+			if (details?.devtools === dock.webContents.id) ended();
+		};
+		inspected.on("devtools-closed", closedByFrontend);
+		dock.webContents.once("destroyed", ended);
+		page.devtools = {
+			view: dock,
+			release: () => {
+				inspected.off("devtools-closed", closedByFrontend);
+				dock.webContents.off("destroyed", ended);
+			},
+		};
+		page.state = { ...page.state, devtools: true };
+	};
+	/** Ends the page's docked DevTools, its view or offscreen window and its stream; a freed page has none left. */
 	const releasePage = (host: PreviewHost, page: PreviewPage) => {
+		closeDevtools(host, page);
 		if (page.freed) return;
 		page.stream?.dispose();
 		if (page.view && host.win && !host.win.isDestroyed()) host.win.contentView.removeChildView(page.view);
@@ -648,7 +738,8 @@ export function registerPreviewHost(
 			url: gone ? "" : contents.getURL(),
 			held: host.agent?.page === page || host.redial === page || page.visual !== null || page.answerAuth !== null,
 			debugger: false,
-			devtools: false,
+			// Momo's docked DevTools (`openDevtools`) inspect the page as Chromium's own would.
+			devtools: page.devtools !== null,
 			page: null,
 			post: null,
 			// The preview's sessions refuse every permission request and check (`sessionsOf`): no page can hold the
@@ -660,7 +751,7 @@ export function registerPreviewHost(
 		if (gone) return facts;
 		try {
 			facts.debugger = contents.debugger.isAttached();
-			facts.devtools = contents.isDevToolsOpened();
+			facts.devtools ||= contents.isDevToolsOpened();
 		} catch {
 			return facts;
 		}
@@ -804,6 +895,7 @@ export function registerPreviewHost(
 			answerAuth: null,
 			freed: null,
 			backgroundActivity: false,
+			devtools: null,
 		};
 		if (stream) {
 			// The page's dialogs wait for the viewer (preview-dialog.ts); leaving a page is never a question.
@@ -1038,6 +1130,8 @@ export function registerPreviewHost(
 			clearTimeout(stall);
 			view?.setVisible(false);
 			stream?.setVisible(false);
+			// Its DevTools stay open (they show the page reconnect after a reload), out of the crash notice's way.
+			page.devtools?.view.setVisible(false);
 			update({ crashed: true, loading: false, notice: null });
 		});
 		return page;
@@ -1393,6 +1487,12 @@ export function registerPreviewHost(
 				features: [{ name: "prefers-color-scheme", value: request.scheme === "system" ? "" : request.scheme }],
 			});
 			publish(current, page, { colorScheme: request.scheme });
+		} else if (request.action === "devtools") {
+			// Always the shown page's: with two pages open, only the one the person is looking at gets them.
+			if (request.open) openDevtools(current, page);
+			else closeDevtools(current, page);
+			place(current);
+			send(current);
 		} else if (request.action === "load") {
 			page.stopRetry();
 			const url = allowed(current, request.url);

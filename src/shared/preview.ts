@@ -143,6 +143,11 @@ export interface PreviewState {
 	 * agent's browser); `web`: every other page.
 	 */
 	session: "web" | "visual";
+	/**
+	 * Chromium's own DevTools for this page are docked under it (desktop only): they inspect this page alone, stay
+	 * with it while other tabs show, and close with it (`PreviewRequest` `devtools`).
+	 */
+	devtools: boolean;
 	tabs: PreviewTab[];
 	activeTab: string;
 }
@@ -172,6 +177,7 @@ export const EMPTY_PREVIEW_PAGE: PreviewPageState = {
 	notice: null,
 	visual: null,
 	session: "web",
+	devtools: false,
 };
 export const EMPTY_PREVIEW: PreviewState = { ...EMPTY_PREVIEW_PAGE, tabs: [], activeTab: "" };
 export type PreviewColorScheme = "system" | "light" | "dark";
@@ -210,6 +216,8 @@ export type PreviewRequest =
 	/** Reload past the cache (Orca's hard reload). */
 	| { action: "hardReload" }
 	| { action: "colorScheme"; scheme: PreviewColorScheme }
+	/** Dock or close the shown page's DevTools; a paired web page has none. */
+	| { action: "devtools"; open: boolean }
 	/** The person's answer to `auth`: a name and password used once, or nothing to cancel (the page shows the 401). */
 	| { action: "authAnswer"; id: number; username?: string; password?: string };
 export interface PreviewApi {
@@ -435,17 +443,29 @@ export function previewUrl(value: string): string | null {
 		return null;
 	}
 }
-/** Address-bar text → URL: a scheme passes through `previewUrl`, a host (`localhost:3000`, `example.com/a`, an IPv4)
- * gets http:// on loopback and https:// elsewhere, anything else becomes a web search. `null` = refused scheme. */
-export function previewAddress(input: string): string | null {
+/**
+ * Schemes the address field never opens nor searches for: script, local file, inline document and browser-internal
+ * addresses (`javascript:alert(1)`, `file:///etc/passwd`, `data:text/html,…`). `javascript:`/`vbscript:` count with
+ * anything after the colon; the others only with no space after it, so words like "data: why" still search.
+ */
+const REFUSED_SCHEMES =
+	/^(?:(?:java|vb)script:|(?:data|file|blob|filesystem|about|chrome|chrome-extension|chrome-untrusted|devtools|view-source|brave|edge|omp-visual|intent|content|jar|ws|wss|ftp):(?!\s))/i;
+/**
+ * Address-bar text → URL: a scheme passes through `previewUrl`, a host (`localhost:3000`, `example.com/a`, an IPv4)
+ * gets http:// on loopback and https:// elsewhere, a refused scheme (`REFUSED_SCHEMES`) is null, and anything else
+ * goes to `search` (the Preview's search engine, `preview-search.ts`); without `search` plain words are null too.
+ */
+export function previewAddress(input: string, search?: (query: string) => string): string | null {
 	const text = input.trim();
 	if (!text) return null;
+	// The URL parser drops tabs and newlines anywhere and controls in front before it reads a scheme; so does this.
+	if (REFUSED_SCHEMES.test(text.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+/, ""))) return null;
 	if (/^[a-z][a-z\d+.-]*:\/\//i.test(text)) return previewUrl(text);
 	const host = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[::1\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?([/?#]\S*)?$/i.exec(
 		text,
 	);
 	if (host) return previewUrl(`${loopbackHost(host[1]) ? "http" : "https"}://${text}`);
-	return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+	return search ? search(text) : null;
 }
 /**
  * A host name this computer reaches on itself: `localhost` and any `*.localhost` (Chromium resolves those to

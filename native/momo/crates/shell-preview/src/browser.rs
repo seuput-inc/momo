@@ -376,6 +376,12 @@ impl Browser {
         Ok(page)
     }
 
+    /// Chromium's own DevTools for `inspected`, as a page of its own (`Target.openDevTools`): the frontend target lives
+    /// in the inspected page's BrowserContext and inspects that one page only. Chromium ends it with the inspected page.
+    pub async fn open_devtools(&self, inspected: &Page, viewport: Viewport) -> Result<Page> {
+        adopt_devtools(&self.transport, &inspected.target_id, viewport).await
+    }
+
     /// Returns only after the exact browser process exited and the owned profile was removed.
     pub async fn shutdown(&self) -> Result<ExitStatus> {
         let _hold = self.shutdown.lock().await;
@@ -607,6 +613,21 @@ impl Page {
         Ok(())
     }
 
+    /// `close`, then waits until Chromium no longer lists the target. A DevTools frontend closes after
+    /// `Target.closeTarget` answers, and `Target.openDevTools` meanwhile hands back that closing frontend, so its page
+    /// counts as closed only once the target is gone.
+    pub async fn close_until_gone(&self, within: Duration) -> Result<()> {
+        self.close().await?;
+        tokio::time::timeout(within, async {
+            while self.target_exists().await? {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| Error::new("timeout", "Chromium kept the closed target"))?
+    }
+
     async fn target_exists(&self) -> Result<bool> {
         let targets = self
             .transport
@@ -620,6 +641,80 @@ impl Page {
             info.get("targetId").and_then(Value::as_str) == Some(self.target_id.as_str())
         }))
     }
+}
+
+/// Opens the DevTools frontend of `inspected` and attaches to it as a page. Its target is not a `page` the browser's
+/// auto-attach filter takes, so it is attached here, without `Fetch` (its documents are the browser's own `devtools:`
+/// files, which a Preview page's navigation rule refuses). A failure after the open closes the frontend again.
+async fn adopt_devtools(
+    transport: &Transport,
+    inspected: &str,
+    viewport: Viewport,
+) -> Result<Page> {
+    let metrics = viewport.params()?;
+    let opened = transport
+        .request("Target.openDevTools", json!({"targetId":inspected}), None)
+        .await
+        .map_err(|error| Error::new(error.code, format!("DevTools open: {}", error.message)))?;
+    let target_id = string_field(&opened, "targetId")?;
+    if target_id == inspected {
+        return Err(Error::new(
+            "cdp",
+            "Chromium returned the inspected page as its DevTools",
+        ));
+    }
+    let attached = async {
+        let attached = transport
+            .request(
+                "Target.attachToTarget",
+                json!({"targetId":target_id,"flatten":true}),
+                None,
+            )
+            .await?;
+        string_field(&attached, "sessionId")
+    }
+    .await;
+    let session_id = match attached {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            let _ = transport
+                .request("Target.closeTarget", json!({"targetId":target_id}), None)
+                .await;
+            return Err(Error::new(
+                error.code,
+                format!("DevTools attach: {}", error.message),
+            ));
+        }
+    };
+    let mut page = Page {
+        target_id,
+        session_id,
+        transport: transport.clone(),
+        closed: AtomicBool::new(false),
+        closing: Mutex::new(()),
+        view_scale: 1.0,
+        emulation_scale: AtomicU64::new(1.0_f64.to_bits()),
+    };
+    let setup = async {
+        page.view_scale = page
+            .evaluate("window.devicePixelRatio", false)
+            .await?
+            .as_f64()
+            .filter(|scale| scale.is_finite() && (0.25..=8.0).contains(scale))
+            .ok_or_else(|| Error::new("cdp", "Chromium reported no usable view scale"))?;
+        page.command("Emulation.setDeviceMetricsOverride", metrics)
+            .await?;
+        Ok::<(), Error>(())
+    }
+    .await;
+    if let Err(error) = setup {
+        let _ = page.close().await;
+        return Err(Error::new(
+            error.code,
+            format!("DevTools setup: {}", error.message),
+        ));
+    }
+    Ok(page)
 }
 
 fn evaluated(mut result: Value) -> Result<Value> {
@@ -1093,6 +1188,122 @@ mod tests {
             .unwrap();
         let result = task.await.unwrap();
         (result, page.closed.load(Ordering::Acquire), methods)
+    }
+
+    async fn reply(
+        write: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        request: &Value,
+        body: &str,
+    ) {
+        let id = request["id"].as_u64().unwrap();
+        let session = request["sessionId"]
+            .as_str()
+            .map(|s| format!(",\"sessionId\":\"{s}\""))
+            .unwrap_or_default();
+        write
+            .write_all(format!("{{\"id\":{id}{session},{body}}}\0").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    fn devtools_viewport() -> Viewport {
+        Viewport {
+            width: 900,
+            height: 300,
+            device_scale_factor: 2.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn devtools_open_for_the_inspected_target_only_and_attach_as_a_page() {
+        let (transport, peer) = connected(Duration::from_secs(10));
+        let task =
+            tokio::spawn(
+                async move { adopt_devtools(&transport, "page-b", devtools_viewport()).await },
+            );
+        let (read, mut write) = tokio::io::split(peer);
+        let mut read = BufReader::new(read);
+        let open = command(&mut read).await;
+        assert_eq!(open["method"], "Target.openDevTools");
+        assert_eq!(open["params"], json!({"targetId":"page-b"}));
+        assert!(open.get("sessionId").is_none());
+        reply(
+            &mut write,
+            &open,
+            "\"result\":{\"targetId\":\"devtools-b\"}",
+        )
+        .await;
+        let attach = command(&mut read).await;
+        assert_eq!(attach["method"], "Target.attachToTarget");
+        assert_eq!(
+            attach["params"],
+            json!({"targetId":"devtools-b","flatten":true})
+        );
+        reply(
+            &mut write,
+            &attach,
+            "\"result\":{\"sessionId\":\"dt-session\"}",
+        )
+        .await;
+        let scale = command(&mut read).await;
+        assert_eq!(scale["method"], "Runtime.evaluate");
+        assert_eq!(scale["sessionId"], "dt-session");
+        reply(&mut write, &scale, "\"result\":{\"result\":{\"value\":2}}").await;
+        let metrics = command(&mut read).await;
+        assert_eq!(metrics["method"], "Emulation.setDeviceMetricsOverride");
+        assert_eq!(metrics["sessionId"], "dt-session");
+        assert_eq!(metrics["params"]["width"], 900);
+        reply(&mut write, &metrics, "\"result\":{}").await;
+        let page = task.await.unwrap().unwrap();
+        assert_eq!(page.target_id, "devtools-b");
+        assert_eq!(page.session_id, "dt-session");
+        assert_eq!(page.view_scale, 2.0);
+    }
+
+    #[tokio::test]
+    async fn a_devtools_frontend_that_cannot_be_attached_is_closed_again() {
+        let (transport, peer) = connected(Duration::from_secs(10));
+        let task =
+            tokio::spawn(
+                async move { adopt_devtools(&transport, "page-a", devtools_viewport()).await },
+            );
+        let (read, mut write) = tokio::io::split(peer);
+        let mut read = BufReader::new(read);
+        let open = command(&mut read).await;
+        reply(
+            &mut write,
+            &open,
+            "\"result\":{\"targetId\":\"devtools-a\"}",
+        )
+        .await;
+        let attach = command(&mut read).await;
+        reply(
+            &mut write,
+            &attach,
+            "\"error\":{\"code\":-32602,\"message\":\"No target with given id found\"}",
+        )
+        .await;
+        let close = command(&mut read).await;
+        assert_eq!(close["method"], "Target.closeTarget");
+        assert_eq!(close["params"], json!({"targetId":"devtools-a"}));
+        reply(&mut write, &close, "\"result\":{\"success\":true}").await;
+        let error = task.await.unwrap().err().unwrap();
+        assert_eq!(error.code, "cdp_error");
+        assert!(error.message.starts_with("DevTools attach:"));
+    }
+
+    #[tokio::test]
+    async fn the_inspected_page_is_never_taken_as_its_own_devtools() {
+        let (transport, peer) = connected(Duration::from_secs(10));
+        let task =
+            tokio::spawn(
+                async move { adopt_devtools(&transport, "page-a", devtools_viewport()).await },
+            );
+        let (read, mut write) = tokio::io::split(peer);
+        let mut read = BufReader::new(read);
+        let open = command(&mut read).await;
+        reply(&mut write, &open, "\"result\":{\"targetId\":\"page-a\"}").await;
+        assert_eq!(task.await.unwrap().err().unwrap().code, "cdp");
     }
 
     #[tokio::test]

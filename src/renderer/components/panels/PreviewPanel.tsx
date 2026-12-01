@@ -7,6 +7,7 @@ import {
 	FileDown,
 	GalleryVerticalEnd,
 	Globe,
+	House,
 	Laptop,
 	Maximize,
 	Monitor,
@@ -20,6 +21,7 @@ import {
 	SlidersHorizontal,
 	Smartphone,
 	Square,
+	SquareCode,
 	SquareDashed,
 	Sun,
 	Tablet,
@@ -44,6 +46,7 @@ import {
 	previewProblemCount,
 	reducePreviewState,
 } from "../../../shared/preview";
+import { previewSearchUrl } from "../../../shared/preview-search";
 import { useCompactShell } from "../../hooks/use-shell-mode";
 import { hostTabCannotOpen } from "../../lib/host-ports";
 import { useT } from "../../lib/i18n";
@@ -51,6 +54,7 @@ import { openExternal } from "../../lib/open-external";
 import { latestBashPreviewUrl } from "../../lib/preview-browser";
 import { chromePlatform } from "../../lib/window-chrome";
 import { noteDevServerLoad } from "../../stores/dev-server-answers";
+import { ensurePreviewNavigation, usePreviewNavigationStore } from "../../stores/preview-navigation";
 import { usePreviewVisualsStore } from "../../stores/preview-visuals";
 import {
 	type SessionRuntime,
@@ -150,7 +154,12 @@ export function PreviewPanel() {
 	// A web page (phone, tablet) shows the host's offscreen page as streamed frames instead of a native view.
 	const web = chromePlatform() === "web";
 	const urlInput = useRef<HTMLInputElement>(null);
-	const address = previewAddress(input);
+	useEffect(ensurePreviewNavigation, []);
+	const home = usePreviewNavigationStore(s => s.home);
+	const search = usePreviewNavigationStore(s => s.search);
+	/** What the address field opens: an address, the chosen engine's search for plain words, null for a refused scheme. */
+	const addressOf = (text: string) => previewAddress(text, query => previewSearchUrl(query, search));
+	const address = addressOf(input);
 	// A paired host's tab opens this computer's loopback only through its servers' stand-ins (`lib/host-ports.ts`).
 	const remoteBlocked = remote && hostTabCannotOpen(address ?? "");
 	const [problemsOpen, setProblemsOpen] = useState(false);
@@ -172,6 +181,9 @@ export function PreviewPanel() {
 		setInvalid(false);
 		if (!(remote && hostTabCannotOpen(url))) command({ action: "load", url });
 	};
+	/** A new tab opens the home page when one is set (a paired host's tab only where it can reach it). */
+	const newTab = () =>
+		command({ action: "newTab", ...(home && !(remote && hostTabCannotOpen(home)) ? { url: home } : {}) });
 	const suggestions = useAddressSuggestions(input, typing, openUrl);
 	const agentTab = useRef<string | null>(null);
 	agentTab.current = state.agent?.tabId ?? null;
@@ -335,7 +347,17 @@ export function PreviewPanel() {
 			icon: Plus,
 			disabled: state.tabs.length >= PREVIEW_TAB_LIMIT,
 			separatorBefore: true,
-			onSelect: () => command({ action: "newTab" }),
+			onSelect: newTab,
+		},
+		{
+			id: "home",
+			label: t("panel.preview.home"),
+			icon: House,
+			disabled: !home || (remote && hostTabCannotOpen(home)),
+			disabledReason: home ? undefined : t("panel.preview.homeUnset"),
+			onSelect: () => {
+				if (home) openUrl(home);
+			},
 		},
 		{
 			id: "hard-reload",
@@ -351,6 +373,19 @@ export function PreviewPanel() {
 			disabled: !pageReady,
 			onSelect: () => setFindOpen(true),
 		},
+		// Chromium's DevTools dock under the shown page (a native view, so never on a paired web page).
+		...(web
+			? []
+			: [
+					{
+						id: "devtools",
+						label: t("panel.preview.devtools"),
+						icon: SquareCode,
+						checked: state.devtools,
+						disabled: !pageReady && !state.devtools,
+						onSelect: () => command({ action: "devtools", open: !state.devtools }),
+					} satisfies ContextMenuItem,
+				]),
 		{
 			id: "all-visuals",
 			label: t("panel.preview.visual.all"),
@@ -445,7 +480,7 @@ export function PreviewPanel() {
 				onSubmit={event => {
 					event.preventDefault();
 					setTyping(false);
-					const url = previewAddress(input);
+					const url = addressOf(input);
 					setInvalid(!url);
 					if (url && !remoteBlocked) {
 						setDevice(null);
@@ -645,7 +680,7 @@ export function PreviewPanel() {
 						icon={<Plus />}
 						size="sm"
 						disabled={state.tabs.length >= PREVIEW_TAB_LIMIT}
-						onClick={() => command({ action: "newTab" })}
+						onClick={newTab}
 					/>
 				</div>
 			)}
@@ -829,6 +864,7 @@ export function PreviewPanel() {
 					</div>
 				) : !state.url ? (
 					<PreviewStart
+						home={home}
 						onEnterUrl={() => urlInput.current?.focus()}
 						onOpen={openUrl}
 						onDevice={setDevice}

@@ -34,8 +34,15 @@ class FakeSession extends EventEmitter {
 	};
 	userAgent: [string, string?] = ["Mozilla/5.0 Electron"];
 	readonly availableSpellCheckerLanguages = ["en-US", "de-DE"];
-	setPermissionRequestHandler(): void {}
-	setPermissionCheckHandler(): void {}
+	requestHandler: ((contents: unknown, permission: string, callback: (granted: boolean) => void) => void) | null =
+		null;
+	checkHandler: ((contents: unknown, permission: string) => boolean) | null = null;
+	setPermissionRequestHandler(handler: FakeSession["requestHandler"]): void {
+		this.requestHandler = handler;
+	}
+	setPermissionCheckHandler(handler: FakeSession["checkHandler"]): void {
+		this.checkHandler = handler;
+	}
 	getUserAgent(): string {
 		return this.userAgent[0];
 	}
@@ -129,10 +136,16 @@ class FakeContents extends EventEmitter {
 class FakeView {
 	readonly webContents = new FakeContents();
 	lastBounds: { x: number; y: number; width: number; height: number } | null = null;
-	constructor(options?: { webPreferences?: { session?: FakeSession } }) {
+	visible = true;
+	/** The page whose DevTools this view shows (the shell's `webPreferences.inspect`). */
+	readonly inspect: number | undefined;
+	constructor(options?: { webPreferences?: { session?: FakeSession; inspect?: number } }) {
 		this.webContents.session = options?.webPreferences?.session ?? null;
+		this.inspect = options?.webPreferences?.inspect;
 	}
-	setVisible(): void {}
+	setVisible(visible: boolean): void {
+		this.visible = visible;
+	}
 	setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
 		this.lastBounds = bounds;
 	}
@@ -203,7 +216,10 @@ function openWindow() {
 				{ win: win as never, browserWindow: win as never, sender: win.webContents as never },
 				request as PreviewRequest,
 			),
-		pages: () => [...win.views].map(view => view.webContents),
+		pages: () => [...win.views].filter(view => view.inspect === undefined).map(view => view.webContents),
+		/** The docked DevTools views, each naming the page it inspects. */
+		docks: () => [...win.views].filter(view => view.inspect !== undefined),
+		viewOf: (contents: FakeContents) => [...win.views].find(view => view.webContents === contents),
 	};
 }
 
@@ -1194,5 +1210,129 @@ describe("Preview Memory Saver in the host", () => {
 			false,
 			false,
 		]);
+	});
+});
+
+describe("preview DevTools dock", () => {
+	const layout = { action: "layout", bounds: { x: 0, y: 40, width: 800, height: 600 }, visible: true };
+
+	it("docks DevTools on the shown page only, keeps them with it across tabs and closes them with it", async () => {
+		register();
+		const { ask, pages, docks, viewOf, win } = openWindow();
+		await ask(layout);
+		await ask({ action: "newTab" });
+		const state = await ask({ action: "selectTab", id: (await ask({ action: "clearProblems" })).tabs[0]?.id });
+		const [first, second] = pages();
+		if (!first || !second) throw new Error("two pages expected");
+		expect(state.devtools).toBe(false);
+		const docked = await ask({ action: "devtools", open: true });
+		expect(docked.devtools).toBe(true);
+		// One frontend, for the shown page: the other page is never inspected.
+		expect(docks()).toHaveLength(1);
+		const [dock] = docks();
+		if (!dock) throw new Error("no dock");
+		expect(dock.inspect).toBe(first.id);
+		expect(dock.webContents.session).toBe(first.session);
+		// The page keeps the top of the panel, DevTools the bottom.
+		const pageBox = viewOf(first)?.lastBounds;
+		expect(pageBox).toMatchObject({ x: 0, y: 40, width: 800 });
+		expect(dock.lastBounds).toMatchObject({ x: 0, width: 800 });
+		expect((pageBox?.height ?? 0) + (dock.lastBounds?.height ?? 0)).toBe(600);
+		expect(dock.lastBounds?.y).toBe(40 + (pageBox?.height ?? 0));
+		expect(dock.visible).toBe(true);
+		// Asking again on the same page opens no second frontend.
+		await ask({ action: "devtools", open: true });
+		expect(docks()).toHaveLength(1);
+		// The other tab shows without DevTools; the first page's stay docked, out of sight.
+		const other = await ask({ action: "selectTab", id: docked.tabs[1]?.id });
+		expect(other.devtools).toBe(false);
+		expect(dock.visible).toBe(false);
+		expect(viewOf(second)?.lastBounds).toMatchObject({ y: 40, height: 600 });
+		const back = await ask({ action: "selectTab", id: docked.tabs[0]?.id });
+		expect(back.devtools).toBe(true);
+		expect(dock.visible).toBe(true);
+		// Closing the inspected tab closes its DevTools; no view or listener is left behind.
+		await ask({ action: "closeTab", id: docked.tabs[0]?.id });
+		expect(docks()).toHaveLength(0);
+		expect(dock.webContents.closed).toBe(true);
+		expect(win.views.has(dock)).toBe(false);
+		expect(first.listenerCount("devtools-closed")).toBe(0);
+	});
+
+	it("closes on request and when the frontend ends by itself, never for another frontend's end", async () => {
+		register();
+		const { ask, pages, docks } = openWindow();
+		await ask(layout);
+		await ask({ action: "devtools", open: true });
+		const [page] = pages();
+		const [dock] = docks();
+		if (!page || !dock) throw new Error("no dock");
+		const closed = await ask({ action: "devtools", open: false });
+		expect(closed.devtools).toBe(false);
+		expect(dock.webContents.closed).toBe(true);
+		expect(page.listenerCount("devtools-closed")).toBe(0);
+
+		await ask({ action: "devtools", open: true });
+		const [next] = docks();
+		if (!next) throw new Error("no second dock");
+		expect(next).not.toBe(dock);
+		page.emit("devtools-closed", {}, { devtools: dock.webContents.id });
+		expect(docks()).toEqual([next]);
+		page.emit("devtools-closed", {}, { devtools: next.webContents.id });
+		expect(docks()).toHaveLength(0);
+		expect(next.webContents.closed).toBe(true);
+		expect((await ask({ action: "clearProblems" })).devtools).toBe(false);
+
+		// The shell could not open the frontend (its page ended at once): the dock goes too.
+		await ask({ action: "devtools", open: true });
+		const [refused] = docks();
+		refused?.webContents.emit("destroyed");
+		expect(docks()).toHaveLength(0);
+		expect((await ask({ action: "clearProblems" })).devtools).toBe(false);
+	});
+
+	it("takes every page's DevTools with the panel and keeps a page that crashed out of sight", async () => {
+		register();
+		const { ask, pages, docks } = openWindow();
+		await ask(layout);
+		await ask({ action: "devtools", open: true });
+		await ask({ action: "newTab" });
+		await ask({ action: "devtools", open: true });
+		expect(docks().map(dock => dock.inspect)).toEqual(pages().map(page => page.id));
+		const [, shown] = pages();
+		const shownDock = docks()[1];
+		shown?.emit("render-process-gone", {}, { reason: "crashed" });
+		expect(shownDock?.visible).toBe(false);
+		const all = docks();
+		const inspected = pages();
+		await ask({ action: "dispose" });
+		expect(all.every(dock => dock.webContents.closed)).toBe(true);
+		expect(inspected.every(page => page.listenerCount("devtools-closed") === 0)).toBe(true);
+	});
+
+	it("leaves every site permission refused, DevTools' pages included", async () => {
+		register();
+		const { ask, win, docks } = openWindow();
+		await ask(layout);
+		await ask({ action: "devtools", open: true });
+		for (const name of [`preview-${win.id}`, `preview-visual-${win.id}`]) {
+			const partition = sessionOf(name);
+			for (const permission of ["media", "geolocation", "notifications", "clipboard-read", "midi"]) {
+				const answer = vi.fn();
+				partition.requestHandler?.(null, permission, answer);
+				expect(answer).toHaveBeenCalledWith(false);
+				expect(partition.checkHandler?.(null, permission)).toBe(false);
+			}
+		}
+		expect(docks()[0]?.webContents.session).toBe(sessionOf(`preview-${win.id}`));
+	});
+
+	it("refuses DevTools for a page that crashed", async () => {
+		register();
+		const { ask, pages, docks } = openWindow();
+		await ask(layout);
+		pages()[0]?.emit("render-process-gone", {}, { reason: "crashed" });
+		await expect(ask({ action: "devtools", open: true })).rejects.toThrow("No page to inspect");
+		expect(docks()).toHaveLength(0);
 	});
 });

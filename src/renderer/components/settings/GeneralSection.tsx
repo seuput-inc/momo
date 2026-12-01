@@ -40,6 +40,7 @@ import { Button, LinkButton, Select } from "../common";
 import { GithubAccountSection } from "./GithubAccountSection";
 import { ProxyRow } from "./LaunchSettings";
 import { OutputStyleRow } from "./OutputStyleRow";
+import { PreviewHomePageRow, PreviewSearchRow } from "./PreviewNavigationRows";
 import { ProfileSection } from "./ProfileSection";
 import { ReplyLanguageRow } from "./ReplyLanguageRow";
 import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsSwitchRow } from "./SettingsLayout";
@@ -295,6 +296,8 @@ export function GeneralSection() {
 						void saveGuiPreference("linkPreview", next, () => useUiStore.setState({ linkPreview: next }))
 					}
 				/>
+				<PreviewHomePageRow />
+				<PreviewSearchRow />
 				{PLATFORM === "windows" && (
 					<SettingsSwitchRow
 						checked={closeToTray}

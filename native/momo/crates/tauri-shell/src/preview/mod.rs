@@ -36,6 +36,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
 
+/// The longest a DevTools page's close waits for Chromium to drop its frontend.
+const DEVTOOLS_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 struct Document {
     frame: Option<String>,
     loader: Option<String>,
@@ -69,6 +72,9 @@ struct Entry {
     /// The actual BrowserContext this page lives in: a per-page one for an `omp-visual` partition,
     /// otherwise the partition's shared canonical context.
     context: shell_preview::Partition,
+    /// The page whose DevTools this page is (`webPreferences.inspect`): it lives in that page's context, which it
+    /// never owns, and when its frontend ends by itself that page hears `devtools-closed` `{devtools: <this wc>}`.
+    inspects: Option<u64>,
     closing: tokio::sync::Mutex<()>,
     surface_change: tokio::sync::Mutex<()>,
     document: Mutex<Document>,
@@ -1293,24 +1299,18 @@ async fn create(
             "Preview cannot use the privileged app partition",
         ));
     }
+    if let Some(inspected) = preferences.get("inspect").filter(|value| !value.is_null()) {
+        let inspected = inspected
+            .as_u64()
+            .ok_or_else(|| WireError::new("invalid", "inspect must be a Preview page id"))?;
+        return create_devtools(browser, pages, method, params, wc, partition, inspected).await;
+    }
     async {
         let context = crate::sessions::preview::page_context(partition)
             .await
             .map_err(crate::failed)?;
         let created = async {
-            let viewport = Viewport {
-                width: params
-                    .pointer("/options/width")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(800),
-                height: params
-                    .pointer("/options/height")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(600),
-                device_scale_factor: native_scale(None).await?,
-            };
+            let viewport = requested_viewport(params).await?;
             let page = browser
                 .create_page(&context, viewport)
                 .await
@@ -1333,121 +1333,242 @@ async fn create(
                 );
             }
         };
-        let page = Arc::new(page);
-        let entry = Arc::new(Entry {
-            page: Arc::clone(&page),
-            partition: partition.to_owned(),
-            context,
-            closing: tokio::sync::Mutex::new(()),
-            surface_change: tokio::sync::Mutex::new(()),
-            loads: Mutex::new(navigation::Loads::default()),
-            document: Mutex::new(Document {
-                frame: None,
-                loader: None,
-                main_world: contexts::MainWorld::default(),
-                watches: HashSet::new(),
-                debugger: None,
-                viewport,
-                painting: false,
-                fps: 60,
-                frame_pixels: None,
-                paint_after: None,
-                native_geometry: None,
-                last_paint: None,
-                pending_ack: None,
-                navigation: navigation::Pending::default(),
-                last_failure: None,
-                layout: (method == "view.create").then_some(ViewLayout {
-                    bounds: native::Rect::default(),
-                    visible: true,
-                }),
-                marked: None,
-                selection: native::TextRange::default(),
-                text_target: None,
-                native_contexts: contexts::BindingContexts::default(),
-            }),
-            publisher: Mutex::new(None),
-            submitting: Mutex::new(()),
-            surface_acks: Mutex::new(HashSet::new()),
-            surface_ack_tasks: Mutex::new(Vec::new()),
-            surface_ack_errors: Mutex::new(Vec::new()),
-            ax_snapshot: Mutex::new(None),
-            refresh_flags: AtomicU8::new(0),
-            refresh_queued: AtomicBool::new(false),
-        });
-        pages.routes.lock().expect("Preview routes").insert(
-            page.session_id.clone(),
-            Route {
-                wc,
-                debugger: None,
-                iframe: false,
-            },
-        );
+        register(pages, method, wc, partition, context, None, viewport, page).await
+    }
+    .await
+}
+/// The size a created page starts at: an offscreen window's own, else Electron's 800×600 until the owner lays it out.
+async fn requested_viewport(params: &Value) -> Result<Viewport, WireError> {
+    let side = |pointer: &str, default: u32| {
+        params
+            .pointer(pointer)
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(default)
+    };
+    Ok(Viewport {
+        width: side("/options/width", 800),
+        height: side("/options/height", 600),
+        device_scale_factor: native_scale(None).await?,
+    })
+}
+
+/// A view that shows `inspected`'s DevTools (`webPreferences.inspect`): Chromium's own frontend for that one page, in
+/// its context, docked where the owner lays the view out. A page has at most one, a DevTools page none.
+async fn create_devtools(
+    browser: &Arc<Browser>,
+    pages: &Arc<Pages>,
+    method: &str,
+    params: &Value,
+    wc: u64,
+    partition: &str,
+    inspected: u64,
+) -> Result<Value, WireError> {
+    if method != "view.create" {
+        return Err(WireError::new(
+            "unsupported",
+            "DevTools dock only in a view of the app window",
+        ));
+    }
+    pages.current(inspected)?;
+    let target = pages.entry(inspected)?;
+    let existing = || {
         pages
             .entries
             .lock()
             .expect("Preview pages")
-            .insert(wc, Arc::clone(&entry));
-        let setup = async {
-            if method == "win.create" {
-                page.resize_framed(
-                    layout_metrics(viewport, 1.0)?,
-                    frames::frame_pixels(viewport),
-                )
-                .await
-                .map_err(wire)?;
-            }
-            let tree = page
-                .command("Page.getFrameTree", json!({}))
-                .await
-                .map_err(wire)?;
-            entry.document.lock().expect("Preview document").frame = tree
-                .pointer("/frameTree/frame/id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            page.command("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
-                .await
-                .map_err(wire)?;
-            page.command("Runtime.disable", json!({}))
-                .await
-                .map_err(wire)?;
-            page.command("Runtime.enable", json!({}))
-                .await
-                .map_err(wire)?;
-            // Runtime.disable drops every binding the session added (V8RuntimeAgentImpl::disable), the observer's
-            // too, so without this no title, text or layout notice of this page ever reached the owner (Windows run
-            // 44072093832: `typeof __momoNativeState` was "undefined" in the observer's world).
-            page.command(
-                "Runtime.addBinding",
-                json!({"name":initialize::BINDING,"executionContextName":initialize::WORLD}),
+            .iter()
+            .find(|(_, entry)| entry.inspects == Some(inspected))
+            .map(|(wc, entry)| (*wc, Arc::clone(entry)))
+    };
+    // A frontend its owner is closing still holds the page's DevTools until Chromium dropped it: the new dock waits
+    // for that close (`close` holds `closing` throughout) instead of being refused.
+    if let Some((previous, entry)) = existing()
+        && pages.current(previous).is_err()
+    {
+        drop(entry.closing.lock().await);
+    }
+    let already_open = existing().is_some();
+    devtools_admissible(
+        target.inspects.is_some(),
+        &target.partition,
+        partition,
+        already_open,
+    )?;
+    let viewport = requested_viewport(params).await?;
+    let page = browser
+        .open_devtools(&target.page, viewport)
+        .await
+        .map_err(wire)?;
+    let context = shell_preview::Partition {
+        context_id: target.context.context_id.clone(),
+    };
+    register(
+        pages,
+        method,
+        wc,
+        partition,
+        context,
+        Some(inspected),
+        viewport,
+        page,
+    )
+    .await
+}
+
+/// Whether a page may get a DevTools view in `partition`: never a DevTools page itself, only in the inspected page's
+/// own partition, and only one at a time.
+fn devtools_admissible(
+    inspected_is_devtools: bool,
+    inspected_partition: &str,
+    partition: &str,
+    already_open: bool,
+) -> Result<(), WireError> {
+    if inspected_is_devtools {
+        return Err(WireError::new("denied", "DevTools cannot inspect DevTools"));
+    }
+    if inspected_partition != partition {
+        return Err(WireError::new(
+            "denied",
+            "DevTools must use the inspected page's partition",
+        ));
+    }
+    if already_open {
+        return Err(WireError::new(
+            "denied",
+            "This page's DevTools are already open",
+        ));
+    }
+    Ok(())
+}
+
+/// Makes a created page one of the Preview's: its Entry and route, the document's first state, and the owner's first
+/// `wc.state`. A setup that fails closes the page again.
+#[allow(clippy::too_many_arguments)]
+async fn register(
+    pages: &Arc<Pages>,
+    method: &str,
+    wc: u64,
+    partition: &str,
+    context: shell_preview::Partition,
+    inspects: Option<u64>,
+    viewport: Viewport,
+    page: Page,
+) -> Result<Value, WireError> {
+    let page = Arc::new(page);
+    let entry = Arc::new(Entry {
+        page: Arc::clone(&page),
+        partition: partition.to_owned(),
+        context,
+        inspects,
+        closing: tokio::sync::Mutex::new(()),
+        surface_change: tokio::sync::Mutex::new(()),
+        loads: Mutex::new(navigation::Loads::default()),
+        document: Mutex::new(Document {
+            frame: None,
+            loader: None,
+            main_world: contexts::MainWorld::default(),
+            watches: HashSet::new(),
+            debugger: None,
+            viewport,
+            painting: false,
+            fps: 60,
+            frame_pixels: None,
+            paint_after: None,
+            native_geometry: None,
+            last_paint: None,
+            pending_ack: None,
+            navigation: navigation::Pending::default(),
+            last_failure: None,
+            layout: (method == "view.create").then_some(ViewLayout {
+                bounds: native::Rect::default(),
+                visible: true,
+            }),
+            marked: None,
+            selection: native::TextRange::default(),
+            text_target: None,
+            native_contexts: contexts::BindingContexts::default(),
+        }),
+        publisher: Mutex::new(None),
+        submitting: Mutex::new(()),
+        surface_acks: Mutex::new(HashSet::new()),
+        surface_ack_tasks: Mutex::new(Vec::new()),
+        surface_ack_errors: Mutex::new(Vec::new()),
+        ax_snapshot: Mutex::new(None),
+        refresh_flags: AtomicU8::new(0),
+        refresh_queued: AtomicBool::new(false),
+    });
+    pages.routes.lock().expect("Preview routes").insert(
+        page.session_id.clone(),
+        Route {
+            wc,
+            debugger: None,
+            iframe: false,
+        },
+    );
+    pages
+        .entries
+        .lock()
+        .expect("Preview pages")
+        .insert(wc, Arc::clone(&entry));
+    let setup = async {
+        if method == "win.create" {
+            page.resize_framed(
+                layout_metrics(viewport, 1.0)?,
+                frames::frame_pixels(viewport),
             )
             .await
             .map_err(wire)?;
-            Ok::<(), WireError>(())
         }
-        .await;
-        if let Err(error) = setup {
-            // The page and its per-page context are owned by the Entry; close disposes both and keeps
-            // the Entry for a retry if Chromium does not answer.
-            return Err(match close(pages, wc).await {
-                Ok(()) => error,
-                Err(cleanup) => WireError::new(
-                    &error.code,
-                    format!("{}; cleanup: {}", error.message, cleanup.message),
-                ),
-            });
-        }
-        host::event(
-            "wc.state",
-            json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
-        );
-        wc_state(wc);
-        if method == "win.create" {
-            offscreen_state(wc, viewport);
-        }
-        Ok(json!({}))
+        let tree = page
+            .command("Page.getFrameTree", json!({}))
+            .await
+            .map_err(wire)?;
+        entry.document.lock().expect("Preview document").frame = tree
+            .pointer("/frameTree/frame/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        page.command("Page.setLifecycleEventsEnabled", json!({"enabled":true}))
+            .await
+            .map_err(wire)?;
+        page.command("Runtime.disable", json!({}))
+            .await
+            .map_err(wire)?;
+        page.command("Runtime.enable", json!({}))
+            .await
+            .map_err(wire)?;
+        // Runtime.disable drops every binding the session added (V8RuntimeAgentImpl::disable), the observer's
+        // too, so without this no title, text or layout notice of this page ever reached the owner (Windows run
+        // 44072093832: `typeof __momoNativeState` was "undefined" in the observer's world).
+        page.command(
+            "Runtime.addBinding",
+            json!({"name":initialize::BINDING,"executionContextName":initialize::WORLD}),
+        )
+        .await
+        .map_err(wire)?;
+        Ok::<(), WireError>(())
     }
-    .await
+    .await;
+    if let Err(error) = setup {
+        // The page and its per-page context are owned by the Entry; close disposes both and keeps
+        // the Entry for a retry if Chromium does not answer.
+        return Err(match close(pages, wc).await {
+            Ok(()) => error,
+            Err(cleanup) => WireError::new(
+                &error.code,
+                format!("{}; cleanup: {}", error.message, cleanup.message),
+            ),
+        });
+    }
+    host::event(
+        "wc.state",
+        json!({"wcId":wc,"nativeScaleFactor":viewport.device_scale_factor}),
+    );
+    wc_state(wc);
+    if method == "win.create" {
+        offscreen_state(wc, viewport);
+    }
+    Ok(json!({}))
 }
 fn log_navigation(event: &str, wc: u64, cause: &str, code: Option<i32>) {
     let state = runtime()
@@ -1580,14 +1701,20 @@ async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
         }
     };
     let page_cleanup = async {
-        entry
-            .page
-            .close()
-            .await
-            .map_err(|error| format!("target: {error}"))?;
-        crate::sessions::preview::release_page_context(&entry.partition, &entry.context)
-            .await
-            .map_err(|error| format!("context: {error}"))?;
+        // A DevTools frontend is closed only once Chromium dropped it: until then `Target.openDevTools` would hand the
+        // closing one to the next dock of the same page.
+        if entry.inspects.is_some() {
+            entry.page.close_until_gone(DEVTOOLS_CLOSE_WAIT).await
+        } else {
+            entry.page.close().await
+        }
+        .map_err(|error| format!("target: {error}"))?;
+        // A DevTools page lives in its inspected page's context and never owns it.
+        if entry.inspects.is_none() {
+            crate::sessions::preview::release_page_context(&entry.partition, &entry.context)
+                .await
+                .map_err(|error| format!("context: {error}"))?;
+        }
         pages
             .routes
             .lock()
@@ -1935,6 +2062,15 @@ async fn observe(pages: Arc<Pages>, mut receive: shell_preview::EventReceiver) {
                 {
                     let primary = entry.page.session_id == session;
                     let root = route.debugger.as_deref() == Some(session);
+                    // The frontend went away by itself (its own close button, or Chromium ending it with the
+                    // inspected page): the inspected page hears it as Electron's `devtools-closed`.
+                    // Not while the owner closes it: that end is the owner's own.
+                    if primary
+                        && let Some(inspected) = entry.inspects
+                        && pages.current(route.wc).is_ok()
+                    {
+                        wc_event(inspected, "devtools-closed", json!([{"devtools":route.wc}]));
+                    }
                     crate::log::log(
                         "preview.target.detached",
                         json!({
@@ -2901,6 +3037,28 @@ async fn native_task(pages: &Arc<Pages>, task: NativeTask) {
                 key.wc,
                 "native-error",
                 json!([{"code":error.code,"message":error.message}]),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod devtools_tests {
+    use super::devtools_admissible;
+
+    #[test]
+    fn a_page_gets_one_devtools_view_in_its_own_partition_and_devtools_get_none() {
+        assert!(devtools_admissible(false, "preview-1", "preview-1", false).is_ok());
+        for (is_devtools, partition, open) in [
+            (true, "preview-1", false),
+            (false, "preview-visual-1", false),
+            (false, "preview-1", true),
+        ] {
+            assert_eq!(
+                devtools_admissible(is_devtools, "preview-1", partition, open)
+                    .unwrap_err()
+                    .code,
+                "denied"
             );
         }
     }

@@ -145,6 +145,7 @@ import type { MailAccountDraft } from "../shared/mail-accounts";
 import { type ModelSetupRequest, parseResearchPick } from "../shared/model-setup";
 import type { NotebookResult } from "../shared/notebook-types";
 import { PREVIEW_VISUAL, type PreviewVisualEvent } from "../shared/preview";
+import { isPreviewHomePage, isPreviewSearch, PREVIEW_HOME_PREF, PREVIEW_SEARCH_PREF } from "../shared/preview-search";
 import { isReplyLanguagePref, REPLY_LANGUAGE_PREF } from "../shared/reply-language";
 import {
 	type AgentMessage,
@@ -3197,6 +3198,13 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		// there is nothing to push to the live ones.
 		if (payload.key === COMPUTER_USE_PREF && !isComputerUseEngine(payload.value)) {
 			throw codedError("invalid_preference_key", "Invalid computer use engine");
+		}
+		// The Preview's home page and search engine send what a person types to an address: only a checked one is kept.
+		if (payload.key === PREVIEW_HOME_PREF && payload.value !== undefined && !isPreviewHomePage(payload.value)) {
+			throw codedError("invalid_preference_key", "Invalid Preview home page");
+		}
+		if (payload.key === PREVIEW_SEARCH_PREF && payload.value !== undefined && !isPreviewSearch(payload.value)) {
+			throw codedError("invalid_preference_key", "Invalid Preview search engine");
 		}
 		const userProfile = payload.key === USER_PROFILE_PREF;
 		if (userProfile && !isUserProfile(payload.value)) {

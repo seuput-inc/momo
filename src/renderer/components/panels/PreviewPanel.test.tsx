@@ -12,6 +12,7 @@ import {
 	reducePreviewState,
 	worktreeLocalhost,
 } from "../../../shared/preview";
+import { DEFAULT_PREVIEW_SEARCH, previewSearchUrl } from "../../../shared/preview-search";
 import { I18nProvider } from "../../lib/i18n";
 import { detectLocalPreviewUrls, latestBashPreviewUrl } from "../../lib/preview-browser";
 import type { ToolEntry } from "../../stores/tools";
@@ -112,19 +113,47 @@ describe("browser preview", () => {
 		for (const away of ["http://localhost.evil.test/", "http://128.0.0.1/", "https://example.com/"])
 			expect(isLoopbackUrl(away)).toBe(false);
 	});
-	it("reads the address bar as a URL, a host or a web search", () => {
+	it("reads the address bar as a URL, a host or a search with the chosen engine", () => {
+		const google = (query: string) => previewSearchUrl(query, DEFAULT_PREVIEW_SEARCH);
+		const ddg = (query: string) => previewSearchUrl(query, { engine: "duckduckgo" });
+		expect(previewAddress("localhost:3000", google)).toBe("http://localhost:3000/");
+		expect(previewAddress("127.0.0.1:8080/app?x=1", google)).toBe("http://127.0.0.1:8080/app?x=1");
+		expect(previewAddress("[::1]:5173", google)).toBe("http://[::1]:5173/");
+		expect(previewAddress("feature-a.localhost:5173", google)).toBe("http://feature-a.localhost:5173/");
+		expect(previewAddress("example.com/docs", google)).toBe("https://example.com/docs");
+		expect(previewAddress("example.com:8443/path", ddg)).toBe("https://example.com:8443/path");
+		expect(previewAddress("  https://example.org  ", google)).toBe("https://example.org/");
+		expect(previewAddress("react hooks", google)).toBe("https://www.google.com/search?q=react%20hooks");
+		expect(previewAddress("react hooks", ddg)).toBe("https://duckduckgo.com/?q=react%20hooks");
+		expect(previewAddress("a@b.com", google)).toBe("https://www.google.com/search?q=a%40b.com");
+		// Words that only look like a scheme still search.
+		expect(previewAddress("data: why is it slow", ddg)).toBe(
+			"https://duckduckgo.com/?q=data%3A%20why%20is%20it%20slow",
+		);
+		expect(previewAddress("http://user:pw@localhost", google)).toBeNull();
+		expect(previewAddress("   ", google)).toBeNull();
+		// Without an engine (Settings' home page field) plain words are no address.
+		expect(previewAddress("react hooks")).toBeNull();
 		expect(previewAddress("localhost:3000")).toBe("http://localhost:3000/");
-		expect(previewAddress("127.0.0.1:8080/app?x=1")).toBe("http://127.0.0.1:8080/app?x=1");
-		expect(previewAddress("[::1]:5173")).toBe("http://[::1]:5173/");
-		expect(previewAddress("feature-a.localhost:5173")).toBe("http://feature-a.localhost:5173/");
-		expect(previewAddress("example.com/docs")).toBe("https://example.com/docs");
-		expect(previewAddress("  https://example.org  ")).toBe("https://example.org/");
-		expect(previewAddress("react hooks")).toBe("https://www.google.com/search?q=react%20hooks");
-		expect(previewAddress("javascript:alert(1)")).toBe("https://www.google.com/search?q=javascript%3Aalert(1)");
-		expect(previewAddress("a@b.com")).toBe("https://www.google.com/search?q=a%40b.com");
-		expect(previewAddress("file:///etc/passwd")).toBeNull();
-		expect(previewAddress("http://user:pw@localhost")).toBeNull();
-		expect(previewAddress("   ")).toBeNull();
+	});
+	it("never opens nor searches a script, file, inline or browser-internal address", () => {
+		const search = (query: string) => previewSearchUrl(query, DEFAULT_PREVIEW_SEARCH);
+		for (const typed of [
+			"javascript:alert(1)",
+			"JavaScript: alert(document.cookie)",
+			" java\tscript:alert(1)",
+			"vbscript:msgbox",
+			"file:///etc/passwd",
+			"FILE:C:/Windows/win.ini",
+			"data:text/html,<script>alert(1)</script>",
+			"blob:https://example.com/1",
+			"about:blank",
+			"chrome://settings",
+			"devtools://devtools/bundled/inspector.html",
+			"view-source:https://example.com",
+			"omp-visual://v1-abc/index.html",
+		])
+			expect(previewAddress(typed, search), typed).toBeNull();
 	});
 	it("keeps zoom on 10 % steps inside 50–200 %", () => {
 		expect(clampPreviewZoom(1.1 + 0.1)).toBe(1.2);

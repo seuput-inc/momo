@@ -6,13 +6,14 @@
  * (core `browsing.rs`), each with its ✕. Nothing at all leaves the plain "No page open" with Enter URL.
  * A paired host's tab lists its host's servers: each opens through a stand-in on this computer's loopback that the
  * host connects only to the tab's own port (`preview.hostPort`, remote/port-tunnels.ts). The iOS Simulators and
- * Android devices running on this computer open their screens (`PreviewDevice.tsx`).
+ * Android devices running on this computer open their screens (`PreviewDevice.tsx`). The home page set in Settings ›
+ * General (`previewHomePage`) leads the page when there is one.
  */
-import { Globe, History, Network, Server, Smartphone, X } from "lucide-react";
+import { Globe, History, House, Network, Server, Smartphone, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { type PreviewDevice, type PreviewHistoryEntry, portAddress } from "../../../shared/preview";
 import type { SshForward } from "../../../shared/ssh-tools";
-import { hostPortUrl } from "../../lib/host-ports";
+import { hostPortUrl, hostTabCannotOpen } from "../../lib/host-ports";
 import { useT } from "../../lib/i18n";
 import { useSessionPorts, useSessionPortsPoll } from "../../stores/session-ports";
 import { toastError } from "../../stores/toast";
@@ -24,6 +25,7 @@ const RECENT_SITES = 6;
 
 export function PreviewStart({
 	tabId,
+	home,
 	remote,
 	worktree,
 	onOpen,
@@ -31,6 +33,8 @@ export function PreviewStart({
 	onEnterUrl,
 }: {
 	tabId: string | null;
+	/** The Preview's home page (Settings), or null. */
+	home: string | null;
 	/** The tab runs on a paired host: its servers listen on the host's loopback and open here through the link. */
 	remote: boolean;
 	/** The tab's linked worktree folder, whose servers open under its own `.localhost` name. */
@@ -69,7 +73,7 @@ export function PreviewStart({
 			.history({ action: "remove", url })
 			.then(readRecent)
 			.catch(() => undefined);
-	if (servers.length === 0 && upForwards.length === 0 && recent.length === 0 && devices.length === 0)
+	if (!home && servers.length === 0 && upForwards.length === 0 && recent.length === 0 && devices.length === 0)
 		return (
 			<EmptyState
 				icon={<Globe />}
@@ -84,6 +88,24 @@ export function PreviewStart({
 		);
 	return (
 		<div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-3" data-preview-start>
+			{home && (
+				<section aria-labelledby="preview-start-home" data-preview-start-home>
+					<SectionLabel id="preview-start-home">{t("panel.preview.home")}</SectionLabel>
+					<ul className="mt-1">
+						<li>
+							<ListRow
+								description={home}
+								disabled={remote && hostTabCannotOpen(home)}
+								leading={<House aria-hidden className="size-(--sc-icon-sm)" />}
+								onClick={() => onOpen(home)}
+								size="sm"
+								title={new URL(home).host}
+								tooltip={home}
+							/>
+						</li>
+					</ul>
+				</section>
+			)}
 			{servers.length > 0 && (
 				<section aria-labelledby="preview-start-servers" data-preview-start-servers>
 					<SectionLabel id="preview-start-servers">{t("panel.preview.start.servers")}</SectionLabel>

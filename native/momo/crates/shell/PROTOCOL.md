@@ -245,7 +245,7 @@ spreads `args[0]` into the event).
 
 | Method | Asks | Params | Result |
 |---|---|---|---|
-| `view.create` | Node | `{viewId, wcId, webPreferences: {session: <partition name>, sandbox, contextIsolation, nodeIntegration, webSecurity, navigateOnDragDrop}}` | `{}` — a CEF browser in a Views `BrowserView` with the partition's request context; not attached anywhere yet |
+| `view.create` | Node | `{viewId, wcId, webPreferences: {session: <partition name>, sandbox, contextIsolation, nodeIntegration, webSecurity, navigateOnDragDrop, inspect?: <wcId>}}` | `{}` — a CEF browser in a Views `BrowserView` with the partition's request context; not attached anywhere yet. The Tauri host's Preview reads `inspect` (that live Preview page's id, same partition): the view shows Chromium's DevTools for that page (`Target.openDevTools`), one per page; when the frontend ends by itself the inspected page gets `wc.event` `devtools-closed` `[{devtools: <this wcId>}]` |
 | `view.op` | Node | `{viewId, op, args}` | ops: `attach {winId}` (`win.contentView.addChildView`), `detach {winId}` (`removeChildView`), `setBounds {bounds}` (window-content DIP), `setVisible {visible}`, `setBackgroundColor {color}`. A destroyed window's views are destroyed with it. |
 
 `wc.op`/`wc.cdp.*`/`wc.event` serve a view's page by its `wcId`. `view.op destroy` / `wc.op close` destroys it.
