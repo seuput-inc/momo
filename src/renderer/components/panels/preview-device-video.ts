@@ -62,31 +62,36 @@ export function openDeviceVideo(
 	return {
 		decode(packets, reset) {
 			if (closed) return;
-			if (reset) {
-				if (decoder && decoder.state !== "closed") decoder.close();
-				decoder = null;
-				waitingKey = true;
-			}
-			for (const packet of packets) {
-				if (packet.codec) {
-					const current = decoder && decoder.state !== "closed" ? decoder : fresh();
-					current.configure({ codec: packet.codec, optimizeForLatency: true });
+			// A decoder that throws at once (made, configured or fed) failed as one that errs later: pictures then.
+			try {
+				if (reset) {
+					if (decoder && decoder.state !== "closed") decoder.close();
+					decoder = null;
 					waitingKey = true;
 				}
-				if (decoder?.state !== "configured") continue;
-				if (waitingKey && !packet.key) continue;
-				if (!packet.key && decoder.decodeQueueSize > DECODE_QUEUE_MAX) {
-					waitingKey = true;
-					continue;
+				for (const packet of packets) {
+					if (packet.codec) {
+						const current = decoder && decoder.state !== "closed" ? decoder : fresh();
+						current.configure({ codec: packet.codec, optimizeForLatency: true });
+						waitingKey = true;
+					}
+					if (decoder?.state !== "configured") continue;
+					if (waitingKey && !packet.key) continue;
+					if (!packet.key && decoder.decodeQueueSize > DECODE_QUEUE_MAX) {
+						waitingKey = true;
+						continue;
+					}
+					waitingKey = false;
+					decoder.decode(
+						new EncodedVideoChunk({
+							type: packet.key ? "key" : "delta",
+							timestamp: packet.pts,
+							data: bytes(packet.data),
+						}),
+					);
 				}
-				waitingKey = false;
-				decoder.decode(
-					new EncodedVideoChunk({
-						type: packet.key ? "key" : "delta",
-						timestamp: packet.pts,
-						data: bytes(packet.data),
-					}),
-				);
+			} catch (error) {
+				if (!closed) onError(error);
 			}
 		},
 		close() {

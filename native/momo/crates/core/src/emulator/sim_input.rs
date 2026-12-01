@@ -31,7 +31,7 @@ use crate::server::Fault;
 /// Characters one request types, at most.
 pub(super) const TEXT_CHARS: usize = 4000;
 /// How long the device gets to paste before its pasteboard is put back.
-const PASTE_SETTLE: Duration = Duration::from_millis(400);
+pub(super) const PASTE_SETTLE: Duration = Duration::from_millis(400);
 /// One key's answer from the helper, at most.
 const KEY_WAIT: Duration = Duration::from_secs(5);
 
@@ -188,10 +188,17 @@ pub(super) async fn send_with(
         Vec::new()
     };
     let typed = async {
+        let mut pasted = false;
         for op in ops {
             match op {
                 Op::Key { usage, modifiers } => keyboard.key(*usage, *modifiers).await?,
                 Op::Paste(text) => {
+                    // The device reads its pasteboard after ⌘V's answer: the next run waits as the put-back does
+                    // ("안녕 세상" is two pastes, and the second must not land on the first's pasteboard).
+                    if pasted {
+                        tokio::time::sleep(PASTE_SETTLE).await;
+                    }
+                    pasted = true;
                     Run {
                         input: Some(text.as_bytes()),
                         ..Run::new("xcrun", &["simctl", "pbcopy", udid], &tools.path, TEXT_MAX)
@@ -230,6 +237,8 @@ static COMPILE_LOCK: Mutex<()> = Mutex::const_new(());
 
 impl Helper {
     async fn prepare(tools: &Tools, user_data: Option<&Path>) -> Result<Helper, Fault> {
+        // Only Momo's own folder holds a helper it runs, never a shared temporary one.
+        let dir = helper_dir(user_data)?;
         let developer_dir = run("xcode-select", &["-p"], &tools.path, TEXT_MAX)
             .await
             .map_err(|_| {
@@ -253,8 +262,7 @@ impl Helper {
                 "This Xcode has no Simulator keyboard (SimulatorKit)",
             )
         })?;
-        let root = user_data.map_or_else(std::env::temp_dir, Path::to_path_buf);
-        let binary = compile(tools, &root.join("emulator")).await?;
+        let binary = compile(tools, &dir).await?;
         Ok(Helper {
             binary,
             developer_dir,
@@ -299,7 +307,77 @@ impl Helper {
     }
 }
 
-/// Compiles the helper into `dir` once per source (named by its hash): a person's later Xcode keeps the file.
+/// `<userData>/emulator`, made for this user alone (`0o700`): refused when there is no user data folder, or when it is
+/// a link or another user's.
+pub(super) fn helper_dir(user_data: Option<&Path>) -> Result<PathBuf, Fault> {
+    let user_data = user_data.ok_or_else(|| {
+        Fault::new(
+            "emulator_unsupported",
+            "The Simulator keyboard needs Momo's own data folder",
+        )
+    })?;
+    let dir = user_data.join("emulator");
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .map_err(|error| failed(error.to_string()))?;
+    let meta = std::fs::symlink_metadata(&dir).map_err(|error| failed(error.to_string()))?;
+    if !meta.file_type().is_dir() {
+        return Err(not_own("folder"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != own_uid() {
+            return Err(not_own("folder"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|error| failed(error.to_string()))?;
+        }
+    }
+    Ok(dir)
+}
+
+/// Whether the compiled helper is there to run: a plain file of this user's that nobody else may change. Anything
+/// else at its name (a link, another user's file) is refused, never run.
+pub(super) fn built(binary: &Path) -> Result<bool, Fault> {
+    let meta = match std::fs::symlink_metadata(binary) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(failed(error.to_string())),
+    };
+    if !meta.file_type().is_file() {
+        return Err(not_own("file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != own_uid() || meta.mode() & 0o022 != 0 {
+            return Err(not_own("file"));
+        }
+    }
+    Ok(true)
+}
+
+fn not_own(what: &str) -> Fault {
+    failed(format!("The Simulator keyboard's {what} is not Momo's own"))
+}
+
+#[cfg(unix)]
+fn own_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::geteuid()
+    }
+}
+
+/// Compiles the helper into `dir` (`helper_dir`) once per source (named by its hash): a person's later Xcode keeps
+/// the file.
 async fn compile(tools: &Tools, dir: &Path) -> Result<PathBuf, Fault> {
     let hash: String = sha2::Sha256::digest(SWIFT_SOURCE.as_bytes())
         .iter()
@@ -308,18 +386,12 @@ async fn compile(tools: &Tools, dir: &Path) -> Result<PathBuf, Fault> {
         .collect();
     let name = format!("sim-keyboard-{hash}");
     let binary = dir.join(&name);
-    if binary.is_file() {
+    if built(&binary)? {
         return Ok(binary);
     }
     let _one = COMPILE_LOCK.lock().await;
-    if binary.is_file() {
+    if built(&binary)? {
         return Ok(binary);
-    }
-    std::fs::create_dir_all(dir).map_err(|error| failed(error.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     let work = tempfile::Builder::new()
         .prefix("sim-keyboard-build-")

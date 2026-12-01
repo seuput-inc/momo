@@ -34,6 +34,9 @@ use crate::server::Fault;
 const SCREEN_MAX: usize = 32 * 1024 * 1024;
 const TEXT_MAX: usize = 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(10);
+/// Windows' `CREATE_NO_WINDOW`, as every other core child is spawned (`sys.rs`).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn failed(message: impl Into<String>) -> Fault {
     Fault::new("emulator_failed", message)
@@ -121,7 +124,11 @@ impl<'a> Run<'a> {
     /// answers), as does the time running out: nothing it started outlives the call.
     async fn output(self, stop: Option<watch::Receiver<bool>>) -> Result<Vec<u8>, Fault> {
         let program = find_tool(self.bin, self.path)?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        // No console window flashes up for each tool run (a GUI app's child gets one of its own on Windows).
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
             .args(self.args)
             .env("PATH", search_path(self.path))
             .stdin(if self.input.is_some() {

@@ -56,6 +56,10 @@ const FAILURES_TO_END: u32 = 3;
 const DEVICE_JAR: &str = "/data/local/tmp/momo-scrcpy-server.jar";
 /// The longest edge of the video, in pixels.
 const VIDEO_MAX_SIZE: u32 = 1280;
+/// Streams one page keeps at once (any view name it likes): its oldest ends for a new one past this.
+pub(super) const MAX_STREAMS_PER_OWNER: usize = 4;
+/// Streams on this computer at once, every page's together: a start past this is refused.
+pub(super) const MAX_STREAMS_TOTAL: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -172,7 +176,7 @@ impl Stream {
         self.stop.subscribe()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn helper_pid(&self) -> Option<u32> {
         lock(&self.state).helper_pid
     }
@@ -405,7 +409,8 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Starts `spec`'s stream for `owner`'s `view`, ending the one that view showed before.
+    /// Starts `spec`'s stream for `owner`'s `view`, ending the one that view showed before, and `owner`'s oldest
+    /// past `MAX_STREAMS_PER_OWNER`; refused past `MAX_STREAMS_TOTAL` (`emulator_stream_limit`).
     pub async fn start(&self, owner: &str, view: &str, spec: Spec) -> Result<Value, Fault> {
         let previous: Vec<u64> = self
             .streams()
@@ -415,6 +420,10 @@ impl Registry {
             .collect();
         for id in previous {
             self.stop(id, owner).await;
+        }
+        // Refused before any helper starts; checked again as it joins the list, which only that decides.
+        if admit(&self.streams(), owner, view).is_none() {
+            return Err(too_many());
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut fallback = None;
@@ -457,18 +466,39 @@ impl Registry {
             .task
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pump);
-        // A start for the same view that raced this one (its video took longer to open) ends too: a view shows one.
-        let raced: Vec<u64> = {
+        // A view shows one stream: an older start for it that raced this one (its video took longer to open) ends
+        // for this one, and this one ends when a newer start already took the view. Then the caps (`admit`).
+        let joined = {
             let mut streams = self.streams();
-            streams.insert(id, Arc::clone(&stream));
-            streams
+            let newer = streams
                 .values()
-                .filter(|other| other.owner == owner && other.view == view && other.id != id)
-                .map(|other| other.id)
-                .collect()
+                .any(|other| other.owner == owner && other.view == view && other.id > id);
+            if newer {
+                Err(Fault::new(
+                    "emulator_stream_stopped",
+                    "A newer start replaced this device stream",
+                ))
+            } else if let Some(ending) = admit(&streams, owner, view) {
+                let ending: Vec<Arc<Stream>> = ending
+                    .iter()
+                    .filter_map(|other| streams.remove(other))
+                    .collect();
+                streams.insert(id, Arc::clone(&stream));
+                Ok(ending)
+            } else {
+                Err(too_many())
+            }
         };
-        for other in raced {
-            self.stop(other, owner).await;
+        match joined {
+            Ok(ending) => {
+                for other in ending {
+                    finish(&other).await;
+                }
+            }
+            Err(fault) => {
+                finish(&stream).await;
+                return Err(fault);
+            }
         }
         tokio::spawn(watch_idle(Arc::clone(&stream), spec.idle));
         let mut started = json!({"stream": id, "mode": mode.name()});
@@ -515,13 +545,43 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn count_for(&self, owner: &str) -> usize {
         self.streams()
             .values()
             .filter(|stream| stream.owner == owner)
             .count()
     }
+}
+
+/// The streams that end for a new one of `owner`'s in `view` (that view's own, then `owner`'s oldest past
+/// `MAX_STREAMS_PER_OWNER`), or `None` when it would make more than `MAX_STREAMS_TOTAL`.
+fn admit(streams: &HashMap<u64, Arc<Stream>>, owner: &str, view: &str) -> Option<Vec<u64>> {
+    let mut mine: Vec<&Arc<Stream>> = streams
+        .values()
+        .filter(|stream| stream.owner == owner)
+        .collect();
+    mine.sort_by_key(|stream| stream.id);
+    let (mut ending, others): (Vec<u64>, Vec<u64>) = (
+        mine.iter()
+            .filter(|stream| stream.view == view)
+            .map(|stream| stream.id)
+            .collect(),
+        mine.iter()
+            .filter(|stream| stream.view != view)
+            .map(|stream| stream.id)
+            .collect(),
+    );
+    let excess = (others.len() + 1).saturating_sub(MAX_STREAMS_PER_OWNER);
+    ending.extend_from_slice(&others[..excess]);
+    (streams.len() - ending.len() < MAX_STREAMS_TOTAL).then_some(ending)
+}
+
+fn too_many() -> Fault {
+    Fault::new(
+        "emulator_stream_limit",
+        format!("At most {MAX_STREAMS_TOTAL} device streams run at once"),
+    )
 }
 
 async fn finish(stream: &Stream) {
@@ -697,7 +757,10 @@ impl VideoSession {
             "cleanup=true",
         ];
         let program = find_tool("adb", &self.tools.path)?;
-        let mut shell = Command::new(program)
+        let mut shell = Command::new(program);
+        #[cfg(windows)]
+        shell.creation_flags(super::CREATE_NO_WINDOW);
+        let mut shell = shell
             .args(args)
             .env("PATH", super::search_path(&self.tools.path))
             // An open stdin the shell never reads: it ends with this process.

@@ -4,7 +4,9 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::sim_input::{self, Op};
-use super::stream::{self, Mode, Spec};
+#[cfg(unix)]
+use super::stream::Spec;
+use super::stream::{self, Mode};
 use super::*;
 use crate::ipc::Caller;
 
@@ -18,14 +20,12 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// A tool on a test's PATH: `body` as a shell script.
+#[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
     let file = dir.join(name);
     std::fs::write(&file, format!("#!/bin/sh\nD='{}'\n{body}", dir.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The test's folder first on PATH, then only the system's own tools (never a real adb, scrcpy or Homebrew).
@@ -37,6 +37,7 @@ fn tools(dir: &Path, adb_port: u16) -> Tools {
 }
 
 /// A PNG's header at `width` x `height` (all `png_size` and the page read).
+#[cfg(unix)]
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     bytes.extend_from_slice(&width.to_be_bytes());
@@ -46,6 +47,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A stand-in adb server: anything that answers on its port.
+#[cfg(unix)]
 async fn adb_server() -> (tokio::net::TcpListener, u16) {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -55,11 +57,12 @@ async fn adb_server() -> (tokio::net::TcpListener, u16) {
 }
 
 /// The fake adb every stream test runs: its arguments go to `adb.log`; files in its folder steer it.
+#[cfg(unix)]
 const FAKE_ADB: &str = r#"echo "$*" >> "$D/adb.log"
 case "$*" in
   *"exec-out screencap"*)
     if [ -f "$D/fail" ]; then echo "device 'x' not found" >&2; exit 1; fi
-    if [ -f "$D/hang" ]; then echo $$ > "$D/capture.pid"; exec sleep 30; fi
+    if [ -f "$D/hang" ]; then echo $$ > "$D/capture.pid"; echo $$ >> "$D/captures.log"; exec sleep 30; fi
     cat "$D/screen.png";;
   *" push "*) exit 0;;
   *"forward --remove"*) exit 0;;
@@ -80,10 +83,12 @@ fn alive(pid: i32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[cfg(unix)]
 fn read_pid(file: &Path) -> Option<i32> {
     std::fs::read_to_string(file).ok()?.trim().parse().ok()
 }
 
+#[cfg(unix)]
 async fn wait_for(file: &Path) -> i32 {
     for _ in 0..200 {
         if let Some(pid) = read_pid(file) {
@@ -94,6 +99,7 @@ async fn wait_for(file: &Path) -> i32 {
     panic!("{} never appeared", file.display());
 }
 
+#[cfg(unix)]
 fn count(dir: &Path, needle: &str) -> usize {
     std::fs::read_to_string(dir.join("adb.log"))
         .unwrap_or_default()
@@ -103,8 +109,10 @@ fn count(dir: &Path, needle: &str) -> usize {
 }
 
 /// The stream registry is the process's one: its tests run one at a time, so a shutdown's `stop_all` ends only theirs.
+#[cfg(unix)]
 static REGISTRY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(unix)]
 fn frames_spec(dir: &Path, port: u16, id: &str) -> Spec {
     Spec {
         platform: Platform::Android,
@@ -754,6 +762,7 @@ fn fake_scrcpy(dir: &Path) {
     std::fs::write(share.join("scrcpy-server"), "jar").unwrap();
 }
 
+#[cfg(unix)]
 fn video_spec(dir: &Path, port: u16) -> Spec {
     Spec {
         video: true,
@@ -762,6 +771,7 @@ fn video_spec(dir: &Path, port: u16) -> Spec {
 }
 
 /// scrcpy's server, as the device's socket: the byte that says it listens, the codec meta, then `packets`.
+#[cfg(unix)]
 async fn serve_video(listener: tokio::net::TcpListener, packets: Vec<(u64, Vec<u8>)>) {
     use tokio::io::AsyncWriteExt as _;
     let (mut socket, _) = listener.accept().await.unwrap();
@@ -933,4 +943,230 @@ async fn without_scrcpy_a_stream_falls_back_to_pictures() {
     );
     stream::registry().stop(id, owner).await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Streams with a picture hanging in flight: each holds one helper (its pid, beside its id) until it stops.
+#[cfg(unix)]
+async fn hanging_streams(dir: &Path, port: u16, owner: &str, views: &[&str]) -> Vec<(u64, i32)> {
+    let mut streams = Vec::new();
+    for view in views {
+        let before = captures(dir).len();
+        let started = stream::registry()
+            .start(owner, view, frames_spec(dir, port, "emulator-5554"))
+            .await
+            .unwrap();
+        let mut pid = None;
+        for _ in 0..200 {
+            pid = captures(dir).get(before).copied();
+            if pid.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        streams.push((
+            started["stream"].as_u64().unwrap(),
+            pid.expect("no picture started"),
+        ));
+    }
+    streams
+}
+
+#[cfg(unix)]
+fn captures(dir: &Path) -> Vec<i32> {
+    std::fs::read_to_string(dir.join("captures.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+/// A page (a paired phone with only `workspace` among them) that opens view after view keeps at most
+/// `MAX_STREAMS_PER_OWNER` streams: its oldest is ended, helper and all, for the newest.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_page_keeps_at_most_four_streams() {
+    let _serial = REGISTRY_TESTS.lock().await;
+    let dir = scratch("owner-cap");
+    let (_server, port) = adb_server().await;
+    script(&dir, "adb", FAKE_ADB);
+    std::fs::write(dir.join("hang"), "").unwrap();
+    let owner = "w-owner-cap";
+    let views: Vec<String> = (0..stream::MAX_STREAMS_PER_OWNER + 2)
+        .map(|n| format!("v{n}"))
+        .collect();
+    let views: Vec<&str> = views.iter().map(String::as_str).collect();
+    let streams = hanging_streams(&dir, port, owner, &views).await;
+    assert_eq!(
+        stream::registry().count_for(owner),
+        stream::MAX_STREAMS_PER_OWNER
+    );
+    // The oldest two were ended for the newest, their helpers with them; the newest four run.
+    for (at, (id, pid)) in streams.iter().enumerate() {
+        let kept = at >= streams.len() - stream::MAX_STREAMS_PER_OWNER;
+        assert_eq!(
+            stream::registry().get(*id, owner).is_ok(),
+            kept,
+            "stream {at}"
+        );
+        assert_eq!(alive(*pid), kept, "stream {at}'s helper");
+    }
+    stream::registry().stop_all().await;
+    assert!(streams.iter().all(|(_, pid)| !alive(*pid)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// However many pages ask, at most `MAX_STREAMS_TOTAL` streams run: past that a start is refused, with nothing left
+/// running for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_most_sixteen_streams_run_at_once() {
+    let _serial = REGISTRY_TESTS.lock().await;
+    let dir = scratch("total-cap");
+    let (_server, port) = adb_server().await;
+    script(&dir, "adb", FAKE_ADB);
+    std::fs::write(dir.join("hang"), "").unwrap();
+    let pages = stream::MAX_STREAMS_TOTAL / stream::MAX_STREAMS_PER_OWNER;
+    for page in 0..pages {
+        let owner = format!("w-total-{page}");
+        hanging_streams(
+            &dir,
+            port,
+            &owner,
+            &["a", "b", "c", "d"][..stream::MAX_STREAMS_PER_OWNER],
+        )
+        .await;
+    }
+    let running = captures(&dir);
+    let refused = stream::registry()
+        .start(
+            "w-total-late",
+            "a",
+            frames_spec(&dir, port, "emulator-5554"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "emulator_stream_limit");
+    assert_eq!(stream::registry().count_for("w-total-late"), 0);
+    // A page already streaming may still switch its view's device: that ends its stream before the new one.
+    let switched = stream::registry()
+        .start("w-total-0", "a", frames_spec(&dir, port, "emulator-5556"))
+        .await;
+    assert!(switched.is_ok(), "{switched:?}");
+    stream::registry().stop_all().await;
+    assert!(running.iter().all(|pid| !alive(*pid)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two starts for one view that overlap: the older one, whose device took longer to answer, finishes last but
+/// neither replaces nor ends the newer one; it is ended itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_start_that_finishes_last_leaves_the_newer_stream() {
+    let _serial = REGISTRY_TESTS.lock().await;
+    let root = scratch("race");
+    let dir = root.join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (_server, port) = adb_server().await;
+    script(&dir, "adb", FAKE_ADB);
+    std::fs::write(dir.join("screen.png"), png(720, 1280)).unwrap();
+    // A slow scrcpy (and no server file): the video start answers late, as pictures.
+    script(
+        &dir,
+        "scrcpy",
+        "sleep 1\necho 'scrcpy 3.1 <https://github.com/Genymobile/scrcpy>'\n",
+    );
+    let owner = "w-race";
+    let older = tokio::spawn(stream::registry().start(owner, "panel", video_spec(&dir, port)));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let newer = stream::registry()
+        .start(owner, "panel", frames_spec(&dir, port, "emulator-5556"))
+        .await
+        .unwrap();
+    let newer = newer["stream"].as_u64().unwrap();
+    let older = older.await.unwrap();
+    assert_eq!(older.unwrap_err().code, "emulator_stream_stopped");
+    assert!(
+        stream::registry().get(newer, owner).is_ok(),
+        "the newer stream was ended"
+    );
+    assert_eq!(stream::registry().count_for(owner), 1);
+    stream::registry().stop(newer, owner).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Two runs of Korean with a space between are two pastes: the second waits for the device to have read the first.
+#[cfg(unix)]
+#[tokio::test]
+async fn each_paste_settles_before_the_next_takes_the_pasteboard() {
+    let dir = scratch("sim-pastes");
+    let helper = fake_keyboard(&dir);
+    let ops = sim_input::plan_text("안녕 세상").unwrap();
+    assert_eq!(
+        ops,
+        vec![
+            Op::Paste("안녕".into()),
+            Op::Key {
+                usage: 0x2c,
+                modifiers: 0
+            },
+            Op::Paste("세상".into()),
+        ]
+    );
+    let started = std::time::Instant::now();
+    sim_input::send_with(&tools(&dir, 1), &helper, UDID, &ops)
+        .await
+        .unwrap();
+    // One settle between the pastes, one before the put-back.
+    assert!(started.elapsed() >= sim_input::PASTE_SETTLE * 2);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pasteboard.log")).unwrap(),
+        "안녕|\n세상|\nheld before|\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The helper lives only in Momo's own folder, made for this user alone; a link or a loose file at its name is
+/// refused, never run.
+#[cfg(unix)]
+#[test]
+fn the_simulator_keyboard_runs_only_from_momos_own_folder() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    assert_eq!(
+        sim_input::helper_dir(None).unwrap_err().code,
+        "emulator_unsupported"
+    );
+    let user_data = scratch("helper-dir");
+    let dir = sim_input::helper_dir(Some(&user_data)).unwrap();
+    assert_eq!(dir, user_data.join("emulator"));
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    // Loose bits on its own folder are taken back.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sim_input::helper_dir(Some(&user_data)).unwrap();
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+
+    let binary = dir.join("sim-keyboard-test");
+    assert!(!sim_input::built(&binary).unwrap());
+    std::fs::write(&binary, "").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(sim_input::built(&binary).unwrap());
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(
+        sim_input::built(&binary).is_err(),
+        "a file anyone may change"
+    );
+    std::fs::remove_file(&binary).unwrap();
+    let elsewhere = user_data.join("elsewhere");
+    std::fs::write(&elsewhere, "").unwrap();
+    symlink(&elsewhere, &binary).unwrap();
+    assert!(sim_input::built(&binary).is_err(), "a link");
+
+    // A link where its folder goes.
+    let linked = scratch("helper-dir-link");
+    std::fs::create_dir_all(linked.join("real")).unwrap();
+    symlink(linked.join("real"), linked.join("emulator")).unwrap();
+    assert!(sim_input::helper_dir(Some(&linked)).is_err());
+    let _ = std::fs::remove_dir_all(user_data);
+    let _ = std::fs::remove_dir_all(linked);
 }

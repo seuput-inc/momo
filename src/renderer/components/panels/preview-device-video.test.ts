@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDeviceVideo } from "./preview-device-video";
 
 /** WebCodecs stand-ins: what was configured and decoded, and a way to hand out a decoded frame. */
-function fakeWebCodecs() {
+function fakeWebCodecs(throws: { configure?: boolean; decode?: boolean; construct?: boolean } = {}) {
 	const made: FakeDecoder[] = [];
 	class FakeDecoder {
 		state: "unconfigured" | "configured" | "closed" = "unconfigured";
@@ -10,13 +10,16 @@ function fakeWebCodecs() {
 		configured: string[] = [];
 		chunks: Array<{ type: string; timestamp: number; bytes: number[] }> = [];
 		constructor(readonly init: { output: (frame: unknown) => void; error: (error: unknown) => void }) {
+			if (throws.construct) throw new TypeError("no decoder");
 			made.push(this);
 		}
 		configure(config: { codec: string }) {
+			if (throws.configure) throw new DOMException("unsupported codec", "NotSupportedError");
 			this.state = "configured";
 			this.configured.push(config.codec);
 		}
 		decode(chunk: { type: string; timestamp: number; data: Uint8Array }) {
+			if (throws.decode) throw new DOMException("bad chunk", "DataError");
 			this.chunks.push({ type: chunk.type, timestamp: chunk.timestamp, bytes: [...chunk.data] });
 		}
 		close() {
@@ -129,5 +132,30 @@ describe("a device's H.264 video", () => {
 		const draws = canvas();
 		made[1].init.output({ displayWidth: 1, displayHeight: 1, close: vi.fn() });
 		expect(draws.drawn).toEqual([]);
+	});
+
+	it("tells a decoder that throws at once as a failed decoder, and decodes nothing after it", () => {
+		for (const [throws, data] of [
+			[{ construct: true }, "AA=="],
+			[{ configure: true }, "AA=="],
+			[{ decode: true }, "AA=="],
+			[{}, "not base64!"],
+		] as const) {
+			const made = fakeWebCodecs(throws);
+			const errors: unknown[] = [];
+			const video = openDeviceVideo(
+				canvas() as unknown as HTMLCanvasElement,
+				() => undefined,
+				error => errors.push(error),
+			);
+			expect(() => video.decode([{ key: true, pts: 1, codec: "avc1.42c01e", data }], false)).not.toThrow();
+			expect(errors, JSON.stringify(throws)).toHaveLength(1);
+			// A closed video (the stream fell back to pictures) neither decodes nor tells again.
+			video.close();
+			video.decode([{ key: true, pts: 2, codec: "avc1.42c01e", data }], false);
+			expect(errors).toHaveLength(1);
+			expect(made.every(decoder => decoder.state === "closed")).toBe(true);
+			vi.unstubAllGlobals();
+		}
 	});
 });

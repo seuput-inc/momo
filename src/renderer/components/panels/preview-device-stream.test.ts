@@ -10,7 +10,7 @@ import {
 	devicePoint,
 	startDeviceStream,
 } from "./preview-device-stream";
-import type { DeviceVideo } from "./preview-device-video";
+import { type DeviceVideo, openDeviceVideo } from "./preview-device-video";
 
 /** A core stand-in: `streamStart` answers from `starts`, each `streamNext` waits for the test to `push` an update. */
 function fakeCore(starts: PreviewDeviceStreamStarted[]) {
@@ -180,6 +180,67 @@ describe("a device's screen stream", () => {
 		expect(seen.modes).toEqual(["video", "frames"]);
 		expect(seen.errors.filter(error => error !== null)).toEqual([]);
 		stop();
+	});
+
+	it("starts again as pictures at once when the decoder throws as it is configured", async () => {
+		class ThrowingDecoder {
+			state = "unconfigured";
+			decodeQueueSize = 0;
+			configure() {
+				throw new DOMException("unsupported codec", "NotSupportedError");
+			}
+			decode() {}
+			close() {
+				this.state = "closed";
+			}
+		}
+		vi.stubGlobal("VideoDecoder", ThrowingDecoder);
+		vi.stubGlobal("EncodedVideoChunk", class {});
+		try {
+			const core = fakeCore([
+				{ stream: 1, mode: "video" },
+				{ stream: 2, mode: "frames" },
+			]);
+			const waits: number[] = [];
+			const { seen, events } = recorder();
+			const stop = startDeviceStream(
+				android,
+				"panel",
+				{
+					device: core.device,
+					canDecode: true,
+					openVideo: async onError =>
+						openDeviceVideo(
+							{ width: 0, height: 0, getContext: () => null } as unknown as HTMLCanvasElement,
+							() => undefined,
+							onError,
+						),
+					wait: async ms => {
+						waits.push(ms);
+					},
+				},
+				events,
+			);
+			await core.push({
+				seq: 1,
+				packets: [{ key: true, pts: 1, codec: "avc1.64001f", data: "AA==" }],
+				reset: false,
+			});
+			await core.nextAsked();
+			expect(core.calls.filter(call => call.action === "streamStop")).toContainEqual({
+				action: "streamStop",
+				stream: 1,
+			});
+			const starts = core.calls.filter(call => call.action === "streamStart");
+			expect(starts).toHaveLength(2);
+			expect(starts.at(-1)).toMatchObject({ prefer: "frames" });
+			expect(waits).toEqual([]);
+			expect(seen.modes).toEqual(["video", "frames"]);
+			expect(seen.errors.filter(error => error !== null)).toEqual([]);
+			stop();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("says why a stream ended and starts it again after a while", async () => {
