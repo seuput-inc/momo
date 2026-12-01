@@ -1767,6 +1767,9 @@ pub(crate) mod tests {
         use crate::disk::removal_tests_support::run;
         let root = two_clones(name);
         let a = root.join("a");
+        // `merge` commits with the repository's own git, which a CI runner gives no identity.
+        run(&a, &["config", "user.name", "t"]);
+        run(&a, &["config", "user.email", "t@t"]);
         commit_fees(&a, 10, 10);
         run(&a, &["push", "-q", "origin", "main"]);
         let child = root.join("child");
