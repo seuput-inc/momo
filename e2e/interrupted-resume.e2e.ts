@@ -263,7 +263,8 @@ async function gapToBottom(page: Page): Promise<{ gap: number; overflow: number 
  */
 async function expectQuietContinuation(page: Page, notice: string): Promise<void> {
 	await expect(page.getByText("Continued after the interruption.")).toBeVisible({ timeout: 30_000 });
-	await expect(page.locator("[data-restart-jobs]")).toHaveText(notice);
+	// The row's words exactly (its Orca event row also carries the time, revealed on hover).
+	await expect(page.locator("[data-restart-jobs]").getByText(notice, { exact: true })).toBeVisible();
 	await expect(page.locator("[data-restart-jobs]")).toHaveCount(1);
 	// The prompt's own bubble is the only one (it carries its clock after the text).
 	await expect(page.locator(".omp-user-bubble")).toHaveText([/^fixture running with job/]);
@@ -458,7 +459,9 @@ for (const language of variants(["en", "ko"] as const))
 			await expect(
 				second.page.getByText("Watcher is still on the release build; I'll report when it is green."),
 			).toBeVisible({ timeout: 30_000 });
-			await expect(second.page.locator("[data-restart-subagents]")).toHaveText(TEXT[language].subagents);
+			await expect(
+				second.page.locator("[data-restart-subagents]").getByText(TEXT[language].subagents, { exact: true }),
+			).toBeVisible();
 			await expect(second.page.locator("[data-restart-subagents]")).toHaveCount(1);
 			await expect(second.page.locator("[data-restart-jobs]")).toHaveCount(0);
 			await expect(second.page.locator(".omp-user-bubble")).toHaveText([/^fixture background subagent/]);
@@ -510,7 +513,9 @@ test("a session idle while its background subagent works goes on when its omp di
 		await expect(page.getByText("Watcher is still on the release build; I'll report when it is green.")).toBeVisible({
 			timeout: 60_000,
 		});
-		await expect(page.locator("[data-restart-subagents]")).toHaveText(TEXT.en.subagents);
+		await expect(
+			page.locator("[data-restart-subagents]").getByText(TEXT.en.subagents, { exact: true }),
+		).toBeVisible();
 		await expect(page.locator(".omp-user-bubble")).toHaveText([/^fixture background subagent/]);
 		await expect.poll(() => markers(profile), { timeout: 15_000 }).toEqual([]);
 		expect(ompPids(profile)).not.toContain(omp);
