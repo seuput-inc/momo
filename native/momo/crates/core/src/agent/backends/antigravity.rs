@@ -183,6 +183,26 @@ const AGY_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 /// without sending the user's message (agy 1.5.20 takes about 3 s).
 const AGY_INIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Prefix of the id a tab's conversation has before agy reports its own: it names the tab's journal so the first
+/// message is on disk before agy may run, and it is never passed to agy as `--resume`.
+const PENDING_CONVERSATION_PREFIX: &str = "momo-pending-";
+
+fn is_pending_conversation(native_id: &str) -> bool {
+    native_id.starts_with(PENDING_CONVERSATION_PREFIX)
+}
+
+fn new_pending_conversation() -> Result<ResumeHandle, AgentError> {
+    let mut bytes = [0u8; 16];
+    crate::sys::random(&mut bytes).map_err(|error| AgentError::SpawnFailed {
+        message: format!("could not name the Antigravity conversation: {error}"),
+    })?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(ResumeHandle::new(
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        format!("{PENDING_CONVERSATION_PREFIX}{hex}"),
+    ))
+}
+
 /// Builds the exact `agy` CLI invocation spec for a structured JSON streaming turn.
 ///
 /// agy's `-p`/`--print` takes the prompt as its value; a bare `-p` followed by another flag takes that flag as
@@ -206,7 +226,7 @@ pub fn build_antigravity_command(
     let effective_resume = resume_id
         .filter(|id| !id.is_empty())
         .or_else(|| spec.resume.as_ref().map(|handle| handle.native_id.as_str()))
-        .filter(|id| !id.is_empty());
+        .filter(|id| !id.is_empty() && !is_pending_conversation(id));
     if let Some(id) = effective_resume {
         args.push("--resume".to_owned());
         args.push(id.to_owned());
@@ -399,7 +419,9 @@ impl AntigravityStreamParser {
         let error = info
             .and_then(|info| info.get("error"))
             .or_else(|| step.get("error"))
-            .filter(|error| !error.is_null());
+            .filter(|error| {
+                !matches!(error, Value::Null | Value::Bool(false)) && error.as_str() != Some("")
+            });
         // A step that carries an error failed, whatever its state: a real Ask run once finished a denied read
         // without the `ERROR` state, and it showed as a successful read.
         let failed =
@@ -1037,6 +1059,8 @@ struct PumpOutcome {
 struct PolicyGate<'a> {
     required_permission_mode: Option<&'a str>,
     held_input: Option<(tokio::process::ChildStdin, String)>,
+    /// Set once the held message is written to agy.
+    input_sent: &'a std::sync::atomic::AtomicBool,
 }
 
 /// Why a strict-mode run was stopped before Momo wrote the user's message to agy.
@@ -1081,6 +1105,7 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
     let PolicyGate {
         required_permission_mode,
         mut held_input,
+        input_sent,
     } = gate;
     let mut outcome = PumpOutcome::default();
     let mut line = String::new();
@@ -1129,6 +1154,7 @@ async fn pump_antigravity_stream_inner<R: AsyncBufRead + Unpin>(
                     // agy reports its policy in `init` before it reads stdin (agy 1.5.20 prints `init` about 3 s
                     // after start with stdin open and empty), so the user's message is written only now.
                     if let Some((mut stdin, message)) = held_input.take() {
+                        input_sent.store(true, std::sync::atomic::Ordering::Relaxed);
                         stdin.write_all(message.as_bytes()).await?;
                         stdin.shutdown().await?;
                     }
@@ -1332,14 +1358,31 @@ impl AntigravitySessionRuntime {
     }
 
     fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
-        *self
+        let previous = self
             .resume_handle
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(handle.clone());
+        let mut transcript = self
+            .transcript
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        transcript.bind_native_id(&handle.native_id)?;
+        // The tab's Momo id served until agy named the conversation: its journal was just copied to agy's id.
+        if let Some(previous) = previous
+            && previous.native_id != handle.native_id
+            && is_pending_conversation(&previous.native_id)
+        {
+            transcript.forget_native_id(&previous.native_id)?;
+        }
+        Ok(())
+    }
+
+    fn record_not_sent(&self, notice: &str) -> Result<(), AgentError> {
         self.transcript
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .bind_native_id(&handle.native_id)
+            .record_not_sent(notice)
     }
 
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
@@ -1575,6 +1618,11 @@ impl AgentAdapter for AntigravityCliAdapter {
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             runtime.wait_previous_run().await;
+            // A new tab's conversation gets a Momo id first, so its message is on disk before agy may run (and stays
+            // there if agy is refused or stopped before it receives it).
+            if runtime.current_resume_handle().is_none() {
+                runtime.set_resume_handle(new_pending_conversation()?)?;
+            }
             runtime.record_user(&input.prompt, &input.attachments)?;
             let resume_id = runtime
                 .current_resume_handle()
@@ -1638,9 +1686,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let mut stream_interrupted = false;
                 let mut outcome = PumpOutcome::default();
                 let mut stream_error: Option<AgentError> = None;
+                let input_sent =
+                    std::sync::atomic::AtomicBool::new(required_permission_mode.is_none());
 
                 tokio::select! {
-                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg, PolicyGate { required_permission_mode, held_input }, &exited_rx) => {
+                    result = pump_antigravity_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg, PolicyGate { required_permission_mode, held_input, input_sent: &input_sent }, &exited_rx) => {
                         match result {
                             Ok(done) => outcome = done,
                             Err(error) => stream_error = Some(error),
@@ -1704,9 +1754,20 @@ impl AgentAdapter for AntigravityCliAdapter {
                             )
                         }
                     };
+                    if let Err(error) = runtime_bg.record_not_sent(&message) {
+                        closing.push(failure(error.code(), error.to_string()));
+                    }
                     closing.push(failure("antigravity_policy", message));
                     closing.push(finish(TurnFinishReason::Error));
                 } else if interrupted {
+                    if !input_sent.load(std::sync::atomic::Ordering::Relaxed) {
+                        let notice =
+                            "Stopped before Antigravity received this message, so it was not sent.";
+                        if let Err(error) = runtime_bg.record_not_sent(notice) {
+                            closing.push(failure(error.code(), error.to_string()));
+                        }
+                        closing.push(failure("antigravity_not_sent_notice", notice.to_owned()));
+                    }
                     closing.push(finish(TurnFinishReason::Interrupted));
                 } else if !outcome.held_result.is_empty() {
                     fold_exit_into_result(&mut outcome.held_result, exit_status, &stderr_tail);
@@ -2759,6 +2820,116 @@ exit 1"#;
                 ..
             })
         ));
+    }
+
+    /// A new tab's first message that agy never receives (`body` is refused or stopped) is on disk with why it was
+    /// not sent: a restarted Momo reopens the tab from the id the turn's end gave it and shows both, and the next
+    /// turn sends only its own message.
+    #[cfg(unix)]
+    async fn unsent_first_message_survives_a_restart(body: &str, stop: bool, notice: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journal")));
+        let first = dir.path().join("first");
+        std::fs::create_dir_all(&first).unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(&first, "1.5.20", body))
+            .with_journal_store(Arc::clone(&store));
+        let mut session = adapter
+            .start(SessionSpec::new("tab-new", dir.path()))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("keep this message"))
+            .await
+            .unwrap();
+        if stop {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            adapter.interrupt(&session).await.unwrap();
+        }
+        let seen = until_finished(&mut events).await;
+        let Some(AgentEvent::TurnFinished {
+            resume_handle: Some(handle),
+            ..
+        }) = seen.last()
+        else {
+            panic!("the turn's end gives the tab no id to reopen: {seen:?}");
+        };
+        let handle = (**handle).clone();
+        adapter.stop(&mut session).await.unwrap();
+        drop(adapter);
+
+        // Momo restarts and reopens the tab.
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&second).unwrap();
+        let reply = r#"echo '{"event":"init","conversation_id":"conv-later","init":{"permission_mode":"strict"}}'
+READ_STDIN
+echo '{"event":"result","result":{"conversation_id":"conv-later","status":"SUCCESS","response":"ok"}}'"#;
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(&second, "1.5.20", reply))
+            .with_journal_store(Arc::clone(&store));
+        let mut session = adapter
+            .resume(handle.clone(), SessionSpec::new("tab-new", dir.path()))
+            .await
+            .unwrap();
+        let shown = Value::Array(adapter.session_messages(&session).await).to_string();
+        assert!(shown.contains("keep this message"), "{shown}");
+        assert!(
+            shown.contains("errorMessage") && shown.contains(notice),
+            "{shown}"
+        );
+
+        // Nothing is replayed: the next turn sends only its own message, as a new agy conversation.
+        let mut events = session.take_events().unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        until_finished(&mut events).await;
+        assert_eq!(
+            std::fs::read_to_string(second.join("stdin.log")).unwrap(),
+            antigravity_stdin_turn("next")
+        );
+        let runs = std::fs::read_to_string(second.join("args.log")).unwrap();
+        assert!(!runs.contains("--resume"), "{runs}");
+        // The tab's history moved to agy's id with the new turn; the Momo id's journal is gone.
+        let shown = Value::Array(adapter.session_messages(&session).await).to_string();
+        assert!(
+            shown.contains("keep this message") && shown.contains(notice) && shown.contains("next"),
+            "{shown}"
+        );
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        assert!(
+            store
+                .exists(&crate::agent::journal::cli_journal_id(
+                    backend,
+                    "conv-later"
+                ))
+                .unwrap()
+        );
+        assert!(
+            !store
+                .exists(&crate::agent::journal::cli_journal_id(
+                    backend,
+                    &handle.native_id
+                ))
+                .unwrap()
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refused_first_message_and_its_notice_survive_a_restart() {
+        // R78 re-review 2 P1: a new tab's refused first message was never written to disk, so it was gone after
+        // the tab or Momo reopened.
+        let body = r#"echo '{"event":"init","conversation_id":"conv-refused","init":{"permission_mode":"request-review"}}'
+sleep 10"#;
+        unsent_first_message_survives_a_restart(body, false, "did not send your message").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn first_message_stopped_before_init_and_its_notice_survive_a_restart() {
+        unsent_first_message_survives_a_restart("sleep 10", true, "it was not sent").await;
     }
 
     #[cfg(unix)]

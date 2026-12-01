@@ -816,6 +816,14 @@ pub(crate) fn conversation_messages_to_omp_transcript(
                     json!({ "role": "user", "content": blocks })
                 }
             }
+            // A notice the adapter recorded in place of an answer (a message Momo did not send): shown as the
+            // turn's error, never as model text.
+            ConversationRole::Assistant if msg.is_error && msg.tool_calls.is_empty() => json!({
+                "role": "assistant",
+                "content": [],
+                "stopReason": "error",
+                "errorMessage": msg.content,
+            }),
             ConversationRole::Assistant => {
                 let mut content = Vec::new();
                 if !msg.content.is_empty() {
@@ -961,6 +969,28 @@ impl CliTranscriptJournal {
                 text.to_owned(),
                 attachments.to_vec(),
             ));
+        if let Err(err) = self.flush_to_disk() {
+            self.history.pop();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Deletes the journal of `native_id` (an id this transcript no longer uses).
+    pub(crate) fn forget_native_id(&self, native_id: &str) -> Result<(), AgentError> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        store.delete(&cli_journal_id(self.backend, native_id))?;
+        Ok(())
+    }
+
+    /// Records that the last user message was not sent to the CLI, with `notice` saying why, so a reopened tab shows
+    /// the message and the notice (the message is never replayed).
+    pub(crate) fn record_not_sent(&mut self, notice: &str) -> Result<(), AgentError> {
+        let mut message = ConversationMessage::assistant(notice);
+        message.is_error = true;
+        self.history.push(message);
         if let Err(err) = self.flush_to_disk() {
             self.history.pop();
             return Err(err);
