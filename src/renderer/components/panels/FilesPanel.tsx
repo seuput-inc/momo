@@ -112,6 +112,8 @@ interface Entry {
 	kind: "file" | "dir";
 	/** Workspace-relative POSIX path. */
 	path: string;
+	/** The entry's identity in the listing it was taken from (`FsTreeEntry.id`), where its computer gives one. */
+	id?: string;
 }
 type Editing = { op: "createFile" | "createFolder"; parent: string } | { op: "rename"; path: string };
 
@@ -322,6 +324,12 @@ async function moveAfterLostAnswer(opId: string, tabId: string | undefined): Pro
 		waited += delay;
 		await new Promise(resolve => setTimeout(resolve, delay));
 	}
+}
+
+/** `entry` is still the one listed at its path: there, with the identity it was taken with. */
+function stillListed(entry: Entry, ids: Map<EntryId, string | undefined>): boolean {
+	const key: EntryId = `${entry.kind}:${entry.path}`;
+	return ids.has(key) && ids.get(key) === entry.id;
 }
 
 /** `path` is `folder` or lies inside it (workspace-relative, `/`-separated). */
@@ -726,16 +734,30 @@ export function FilesPanel() {
 	/** The shown tree's rows with their identities, which the next listing is held against. */
 	const listed = useRef(new Map<EntryId, string | undefined>());
 
-	/** Drops every picked row, the anchor and the clicked row that `gone` names. */
-	const dropWhere = useCallback((gone: (id: EntryId) => boolean) => {
-		setSelection(current => {
-			const picked = new Set([...current.picked].filter(id => !gone(id)));
-			const anchor = current.anchor && picked.has(current.anchor) ? current.anchor : null;
-			if (picked.size === current.picked.size && anchor === current.anchor) return current;
-			return { picked, anchor };
+	/** Keeps the Trash confirm's entries that `keep` holds, and closes it once none is left. */
+	const keepTrashing = useCallback((keep: (entry: Entry) => boolean) => {
+		setTrashing(current => {
+			if (!current) return current;
+			const kept = current.filter(keep);
+			if (kept.length === current.length) return current;
+			return kept.length > 0 ? kept : null;
 		});
-		setSelectedId(current => (current && gone(current) ? null : current));
 	}, []);
+
+	/** Drops every picked row, the anchor, the clicked row and the Trash confirm's entries that `gone` names. */
+	const dropWhere = useCallback(
+		(gone: (id: EntryId) => boolean) => {
+			keepTrashing(entry => !gone(`${entry.kind}:${entry.path}`));
+			setSelection(current => {
+				const picked = new Set([...current.picked].filter(id => !gone(id)));
+				const anchor = current.anchor && picked.has(current.anchor) ? current.anchor : null;
+				if (picked.size === current.picked.size && anchor === current.anchor) return current;
+				return { picked, anchor };
+			});
+			setSelectedId(current => (current && gone(current) ? null : current));
+		},
+		[keepTrashing],
+	);
 
 	const loadGit = useCallback(async () => {
 		if (!runtime) return;
@@ -774,6 +796,9 @@ export function FilesPanel() {
 				const now = after.get(id);
 				return was !== undefined && now !== undefined && was !== now;
 			});
+			// An open Trash confirm holds to the entries it was opened for: one that left or was replaced at its path
+			// leaves it (blocker 1 of the F02 delta review 4).
+			keepTrashing(entry => stillListed(entry, after));
 			setTree(result.entries);
 			setTruncated(result.truncated);
 			rememberRead(device, treeKey, result.entries, !showIgnored && result.entries.length <= TREE_PERSIST_MAX);
@@ -785,7 +810,7 @@ export function FilesPanel() {
 		} finally {
 			if (version === listVersion.current) setLoading(false);
 		}
-	}, [tabId, device, treeKey, hideDotfiles, showIgnored, dropWhere]);
+	}, [tabId, device, treeKey, hideDotfiles, showIgnored, dropWhere, keepTrashing]);
 
 	useEffect(() => {
 		const shown = lastRead<FsTreeEntry[]>(device, treeKey) ?? [];
@@ -795,6 +820,7 @@ export function FilesPanel() {
 		setSelectedId(null);
 		setSelection(NO_SELECTION);
 		setEditing(null);
+		setTrashing(null);
 		void load();
 		return () => {
 			listVersion.current++;
@@ -1017,6 +1043,9 @@ export function FilesPanel() {
 		reportStayed(failed, t("filesPanel.changeFailed"));
 		await refreshAfterMove();
 	};
+	/** Opens the Trash confirm for `entries`, each held to the identity it is listed with now. */
+	const askTrash = (entries: Entry[]) =>
+		setTrashing(entries.map(entry => ({ ...entry, id: listed.current.get(`${entry.kind}:${entry.path}`) })));
 	const pickedEntries = (): Entry[] =>
 		[...selection.picked].map(id => ({ kind: id.startsWith("dir:") ? "dir" : "file", path: entryPath(id) }));
 	const togglePick = (id: EntryId) =>
@@ -1090,7 +1119,7 @@ export function FilesPanel() {
 				label: pickedHere ? t("filesPanel.trashPicked", { count: picked.size }) : t("filesPanel.trash"),
 				icon: Trash2,
 				danger: true,
-				onSelect: () => setTrashing(pickedHere ? pickedEntries() : [entry]),
+				onSelect: () => askTrash(pickedHere ? pickedEntries() : [entry]),
 			},
 		);
 		if (!remote)
@@ -1382,7 +1411,7 @@ export function FilesPanel() {
 							disabled={moving}
 							icon={<Trash2 />}
 							label={t("filesPanel.trashPicked", { count: selection.picked.size })}
-							onClick={() => setTrashing(pickedEntries())}
+							onClick={() => askTrash(pickedEntries())}
 							size="sm"
 						/>
 						<IconButton
@@ -1524,7 +1553,8 @@ export function FilesPanel() {
 				}
 				confirmLabel={t("filesPanel.trash")}
 				onConfirm={() => {
-					const entries = trashing;
+					// Only what is still the entry the confirm was opened for: never another one made since at its path.
+					const entries = trashing?.filter(entry => stillListed(entry, listed.current));
 					setTrashing(null);
 					if (entries?.length) void trashEntries(entries);
 				}}

@@ -859,3 +859,63 @@ it("drops a row a toast's Undo moved away from the panel that came back at once,
 	expect(await pickAndTrash(container, "dir:B")).toContain("1 selected");
 	expect(calls.slice(2)).toEqual([{ op: "trash", path: "B" }]);
 });
+
+/** A dialog is open (a closing one stays in the page for its exit, as a presentation). */
+const dialogOpen = () => document.querySelector('[role="dialog"]') !== null;
+
+/** Opens `src` and src/A's Move to Trash confirm from its menu, which then stays open. */
+async function openTrashForSrcA(container: HTMLElement): Promise<void> {
+	await clickRow(container, "dir:src", {});
+	await press(container.querySelector('[data-tree-id="dir:src/A"]'), "contextmenu");
+	await press(menuItem("Move to Trash"), "click");
+	expect(dialogOpen()).toBe(true);
+}
+
+it("never trashes a new entry made at a path its open Trash confirm named after another window's Undo (delta review 4, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await openTrashForSrcA(container);
+	// Window 1's Undo moves src/A back out, then makes a new src/A with its name.
+	listed = [known(dir("src"), "src"), known(dir("A"), "a-1"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: ["src/A"], origin: "other-window" });
+	});
+	await act(async () => {});
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("A"), "a-1"), known(dir("B"), "b")];
+	await act(async () => {
+		for (const listener of fsChanged) listener({ cwd: "", gone: [], origin: "other-window" });
+	});
+	await act(async () => {});
+	expect(container.querySelector('[data-tree-id="dir:src/A"]')).not.toBeNull();
+	// The confirm closed on its own; a press on its button on the way out never takes the new src/A.
+	expect(dialogOpen()).toBe(false);
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls).toEqual([]);
+});
+
+it("closes an open Trash confirm whose entry another app replaced at its path, and trashes nothing (delta review 4, blocker 1)", async () => {
+	const calls: IpcFsMutation[] = [];
+	const mutate = async (mutation: IpcFsMutation): Promise<IpcFsMutateResult> => {
+		calls.push(mutation);
+		return mutation.op === "trash" ? { ok: true, path: mutation.path } : { ok: false, error: "unexpected" };
+	};
+	let listed: FsTreeEntry[] = [known(dir("src", [known(dir("src/A"), "a-1")]), "src"), known(dir("B"), "b")];
+	const container = await mount(() => listed, false, mutate);
+	await act(async () => {});
+	await openTrashForSrcA(container);
+	// No word of it reaches this window; the next read finds another entry at src/A.
+	listed = [known(dir("src", [known(dir("src/A"), "a-2")]), "src"), known(dir("B"), "b")];
+	await press(button(container, "Refresh file tree"), "click");
+	await act(async () => {});
+	expect(dialogOpen()).toBe(false);
+	await press(confirmTrash(), "click");
+	await act(async () => {});
+	expect(calls).toEqual([]);
+});
