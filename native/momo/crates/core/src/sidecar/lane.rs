@@ -1293,7 +1293,7 @@ impl Lane {
             } => self.restart(cwd, resume_session_path),
             Command::Kill => {
                 if !self.agent.is_omp() {
-                    self.agent.stop();
+                    self.stop_agent();
                     self.set_status("exited", Detail::default());
                 } else {
                     self.stop_child(None);
@@ -1627,7 +1627,7 @@ impl Lane {
     }
 
     fn start_agent_backend(&mut self) {
-        self.agent.stop();
+        self.stop_agent();
         self.generation += 1;
         self.set_status("starting", Detail::default());
         self.agent.spawn_start(
@@ -1667,9 +1667,11 @@ impl Lane {
                     .transcript
                     .hydrate_history(&session_scope, started.history);
                 let streaming = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let session_id = started.session.id().to_owned();
                 let session = Arc::new(tokio::sync::Mutex::new(started.session));
                 self.agent.active = Some(ActiveAgent {
                     adapter: started.adapter,
+                    session_id,
                     session,
                     pid,
                     capabilities: capabilities.clone(),
@@ -1747,11 +1749,27 @@ impl Lane {
         }
     }
 
+    /// Stops the tab's non-OMP session; the approval cards it still held close.
+    fn stop_agent(&mut self) {
+        let withdrawn = self.agent.stop();
+        self.emit_agent_frames(&withdrawn);
+    }
+
+    fn emit_agent_frames(&mut self, frames: &[Value]) {
+        for frame in frames {
+            self.emit_frame(value_frame(frame), None);
+        }
+    }
+
     fn on_agent_event(&mut self, generation: u64, turn_gen: Option<u64>, event: AgentEvent) {
         if !self.is_live(generation) {
             return;
         }
         if !self.agent.accept_event(turn_gen, &event) {
+            // A superseded turn's request is never shown, so nobody can approve it.
+            if let AgentEvent::ApprovalRequested { request_id, .. } = &event {
+                self.agent.decline_unshown(request_id);
+            }
             return;
         }
         if let Some(active) = &self.agent.active {
@@ -1788,9 +1806,7 @@ impl Lane {
             .map_or(self.tab.as_str(), |h| h.native_id.as_str())
             .to_owned();
         let translated = self.agent.translate_event(&event, &session_id, now_ms());
-        for frame in translated {
-            self.emit_frame(value_frame(&frame), None);
-        }
+        self.emit_agent_frames(&translated);
         self.emit(
             "sidecar.agentEvent",
             json!({
@@ -1815,13 +1831,12 @@ impl Lane {
         match result {
             Ok(hibernated) => {
                 self.agent.active = None;
-                let native_id = hibernated.handle.native_id.clone();
-                self.agent.resume_handle = Some(hibernated.handle.clone());
-                self.set_tab_session(Some(native_id), false);
-                self.emit(
-                    "sidecar.resumeHandle",
-                    json!({ "resumeHandle": hibernated.handle }),
-                );
+                if let Some(handle) = hibernated.handle {
+                    let native_id = handle.native_id.clone();
+                    self.agent.resume_handle = Some(handle.clone());
+                    self.set_tab_session(Some(native_id), false);
+                    self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                }
                 self.set_status("asleep", Detail::default());
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(()));
@@ -3653,8 +3668,10 @@ impl Lane {
         if !self.agent.is_omp() {
             if self.agent.active.is_some() {
                 self.restart_count = 0;
-                self.agent
-                    .hibernate(self.generation, self.inbox.clone(), Some(reply));
+                let withdrawn =
+                    self.agent
+                        .hibernate(self.generation, self.inbox.clone(), Some(reply));
+                self.emit_agent_frames(&withdrawn);
             } else {
                 if self.status != "asleep" {
                     self.set_status("asleep", Detail::default());
@@ -3706,7 +3723,7 @@ impl Lane {
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
         self.disposed = true;
-        self.agent.stop();
+        self.stop_agent();
         // Stock omp emits `session_shutdown` (ai-memory's `session-end` hook, which makes the handoff) only when its stdin
         // ends; SIGTERM kills it before. With a grace period its stdin closes first.
         self.stop_child(Some(stdin_grace));
@@ -3746,7 +3763,7 @@ impl Lane {
     /// and the tab starts nothing again.
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
-        self.agent.stop();
+        self.stop_agent();
         self.restart_epoch += 1;
         self.prune_exiting();
         let mut told = u32::try_from(

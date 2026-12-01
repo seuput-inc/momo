@@ -1,0 +1,7 @@
+{
+	"type": "extension_ui_request",
+	"id": "thr-ask:approval:1",
+	"method": "select",
+	"title": "Allow tool: command\ntouch outside\nin /repo\nneeds to write outside the workspace",
+	"options": ["Approve", "Approve command for this session", "Deny"]
+}

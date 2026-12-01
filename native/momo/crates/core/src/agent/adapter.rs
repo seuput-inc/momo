@@ -9,8 +9,8 @@ use std::pin::Pin;
 use tokio::sync::mpsc;
 
 use super::types::{
-    AgentCapabilities, AgentError, AgentEvent, BackendId, BackendKind, InstalledBackend,
-    ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
+    AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, BackendId, BackendKind,
+    InstalledBackend, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
 };
 
 /// Object-safe heap-allocated future returned by [`AgentAdapter`] methods.
@@ -229,6 +229,40 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Requests cooperative interruption of the currently running turn.
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>>;
+
+    /// Whether this adapter's [`AgentEvent::ApprovalRequested`] holds its action until
+    /// [`AgentAdapter::respond_approval`] answers it. The lane then shows the approval card and
+    /// sends the person's answer back; for an adapter that answers `false` the event only reports
+    /// what the backend already decided, and the lane shows it as a notice.
+    fn answers_approvals(&self) -> bool {
+        false
+    }
+
+    /// Whether the pending request `request_id` of session `session_id` offers approval for the
+    /// rest of the session. The lane shows that choice only when it is offered, so a person is
+    /// never promised a duration the backend does not keep.
+    fn offers_session_approval(&self, _session_id: &str, _request_id: &str) -> bool {
+        true
+    }
+
+    /// Delivers the person's decision for a pending [`AgentEvent::ApprovalRequested`] under its
+    /// original `request_id`. An id the backend no longer waits on (answered, resolved by the
+    /// backend, or its turn ended) is not an error. A decision that cannot be delivered must leave
+    /// the action unrun; an adapter never runs an approval-gated action without this call.
+    fn respond_approval<'a>(
+        &'a self,
+        _session: &'a AgentSession,
+        _request_id: &'a str,
+        _decision: ApprovalDecision,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let backend = self.id();
+        Box::pin(async move {
+            Err(AgentError::UnsupportedCapability {
+                backend,
+                capability: "tool_approvals".to_owned(),
+            })
+        })
+    }
 
     /// Flushes session state, persists an opaque [`ResumeHandle`], and releases runtime resources.
     fn hibernate<'a>(

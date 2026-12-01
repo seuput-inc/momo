@@ -4,12 +4,14 @@
  * option. A plain prompt keeps Approve, the session option and Deny. Stock's shapes: src/main/tool-approval-stock.test.ts.
  */
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, translate } from "../../lib/i18n";
-import type { ApprovalSelect } from "../../stores/extension-ui";
+import { type ApprovalSelect, isApprovalRequest } from "../../stores/extension-ui";
 import { ApprovalDialog, type ApprovalResponse } from "./ApprovalDialog";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -43,7 +45,7 @@ function request(options: string[]): ApprovalSelect {
 	};
 }
 
-async function mount(options: string[]): Promise<(response: ApprovalResponse) => void> {
+async function mount(options: string[] | ApprovalSelect): Promise<(response: ApprovalResponse) => void> {
 	const onRespond = vi.fn<(response: ApprovalResponse) => void>();
 	const host = document.createElement("div");
 	document.body.appendChild(host);
@@ -52,7 +54,12 @@ async function mount(options: string[]): Promise<(response: ApprovalResponse) =>
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<ApprovalDialog arrivedAt={undefined} onRespond={onRespond} remaining={null} request={request(options)} />
+				<ApprovalDialog
+					arrivedAt={undefined}
+					onRespond={onRespond}
+					remaining={null}
+					request={Array.isArray(options) ? request(options) : options}
+				/>
 			</I18nProvider>,
 		);
 	});
@@ -105,5 +112,39 @@ describe("ApprovalDialog under Ask and remember", () => {
 			(document.body.querySelector('[data-choice="Approve"]') as HTMLButtonElement | null)?.click();
 		});
 		expect(onRespond).toHaveBeenCalledWith({ value: "Approve" });
+	});
+});
+
+/**
+ * A CLI tab's held approval (Codex Ask on `app-server`): the core's lane raises it as this card, built by
+ * `open_approval` in `native/momo/crates/core/src/sidecar/agent_lane.rs`, whose test reads the same fixture.
+ */
+const CLI_CARD = JSON.parse(
+	readFileSync(
+		fileURLToPath(
+			new URL("../../../../native/momo/crates/core/src/sidecar/tests/agent-approval-card.json", import.meta.url),
+		),
+		"utf8",
+	),
+) as ApprovalSelect;
+
+describe("ApprovalDialog for a CLI tab's approval", () => {
+	it("is the approval card main routes as one and answers with the option the lane maps back", async () => {
+		expect(isApprovalRequest(CLI_CARD)).toBe(true);
+		const onRespond = await mount(CLI_CARD);
+		expect(rows().map(row => row.option)).toEqual(["Approve", "Approve command for this session", "Deny"]);
+		expect(rows()[1]?.text).toContain(translate("approval.approveSession", { subject: "command" }));
+		expect(document.body.textContent).toContain("touch outside");
+
+		await act(async () => {
+			(document.body.querySelector('[data-choice="Deny"]') as HTMLButtonElement | null)?.click();
+		});
+		expect(onRespond).toHaveBeenCalledWith({ value: "Deny" });
+		await act(async () => {
+			(
+				document.body.querySelector('[data-choice="Approve command for this session"]') as HTMLButtonElement | null
+			)?.click();
+		});
+		expect(onRespond).toHaveBeenLastCalledWith({ value: "Approve command for this session" });
 	});
 });

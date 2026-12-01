@@ -16,14 +16,16 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
-    AgentSession, BackendId, DirectApiConfig, ResumeHandle, SessionSpec, TurnAttachment,
-    TurnFinishReason, TurnInput,
+    AgentSession, ApprovalDecision, ApprovalMode, BackendId, DirectApiConfig, ResumeHandle,
+    SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
 use crate::server::Fault;
 
 /// Live non-OMP session running inside a tab lane.
 pub(super) struct ActiveAgent {
     pub adapter: Arc<dyn AgentAdapter>,
+    /// The adapter's id of the session (`AgentSession::id`).
+    pub session_id: String,
     pub session: Arc<AsyncMutex<AgentSession>>,
     pub pid: Option<u32>,
     pub capabilities: AgentCapabilities,
@@ -41,7 +43,9 @@ pub(super) struct StartedAgent {
 /// Result of calling `AgentAdapter::hibernate` when a non-OMP lane enters `asleep`.
 #[derive(Debug)]
 pub(super) struct HibernatedAgent {
-    pub handle: ResumeHandle,
+    /// `None` for a session that never had a turn: there is nothing to resume, and waking opens a
+    /// new conversation.
+    pub handle: Option<ResumeHandle>,
 }
 
 /// Result of dispatching a stock RPC command against a non-OMP [`AgentBackend`].
@@ -50,6 +54,41 @@ pub(super) enum DispatchOutcome {
     Immediate(Value),
     /// Executed asynchronously; the spawned task will deliver [`super::lane::Msg::AgentCommandDone`].
     Deferred,
+}
+
+/// One approval card open in the tab, waiting for the person.
+#[derive(Debug, Clone)]
+struct OpenApproval {
+    /// The backend's own id of the request it holds.
+    request_id: String,
+    /// The card's "for this session" option, when the backend offers one for this request.
+    session_option: Option<String>,
+}
+
+/// Card ids unique across lanes and lane restarts of this process, and across app restarts (the
+/// process's start time): a stale answer to an earlier card can never match a new one.
+fn next_card_id(session_id: &str) -> String {
+    static EPOCH: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis())
+    });
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("{session_id}:approval:{}-{seq}", *EPOCH)
+}
+
+/// Stock's approval `select` words (`src/shared/tool-approval.ts`): the title's first line names
+/// the tool after this prefix, and the options end with Deny.
+const APPROVAL_TITLE_PREFIX: &str = "Allow tool: ";
+const APPROVE_ONCE: &str = "Approve";
+const APPROVE_DENY: &str = "Deny";
+
+/// The decision for a request whose answer can no longer reach the backend.
+fn undeliverable() -> ApprovalDecision {
+    ApprovalDecision::Deny {
+        reason: Some("Momo could not deliver the decision".to_owned()),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -867,6 +906,13 @@ pub(super) struct AgentBackend {
     pub active: Option<ActiveAgent>,
     pub registry: Option<Arc<AdapterRegistry>>,
     pub transcript: AgentTranscriptBridge,
+    /// The tab's approval mode, stated to the backend on every start and resume. Every tab is
+    /// [`ApprovalMode::Ask`] until a control sets it.
+    pub approval_mode: ApprovalMode,
+    /// Approval cards open for the active session, by card id: the backend holds each action
+    /// until the person's answer reaches it (`answer_approval`) or the card is withdrawn and the
+    /// action declined (`withdraw_approvals`).
+    approvals: HashMap<String, OpenApproval>,
     /// Shared monotonic per-turn lifecycle state so delayed completions from an earlier turn never
     /// terminate a newly started turn (including `steer` -> `send_turn` fallbacks).
     turn_state: Arc<StdMutex<TurnGenState>>,
@@ -887,6 +933,8 @@ impl AgentBackend {
             active: None,
             registry: None,
             transcript: AgentTranscriptBridge::default(),
+            approval_mode: ApprovalMode::Ask,
+            approvals: HashMap::new(),
             turn_state: Arc::new(StdMutex::new(TurnGenState::default())),
         }
     }
@@ -929,8 +977,165 @@ impl AgentBackend {
         session_id: &str,
         now_ms: u64,
     ) -> Vec<Value> {
+        match event {
+            AgentEvent::ApprovalRequested {
+                request_id,
+                tool_name,
+                summary,
+                ..
+            } if self.answers_approvals() => {
+                let session_option = self.active.as_ref().is_some_and(|active| {
+                    active
+                        .adapter
+                        .offers_session_approval(&active.session_id, request_id)
+                });
+                return vec![self.open_approval(
+                    session_id,
+                    request_id,
+                    tool_name.as_deref(),
+                    summary,
+                    session_option,
+                )];
+            }
+            AgentEvent::TurnFinished { .. } => {
+                // The turn is over: whatever it still asked can no longer run.
+                let mut frames = self.withdraw_approvals();
+                frames.extend(
+                    self.transcript
+                        .translate(self.backend, event, session_id, now_ms),
+                );
+                return frames;
+            }
+            _ => {}
+        }
         self.transcript
             .translate(self.backend, event, session_id, now_ms)
+    }
+
+    /// Whether the active backend holds its approval requests for the person's answer.
+    fn answers_approvals(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.adapter.answers_approvals())
+    }
+
+    /// The approval card for one held request: the approval `select` stock omp raises for a tool
+    /// (`src/shared/tool-approval.ts`, pinned by `ApprovalDialog.test.tsx` against
+    /// `sidecar/tests/agent-approval-card.json`), so the pool routes it and every window and
+    /// paired device shows and answers it as it does omp's own.
+    fn open_approval(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        tool_name: Option<&str>,
+        summary: &str,
+        offers_session: bool,
+    ) -> Value {
+        let card_id = next_card_id(session_id);
+        let tool = tool_name.filter(|name| !name.is_empty()).unwrap_or("tool");
+        let session_option =
+            offers_session.then(|| format!("{APPROVE_ONCE} {tool} for this session"));
+        let title = if summary.is_empty() {
+            format!("{APPROVAL_TITLE_PREFIX}{tool}")
+        } else {
+            format!("{APPROVAL_TITLE_PREFIX}{tool}\n{summary}")
+        };
+        let options: Vec<String> = [
+            Some(APPROVE_ONCE.to_owned()),
+            session_option.clone(),
+            Some(APPROVE_DENY.to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let frame = json!({
+            "type": "extension_ui_request",
+            "id": card_id,
+            "method": "select",
+            "title": title,
+            "options": options,
+        });
+        self.approvals.insert(
+            card_id,
+            OpenApproval {
+                request_id: request_id.to_owned(),
+                session_option,
+            },
+        );
+        frame
+    }
+
+    /// An `extension_ui_response` for one of this lane's cards: the person's answer goes back to
+    /// the backend under the request's original id. "Approve" allows this action, the session
+    /// option allows it for the session, and anything else (Deny, a dismissed or timed-out card)
+    /// declines. Returns `false` for an id that is no open card of this lane.
+    pub(super) fn answer_approval(&mut self, frame: &Value) -> bool {
+        let Some(card) = frame["id"]
+            .as_str()
+            .and_then(|id| self.approvals.remove(id))
+        else {
+            return false;
+        };
+        let decision = match frame["value"].as_str() {
+            Some(APPROVE_ONCE) => ApprovalDecision::AllowOnce,
+            Some(value) if card.session_option.as_deref() == Some(value) => {
+                ApprovalDecision::AllowSession
+            }
+            _ => ApprovalDecision::Deny { reason: None },
+        };
+        self.deliver(vec![(card.request_id, decision)]);
+        true
+    }
+
+    /// Declines a request the lane will not show (its turn was superseded): nobody can answer it.
+    pub(super) fn decline_unshown(&self, request_id: &str) {
+        if self.answers_approvals() {
+            self.deliver(vec![(request_id.to_owned(), undeliverable())]);
+        }
+    }
+
+    /// Closes every open card and declines its action, because the person's decision can no longer
+    /// reach the backend (the turn ended, the tab stops, sleeps or quits). Returns the `cancel`
+    /// frames that close the cards.
+    pub(super) fn withdraw_approvals(&mut self) -> Vec<Value> {
+        let (frames, denials) = self.take_approvals();
+        self.deliver(denials);
+        frames
+    }
+
+    fn take_approvals(&mut self) -> (Vec<Value>, Vec<(String, ApprovalDecision)>) {
+        let mut frames = Vec::new();
+        let mut denials = Vec::new();
+        for (card_id, card) in self.approvals.drain() {
+            frames.push(json!({
+                "type": "extension_ui_request",
+                "id": format!("withdrawn:{card_id}"),
+                "method": "cancel",
+                "targetId": card_id,
+            }));
+            denials.push((card.request_id, undeliverable()));
+        }
+        (frames, denials)
+    }
+
+    /// Sends decisions to the active backend in order, off the lane.
+    fn deliver(&self, decisions: Vec<(String, ApprovalDecision)>) {
+        if decisions.is_empty() {
+            return;
+        }
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let adapter = Arc::clone(&active.adapter);
+        let session = Arc::clone(&active.session);
+        tokio::spawn(async move {
+            let guard = session.lock().await;
+            for (request_id, decision) in decisions {
+                let _ = adapter
+                    .respond_approval(&guard, &request_id, decision)
+                    .await;
+            }
+        });
     }
 
     pub(super) fn is_omp(&self) -> bool {
@@ -948,6 +1153,7 @@ impl AgentBackend {
         spec.model = self.model.clone();
         spec.api_config = self.direct_api.clone();
         spec.resume = self.resume_handle.clone();
+        spec.approval_mode = self.approval_mode;
         spec
     }
 
@@ -1319,6 +1525,17 @@ impl AgentBackend {
                 });
                 Ok(DispatchOutcome::Deferred)
             }
+            "extension_ui_response" => {
+                // An answer for a card this lane no longer holds (answered elsewhere, withdrawn)
+                // has nothing left to reach.
+                self.answer_approval(&parsed);
+                Ok(DispatchOutcome::Immediate(json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": command,
+                    "success": true,
+                })))
+            }
             "abort" | "abort_and_restore_queue" => {
                 let active = self.active.as_ref().ok_or_else(|| {
                     Fault::new("sidecar_disconnected", "Agent backend is not started")
@@ -1361,37 +1578,57 @@ impl AgentBackend {
     ///
     /// Keeps `self.active` and `self.resume_handle` intact until the checkpoint succeeds so a
     /// checkpoint failure never masquerades as `asleep` or drops the live session handle.
+    ///
+    /// Returns the `cancel` frames of the approval cards it withdrew: a sleeping tab cannot answer
+    /// them, so their actions are declined first.
     pub(super) fn hibernate(
         &mut self,
         generation: u64,
         inbox: mpsc::UnboundedSender<super::lane::Msg>,
         reply: Option<tokio::sync::oneshot::Sender<Result<(), Fault>>>,
-    ) {
+    ) -> Vec<Value> {
         let Some(active) = self.active.as_ref() else {
             if let Some(reply) = reply {
                 let _ = reply.send(Ok(()));
             }
-            return;
+            return Vec::new();
         };
         let adapter = Arc::clone(&active.adapter);
         let session = Arc::clone(&active.session);
+        let (frames, denials) = self.take_approvals();
+        let turnless = self.resume_handle.is_none();
         tokio::spawn(async move {
             let mut guard = session.lock().await;
-            let result = adapter
-                .hibernate(&mut guard)
-                .await
-                .map(|handle| HibernatedAgent { handle })
-                .map_err(|error| Fault::new(error.code(), error.to_string()));
+            for (request_id, decision) in denials {
+                let _ = adapter
+                    .respond_approval(&guard, &request_id, decision)
+                    .await;
+            }
+            let result = match adapter.hibernate(&mut guard).await {
+                Ok(handle) => Ok(HibernatedAgent {
+                    handle: Some(handle),
+                }),
+                // A session with no turn yet has no conversation to keep (a Codex thread without
+                // a turn has no rollout to resume): it sleeps by stopping.
+                Err(AgentError::InvalidSpec { .. }) if turnless => {
+                    let _ = adapter.stop(&mut guard).await;
+                    Ok(HibernatedAgent { handle: None })
+                }
+                Err(error) => Err(Fault::new(error.code(), error.to_string())),
+            };
             let _ = inbox.send(super::lane::Msg::AgentHibernated {
                 generation,
                 result,
                 reply,
             });
         });
+        frames
     }
 
-    /// Stops any active non-OMP session immediately.
-    pub(super) fn stop(&mut self) {
+    /// Stops any active non-OMP session immediately. Its open approvals are declined first (the
+    /// tab stops, restarts or quits, so nobody can answer them); returns their cards' `cancel`
+    /// frames.
+    pub(super) fn stop(&mut self) -> Vec<Value> {
         {
             let mut state = self
                 .turn_state
@@ -1400,13 +1637,21 @@ impl AgentBackend {
             state.active_turn_in_flight = false;
             state.superseded_turns = 0;
         }
+        let (frames, denials) = self.take_approvals();
         if let Some(active) = self.active.take() {
             active.streaming.store(false, Ordering::Relaxed);
             tokio::spawn(async move {
                 let mut guard = active.session.lock().await;
+                for (request_id, decision) in denials {
+                    let _ = active
+                        .adapter
+                        .respond_approval(&guard, &request_id, decision)
+                        .await;
+                }
                 let _ = active.adapter.stop(&mut guard).await;
             });
         }
+        frames
     }
 }
 
@@ -1582,6 +1827,7 @@ mod tests {
         let mut events = started.events.expect("event receiver");
         backend.resume_handle = started.session.resume_handle().cloned();
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: started.adapter,
             session: Arc::new(AsyncMutex::new(started.session)),
             pid: None,
@@ -1712,8 +1958,8 @@ mod tests {
             panic!("expected AgentHibernated");
         };
         let hib = hib.expect("hibernate succeeds");
-        assert_eq!(hib.handle.native_id, "direct:mock-1");
-        backend.resume_handle = Some(hib.handle);
+        assert_eq!(hib.handle.as_ref().unwrap().native_id, "direct:mock-1");
+        backend.resume_handle = hib.handle;
 
         backend.spawn_start("tab-direct-1".into(), "/repo".into(), 2, inbox);
         let super::super::lane::Msg::AgentStarted {
@@ -1795,6 +2041,7 @@ mod tests {
             None,
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter,
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -1924,6 +2171,7 @@ mod tests {
             Some(initial_handle.clone()),
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter,
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -2041,6 +2289,7 @@ mod tests {
             None,
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: io_adapter,
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -2094,6 +2343,7 @@ mod tests {
             None,
         );
         backend2.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: unsup_adapter,
             session: Arc::new(AsyncMutex::new(session2)),
             pid: None,
@@ -2296,6 +2546,7 @@ mod tests {
             rx,
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter,
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -2510,6 +2761,7 @@ mod tests {
                 None,
             );
             backend.active = Some(ActiveAgent {
+                session_id: String::new(),
                 adapter: Arc::clone(&adapter),
                 session: Arc::new(AsyncMutex::new(session)),
                 pid: None,
@@ -2766,6 +3018,7 @@ mod tests {
             None,
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: Arc::clone(&adapter),
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -3032,6 +3285,7 @@ mod tests {
             None,
         );
         backend.active = Some(ActiveAgent {
+            session_id: String::new(),
             adapter: Arc::clone(&adapter),
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
@@ -3139,5 +3393,330 @@ mod tests {
             }
         }
         assert_eq!(accepted_texts, vec!["reply: first steer".to_owned()]);
+    }
+
+    /// An adapter whose approval requests wait for the person: it records every decision and
+    /// every stop or hibernation in order.
+    struct MockApprovalAdapter {
+        answers: bool,
+        /// Request ids whose backend offers no approval for the rest of the session.
+        no_session: Vec<&'static str>,
+        log: mpsc::UnboundedSender<String>,
+    }
+
+    impl AgentAdapter for MockApprovalAdapter {
+        fn id(&self) -> BackendId {
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+        }
+
+        fn capabilities(&self) -> AgentCapabilities {
+            AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex)
+        }
+
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async { InstalledBackend::available(self.id(), DiscoverySource::UserInstall) })
+        }
+
+        fn start(&self, _spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            unreachable!("the test builds the session")
+        }
+
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn answers_approvals(&self) -> bool {
+            self.answers
+        }
+
+        fn offers_session_approval(&self, session_id: &str, request_id: &str) -> bool {
+            assert_eq!(session_id, "tab-ask", "the adapter's own session id");
+            !self.no_session.contains(&request_id)
+        }
+
+        fn respond_approval<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            request_id: &'a str,
+            decision: ApprovalDecision,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            let decision = match decision {
+                ApprovalDecision::AllowOnce => "allow_once",
+                ApprovalDecision::AllowSession => "allow_session",
+                ApprovalDecision::Deny { .. } => "deny",
+            };
+            let _ = self.log.send(format!("{request_id}:{decision}"));
+            Box::pin(async { Ok(()) })
+        }
+
+        fn hibernate<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+            let _ = self.log.send("hibernate".to_owned());
+            let id = self.id();
+            Box::pin(async move { Ok(ResumeHandle::new(id, "thr-ask")) })
+        }
+
+        fn stop<'a>(
+            &'a self,
+            _session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            let _ = self.log.send("stop".to_owned());
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn approval_backend(answers: bool) -> (AgentBackend, mpsc::UnboundedReceiver<String>) {
+        let (log, rx) = mpsc::unbounded_channel();
+        let codex = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut backend = AgentBackend::new(codex, None, None, None);
+        let (_events_tx, events_rx) = mpsc::channel(1);
+        backend.active = Some(ActiveAgent {
+            session_id: "tab-ask".to_owned(),
+            adapter: Arc::new(MockApprovalAdapter {
+                answers,
+                no_session: vec!["r-once"],
+                log,
+            }),
+            session: Arc::new(AsyncMutex::new(AgentSession::new(
+                "tab-ask",
+                codex,
+                AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex),
+                events_rx,
+            ))),
+            pid: None,
+            capabilities: AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        (backend, rx)
+    }
+
+    fn approval_requested(request_id: &str) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            request_id: request_id.to_owned(),
+            tool_name: Some("command".to_owned()),
+            summary: "touch outside\nin /repo\nneeds to write outside the workspace".to_owned(),
+            kind: crate::agent::ApprovalKind::CommandExecution,
+            payload: None,
+        }
+    }
+
+    fn answer(backend: &mut AgentBackend, frame: Value) {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut no_reply = None;
+        let outcome = backend
+            .dispatch_command(
+                &frame.to_string(),
+                "tab-ask",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox,
+                &mut no_reply,
+            )
+            .expect("an answer is accepted");
+        assert!(matches!(outcome, DispatchOutcome::Immediate(_)));
+    }
+
+    /// A CLI tab's held approval is the approval card every window shows, and its answer goes
+    /// back under the backend's own request id; when the decision cannot reach the backend (the
+    /// turn ended, the tab stops or sleeps) the card closes and the action is declined.
+    #[tokio::test]
+    async fn cli_tab_approvals_round_trip_through_the_approval_card() {
+        let (mut backend, mut log) = approval_backend(true);
+        assert_eq!(
+            backend.build_spec("tab-ask", "/repo").approval_mode,
+            ApprovalMode::Ask
+        );
+
+        let mut card = backend.translate_event(&approval_requested("101"), "thr-ask", 0);
+        let mut expected: Value =
+            serde_json::from_str(include_str!("tests/agent-approval-card.json")).unwrap();
+        // Card ids are unique per process start, so a stale answer never matches a new card.
+        let id = card[0]["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with("thr-ask:approval:"), "{id}");
+        let again = backend.translate_event(&approval_requested("101b"), "thr-ask", 0);
+        assert_ne!(again[0]["id"], card[0]["id"]);
+        expected["id"] = json!(id);
+        assert_eq!(card.remove(0), expected);
+
+        // A request whose backend offers no session approval gets no session option.
+        let once = backend.translate_event(&approval_requested("r-once"), "thr-ask", 0);
+        assert_eq!(once[0]["options"], json!(["Approve", "Deny"]));
+        answer(
+            &mut backend,
+            json!({"type": "extension_ui_response", "id": once[0]["id"], "value": "Approve command for this session"}),
+        );
+        assert_eq!(
+            log.recv().await.unwrap(),
+            "r-once:deny",
+            "an option it never showed is no approval"
+        );
+
+        // Each answer maps to its decision; the request keeps its id.
+        let answers = [
+            (json!({"value": "Deny"}), "deny"),
+            (json!({"value": "Approve"}), "allow_once"),
+            (
+                json!({"value": "Approve command for this session"}),
+                "allow_session",
+            ),
+            (json!({"cancelled": true, "timedOut": true}), "deny"),
+        ];
+        for (index, (reply, decision)) in answers.into_iter().enumerate() {
+            let request = format!("r{index}");
+            let frames = backend.translate_event(&approval_requested(&request), "thr-ask", 0);
+            let mut response = reply;
+            response["type"] = json!("extension_ui_response");
+            response["id"] = frames[0]["id"].clone();
+            answer(&mut backend, response.clone());
+            assert_eq!(log.recv().await.unwrap(), format!("{request}:{decision}"));
+            // A second answer to the same card reaches nothing.
+            answer(&mut backend, response);
+        }
+
+        // The turn ends while a card is open: it closes and the action is declined.
+        let open = backend.translate_event(&approval_requested("r-turn"), "thr-ask", 0);
+        let finished = backend.translate_event(
+            &AgentEvent::TurnFinished {
+                turn_id: None,
+                reason: TurnFinishReason::Interrupted,
+                resume_handle: None,
+            },
+            "thr-ask",
+            0,
+        );
+        let closed: Vec<&Value> = finished
+            .iter()
+            .filter(|f| f["method"] == "cancel")
+            .map(|f| &f["targetId"])
+            .collect();
+        // The first cards (requests 101, 101b) were never answered and close with it.
+        assert_eq!(closed.len(), 3);
+        assert!(closed.contains(&&open[0]["id"]));
+        assert_eq!(finished[3]["type"], "agent_end");
+        let mut declined = vec![
+            log.recv().await.unwrap(),
+            log.recv().await.unwrap(),
+            log.recv().await.unwrap(),
+        ];
+        declined.sort();
+        assert_eq!(declined, ["101:deny", "101b:deny", "r-turn:deny"]);
+
+        // The tab sleeps while a card is open: declined before the session hibernates.
+        let open = backend.translate_event(&approval_requested("r-sleep"), "thr-ask", 0);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let withdrawn = backend.hibernate(1, inbox, None);
+        assert_eq!(withdrawn[0]["targetId"], open[0]["id"]);
+        assert_eq!(log.recv().await.unwrap(), "r-sleep:deny");
+        assert_eq!(log.recv().await.unwrap(), "hibernate");
+
+        // The tab stops (closed, restarted, app quitting): declined before the session stops.
+        let open = backend.translate_event(&approval_requested("r-stop"), "thr-ask", 0);
+        let withdrawn = backend.stop();
+        assert_eq!(withdrawn[0]["targetId"], open[0]["id"]);
+        assert_eq!(log.recv().await.unwrap(), "r-stop:deny");
+        assert_eq!(log.recv().await.unwrap(), "stop");
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_decided_already_reports_its_approval_as_a_notice() {
+        let (mut backend, _log) = approval_backend(false);
+        let frames = backend.translate_event(&approval_requested("r1"), "thr-ask", 0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["type"], "notice");
+        assert_eq!(frames[0]["source"], "approval");
+    }
+
+    /// A tab that sleeps before its first message has nothing to resume (a Codex thread with no
+    /// turn has no rollout): it sleeps by stopping its session, and waking opens a new one.
+    #[tokio::test]
+    async fn a_session_without_a_turn_sleeps_by_stopping() {
+        struct Turnless(mpsc::UnboundedSender<&'static str>);
+        impl AgentAdapter for Turnless {
+            fn id(&self) -> BackendId {
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+            }
+            fn capabilities(&self) -> AgentCapabilities {
+                AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex)
+            }
+            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+                Box::pin(async {
+                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
+                })
+            }
+            fn start(&self, _spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+                unreachable!()
+            }
+            fn send_turn<'a>(
+                &'a self,
+                _s: &'a AgentSession,
+                _i: TurnInput,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn interrupt<'a>(
+                &'a self,
+                _s: &'a AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn hibernate<'a>(
+                &'a self,
+                _s: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<ResumeHandle, AgentError>> {
+                Box::pin(async {
+                    Err(AgentError::InvalidSpec {
+                        message: "Codex session has no observed thread_id to hibernate with"
+                            .to_owned(),
+                    })
+                })
+            }
+            fn stop<'a>(
+                &'a self,
+                _s: &'a mut AgentSession,
+            ) -> BoxFuture<'a, Result<(), AgentError>> {
+                let _ = self.0.send("stop");
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let (log, mut stopped) = mpsc::unbounded_channel();
+        let codex = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut backend = AgentBackend::new(codex, None, None, None);
+        let (_events_tx, events_rx) = mpsc::channel(1);
+        backend.active = Some(ActiveAgent {
+            session_id: "tab-new".to_owned(),
+            adapter: Arc::new(Turnless(log)),
+            session: Arc::new(AsyncMutex::new(AgentSession::new(
+                "tab-new",
+                codex,
+                AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex),
+                events_rx,
+            ))),
+            pid: None,
+            capabilities: AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex),
+            streaming: Arc::new(AtomicBool::new(false)),
+        });
+        let (inbox, mut rx) = mpsc::unbounded_channel();
+        let _ = backend.hibernate(1, inbox, None);
+        let super::super::lane::Msg::AgentHibernated { result, .. } = rx.recv().await.unwrap()
+        else {
+            panic!("expected AgentHibernated");
+        };
+        assert!(result.expect("sleeps").handle.is_none());
+        assert_eq!(stopped.recv().await, Some("stop"));
     }
 }
