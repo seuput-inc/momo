@@ -331,7 +331,27 @@ fn move_into(
     #[cfg(not(unix))]
     {
         let from = disk::lstat(source).map_err(|_| gone())?;
-        let _ = expect;
+        // The entry itself (a link never followed): its volume and index are its identity, which an undo names, so
+        // a file that took the moved one's name is never moved back in its place (the review of 1 Dec 2026, 12).
+        let id = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let entry = std::fs::OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(source)
+                .map_err(|_| gone())?;
+            let (volume, index, _) = crate::sys::file_identity(&entry)
+                .map_err(|error| fs_fault(NodeError::new(&error, "stat", Some(source))))?;
+            format!("{volume}:{index}")
+        };
+        if expect.is_some_and(|expect| expect != id) {
+            return Err(Fault::new(
+                "entry_changed",
+                "Another entry is at this place now",
+            ));
+        }
         let real_parent = disk::realpath(parent).map_err(fs_fault)?;
         if !within(real_root, &real_parent) {
             return Err(escapes());
@@ -350,9 +370,14 @@ fn move_into(
             ));
         }
         if real_dest == real_parent {
-            return Ok((source.to_owned(), None));
+            return Ok((source.to_owned(), Some(id)));
         }
         let target = join(dest, name);
+        // A hard link of the same file already at the name: MoveFileExW reports success and moves nothing, so it would
+        // read as moved. Any entry there is a taken name.
+        if disk::lstat(&target).is_ok() {
+            return Err(Fault::new("exists", "A file with that name already exists"));
+        }
         // MoveFileExW without MOVEFILE_REPLACE_EXISTING: an entry there is refused, never replaced.
         crate::sys::rename_no_replace(Path::new(source), Path::new(&target)).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -366,7 +391,7 @@ fn move_into(
                 ))
             }
         })?;
-        Ok((target, None))
+        Ok((target, Some(id)))
     }
 }
 
