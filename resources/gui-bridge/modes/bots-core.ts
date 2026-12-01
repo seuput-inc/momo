@@ -215,12 +215,16 @@ export function typedWords(text: string): string {
 export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 	let starter: BotChatFacts["lastTurn"];
 	let answered: BotChatFacts["lastTurn"];
+	// Whether the turn under way ran a tool that named MEMORY.md: the core takes a line out of MEMORY.md again only
+	// when the chat wrote the file for sure, never on an edit nothing says is the chat's.
+	let wrote = false;
 	for (const entry of branch) {
 		const type = field(entry, "type");
 		if (type === "custom_message" && field(entry, "customType") === MAIL_CUSTOM_TYPE) {
 			const details = field(entry, "details");
 			const from = field(details, "fromTitle") ?? field(details, "from");
 			starter = { owner: false, text: "", from: typeof from === "string" && from ? from : "a report" };
+			wrote = false;
 			continue;
 		}
 		if (type !== "message") continue;
@@ -231,9 +235,25 @@ export function lastTurn(branch: readonly unknown[]): BotChatFacts["lastTurn"] {
 			starter = ownerPrompt(said)
 				? { owner: true, text: typedWords(said).slice(0, TURN_TEXT_MAX) }
 				: { owner: false, text: "", from: AGENT_FROM.exec(said)?.[1] || "Momo" };
-		} else if (role === "assistant" && starter) answered = starter;
+			wrote = false;
+		} else if (role === "assistant" && starter) {
+			wrote ||= namesMemory(field(message, "content"));
+			answered = wrote ? { ...starter, wroteMemory: true } : starter;
+		}
 	}
 	return answered;
+}
+
+/** Whether an assistant message's content calls a tool with MEMORY.md in its arguments. */
+function namesMemory(content: unknown): boolean {
+	return (
+		Array.isArray(content) &&
+		content.some(
+			block =>
+				field(block, "type") === "toolCall" &&
+				JSON.stringify(field(block, "arguments") ?? "").includes("MEMORY.md"),
+		)
+	);
 }
 
 /** What the branch says for the core's first run (`BotChatFacts`); `kickoff` names the newest kickoff's mail id. */

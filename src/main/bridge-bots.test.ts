@@ -203,6 +203,27 @@ describe("what a bot chat tells the core's memory journal", () => {
 			text: "first",
 		});
 	});
+
+	it("says when the answered turn ran a tool that named MEMORY.md, and only that turn", () => {
+		const call = (name: string, path: string) => ({
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "c1", name, arguments: { path } }],
+			},
+		});
+		const wrote = [owner("note that tea is at 3"), call("edit", "/bots/ada/MEMORY.md"), said("Noted.")];
+		expect(lastTurn(wrote)).toEqual({ owner: true, text: "note that tea is at 3", wroteMemory: true });
+		// A tool on another file, or a write in an earlier turn, says nothing of this turn's MEMORY.md.
+		expect(lastTurn([owner("read it"), call("read", "/bots/ada/SOUL.md"), said("ok")])).toEqual({
+			owner: true,
+			text: "read it",
+		});
+		expect(lastTurn([...wrote, owner("what is the weather?"), said("Sunny.")])).toEqual({
+			owner: true,
+			text: "what is the weather?",
+		});
+	});
 });
 
 describe("a bot chat's own files", () => {

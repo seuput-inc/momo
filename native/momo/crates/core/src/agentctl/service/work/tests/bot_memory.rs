@@ -150,7 +150,7 @@ async fn a_tidied_line_an_older_chat_writes_back_is_kept_out_unless_the_owner_as
     );
     turns.lock().unwrap().insert(
         "old1".into(),
-        json!({ "owner": false, "text": "", "from": "Sender" }),
+        json!({ "owner": false, "text": "", "from": "Sender", "wroteMemory": true }),
     );
     show(&control, &folder, 2, [0, 1]);
     control.bots_tick().await;
@@ -187,7 +187,7 @@ async fn a_tidied_line_an_older_chat_writes_back_is_kept_out_unless_the_owner_as
     );
     turns.lock().unwrap().insert(
         "bot1".into(),
-        json!({ "owner": true, "text": "Remember again that staging is at old-host, we moved back." }),
+        json!({ "owner": true, "text": "Remember again that staging is at old-host, we moved back.", "wroteMemory": true }),
     );
     show(&control, &folder, 3, [1, 1]);
     control.bots_tick().await;
@@ -197,8 +197,49 @@ async fn a_tidied_line_an_older_chat_writes_back_is_kept_out_unless_the_owner_as
     assert!(restored["by"].get("source").is_none(), "{restored}");
 }
 
+/// Re-review B6: while a bot chat runs a turn that does not touch MEMORY.md, the owner restores a tidied line in an
+/// outside editor. Nothing says the chat wrote it, so the line stays and the change is recorded as it came.
 #[tokio::test]
-async fn several_chats_ending_together_get_no_owner_exception_and_a_deleted_file_is_a_change() {
+async fn an_owners_outside_edit_during_a_turn_that_did_not_write_memory_stays() {
+    let root = Scratch::new();
+    let turns = Turns::default();
+    let start = format!(
+        "{STAGING}\n- 2026-11-02 Deploys go out on Fridays\n- 2026-11-03 Tea at 3\n- 2026-11-04 The repo is o/r\n"
+    );
+    let (control, _bot, folder) = ada_with_memory(&root, &turns, &start).await;
+    assert!(
+        !tidy(&control, json!([{ "op": "archive", "line": STAGING }]))
+            .await
+            .is_error
+    );
+    assert!(!read(&folder, "MEMORY.md").contains("Staging"));
+    write(
+        &folder,
+        "MEMORY.md",
+        &format!("{}{STAGING}\n", read(&folder, "MEMORY.md")),
+    );
+    turns.lock().unwrap().insert(
+        "bot1".into(),
+        json!({ "owner": true, "text": "What is the weather like?" }),
+    );
+    show(&control, &folder, 2, [1, 0]);
+    control.bots_tick().await;
+    let memory = read(&folder, "MEMORY.md");
+    assert!(
+        memory.contains("Staging"),
+        "the owner's line stays: {memory}"
+    );
+    assert_eq!(
+        read(&folder, "memory/archive.md")
+            .matches("Staging is at old-host")
+            .count(),
+        1,
+        "not archived again"
+    );
+}
+
+#[tokio::test]
+async fn several_chats_ending_together_take_nothing_out_and_a_deleted_file_is_a_change() {
     let root = Scratch::new();
     let turns = Turns::default();
     let start = format!("{STAGING}\n- 2026-11-02 b\n- 2026-11-03 c\n- 2026-11-04 d\n");
@@ -208,15 +249,15 @@ async fn several_chats_ending_together_get_no_owner_exception_and_a_deleted_file
             .await
             .is_error
     );
-    // Both chats end in one pass; one has the owner's words asking for the line: they cover only that chat.
+    // Both chats end in one pass: which of them (or the owner, outside) put the line back is not known, so it stays.
     write(&folder, "MEMORY.md", &start);
     turns.lock().unwrap().insert(
         "bot1".into(),
-        json!({ "owner": true, "text": "Remember again that staging is at old-host" }),
+        json!({ "owner": true, "text": "Remember again that staging is at old-host", "wroteMemory": true }),
     );
     show(&control, &folder, 2, [1, 1]);
     control.bots_tick().await;
-    assert!(!read(&folder, "MEMORY.md").contains("Staging"));
+    assert!(read(&folder, "MEMORY.md").contains("Staging"));
     let rows = history(&control, &bot).await;
     let chat = rows
         .iter()
@@ -229,7 +270,7 @@ async fn several_chats_ending_together_get_no_owner_exception_and_a_deleted_file
     control.bots_tick().await;
     let last = history(&control, &bot).await.pop().unwrap();
     assert_eq!(last["by"]["kind"], "outside");
-    assert_eq!(last["removed"].as_array().unwrap().len(), 3);
+    assert_eq!(last["removed"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -477,6 +518,10 @@ async fn a_guard_that_could_not_write_tries_again_on_the_next_pass() {
     std::fs::remove_file(Path::new(&folder).join("memory/archive.md")).unwrap();
     std::fs::create_dir(Path::new(&folder).join("memory/archive.md")).unwrap();
     write(&folder, "MEMORY.md", &start);
+    turns.lock().unwrap().insert(
+        "old1".into(),
+        json!({ "owner": false, "text": "", "from": "Sender", "wroteMemory": true }),
+    );
     show(&control, &folder, 2, [0, 1]);
     control.bots_tick().await;
     assert!(

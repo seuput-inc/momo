@@ -101,15 +101,31 @@ pub(crate) struct Fact<'a> {
 
 /// The facts of MEMORY.md by place.
 pub(crate) fn facts(text: &str) -> Vec<Fact<'_>> {
-    let mut fenced = false;
+    // The open fence: its character and length (CommonMark: it closes on a line of the same character, at least as
+    // long, with nothing after it; a shorter or other fence inside is part of the block).
+    let mut open: Option<(char, usize)> = None;
     let mut out = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let plain = raw.trim();
-        if plain.starts_with("```") || plain.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
+        if let Some(mark) = ['`', '~'].into_iter().find(|mark| plain.starts_with(*mark)) {
+            let run = plain.chars().take_while(|c| *c == mark).count();
+            if run >= 3 {
+                match open {
+                    None => {
+                        open = Some((mark, run));
+                        continue;
+                    }
+                    Some((at, len))
+                        if at == mark && run >= len && plain[run..].trim().is_empty() =>
+                    {
+                        open = None;
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+            }
         }
-        if fenced || plain.is_empty() || not_a_fact(plain) {
+        if open.is_some() || plain.is_empty() || not_a_fact(plain) {
             continue;
         }
         let (date, text) = fact_parts(raw);
@@ -287,6 +303,36 @@ fn plain(line: &str) -> String {
     }
 }
 
+/// Words of a request to keep or restore something in memory. Words the owner pasted (a line of an old chat, unquoted)
+/// look like typed words, so the line's own words alone never count as asking for it.
+const MEMORY_ASKS: &[&str] = &[
+    "remember",
+    "restore",
+    "keep",
+    "put back",
+    "put it back",
+    "add back",
+    "add it back",
+    "bring back",
+    "re-add",
+    "undo",
+    "memory",
+    "기억",
+    "복원",
+    "되돌",
+    "다시 넣",
+    "다시 추가",
+    "남겨",
+    "유지",
+    "메모리",
+    "살려",
+];
+
+fn asks_for_memory(owner_words: &str) -> bool {
+    let words = owner_words.to_lowercase();
+    MEMORY_ASKS.iter().any(|ask| words.contains(ask))
+}
+
 /// The lines of `added` a tidy-up moved out (`moved`), by their words or near enough, that `owner_words` does not ask
 /// for (Orca's `linesToKeepOut`).
 pub(crate) fn keep_out(added: &[String], moved: &[String], owner_words: &str) -> Vec<String> {
@@ -306,7 +352,8 @@ pub(crate) fn keep_out(added: &[String], moved: &[String], owner_words: &str) ->
                 || moved_words
                     .iter()
                     .any(|old| similarity(old, &mine) >= SAME_LINE))
-                && coverage(&fact_text(line), owner_words) < OWNER_ASKED
+                && !(asks_for_memory(owner_words)
+                    && coverage(&fact_text(line), owner_words) >= OWNER_ASKED)
         })
         .cloned()
         .collect()
@@ -673,16 +720,37 @@ pub(crate) fn plan_tidy(
     ))
 }
 
+/// `line` without the mark the code adds when it files one (` · archived <date>`, ` · kept out <date>`,
+/// ` · merged into “…” <date>`); any other ` · ` is the line's own words.
+fn unmarked(line: &str) -> &str {
+    let line = line.trim_end();
+    if let Some((head, mark)) = line.rsplit_once(" · ") {
+        let dated = mark.len() >= 10
+            && mark.is_char_boundary(mark.len() - 10)
+            && is_date(&mark[mark.len() - 10..]);
+        let ours = mark.starts_with("archived ")
+            || mark.starts_with("kept out ")
+            || mark.starts_with("merged into “");
+        if dated && ours {
+            return head.trim_end();
+        }
+    }
+    line
+}
+
+fn is_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(at, byte)| match at {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
 /// `text` with `lines` added at its end, each only when the file does not hold it yet (Orca's `tidyUpFileText`: a line
 /// already filed, with or without its mark, is not filed again); None when nothing is new.
 fn appended(text: Option<&str>, title: &str, lines: &[String]) -> Option<String> {
-    let unmarked = |line: &str| {
-        line.split(" · ")
-            .next()
-            .unwrap_or(line)
-            .trim_end()
-            .to_owned()
-    };
+    let unmarked = |line: &str| unmarked(line).to_owned();
     let mut seen: BTreeSet<String> = text.unwrap_or("").lines().map(unmarked).collect();
     let fresh: Vec<&String> = lines
         .iter()
@@ -736,6 +804,8 @@ struct LastTurn {
     owner: bool,
     text: String,
     from: Option<String>,
+    /// The turn ran a tool that named MEMORY.md (the bridge's `wroteMemory`).
+    wrote_memory: bool,
 }
 
 impl LastTurn {
@@ -755,6 +825,7 @@ impl LastTurn {
                 .and_then(Value::as_str)
                 .filter(|from| !from.trim().is_empty())
                 .map(str::to_owned),
+            wrote_memory: turn.get("wroteMemory").and_then(Value::as_bool) == Some(true),
         })
     }
 }
@@ -948,9 +1019,14 @@ impl AgentControl {
                 continue;
             }
             // One chat's turn ended: its words. Several: none is the owner's own word for all of it.
+            // The guard below takes lines out again only when the change is the chat's for sure: one chat's turn
+            // ended and it wrote MEMORY.md. Otherwise (an outside editor, several chats, a backend that cannot say)
+            // whose change it is is not known, and nothing is taken out.
+            let mut wrote = false;
             let (by, owner_words) = match ended.as_slice() {
                 [tab] => {
                     let turn = self.last_turn(bot, tab, &state.tabs).await;
+                    wrote = turn.as_ref().is_some_and(|turn| turn.wrote_memory);
                     let source = turn.as_ref().and_then(|turn| {
                         (!turn.owner).then(|| {
                             turn.from
@@ -988,7 +1064,7 @@ impl AgentControl {
                     String::new(),
                 ),
             };
-            let guarded = by.kind == "chat";
+            let guarded = by.kind == "chat" && wrote;
             let change = memory_change(&known, &now_text, by);
             let at = self.now();
             let kept = if guarded {
@@ -1180,6 +1256,71 @@ mod tests {
         ] {
             assert!(!protected_line(line), "{line}");
         }
+    }
+
+    /// Re-review B3: two facts of one day whose words differ only after a middle dot are two lines, both filed.
+    #[test]
+    fn lines_that_differ_after_a_middle_dot_are_both_filed() {
+        let lines = [
+            "- 2026-11-01 Deploy · Mac".to_owned(),
+            "- 2026-11-01 Deploy · Windows".to_owned(),
+        ];
+        let filed = appended(None, "Builds", &lines).unwrap();
+        assert!(
+            filed.contains("Deploy · Mac") && filed.contains("Deploy · Windows"),
+            "{filed}"
+        );
+        // Only the marks the code adds are read past.
+        assert!(
+            appended(
+                Some(&filed),
+                "Builds",
+                &["- 2026-11-01 Deploy · Mac · archived 2026-12-01".into()]
+            )
+            .is_none()
+        );
+        assert!(
+            appended(
+                Some(&filed),
+                "Builds",
+                &["- 2026-11-01 Deploy · Linux".into()]
+            )
+            .is_some()
+        );
+    }
+
+    /// Re-review B8: a fence closes only on a fence of its own character at least as long; a shorter one inside is
+    /// part of the example, and the lines after it are still in the example.
+    #[test]
+    fn a_longer_fence_holds_a_shorter_one_and_its_lines_are_not_facts() {
+        let text = "- 2026-11-01 kept\n````md\n```sh\nrun it\n```\n- 2026-11-03 example line\n````\n~~~\n```\n- 2026-11-04 in tildes\n~~~\n- 2026-11-05 after\n";
+        let all: Vec<&str> = facts(text).iter().map(|fact| fact.raw).collect();
+        assert_eq!(all, ["- 2026-11-01 kept", "- 2026-11-05 after"]);
+    }
+
+    /// Re-review B7: words the owner pasted look like typed words; the line comes back only when the owner's words
+    /// also ask to keep or restore it.
+    #[test]
+    fn the_owners_words_bring_a_line_back_only_when_they_ask_for_it() {
+        let moved = vec!["- 2026-11-01 staging endpoint retired".to_owned()];
+        let added = moved.clone();
+        assert_eq!(
+            keep_out(
+                &added,
+                &moved,
+                "staging endpoint retired\nwhat does this mean?"
+            ),
+            added
+        );
+        assert!(keep_out(&added, &moved, "please put back: staging endpoint retired").is_empty());
+        assert!(
+            keep_out(
+                &added,
+                &moved,
+                "staging endpoint retired 이거 다시 기억해 줘"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
