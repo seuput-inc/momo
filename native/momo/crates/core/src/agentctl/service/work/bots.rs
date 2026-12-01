@@ -34,7 +34,9 @@ use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
 use crate::agentctl::journal::write_text;
-use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+use crate::agentctl::rules::mail::{
+    Mail, MailDelivery, MailKind, delivery_for, mail_details, mail_text,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum BotView {
@@ -756,10 +758,19 @@ impl AgentControl {
     }
 
     /// Hands `mail` to the chat `session_path` on this computer. `wake`: like a routine's wake-up, the session is
-    /// reached first (an asleep tab started, one no tab holds opened in the background) and the mail starts a turn;
-    /// otherwise it goes to the tab that holds the session, or is kept until one does.
+    /// reached first (an asleep tab started, one no tab holds opened in the background) and the mail starts a turn,
+    /// whatever its kind (`triggerTurn`, as an aside: an idle chat starts its turn, a running one reads it at its next
+    /// step; a plain note would only be shown on an idle chat, re-review W2-1); otherwise it goes by its kind to the tab
+    /// that holds the session, or is kept until one does.
     pub(crate) async fn mail_session(&self, session_path: &str, mut mail: Mail, wake: bool) {
-        let delivery = delivery_for(mail.kind);
+        let delivery = if wake {
+            MailDelivery {
+                trigger_turn: true,
+                aside: true,
+            }
+        } else {
+            delivery_for(mail.kind)
+        };
         let holder = |state: &super::super::host::HostState| {
             state
                 .tabs

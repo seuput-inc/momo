@@ -137,6 +137,25 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
         delivered(&mails, &format!("item-ready-{deploy}-{review}")),
         1
     );
+    // Re-review W2-1: the bot's chat is idle (`get_state` says not streaming), and the notice starts a turn there. The
+    // receiving bridge (`agent_control.mail`, pinned by bridge-agent-mail.test.ts) starts one on an idle session only
+    // for a report with `triggerTurn` or delivered as an aside; a plain note is shown and starts nothing, so the
+    // successor would wait for the owner's next message.
+    let handed: Vec<Value> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, args)| {
+            method == "mail" && args["details"]["id"] == format!("item-ready-{deploy}-{review}")
+        })
+        .map(|(_, args)| args.clone())
+        .collect();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(handed[0]["tabId"], "bot1");
+    let idle_turn =
+        |delivery: &Value| delivery["triggerTurn"] == true || delivery["deliverAs"] == "aside";
+    assert!(idle_turn(&handed[0]["delivery"]), "{handed:?}");
+    assert_eq!(handed[0]["delivery"]["triggerTurn"], true);
     let (a_args, a_call) = open(&deploy, "start-a");
     let (b_args, b_call) = open(&deploy, "start-b");
     let (a, b) = tokio::join!(
