@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.4.0] - 2026-12-02
+
+이번 업데이트는 노트북 셀 실행, GitLab·Gitea·Bitbucket·Azure DevOps PR 읽기와 서브모듈 변경 펼치기, 제한 없는 데스크톱 분할 레이아웃, 봇별 MCP 범위와 GitHub Actions 실행 대기 같은 에이전트 하네스 개선을 담습니다.
+
+### 추가
+
+- **노트북 셀 실행**: 파일 편집기에서 노트북 셀을 고치고, 셀 하나(Shift+Enter)나 모두를 실행하고, 중단하거나 커널을 다시 시작할 수 있습니다. 커널은 노트북 폴더의 Python으로 돌고 탭을 닫으면 함께 끝납니다. 출력은 Jupyter 형식 그대로 저장되며, 저장 한도를 넘는 출력은 그 실행의 끝부분만 잘라 냅니다. HTML 출력은 외부 리소스를 불러오지 않는 격리된 틀에서만 보입니다.
+- **다른 Git 호스트의 PR 읽기**: PR 센터가 GitLab, Gitea·Forgejo, Bitbucket Cloud, Azure DevOps 저장소의 PR 목록·상세·파일 diff를 GitHub과 같은 화면으로 보여 줍니다. 토큰은 정확히 그 호스트와 포트에만 보냅니다. 만들기·병합·리뷰처럼 GitHub 전용인 동작은 다른 호스트에서 안내와 함께 막습니다.
+- **서브모듈 변경 펼치기**: 변경 목록이 서브모듈의 포인터 이동, 내부 수정, 초기화되지 않은 상태를 구분해 보여 주고, 서브모듈 행을 펼치면 그 안의 변경 파일과 diff를 볼 수 있습니다.
+- **데스크톱 작업공간 레이아웃**: 세션 분할의 4개 제한이 없어지고 원하는 만큼 가로·세로로 나눌 수 있습니다. 파일·터미널·미리보기도 채팅 옆 칸으로 배치하고, 칸 헤더를 끌어 옮기거나 메뉴로 닫을 수 있습니다. 칸을 옮기거나 접어도 터미널은 계속 돌고 편집 초안은 남습니다.
+- **봇별 MCP 서버 범위**: 봇 설정 › 접근에서 봇마다 쓸 수 있는 MCP 서버를 고르고, 철회하면 그 봇의 호출을 바로 거절합니다. 새 봇 채팅도 첫 메시지 전부터 이 범위를 따릅니다.
+- **GitHub Actions 실행 대기**: 설정 › 일정에서 "GitHub Actions 실행이 끝날 때" 시작하는 일정을 만들 수 있습니다. 대기는 한 번만 시작하고, 이벤트가 왔는지 마감이 지났는지를 영수증으로 남깁니다.
+- **다른 컴퓨터 작업자의 결과물**: 페어링된 다른 컴퓨터에서 일한 작업자의 결과물을 item 화면에서 가져와 SHA-256과 출처를 확인하고, 미리 보고, 공유하거나 회수할 수 있습니다. 회수한 결과물은 바로 읽을 수 없습니다.
+
+### 수정
+
+- **봇 채팅 계정**: 봇 채팅이 자기 백엔드의 기본 계정을 받아, 계정이 있는데도 보내기 버튼이 꺼져 있던 문제를 고쳤습니다.
+- **봇 아이템 답 재전송**: 답장을 잃어 같은 요청 ID로 다시 보낸 아이템 답이 중복으로 거절되지 않고, 빈 요청 ID로 하루 요청 한도를 피해 갈 수 없습니다.
+- **일정 대기 마감**: 테스트 실행 중에 온 대기 마감을 건너뛰지 않고, 앱을 막 연 직후의 마감도 확인을 다시 시도합니다. Slack 이벤트는 재시작을 넘어서도 한 번만 처리합니다.
+- **스킬팩 되돌리기**: 스킬팩 업데이트가 중간에 실패하면 쓴 파일을 모두 원래대로 돌리고, 링크를 따라 저장소 밖 파일을 건드리지 않습니다.
+- **첫 화면**: 앱을 열 때 입력창이 첫 프레임에서 몇 픽셀 밀려 보이던 문제를 고쳤습니다.
+
+<!-- en -->
+
+This update brings notebook cell execution, pull requests from GitLab, Gitea, Bitbucket and Azure DevOps with expandable submodule changes, an unlimited desktop split layout, and agent harness improvements such as per-bot MCP scopes and GitHub Actions run waits.
+
+### Added
+
+- **Notebook cell execution**: edit notebook cells in the file editor, run one cell (Shift+Enter) or all of them, interrupt, or restart the kernel. The kernel runs on the notebook folder's Python and ends with its tab. Outputs are saved in Jupyter format, and output past the save limit trims only the end of that run. HTML output is shown only in an isolated frame that loads nothing from outside.
+- **Pull requests from other Git hosts**: the PR Center shows the list, details and file diffs of pull requests from GitLab, Gitea and Forgejo, Bitbucket Cloud and Azure DevOps in the same view as GitHub. Tokens are sent only to their exact host and port. GitHub-only actions such as create, merge and review are blocked with a notice on other hosts.
+- **Expandable submodule changes**: the changes list tells a submodule's pointer move, inner edits and uninitialized state apart, and expanding a submodule row shows the changed files inside with their diffs.
+- **Desktop workspace layout**: the four-pane limit on session splits is gone, so you can split across and down as far as you like. Files, terminals and previews can sit in panes beside a chat, and a pane can be moved by its header or closed from its menu. Moving or collapsing a pane keeps its terminal running and its edit drafts.
+- **Per-bot MCP server scope**: in a bot's settings › Access, choose which MCP servers each bot may use; revoking one refuses that bot's calls at once. A new bot chat follows its scope from before its first message.
+- **GitHub Actions run waits**: Settings › Schedules can start a schedule "when a GitHub Actions run finishes". A wait fires once and leaves a receipt saying whether the event arrived or the deadline passed.
+- **Results from workers on other computers**: from the item view, bring in what a worker on a paired computer produced, check its SHA-256 and origin, preview it, share it or recall it. A recalled result can no longer be read.
+
+### Fixed
+
+- **Bot chat accounts**: a bot chat now gets its backend's default account, so Send is no longer disabled while an account exists.
+- **Resent bot item replies**: an item reply resent with the same request ID after a lost answer is no longer refused as a duplicate, and an empty request ID can no longer get around the daily request limit.
+- **Schedule wait deadlines**: a wait deadline that arrives during a test run is no longer skipped, and a deadline right after the app opens is checked again. Slack events are handled once even across restarts.
+- **Skill pack rollback**: a skill pack update that fails partway restores every file it wrote and never follows a link to touch files outside the repository.
+- **First frame**: the composer no longer shifts a few pixels on the first frame when the app opens.
+
 ## [0.3.0] - 2026-12-02
 
 이번 업데이트는 파일 트리의 다중 선택·이동과 충돌에도 안전한 자동 저장, 저장공간·리소스 관리, 봇 하네스 개선, 터미널 설정·키맵, 집중 모드 알림과 시각 효과 줄이기를 담습니다.
