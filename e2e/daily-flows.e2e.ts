@@ -1278,12 +1278,12 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 		await test.step("the composer model picker changes the model: chip and get_state follow", async () => {
 			await page.locator("[data-model-chip]").click();
 			const dialog = page.getByRole("dialog");
-			await dialog.locator('[data-tab-id="anthropic"]').click();
+			// #58's Coordinator picker: one group per account, the OMP account's omp models in it.
 			await dialog.getByRole("option", { name: /Sonnet 4\.5/ }).click();
 			await expect(dialog).toBeHidden();
-			// Beside the provider's mark the chip drops the brand word the mark draws (`chipModelName`).
-			await expect(page.locator("[data-model-chip] .omp-composer-model-label")).toHaveText("Sonnet 4.5");
-			await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(/Claude Sonnet 4\.5/);
+			// An OMP account's chip carries Momo's own mark, so the name stays whole; its name adds the account.
+			await expect(page.locator("[data-model-chip] .omp-composer-model-label")).toHaveText("Claude Sonnet 4.5");
+			await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(/Claude Sonnet 4\.5 · OMP/);
 			await expect.poll(() => flowFModelId(page, tabId)).toBe("claude-sonnet-4-5");
 		});
 

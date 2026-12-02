@@ -110,8 +110,9 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.locator("[data-model-chip] .omp-composer-effort")).toHaveText(
 					`· ${text.autoHigh.split(" · ")[0]}`,
 				);
+				// The name says the account too (#58): the test profile's OMP account.
 				await expect(page.locator("[data-model-chip]")).toHaveAccessibleName(
-					new RegExp(`Local fixture · ${text.autoHigh}`),
+					new RegExp(`Local fixture · OMP · ${text.autoHigh}`),
 				);
 
 				// CJK: the bold survives glued Korean; the bare URL stops before it.

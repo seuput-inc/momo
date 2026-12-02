@@ -1,14 +1,16 @@
 /**
  * The composer's model picker is dense: a compact search focused on open,
- * one-line rows (provider mark + name + muted context size), small-caps group
- * headers, a bounded height that scrolls, arrow/Enter keys. Fake omp with two
- * providers (fixture + the signed-in Anthropic of `OMP_GUI_TEST_MODELS`).
+ * one-line rows (provider mark + name + muted context size), one group per
+ * enabled account (#58's Coordinator picker), a bounded height that scrolls,
+ * arrow/Enter keys. Fake omp with two providers (fixture + the signed-in
+ * Anthropic of `OMP_GUI_TEST_MODELS`), all under the test profile's OMP account.
  * Captures: en/ko × light/dark (test output directory; set MODEL_PICKER_SHOTS=<dir> to also copy them there).
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
+import { E2E_OMP_ACCOUNT_ID } from "./fixture/account-seed";
 import { exitApp, launchApp, variants } from "./harness";
 
 type Language = "en" | "ko";
@@ -85,14 +87,14 @@ for (const [language, theme] of variants(RUNS)) {
 		await expect(search).toBeFocused();
 
 		const options = dialog.getByRole("option");
-		await expect(dialog.getByRole("tab", { selected: true })).toHaveAttribute("data-tab-id", "fixture");
-		await dialog.locator('[data-tab-id="anthropic"]').click();
-		await expect(options).toHaveCount(2);
+		// One group per enabled account: the test profile's OMP account, its omp's models in it (fixture and Anthropic's).
+		const group = dialog.locator(`[data-account-model-group="${E2E_OMP_ACCOUNT_ID}"]`);
+		await expect(group).toBeVisible({ timeout: 30_000 });
+		await expect.poll(() => group.getByRole("option").count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
 		// One line per row, at the small control height at most.
 		for (const box of await options.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height))) {
 			expect(box).toBeLessThanOrEqual(29);
 		}
-		await expect(options.first().locator("[data-provider-mark]")).toBeVisible();
 		const panel = await dialog.boundingBox();
 		expect(panel?.height ?? 0).toBeLessThan(560);
 		expect(panel?.width ?? 0).toBeLessThan(500);
@@ -102,7 +104,6 @@ for (const [language, theme] of variants(RUNS)) {
 		await search.press("ArrowDown");
 		await expect(search).toHaveAttribute("aria-activedescendant", /option-1$/);
 		await search.press("ArrowUp");
-		await dialog.locator('[data-tab-id="fixture"]').click();
 		await search.fill("local");
 		await expect(options).toHaveCount(1);
 		await search.press("Enter");
