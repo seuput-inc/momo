@@ -33,9 +33,16 @@ export interface AccountTargetProps {
 
 export function useAccountTarget(device?: string) {
 	return useMemo(() => {
-		if (device === undefined) return { accountsStore: useAccountsStore, orchestrationStore: useOrchestrationStore };
+		if (device === undefined)
+			return {
+				accountsStore: useAccountsStore,
+				orchestrationStore: useOrchestrationStore,
+				api: window.omp.accounts,
+			};
 		const target = window.omp.accountTarget?.(device);
 		return {
+			api: target?.accounts,
+			usageOverview: target?.usageOverview,
 			accountsStore: createAccountsStore(() => target?.accounts),
 			orchestrationStore: createOrchestrationStore(() => target?.orchestration),
 		};

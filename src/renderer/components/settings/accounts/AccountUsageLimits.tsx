@@ -1,11 +1,9 @@
-import type { UsageWindowInfo } from "../../../../shared/usage-overview";
+import type { RegisteredAccount } from "../../../../shared/accounts";
+import type { UsageEntry, UsageWindowInfo } from "../../../../shared/usage-overview";
 import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
-import { useAccountsStore } from "../../../stores/accounts";
-import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useTabsStore } from "../../../stores/tabs";
-import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Badge } from "../../common";
 import { entryStateText, WindowGauge } from "../../usage/UsagePanel";
 import { resetText, windowLabel } from "../../usage/usage-display";
@@ -31,12 +29,21 @@ function LimitBadge({ scope, window }: { scope: string; window: UsageWindowInfo 
 	);
 }
 
-export function AccountUsageLimits({ accountId }: { accountId: string }) {
-	const entries = useUsageOverviewStore(state => state.overview?.entries);
+export interface AccountUsageScope {
+	entries?: UsageEntry[];
+	accounts: RegisteredAccount[];
+	device?: string;
+	rotate: boolean;
+}
+export function AccountUsageLimits({
+	accountId,
+	scope: { entries, accounts, device, rotate },
+}: {
+	accountId: string;
+	scope: AccountUsageScope;
+}) {
 	const t = useT();
-	const accounts = useAccountsStore(s => s.accounts);
-	const active = useTabsStore(s => s.tabs.find(tab => tab.id === s.activeTabId && !tab.device));
-	const rotate = useOrchestrationStore(s => s.config.rotateOnUsageLimit);
+	const active = useTabsStore(s => s.tabs.find(tab => tab.id === s.activeTabId && tab.device === device));
 	const now = useNowTick(Boolean(entries?.some(e => e.accountId === accountId && e.cooldownUntilMs)));
 	return entries
 		?.filter(entry => entry.accountId === accountId)

@@ -16,13 +16,16 @@ import {
 	hasMultipleAccountsForBackend,
 	type RegisteredAccount,
 } from "../../../../shared/accounts";
+import type { UsageEntry } from "../../../../shared/usage-overview";
 import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
 import { useT } from "../../../lib/i18n";
+import { pollWhileVisible } from "../../../lib/visible-poll";
 import * as accountOps from "../../../stores/account-ops";
 import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
 import { registerOrchestrationOps } from "../../../stores/orchestration";
 import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { toast, toastError } from "../../../stores/toast";
+import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
 import { AccountTargetNotice, type AccountTargetProps, useAccountTarget } from "../accounts/account-target";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
@@ -41,9 +44,40 @@ const KIND_TITLE_KEY = {
 } as const;
 
 export function AccountsSection({ sub, device, deviceName }: AccountTargetProps) {
-	const { accountsStore: useAccountsStore, orchestrationStore: useOrchestrationStore } = useAccountTarget(device);
+	const {
+		accountsStore: useAccountsStore,
+		orchestrationStore: useOrchestrationStore,
+		api: targetApi,
+		usageOverview,
+	} = useAccountTarget(device);
 	const t = useT();
 	const accountsApiAvailable = hasAccountsApi();
+	const localEntries = useUsageOverviewStore(state => state.overview?.entries);
+	const [remote, setRemote] = useState<{ device: string; entries: UsageEntry[] }>();
+	useEffect(() => {
+		if (!device || !usageOverview) return;
+		let live = true,
+			pending = false;
+		async function read() {
+			if (pending) return;
+			pending = true;
+			try {
+				const result = await usageOverview!();
+				if (live) setRemote({ device: device!, entries: result.entries });
+			} catch {
+				if (live) setRemote(undefined);
+			} finally {
+				pending = false;
+			}
+		}
+		void read();
+		const stop = pollWhileVisible(() => void read(), 60_000);
+		return () => {
+			live = false;
+			stop();
+		};
+	}, [device, usageOverview]);
+	const entries = device ? (remote?.device === device ? remote.entries : undefined) : localEntries;
 	const accounts = useAccountsStore(state => state.accounts);
 	const loaded = useAccountsStore(state => state.loaded);
 	const loading = useAccountsStore(state => state.loading);
@@ -153,17 +187,14 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 				<SettingsSection
 					actions={
 						<>
-							{accounts.some(a => a.enabled) && (
+							{targetApi && accounts.some(a => a.enabled) && (
 								<IconButton
 									icon={<RefreshCw />}
 									label={t("modelPicker.refresh")}
 									loading={refreshing}
 									onClick={() => {
 										setRefreshing(true);
-										void refreshAccountModels(
-											useAccountsStore.getState(),
-											device ? window.omp.accountTarget(device).accounts : window.omp.accounts,
-										)
+										void refreshAccountModels(useAccountsStore.getState(), targetApi)
 											.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
 											.finally(() => setRefreshing(false));
 									}}
@@ -247,7 +278,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 										{group.accounts.map(account => (
 											<AccountCard
 												account={account}
-												localUsage={!device}
+												usage={{ entries, accounts, device, rotate: config.rotateOnUsageLimit === true }}
 												busy={busyId === account.id}
 												disambiguate={hasMultipleAccountsForBackend(accounts, account.backend)}
 												key={account.id}

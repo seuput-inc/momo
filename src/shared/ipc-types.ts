@@ -3699,7 +3699,9 @@ export interface OmpApi {
 		healthCheck(backend: BackendId): Promise<HealthCheckResponse>;
 	};
 	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
-	accountTarget?(device: string): Pick<OmpApi, "accounts" | "orchestration">;
+	accountTarget?(
+		device: string,
+	): Pick<OmpApi, "accounts" | "orchestration"> & { usageOverview(): Promise<UsageOverview> };
 	accounts: {
 		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
 		probeHost(): Promise<AccountsProbeHostResponse>;

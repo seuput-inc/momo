@@ -328,18 +328,24 @@ describe("AccountsSection", () => {
 		expect(container?.textContent).toContain("Gemini API");
 		const limits = container?.querySelectorAll("[data-account-usage-limit]");
 		expect(limits?.length).toBe(1);
-		expect(container?.textContent).toContain("Active in this tab");
-		expect(container?.textContent).toContain("Limited until");
-		const toggle = container?.querySelector<HTMLButtonElement>('[aria-label^="Switch to the account"]');
+		expect(container?.textContent).toContain(lang === "ko" ? "현재 탭에서 사용 중" : "Active in this tab");
+		expect(container?.textContent).toContain(lang === "ko" ? "한도 제한" : "Limited until");
+		const toggle = container?.querySelector<HTMLButtonElement>(
+			lang === "ko" ? '[aria-label^="사용 한도에"]' : '[aria-label^="Switch to the account"]',
+		);
 		await act(async () => toggle?.click());
 		expect(updateRotation).toHaveBeenCalledWith(
 			expect.objectContaining({ config: expect.objectContaining({ rotateOnUsageLimit: true }) }),
 		);
-		expect(container?.textContent).toContain("Next account: Claude Work");
-		expect(container?.textContent).toContain("Switch to the account with the most available quota");
+		expect(container?.textContent).toContain(lang === "ko" ? "다음 계정: Claude Work" : "Next account: Claude Work");
+		expect(container?.textContent).toContain(
+			lang === "ko"
+				? "사용 한도에 도달하면 잔여 한도가 가장 많은 계정으로 전환"
+				: "Switch to the account with the most available quota",
+		);
 		expect(limits?.[0]?.closest("[data-account-card]")?.getAttribute("data-account-card")).toBe("acct_1");
-		expect(limits?.[0]?.textContent).toContain("Fable limit reached");
-		expect(limits?.[0]?.textContent).toContain("resets in");
+		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "한도 도달" : "Fable limit reached");
+		expect(limits?.[0]?.textContent).toContain(lang === "ko" ? "후 초기화" : "resets in");
 	});
 
 	it("handles pending CLI sign-in with authUrl and Cancel calling accounts:add-cli-cancel", async () => {

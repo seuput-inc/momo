@@ -88,6 +88,7 @@ describe("paired account settings", () => {
 			expect(added.ok).toBe(true);
 			const id = added.account!.id;
 			expect((await api.accounts.list()).accounts.map(a => a.id)).toEqual([id]);
+			expect((await api.usageOverview()).accountCount).toBe(1);
 			const localList = await local.call<{ value: { accounts: unknown[] } }>("ipc.call", {
 				caller: { key: "w1" },
 				channel: "accounts:list",

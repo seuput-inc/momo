@@ -339,15 +339,18 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		return subscribe<IpcActiveTabEnvelope<T>>(channel, envelope => callback(envelope.payload, envelope.tabId));
 	}
 
-	function accountTarget(device?: string): Pick<OmpApi, "accounts" | "orchestration"> {
+	function accountTarget(device?: string): ReturnType<NonNullable<OmpApi["accountTarget"]>> {
 		const invoke = (channel: string, ...args: unknown[]) =>
 			device === undefined
 				? transport.invoke(channel, ...args)
 				: transport.invoke(REMOTE_ACCOUNTS, { device, channel, args });
 		return {
+			usageOverview: () => invoke(USAGE_OVERVIEW, {}) as Promise<UsageOverview>,
 			accounts: {
 				list: (revalidateModels?: boolean) =>
-					invoke(ACCOUNTS_LIST, revalidateModels ?? false) as Promise<AccountsListResponse>,
+					(revalidateModels
+						? invoke(ACCOUNTS_LIST, true)
+						: invoke(ACCOUNTS_LIST)) as Promise<AccountsListResponse>,
 				probeHost: () => invoke(ACCOUNTS_PROBE_HOST) as Promise<AccountsProbeHostResponse>,
 				addCliStart: (request: AccountsAddCliStartRequest) =>
 					invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,

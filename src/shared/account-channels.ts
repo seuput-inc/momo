@@ -9,6 +9,8 @@
 
 import type { IpcAgentBackendId } from "./ipc-types";
 
+import { USAGE_OVERVIEW } from "./usage-overview";
+
 export const ACCOUNTS_LIST = "accounts:list";
 export const ACCOUNTS_PROBE_HOST = "accounts:probe-host";
 export const ACCOUNTS_ADD_CLI_START = "accounts:add-cli-start";
@@ -52,7 +54,8 @@ export function pairedAccountRequest(raw: unknown): { channel: string; args: unk
 		typeof raw !== "object" ||
 		!("channel" in raw) ||
 		!("args" in raw) ||
-		!ACCOUNT_IPC_CHANNELS.some(c => c !== TABS_SET_SELECTION && c === raw.channel) ||
+		(raw.channel !== USAGE_OVERVIEW &&
+			!ACCOUNT_IPC_CHANNELS.some(c => c !== TABS_SET_SELECTION && c === raw.channel)) ||
 		typeof raw.channel !== "string" ||
 		!Array.isArray(raw.args) ||
 		raw.args.length > 1 ||

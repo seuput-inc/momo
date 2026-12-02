@@ -11,13 +11,13 @@ import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Button, ConfirmDialog, IconButton, Input, Modal, Switch } from "../../common";
-import { AccountUsageLimits } from "./AccountUsageLimits";
+import { AccountUsageLimits, type AccountUsageScope } from "./AccountUsageLimits";
 
 export interface AccountCardProps {
 	account: RegisteredAccount;
 	disambiguate: boolean;
 	busy?: boolean;
-	localUsage?: boolean;
+	usage?: AccountUsageScope;
 	onToggleEnabled: (account: RegisteredAccount, enabled: boolean) => Promise<void>;
 	onRename: (account: RegisteredAccount, label: string) => Promise<void>;
 	onReauthenticate?: (account: RegisteredAccount) => void;
@@ -48,7 +48,7 @@ export function AccountCard({
 	account,
 	disambiguate,
 	busy = false,
-	localUsage = true,
+	usage,
 	onToggleEnabled,
 	onRename,
 	onReauthenticate,
@@ -118,7 +118,7 @@ export function AccountCard({
 							</Badge>
 						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
-						{account.enabled && localUsage && <AccountUsageLimits accountId={account.id} />}
+						{account.enabled && usage && <AccountUsageLimits accountId={account.id} scope={usage} />}
 						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
 							<Badge variant="default">
 								<ShieldCheck aria-hidden className="mr-0.5 inline size-3" />

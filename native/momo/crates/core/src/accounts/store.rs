@@ -2583,7 +2583,7 @@ impl AccountRegistry {
                             && cli_kind == ProviderCliKind::Codex
                             && let Some(stage) = &bg_staging
                             && (verify_no_symlink_escape(&registry.user_data, stage).is_err()
-                                || !codex_auth_file_has_auth_proof(&stage.join("auth.json"))
+                                || codex_auth(&stage.join("auth.json")).is_none()
                                 || promote_reauth_staging(stage, &bg_dir).is_err())
                         {
                             auth_verified = false;
