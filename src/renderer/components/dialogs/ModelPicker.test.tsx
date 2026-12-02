@@ -4,10 +4,13 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexPickerSequence, hasCodexProbe } from "../../../main/test-codex-picker";
 import type { AvailableModelsResult, ModelInfo, ModelReleaseDatesResult } from "../../../shared/rpc-types";
+import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
 import { formatClock } from "../../lib/format";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
+import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
+import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -121,8 +124,25 @@ afterEach(async () => {
 	getModelReleaseDates.mockReset();
 	getModelReleaseDates.mockResolvedValue(ok({ dates: { old: 100, "new-a": 200, "new-b": 200 } }));
 	useModelStore.getState().reset();
+	useRemoteStore.getState().reset();
 	useSessionStore.getState().reset();
+	useTabsStore.getState().reset();
 	useUiStore.setState({ modelPickerOpen: false });
+});
+
+it("names the paired computer in the picker", async () => {
+	const device = "opaque-device-id";
+	useRemoteStore
+		.getState()
+		.apply({ ...REMOTE_STATE, hosts: [{ deviceId: device, name: "Build studio", state: "online" }] });
+	useTabsStore.setState({
+		activeTabId: "remote",
+		tabs: [{ id: "remote", cwd: "/project", status: "ready", kind: "agent", unreadDone: false, device }],
+	});
+	await mount();
+	const dialog = document.querySelector("[role=dialog]");
+	expect(dialog?.textContent).toContain("Build studio");
+	expect(dialog?.textContent).not.toContain(device);
 });
 
 describe("ModelPicker while a fallback answers", () => {

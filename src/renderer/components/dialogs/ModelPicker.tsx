@@ -33,6 +33,7 @@ import { claudeApiKeyLabel, modelProviderGroup } from "../../lib/model-provider-
 import { useTabRpc } from "../../lib/tab-rpc";
 import { hasAccountsApi } from "../../stores/accounts";
 import { chosenModelOf, useModelStore } from "../../stores/model";
+import { useHostView } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -106,6 +107,7 @@ export function ModelPicker() {
 }
 
 function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
+	const host = useHostView(remoteDevice);
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const t = useT();
@@ -586,7 +588,9 @@ function LegacyOmpModelPicker({ remoteDevice }: { remoteDevice?: string }) {
 				)}
 				{remoteDevice && (
 					<div className="flex items-center justify-between gap-2 border-b border-(--sc-divider) bg-(--sc-surface-2) px-2.5 py-1 text-sc-2xs text-(--sc-text-muted)">
-						<span className="truncate font-medium text-(--sc-text-secondary)">{remoteDevice}</span>
+						<span className="truncate font-medium text-(--sc-text-secondary)">
+							{host?.name ?? t("remote.tab.unknownDevice")}
+						</span>
 						<span className="shrink-0">{t("modelPicker.searchLabel")}</span>
 					</div>
 				)}
