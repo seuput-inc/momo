@@ -421,7 +421,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.artifacts.revoked": "회수됨",
 	"bots.items.artifacts.revokeTitle": "이 결과물을 회수할까요?",
 	"bots.items.artifacts.revokeMessage":
-		"{name}을(를) 이 컴퓨터에서 지우고, 이제부터 페어링된 컴퓨터의 읽기를 모두 거부해요. 되돌릴 수 없어요.",
+		"이 컴퓨터에서 결과물 {name} 파일을 지우고, 이제부터 페어링된 컴퓨터의 읽기를 모두 거부해요. 되돌릴 수 없어요.",
 	"bots.items.artifacts.superseded": "{generation}세대로 대체됨",
 	"bots.items.artifacts.cancelled": "실행 종료됨",
 	"bots.items.artifacts.failed": "실패했어요. 다시 시도해 주세요.",
