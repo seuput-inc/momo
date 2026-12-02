@@ -3043,7 +3043,14 @@ impl AccountRegistry {
                     } else {
                         cli_profile_identity(cli_kind, bin, &dir, env.is_windows).await
                     };
-                    if let Some(identity) = identity {
+                    if let Some(mut identity) = identity {
+                        // A Codex ID token can omit a tier already reported by this account's app-server.
+                        if cli_kind == ProviderCliKind::Codex
+                            && identity.plan_tier.is_none()
+                            && (identity.email.is_none() || identity.email == acct.identity.email)
+                        {
+                            identity.plan_tier = acct.identity.plan_tier.take();
+                        }
                         acct.identity.email = identity.email;
                         acct.identity.plan_tier = identity.plan_tier;
                         AccountStatus::Ready
@@ -3769,7 +3776,7 @@ async fn cli_profile_identity(
                 return None;
             }
         }
-        cmd.env("HOME", dir).env("USERPROFILE", dir);
+        // CLAUDE_CONFIG_DIR selects the account. macOS Keychain discovery needs the login's HOME.
         let file = dir.join(".credentials.json");
         if file.exists() && !claude_file_current(&file) {
             return None;

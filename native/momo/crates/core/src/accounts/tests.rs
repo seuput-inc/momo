@@ -3377,8 +3377,13 @@ async fn claude_login_uses_account_keychain_status_and_rejects_expired_import() 
     #[cfg(unix)]
     let script = r#"#!/bin/sh
 case "$*" in
-"auth login") touch "$CLAUDE_CONFIG_DIR/login";;
-"auth status --json") echo '{"loggedIn":true,"email":"claude@example.invalid","subscriptionType":"max"}';;
+"auth login") printf '%s' "$HOME" > "$CLAUDE_CONFIG_DIR/login";;
+"auth status --json")
+    if [ "$HOME" = "$CLAUDE_CONFIG_DIR" ] || [ "$HOME" != "$(cat "$CLAUDE_CONFIG_DIR/login")" ]; then
+        echo '{"loggedIn":false}'
+    else
+        echo '{"loggedIn":true,"email":"claude@example.invalid","subscriptionType":"max"}'
+    fi;;
 *) test -f "$CLAUDE_CONFIG_DIR/login" || exit 1
 cat >/dev/null
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"isolated reply"}]}}'
@@ -3386,7 +3391,7 @@ echo '{"type":"result","subtype":"success","session_id":"fixture"}';;
 esac
 "#;
     #[cfg(windows)]
-    let script = "@echo off\r\nif \"%*\"==\"auth login\" (type nul > \"%CLAUDE_CONFIG_DIR%\\login\" & exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true,\"email\":\"claude@example.invalid\",\"subscriptionType\":\"max\"}& exit /b 0)\r\nif not exist \"%CLAUDE_CONFIG_DIR%\\login\" exit /b 1\r\necho {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"isolated reply\"}]}}\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"fixture\"}\r\n";
+    let script = "@echo off\r\nif \"%*\"==\"auth login\" (type nul > \"%CLAUDE_CONFIG_DIR%\\login\" & exit /b 0)\r\nif \"%*\"==\"auth status --json\" if \"%USERPROFILE%\"==\"%CLAUDE_CONFIG_DIR%\" (echo {\"loggedIn\":false}& exit /b 0)\r\nif \"%*\"==\"auth status --json\" (echo {\"loggedIn\":true,\"email\":\"claude@example.invalid\",\"subscriptionType\":\"max\"}& exit /b 0)\r\nif not exist \"%CLAUDE_CONFIG_DIR%\\login\" exit /b 1\r\necho {\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"isolated reply\"}]}}\r\necho {\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"fixture\"}\r\n";
     let binary = create_fake_cli_bin(bin.path(), "claude", script);
     let mut env = empty_discovery_env();
     env.path_dirs.push(bin.path().into());
@@ -3579,11 +3584,15 @@ async fn assert_fixture_reply(
     assert_eq!(text, "isolated reply");
 }
 
-#[test]
-fn v2_identity_backfill_uses_only_each_ready_accounts_profile() {
+#[tokio::test]
+async fn v2_identity_backfill_uses_only_each_ready_accounts_profile() {
     use base64::Engine;
     let profile = tempfile::tempdir().unwrap();
-    let reg = isolated_registry(profile.path());
+    let bin = tempfile::tempdir().unwrap();
+    create_fake_cli_bin(bin.path(), "codex", "");
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let reg = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
     let jwt = |claims: serde_json::Value| {
         format!(
             "e30.{}.fixture",
@@ -3668,9 +3677,30 @@ fn v2_identity_backfill_uses_only_each_ready_accounts_profile() {
     );
     reg.codex_account_read("one", &managed, &result);
     reg.codex_account_read("one", &managed, &json!({"account":{"type":"apiKey"}}));
+    let write_claims = |claims| {
+        fs::write(
+            managed.join("auth.json"),
+            json!({"tokens":{"id_token":jwt(claims)}}).to_string(),
+        )
+        .unwrap();
+    };
+    write_claims(json!({"email":"codex@example.invalid"}));
+    let verified = reg.verify("one").await.account.unwrap();
+    assert_eq!(verified.status, AccountStatus::Ready);
+    assert_eq!(verified.identity.plan_tier.as_deref(), Some("Pro"));
     let disk = fs::read_to_string(reg.accounts_file()).unwrap();
     assert!(!disk.contains(&codex) && !disk.contains(&google));
     let doc: serde_json::Value = serde_json::from_str(&disk).unwrap();
     assert_eq!(doc["accounts"][0]["identity"]["planTier"], "Pro");
     assert!(doc["accounts"][2]["identity"]["planTier"].is_null());
+    write_claims(json!({"email":"other@example.invalid"}));
+    assert!(
+        reg.verify("one")
+            .await
+            .account
+            .unwrap()
+            .identity
+            .plan_tier
+            .is_none()
+    );
 }
