@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { chromium, devices, type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp, hitSizes, launchApp, pressShortcutUntilVisible, variants } from "./harness";
+import { exitApp, hitSizes, launchApp, openSettingsAdvanced, pressShortcutUntilVisible, variants } from "./harness";
 
 const FABLE = "anthropic/claude-fable-5-2";
 const OPUS = "anthropic/claude-opus-5-5";
@@ -41,10 +41,7 @@ async function openBlock(page: Page) {
 	const settings = page.locator("[data-settings-page]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 	await settings.locator('[data-settings-section="orchestration"]').click();
-	const advanced = settings.locator("#settings-orchestration details").first();
-	if ((await advanced.count()) > 0 && !(await advanced.evaluate(el => (el as HTMLDetailsElement).open))) {
-		await advanced.locator("summary").click();
-	}
+	await openSettingsAdvanced(settings.locator("#settings-orchestration"));
 	const block = page.locator("#settings-models-fallback");
 	await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 	await block.scrollIntoViewIfNeeded();
@@ -181,10 +178,7 @@ test("fallback models on the paired phone page: stacked, inside the screen, 44 p
 		await phone.locator("button:visible:has(svg.lucide-menu)").first().tap();
 		await phone.locator('[data-destination="settings"]').first().tap();
 		await phone.locator('[data-settings-section="orchestration"]').tap();
-		const phoneAdvanced = phone.locator("#settings-orchestration details").first();
-		if ((await phoneAdvanced.count()) > 0 && !(await phoneAdvanced.evaluate(el => (el as HTMLDetailsElement).open))) {
-			await phoneAdvanced.locator("summary").tap();
-		}
+		await openSettingsAdvanced(phone.locator("#settings-orchestration"), { tap: true });
 		const block = phone.locator("#settings-models-fallback");
 		await expect(block.locator("[data-fallback-row]").first()).toBeVisible({ timeout: 30_000 });
 		await expect(phone.locator("html")).toHaveAttribute("data-input", "touch");

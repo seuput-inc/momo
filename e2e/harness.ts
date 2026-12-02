@@ -419,6 +419,22 @@ export async function pressShortcutUntilVisible(page: Page, shortcut: string, ta
 }
 
 /**
+ * A Settings section's folded "Advanced" (`SettingsAdvanced`, a `<details>`) opened, as a person clicks it: since #58
+ * Orchestration keeps model setup, model roles and fallback models there. The fold renders once the section's data
+ * loaded, so it is waited for rather than counted at once.
+ */
+export async function openSettingsAdvanced(section: Locator, { tap = false } = {}): Promise<void> {
+	const fold = section.locator("details[data-settings-advanced]").first();
+	await fold.waitFor({ state: "attached", timeout: 30_000 });
+	if (!(await fold.evaluate(element => (element as HTMLDetailsElement).open))) {
+		const summary = fold.locator(":scope > summary");
+		// A phone's page is tapped, so its input stays touch.
+		await (tap ? summary.tap() : summary.click());
+	}
+	await expect.poll(() => fold.evaluate(element => (element as HTMLDetailsElement).open)).toBe(true);
+}
+
+/**
  * Show the first session's family rows (its subagents and the sessions its agent opened). A family is folded until the
  * person opens it and never opens by itself, so the chip is pressed only when it says the rows are folded.
  */

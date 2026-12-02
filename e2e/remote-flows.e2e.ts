@@ -19,7 +19,7 @@ import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
-import { capture, cssString, exitApp, openDestination, variants } from "./harness";
+import { capture, cssString, exitApp, openDestination, openSettingsAdvanced, variants } from "./harness";
 import {
 	connectHost,
 	type Language,
@@ -430,8 +430,14 @@ for (const language of variants(["en", "ko"] as const))
 						.toBe(tabId);
 				};
 
+				// Model roles sit in Orchestration's folded Advanced (#58).
+				const openRoles = async () => {
+					await openSection("orchestration");
+					await openSettingsAdvanced(settings.locator("#settings-orchestration"));
+				};
+
 				await test.step("model roles and omp rows are the host's", async () => {
-					await openSection("models");
+					await openRoles();
 					await expect(a.locator(`[data-settings-device-banner="${deviceId}"]`)).toBeVisible();
 					// B's omp: Anthropic signed in, Sonnet on the default role (A's fixture has only its own model).
 					const roles = settings.locator("#settings-models-roles");
@@ -464,7 +470,7 @@ for (const language of variants(["en", "ko"] as const))
 						`[data-session-path="tab:${localTab.tabId}"], [data-session-path=${cssString(own?.sessionPath ?? "")}]`,
 					);
 					await focusTab(localTab.tabId, ownRow.first());
-					await openSection("models");
+					await openRoles();
 					const ownRoles = settings.locator("#settings-models-roles");
 					// The role pickers ("Model for {role}") are loaded once the first one shows.
 					const picker = new RegExp(t("modelRoles.select", { role: ".+" }));

@@ -12,6 +12,7 @@ import {
 	installedSummary,
 	installedVersion,
 } from "./fixture/version-summary-release";
+import { openSettingsAdvanced } from "./harness";
 import { type Look, touchLook } from "./responsive-audit";
 import { selectInspectorView } from "./select-inspector-view";
 
@@ -1183,9 +1184,14 @@ async function openSettingsAppearance(page: Page, look: Look): Promise<void> {
 	await page.locator("[data-settings-page] #setting-gui-themeMode").waitFor({ state: "visible", timeout: 30_000 });
 }
 
-/** The model setup dialog through Settings › Models & accounts and its "Set up automatically" button, as a person opens it. */
+/** The model setup dialog through Settings › Orchestration's Advanced and its "Set up automatically" button, as a person opens it. */
 async function openModelSetup(page: Page, look: Look): Promise<void> {
-	await openSettingsModels(page, look);
+	await openDrawer(page, look);
+	await page.locator('[data-destination="settings"]').first().click();
+	const nav = page.locator('[data-settings-section="orchestration"]');
+	await nav.waitFor({ state: "visible", timeout: 15_000 });
+	await nav.click();
+	await openSettingsAdvanced(page.locator("[data-settings-page] #settings-orchestration"));
 	await page.locator("#settings-models-setup [data-model-setup-open]").click();
 	await page
 		.locator("[role=dialog] [data-model-setup-evidence] [aria-haspopup=listbox]")

@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { exitApp } from "./harness";
+import { exitApp, openSettingsAdvanced } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, openHostFolder, type RemoteInstance } from "./remote-harness";
 
 /**
@@ -18,6 +18,7 @@ async function openWizard(page: Page): Promise<void> {
 	const settings = page.locator("[data-settings-page]");
 	if (!(await settings.isVisible())) await page.keyboard.press("ControlOrMeta+Comma");
 	await settings.locator('[data-settings-section="orchestration"]').click();
+	await openSettingsAdvanced(settings.locator("#settings-orchestration"));
 	await settings.locator("#settings-models-setup [data-model-setup-open]").click();
 	await expect(page.locator(TRIGGER)).toBeVisible({ timeout: 30_000 });
 }
