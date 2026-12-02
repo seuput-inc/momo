@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	NUDGE_MS,
 	type Pty,
+	type PtyBindingFrame,
 	type PtyOptions,
 	restoredSeparator,
 	SHELL_READY_MS,
@@ -19,6 +20,7 @@ const options: PtyOptions = {
 function fixture(
 	cwdOf?: (pid: number) => Promise<string | null>,
 	runningUnder?: (pid: number) => Promise<boolean | null>,
+	publishHandle?: (frame: PtyBindingFrame) => void,
 ) {
 	const processes: Array<{
 		pty: Pty;
@@ -48,10 +50,24 @@ function fixture(
 		},
 		cwdOf,
 		runningUnder,
+		publishHandle,
 	);
 	return { service, processes };
 }
 describe("stock terminal lifecycle", () => {
+	it("announces handles and refuses to close a replacement shell from a stale inventory row", () => {
+		const publish = vi.fn<(frame: PtyBindingFrame) => void>();
+		const { service, processes } = fixture(undefined, undefined, publish);
+		const [row] = service.request("owner", { action: "create", cols: 80, rows: 24 }, options);
+		const first = publish.mock.calls.at(-1)?.[0].ptyHandle;
+		expect(first).toMatchObject({ id: row.id, owner: "owner", pid: 4001 });
+		service.request("owner", { action: "restart", id: row.id }, options);
+		expect(() => service.closeResource(row.id, first!.incarnation)).toThrow("Terminal changed");
+		expect(processes[1].pty.kill).not.toHaveBeenCalled();
+		service.closeResource(row.id, publish.mock.calls.at(-1)![0].ptyHandle!.incarnation);
+		expect(processes[1].pty.kill).toHaveBeenCalledOnce();
+		expect(publish.mock.calls.at(-1)?.[0]).toEqual({ ptyHandle: null, id: row.id });
+	});
 	it("spawns the login shell in the tab cwd, streams, writes, resizes and reports exit", async () => {
 		const { service, processes } = fixture();
 		const [session] = service.request("tab", { action: "create", cols: 90, rows: 30 }, options);

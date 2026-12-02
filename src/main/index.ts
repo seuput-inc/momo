@@ -262,7 +262,7 @@ import { nextSnowflake } from "./snowflake";
 import { wakeSshTools } from "./ssh/ipc";
 import { markStartup } from "./startup-timing";
 import { StatsServerManager } from "./stats-server";
-import { stockHelperRequest, stopStockHelper } from "./stock-helper";
+import { stockHelperHost, stockHelperRequest, stopStockHelper } from "./stock-helper";
 import { seedSpellchecker } from "./system-languages";
 import { shellEngine, systemVersion } from "./system-version";
 import { type PersistedTabLayout, sanitizePersistedTabLayouts, type TabLayoutDrop } from "./tab-layout";
@@ -2891,12 +2891,14 @@ const appStartup = app.whenReady().then(async () => {
 	});
 	diskCare = care;
 	registerDiskCareIpc(care);
-	// The status bar's Resources popover: memory per workspace and chat, disk space per workspace. Read only.
+	// The Resources popover shares the host's process, terminal and workspace registries.
 	const resourceUsage = new ResourceUsageService({
+		terminalHost: stockHelperHost,
+		controlPort: () => hostBots.current?.controlPort,
 		userData: app.getPath("userData"),
 		ompSessions: () => join(agentDir(), "sessions"),
 		sessions: () => sessionProcesses.liveMeta(),
-		tabs: () => sidecarPool.memoryTabs(),
+		tabs: () => [...sidecarPool.memoryTabs(), ...hostServices.memoryTabs()],
 		projects: () => sidebarProjects.state().projects.map(project => project.path),
 		spaceTargets: () => care.spaceTargets(),
 		appPid: () => (process.env.MOMO_SHELL_SOCKET ? process.ppid : process.pid),

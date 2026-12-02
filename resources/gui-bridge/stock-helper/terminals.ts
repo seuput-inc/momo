@@ -21,7 +21,14 @@ function terminals(): Promise<TerminalService> {
 		// Reuse stock's portable-pty / Windows ConPTY implementation in Bun. No Electron native addon.
 		const stock = await import(ompModuleFile("pi-natives"));
 		if (typeof stock.PtySession !== "function") throw new Error("Installed omp has no interactive PtySession");
-		service = new TerminalService(() => new stock.PtySession() as Pty, shellCwd, commandRunning);
+		service = new TerminalService(
+			() => new stock.PtySession() as Pty,
+			shellCwd,
+			commandRunning,
+			frame => {
+				process.stdout.write(`${JSON.stringify(frame)}\n`);
+			},
+		);
 		return service;
 	})().catch(error => {
 		starting = null;
@@ -196,6 +203,12 @@ export const methods: HelperMethods = {
 		}));
 		(await terminals()).restore(owner, session, restored, notice);
 		return null;
+	},
+	"terminal.closeResource": async (params, frame) => {
+		const { id, incarnation } = params as { id: string; incarnation: string };
+		if (!service) throw new Error("Terminal ended");
+		const rows = service.closeResource(id, incarnation);
+		return frame({ rows, forget: [id], history: userData ? { userData, drop: [id] } : undefined });
 	},
 	/**
 	 * The terminals that changed (`all`: every one), held up to `waitMs` for a change: the core's scrollback writes

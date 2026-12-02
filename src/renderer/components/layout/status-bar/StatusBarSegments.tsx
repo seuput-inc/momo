@@ -63,7 +63,10 @@ function ResourcesItem() {
 				anchorRef={anchor}
 				ariaLabel={t("statusBar.resources")}
 				// A dense list reads on the opaque raised surface, not the floating glass (the page would show through).
-				className={cx("bg-(--sc-elevated) p-2 backdrop-blur-none", confirming && "invisible")}
+				className={cx(
+					"max-w-[calc(100vw-1rem)]! bg-(--sc-elevated) p-2 backdrop-blur-none",
+					confirming && "invisible",
+				)}
 				onClose={() => {
 					if (!confirming) setOpen(false);
 				}}

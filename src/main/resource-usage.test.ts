@@ -43,6 +43,7 @@ function service(call: (method: string, params: unknown) => Promise<unknown>) {
 	const log = vi.fn();
 	const targets = vi.fn(async () => [{ id: "/r", path: "/r", main: true }]);
 	const usage = new ResourceUsageService({
+		terminalHost: () => "test-worker",
 		userData: "/profile",
 		ompSessions: () => "/agent/sessions",
 		sessions: () => [
@@ -139,6 +140,20 @@ describe("ResourceUsageService", () => {
 			"/r-wt",
 			"/projects/plain",
 		]);
+	});
+
+	it("sends only the host and confirmed PTY incarnation to the core and rejects page requests", async () => {
+		const call = vi.fn(async () => null);
+		const { usage } = service(call);
+		const action = { kind: "closePty" as const, id: "terminal", incarnation: "first-run" };
+		expect((await usage.act(action, { page: true })).kind).toBe("failed");
+		expect(call).not.toHaveBeenCalled();
+		expect((await usage.act(action)).kind).toBe("ptyClosed");
+		expect(call).toHaveBeenCalledWith("procs.closePty", {
+			host: "test-worker",
+			id: "terminal",
+			incarnation: "first-run",
+		});
 	});
 
 	it("answers null when the core cannot read the processes", async () => {

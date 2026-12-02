@@ -2524,6 +2524,10 @@ export class SidecarPool {
 
 	/** The tabs whose omp runs on this computer, for idle release: pid, title, whether it is quiet. */
 	memoryTabs(): Array<{
+		cwd?: string;
+		sessionPath?: string;
+		alive?: boolean;
+		botChatId?: string;
 		tabId: string;
 		pid?: number;
 		label: string;
@@ -2534,7 +2538,7 @@ export class SidecarPool {
 		supportsHibernation: boolean;
 		resumeHandle?: unknown;
 	}> {
-		return this.#call("memoryTabs");
+		return this.#call<ReturnType<SidecarPool["memoryTabs"]>>("memoryTabs").map(info => this.#withBotChatId(info));
 	}
 
 	/**

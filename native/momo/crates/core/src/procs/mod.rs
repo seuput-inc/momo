@@ -32,7 +32,7 @@ mod hidden;
 pub(crate) mod ipc;
 mod leftovers;
 mod pressure_record;
-mod workspaces;
+pub(crate) mod workspaces;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -150,6 +150,8 @@ pub(crate) enum Peer {
 #[cfg_attr(test, derive(Deserialize))]
 #[serde(rename_all = "camelCase")]
 struct Row {
+    #[serde(skip)]
+    rate: Option<f64>,
     pid: u32,
     ppid: u32,
     /// Resident bytes (Windows: the working set); 0 when unreadable.

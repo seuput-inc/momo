@@ -31,6 +31,7 @@ export type PeerBotIntent = { context: BotContext; mail: { id: string; text: str
  * hears of theirs. Set once the control tools exist.
  */
 export interface HostBots {
+	controlPort?: number;
 	peerItemReceipt(peer: string, tab: string, step: PeerItemStep): Promise<unknown>;
 	ownerGrantsPeerItem(device: string, tab: string, check: PeerItemCheck): Promise<PeerItemVerdict>;
 	/** The execution host reads part of a file of `peer`'s managed worker inside its worktree (`host.item.artifact`). */

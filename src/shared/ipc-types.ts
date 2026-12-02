@@ -2482,6 +2482,7 @@ export interface SessionUse {
 
 /** One process of a workspace read (`procs.workspaceFootprints`). */
 export interface ResourceProcess {
+	cpuPercent?: number | null;
 	pid: number;
 	ppid: number;
 	name: string;
@@ -2496,6 +2497,10 @@ export interface ResourceProcess {
 
 /** One live session of a workspace read: its processes' total, the largest of them, and its last readings. */
 export interface ResourceSession {
+	rootOnly?: boolean;
+	cpuPercent?: number | null;
+	backend?: IpcAgentBackendId | null;
+	botId?: string | null;
 	tag: string;
 	tabId?: string;
 	sessionPath?: string;
@@ -2519,6 +2524,9 @@ export interface ResourceSession {
 
 /** A workspace (a worktree or project folder) and the sessions whose cwd it holds. */
 export interface ResourceWorkspace {
+	terminals?: number[];
+	cpuPercent?: number | null;
+	botId?: string | null;
 	path: string;
 	name: string;
 	repo?: string;
@@ -2533,14 +2541,50 @@ export interface ResourceWorkspace {
 }
 
 /** `RESOURCES_READ` with `"workspaces"`: what this computer's sessions, the app and closed sessions hold now. */
+export interface ResourcePty {
+	id: string;
+	incarnation: string;
+	ownerLabel?: string | null;
+	workspace?: string | null;
+	owner: string;
+	session: string | null;
+	pid: number;
+	title: string;
+	shell: string;
+	cwd: string;
+	attached: boolean;
+	cpuPercent: number | null;
+	bytes: number;
+}
 export interface ResourceUsage {
+	systemBytes: number | null;
+	agentBytes: number;
+	terminalBytes: number;
+	ptys: ResourcePty[];
+	groups: Array<{
+		key: string;
+		name: string;
+		bots: boolean;
+		cpuPercent: number | null;
+		bytes: number;
+		workspaces: number[];
+	}>;
+
 	sampledAtMs: number;
 	totalBytes: number;
 	workspaces: ResourceWorkspace[];
 	/** The app's own processes: the shell or main and what it started that carries no session's tag. */
-	app: { pid?: number; bytes: number; processCount: number; topProcesses: ResourceProcess[]; history: number[] };
+	app: {
+		cpuPercent?: number | null;
+		pid?: number;
+		bytes: number;
+		processCount: number;
+		topProcesses: ResourceProcess[];
+		history: number[];
+	};
 	/** Processes carrying a tag no live session holds: what closed sessions left running. */
 	closed: {
+		cpuPercent?: number | null;
 		bytes: number;
 		processCount: number;
 		groups: Array<{
@@ -2744,12 +2788,14 @@ export type ResourcesAction =
 	  }
 	| { kind: "sleep"; path: string }
 	| { kind: "endSession"; tag: string; picked: boolean; ompPid?: number }
+	| { kind: "closePty"; id: string; incarnation: string }
 	| { kind: "endAll" }
 	| { kind: "dismiss"; path: string; dismissed: boolean }
 	| AutoCleanupAction;
 
 /** What an action did. */
 export type ResourcesActionResult =
+	| { kind: "ptyClosed" }
 	| { kind: "removed"; path: string; branch: string | null; branchDeleted: boolean }
 	/** A cleanup setting changed or Run rules now ran: the report after it. */
 	| { kind: "autoCleanup"; report: AutoCleanupReport }

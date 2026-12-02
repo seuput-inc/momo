@@ -1324,7 +1324,7 @@ pub const TAB_GONE: &str = "This session's tab is gone.";
 
 static INSTANCES: LazyLock<Mutex<HashMap<u64, AgentControl>>> = LazyLock::new(Default::default);
 
-fn instance(port: u64) -> Result<AgentControl, Fault> {
+pub(crate) fn instance(port: u64) -> Result<AgentControl, Fault> {
     lock(&INSTANCES).get(&port).cloned().ok_or_else(|| {
         Fault::new(
             "no_instance",

@@ -853,6 +853,9 @@ export class AgentControl {
 	readonly #port: CorePort<HostSnapshot>;
 	readonly #unobserve: () => void;
 	readonly runtime = new RuntimeClient(this);
+	get controlPort(): number {
+		return this.#port.id;
+	}
 	#opened: Promise<void> | null = null;
 	#itemsAudience = { local: false, peer: false };
 	#closed = false;

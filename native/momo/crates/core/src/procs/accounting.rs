@@ -24,6 +24,11 @@ const MAX_ORPHAN_GROUPS: usize = 16;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
+    #[serde(skip)]
+    pub root_only: bool,
+    pub backend: Option<crate::agent::types::BackendId>,
+    pub bot_id: Option<String>,
+    pub bot_name: Option<String>,
     pub tag: String,
     #[serde(default)]
     pub tab_id: Option<String>,
@@ -60,9 +65,10 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackedProcess {
+    pub cpu_percent: Option<f64>,
     pub pid: u32,
     pub ppid: u32,
     pub name: String,
@@ -76,9 +82,15 @@ pub struct TrackedProcess {
     pub stock: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionFootprint {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub root_only: bool,
+    pub backend: Option<crate::agent::types::BackendId>,
+    pub bot_id: Option<String>,
+    pub bot_name: Option<String>,
+    pub cpu_percent: Option<f64>,
     pub tag: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
@@ -105,9 +117,10 @@ pub struct SessionFootprint {
     pub top_processes: Vec<TrackedProcess>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrphanGroup {
+    pub cpu_percent: Option<f64>,
     pub tag: String,
     pub total_bytes: u64,
     pub total_cpu_ms: u64,
@@ -115,7 +128,7 @@ pub struct OrphanGroup {
     pub top_processes: Vec<TrackedProcess>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionFootprintsReport {
     pub sampled_at_ms: u64,
@@ -214,6 +227,10 @@ pub(super) fn windows_launcher_runtime_pid(
     Some(only.pid)
 }
 
+pub(super) fn sum_rates(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    values.flatten().reduce(|a, b| a + b)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn aggregate(
     rows: &[Row],
@@ -255,6 +272,9 @@ pub(super) fn aggregate(
         }
     }
 
+    for session in sessions_meta.iter().filter(|s| s.root_only) {
+        by_session.entry(&session.tag).or_default();
+    }
     let mut sessions = Vec::with_capacity(by_session.len());
     let mut total_session_bytes: u64 = 0;
 
@@ -274,6 +294,7 @@ pub(super) fn aggregate(
         let mut has_blocking_children = false;
         let mut procs = Vec::with_capacity(indices.len());
 
+        let cpu_percent = sum_rates(indices.iter().map(|&i| rows[i].rate));
         for idx in indices {
             let row = &rows[idx];
             let cpu = cpu_ms.get(idx).copied().flatten();
@@ -301,13 +322,14 @@ pub(super) fn aggregate(
             }
 
             procs.push(TrackedProcess {
+                cpu_percent: row.rate,
                 pid: row.pid,
                 ppid: row.ppid,
                 name: row.name.clone(),
                 bytes: row.bytes,
                 cpu_ms: cpu,
                 started_ms: row.started_ms,
-                omp: meta.omp_pid == Some(row.pid),
+                omp: !meta.root_only && meta.omp_pid == Some(row.pid),
                 stock,
             });
         }
@@ -325,6 +347,11 @@ pub(super) fn aggregate(
         let over_budget = spike_bytes.is_some_and(|limit| total_bytes >= limit);
 
         sessions.push(SessionFootprint {
+            root_only: meta.root_only,
+            cpu_percent,
+            backend: meta.backend,
+            bot_id: meta.bot_id.clone(),
+            bot_name: meta.bot_name.clone(),
             tag: meta.tag.clone(),
             tab_id: meta.tab_id.clone(),
             session_path: meta.session_path.clone(),
@@ -359,6 +386,7 @@ pub(super) fn aggregate(
         let mut group_bytes: u64 = 0;
         let mut group_cpu_ms: u64 = 0;
         let mut procs = Vec::with_capacity(indices.len());
+        let cpu_percent = sum_rates(indices.iter().map(|&i| rows[i].rate));
         for idx in indices {
             let row = &rows[idx];
             let cpu = cpu_ms.get(idx).copied().flatten();
@@ -367,6 +395,7 @@ pub(super) fn aggregate(
                 group_cpu_ms = group_cpu_ms.saturating_add(ms);
             }
             procs.push(TrackedProcess {
+                cpu_percent: row.rate,
                 pid: row.pid,
                 ppid: row.ppid,
                 name: row.name.clone(),
@@ -384,6 +413,7 @@ pub(super) fn aggregate(
         total_orphan_bytes = total_orphan_bytes.saturating_add(group_bytes);
         orphan_process_count += process_count;
         orphans.push(OrphanGroup {
+            cpu_percent,
             tag: tag.to_owned(),
             total_bytes: group_bytes,
             total_cpu_ms: group_cpu_ms,
@@ -397,7 +427,9 @@ pub(super) fn aggregate(
             .cmp(&a.total_bytes)
             .then_with(|| a.tag.cmp(&b.tag))
     });
-    orphans.truncate(MAX_ORPHAN_GROUPS);
+    if top_per_session != usize::MAX {
+        orphans.truncate(MAX_ORPHAN_GROUPS);
+    }
 
     let session_count = sessions.len();
     SessionFootprintsReport {
@@ -472,6 +504,10 @@ mod tests {
         ];
         let metas = vec![
             SessionMeta {
+                backend: None,
+                root_only: false,
+                bot_id: None,
+                bot_name: None,
                 tag: TAG_A.into(),
                 tab_id: Some("tab-a".into()),
                 session_path: Some("/s/a.jsonl".into()),
@@ -480,6 +516,10 @@ mod tests {
                 omp_pid: Some(100),
             },
             SessionMeta {
+                backend: None,
+                root_only: false,
+                bot_id: None,
+                bot_name: None,
                 tag: TAG_B.into(),
                 tab_id: Some("tab-b".into()),
                 session_path: Some("/s/b.jsonl".into()),
@@ -541,6 +581,10 @@ mod tests {
         ];
         let cpu = vec![Some(10), Some(5), Some(800), Some(2)];
         let metas = vec![SessionMeta {
+            backend: None,
+            root_only: false,
+            bot_id: None,
+            bot_name: None,
             tag: TAG_A.into(),
             tab_id: Some("tab-win".into()),
             session_path: None,
@@ -584,6 +628,10 @@ mod tests {
         }
         let cpu = vec![None; rows.len()];
         let metas = vec![SessionMeta {
+            backend: None,
+            root_only: false,
+            bot_id: None,
+            bot_name: None,
             tag: TAG_A.into(),
             tab_id: Some("tab-a".into()),
             session_path: None,

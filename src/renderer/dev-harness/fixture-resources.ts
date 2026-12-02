@@ -18,7 +18,7 @@ function line(bytes: number, n = 30): number[] {
 }
 
 function proc(pid: number, name: string, mb: number, omp = false): ResourceProcess {
-	return { pid, ppid: 1, name, bytes: mb * MB, omp, startedMs: Date.now() - pid * 1000 };
+	return { cpuPercent: mb / 100, pid, ppid: 1, name, bytes: mb * MB, omp, startedMs: Date.now() - pid * 1000 };
 }
 
 function session(tag: string, label: string, processes: ResourceProcess[]): ResourceSession {
@@ -26,6 +26,8 @@ function session(tag: string, label: string, processes: ResourceProcess[]): Reso
 	return {
 		tag,
 		label,
+		cpuPercent: processes.reduce((n, p) => n + (p.cpuPercent ?? 0), 0),
+		backend: { kind: "omp" },
 		ompPid: processes[0]?.pid,
 		totalBytes: total,
 		ompBytes: processes[0]?.bytes ?? 0,
@@ -66,7 +68,9 @@ export function resourceUsageFixture(): ResourceUsage {
 		},
 	].map(w => ({
 		...w,
+		cpuPercent: w.sessions.reduce((n, s) => n + (s.cpuPercent ?? 0), 0),
 		known: true,
+		terminals: [] as number[],
 		bytes: sum(w.sessions),
 		cpuMs: 9000,
 		processCount: w.sessions.reduce((n, s) => n + s.processCount, 0),
@@ -99,7 +103,55 @@ export function resourceUsageFixture(): ResourceUsage {
 		history: line(183 * MB),
 	};
 	const totalBytes = workspaces.reduce((n, w) => n + w.bytes, 0) + app.bytes + closed.bytes;
-	return { sampledAtMs: Date.now(), totalBytes, workspaces, app, closed, history: line(totalBytes), ms: 74 };
+	const ptys = [
+		{
+			id: "fixture-terminal",
+			incarnation: "fixture-run",
+			owner: "t1",
+			pid: 4732,
+			session: null,
+			title: "Workspace shell",
+			cwd: "/work/momo",
+			shell: "zsh",
+			attached: true,
+			cpuPercent: 0.4,
+			bytes: 24 * MB,
+		},
+	];
+	ptys.forEach((pty, i) => {
+		const workspace = workspaces.find(w => w.path === pty.cwd);
+		if (workspace) {
+			workspace.terminals.push(i);
+			workspace.bytes += pty.bytes;
+			workspace.cpuPercent += pty.cpuPercent;
+			workspace.processCount++;
+		}
+	});
+	const groups: ResourceUsage["groups"] = [];
+	workspaces.forEach((w, i) => {
+		let g = groups.find(g => g.key === w.repo);
+		if (!g) {
+			g = { key: w.repo, name: w.repoName, bots: false, workspaces: [], bytes: 0, cpuPercent: 0 };
+			groups.push(g);
+		}
+		g.workspaces.push(i);
+		g.bytes += w.bytes;
+		g.cpuPercent = (g.cpuPercent ?? 0) + w.cpuPercent;
+	});
+	return {
+		sampledAtMs: Date.now(),
+		totalBytes: totalBytes + ptys[0].bytes,
+		systemBytes: 16 * GB,
+		ptys,
+		terminalBytes: ptys[0].bytes,
+		agentBytes: totalBytes - app.bytes,
+		groups,
+		workspaces,
+		app,
+		closed,
+		history: line(totalBytes),
+		ms: 74,
+	};
 }
 
 function worktree(

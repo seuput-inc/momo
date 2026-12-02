@@ -13,16 +13,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use super::accounting::{OrphanGroup, SessionFootprint, SessionMeta, TrackedProcess, aggregate};
+use super::accounting::{
+    OrphanGroup, SessionFootprint, SessionMeta, TrackedProcess, aggregate, sum_rates,
+};
 use super::{Row, SESSION_TAG_ENV, STOCK_WORKER_ARG, begot, check_env, check_tag, cpu_ns, scan};
 use crate::memory::series::series;
 use crate::server::{Call, Fault, Registry, Reply};
 
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;
-const DEFAULT_TOP_PER_SESSION: usize = 8;
-const MAX_TOP_PER_SESSION: usize = 32;
-const APP_TOP: usize = 8;
-
 /// A workspace main names: a worktree or a project folder.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +36,19 @@ pub struct WorkspaceMeta {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RuntimeTab {
+    tab_id: String,
+    cwd: Option<String>,
+    session_path: Option<String>,
+    label: String,
+    pid: Option<u32>,
+    backend: Option<crate::agent::BackendId>,
+    bot_id: Option<String>,
+    #[serde(default)]
+    alive: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Params {
     #[serde(default)]
     env: Option<String>,
@@ -48,6 +59,12 @@ struct Params {
     /// The process the app runs as (the shell, else main): it and what it started without a tag are the app's.
     #[serde(default)]
     app_pid: Option<u32>,
+    host: Option<String>,
+    control_port: Option<u64>,
+    #[serde(default)]
+    tabs: Vec<RuntimeTab>,
+    #[serde(default)]
+    owned: Option<HashSet<String>>,
     #[serde(default)]
     top_per_session: Option<usize>,
     #[serde(default)]
@@ -65,6 +82,8 @@ pub struct SessionUse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceUse {
+    pub cpu_percent: Option<f64>,
+    pub bot_id: Option<String>,
     /// The workspace's folder as main named it, or the session's cwd for one in no named workspace.
     pub path: String,
     pub name: String,
@@ -78,12 +97,14 @@ pub struct WorkspaceUse {
     pub cpu_ms: u64,
     pub process_count: usize,
     pub sessions: Vec<SessionUse>,
+    pub terminals: Vec<usize>,
     pub history: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUse {
+    pub cpu_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
     pub bytes: u64,
@@ -95,6 +116,7 @@ pub struct AppUse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClosedUse {
+    pub cpu_percent: Option<f64>,
     pub bytes: u64,
     pub process_count: usize,
     pub groups: Vec<OrphanGroup>,
@@ -104,8 +126,13 @@ pub struct ClosedUse {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReport {
+    pub system_bytes: Option<u64>,
+    pub ptys: Vec<PtyUse>,
+    pub terminal_bytes: u64,
+    pub agent_bytes: u64,
+    pub groups: Vec<Group>,
     pub sampled_at_ms: u64,
-    /// Sessions, closed sessions and the app together.
+    /// The three disjoint tracked buckets. Physical RAM is reported separately.
     pub total_bytes: u64,
     pub workspaces: Vec<WorkspaceUse>,
     pub app: AppUse,
@@ -115,7 +142,67 @@ pub struct WorkspaceReport {
     pub ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    key: String,
+    name: String,
+    bots: bool,
+    bytes: u64,
+    cpu_percent: Option<f64>,
+    workspaces: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyUse {
+    pub(crate) id: String,
+    pub(crate) incarnation: String,
+    owner: String,
+    session: Option<String>,
+    pid: u32,
+    title: String,
+    shell: String,
+    cwd: String,
+    workspace: Option<String>,
+    owner_label: Option<String>,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    cpu_percent: Option<f64>,
+    #[serde(default)]
+    attached: bool,
+    #[serde(default)]
+    process_count: usize,
+}
+
 pub(super) fn register(registry: &mut Registry) {
+    registry.add("procs.closePty", |call| {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct Target {
+                host: String,
+                id: String,
+                incarnation: String,
+            }
+            let target: Target = call.params()?;
+            if !crate::stock::pty_registry::matches(&target.host, &target.id, &target.incarnation) {
+                return Err(Fault::new(
+                    "terminal_changed",
+                    "Terminal ended or restarted",
+                ));
+            }
+            crate::stock::request_in_process(
+                &call.events,
+                &target.host,
+                "terminal.closeResource",
+                &serde_json::json!({"id":target.id,"incarnation":target.incarnation}),
+                std::time::Duration::from_secs(10),
+            )
+            .await?;
+            Reply::json(&())
+        })
+    });
     registry.add("procs.workspaceFootprints", |call| {
         Box::pin(workspace_footprints(call))
     });
@@ -178,6 +265,9 @@ fn app_rows(rows: &[Row], app_pid: Option<u32>) -> Vec<usize> {
     for (index, row) in rows.iter().enumerate() {
         children.entry(row.ppid).or_default().push(index);
     }
+    if rows[root].tag.is_some() {
+        return Vec::new();
+    }
     let mut found = vec![root];
     let mut seen: HashSet<u32> = HashSet::from([app_pid]);
     let mut queue = VecDeque::from([root]);
@@ -218,6 +308,7 @@ fn attribute(
     rows: &[Row],
     cpu_ms: &[Option<u64>],
     sessions: &[SessionMeta],
+    ptys: Vec<PtyUse>,
     workspaces: &[WorkspaceMeta],
     app_pid: Option<u32>,
     me_pid: u32,
@@ -238,11 +329,13 @@ fn attribute(
         sampled_at_ms,
     );
     let mut buckets: Vec<WorkspaceUse> = Vec::new();
-    let mut by_key: HashMap<String, usize> = HashMap::new();
-    for footprint in report.sessions {
-        let cwd = footprint.cwd.clone().unwrap_or_default();
+    let mut by_key = HashMap::new();
+    let mut bucket_index = |cwd: &str,
+                            bot_id: &Option<String>,
+                            bot_name: Option<&str>,
+                            buckets: &mut Vec<WorkspaceUse>| {
         let (key, path, name, repo, repo_name, known) =
-            match owning_workspace(&cwd, workspaces, windows) {
+            match owning_workspace(cwd, workspaces, windows) {
                 Some(index) => {
                     let workspace = &workspaces[index];
                     (
@@ -258,34 +351,51 @@ fn attribute(
                     )
                 }
                 None => (
-                    format!("c{}", normalized(&cwd, windows)),
-                    cwd.clone(),
+                    format!("c{}", normalized(cwd, windows)),
+                    cwd.to_owned(),
                     if cwd.is_empty() {
                         String::new()
                     } else {
-                        base_name(&cwd)
+                        base_name(cwd)
                     },
                     None,
                     None,
                     false,
                 ),
             };
-        let index = *by_key.entry(key).or_insert_with(|| {
+        let key = if let Some(bot) = bot_id {
+            (String::new(), Some(bot.clone()))
+        } else {
+            (key, None)
+        };
+        *by_key.entry(key).or_insert_with(|| {
             buckets.push(WorkspaceUse {
+                cpu_percent: None,
+                bot_id: bot_id.clone(),
                 path,
-                name,
+                name: bot_name.map(str::to_owned).unwrap_or(name),
                 repo,
                 repo_name,
-                known,
+                known: known && bot_id.is_none(),
                 bytes: 0,
                 cpu_ms: 0,
                 process_count: 0,
                 sessions: Vec::new(),
+                terminals: Vec::new(),
                 history: Vec::new(),
             });
             buckets.len() - 1
-        });
+        })
+    };
+    for footprint in report.sessions {
+        let index = bucket_index(
+            footprint.cwd.as_deref().unwrap_or(""),
+            &footprint.bot_id,
+            footprint.bot_name.as_deref(),
+            &mut buckets,
+        );
         let bucket = &mut buckets[index];
+        bucket.cpu_percent = sum_rates([bucket.cpu_percent, footprint.cpu_percent].into_iter());
         bucket.bytes = bucket.bytes.saturating_add(footprint.total_bytes);
         bucket.cpu_ms = bucket.cpu_ms.saturating_add(footprint.total_cpu_ms);
         bucket.process_count += footprint.process_count;
@@ -293,6 +403,19 @@ fn attribute(
             footprint,
             history: Vec::new(),
         });
+    }
+    for (pty_index, pty) in ptys.iter().enumerate() {
+        let index = bucket_index(
+            pty.workspace.as_deref().unwrap_or(&pty.cwd),
+            &None,
+            None,
+            &mut buckets,
+        );
+        let bucket = &mut buckets[index];
+        bucket.bytes += pty.bytes;
+        bucket.cpu_percent = sum_rates([bucket.cpu_percent, pty.cpu_percent].into_iter());
+        bucket.process_count += pty.process_count;
+        bucket.terminals.push(pty_index);
     }
     buckets.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
 
@@ -302,31 +425,71 @@ fn attribute(
         .map(|&index| {
             let row = &rows[index];
             TrackedProcess {
+                cpu_percent: row.rate,
                 pid: row.pid,
                 ppid: row.ppid,
                 name: row.name.clone(),
                 bytes: row.bytes,
-                cpu_ms: None,
+                cpu_ms: cpu_ms[index],
                 started_ms: row.started_ms,
                 omp: false,
                 stock: false,
             }
         })
         .collect();
+    let app_rate = sum_rates(app_processes.iter().map(|p| p.cpu_percent));
     let app_bytes = app_processes.iter().map(|p| p.bytes).sum();
     let app_count = app_processes.len();
     app_processes.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.pid.cmp(&b.pid)));
-    app_processes.truncate(APP_TOP);
 
+    let terminal_bytes = ptys.iter().map(|p| p.bytes).sum();
     let total_bytes = report
         .total_session_bytes
         .saturating_add(report.total_orphan_bytes)
-        .saturating_add(app_bytes);
+        .saturating_add(app_bytes)
+        .saturating_add(terminal_bytes);
+    let mut groups: Vec<Group> = Vec::new();
+    let mut by_repo = HashMap::new();
+    for (index, workspace) in buckets.iter().enumerate() {
+        let bots = workspace.bot_id.is_some();
+        let key = if bots {
+            String::new()
+        } else {
+            workspace
+                .repo
+                .clone()
+                .unwrap_or_else(|| workspace.path.clone())
+        };
+        let at = *by_repo.entry((bots, key.clone())).or_insert_with(|| {
+            groups.push(Group {
+                key: key.clone(),
+                name: workspace
+                    .repo_name
+                    .clone()
+                    .unwrap_or_else(|| base_name(&key)),
+                bots,
+                bytes: 0,
+                cpu_percent: None,
+                workspaces: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        let group = &mut groups[at];
+        group.workspaces.push(index);
+        group.bytes += workspace.bytes;
+        group.cpu_percent = sum_rates([group.cpu_percent, workspace.cpu_percent].into_iter());
+    }
     WorkspaceReport {
+        groups,
+        ptys,
+        system_bytes: None,
+        terminal_bytes,
+        agent_bytes: report.total_session_bytes + report.total_orphan_bytes,
         sampled_at_ms,
         total_bytes,
         workspaces: buckets,
         app: AppUse {
+            cpu_percent: app_rate,
             pid: app_pid,
             bytes: app_bytes,
             process_count: app_count,
@@ -334,6 +497,15 @@ fn attribute(
             history: Vec::new(),
         },
         closed: ClosedUse {
+            cpu_percent: sum_rates(
+                rows.iter()
+                    .filter(|r| {
+                        r.tag
+                            .as_ref()
+                            .is_some_and(|tag| !sessions.iter().any(|s| &s.tag == tag))
+                    })
+                    .map(|r| r.rate),
+            ),
             bytes: report.total_orphan_bytes,
             process_count: report.orphan_process_count,
             groups: report.orphans,
@@ -351,8 +523,12 @@ fn with_history(mut report: WorkspaceReport) -> WorkspaceReport {
     kept.record("total", report.total_bytes, now);
     kept.record("app", report.app.bytes, now);
     kept.record("closed", report.closed.bytes, now);
+    let workspace_key = |w: &WorkspaceUse| match &w.bot_id {
+        Some(id) => format!("bot:{id}"),
+        None => format!("ws:{}", w.path),
+    };
     for workspace in &mut report.workspaces {
-        let key = format!("ws:{}", workspace.path);
+        let key = workspace_key(workspace);
         kept.record(&key, workspace.bytes, now);
         for session in &mut workspace.sessions {
             let key = format!("s:{}", session.footprint.tag);
@@ -363,7 +539,7 @@ fn with_history(mut report: WorkspaceReport) -> WorkspaceReport {
     report.app.history = kept.read("app", now);
     report.closed.history = kept.read("closed", now);
     for workspace in &mut report.workspaces {
-        workspace.history = kept.read(&format!("ws:{}", workspace.path), now);
+        workspace.history = kept.read(&workspace_key(workspace), now);
         for session in &mut workspace.sessions {
             session.history = kept.read(&format!("s:{}", session.footprint.tag), now);
         }
@@ -371,46 +547,243 @@ fn with_history(mut report: WorkspaceReport) -> WorkspaceReport {
     report
 }
 
-async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
-    let params: Params = call.params()?;
-    Reply::json(&footprints(params, call.scope).await?)
+type Counters = HashMap<(u32, u64), u64>;
+
+fn delta(before: u64, after: u64, wall: std::time::Duration) -> Option<f64> {
+    let used = after.checked_sub(before)?;
+    (!wall.is_zero()).then(|| 100.0 * used as f64 / wall.as_nanos() as f64)
+}
+fn rates(sample: &Counters) -> HashMap<(u32, u64), f64> {
+    use std::{
+        sync::{LazyLock, Mutex},
+        time::Instant,
+    };
+    static LAST: LazyLock<Mutex<Option<(Instant, Counters)>>> = LazyLock::new(Default::default);
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
+    let mut rates = HashMap::new();
+    if let Some((at, previous)) = last.as_ref() {
+        for (id, after) in sample {
+            if let Some(rate) = previous
+                .get(id)
+                .and_then(|before| delta(*before, *after, now.duration_since(*at)))
+            {
+                rates.insert(*id, rate);
+            }
+        }
+    }
+    *last = Some((now, sample.clone()));
+    rates
 }
 
-async fn footprints(params: Params, scope: crate::server::Scope) -> Result<WorkspaceReport, Fault> {
+async fn workspace_footprints(call: Call) -> Result<Reply, Fault> {
+    let mut params: Params = call.params()?;
+    for session in &mut params.sessions {
+        check_tag(&session.tag)?;
+        // A tagged stock session pre-dating the backend field runs omp (the pool contract).
+        session.backend.get_or_insert(crate::agent::BackendId::Omp);
+    }
+    for tab in &params.tabs {
+        if !tab.alive
+            || tab
+                .backend
+                .is_none_or(|b| b == crate::agent::BackendId::Omp)
+            || params
+                .sessions
+                .iter()
+                .any(|s| s.tab_id.as_ref() == Some(&tab.tab_id))
+        {
+            continue;
+        }
+        params.sessions.push(SessionMeta {
+            tag: format!("tab:{}", tab.tab_id),
+            tab_id: Some(tab.tab_id.clone()),
+            session_path: tab.session_path.clone(),
+            cwd: tab.cwd.clone(),
+            label: Some(tab.label.clone()),
+            omp_pid: tab.pid,
+            backend: tab.backend,
+            bot_id: tab.bot_id.clone(),
+            bot_name: None,
+            root_only: true,
+        });
+    }
+    if let Some(control) = params
+        .control_port
+        .and_then(|port| crate::agentctl::service::instance(port).ok())
+    {
+        let bots = control.bots();
+        for session in &mut params.sessions {
+            let path = session.session_path.as_deref();
+            let tab = session.tab_id.as_deref();
+            let bot = session
+                .bot_id
+                .as_deref()
+                .and_then(|id| bots.find(id))
+                .or_else(|| path.and_then(|p| bots.of_session(p)))
+                .or_else(|| {
+                    bots.all().iter().find(|b| {
+                        b.workers.iter().any(|w| {
+                            w.device.is_none() && [tab, path].contains(&Some(w.session.as_str()))
+                        })
+                    })
+                })
+                .or_else(|| session.cwd.as_deref().and_then(|cwd| bots.of_folder(cwd)));
+            if let Some(bot) = bot {
+                session.bot_id = Some(bot.id.clone());
+                session.bot_name = Some(bot.name.clone());
+            }
+        }
+    }
+    let ptys = params
+        .host
+        .as_deref()
+        .map(crate::stock::pty_registry::list)
+        .unwrap_or_default();
+    Reply::json(&footprints(params, call.scope, ptys).await?)
+}
+
+async fn footprints(
+    params: Params,
+    scope: crate::server::Scope,
+    mut ptys: Vec<PtyUse>,
+) -> Result<WorkspaceReport, Fault> {
     let started = std::time::Instant::now();
     let env = params.env.as_deref().unwrap_or(SESSION_TAG_ENV);
     check_env(env)?;
-    for session in &params.sessions {
-        check_tag(&session.tag)?;
-    }
     let args_of: HashSet<String> = params.sessions.iter().map(|s| s.tag.clone()).collect();
     let mut rows = scan(
         env,
         params.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
-        scope,
+        scope.clone(),
         args_of,
         false,
     )
     .await?;
-    let app = app_rows(&rows, params.app_pid);
-    let tagged: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].tag.is_some()).collect();
-    counted_bytes(&mut rows, app.into_iter().chain(tagged));
-    let cpu_ms: Vec<Option<u64>> = rows
+    // Follow parentage even when a child scrubbed its environment. Explicit PTY handles take
+    // precedence over the app tree: these shells belong to the person using the terminal.
+    let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        children.entry(row.ppid).or_default().push(i);
+    }
+    let roots: HashMap<_, _> = params
+        .sessions
         .iter()
-        .map(|row| {
+        .filter_map(|s| Some((s.omp_pid?, &s.tag)))
+        .collect();
+    let mut tagged = VecDeque::new();
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some(tag) = roots.get(&row.pid) {
+            row.tag = Some((*tag).clone());
+        }
+        if params.owned.as_ref().is_some_and(|owned| {
             row.tag
                 .as_ref()
-                .and_then(|_| cpu_ns(row).map(|ns| ns / 1_000_000))
+                .is_some_and(|t| !owned.contains(t) && !params.sessions.iter().any(|s| &s.tag == t))
+        }) {
+            row.tag = None;
+        }
+        if row.tag.is_some() {
+            tagged.push_back(i);
+        }
+    }
+    while let Some(i) = tagged.pop_front() {
+        for &child in children.get(&rows[i].pid).into_iter().flatten() {
+            if rows[child].tag.is_none() && begot(&rows[i], &rows[child]) {
+                rows[child].tag = rows[i].tag.clone();
+                tagged.push_back(child);
+            }
+        }
+    }
+    let mut terminal_rows = HashMap::new();
+    let terminal_roots: HashMap<_, _> = ptys.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
+    for (root, row) in rows.iter().enumerate() {
+        let Some(&terminal) = terminal_roots.get(&row.pid) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let cwd = crate::sys::cwd(row.pid);
+        #[cfg(windows)]
+        let cwd = row
+            .process
+            .as_ref()
+            .and_then(crate::sys::Process::current_directory);
+        if let Some(cwd) = cwd {
+            ptys[terminal].cwd = cwd;
+        }
+        let mut queue = VecDeque::from([root]);
+        while let Some(i) = queue.pop_front() {
+            if terminal_rows.insert(i, terminal).is_some() {
+                continue;
+            }
+            for &child in children.get(&rows[i].pid).into_iter().flatten() {
+                if !terminal_roots.contains_key(&rows[child].pid) && begot(&rows[i], &rows[child]) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+    let mut counted: HashSet<_> = app_rows(&rows, params.app_pid).into_iter().collect();
+    counted.extend(
+        (0..rows.len()).filter(|i| rows[*i].tag.is_some() || terminal_rows.contains_key(i)),
+    );
+    counted_bytes(&mut rows, counted.iter().copied());
+    let mut cpu_times = HashMap::new();
+    for &i in &counted {
+        let row = &mut rows[i];
+        #[cfg(target_os = "macos")]
+        {
+            row.started_ms = crate::sys::started_ms(row.pid);
+        }
+        if let (Some(birth), Some(ns)) = (row.started_ms, cpu_ns(row)) {
+            cpu_times.insert((row.pid, birth), ns);
+        }
+    }
+    let rates = rates(&cpu_times);
+    for pty in &mut ptys {
+        let tab = params.tabs.iter().find(|t| t.tab_id == pty.owner);
+        let session = params.sessions.iter().find(|s| {
+            s.tab_id.as_ref() == Some(&pty.owner)
+                || (pty.session.is_some() && s.session_path == pty.session)
+        });
+        pty.attached = tab.is_some() || session.is_some();
+        pty.owner_label = tab
+            .map(|t| t.label.clone())
+            .or_else(|| session.and_then(|s| s.label.clone()));
+        pty.workspace = tab
+            .and_then(|t| t.cwd.clone())
+            .or_else(|| session.and_then(|s| s.cwd.clone()));
+    }
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.rate = row
+            .started_ms
+            .and_then(|birth| rates.get(&(row.pid, birth)).copied());
+        if let Some(&terminal) = terminal_rows.get(&i) {
+            let pty = &mut ptys[terminal];
+            pty.process_count += 1;
+            pty.bytes += row.bytes;
+            pty.cpu_percent = sum_rates([pty.cpu_percent, row.rate].into_iter());
+        }
+    }
+    rows = rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, row)| (!terminal_rows.contains_key(&i)).then_some(row))
+        .collect();
+    let cpu_ms: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            row.started_ms
+                .and_then(|birth| cpu_times.get(&(row.pid, birth)))
+                .map(|ns| ns / 1_000_000)
         })
         .collect();
-    let top = params
-        .top_per_session
-        .unwrap_or(DEFAULT_TOP_PER_SESSION)
-        .clamp(1, MAX_TOP_PER_SESSION);
+    let top = params.top_per_session.unwrap_or(usize::MAX);
     let report = attribute(
         &rows,
         &cpu_ms,
         &params.sessions,
+        ptys,
         &params.workspaces,
         params.app_pid,
         std::process::id(),
@@ -418,6 +791,10 @@ async fn footprints(params: Params, scope: crate::server::Scope) -> Result<Works
         top,
         crate::clock::now_ms(),
     );
+    let mut report = report;
+    report.system_bytes = crate::memory::reading(DEFAULT_TIMEOUT_MS, scope)
+        .await?
+        .map(|r| r.total_bytes);
     let mut report = with_history(report);
     report.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(report)
@@ -446,6 +823,10 @@ mod tests {
 
     fn meta(tag: &str, cwd: &str, omp_pid: u32) -> SessionMeta {
         SessionMeta {
+            backend: None,
+            root_only: false,
+            bot_id: None,
+            bot_name: None,
             tag: tag.into(),
             tab_id: Some(format!("tab-{omp_pid}")),
             session_path: None,
@@ -462,6 +843,52 @@ mod tests {
             repo: Some(repo.into()),
             repo_name: Some("repo".into()),
         }
+    }
+
+    #[test]
+    fn cpu_uses_elapsed_time_and_keeps_sub_percent_samples() {
+        let wall = std::time::Duration::from_secs(2);
+        assert_eq!(delta(100_000_000, 110_000_000, wall), Some(0.5));
+        assert_eq!(delta(1, 0, wall), None);
+        assert_eq!(delta(0, 1, std::time::Duration::ZERO), None);
+    }
+
+    #[test]
+    fn separates_app_agents_and_terminals_and_groups_bots_by_registered_identity() {
+        let mut bot = meta(TAG_A, "/work/chat", 902);
+        bot.bot_id = Some("registered-id".into());
+        bot.bot_name = Some("Display name".into());
+        let rows = [
+            row(901, 1, 7, "same-name", None),
+            row(902, 901, 11, "same-name", Some(TAG_A)),
+        ];
+        let pty = serde_json::from_value(serde_json::json!({
+            "id": "shell", "incarnation": "live", "pid": 903, "owner": "tab", "title": "shell",
+            "shell": "same-name", "cwd": "/work", "bytes": 5 << 20, "cpuPercent": 0.25, "processCount": 1
+        })).unwrap();
+        let report = attribute(
+            &rows,
+            &[None; 2],
+            &[bot],
+            vec![pty],
+            &[workspace("/work", "/repo")],
+            Some(901),
+            901,
+            false,
+            8,
+            0,
+        );
+        assert_eq!(report.app.bytes, 7 << 20);
+        assert_eq!(report.agent_bytes, 11 << 20);
+        assert_eq!(report.terminal_bytes, 5 << 20);
+        assert_eq!(report.total_bytes, 23 << 20);
+        let bots = report.groups.iter().find(|g| g.bots).unwrap();
+        let chat = &report.workspaces[bots.workspaces[0]];
+        assert_eq!(chat.name, "Display name");
+        assert_eq!(chat.sessions[0].footprint.omp_pid, Some(902));
+        let repo = report.groups.iter().find(|g| !g.bots).unwrap();
+        assert_eq!(repo.cpu_percent, Some(0.25));
+        assert_eq!(report.workspaces[repo.workspaces[0]].terminals, [0]);
     }
 
     #[test]
@@ -496,6 +923,7 @@ mod tests {
             &rows,
             &cpu,
             &sessions,
+            Vec::new(),
             &workspaces,
             Some(10),
             12,
@@ -505,6 +933,14 @@ mod tests {
         );
 
         let by_path = |path: &str| report.workspaces.iter().find(|w| w.path == path).unwrap();
+        let group = report
+            .groups
+            .iter()
+            .find(|g| g.key == "/work/repo")
+            .unwrap();
+        assert_eq!(group.workspaces.len(), 2);
+        assert_eq!(group.bytes, 700 << 20);
+        assert_eq!(report.agent_bytes, 895 << 20);
         let main = by_path("/work/repo");
         assert!(main.known);
         assert_eq!(main.sessions.len(), 1);
@@ -590,6 +1026,7 @@ mod tests {
             &rows,
             &cpu,
             &sessions,
+            Vec::new(),
             &workspaces,
             None,
             1,
@@ -601,6 +1038,7 @@ mod tests {
             &rows,
             &cpu,
             &sessions,
+            Vec::new(),
             &workspaces,
             None,
             1,
@@ -646,8 +1084,16 @@ mod tests {
         for _ in 0..50 {
             let read = footprints(
                 Params {
+                    control_port: None,
+                    host: None,
+                    tabs: Vec::new(),
+                    owned: None,
                     env: Some(ENV.into()),
                     sessions: vec![SessionMeta {
+                        backend: None,
+                        root_only: false,
+                        bot_id: None,
+                        bot_name: None,
                         tag: TAG.into(),
                         tab_id: None,
                         session_path: None,
@@ -666,6 +1112,7 @@ mod tests {
                     timeout_ms: None,
                 },
                 crate::server::Scope::detached(),
+                Vec::new(),
             )
             .await
             .unwrap();

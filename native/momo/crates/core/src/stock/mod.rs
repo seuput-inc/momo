@@ -37,6 +37,7 @@
 
 mod install_stamp;
 mod lease;
+pub(crate) mod pty_registry;
 mod scrollback;
 mod search;
 mod shells;
@@ -884,7 +885,8 @@ impl Lane {
         let (lines, written) = mpsc::unbounded_channel();
         tokio::spawn(write_lines(stdin, written));
         let inbox = self.inbox.clone();
-        let terminals = self.worker == Worker::Terminals;
+        let terminals = (self.worker == Worker::Terminals)
+            .then(|| pty_registry::Reader::new(self.host.clone()));
         std::thread::spawn(move || read_lines(stdout, generation, &inbox, terminals));
         let kill = Arc::new(Notify::new());
         let (exit, exited) = watch::channel(false);
@@ -1057,7 +1059,7 @@ fn read_lines(
     stdout: std::fs::File,
     generation: u64,
     inbox: &mpsc::UnboundedSender<Msg>,
-    terminals: bool,
+    terminals: Option<pty_registry::Reader>,
 ) {
     let mut history = scrollback::Scrollback::default();
     let mut stdout = std::io::BufReader::with_capacity(READ_BUFFER, stdout);
@@ -1069,7 +1071,13 @@ fn read_lines(
             Ok(0) | Err(_) => break,
             Ok(read) => {
                 size = read;
-                if terminals && line.starts_with(b"{\"terminal\":") {
+                if let Some(reader) = &terminals
+                    && line.starts_with(b"{\"ptyHandle\":")
+                {
+                    reader.apply(&line);
+                    continue;
+                }
+                if terminals.is_some() && line.starts_with(b"{\"terminal\":") {
                     match history.project(&line) {
                         Ok(reply) => line = reply,
                         Err(_) => {

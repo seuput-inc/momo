@@ -319,7 +319,7 @@ fn physical() -> std::io::Result<(u64, u64, Machine)> {
 
 /// The OS's reading now; none when its values are missing.
 #[cfg(target_os = "macos")]
-async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Reading>, Fault> {
+pub(crate) async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Reading>, Fault> {
     let text = program(
         "/usr/sbin/sysctl",
         &[
@@ -340,7 +340,7 @@ async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Reading>, Fault
 
 /// The OS's reading now; none when it reports no memory at all.
 #[cfg(not(target_os = "macos"))]
-async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
+pub(crate) async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
     let (total_kb, free_kb, machine) = blocking(physical).await?;
     Ok(share_reading(total_kb, free_kb).map(|reading| Reading { machine, ..reading }))
 }

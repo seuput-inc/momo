@@ -2367,6 +2367,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 	deps.agentOpening.current = () => agentControl.opening();
 	deps.sessionNote.current = (session, text) => agentControl.noteSession(session, text);
 	deps.hostBots.current = {
+		controlPort: agentControl.control.controlPort,
 		home: (name, deviceId, deviceName, fromBot) => agentControl.botHome(name, deviceId, deviceName, fromBot),
 		peerItemReceipt: (peer, tab, step) => agentControl.control.peerItemReceipt(peer, tab, step),
 		ownerGrantsPeerItem: (device, tab, check) => agentControl.control.ownerGrantsPeerItem(device, tab, check),

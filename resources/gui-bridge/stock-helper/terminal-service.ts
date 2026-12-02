@@ -20,7 +20,22 @@ export interface Pty {
 	/** The shell's process id once it runs (stock `PtySession.pid`). */
 	pid?(): number | null;
 }
+export interface PtyBindingFrame {
+	ptyHandle: {
+		id: string;
+		pid: number;
+		incarnation: string;
+		owner: string;
+		session: string | null;
+		shell: string;
+		title: string;
+		cwd: string;
+	} | null;
+	id: string;
+}
 interface Entry {
+	id: string;
+	incarnation: string;
 	owner: string;
 	pty: Pty;
 	options: PtyOptions;
@@ -95,6 +110,7 @@ export class TerminalService {
 		readonly cwdOf: (pid: number) => Promise<string | null> = async () => null,
 		/** Whether a command runs in the shell with this pid (not the shell at its prompt); null: cannot tell. */
 		readonly runningUnder: (pid: number) => Promise<boolean | null> = async () => null,
+		readonly publishHandle?: (frame: PtyBindingFrame) => void,
 	) {}
 
 	#wake(changed = false): void {
@@ -127,7 +143,8 @@ export class TerminalService {
 			clearTimeout(ready);
 			const queued = entry.queued;
 			entry.queued = null;
-			if (entry.pty !== pty || entry.exited || !queued) return;
+			if (entry.pty !== pty || entry.exited || !queued || !this.#entries.has(entry.id)) return;
+			this.#publish(entry);
 			for (const data of queued) pty.write(data);
 		};
 		const ready = setTimeout(release, SHELL_READY_MS);
@@ -135,6 +152,7 @@ export class TerminalService {
 			clearTimeout(ready);
 			entry.queued = null;
 			entry.exited = true;
+			this.#publish(entry);
 			entry.version += 1;
 			this.#wake(true);
 		};
@@ -148,7 +166,7 @@ export class TerminalService {
 		try {
 			void pty
 				.startArgv(entry.options, (error, chunk) => {
-					if (entry.pty !== pty) return;
+					if (entry.pty !== pty || this.#entries.get(entry.id) !== entry) return;
 					if (error) entry.error = error.message;
 					else append(chunk);
 					if (entry.queued) release();
@@ -156,21 +174,23 @@ export class TerminalService {
 				})
 				.then(
 					result => {
-						if (entry.pty !== pty) return;
+						if (entry.pty !== pty || this.#entries.get(entry.id) !== entry) return;
 						entry.exitCode = result.exitCode;
 						ended();
 					},
 					error => {
-						if (entry.pty !== pty) return;
+						if (entry.pty !== pty || this.#entries.get(entry.id) !== entry) return;
 						entry.error = error instanceof Error ? error.message : String(error);
 						ended();
 					},
 				);
+			this.#publish(entry);
 		} catch (error) {
 			entry.error = error instanceof Error ? error.message : String(error);
 			clearTimeout(ready);
 			entry.queued = null;
 			entry.exited = true;
+			this.#publish(entry);
 		}
 	}
 
@@ -222,6 +242,33 @@ export class TerminalService {
 		return folder && exists(folder) ? folder : null;
 	}
 
+	#publish(entry: Entry) {
+		if (!this.publishHandle) return;
+		const pid = entry.exited ? null : entry.pty.pid?.();
+		const shell = shellName(entry.options.application);
+		this.publishHandle({
+			ptyHandle: pid
+				? {
+						id: entry.id,
+						pid,
+						incarnation: entry.incarnation,
+						owner: entry.owner,
+						session: entry.session,
+						shell,
+						title: entry.title || shell,
+						cwd: entry.options.cwd,
+					}
+				: null,
+			id: entry.id,
+		});
+	}
+
+	closeResource(id: string, incarnation: string) {
+		const entry = this.#entries.get(id);
+		if (!entry || entry.exited || entry.incarnation !== incarnation) throw new Error("Terminal changed");
+		return this.request(entry.owner, { action: "close", id }, entry.options);
+	}
+
 	request(
 		owner: string,
 		operation: TerminalOperation,
@@ -233,10 +280,13 @@ export class TerminalService {
 			for (const entry of this.#entries.values())
 				if (entry.owner === owner && entry.session !== (session || null)) {
 					entry.session = session || null;
+					this.#publish(entry);
 					entry.version += 1;
 				}
 		if (operation.action === "create") {
 			const entry: Entry = {
+				id: randomUUID(),
+				incarnation: randomUUID(),
 				owner,
 				pty: this.factory(),
 				options: { ...options, cols: operation.cols, rows: operation.rows },
@@ -250,7 +300,7 @@ export class TerminalService {
 				queued: null,
 				...(operation.title?.trim() ? { title: operation.title.trim() } : {}),
 			};
-			this.#entries.set(randomUUID(), entry);
+			this.#entries.set(entry.id, entry);
 			this.#start(entry);
 		} else if (operation.action === "claim") {
 			// Wake other viewers so their pending polls report the new size holder.
@@ -274,10 +324,12 @@ export class TerminalService {
 					if (!entry.exited) entry.pty.kill();
 					clearTimeout(entry.nudge);
 					this.#entries.delete(operation.id);
+					this.publishHandle?.({ ptyHandle: null, id: entry.id });
 					this.#wake(true);
 					break;
 				case "restart":
 					if (!entry.exited) entry.pty.kill();
+					entry.incarnation = randomUUID();
 					entry.pty = this.factory();
 					entry.version += 1;
 					this.#start(entry);
@@ -293,6 +345,7 @@ export class TerminalService {
 					break;
 				case "rename":
 					entry.title = operation.title.trim() || undefined;
+					this.#publish(entry);
 					this.#wake(true);
 					break;
 			}
@@ -346,6 +399,8 @@ export class TerminalService {
 			if (this.#entries.has(saved.id)) continue;
 			const output = saved.exited ? saved.history : saved.history + restoredSeparator(notice);
 			const entry: Entry = {
+				id: saved.id,
+				incarnation: randomUUID(),
 				owner,
 				pty: this.factory(),
 				options: saved.options,
@@ -417,6 +472,7 @@ export class TerminalService {
 			if (!entry.exited) entry.pty.kill();
 			clearTimeout(entry.nudge);
 			this.#entries.delete(id);
+			this.publishHandle?.({ ptyHandle: null, id });
 			removed.push(id);
 		}
 		return removed;

@@ -39,7 +39,7 @@ function worktreeDetail(t: Translate, worktree: SpaceWorktree): string {
 	return parts.join(" · ");
 }
 
-export function StoragePane({ initial }: { initial?: SpaceState }) {
+export function StoragePane({ initial, scanOnOpen = false }: { initial?: SpaceState; scanOnOpen?: boolean }) {
 	const t = useT();
 	const [state, setState] = useState<SpaceState | null>(initial ?? null);
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -54,11 +54,11 @@ export function StoragePane({ initial }: { initial?: SpaceState }) {
 		window.omp.sessions.use({ space: true }).then(
 			next => {
 				setState(next);
-				if (!next.snapshot && !next.scanning) read(true);
+				if ((scanOnOpen || !next.snapshot) && !next.scanning) read(true);
 			},
 			() => {},
 		);
-	}, [read]);
+	}, [read, scanOnOpen]);
 	useEffect(() => {
 		if (!state?.scanning) return;
 		const timer = window.setInterval(() => read(false), SPACE_POLL_MS);

@@ -1871,7 +1871,7 @@ impl Ctx {
         let facts = self.facts(&tabs).await?;
         for tab in &tabs {
             let sleepable = facts[tab.as_str()]["sleep"].as_bool() == Some(true);
-            let Some((quiet, label, backend, resume_handle)) = self.with(|pool| {
+            let Some((quiet, label, backend, resume_handle, session_path)) = self.with(|pool| {
                 let entry = pool.entry(tab)?;
                 let quiet = pool.is_quiet(tab, sleepable);
                 let label = entry
@@ -1887,12 +1887,26 @@ impl Ctx {
                             .filter(|title| !title.is_empty())
                     })
                     .unwrap_or_else(|| entry.tab_id.clone());
-                Some((quiet, label, entry.backend, entry.resume_handle.clone()))
+                Some((
+                    quiet,
+                    label,
+                    entry.backend,
+                    entry.resume_handle.clone(),
+                    entry.session_file.clone(),
+                ))
             }) else {
                 continue;
             };
             let mut item = Map::new();
             item.insert("tabId".into(), Value::from(tab.clone()));
+            item.insert("cwd".into(), facts[tab.as_str()]["cwd"].clone());
+            item.insert(
+                "alive".into(),
+                Value::from(facts[tab.as_str()]["processAlive"].as_bool() == Some(true)),
+            );
+            if let Some(path) = session_path {
+                item.insert("sessionPath".into(), Value::from(path));
+            }
             if let Some(pid) = facts[tab.as_str()].get("pid").filter(|pid| !pid.is_null()) {
                 item.insert("pid".into(), pid.clone());
             }

@@ -1,8 +1,7 @@
 /**
  * The status bar's Resources popover: Memory lists each workspace, its chats and their processes, the app's own and
  * what closed sessions left, read again while it shows; Storage paints the kept measurement, measures when nothing
- * was ever measured, polls while a measurement runs, and lists each worktree's largest entries. Nothing in it ends,
- * removes or sleeps anything.
+ * was ever measured, polls while a measurement runs, and lists each worktree's largest entries. Mutating actions require confirmation.
  */
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -30,6 +29,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 const workspaceUse = vi.fn(async () => resourceUsageFixture());
 const space = vi.fn(async (_scan?: boolean): Promise<SpaceState> => spaceStateFixture());
 const sessions = {
+	act: vi.fn(async () => ({ kind: "ptyClosed" })),
 	use: vi.fn(async (view?: unknown) =>
 		view === "workspaces" ? workspaceUse() : space((view as { scan?: boolean } | undefined)?.scan === true),
 	),
@@ -63,6 +63,7 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+	sessions.act.mockClear();
 	workspaceUse.mockClear();
 	space.mockClear();
 	space.mockImplementation(async () => spaceStateFixture());
@@ -73,10 +74,14 @@ describe("Resources popover › Memory", () => {
 	it("lists workspaces largest first, then the app and closed sessions, and opens to chats and processes", async () => {
 		await mount(<MemoryPane />);
 		const workspaces = all("[data-resource-workspace]").map(row => row.getAttribute("data-resource-workspace"));
-		expect(workspaces).toEqual(["/work/website", "/work/momo", "/Users/me/.omp/wt/momo-settings-dark-mode"]);
+		expect(workspaces).toEqual(["/work/momo", "/Users/me/.omp/wt/momo-settings-dark-mode", "/work/website"]);
 		expect(all("[data-resource-app]")).toHaveLength(1);
 		expect(all("[data-resource-closed]")).toHaveLength(1);
-		expect(document.body.textContent).toContain("2.6 GB in use on this computer");
+		expect(document.body.textContent).toContain("/ 16.0 GB");
+		expect(all("[data-resource-group]")).toHaveLength(2);
+		await click(all("[data-resource-group] button")[0]);
+		expect(all("[data-resource-workspace]")).toHaveLength(1);
+		await click(all("[data-resource-group] button")[0]);
 		expect(all("[data-resource-session]")).toHaveLength(0);
 		await click(all("[data-resource-workspace='/work/momo'] button")[0]);
 		const chat = all("[data-resource-session]");
@@ -88,10 +93,21 @@ describe("Resources popover › Memory", () => {
 			"4122",
 			"4130",
 		]);
-		// Read only: no Stop, Give back or Sleep in the popover.
-		expect(
-			all("button").filter(button => /stop|give back|sleep|remove|delete/i.test(button.textContent ?? "")),
-		).toEqual([]);
+		expect(sessions.act).not.toHaveBeenCalled();
+	});
+
+	it("reorders repositories by live CPU and expands registered bot groups", async () => {
+		const usage = resourceUsageFixture();
+		usage.groups[0].cpuPercent = 80;
+		usage.groups[0].bots = true;
+		usage.groups[1].cpuPercent = 2;
+		workspaceUse.mockResolvedValueOnce(usage);
+		await mount(<MemoryPane />);
+		expect(all("[data-resource-group]")[0].getAttribute("data-resource-group")).toBe("/work/momo");
+		await click(all("button").find(el => el.textContent === "CPU"));
+		expect(all("[data-resource-group]")[0].getAttribute("data-resource-group")).toBe("bots");
+		await click(all("[data-resource-group='bots'] [data-resource-workspace] button")[0]);
+		expect(all("[data-resource-group='bots'] [data-resource-session]")).toHaveLength(1);
 	});
 
 	it("reads again every 2 seconds while it shows", async () => {
@@ -142,6 +158,21 @@ describe("Resources popover", () => {
 	it("switches between Memory and Storage", async () => {
 		await mount(<ResourcesPopover />);
 		expect(all("[data-resources-memory]")).toHaveLength(1);
+		await click(all("[data-resources-tab='pty']")[0]);
+		const row = all("[data-resource-pty]")[0];
+		expect(row.textContent).toContain("4732");
+		await click(row.querySelector("button"));
+		expect(sessions.act).not.toHaveBeenCalled();
+		await click(all("button").find(el => el.textContent === "End processes"));
+		expect(sessions.act).toHaveBeenCalledWith({
+			kind: "closePty",
+			id: "fixture-terminal",
+			incarnation: "fixture-run",
+		});
+		await click(all("[data-resources-tab='memory']")[0]);
+		await click(all("[data-resource-cleanup-link]")[0]);
+		expect(all("[data-resources-cleanup]")).toHaveLength(1);
+		await click(all("[data-resource-back]")[0]);
 		await click(all("[data-resources-tab='storage']")[0]);
 		expect(all("[data-resources-storage]")).toHaveLength(1);
 		expect(all("[data-resources-memory]")).toHaveLength(0);

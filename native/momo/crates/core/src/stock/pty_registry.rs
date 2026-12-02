@@ -1,0 +1,83 @@
+//! Live PTY identities from the worker that owns their portable-pty handles. Each stdout
+//! reader owns one generation, so its EOF cannot erase a replacement worker's registrations.
+use super::locked;
+use crate::procs::workspaces::PtyUse;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+type Handles = Arc<Mutex<HashMap<String, PtyUse>>>;
+static HOSTS: LazyLock<Mutex<HashMap<String, Handles>>> = LazyLock::new(Default::default);
+pub(super) struct Reader {
+    host: String,
+    handles: Handles,
+}
+impl Reader {
+    pub(super) fn new(host: String) -> Self {
+        let handles = Handles::default();
+        locked(&HOSTS).insert(host.clone(), Arc::clone(&handles));
+        Self { host, handles }
+    }
+    pub(super) fn apply(&self, line: &[u8]) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Update {
+            id: String,
+            pty_handle: Option<PtyUse>,
+        }
+        if let Ok(update) = serde_json::from_slice::<Update>(line) {
+            let mut handles = locked(&self.handles);
+            if let Some(handle) = update.pty_handle {
+                if handle.id == update.id {
+                    handles.insert(update.id, handle);
+                }
+            } else {
+                handles.remove(&update.id);
+            }
+        }
+    }
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let mut hosts = locked(&HOSTS);
+        if hosts
+            .get(&self.host)
+            .is_some_and(|h| Arc::ptr_eq(h, &self.handles))
+        {
+            hosts.remove(&self.host);
+        }
+    }
+}
+pub(crate) fn list(host: &str) -> Vec<PtyUse> {
+    locked(&HOSTS)
+        .get(host)
+        .map(|h| locked(h).values().cloned().collect())
+        .unwrap_or_default()
+}
+pub(crate) fn matches(host: &str, id: &str, incarnation: &str) -> bool {
+    locked(&HOSTS).get(host).is_some_and(|h| {
+        locked(h)
+            .get(id)
+            .is_some_and(|p| p.incarnation == incarnation)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_worker_restart_retires_old_handles_and_old_eof_keeps_the_new_worker() {
+        let host = "pty-registry-test";
+        let old = Reader::new(host.into());
+        let registration = br#"{"ptyHandle":{"id":"t","pid":92,"incarnation":"run","owner":"tab","shell":"user-shell","title":"build","cwd":"."},"id":"t"}"#;
+        old.apply(registration);
+        assert!(matches(host, "t", "run"));
+        let next = Reader::new(host.into());
+        assert!(list(host).is_empty());
+        next.apply(registration);
+        drop(old);
+        assert_eq!(list(host).len(), 1);
+        next.apply(br#"{"ptyHandle":null,"id":"t"}"#);
+        assert!(!matches(host, "t", "run"));
+    }
+}

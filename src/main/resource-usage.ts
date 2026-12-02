@@ -2,8 +2,7 @@
  * The status bar's Resources popover on this computer (after Orca's resource usage and workspace space panels,
  * stablyai/orca `components/status-bar/{resources,workspace-storage}/*` at d75eb51c, MIT; re-implemented): what each
  * workspace and chat holds in memory (`procs.workspaceFootprints`) and what each workspace takes on disk
- * (`disk.spaceScan`, kept in `<userData>/disk-care/space.json`). Everything here reads; nothing removes, ends or
- * sleeps anything.
+ * (`disk.spaceScan`, kept in `<userData>/disk-care/space.json`). Actions reuse the existing host-owned removal, sleep and process controls.
  *
  * Memory: main names the live sessions (their tag, folder, omp and the tab's title) and the workspaces it knows
  * (the last space measurement's worktrees and the sidebar's projects); the core attributes the processes in one scan
@@ -20,6 +19,7 @@ import type {
 	CleanupBlocker,
 	CleanupCandidate,
 	CleanupScan,
+	IpcAgentBackendId,
 	RemovalIdentity,
 	RemovalWork,
 	ResourcesAction,
@@ -30,6 +30,7 @@ import type {
 	SpaceSnapshot,
 	SpaceState,
 } from "../shared/ipc-types";
+
 import { core } from "./core/process";
 import type { RemovalRequest, RemovedWorkspace } from "./disk/care";
 import type { CleanupRunner } from "./disk/cleanup-runner";
@@ -94,13 +95,24 @@ export interface CleanupFacts {
 }
 
 export interface ResourceUsageDeps {
+	terminalHost?(): string;
+	controlPort?(): number | undefined;
 	userData: string;
 	/** omp's session folder, measured as the agents' history. */
 	ompSessions(): string;
 	/** Each live session of this computer. */
 	sessions(): SessionFootprintsMeta[];
 	/** This computer's tabs with their omp's pid and title. */
-	tabs(): Array<{ tabId: string; pid?: number; label: string }>;
+	tabs(): Array<{
+		tabId: string;
+		pid?: number;
+		label: string;
+		backend?: IpcAgentBackendId;
+		botChatId?: string;
+		cwd?: string;
+		sessionPath?: string;
+		alive?: boolean;
+	}>;
 	/** The sidebar's project folders. */
 	projects(): readonly string[];
 	/** The folders to measure. */
@@ -136,6 +148,8 @@ export class ResourceUsageService {
 	readonly #deps: ResourceUsageDeps;
 	#snapshot: SpaceSnapshot | null = null;
 	#snapshotRead = false;
+	#usageRead: Promise<ResourceUsage | null> | null = null;
+	#workspaceCatalog?: { at: number; targets: Promise<SpaceTarget[]> };
 	#scan: Promise<void> | null = null;
 	#error: string | undefined;
 
@@ -153,14 +167,34 @@ export class ResourceUsageService {
 	}
 
 	/** Memory per workspace and chat; null when the core cannot answer. */
-	async workspaces(): Promise<ResourceUsage | null> {
+	workspaces(): Promise<ResourceUsage | null> {
+		this.#usageRead ??= this.#readUsage().finally(() => {
+			this.#usageRead = null;
+		});
+		return this.#usageRead;
+	}
+	async #readUsage(): Promise<ResourceUsage | null> {
 		const tabs = this.#deps.tabs();
 		const sessions = this.#deps.sessions().map(session => {
-			const tab = session.ompPid === undefined ? undefined : tabs.find(entry => entry.pid === session.ompPid);
-			return tab ? { ...session, tabId: tab.tabId, label: tab.label } : session;
+			const tab =
+				tabs.find(entry => session.ompPid !== undefined && entry.pid === session.ompPid) ??
+				tabs.find(entry => session.sessionPath && entry.sessionPath === session.sessionPath);
+			const botId = tab?.botChatId;
+			return {
+				...session,
+				...(tab && { tabId: tab.tabId, label: tab.label, backend: tab.backend }),
+				...(botId && { botId }),
+			};
 		});
 		const workspaces: Array<{ path: string; name?: string; repo?: string; repoName?: string }> = [];
-		for (const worktree of this.#snapshot?.analysis.worktrees ?? []) {
+		// Worktree discovery runs git. Share it across windows and reuse it between adjacent CPU samples.
+		if (!this.#workspaceCatalog || Date.now() - this.#workspaceCatalog.at > 30_000)
+			this.#workspaceCatalog = { at: Date.now(), targets: this.#deps.spaceTargets().catch(() => []) };
+		for (const worktree of [
+			...(await this.#workspaceCatalog.targets),
+			...(this.#snapshot?.analysis.worktrees ?? []),
+		]) {
+			if (workspaces.some(w => w.path === worktree.path)) continue;
 			workspaces.push({
 				path: worktree.path,
 				...(worktree.name ? { name: worktree.name } : {}),
@@ -168,11 +202,30 @@ export class ResourceUsageService {
 				...(worktree.repoName ? { repoName: worktree.repoName } : {}),
 			});
 		}
-		for (const folder of this.#deps.projects()) workspaces.push({ path: folder });
+		for (const folder of this.#deps.projects()) {
+			if (!workspaces.some(w => w.path === folder)) workspaces.push({ path: folder });
+		}
 		try {
 			return await this.#call<ResourceUsage>(
 				"procs.workspaceFootprints",
-				{ sessions, workspaces, appPid: this.#deps.appPid(), topPerSession: 16 },
+				{
+					sessions,
+					workspaces,
+					host: this.#deps.terminalHost?.(),
+					controlPort: this.#deps.controlPort?.(),
+					owned: this.#deps.ownedTags?.(),
+					tabs: tabs.map(({ tabId, cwd, sessionPath, label, pid, backend, botChatId, alive }) => ({
+						tabId,
+						cwd,
+						sessionPath,
+						label,
+						pid,
+						backend,
+						botId: botChatId,
+						alive,
+					})),
+					appPid: this.#deps.appPid(),
+				},
 				READ_TIMEOUT_MS,
 			);
 		} catch {
@@ -312,6 +365,14 @@ export class ResourceUsageService {
 					return await this.#remove(action);
 				case "sleep":
 					return await this.#deps.sleepWorkspace(action.path);
+				case "closePty":
+					if (from.page) return { kind: "failed", message: "Close this terminal on its host computer." };
+					await this.#call(
+						"procs.closePty",
+						{ host: this.#deps.terminalHost?.(), id: action.id, incarnation: action.incarnation },
+						READ_TIMEOUT_MS,
+					);
+					return { kind: "ptyClosed" };
 				case "endSession":
 				case "endAll": {
 					const live = this.#deps.liveTags();

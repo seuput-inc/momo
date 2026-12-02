@@ -2,8 +2,7 @@
  * One row of a resource list: a name, what it holds and, when it has rows under it, a disclosure (after Orca's
  * resource usage rows, stablyai/orca `components/status-bar/resources/popover/resource-usage-*.tsx` at d75eb51c,
  * MIT; re-implemented on the kit). The one row every resource list draws: All sessions › Resources and the status
- * bar's Resources popover (its Memory and Storage tabs), so both look and read alike. Actions are the caller's
- * (Resources' Stop and Give back); the popover passes none.
+ * bar's Resources popover. Callers supply the actions available for that row.
  */
 import type { ReactNode } from "react";
 import { cx, formatBytes } from "../../lib/format";
@@ -13,6 +12,7 @@ export interface ResourceRowProps {
 	name: ReactNode;
 	/** What it holds; omitted for a row without a size (a status line). */
 	bytes?: number;
+	cpuPercent?: number | null;
 	/** Muted words before the size ("3 processes", "main", an error). */
 	detail?: ReactNode;
 	/** The detail on a line of its own under the name (a long one, as the protections that keep a workspace). */
@@ -73,6 +73,7 @@ export function Sparkline({ values, className }: { values: readonly number[]; cl
 export function ResourceRow({
 	name,
 	bytes,
+	cpuPercent,
 	detail,
 	detailBelow,
 	share,
@@ -111,13 +112,18 @@ export function ResourceRow({
 				{detail !== undefined && !detailBelow && (
 					<span className="min-w-0 shrink truncate text-sc-xs text-(--sc-text-muted)">{detail}</span>
 				)}
+				{actions}
+				{cpuPercent !== undefined && (
+					<span className="w-12 shrink-0 text-right text-sc-xs tabular-nums text-(--sc-text-secondary)">
+						{cpuPercent === null ? "—" : cpuPercent > 0 && cpuPercent < 1 ? "<1%" : `${Math.round(cpuPercent)}%`}
+					</span>
+				)}
 				{history && <Sparkline values={history} />}
 				{bytes !== undefined && (
 					<span className="w-16 shrink-0 text-right text-sc-xs tabular-nums text-(--sc-text-secondary)">
 						{formatBytes(bytes)}
 					</span>
 				)}
-				{actions}
 			</div>
 			{detail !== undefined && detailBelow && (
 				<div
