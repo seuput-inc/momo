@@ -83,6 +83,17 @@ fn repair_known_migration_checksums(conn: &mut rusqlite::Connection) -> StoreRes
         v62.checksum(),
     ));
 
+    // V84 changed only the product name in a comment. Pin both ends: a future
+    // SQL edit must still trip refinery's divergence check.
+    for historical in [173_265_968_741_840_725, 14_378_339_052_559_392_115] {
+        known.push((
+            84,
+            "synced_conclusions".to_owned(),
+            historical,
+            9_744_152_809_969_961_967,
+        ));
+    }
+
     let tx = conn.transaction()?;
     let mut repaired = 0_usize;
     for (version, name, historical, current) in known {
@@ -170,6 +181,8 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
         run_to(&mut conn, 85).unwrap();
+        let released = include_str!("../migrations/V84__synced_conclusions.sql")
+            .replace("Momo shares", "OMPdesk shares");
         let identity: String = conn
             .query_row("SELECT id FROM store_identity", [], |r| r.get(0))
             .unwrap();
@@ -182,7 +195,15 @@ mod tests {
              INSERT INTO synced_conclusions(id,workspace_id,project_id,origin_device,origin_id,session_id,title,body,created_at,received_at)
              VALUES(23,zeroblob(16),zeroblob(16),'peer','turn',zeroblob(16),'policy','peer-decision',2,3);",
         ).unwrap();
-        run(&mut conn).unwrap();
+        for sql in [&released, &released.replace('\n', "\r\n")] {
+            let checksum = checksum_for_sql(84, "synced_conclusions", sql);
+            conn.execute(
+                "UPDATE refinery_schema_history SET checksum=?1 WHERE version=84",
+                [checksum.to_string()],
+            )
+            .unwrap();
+            run(&mut conn).unwrap();
+        }
         run(&mut conn).unwrap();
         let kept: (String, i64, i64) = conn.query_row(
             "SELECT (SELECT id FROM store_identity),

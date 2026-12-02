@@ -189,6 +189,10 @@ async fn setup_identifies_a_foreign_listener_in_the_plan_and_self_check() {
 
     let planned = sandbox
         .cmd(Some(port))
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
         .args(["setup", "--plan", "--json"])
         .output()
         .unwrap();

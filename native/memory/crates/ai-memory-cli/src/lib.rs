@@ -193,7 +193,14 @@ async fn dispatch(
         Command::ReadPage(args) => commands::read_page::run(&config, args).await,
         Command::WritePage(args) => commands::write_page::run(&config, args).await,
         Command::DeletePage(args) => commands::delete_page::run(&config, args).await,
-        Command::Serve(args) => commands::serve::run(&config, args).await,
+        Command::Serve(args) => commands::serve::run(&config, args)
+            .await
+            .inspect_err(|error| {
+                // The Windows logon supervisor has no stderr. Preserve the same sanitized diagnostic in the rotating log.
+                if cfg!(windows) {
+                    tracing::error!("{}", failure_report(error));
+                }
+            }),
         Command::Reset(args) => commands::reset::run(&config, args),
         Command::Compact(args) => commands::compact::run(&config, args).await,
         Command::ReclaimLedgerVersions(args) => {

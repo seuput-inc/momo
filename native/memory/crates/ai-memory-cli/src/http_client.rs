@@ -136,6 +136,11 @@ pub struct ServerEndpoint {
 }
 
 impl ServerEndpoint {
+    /// Loopback service traffic, including its health check, must stay on this machine.
+    pub(crate) fn client(&self) -> reqwest::Result<reqwest::Client> {
+        build_http_client(is_loopback_url(&self.url))
+    }
+
     /// Build the endpoint from config, resolving bearer auth and base path.
     ///
     /// Bearer precedence matches hooks: static config/env token first, stored
@@ -406,10 +411,13 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
 /// GET/POST would otherwise consume a login page, and a 307/308 would replay
 /// the body.
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    build_http_client(false).unwrap_or_else(|_| reqwest::Client::new())
+}
+
+fn build_http_client(direct: bool) -> reqwest::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let builder = if direct { builder.no_proxy() } else { builder };
+    builder.build()
 }
 
 /// GET `<endpoint>{path}` with optional query params, deserialise JSON.
@@ -422,7 +430,7 @@ pub async fn get_json<T: DeserializeOwned>(
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<T> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = endpoint.build_url(path);
     let mut req = client.get(&url);
     if !query.is_empty() {
@@ -448,7 +456,7 @@ pub async fn patch_json<B: Serialize, T: DeserializeOwned>(
     path: &str,
     body: &B,
 ) -> Result<T> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = endpoint.build_url(path);
     let req = endpoint.authenticate(client.patch(&url).json(body));
     let resp = req
@@ -479,7 +487,7 @@ pub async fn post_json_no_content<B: Serialize>(
     path: &str,
     body: &B,
 ) -> Result<()> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = endpoint.build_url(path);
     let req = endpoint.authenticate(client.post(&url).json(body));
     let resp = req
@@ -492,7 +500,7 @@ pub async fn post_json_no_content<B: Serialize>(
 
 /// POST an empty body and require a successful response.
 pub async fn post_empty(endpoint: &ServerEndpoint, path: &str) -> Result<()> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = endpoint.build_url(path);
     let req = endpoint.authenticate(client.post(&url));
     let resp = req
@@ -513,7 +521,7 @@ pub async fn post_json_with_query<B: Serialize, T: DeserializeOwned>(
     query: &[(&str, &str)],
     body: &B,
 ) -> Result<T> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = build_url_with_query(endpoint, path, query)?;
     let req = client.post(&url);
     let req = endpoint.authenticate(req.json(body));
@@ -647,7 +655,10 @@ pub(crate) async fn probe_server(endpoint: &ServerEndpoint) -> ServerProbe {
 }
 
 async fn probe_server_with_timeout(endpoint: &ServerEndpoint, timeout: Duration) -> ServerProbe {
-    let client = http_client();
+    let client = match endpoint.client() {
+        Ok(client) => client,
+        Err(error) => return ServerProbe::Unreachable(error),
+    };
     let url = endpoint.build_url("/healthz");
     match client.get(&url).timeout(timeout).send().await {
         Ok(_) => ServerProbe::Reachable,
@@ -670,7 +681,7 @@ async fn probe_server_with_timeout(endpoint: &ServerEndpoint, timeout: Duration)
 /// the body cannot be read or written, the gzip signature is missing, or the
 /// gzip stream is corrupt or truncated.
 pub async fn post_to_file(endpoint: &ServerEndpoint, path: &str, dest: &Path) -> Result<u64> {
-    let client = http_client();
+    let client = endpoint.client()?;
     let url = endpoint.build_url(path);
     let req = endpoint.authenticate(client.post(&url));
     let resp = req

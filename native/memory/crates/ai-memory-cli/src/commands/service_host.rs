@@ -116,7 +116,7 @@ fn ai_memory_start_time(pid: u32) -> Option<u64> {
 }
 
 /// Whether `pid` is a live ai-memory process.
-fn is_live_ai_memory(pid: u32) -> bool {
+pub(crate) fn is_live_ai_memory(pid: u32) -> bool {
     ai_memory_start_time(pid).is_some()
 }
 

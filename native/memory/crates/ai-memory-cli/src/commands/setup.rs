@@ -48,7 +48,7 @@ use crate::cli::{
     InstallSkillsAgent, InstallSkillsArgs, InstallSkillsScope, McpClient, SetupArgs,
 };
 use crate::config::Config;
-use crate::http_client::{ServerEndpoint, ServerProbe, probe_server};
+use crate::http_client::ServerEndpoint;
 
 /// How long `setup` waits for a service it just started to answer.
 const SERVICE_READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -862,7 +862,7 @@ async fn execute(
     );
 
     println!("{}", i18n.text("cli-setup-service"));
-    let mut wait_for_server = false;
+    let mut started_unit = None;
     match &plan.service {
         ServicePlan::Skip(reason) => println!(
             "{}",
@@ -874,7 +874,7 @@ async fn execute(
         ),
         ServicePlan::Install(unit) => match user_service::install(unit, runner) {
             Ok(change) => {
-                wait_for_server = change != ServiceChange::Unchanged;
+                started_unit = Some(unit);
                 println!(
                     "{}",
                     i18n.format(
@@ -902,12 +902,10 @@ async fn execute(
         },
     }
     let endpoint = ServerEndpoint::from_config_resolving_auth(&config).await;
-    if wait_for_server && !wait_until_reachable(&endpoint, ready_timeout).await {
-        problems.push(format!(
-            "service: the server did not answer at {} within {}s",
-            endpoint.url,
-            ready_timeout.as_secs()
-        ));
+    if let Some(unit) = started_unit
+        && let Err(problem) = wait_until_reachable(&endpoint, unit, runner, ready_timeout).await
+    {
+        problems.push(format!("service: {problem}"));
     }
 
     let mut skills_done = BTreeSet::new();
@@ -1050,16 +1048,30 @@ fn web_sign_in_hint(config: &Config, endpoint: &ServerEndpoint) -> Option<String
     ))
 }
 
-async fn wait_until_reachable(endpoint: &ServerEndpoint, timeout: Duration) -> bool {
+async fn wait_until_reachable(
+    endpoint: &ServerEndpoint,
+    unit: &ServiceUnit,
+    runner: &dyn CommandRunner,
+    timeout: Duration,
+) -> Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        if matches!(probe_server(endpoint).await, ServerProbe::Reachable) {
-            return true;
+        match probe_setup_server(endpoint).await {
+            SetupProbe::Healthy => return Ok(()),
+            SetupProbe::Unexpected(reason) => bail!("unexpected /healthz response: {reason}"),
+            SetupProbe::Unreachable(_) => {}
+        }
+        if let Some(problem) = unit.startup_failure(runner) {
+            bail!("{problem}");
         }
         if Instant::now() >= deadline {
-            return false;
+            bail!(
+                "the server did not answer at {} within {}s",
+                endpoint.url,
+                timeout.as_secs()
+            );
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -1210,7 +1222,11 @@ async fn self_check(config: &Config, endpoint: &ServerEndpoint) -> Vec<String> {
 /// the thin client's no-redirect policy (#1932): a portal answering 3xx is
 /// reported, never followed to a page that could pass as healthy.
 async fn probe_setup_server(endpoint: &ServerEndpoint) -> SetupProbe {
-    let response = crate::http_client::http_client()
+    let client = match endpoint.client() {
+        Ok(client) => client,
+        Err(error) => return SetupProbe::Unreachable(error.to_string()),
+    };
+    let response = client
         .get(endpoint.build_url("/healthz"))
         .timeout(Duration::from_secs(5))
         .send()

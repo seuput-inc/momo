@@ -127,6 +127,40 @@ impl ServiceUnit {
         std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.contents)
     }
 
+    /// A stopped child can still have a loaded LaunchAgent or a live logon supervisor.
+    pub(crate) fn startup_failure(&self, runner: &dyn CommandRunner) -> Option<String> {
+        match self.manager {
+            ServiceManager::Launchd => {
+                let jobs = runner.run("launchctl", &["list"]).ok()?;
+                let status = jobs.stdout.lines().find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let pid = fields.next()?;
+                    let status = fields.next()?.parse::<i32>().ok()?;
+                    (pid == "-" && status != 0 && fields.next()? == LAUNCHD_LABEL).then_some(status)
+                })?;
+                let home = self.path.ancestors().nth(3)?;
+                let log = launchd_log_dir(home).join("stderr.log");
+                Some(format!(
+                    "ai-memory exited (launchd status {status}); see {}",
+                    log.display()
+                ))
+            }
+            ServiceManager::WindowsRun => {
+                let host = self.host.as_ref()?;
+                let pid = super::service_host::running(&host.state_file)?.server_pid?;
+                if super::service_host::is_live_ai_memory(pid) {
+                    return None;
+                }
+                let logs = host.state_file.parent()?.join("logs");
+                Some(format!(
+                    "ai-memory serve exited; see {} or run ai-memory serve --transport http for stderr",
+                    logs.display()
+                ))
+            }
+            ServiceManager::SystemdUser => None,
+        }
+    }
+
     /// Whether a unit of ours is in place: the file, or on Windows the
     /// registry value.
     pub(crate) fn exists(&self, runner: &dyn CommandRunner) -> bool {
@@ -1131,6 +1165,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn setup_reports_only_its_exited_launch_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = spec(tmp.path());
+        let unit = render(ServiceManager::Launchd, &spec).unwrap();
+        let report = |rows| {
+            unit.startup_failure(&FakeRunner {
+                stdout: vec![("launchctl list", rows)],
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            report("- 1 other.agent\n75965 1 com.github.akitaonrails.ai-memory"),
+            None
+        );
+        assert_eq!(
+            report("- 1 com.github.akitaonrails.ai-memory"),
+            Some(format!(
+                "ai-memory exited (launchd status 1); see {}",
+                launchd_log_dir(&spec.home).join("stderr.log").display()
+            ))
+        );
+    }
+
     fn exec_line(unit: &ServiceUnit) -> String {
         unit.contents
             .lines()
@@ -1466,7 +1524,10 @@ mod tests {
             ..FakeRunner::default()
         };
         let err = install(&unit, &runner).unwrap_err();
-        assert!(format!("{err:#}").contains("left the job loaded"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("left the job loaded"),
+            "{err:#}"
+        );
         assert!(*runner.slept.borrow() <= Duration::from_secs(31));
         assert!(
             !runner
