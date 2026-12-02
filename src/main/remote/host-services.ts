@@ -319,6 +319,16 @@ function withAwayNote(frame: object, origin: PromptOriginEnv): object {
 	return { ...frame, result: { ...result, content: noted } };
 }
 /** Session-index changes come in bursts while an agent writes; one push per burst. */
+/**
+ * The key the core dedupes an item change by (`items.rs` `text_of("requestId", 200)`): trimmed of Unicode
+ * White_Space (Rust's `str::trim`, not JavaScript's), its first 200 characters, none when nothing is left.
+ */
+function coreRequestKey(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const text = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+	return text ? Array.from(text).slice(0, 200).join("") : undefined;
+}
+
 const SESSIONS_CHANGED_DEBOUNCE_MS = 300;
 let nextUploadOwner = 0;
 /** The tabs a session opened on paired devices change in bursts (a spawn, its status, its title): one push per burst. */
@@ -2101,8 +2111,9 @@ export class LocalHostServices implements HostServices {
 						typeof request.kickoff === "string" &&
 						/\P{White_Space}/u.test(request.kickoff));
 				if (!turn) return change();
-				const logicalId =
-					request.action === "roomAsk" ? request.mailId : request.action === "item" ? request.requestId : null;
+				// An item answer is keyed as the core keys it, so a request id the core ignores (blank) is no key here.
+				const itemKey = request.action === "item" ? coreRequestKey(request.requestId) : undefined;
+				const logicalId = request.action === "roomAsk" ? request.mailId : itemKey;
 				return this.#metered(
 					peer.deviceId,
 					typeof logicalId === "string" && logicalId
@@ -2114,7 +2125,7 @@ export class LocalHostServices implements HostServices {
 					kept,
 					// A resent item answer (its reply was lost) is already counted: the core applies a request id once
 					// (`items.rs` `has_request`), so it goes through again for the copy after it, uncharged.
-					request.action === "item" && typeof logicalId === "string" && logicalId !== "",
+					itemKey !== undefined,
 				);
 			}
 			case "host.projects.command":

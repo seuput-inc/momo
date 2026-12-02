@@ -1995,6 +1995,51 @@ describe("LocalHostServices", () => {
 			expect(from).toHaveBeenCalledTimes(2);
 		});
 
+		it("never passes an item answer uncharged under a blank request id, which the core does not dedupe", async () => {
+			const from = vi.fn().mockResolvedValue({});
+			const bots = { ...fakeBots(), from };
+			const { services } = setup(60_000, { bots: () => bots });
+			const x = new FakeConnection(peer("device-x"));
+			const { quota, stored } = quotaOver({ ...x.peer, limits: { requestsPerDay: 1 } });
+			services.attachQuota(quota);
+			// Rust's trim takes Unicode White_Space (U+3000 too): the core reads none of these as a request id.
+			const answer = (requestId: string) => ({
+				action: "item",
+				id: "i",
+				requestId,
+				answer: { choice: 1, question: 1 },
+			});
+			await services.call(x.peer, "host.bots.command", { request: answer(" ") }, x);
+			for (const blank of [" ", "　\t"]) {
+				const refused = await services
+					.call(x.peer, "host.bots.command", { request: answer(blank) }, x)
+					.catch((error: unknown) => error);
+				expect(ipcErrorCode(refused)).toBe("remote_limit_reached");
+			}
+			expect(from).toHaveBeenCalledTimes(1);
+			expect(used(stored)).toBe(1);
+		});
+
+		it("keys an item answer's request id as the core does: trimmed, its first 200 characters", async () => {
+			const from = vi.fn().mockResolvedValue({});
+			const bots = { ...fakeBots(), from };
+			const { services } = setup(60_000, { bots: () => bots });
+			const x = new FakeConnection(peer("device-x"));
+			const { quota, stored } = quotaOver({ ...x.peer, limits: { requestsPerDay: 2 } });
+			services.attachQuota(quota);
+			const answer = (requestId: string) => ({
+				action: "item",
+				id: "i",
+				requestId,
+				answer: { choice: 1, question: 1 },
+			});
+			const long = "r".repeat(199);
+			for (const requestId of [" b-5　", "b-5", `${long}🍑a`, `${long}🍑b`])
+				await services.call(x.peer, "host.bots.command", { request: answer(requestId) }, x);
+			expect(from).toHaveBeenCalledTimes(4);
+			expect(used(stored)).toBe(2);
+		});
+
 		it("still refuses a resent group question whose mail id was already counted", async () => {
 			const from = vi.fn().mockResolvedValue({ asked: true });
 			const bots = { ...fakeBots(), from };
