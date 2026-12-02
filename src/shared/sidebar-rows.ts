@@ -6,6 +6,7 @@
  */
 
 import { agentMessageSender } from "./agent-control";
+import { type BotRowOwners, botChatFolder, botFolderOf } from "./bot-row-owners";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
 import {
@@ -194,51 +195,6 @@ export const CHATS_ORDER_KEY = "\u0000chats";
  */
 export function isChatSession(session: { kind?: SessionKind; cwd: string }, workspace: string | null): boolean {
 	return session.kind === "chat" || (workspace !== null && session.cwd === workspace);
-}
-
-/**
- * Which rows belong to a computer's bots (Orca keeps a bot's chats under the bot, never in its computer's projects or
- * chats): a chat file a bot lists, else a session working in a bot's folder. Paths compare by the host's spelling rules
- * (`normalizeSessionPathKey`), so a Windows host's `C:\…` and `c:/…` are one folder on every viewer.
- */
-export interface BotRowOwners {
-	/** Each listed chat file's path key → its bot's folder. */
-	chats: ReadonlyMap<string, string>;
-	/** Each bot folder's path key → the folder as the bot names it. */
-	folders: ReadonlyMap<string, string>;
-	options?: SessionPathMatchOptions;
-}
-
-export function botRowOwners(
-	bots: readonly { folder: string; home: string | null; chatHome?: string; sessions: readonly string[] }[],
-	options?: SessionPathMatchOptions,
-): BotRowOwners {
-	const chats = new Map<string, string>();
-	const folders = new Map<string, string>();
-	const key = (path: string) => normalizeSessionPathKey(path, options);
-	for (const bot of bots) {
-		folders.set(key(bot.folder), bot.folder);
-		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
-	}
-	return { chats, folders, ...(options ? { options } : {}) };
-}
-
-/** The bot folder a chat file a bot lists belongs to. */
-export function botChatFolder(owners: BotRowOwners | undefined, path: string): string | undefined {
-	return owners?.chats.size ? owners.chats.get(normalizeSessionPathKey(path, owners.options)) : undefined;
-}
-
-/** The bot folder a folder is, as the bot names it. */
-export function botFolderNamed(owners: BotRowOwners | undefined, folder: string): string | undefined {
-	return owners?.folders.size ? owners.folders.get(normalizeSessionPathKey(folder, owners.options)) : undefined;
-}
-
-/** The bot folder a row belongs to: its listed chat file's, else the bot folder it works in. */
-export function botFolderOf(
-	owners: BotRowOwners | undefined,
-	session: { path: string; cwd: string },
-): string | undefined {
-	return botChatFolder(owners, session.path) ?? botFolderNamed(owners, session.cwd);
 }
 
 /**

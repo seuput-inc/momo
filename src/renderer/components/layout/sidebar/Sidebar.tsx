@@ -37,6 +37,7 @@ import {
 } from "react";
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
 import { SIDEBAR_WIDTH } from "../../../../shared/boot-shell-geometry";
+import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
@@ -46,7 +47,6 @@ import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../.
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
 import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
 import {
-	botRowOwners,
 	CHATS_ORDER_KEY,
 	familyRows,
 	holdRows,

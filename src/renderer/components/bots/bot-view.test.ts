@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { botRowOwners } from "../../../shared/sidebar-rows";
 import { botTemplateWords } from "../../locales/bot-templates";
 import { BOT_TEMPLATES } from "./bot-templates";
 import {

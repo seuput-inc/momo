@@ -4,18 +4,14 @@
  * `shared/bots/bot-row-line.ts:89-167` (the second line), `bot-sidebar-view.ts:26-105` (sort and filter) and
  * `bot-collapsed-preview.ts:24-33` (the folded faces' order), re-implemented on Momo's rows.
  */
+
+import { type BotRowOwners, botFolderNamed, botFolderOf, botRowOwners } from "../../../shared/bot-row-owners";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
 import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/session-path-match";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
-import {
-	type BotRowOwners,
-	botFolderNamed,
-	botFolderOf,
-	botRowOwners,
-	type RowGroup,
-} from "../../../shared/sidebar-rows";
+import type { RowGroup } from "../../../shared/sidebar-rows";
 import { sessionHasContent } from "../../lib/session-title";
 import { webRuntime } from "../../web/runtime";
 import { botPageKey } from "./bot-page";

@@ -122,6 +122,7 @@ beforeEach(() => {
 				check: vi.fn(async () => ({ state: "not-available", version: "0.3.0" })),
 				version: vi.fn(async () => "0.3.0"),
 				authInfo: vi.fn(async () => ({ source: null, hasStoredToken: false, canStore: true })),
+				localBuild: vi.fn(async () => ({ state: "none" })),
 			},
 			hostOmpUpdate: {
 				get: vi.fn(async (device: string) => hostStates.get(device) ?? hostState()),

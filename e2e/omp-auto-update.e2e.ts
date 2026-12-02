@@ -3,9 +3,10 @@
  * `OMP_GUI_TEST_INSTALLER`; both are needed for a test launch to check at all). The check runs on the fixture omp with
  * that omp's folder first on PATH and reports a newer release (`OMP_GUI_TEST_LATEST_OMP`) than the fixture (`FLOOR`,
  * also the omp this release was tested with). A pass nobody asked for moves omp only to the exact tested omp
- * (`tools/omp/mod.rs` `pinned_target`, R2-P1-15), so a newer release is held `untested-major` whatever the hidden pref
- * `ompFollowVerified` says: nothing installs on its own, Settings says why, and "Update now" installs it, by name where
- * Bun owns the omp (`bun-global`), through stock's `omp update` where nothing does. Once the installer reports the new
+ * (`tools/omp/mod.rs` `pinned_target`, R2-P1-15), so a newer release is held whatever the hidden pref `ompFollowVerified`
+ * says (`untested` within the tested major, `untested-major` above it): nothing installs on its own, Settings says why,
+ * and "Update now" installs it, by name where Bun owns the omp (`bun-global`), through stock's `omp update` where
+ * nothing does. Once the installer reports the new
  * version, main re-detects omp, restarts the idle tab on it (the boot log shows the floor then the newer one) with its
  * draft, shows one "omp updated to …" toast, and the restarted bridge's capabilities probe names a feature the new omp
  * lacks; gui-runtime.jsonl says who did what. Stock's own `update.auto` (`OMP_GUI_TEST_STOCK_CONFIG`) is turned off
@@ -240,7 +241,7 @@ test("a newer untested omp waits for Update now; the idle tab restarts on it wit
 			installed: FLOOR,
 			latest: NEWER,
 			tested: TESTED,
-			held: { version: NEWER, reason: "untested-major" },
+			held: { version: NEWER, reason: "untested" },
 			updatedTo: null,
 			failure: null,
 		});
@@ -368,7 +369,7 @@ test("without the hidden pref (an upgrade from 0.135.0) a newer untested omp is 
 			phase: "idle",
 			installed: FLOOR,
 			latest: NEWER,
-			held: { version: NEWER, reason: "untested-major" },
+			held: { version: NEWER, reason: "untested" },
 			updatedTo: null,
 			failure: null,
 			stockAutoTaken: false,

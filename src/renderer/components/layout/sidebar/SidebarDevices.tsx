@@ -27,6 +27,7 @@ import {
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { reviewUnmerged } from "../../../../shared/agent-control";
+import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionKind } from "../../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
@@ -38,7 +39,6 @@ import {
 	tabInForeignProject,
 } from "../../../../shared/sidebar-projects";
 import {
-	botRowOwners,
 	CHATS_ORDER_KEY,
 	familyRows,
 	holdRows,
