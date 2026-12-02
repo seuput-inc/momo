@@ -1571,6 +1571,9 @@ export function registerPreviewHost(
 			const url = request.url === undefined ? null : allowed(current, request.url);
 			if (request.url !== undefined && !url) throw new Error("Preview URL unavailable");
 			const profile = request.profile === undefined ? null : await profileRef(caller, request.profile);
+			// The preview may have closed, or another tab taken the last place, while the profile was looked up.
+			if (hosts.get(sender.id) !== current) throw new Error("Preview closed");
+			if (current.pages.length >= PREVIEW_TAB_LIMIT) throw new Error("Too many preview tabs");
 			const opened = openPage(current, "web", true, profile);
 			if (url) loadInto(current, opened, url);
 		} else if (request.action === "selectTab" || request.action === "closeTab") {

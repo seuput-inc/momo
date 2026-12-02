@@ -672,7 +672,9 @@ impl Store {
             ));
         }
         let source = std::fs::canonicalize(source).map_err(|e| io("extension folder", e))?;
-        if source.starts_with(&self.root) {
+        // Compared on real paths: a linked prefix (macOS `/var` -> `/private/var`) or Windows' verbatim form never slips by.
+        let root = std::fs::canonicalize(&self.root).map_err(|e| io("Preview profiles", e))?;
+        if source.starts_with(&root) {
             return Err(Error::new(
                 "invalid",
                 "an extension cannot come from Momo's own Preview profiles",
@@ -1186,6 +1188,15 @@ mod tests {
                 .stage_extension(&profile.id, Path::new("relative"))
                 .is_err()
         );
+        // The root itself is held to its real path (macOS temp dirs are links; Windows canonical paths are verbatim).
+        let inside = extension(&data.join(ROOT).join("inside"), PLAIN);
+        let refused = store.stage_extension(&profile.id, &inside).unwrap_err();
+        assert!(
+            refused.message.contains("own Preview profiles"),
+            "{}",
+            refused.message
+        );
+        let _ = std::fs::remove_dir_all(&inside);
         let source = extension(&data.join("dots"), PLAIN);
         let dotted = source.join("..").join("dots");
         assert!(store.stage_extension(&profile.id, &dotted).is_err());

@@ -1450,6 +1450,27 @@ describe("persistent Preview profiles", () => {
 		await expect(ask({ action: "newTab", profile: UNKNOWN })).rejects.toThrow("Unknown Preview profile");
 	});
 
+	it("holds a profile tab to the tab limit and the open preview after the profile is looked up", async () => {
+		registerWith(shell().host);
+		const { ask, pages } = openWindow();
+		await ask({ action: "clearProblems" });
+		for (let opened = 1; opened < PREVIEW_TAB_LIMIT - 1; opened++) await ask({ action: "newTab" });
+		// Both pass the limit before either lookup answers: only one may open.
+		const raced = await Promise.allSettled([
+			ask({ action: "newTab", profile: WORK }),
+			ask({ action: "newTab", profile: HOME }),
+		]);
+		expect(raced.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+		expect(pages()).toHaveLength(PREVIEW_TAB_LIMIT);
+		// The preview closed while the profile was looked up: no page is opened into it.
+		const other = openWindow();
+		await other.ask({ action: "clearProblems" });
+		const late = other.ask({ action: "newTab", profile: WORK });
+		await other.ask({ action: "dispose" });
+		await expect(late).rejects.toThrow();
+		expect(other.pages()).toHaveLength(0);
+	});
+
 	it("refuses paired devices and web pages: no profile, extension or profile tab for them", async () => {
 		const { host, calls } = shell();
 		const preview = registerWith(host);
