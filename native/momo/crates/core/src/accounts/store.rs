@@ -28,11 +28,12 @@ use super::models::curated_models_for;
 use super::secrets::SecretVault;
 use super::types::{
     AccountIdentity, AccountModelDescriptor, AccountModelRef, AccountMutationResponse,
-    AccountRuntimeKind, AccountStatus, AccountStorageSpec, AccountsListResponse, AddApiRequest,
-    AddCliCancelResponse, AddCliStartRequest, AddCliStartResponse, AddOmpRequest, CliAddMode,
-    CliLoginStatusResponse, OmpAddMode, OrchestrationConfig, OrchestrationGetResponse,
-    OrchestrationUpdateResponse, ProbeHostResponse, RegisteredAccount, RemoveAccountResponse,
-    ResolvedAccountSession, StoredAccount, UpdateAccountRequest,
+    AccountRuntimeKind, AccountStatus, AccountStorageSpec, AccountStorageSummary,
+    AccountsListResponse, AddApiRequest, AddCliCancelResponse, AddCliStartRequest,
+    AddCliStartResponse, AddOmpRequest, CliAddMode, CliLoginStatusResponse, OmpAddMode,
+    OrchestrationConfig, OrchestrationGetResponse, OrchestrationUpdateResponse, ProbeHostResponse,
+    RegisteredAccount, RemoveAccountResponse, ResolvedAccountSession, StoredAccount,
+    UpdateAccountRequest,
 };
 
 const ACCOUNTS_FILE_NAME: &str = "accounts.json";
@@ -456,6 +457,8 @@ pub struct AccountRegistry {
     discovery_env_override: Option<DiscoveryEnv>,
     host_home_override: Option<PathBuf>,
 }
+
+const CATALOG_CHANGED: &str = "Account changed during model discovery.";
 
 type CatalogJob = watch::Receiver<Option<Result<(), String>>>;
 
@@ -1071,8 +1074,12 @@ impl AccountRegistry {
                     .catalog_jobs
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                // A manual request joined a version check which found a fresh snapshot.
-                if result == Ok(false) && jobs.get(&id).is_some_and(|(_, forced)| *forced) {
+                // Honor a manual request that joined a skipped or superseded background probe once.
+                if !force
+                    && jobs.get(&id).is_some_and(|(_, forced)| *forced)
+                    && (result == Ok(false)
+                        || result.as_ref().is_err_and(|err| err == CATALOG_CHANGED))
+                {
                     force = true;
                     continue;
                 }
@@ -1097,6 +1104,13 @@ impl AccountRegistry {
         use super::types::{CatalogStamp, ModelsSource};
         let account = self.get_account(id).ok_or("Account not found.")?;
         let session = self.resolve_session(id)?;
+        if matches!(
+            account.storage,
+            AccountStorageSummary::OmpProfile { isolated: false }
+        ) {
+            // The running host session supplies this catalog.
+            return Ok(false);
+        }
         let fresh = !force
             && account.catalog.models_source == ModelsSource::Live
             && account
@@ -1177,7 +1191,7 @@ impl AccountRegistry {
                     && a.updated_at_ms == account.updated_at_ms
                     && a.custom_base_url == account.custom_base_url
             })
-            .ok_or("Account changed during model discovery.")?;
+            .ok_or(CATALOG_CHANGED)?;
         if acct.backend == BackendId::ProviderCli(ProviderCliKind::Codex)
             && let Some(cache) = self.codex_models(acct)
         {

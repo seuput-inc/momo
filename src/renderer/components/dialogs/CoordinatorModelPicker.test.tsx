@@ -4,11 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../shared/accounts";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
-import { I18nProvider } from "../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { useAccountsStore } from "../../stores/accounts";
 import { useModelStore } from "../../stores/model";
 import { useOrchestrationStore } from "../../stores/orchestration";
+import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
@@ -136,6 +137,42 @@ describe("CoordinatorModelPicker", () => {
 		expect(document.body.textContent).toContain("New live model");
 		expect(document.body.textContent).toContain("is no longer available");
 		expect(document.body.textContent).not.toContain("Claude Sonnet 4.6");
+	});
+
+	it("skips shared OMP on manual refresh while refreshing isolated accounts", async () => {
+		const shared: RegisteredAccount = {
+			...ACCOUNTS[0],
+			id: "shared",
+			kind: "omp",
+			backend: { kind: "omp" },
+			storage: { kind: "omp_profile", isolated: false },
+		};
+		const verify = vi.fn(async ({ id }: { id: string }) => ({ ok: id !== shared.id }));
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: [shared, ACCOUNTS[0]], revision: 1 }), verify },
+		});
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount();
+		await act(async () => document.body.querySelector<HTMLButtonElement>("[data-model-refresh]")?.click());
+		expect(verify.mock.calls).toEqual([[{ id: ACCOUNTS[0].id, modelsOnly: true }]]);
+	});
+
+	it.each([
+		["en", "Couldn't refresh the model list"],
+		["ko", "모델 목록을 새로고침하지 못했어요"],
+	] as const)("localizes a refresh failure without provider details in %s", async (lang, message) => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		try {
+			const account = ACCOUNTS[0];
+			Reflect.set(window, "omp", {
+				accounts: { verify: async () => ({ ok: false }), list: async () => ({ accounts: [account], revision: 1 }) },
+			});
+			useAccountsStore.setState({ accounts: [account] });
+			await expect(refreshAccountModels()).rejects.toThrow(`${account.label} — ${message}`);
+		} finally {
+			setLanguageOverride(null);
+		}
 	});
 
 	it("shows clean 0-account empty state and navigates to accounts:add", async () => {

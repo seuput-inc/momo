@@ -3453,6 +3453,7 @@ export const en: Record<string, string> = {
 	"modelPicker.notConnected": "omp isn't connected",
 	"modelPicker.retired": "{model} is no longer available. Choose another model.",
 	"modelPicker.refresh": "Refresh models",
+	"modelPicker.refreshFailed": "Couldn't refresh the model list",
 	"modelPicker.accountUnverified": "We haven’t confirmed which models this account can use yet.",
 	"modelPicker.notRespondingHint": "The omp process may be stuck.",
 	"modelPicker.stillNotResponding": "Still not responding. Try restarting omp.",

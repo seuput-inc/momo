@@ -4,6 +4,26 @@ use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 
 use super::types::AccountModelDescriptor;
 
+// Metadata for chat IDs in the original OpenAI seed. Only a live listing decides membership.
+const OPENAI_CHAT_METADATA: [(&str, &str, bool, u64); 4] = [
+    ("gpt-5.4", "GPT-5.4", true, 272_000),
+    ("gpt-4.1", "GPT-4.1", false, 1_047_576),
+    ("o3", "o3", true, 200_000),
+    ("o4-mini", "o4-mini", true, 200_000),
+];
+
+fn openai_model((id, name, reasoning, window): (&str, &str, bool, u64)) -> AccountModelDescriptor {
+    model(id, name, "openai", None, reasoning, Some(window))
+}
+
+pub(super) fn known_openai_model(id: &str) -> Option<AccountModelDescriptor> {
+    OPENAI_CHAT_METADATA
+        .iter()
+        .copied()
+        .find(|entry| entry.0 == id)
+        .map(openai_model)
+}
+
 /// A single usable row while the provider is unreachable on first registration.
 pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
     let seed = match backend {
@@ -36,9 +56,7 @@ pub fn curated_models_for(backend: BackendId) -> Vec<AccountModelDescriptor> {
             true,
             None,
         ),
-        BackendId::DirectApi(DirectApiProvider::OpenAi) => {
-            model("gpt-5.4", "GPT-5.4", "openai", None, true, None)
-        }
+        BackendId::DirectApi(DirectApiProvider::OpenAi) => openai_model(OPENAI_CHAT_METADATA[0]),
         BackendId::DirectApi(DirectApiProvider::OpenRouter) => model(
             "anthropic/claude-sonnet-4.6",
             "Claude Sonnet 4.6",

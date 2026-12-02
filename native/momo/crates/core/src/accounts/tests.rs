@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -3898,4 +3899,90 @@ async fn direct_accounts_read_their_endpoint_and_credentials() {
         assert_eq!(rows[0].id, "new");
         assert_eq!(rows[0].context_window, Some(123));
     }
+}
+
+#[tokio::test]
+async fn catalog_shared_omp_refresh_preserves_session_models() {
+    let profile = tempfile::tempdir().unwrap();
+    let registry = Arc::new(isolated_registry(profile.path()));
+    let account = registry
+        .add_omp(AddOmpRequest {
+            label: "Shared OMP".into(),
+            mode: OmpAddMode::ExistingHost,
+        })
+        .account
+        .unwrap();
+    let mut job = registry.start_catalog(account.id.clone(), true);
+    let result = tokio::time::timeout(Duration::from_secs(2), job.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone()
+        .unwrap();
+    assert_eq!(result, Ok(()));
+    assert_eq!(registry.get_account(&account.id).unwrap(), account);
+}
+
+#[tokio::test]
+async fn catalog_forced_join_retries_a_changed_account() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let profile = tempfile::tempdir().unwrap();
+    let registry = Arc::new(isolated_registry(profile.path()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let account = registry
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::OpenAiCompatible),
+            label: "Original".into(),
+            api_key: String::new(),
+            custom_base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+        })
+        .account
+        .unwrap();
+    let mut first = registry.start_catalog(account.id.clone(), false);
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut joined = registry.start_catalog(account.id.clone(), true);
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert!(
+        registry
+            .update(UpdateAccountRequest {
+                id: account.id.clone(),
+                label: Some("Renamed".into()),
+                enabled: None,
+                custom_base_url: None,
+            })
+            .ok
+    );
+    async fn respond(mut socket: tokio::net::TcpStream, id: &str) {
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") {
+            data.push(socket.read_u8().await.unwrap());
+        }
+        let body = json!({"data":[{"id":id}]}).to_string();
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    }
+    respond(socket, "obsolete").await;
+    let server =
+        tokio::spawn(async move { respond(listener.accept().await.unwrap().0, "current").await });
+    assert_eq!(
+        first.wait_for(Option::is_some).await.unwrap().clone(),
+        Some(Ok(()))
+    );
+    assert_eq!(
+        joined.wait_for(Option::is_some).await.unwrap().clone(),
+        Some(Ok(()))
+    );
+    server.await.unwrap();
+    assert_eq!(
+        registry.get_account(&account.id).unwrap().cached_models[0].id,
+        "current"
+    );
 }

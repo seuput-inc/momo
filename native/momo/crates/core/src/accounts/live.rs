@@ -22,17 +22,19 @@ fn strings(value: &Value, field: &str) -> Option<Vec<String>> {
     )
 }
 
-fn row(id: &str, name: &str, provider: &str, v: &Value) -> Model {
-    let mut efforts = [
+fn row(id: &str, provider: &str, v: &Value, known: Option<&Model>) -> Model {
+    let reported_efforts = [
         "supportedReasoningEfforts",
         "supportedEffortLevels",
         "reasoning_efforts",
         "thinking",
     ]
     .iter()
-    .find_map(|k| strings(&v[k], "reasoningEffort"))
-    .unwrap_or_default();
-    if let Some(capabilities) = v["capabilities"]["effort"].as_object() {
+    .find_map(|k| strings(&v[k], "reasoningEffort"));
+    let capabilities = v["capabilities"]["effort"].as_object();
+    let has_effort_info = reported_efforts.is_some() || capabilities.is_some();
+    let mut efforts = reported_efforts.unwrap_or_default();
+    if let Some(capabilities) = capabilities {
         efforts.extend(
             capabilities
                 .iter()
@@ -44,21 +46,33 @@ fn row(id: &str, name: &str, provider: &str, v: &Value) -> Model {
         .as_bool()
         .or(v["supports_fast_mode"].as_bool())
         .or(v["capabilities"]["fast_mode"]["supported"].as_bool());
+    let reasoning = [
+        has_effort_info.then_some(!efforts.is_empty()),
+        v["reasoning"].as_bool(),
+        v["supportsEffort"].as_bool(),
+        v["thinking"].as_bool(),
+        v["supported_parameters"].as_array().map(|params| {
+            params
+                .iter()
+                .any(|p| p == "reasoning" || p == "reasoning_effort")
+        }),
+        v["capabilities"]["thinking"]["supported"].as_bool(),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| a || b)
+    .unwrap_or_else(|| known.is_some_and(|m| m.reasoning));
+    let name = ["displayName", "display_name", "name"]
+        .iter()
+        .find_map(|k| v[k].as_str())
+        .or_else(|| known.map(|m| m.name.as_str()))
+        .unwrap_or(id);
     Model {
         id: id.into(),
         name: name.into(),
         provider: provider.into(),
         sub_provider: None,
-        reasoning: !efforts.is_empty()
-            || v["reasoning"] == true
-            || v["supportsEffort"] == true
-            || v["thinking"] == true
-            || v["supported_parameters"].as_array().is_some_and(|params| {
-                params
-                    .iter()
-                    .any(|p| p == "reasoning" || p == "reasoning_effort")
-            })
-            || v["capabilities"]["thinking"]["supported"] == true,
+        reasoning,
         reasoning_efforts: efforts,
         context_window: [
             "contextWindow",
@@ -68,7 +82,8 @@ fn row(id: &str, name: &str, provider: &str, v: &Value) -> Model {
             "inputTokenLimit",
         ]
         .iter()
-        .find_map(|k| v[k].as_u64()),
+        .find_map(|k| v[k].as_u64())
+        .or_else(|| known.and_then(|m| m.context_window)),
         service_tiers: fast
             .map(|enabled| {
                 if enabled {
@@ -81,6 +96,42 @@ fn row(id: &str, name: &str, provider: &str, v: &Value) -> Model {
             .or_else(|| strings(&v["service_tiers"], "id")),
         speed_modes: vec![],
     }
+}
+
+fn openai_non_chat(id: &str) -> bool {
+    // Classify a fine-tune by its base model, independent of its owner's chosen suffix.
+    let id = id
+        .strip_prefix("ft:")
+        .and_then(|s| s.split(':').next())
+        .unwrap_or(id);
+    [
+        "tts-",
+        "whisper-",
+        "dall-e-",
+        "sora-",
+        "babbage-",
+        "davinci-",
+        "text-davinci-",
+        "text-curie-",
+        "text-babbage-",
+        "text-ada-",
+        "code-davinci-",
+    ]
+    .iter()
+    .any(|family| id.starts_with(family))
+        || [
+            "embedding",
+            "moderation",
+            "-image",
+            "-realtime",
+            "-audio",
+            "-transcribe",
+            "-tts",
+            "-search",
+            "-instruct",
+        ]
+        .iter()
+        .any(|family| id.contains(family))
 }
 
 fn rows(list: &Value, backend: BackendId) -> Rows {
@@ -120,11 +171,15 @@ fn rows(list: &Value, backend: BackendId) -> Rows {
         } else {
             id
         };
-        let name = ["displayName", "display_name", "name"]
-            .iter()
-            .find_map(|k| v[k].as_str())
-            .unwrap_or(id);
-        let mut model = row(id, name, &provider, v);
+        let known = if backend == BackendId::DirectApi(DirectApiProvider::OpenAi) {
+            if openai_non_chat(id) {
+                continue;
+            }
+            super::models::known_openai_model(id)
+        } else {
+            None
+        };
+        let mut model = row(id, &provider, v, known.as_ref());
         if backend == BackendId::Omp {
             model.sub_provider = Some(provider);
         }
@@ -388,4 +443,62 @@ pub(super) async fn direct(
         next.query_pairs_mut().append_pair(param, cursor);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_openai_only_lists_chat_models_and_preserves_known_metadata() {
+        let ids = [
+            "text-embedding-3-large",
+            "tts-1-hd",
+            "whisper-1",
+            "dall-e-3",
+            "omni-moderation-latest",
+            "gpt-image-1",
+            "chatgpt-image-latest",
+            "gpt-4o-realtime-preview",
+            "gpt-audio",
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-tts",
+            "babbage-002",
+            "davinci-002",
+            "sora-2",
+            "gpt-4o-search-preview",
+            "gpt-5.4",
+            "ft:babbage-002:org:chat",
+            "o3",
+            "ft:gpt-4.1:org:audio-chat",
+            "future-chat-model",
+        ];
+        let list: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"id":id,"object":"model","owned_by":"system"}))
+            .collect();
+        let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let models = rows(&json!(list), backend).unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            [
+                "gpt-5.4",
+                "o3",
+                "ft:gpt-4.1:org:audio-chat",
+                "future-chat-model"
+            ]
+        );
+        let seed = super::super::models::curated_models_for(backend).remove(0);
+        assert_eq!(models[0], seed);
+        assert_eq!(models[0].context_window, Some(272_000));
+        assert!(models[0].reasoning);
+        assert_eq!(models[1].context_window, Some(200_000));
+        assert!(models[1].reasoning);
+        assert_eq!(models[3].context_window, None);
+        let reported = rows(&json!([{"id":"gpt-5.4","display_name":"Current","context_window":1234,"reasoning":false,"service_tiers":[]}]), backend).unwrap();
+        assert!(!reported[0].reasoning);
+        assert_eq!(reported[0].name, "Current");
+        assert_eq!(reported[0].context_window, Some(1234));
+        assert_eq!(reported[0].service_tiers, Some(vec![]));
+    }
 }
