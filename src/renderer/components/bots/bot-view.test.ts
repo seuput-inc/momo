@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { botRowOwners } from "../../../shared/sidebar-rows";
 import { botTemplateWords } from "../../locales/bot-templates";
 import { BOT_TEMPLATES } from "./bot-templates";
 import {
@@ -11,7 +12,9 @@ import {
 	botMatches,
 	botWorkerChildren,
 	freeBotName,
+	remoteBotTree,
 	sortBots,
+	withoutBotFolders,
 } from "./bot-view";
 
 const bot = (id: string, over: Partial<Bot> = {}): Bot => ({
@@ -207,5 +210,55 @@ describe("template words", () => {
 				expect(ko[part], `${template.id}.${part}`).not.toBe(en[part]);
 			}
 		}
+	});
+});
+
+describe("a paired host's bot's chats", () => {
+	const row = (path: string, cwd: string, over: Partial<SessionInfo> = {}): SessionInfo => ({
+		path,
+		id: path,
+		title: path,
+		cwd,
+		created: "2026-11-20T00:00:00.000Z",
+		modified: "2026-11-20T00:00:00.000Z",
+		messageCount: 2,
+		size: 10,
+		status: "complete",
+		firstMessage: "hi",
+		device: "desk",
+		...over,
+	});
+	const projects = { projects: [], removed: [], worktrees: {} };
+
+	it("lists, by the Windows host's spelling rules, every row its section leaves out", () => {
+		const ada = bot("ada", {
+			device: "desk",
+			folder: "C:\\Users\\Kim\\.omp\\bots\\ada",
+			home: "c:/users/kim/.omp/agent/sessions/home.jsonl",
+			sessions: ["C:/Users/Kim/.omp/agent/sessions/drift.jsonl"],
+		});
+		const home = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\home.jsonl", ada.folder, {
+			modified: "2026-11-19T00:00:00.000Z",
+		});
+		const drift = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\drift.jsonl", "C:\\code\\app");
+		const loose = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\loose.jsonl", "c:/users/kim/.omp/bots/ada", {
+			kind: "chat",
+		});
+		const other = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\work.jsonl", "C:\\code\\app");
+		const options = { windows: true };
+		const { chats } = remoteBotTree(ada, [other, loose, drift, home], projects, options);
+		// The home chat first, then the newest.
+		expect(chats.map(chat => chat.path)).toEqual([home.path, loose.path, drift.path]);
+		const owners = botRowOwners([ada], options);
+		expect(withoutBotFolders([{ cwd: "c:/Users/kim/.omp/bots/ada/" }, { cwd: "C:\\code\\app" }], owners)).toEqual([
+			{ cwd: "C:\\code\\app" },
+		]);
+	});
+
+	it("keeps a Mac host's folders apart by case", () => {
+		const ada = bot("ada", { device: "mac", folder: "/Users/kim/.omp/bots/Ada" });
+		const owners = botRowOwners([ada], { windows: false });
+		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/ada" }], owners)).toHaveLength(1);
+		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/Ada/" }], owners)).toHaveLength(0);
 	});
 });

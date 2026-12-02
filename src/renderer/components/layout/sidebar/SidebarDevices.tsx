@@ -38,6 +38,7 @@ import {
 	tabInForeignProject,
 } from "../../../../shared/sidebar-projects";
 import {
+	botRowOwners,
 	CHATS_ORDER_KEY,
 	familyRows,
 	holdRows,
@@ -89,7 +90,7 @@ import { type SessionTab, tabChipLabel, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { webPwa } from "../../../web/pwa";
-import { botChatFolders, botMatches, remoteBotTree, withoutBotWorkers } from "../../bots/bot-view";
+import { botMatches, remoteBotTree, withoutBotFolders, withoutBotWorkers } from "../../bots/bot-view";
 import {
 	anchorFromEvent,
 	Button,
@@ -612,12 +613,18 @@ function DeviceSessions({
 	const botsAvailable = useBotsAvailable();
 	const botsNavHidden = useSidebarFolds(s => s.navHidden.bots === true);
 	const hidePausedBots = useBotsView(s => s.hidePaused);
+	const botsShown = botsAvailable && !botsNavHidden;
+	// The host's bots keep their chats out of its projects and Chats here while the Bots section shows, a paused or
+	// filtered-out one too (Orca lists a bot's chats under the bot only), by the host's path rules.
+	const botRows = useMemo(
+		() => botRowOwners(botsShown ? hostBots : [], sessionPathOptionsForPlatform(host.platform)),
+		[botsShown, hostBots, host.platform],
+	);
+	// The bots the Bots section lists: their saved workers nest under their chats there.
 	const visibleBots = useMemo(
 		() =>
-			botsAvailable && !botsNavHidden
-				? hostBots.filter(bot => (!hidePausedBots || !bot.paused || query) && botMatches(bot, query))
-				: [],
-		[botsAvailable, botsNavHidden, hostBots, hidePausedBots, query],
+			botsShown ? hostBots.filter(bot => (!hidePausedBots || !bot.paused || query) && botMatches(bot, query)) : [],
+		[botsShown, hostBots, hidePausedBots, query],
 	);
 	const tree = useMemo(() => {
 		const gone = new Set(projectList.gone ?? []);
@@ -647,7 +654,7 @@ function DeviceSessions({
 					sessions.flatMap(session => (typeof session.openedBySession === "string" ? [session.path] : [])),
 				),
 				botWorkers: new Set(hostBots.flatMap(bot => bot.workerLinks?.map(worker => worker.session) ?? [])),
-				botChatFolders: botChatFolders(visibleBots),
+				botRows,
 				projects: projectList.projects,
 				removed: projectList.removed,
 				folder: cwd => {
@@ -702,7 +709,7 @@ function DeviceSessions({
 	}, [
 		sessions,
 		hostBots,
-		visibleBots,
+		botRows,
 		deviceTabs,
 		remoteTabs,
 		hostSummaries,
@@ -747,20 +754,15 @@ function DeviceSessions({
 	// The host's bots' folders are no projects here, as this computer's own are not: their chats list under the bot in
 	// the Bots section (orca-bots-remote). With the Bots section hidden they stay projects, as on the host.
 	const groups = useMemo(() => {
-		if (!visibleBots.length) return folderGroups;
 		const nested = new Set<string>();
-		const folders = new Set<string>();
+		const pathOptions = sessionPathOptionsForPlatform(host.platform);
 		for (const bot of visibleBots) {
-			folders.add(bot.folder);
 			if (!bot.workerLinks?.length) continue;
-			for (const workers of remoteBotTree(bot, sessions, projectList).children.values())
+			for (const workers of remoteBotTree(bot, sessions, projectList, pathOptions).children.values())
 				for (const worker of workers) nested.add(worker.path);
 		}
-		return withoutBotWorkers(
-			folderGroups.filter(group => !folders.has(group.cwd)),
-			nested,
-		);
-	}, [visibleBots, folderGroups, sessions, projectList]);
+		return withoutBotWorkers(withoutBotFolders(folderGroups, botRows), nested);
+	}, [visibleBots, botRows, folderGroups, sessions, projectList, host.platform]);
 	// The host's tabs on paired devices its sessions opened, by the row they nest under.
 	const remoteChildrenOf = useMemo(() => {
 		const byRoot = new Map<string, SessionTab[]>();

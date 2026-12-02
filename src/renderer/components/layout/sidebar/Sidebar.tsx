@@ -41,10 +41,12 @@ import { itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { HostView, SessionInfo } from "../../../../shared/ipc-types";
 import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
+import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
 import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
 import {
+	botRowOwners,
 	CHATS_ORDER_KEY,
 	familyRows,
 	holdRows,
@@ -122,11 +124,11 @@ import { webRuntime } from "../../../web/runtime";
 import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
 import {
 	type BotChatFacts,
-	botChatFolders,
 	botFacts,
 	botMatches,
 	botWorkerChildren,
 	remoteBotTree,
+	withoutBotFolders,
 	withoutBotWorkers,
 } from "../../bots/bot-view";
 import {
@@ -786,6 +788,9 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		() => (botsShown ? localBots.filter(bot => !bot.paused || !hidePausedBots || query) : []),
 		[botsShown, localBots, hidePausedBots, query],
 	);
+	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
+	// filtered out of it as well (Orca lists a bot's chats under the bot only).
+	const botRows = useMemo(() => botRowOwners(botsShown ? localBots : []), [botsShown, localBots]);
 	const workerOpeners = useMemo(() => {
 		const openers = new Map<string, string | undefined>();
 		for (const bot of localBots)
@@ -813,7 +818,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			usedThere: new Set([...hostedByKey.keys(), ...summaryByPath.keys(), ...heldByOtherWindows]),
 			closed: new Set(closedChildren.filter(row => !row.device).map(row => row.path)),
 			botWorkers: new Set(workerOpeners.keys()),
-			botChatFolders: botChatFolders(sidebarBots),
+			botRows,
 			projects: projectList.projects,
 			removed: projectList.removed,
 			folder: at => {
@@ -886,7 +891,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 			recordedOpeners,
 			reviewOfPath,
 			workerOpeners,
-			sidebarBots,
+			botRows,
 			rowTabs,
 			hostedByKey,
 			summaryByPath,
@@ -962,7 +967,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		[projectName, groupAliases],
 	);
 	const allGroups = useMemo(() => rows.allGroups.map(named), [rows, named]);
-	// A bot's folder on this computer is no project: its chats list under the bot in the Bots section.
+	// The bots the Bots section lists: their saved workers nest under their chats there.
 	const botFolders = useMemo(() => new Set(sidebarBots.map(bot => bot.folder)), [sidebarBots]);
 	const botTree = useMemo(() => {
 		const children = new Map<string, SidebarSession[]>();
@@ -984,11 +989,9 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 	}, [rows, localBots, botFolders, query, sessionParents]);
 	const groups = useMemo(
 		() =>
-			withoutBotWorkers(
-				rows.groups.filter(group => !botFolders.has(group.cwd)),
-				botTree.nested,
-			).map(named),
-		[rows, named, botFolders, botTree],
+			// A bot's folder on this computer is no project: its chats list under the bot in the Bots section.
+			withoutBotWorkers(withoutBotFolders(rows.groups, botRows), botTree.nested).map(named),
+		[rows, named, botRows, botTree],
 	);
 	const projectDropped = useSidebarListMotion(
 		localMotionRef,
@@ -1526,11 +1529,14 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		remoteDevice !== undefined && hosts.some(host => host.deviceId === remoteDevice && host.state === "online");
 	const { sessions: remoteSessions } = useSessionList("global", remoteDevice, { read: readRemote });
 	const remoteProjects = useProjectList(remoteDevice, readRemote);
+	const remotePlatform = hosts.find(host => host.deviceId === remoteDevice)?.platform;
 	const currentBot = useMemo(() => {
 		if (!owner || (!query && hidePausedBots && owner.paused)) return;
 		const byName = botMatches(owner, query);
 		if (owner.device && !byName) return;
-		const tree = remoteDevice ? remoteBotTree(owner, remoteSessions, remoteProjects) : botTree;
+		const tree = remoteDevice
+			? remoteBotTree(owner, remoteSessions, remoteProjects, sessionPathOptionsForPlatform(remotePlatform))
+			: botTree;
 		const chats =
 			"chats" in tree
 				? tree.chats
@@ -1550,6 +1556,7 @@ export function Sidebar({ desktopChrome = false, rail = false }: { desktopChrome
 		remoteDevice,
 		remoteSessions,
 		remoteProjects,
+		remotePlatform,
 		botTree,
 		rows,
 		home,

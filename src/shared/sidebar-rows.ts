@@ -102,8 +102,11 @@ export interface SidebarFacts {
 	closed: ReadonlySet<string>;
 	/** A bot worker has a normal project row unless its bot tree takes it. */
 	botWorkers?: ReadonlySet<string>;
-	/** A saved chat belongs to its visible bot even when its journal names an earlier working folder. */
-	botChatFolders?: ReadonlyMap<string, string>;
+	/**
+	 * The computer's bots' rows (`botRowOwners`): a listed chat belongs to its bot even when its journal names an earlier
+	 * working folder, and any row in a bot's folder is the bot's, never a project row or a chat.
+	 */
+	botRows?: BotRowOwners;
 	projects: readonly SidebarProject[];
 	removed: readonly string[];
 	folder: (cwd: string) => FolderFacts;
@@ -191,6 +194,51 @@ export const CHATS_ORDER_KEY = "\u0000chats";
  */
 export function isChatSession(session: { kind?: SessionKind; cwd: string }, workspace: string | null): boolean {
 	return session.kind === "chat" || (workspace !== null && session.cwd === workspace);
+}
+
+/**
+ * Which rows belong to a computer's bots (Orca keeps a bot's chats under the bot, never in its computer's projects or
+ * chats): a chat file a bot lists, else a session working in a bot's folder. Paths compare by the host's spelling rules
+ * (`normalizeSessionPathKey`), so a Windows host's `C:\…` and `c:/…` are one folder on every viewer.
+ */
+export interface BotRowOwners {
+	/** Each listed chat file's path key → its bot's folder. */
+	chats: ReadonlyMap<string, string>;
+	/** Each bot folder's path key → the folder as the bot names it. */
+	folders: ReadonlyMap<string, string>;
+	options?: SessionPathMatchOptions;
+}
+
+export function botRowOwners(
+	bots: readonly { folder: string; home: string | null; chatHome?: string; sessions: readonly string[] }[],
+	options?: SessionPathMatchOptions,
+): BotRowOwners {
+	const chats = new Map<string, string>();
+	const folders = new Map<string, string>();
+	const key = (path: string) => normalizeSessionPathKey(path, options);
+	for (const bot of bots) {
+		folders.set(key(bot.folder), bot.folder);
+		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
+	}
+	return { chats, folders, ...(options ? { options } : {}) };
+}
+
+/** The bot folder a chat file a bot lists belongs to. */
+export function botChatFolder(owners: BotRowOwners | undefined, path: string): string | undefined {
+	return owners?.chats.size ? owners.chats.get(normalizeSessionPathKey(path, owners.options)) : undefined;
+}
+
+/** The bot folder a folder is, as the bot names it. */
+export function botFolderNamed(owners: BotRowOwners | undefined, folder: string): string | undefined {
+	return owners?.folders.size ? owners.folders.get(normalizeSessionPathKey(folder, owners.options)) : undefined;
+}
+
+/** The bot folder a row belongs to: its listed chat file's, else the bot folder it works in. */
+export function botFolderOf(
+	owners: BotRowOwners | undefined,
+	session: { path: string; cwd: string },
+): string | undefined {
+	return botChatFolder(owners, session.path) ?? botFolderNamed(owners, session.cwd);
 }
 
 /**
@@ -469,7 +517,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	}
 	const sessions = live.length === 0 ? listed : [...listed, ...live];
 	const isChat = (session: RowSession) =>
-		!facts.botChatFolders?.has(session.path) && isChatSession(session, facts.workspace);
+		botFolderOf(facts.botRows, session) === undefined && isChatSession(session, facts.workspace);
 	const code = sessions.filter(session => !isChat(session));
 
 	const runs = new Map<string, string>();
@@ -507,7 +555,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		facts.pathOptions,
 	);
 	for (const path of runParent.keys()) rootOf.delete(path);
-	for (const path of facts.botChatFolders?.keys() ?? []) rootOf.delete(path);
+	for (const session of code)
+		if (botChatFolder(facts.botRows, session.path) !== undefined) rootOf.delete(session.path);
 
 	// git spells a main checkout its own way (macOS /var → /private/var), the sessions keep the folder as typed: a
 	// project key that IS a session's folder under another spelling is that folder.
@@ -521,7 +570,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	// The group a session is a row of: an Autopilot child goes where its run goes; a linked worktree's session is a row
 	// of its project.
 	const groupOf = (session: RowSession): string => {
-		const botFolder = facts.botChatFolders?.get(session.path);
+		const botFolder = botFolderOf(facts.botRows, session);
 		if (botFolder !== undefined) return botFolder;
 		const project = facts.folder(runParent.get(session.path) ?? session.cwd).project;
 		return project === undefined ? session.cwd : keyOf(project);
@@ -533,7 +582,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		// a tab the person uses holds it, whatever a record says of the checkout its work went to.
 		if (
 			rootOf.has(session.path) ||
-			facts.botChatFolders?.has(session.path) ||
+			botChatFolder(facts.botRows, session.path) !== undefined ||
 			facts.botWorkers?.has(session.path) ||
 			runParent.has(session.path) ||
 			finished(session)

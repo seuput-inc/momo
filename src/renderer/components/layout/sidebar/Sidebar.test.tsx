@@ -4228,6 +4228,224 @@ describe("Sidebar device sections", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: stray.cwd, sessionPath: stray.path }));
 	});
 
+	// The owner's report (2 Dec 2026, from Orca): a bot's chats list under the bot only, never in its computer's projects
+	// or Chats, on that computer and on a paired one, whatever the host's OS spells its paths like.
+	describe("keeps every bot's chats out of its computer's own list", () => {
+		const botOf = (over: Partial<Bot> & Pick<Bot, "id" | "name" | "folder">): Bot => ({
+			home: null,
+			sessions: [],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: 7,
+			lookAround: null,
+			tidy: null,
+			quiet: [],
+			createdAt: "2026-01-01T00:00:00Z",
+			...over,
+		});
+		const SPELLINGS = {
+			// A Windows computer viewing a Mac (the owner's 모모 맥북).
+			darwin: {
+				botsRoot: "/Users/kim/.omp/bots",
+				sessionsRoot: "/Users/kim/.omp/agent/sessions",
+				repo: "/Users/kim/code/app",
+				notes: "/Users/kim/notes/bo-bot",
+				workspace: "/Users/kim/.omp/work",
+				// A Mac spells a folder one way.
+				respell: (path: string) => path,
+			},
+			// A Mac viewing a Windows computer whose index, tabs and registry spell a folder differently.
+			win32: {
+				botsRoot: "C:\\Users\\Kim\\.omp\\bots",
+				sessionsRoot: "C:\\Users\\Kim\\.omp\\agent\\sessions",
+				repo: "C:\\Users\\Kim\\code\\app",
+				notes: "D:\\Notes\\Bo-Bot",
+				workspace: "C:\\Users\\Kim\\.omp\\work",
+				respell: (path: string) => path.replaceAll("\\", "/").toLowerCase(),
+			},
+		} as const;
+		type Platform = keyof typeof SPELLINGS;
+		function world(platform: Platform, device: string | undefined) {
+			const at = SPELLINGS[platform];
+			const sep = platform === "win32" ? "\\" : "/";
+			const join = (...parts: string[]) => parts.join(sep);
+			const ada = join(at.botsRoot, "ada");
+			const file = (name: string) => join(at.sessionsRoot, name);
+			const adaHome = session(file("ada-home.jsonl"), ada, { device, title: "Ada home chat" });
+			// A listed chat whose journal still names the folder it worked in before.
+			const adaDrift = session(file("ada-drift.jsonl"), at.repo, { device, title: "Ada drifted chat" });
+			// A chat of the bot the registry does not list yet, and one the index marks a chat; both in its folder,
+			// spelled as the host's index spells it.
+			const adaLoose = session(file("ada-loose.jsonl"), at.respell(ada), { device, title: "Ada loose chat" });
+			const adaKindChat = session(file("ada-kind-chat.jsonl"), ada, {
+				device,
+				title: "Ada chat-kind chat",
+				kind: "chat",
+			});
+			// A second bot in a folder of the person's choosing, its listed chat spelled another way by the registry.
+			const boChat = session(file("bo-chat.jsonl"), at.notes, { device, title: "Bo custom folder chat" });
+			const regular = session(file("regular.jsonl"), at.repo, { device, title: "Regular repo work" });
+			const regularChat = session(file("regular-chat.jsonl"), at.workspace, {
+				device,
+				title: "Regular loose chat",
+				kind: "chat",
+			});
+			const bots = [
+				botOf({
+					id: "ada",
+					name: "Ada",
+					folder: ada,
+					device,
+					home: adaHome.path,
+					sessions: [adaHome.path, adaDrift.path],
+				}),
+				botOf({ id: "bo", name: "Bo", folder: at.notes, device, home: at.respell(boChat.path), sessions: [] }),
+			];
+			// This computer's tabs there: a bot's new chat before it is saved, a reopened bot chat the index lists
+			// under another spelling, and a regular tab.
+			const tabs = [
+				{ id: "t-bot-new", cwd: at.respell(ada), kind: "agent" as const, title: "Ada new chat tab" },
+				{ id: "t-bot-open", cwd: ada, sessionPath: at.respell(adaDrift.path), kind: "agent" as const },
+				{ id: "t-bo-chat", cwd: at.respell(at.notes), kind: "chat" as const, title: "Bo chat tab" },
+				{ id: "t-regular", cwd: at.repo, kind: "agent" as const, title: "Regular tab" },
+			].map(tab => ({
+				...tab,
+				...(device ? { device } : {}),
+				status: "ready" as const,
+				unreadDone: false,
+			}));
+			return {
+				at,
+				bots,
+				rows: [adaHome, adaDrift, adaLoose, adaKindChat, boChat, regular, regularChat],
+				botRows: [adaHome, adaDrift, adaLoose, adaKindChat, boChat],
+				botTitles: [
+					"Ada home chat",
+					"Ada drifted chat",
+					"Ada loose chat",
+					"Ada chat-kind chat",
+					"Bo custom folder chat",
+					"Ada new chat tab",
+					"Bo chat tab",
+				],
+				tabs,
+				regular,
+				regularChat,
+			};
+		}
+
+		async function mountWorld(platform: Platform, paired: boolean) {
+			const device = paired ? "dev-studio" : undefined;
+			const w = world(platform, device);
+			const omp = installMockOmp(paired ? [] : w.rows);
+			if (device) {
+				omp.sessions.list.mockImplementation(async (_scope, host) => (host === device ? w.rows : []));
+				omp.sidebarProjects.lists[device] = { projects: [], removed: [], worktrees: {}, layout: emptyLayout };
+			}
+			seedStores();
+			useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, ...w.tabs] }));
+			if (device) {
+				useRemoteStore.getState().apply({
+					tailnet: "ready",
+					host: {
+						enabled: false,
+						name: "laptop",
+						port: null,
+						addresses: [],
+						listenError: null,
+						peers: [],
+						keepAwake: true,
+						keepingAwake: false,
+						usedBy: [],
+					},
+					hosts: [{ deviceId: device, name: "studio", state: "online", platform }],
+					forgotten: [],
+				});
+			}
+			const { available } = useBotsFeature.getState();
+			onTestFinished(() => useBotsFeature.setState({ available }));
+			useBotsFeature.setState({ available: true });
+			useBotsStore.setState({ state: { bots: w.bots, items: [] } });
+			// Every folder unfolded, so a leaked row would draw.
+			const folders = [
+				...new Set([...w.rows.map(row => row.cwd), ...w.tabs.map(tab => tab.cwd), ...w.bots.map(b => b.folder)]),
+			];
+			useSidebarFolds.getState().setGroupsFolded(folders, false, device);
+			useSidebarPrefs.setState({ hydrated: true });
+			await mount(<Sidebar />);
+			if (paired) await act(() => vi.dynamicImportSettled());
+			return { w };
+		}
+
+		/** The device's own list (projects and Chats): every row outside the Bots section. */
+		function ownList(paired: boolean) {
+			const scope = paired ? container.querySelector('[data-sidebar-device="dev-studio"]') : container;
+			const rows = [
+				...(scope?.querySelectorAll(paired ? "[data-device-session]" : "[data-session-path]") ?? []),
+			].filter(row => !(row as unknown as Element).closest("[data-sidebar-bots]"));
+			return {
+				paths: rows.map(row => row.getAttribute(paired ? "data-device-session" : "data-session-path")),
+				text: rows.map(row => row.textContent ?? "").join("\n"),
+			};
+		}
+
+		function expectNoBotRows(w: ReturnType<typeof world>, paired: boolean) {
+			const list = ownList(paired);
+			for (const row of w.botRows) expect(list.paths).not.toContain(row.path);
+			for (const title of w.botTitles) expect(list.text).not.toContain(title);
+			for (const tab of ["tab:t-bot-new", "tab:t-bo-chat"]) expect(list.paths).not.toContain(tab);
+			// The person's own work there stays: a project's session, a chat and a tab.
+			expect(list.paths).toContain(w.regular.path);
+			expect(list.paths).toContain(w.regularChat.path);
+			expect(list.text).toContain("Regular tab");
+		}
+
+		it.each([
+			["darwin", true],
+			["win32", true],
+			["darwin", false],
+			["win32", false],
+		] as const)(
+			"on a %s computer (paired=%s), saved and open bot chats, folder or loose",
+			async (platform, paired) => {
+				const { w } = await mountWorld(platform, paired);
+				expectNoBotRows(w, paired);
+			},
+		);
+
+		it.each([false, true])(
+			"also while Hide paused hides a paused bot and while a filter leaves the bot out (paired=%s)",
+			async paired => {
+				const { w } = await mountWorld("win32", paired);
+				await act(async () => {
+					useBotsStore.setState({ state: { bots: w.bots.map(bot => ({ ...bot, paused: true })), items: [] } });
+					useBotsView.getState().setHidePaused(true);
+				});
+				onTestFinished(() => useBotsView.getState().setHidePaused(false));
+				expectNoBotRows(w, paired);
+				await act(async () => useBotsView.getState().setHidePaused(false));
+				// A filter that finds a bot's chat by its title but not the bot by its name.
+				const filter = container.querySelector("[data-sidebar-filter]");
+				if (!filter) throw new Error("Missing sidebar filter");
+				await act(async () =>
+					reactProps<{ onChange: (e: unknown) => void }>(filter).onChange({
+						target: { value: "chat" },
+						currentTarget: { value: "chat" },
+					}),
+				);
+				const list = ownList(paired);
+				for (const row of w.botRows) expect(list.paths).not.toContain(row.path);
+				expect(list.paths).toContain(w.regularChat.path);
+				// With the Bots section hidden a bot's folder is a project again, as on its computer (the user's rule).
+				await act(async () => useSidebarFolds.getState().setNavHidden("bots", true));
+				onTestFinished(() => useSidebarFolds.getState().setNavHidden("bots", false));
+				expect(ownList(paired).paths).toContain(w.botRows[0]?.path);
+			},
+		);
+	});
+
 	it("exits Settings and other non-chat pages when clicking an already-open active or background session (including path aliases)", async () => {
 		const chatA = session("/private/var/sessions/chat-a.jsonl", "/work/a", { id: "s-a", title: "Chat A" });
 		const chatB = session("C:\\Users\\Alice\\.omp\\chat-b.jsonl", "C:\\Users\\Alice\\proj", {

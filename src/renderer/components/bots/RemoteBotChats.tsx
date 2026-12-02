@@ -26,7 +26,7 @@ export function RemoteBotChats({ bot, selectionOf }: { bot: Bot; selectionOf: Ro
 	const pathOptions = sessionPathOptionsForPlatform(host?.platform);
 	const { sessions } = useSessionList("global", bot.device, { read: online });
 	const tabs = useTabsStore(s => s.tabs);
-	const { chats, children } = remoteBotTree(bot, sessions, useProjectList(bot.device, online));
+	const { chats, children } = remoteBotTree(bot, sessions, useProjectList(bot.device, online), pathOptions);
 	const render = (session: SessionInfo) => {
 		const home = sameSessionPath(session.path, bot.home, pathOptions);
 		const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);

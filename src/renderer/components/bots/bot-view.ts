@@ -7,8 +7,15 @@
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
+import { type SessionPathMatchOptions, sameSessionPath } from "../../../shared/session-path-match";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
-import type { RowGroup } from "../../../shared/sidebar-rows";
+import {
+	type BotRowOwners,
+	botFolderNamed,
+	botFolderOf,
+	botRowOwners,
+	type RowGroup,
+} from "../../../shared/sidebar-rows";
 import { sessionHasContent } from "../../lib/session-title";
 import { webRuntime } from "../../web/runtime";
 import { botPageKey } from "./bot-page";
@@ -159,17 +166,6 @@ export function botMatches(bot: Bot, query: string): boolean {
 	return !wanted || fold(bot.name).includes(wanted) || fold(bot.specialty ?? "").includes(wanted);
 }
 
-/** The bot record, not the cwd an older journal remembers, owns its saved chats. */
-export function botChatFolders(bots: readonly Bot[]): Map<string, string> {
-	const folders = new Map<string, string>();
-	for (const bot of bots) {
-		if (bot.home) folders.set(bot.home, bot.folder);
-		if (bot.chatHome) folders.set(bot.chatHome, bot.folder);
-		for (const file of bot.sessions) folders.set(file, bot.folder);
-	}
-	return folders;
-}
-
 /** Only join saved files on one host. An older worker without a proven opener stays in its project. */
 export function botWorkerChildren<T extends SessionInfo>(
 	bot: Bot,
@@ -201,8 +197,13 @@ export function botWorkerChildren<T extends SessionInfo>(
 	return children;
 }
 
-/** Both paired sections must agree on which saved rows the bot actually presents. */
-export function remoteBotTree(bot: Bot, sessions: readonly SessionInfo[], projects: SidebarProjectsState) {
+/** Both paired sections must agree on which saved rows the bot actually presents (by the host's path rules). */
+export function remoteBotTree(
+	bot: Bot,
+	sessions: readonly SessionInfo[],
+	projects: SidebarProjectsState,
+	options?: SessionPathMatchOptions,
+) {
 	const archived = new Set(projects.layout?.archivedSessions);
 	const gone = new Set(projects.gone);
 	const available = new Map(
@@ -216,14 +217,17 @@ export function remoteBotTree(bot: Bot, sessions: readonly SessionInfo[], projec
 			)
 			.map(row => [row.path, row]),
 	);
+	const owners = botRowOwners([bot], options);
+	const home = (row: SessionInfo) => sameSessionPath(row.path, bot.home, options);
 	const chats = [...available.values()]
-		.filter(row => row.cwd === bot.folder || row.path === bot.home || bot.sessions.includes(row.path))
-		.toSorted(
-			(a, b) =>
-				Number(b.path === bot.home) - Number(a.path === bot.home) ||
-				Date.parse(b.modified) - Date.parse(a.modified),
-		);
+		.filter(row => botFolderOf(owners, row) !== undefined)
+		.toSorted((a, b) => Number(home(b)) - Number(home(a)) || Date.parse(b.modified) - Date.parse(a.modified));
 	return { chats, children: botWorkerChildren(bot, chats, available, projects.layout?.sessionParents) };
+}
+
+/** A device's project groups without its bots' folders (each bot's chats list under it in the Bots section). */
+export function withoutBotFolders<T extends { cwd: string }>(groups: readonly T[], owners: BotRowOwners): T[] {
+	return owners.folders.size ? groups.filter(group => botFolderNamed(owners, group.cwd) === undefined) : [...groups];
 }
 
 export function withoutBotWorkers(groups: RowGroup[], nested: ReadonlySet<string>): RowGroup[] {
