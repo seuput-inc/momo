@@ -9,6 +9,11 @@ import { useOrchestrationStore } from "../../../stores/orchestration";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { AccountsSection } from "./AccountsSection";
 
+// omp's providers block owns the `settings-models-accounts` anchor (deep links and its own scroll find it by id).
+vi.mock("../providers/ProvidersSection", () => ({
+	ProvidersSection: () => <section data-providers-stub id="settings-models-accounts" />,
+}));
+
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
 	document,
@@ -50,6 +55,32 @@ function mount(node: React.ReactNode) {
 }
 
 describe("AccountsSection", () => {
+	it("shows omp's providers for an OMP account under the one settings-models-accounts anchor", async () => {
+		const omp: RegisteredAccount = {
+			id: "acct_omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			label: "OMP",
+			enabled: true,
+			identity: {},
+			storage: { kind: "omp_profile", isolated: false },
+			customBaseUrl: null,
+			cachedModels: [],
+			status: { state: "ready" },
+			createdAtMs: 1,
+			updatedAtMs: 1,
+			lastVerifiedAtMs: 1,
+		};
+		Reflect.set(window, "omp", {
+			accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
+			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+		});
+		await mount(<AccountsSection />);
+		await act(async () => {});
+		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
+		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
+	});
+
 	it("renders clean 0-account empty state with no auto System default row and opens wizard", async () => {
 		const list = vi.fn(async () => ({ accounts: [], revision: 1 }));
 		const probeHost = vi.fn(async () => ({

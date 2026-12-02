@@ -207,7 +207,7 @@ export function AccountsSection({ sub }: { sub?: string }) {
 			)}
 
 			{showOmpProviders && (
-				<div data-omp-providers-section="true" id="settings-models-accounts">
+				<div data-omp-providers-section="true">
 					<ProvidersSection
 						advancedSettings={
 							<>
