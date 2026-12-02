@@ -329,6 +329,17 @@ describe("AgentControlRuntime", () => {
 		expect(deps.deleteSession).not.toHaveBeenCalled();
 	});
 
+	it("skips a stale bot worker tab id on either computer without touching a transcript", async () => {
+		const { runtime, deps } = setup();
+		for (const device of [undefined, "studio"]) {
+			await runtime.cleanupBotSession("stale", device, false);
+			await runtime.cleanupBotSession("stale", device, true);
+		}
+		expect(deps.pool.stopTabTurns).not.toHaveBeenCalled();
+		expect(deps.stopSessionTurns).not.toHaveBeenCalled();
+		expect(deps.deleteSession).not.toHaveBeenCalled();
+	});
+
 	it("refuses an unrecorded file that arrives while closing a transient worker", async () => {
 		const { runtime, deps, webTabs, released } = setup({
 			webTabs: [{ tabId: "newchild" }],
@@ -353,8 +364,18 @@ describe("AgentControlRuntime", () => {
 		expect(deps.stopSessionTurns).toHaveBeenCalledWith(session, "studio", true);
 		expect(deps.deleteSession).toHaveBeenCalledWith(session, "studio", true);
 		remote.hosts = () => [];
-		await expect(runtime.cleanupBotSession(session, "studio", false)).rejects.toThrow("studio");
+		await expect(runtime.cleanupBotSession(session, "studio", false)).rejects.toThrow("[remote_offline]");
 		expect(deps.deleteSession).toHaveBeenCalledTimes(1);
+	});
+
+	it("releases a handed worker locally even while its device is offline", async () => {
+		const { runtime, openers, deps } = setup({
+			tabs: [{ tabId: "worker01", sessionPath: "/s/worker.jsonl", device: "studio" }],
+		});
+		await runtime.cleanupBotSession("worker01", "studio", true);
+		expect(openers).toHaveBeenCalledWith("worker01", null);
+		expect(deps.stopSessionTurns).not.toHaveBeenCalled();
+		expect(deps.deleteSession).not.toHaveBeenCalled();
 	});
 
 	it("splits an agent-chosen branch into prefix and name, defaulting to omp/agent/", () => {

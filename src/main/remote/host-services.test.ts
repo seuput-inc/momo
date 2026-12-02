@@ -2359,6 +2359,24 @@ describe("LocalHostServices", () => {
 		expect(deleteSession).toHaveBeenCalledWith(sessionPath);
 	});
 
+	it("skips a missing paired worker file but refuses a held or unreadable identity", async () => {
+		const { services, local, deleteSession } = setup();
+		const conn = new FakeConnection(peer("asking-device"));
+		const sessionPath = join(workDir, "sessions", "project", "stale.jsonl");
+		const call = (method: string) => services.call(conn.peer, method, { sessionPath }, conn);
+		for (const method of ["sessions.stopBotWorker", "sessions.deleteBotWorker"]) {
+			expect(await call(method)).toBeNull();
+			local.owned.set(sessionPath, { tabId: "live", winId: 1 });
+			await expect(call(method)).rejects.toThrow("Cannot verify the worker folder");
+			local.owned.delete(sessionPath);
+		}
+		mkdirSync(join(workDir, "sessions", "project"), { recursive: true });
+		writeFileSync(sessionPath, "invalid header");
+		await expect(call("sessions.deleteBotWorker")).rejects.toThrow("Cannot verify the worker folder");
+		expect(local.stopped).toEqual([]);
+		expect(deleteSession).not.toHaveBeenCalled();
+	});
+
 	it("renames a session through this machine's own live tab; a delete closes that tab when idle and refuses only while it runs a turn", async () => {
 		// 21 Oct 2026: a device's delete of a session a host window had open, idle, was refused for good ("Session is
 		// open on the host"), while this computer's own delete closes another window's idle tab, and a device's idle one.

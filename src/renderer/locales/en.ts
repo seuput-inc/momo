@@ -9008,7 +9008,7 @@ export const en: Record<string, string> = {
 	"bots.pause.failed": "Couldn't change the bot",
 	"bots.delete.title": "Delete {name}?",
 	"bots.delete.message":
-		"This permanently deletes the bot, its routines and the transcripts of all chats and workers marked for deletion.",
+		"This permanently deletes the bot, its routines and the marked transcripts. Workers on offline devices stay there.",
 	"bots.delete.chats": "Bot chats to delete: {count}",
 	"bots.delete.workers": "Bot-created workers to delete: {count}",
 	"bots.delete.kept": "Sessions to keep: {count}",

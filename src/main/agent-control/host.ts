@@ -42,6 +42,7 @@ import {
 } from "../../shared/agent-control";
 import type { BotsAnswer, BotsCall, BotsState, SharedBots, SharedBotsDelta } from "../../shared/bots";
 import type { SessionStatus } from "../../shared/control-protocol";
+import { codedError } from "../../shared/ipc-error-codes";
 import type {
 	AutoCloseTurn,
 	HostView,
@@ -1313,10 +1314,6 @@ export class AgentControlRuntime {
 				);
 		const rows = matches();
 		if (!release && path && deletedSessions().has(path, device)) return;
-		if (device && !deps.remote?.hosts().some(host => host.deviceId === device && host.state === "online"))
-			throw new Error(`Paired computer ${deps.deviceName(device)} (${device}) is offline.`);
-		if (!path && !rows.length)
-			throw new Error(`Cannot identify session ${session}${device ? ` on ${deps.deviceName(device)}` : ""}.`);
 		if (release) {
 			for (const id of new Set(rows.map(row => row.tabId))) {
 				deps.pool.setTabOpener(id, null);
@@ -1330,6 +1327,9 @@ export class AgentControlRuntime {
 			} else if (rows.length) this.control.changed();
 			return;
 		}
+		if (!path && !rows.length) return;
+		if (device && !deps.remote?.hosts().some(host => host.deviceId === device && host.state === "online"))
+			throw codedError("remote_offline", `Paired computer ${deps.deviceName(device)} (${device}) is offline.`);
 		if (path) {
 			await deps.stopSessionTurns(path, device, !!device);
 			await deps.deleteSession(path, device, !!device);
@@ -1339,7 +1339,10 @@ export class AgentControlRuntime {
 			throw new Error(`Cannot verify worker ${session} without its saved session path.`);
 		await deps.pool.stopTabTurns(session);
 		const win = deps.pool.windowOfTab(session);
-		if (!win) throw new Error(`Session ${session} no longer has an identifiable tab.`);
+		if (!win) {
+			if (!matches().length) return;
+			throw new Error(`Session ${session} no longer has an identifiable tab.`);
+		}
 		// Its first file can arrive during the worktree-policy read. Only its recorded path may delete that file.
 		const removed = await deps.releaseTab(
 			win,
@@ -1348,7 +1351,8 @@ export class AgentControlRuntime {
 			undefined,
 			() => matches().some(row => !row.sessionPath && !row.facts?.busy && !row.compacting),
 		);
-		if (!removed) throw new Error(`Could not close unsaved session ${session}; refresh its saved identity.`);
+		if (!removed && matches().length)
+			throw new Error(`Could not close unsaved session ${session}; refresh its saved identity.`);
 		await deps.pool.whenTabExited(session);
 	}
 

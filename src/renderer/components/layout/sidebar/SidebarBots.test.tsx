@@ -233,7 +233,7 @@ describe("bot deletion confirmation", () => {
 		expect(button("Delete bot")?.hasAttribute("disabled")).toBe(true);
 		await act(async () => pending.resolve({ ...preview, chats: 0, workers: 0, kept: 0 }));
 		expect(dialog()?.querySelectorAll("[data-bot-delete-count]")).toHaveLength(0);
-		expect(dialog()?.textContent).toContain("permanently deletes the bot, its routines and the transcripts");
+		expect(dialog()?.textContent).toContain("permanently deletes the bot, its routines and the marked transcripts");
 		expect(dialog()?.textContent).not.toContain("Handed-over sessions");
 		expect(dialog()?.textContent).toContain("The folder and its memory files will stay at /b/a.");
 		await click(button("Cancel"));
@@ -250,6 +250,7 @@ describe("bot deletion confirmation", () => {
 			other: "Other bots keep their chats",
 			unknown: "unknown origin",
 			permanent: "permanently",
+			offline: "Workers on offline devices stay there",
 			confirm: "Delete bot",
 		},
 		{
@@ -261,6 +262,7 @@ describe("bot deletion confirmation", () => {
 			other: "다른 봇의 채팅은 그 봇에 남고",
 			unknown: "누가 만들었는지 알 수 없는",
 			permanent: "영구히",
+			offline: "오프라인 기기의 워커는 그 기기에 남아요",
 			confirm: "봇 삭제",
 		},
 	])("shows both deleted and kept counts in $lang and submits the exact plan", async row => {
@@ -271,6 +273,7 @@ describe("bot deletion confirmation", () => {
 			expect(dialog()?.querySelector(`[data-bot-delete-count="${kind}"]`)?.textContent).toBe(row[kind]);
 		expect(dialog()?.textContent).toContain("/b/a");
 		expect(dialog()?.textContent).toContain(row.permanent);
+		expect(dialog()?.textContent).toContain(row.offline);
 		for (const note of [row.handed, row.other, row.unknown]) expect(dialog()?.textContent).toContain(note);
 		expect(command).not.toHaveBeenCalled();
 		await click(button(row.confirm));

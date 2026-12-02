@@ -3,6 +3,7 @@
 //! parity suite at cutover) and of the pure cuts (`turnEdits`, `costSplitOf`, the command timeouts) against tables
 //! captured from the TypeScript (`captured.json`).
 
+mod bot_delete;
 mod bot_flow;
 mod bot_memory;
 mod bot_provenance;
@@ -1875,11 +1876,11 @@ async fn bot_deletion_obeys_chat_homes_and_retries_after_session_cleanup() {
 }
 
 #[tokio::test]
-async fn an_offline_worker_stays_linked_and_the_bot_can_retry() {
+async fn a_worker_cleanup_refusal_keeps_the_bot_for_retry() {
     use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 
     let root = Scratch::new();
-    let offline = std::sync::atomic::AtomicBool::new(true);
+    let running = std::sync::atomic::AtomicBool::new(true);
     let (control, _) = rig_files(
         bot_world("/repo"),
         Caps::default(),
@@ -1887,9 +1888,9 @@ async fn an_offline_worker_stays_linked_and_the_bot_can_retry() {
         move |method, args| match method {
             "stored" => Ok(json!([])),
             "bots.cleanupSession"
-                if args["device"] == "studio" && offline.swap(false, Ordering::Relaxed) =>
+                if args["device"] == "studio" && running.swap(false, Ordering::Relaxed) =>
             {
-                Err("Studio is offline".into())
+                Err("[session_running] The session's turn did not end after Stop".into())
             }
             "schedules.command" => Ok(json!({"schedules":[]})),
             _ => Ok(Value::Null),
@@ -1914,7 +1915,7 @@ async fn an_offline_worker_stays_linked_and_the_bot_can_retry() {
     let delete = || control.bots_command(json!({"action":"delete","id":"ada","expected":expected}));
     let reason = delete().await.unwrap_err().message().to_owned();
     assert!(
-        reason.contains("/s/remote.jsonl") && reason.contains("Studio is offline"),
+        reason.contains("/s/remote.jsonl") && reason.contains("session_running"),
         "{reason}"
     );
     assert_eq!(control.bot_named("ada").unwrap().workers.len(), 1);

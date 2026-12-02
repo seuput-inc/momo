@@ -46,7 +46,10 @@ import {
 	requireBotHome,
 } from "../../../resources/gui-bridge/modes/bots-contracts";
 import { PROMPT_ORIGIN_HOST_ID, type PromptOriginEnv } from "../../../resources/gui-bridge/prompt-origin-contracts";
-import { canonicalLocalPath } from "../../../resources/gui-bridge/stock-helper/session-path";
+import {
+	canonicalLocalPath,
+	resolveSessionPathWithinRoot,
+} from "../../../resources/gui-bridge/stock-helper/session-path";
 import { ACCOUNT_ROTATION_MODES } from "../../shared/account-rotation";
 import { AGENT_CARD_PREFIX, type AgentReviewResult, reviewUnmerged } from "../../shared/agent-control";
 import { BOT_CREATE_REFUSED, type SharedBotsDelta } from "../../shared/bots";
@@ -1750,6 +1753,7 @@ export class LocalHostServices implements HostServices {
 				const { sessionPath } = parse(SessionPathParams, method, params);
 				if (deletedSessions().has(sessionPath)) return null;
 				const cwd = await this.#deps.sessionIndex.recordedCwd(sessionPath);
+				if (!cwd && (await this.#missingBotWorker(sessionPath))) return null;
 				if (!cwd || !isAbsolute(cwd)) throw new Error(`Cannot verify the worker folder for ${sessionPath}.`);
 				const { state } = await this.#bots().share();
 				if (
@@ -3049,6 +3053,20 @@ export class LocalHostServices implements HostServices {
 			});
 		}
 		return kept;
+	}
+
+	/** An absent picker row alone cannot distinguish a deleted worker from a tab with an unwritten file. */
+	async #missingBotWorker(sessionPath: string): Promise<boolean> {
+		const file = resolveSessionPathWithinRoot(sessionPath, this.#deps.sessionIndex.sessionsDir);
+		if (!file) return false;
+		try {
+			await core().call("fs.stat", { path: file.sessionPath });
+			return false;
+		} catch (error) {
+			if (!(error instanceof CoreError && error.code === "file_not_found")) throw error;
+			const tabs = this.#deps.localTabs;
+			return !tabs.sessionOwner(sessionPath) && !tabs.sessionOwner(file.sessionPath) && !this.#holder(sessionPath);
+		}
 	}
 
 	/** The host tab on `sessionPath` (or about to be, once started), its own omp or a view of another's. */

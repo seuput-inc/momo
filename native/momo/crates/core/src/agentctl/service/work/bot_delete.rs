@@ -19,6 +19,40 @@ enum Action {
 
 type Key = (Option<String>, String);
 
+fn skip_cleanup(error: &Fail, session: &str, remote: bool) -> bool {
+    let Fail::Other { message, code } = error else {
+        return false;
+    };
+    // A paired host may preserve its IPC code only as the leading [code] marker.
+    let code = code.as_deref().or_else(|| {
+        message
+            .strip_prefix('[')?
+            .split_once("] ")
+            .map(|(code, _)| code)
+    });
+    if let Some(code) = code {
+        return matches!(
+            code,
+            "no_such_session" | "session_not_found" | "session_deleted"
+        ) || (remote
+            && matches!(
+                code,
+                "remote_offline" | "remote_unknown_device" | "remote_timeout"
+            ));
+    }
+    // Older hosts report a stale tab id as text. Never match a nested failure or another session.
+    let Some(suffix) = message.strip_prefix(&format!("Cannot identify session {session}")) else {
+        return matches!(message.as_str(), "Not found" | "no_such_session");
+    };
+    matches!(suffix, "" | "." | ": Not found")
+        || (remote
+            && suffix.starts_with(" on ")
+            && match suffix.split_once(": ") {
+                Some((_, reason)) => reason == "Not found",
+                None => suffix.ends_with('.'),
+            })
+}
+
 fn saved_file_exists(path: &str) -> R<bool> {
     Path::new(path)
         .try_exists()
@@ -67,6 +101,7 @@ impl DeletePlan {
                 .host
                 .cleanup_bot_session(session, device.as_deref(), *action == Action::Keep)
                 .await
+                && !skip_cleanup(&error, session, device.is_some())
             {
                 let left = pending
                     .map(|((host, path), _)| {

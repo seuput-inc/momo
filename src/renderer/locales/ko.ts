@@ -8970,7 +8970,7 @@ export const ko: Record<string, string> = {
 	"bots.rename.failed": "봇 이름을 바꾸지 못했어요",
 	"bots.pause.failed": "봇을 바꾸지 못했어요",
 	"bots.delete.title": "{name} 봇을 삭제할까요?",
-	"bots.delete.message": "봇과 루틴, 삭제 대상으로 표시된 채팅과 워커의 대화 기록을 영구히 삭제해요.",
+	"bots.delete.message": "봇과 루틴, 표시된 대화 기록을 영구히 삭제해요. 오프라인 기기의 워커는 그 기기에 남아요.",
 	"bots.delete.chats": "삭제할 봇 채팅: {count}개",
 	"bots.delete.workers": "봇이 만든 워커 {count}개 삭제",
 	"bots.delete.kept": "남겨 둘 세션: {count}개",

@@ -1,0 +1,79 @@
+use super::*;
+use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
+
+async fn deletes_with_worker_error(device: Option<&str>, error: &'static str) {
+    let root = Scratch::new();
+    let stale = if device.is_some() {
+        "stale"
+    } else {
+        "/s/stale.jsonl"
+    };
+    let (control, asked) = rig_files(
+        bot_world("/bots/ada"),
+        Caps::default(),
+        &bot_files(&root),
+        move |method, args| match method {
+            "stored" => Ok(json!([{"id":"stale","path":"/s/stale.jsonl","cwd":"/repo"}])),
+            "bots.cleanupSession" if args["session"] == stale => Err(error.into()),
+            "schedules.command" => Ok(json!({"schedules":[]})),
+            _ => Ok(Value::Null),
+        },
+    );
+    let worker = |session: &str, device: Option<&str>| BotWorker {
+        session: session.into(),
+        device: device.map(str::to_owned),
+        origin: Some(WorkerOrigin::Opened),
+        ..BotWorker::default()
+    };
+    control.bots().add(BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: "/bots/ada".into(),
+        workers: vec![
+            worker(stale, device),
+            worker("/s/working.jsonl", Some("workstation")),
+        ],
+        ..BotRecord::default()
+    });
+    let preview = control
+        .bots_command(json!({"action":"deletePreview","id":"ada"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["workers"], 2);
+    let result = control
+        .bots_command(json!({"action":"delete","id":"ada","expected":preview}))
+        .await
+        .unwrap();
+    assert_eq!(result["bots"], json!([]));
+    assert!(control.bot_named("ada").is_err());
+    let calls: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "bots.cleanupSession")
+        .map(|(_, args)| (args["session"].clone(), args["release"].clone()))
+        .collect();
+    assert_eq!(
+        calls,
+        ["/s/bot.jsonl", stale, "/s/working.jsonl"].map(|id| (json!(id), json!(false)))
+    );
+}
+
+#[tokio::test]
+async fn missing_peer_worker_does_not_block_later_live_workers() {
+    deletes_with_worker_error(
+        Some("studio"),
+        "Cannot identify session stale on Studio: Not found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn already_missing_local_session_is_cleaned_up() {
+    deletes_with_worker_error(None, "[no_such_session] Not found").await;
+}
+
+#[tokio::test]
+async fn offline_worker_does_not_block_its_owners_deletion() {
+    deletes_with_worker_error(Some("studio"), "[remote_offline] Studio went offline").await;
+}
