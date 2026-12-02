@@ -447,4 +447,85 @@ describe("preview relay extension", () => {
 		expect(String(answer?.error)).toMatch(/sign-ins/);
 		expect(fake.sent.some(entry => entry.method === "Network.getAllCookies")).toBe(false);
 	});
+
+	it("refuses interception and header injection on a persistent profile's page, and leaves an ephemeral page's alone", () => {
+		for (const method of [
+			"Fetch.enable",
+			"Fetch.fulfillRequest",
+			"Fetch.continueResponse",
+			"Fetch.continueRequest",
+			"Fetch.continueWithAuth",
+			"Network.setExtraHTTPHeaders",
+			"Network.setRequestInterception",
+			"Network.continueInterceptedRequest",
+			"Network.loadNetworkResource",
+			"Storage.runBounceTrackingMitigations",
+		]) {
+			expect(refusedCommand(method, { url: "https://example.com/" }, false, true), method).toMatch(/sign-ins/);
+			expect(refusedCommand(method, { url: "https://example.com/" }), method).toBeNull();
+		}
+	});
+
+	it("never forwards a persistent profile's cookies in network events, and forwards an ephemeral page's untouched", () => {
+		const events: Array<[string, object]> = [
+			["Network.requestWillBeSentExtraInfo", { requestId: "1", associatedCookies: [{ cookie: { value: "s" } }] }],
+			[
+				"Network.responseReceivedExtraInfo",
+				{ requestId: "1", headers: { "set-cookie": "sid=s" }, headersText: "x" },
+			],
+			[
+				"Network.requestWillBeSent",
+				{ requestId: "1", request: { url: "https://example.com/", headers: { Cookie: "sid=s", Accept: "*/*" } } },
+			],
+			[
+				"Network.responseReceived",
+				{
+					requestId: "1",
+					response: {
+						status: 200,
+						headers: { "Set-Cookie": "sid=s", "content-type": "text/html" },
+						requestHeaders: { COOKIE: "sid=s" },
+						headersText: "Set-Cookie: sid=s",
+						requestHeadersText: "Cookie: sid=s",
+					},
+				},
+			],
+			[
+				"Network.webSocketWillSendHandshakeRequest",
+				{ requestId: "2", request: { headers: { cookie: "sid=s", Origin: "https://example.com" } } },
+			],
+			[
+				"Network.webSocketHandshakeResponseReceived",
+				{ requestId: "2", response: { status: 101, headers: { "set-cookie": "sid=s" }, requestHeadersText: "x" } },
+			],
+			["Audits.issueAdded", { issue: { details: { cookieIssueDetails: { rawCookieLine: "sid=s" } } } }],
+		];
+		const persistent = setup({ persistentProfile: true });
+		const ephemeral = setup();
+		for (const [method, params] of events) {
+			persistent.fake.emit("message", {}, method, params);
+			ephemeral.fake.emit("message", {}, method, params);
+		}
+		const forwarded = persistent.posted.filter(message => message.t === "cdpEvent");
+		expect(forwarded.map(message => message.method)).toEqual([
+			"Network.requestWillBeSent",
+			"Network.responseReceived",
+			"Network.webSocketWillSendHandshakeRequest",
+			"Network.webSocketHandshakeResponseReceived",
+			"Audits.issueAdded",
+		]);
+		expect(JSON.stringify(forwarded)).not.toMatch(/sid=s|"(set-)?cookie"/i);
+		expect(forwarded[0]?.params).toEqual({
+			requestId: "1",
+			request: { url: "https://example.com/", headers: { Accept: "*/*" } },
+		});
+		expect(forwarded[1]?.params).toEqual({
+			requestId: "1",
+			response: { status: 200, headers: { "content-type": "text/html" }, requestHeaders: {} },
+		});
+		expect(forwarded[2]?.params).toEqual({ requestId: "2", request: { headers: { Origin: "https://example.com" } } });
+		expect(ephemeral.posted.filter(message => message.t === "cdpEvent").map(message => message.params)).toEqual(
+			events.map(([, params]) => params),
+		);
+	});
 });

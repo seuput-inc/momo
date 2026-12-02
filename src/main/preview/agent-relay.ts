@@ -124,8 +124,9 @@ const REFUSED_METHODS: ReadonlySet<string> = new Set([
 
 /**
  * On a persistent Preview profile's page its cookies are the person's sign-ins: no CDP method hands them to the agent or
- * changes them (the page's own scripts still see what the page sees). An ephemeral page keeps the full Network and
- * Storage domains.
+ * changes them (the page's own scripts still see what the page sees). That covers reading and writing them, intercepting
+ * requests (whose headers carry them: the whole `Fetch` domain too), adding a `Cookie` header, and a credentialed load.
+ * An ephemeral page keeps the full Network, Storage and Fetch domains.
  */
 const PROFILE_COOKIE_METHODS: ReadonlySet<string> = new Set([
 	"Network.getAllCookies",
@@ -134,13 +135,58 @@ const PROFILE_COOKIE_METHODS: ReadonlySet<string> = new Set([
 	"Network.setCookies",
 	"Network.deleteCookies",
 	"Network.clearBrowserCookies",
+	"Network.setExtraHTTPHeaders",
+	"Network.setRequestInterception",
+	"Network.continueInterceptedRequest",
 	"Network.getResponseBodyForInterception",
+	"Network.takeResponseBodyForInterceptionAsStream",
+	"Network.loadNetworkResource",
 	"Storage.getCookies",
 	"Storage.setCookies",
 	"Storage.clearCookies",
 	"Storage.clearDataForOrigin",
 	"Storage.clearDataForStorageKey",
+	"Storage.runBounceTrackingMitigations",
 ]);
+
+/** Events whose whole point is a request's raw headers and cookies: never forwarded from a persistent profile's page. */
+const PROFILE_COOKIE_EVENTS: ReadonlySet<string> = new Set([
+	"Network.requestWillBeSentExtraInfo",
+	"Network.responseReceivedExtraInfo",
+	"Network.responseReceivedEarlyHintsExtraInfo",
+]);
+
+/** Fields (lower-cased; header names included) that carry cookie values in `Network` and `Audits` events. */
+const PROFILE_COOKIE_FIELDS: ReadonlySet<string> = new Set([
+	"cookie",
+	"set-cookie",
+	"headerstext",
+	"requestheaderstext",
+	"associatedcookies",
+	"blockedcookies",
+	"exemptedcookies",
+	"cookieline",
+	"rawcookieline",
+]);
+
+/** A copy of an event's params without any cookie value: header keys, `{ name, value }` header entries, cookie lists. */
+function withoutCookies(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value
+			.filter(
+				item =>
+					!(item && typeof item === "object" && "name" in item && typeof item.name === "string") ||
+					!PROFILE_COOKIE_FIELDS.has(item.name.toLowerCase()),
+			)
+			.map(withoutCookies);
+	}
+	if (!value || typeof value !== "object") return value;
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([key]) => !PROFILE_COOKIE_FIELDS.has(key.toLowerCase()))
+			.map(([key, field]) => [key, withoutCookies(field)]),
+	);
+}
 
 /** Domains refused with their own reason instead of the generic one, so the agent's tool error says why. */
 const DOMAIN_REASONS: Readonly<Record<string, string>> = {
@@ -193,7 +239,7 @@ export function refusedCommand(
 	persistentProfile = false,
 ): string | null {
 	const domain = method.slice(0, Math.max(method.indexOf("."), 0));
-	if (persistentProfile && PROFILE_COOKIE_METHODS.has(method)) {
+	if (persistentProfile && (domain === "Fetch" || PROFILE_COOKIE_METHODS.has(method))) {
 		return `Momo's preview does not allow ${method} on a persistent profile's page: its cookies are the person's sign-ins`;
 	}
 	const allowed = domain === "Target" ? ALLOWED_TARGET_METHODS.has(method) : ALLOWED_DOMAINS.has(domain);
@@ -244,6 +290,10 @@ export class PreviewRelayExtension {
 
 	readonly #onMessage = (_event: unknown, method: string, params: unknown, sessionId?: string) => {
 		this.#trackSessions(method, params);
+		if (this.#persistentProfile) {
+			if (PROFILE_COOKIE_EVENTS.has(method)) return;
+			if (method.startsWith("Network.") || method.startsWith("Audits.")) params = withoutCookies(params);
+		}
 		this.#post({ t: "cdpEvent", tabId: this.#page.id, ...(sessionId ? { sessionId } : {}), method, params });
 	};
 
