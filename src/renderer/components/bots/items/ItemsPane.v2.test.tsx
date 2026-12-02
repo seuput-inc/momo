@@ -79,7 +79,7 @@ beforeEach(() => {
 		IS_REACT_ACT_ENVIRONMENT: true,
 	}))
 		vi.stubGlobal(key, value);
-	Reflect.set(window, "omp", { bots: { itemsV2 } });
+	Reflect.set(window, "omp", { bots: { itemsV2, artifacts: async () => ({ holder: null, artifacts: [] }) } });
 	root = createRoot(globalThis.document.body);
 	const events: ItemEvent[] = Array.from({ length: 52 }, (_, i) => ({ id: i + 1, actor: "bot", kind: "made", at }));
 	events[0] = { id: 1, actor: "bot", kind: "asked", text: "Original question", at };

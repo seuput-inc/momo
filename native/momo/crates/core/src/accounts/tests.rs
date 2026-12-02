@@ -109,11 +109,11 @@ read -r line && echo '{"id":2,"result":{"sessions":[]}}'
             bin,
             "agy",
             r#"@echo off
-if "%*"=="--version" (echo 1.5.21& exit /b 0)
+if "%~1"=="--version" (echo 1.5.21& exit /b 0)
 if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="true" exit /b 1
-if "%*"=="acp --login" goto login
+if "%~1"=="acp" if "%~2"=="--login" goto login
 if not exist "%ANTIGRAVITY_GEMINI_DIR%\antigravity-cli\antigravity-oauth-token" exit /b 1
-if not "%*"=="acp" goto chat
+if not "%~1"=="acp" goto chat
 set /p req=
 echo {"id":1,"result":{"protocolVersion":1}}
 set /p req=
@@ -3528,11 +3528,13 @@ async fn assert_fixture_reply(
         .unwrap();
     let text = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut text = String::new();
+        let mut errors = Vec::new();
         while let Some(event) = events.recv().await {
             match event {
                 AgentEvent::TextDelta { text: part, .. } => text.push_str(&part),
+                AgentEvent::Error { code, message, .. } => errors.push((code, message)),
                 AgentEvent::TurnFinished { reason, .. } => {
-                    assert_eq!(reason, TurnFinishReason::Completed);
+                    assert_eq!(reason, TurnFinishReason::Completed, "{errors:?}");
                     break;
                 }
                 _ => {}
