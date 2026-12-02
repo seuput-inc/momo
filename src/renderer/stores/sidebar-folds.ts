@@ -37,8 +37,6 @@ interface SidebarFoldsStore extends SidebarFolds {
 	setDeviceArchivedOpen: (deviceId: string, open: boolean) => void;
 	setStarterOpen: (open: boolean) => void;
 	setUsageCollapsed: (collapsed: boolean) => void;
-	/** One provider's accounts in the usage block, folded or open. */
-	setUsageGroupFolded: (providerId: string, folded: boolean) => void;
 	/** A nav row hidden from the sidebar or shown again. */
 	setNavHidden: (row: string, hidden: boolean) => void;
 	/** A desktop status bar item hidden or shown again. */
@@ -65,7 +63,6 @@ function saved(state: SidebarFolds): SidebarFolds {
 		deviceArchived: state.deviceArchived,
 		starterOpen: state.starterOpen,
 		usageCollapsed: state.usageCollapsed,
-		usageGroups: state.usageGroups,
 		navHidden: state.navHidden,
 		statusHidden: state.statusHidden,
 		knownHosts: state.knownHosts,
@@ -114,8 +111,6 @@ export const useSidebarFolds = create<SidebarFoldsStore>()((set, get) => {
 		setUsageCollapsed: collapsed => {
 			if (get().usageCollapsed !== collapsed) edit({ usageCollapsed: collapsed });
 		},
-		setUsageGroupFolded: (providerId, folded) =>
-			edit({ usageGroups: withFlag(get().usageGroups, providerId, folded) }),
 		setNavHidden: (row, hidden) => edit({ navHidden: withFlag(get().navHidden, row, hidden) }),
 		setStatusHidden: (item, hidden) => edit({ statusHidden: withFlag(get().statusHidden, item, hidden) }),
 		pruneGroups: exists => {

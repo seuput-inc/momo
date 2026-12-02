@@ -4,6 +4,7 @@ import { botAutonomyKo } from "./bot-autonomy";
 import { botItemsKo } from "./bot-items";
 import { memoryKo } from "./memory";
 import { trackersKo } from "./trackers";
+import { usageViewKo } from "./usage-view";
 export const ko: Record<string, string> = {
 	"chat.history.loading": "이전 메시지를 불러오고 있어요…",
 	"chat.history.updating": "갱신하는 중…",
@@ -1277,7 +1278,6 @@ export const ko: Record<string, string> = {
 	"sidebar.menu.showToAgents": "다른 에이전트에게 보이기",
 	"sidebar.agentHiddenFailed": "에이전트 공개 설정을 저장하지 못했어요",
 	"sidebar.pin.usage": "사용 한도",
-	"sidebar.pin.usageOpen": "설정에서 계정 열기",
 	"sidebar.pin.unpin": "사이드바에서 고정 해제",
 	"sidebar.pin.menu": "{name} 메뉴",
 	"sidebar.pinned": "고정됨",
@@ -1655,9 +1655,6 @@ export const ko: Record<string, string> = {
 	"subagent.steer.failed": "에이전트에 추가 지시를 보내지 못했어요",
 
 	// Insights › Usage (+ shared usage figures)
-	"usage.noApi": "할당량을 알려 주는 프로바이더가 없어요. 이 세션의 토큰과 비용은 통계에서 볼 수 있어요.",
-	"usage.noApiTitle": "할당량 정보가 없어요",
-	"usage.viewSession": "이 세션 사용량 보기",
 	"usage.status.exhausted": "소진됨",
 	"usage.status.warning": "거의 소진",
 	"usage.cacheRead": "캐시 읽기",
@@ -1669,7 +1666,6 @@ export const ko: Record<string, string> = {
 	"usage.resetting": "초기화 중…",
 	"usage.inUse": "사용 중",
 	"usage.updatedAgo": "{time} 전 업데이트",
-	"usage.limitedShort": "한도",
 	"usage.note.overageBalance": "초과 잔액",
 	"usage.note.overageRequests": "초과 요청",
 	"usage.note.requests": "요청",
@@ -2236,7 +2232,6 @@ export const ko: Record<string, string> = {
 	"common.loadFailed": "불러오지 못했어요. 다시 시도해 보세요.",
 	"common.notConnected": "omp가 연결되지 않았어요",
 	// Inline error headings (raw cause shown underneath)
-	"usage.loadFailed": "사용 한도를 불러오지 못했어요",
 	"workspaceDirs.loadFailed": "폴더를 불러오지 못했어요",
 	"security.actionFailed": "보안 작업에 실패했어요",
 	"ssh.loadFailed": "SSH 호스트를 불러오지 못했어요",
@@ -6509,7 +6504,6 @@ export const ko: Record<string, string> = {
 	"todoSnapshot.progress": "{done}/{total} 완료",
 
 	// Usage window additions
-	"usage.notConnected": "omp가 연결되지 않았어요",
 	"usage.valueUsed": "{value} 사용",
 	"usage.valueUnknown": "알 수 없음",
 	"usage.limit.5h": "5시간 한도",
@@ -9392,4 +9386,5 @@ export const ko: Record<string, string> = {
 	...botItemsKo,
 	...botAutonomyKo,
 	...accountsOrchestrationKo,
+	...usageViewKo,
 };

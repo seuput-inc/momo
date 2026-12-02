@@ -12,7 +12,6 @@
  * every provider and account listed is. A provider with one credential (API key, env) is the
  * header alone, with its detail and any abnormal-state badges on the same line.
  * `data-provider-row` is on the group, `data-provider-account` on each account row.
- * The sidebar reuses these components with compact account rows and shared quota headings.
  */
 
 import { MoreHorizontal, Plus } from "lucide-react";
@@ -62,7 +61,6 @@ export function ProviderGroupItem({
 	menu,
 	busy = false,
 	fold,
-	compact = false,
 	children,
 	after,
 }: {
@@ -81,8 +79,6 @@ export function ProviderGroupItem({
 	busy?: boolean;
 	/** The head folds the account list: `open` and its toggle (the sidebar remembers it). */
 	fold?: { open: boolean; onToggle: () => void };
-	/** A dense list (the sidebar): a lower head and a smaller name. */
-	compact?: boolean;
 	/** The account rows (`ConnectedRow`s and notices) of a subscription. */
 	children?: ReactNode;
 	/** Rendered inside the group after its account list (a confirm dialog). */
@@ -102,10 +98,7 @@ export function ProviderGroupItem({
 		<>
 			<ProviderMark provider={provider} />
 			<span className="flex min-w-0 flex-1 items-baseline gap-2">
-				<span
-					className={`max-w-[60%] shrink-0 truncate font-medium text-(--sc-text) ${compact ? "text-sc-sm" : "text-sc-md"}`}
-					data-provider-name
-				>
+				<span className="max-w-[60%] shrink-0 truncate font-medium text-sc-md text-(--sc-text)" data-provider-name>
 					{shortName}
 				</span>
 				{secondary && (
@@ -133,8 +126,8 @@ export function ProviderGroupItem({
 		</>
 	);
 	return (
-		<li className={`@container ${compact ? "py-0.5" : "py-1.5"}`} data-provider-row={provider.id}>
-			<div className={`flex ${compact ? "min-h-7" : "min-h-8"} items-center gap-x-3 px-2.5`} data-provider-head>
+		<li className="@container py-1.5" data-provider-row={provider.id}>
+			<div className="flex min-h-8 items-center gap-x-3 px-2.5" data-provider-head>
 				{fold ? (
 					<DisclosureButton
 						chevron="end"
@@ -196,7 +189,6 @@ export function ConnectedRow({
 	pass,
 	menu,
 	busy = false,
-	compact = false,
 	rowProps,
 }: {
 	/** The account: an email or id. */
@@ -221,23 +213,13 @@ export function ConnectedRow({
 	menu?: ContextMenuItem[];
 	/** An action is running for this row. */
 	busy?: boolean;
-	/** Shared-column account row for the sidebar. */
-	compact?: boolean;
 	rowProps?: DataAttributes;
 }) {
 	const t = useT();
 	return (
-		<li
-			{...rowProps}
-			aria-label={compact ? accountTitle : undefined}
-			className={`@container ${compact ? "omp-account-compact" : "py-1.5"}`}
-		>
-			<div
-				className={`flex flex-wrap items-start gap-x-3 gap-y-1.5 pr-2.5 ${compact ? "pl-6" : "pl-[calc(0.625rem+1.25rem+0.625rem)]"}`}
-			>
-				<span
-					className={`order-1 flex ${compact ? "flex-col items-start" : "min-h-(--sc-control-sm) items-center"} min-w-0 flex-1 basis-24 gap-x-2 gap-y-0.5`}
-				>
+		<li {...rowProps} className="@container py-1.5">
+			<div className="flex flex-wrap items-start gap-x-3 gap-y-1.5 pr-2.5 pl-[calc(0.625rem+1.25rem+0.625rem)]">
+				<span className="order-1 flex min-h-(--sc-control-sm) min-w-0 flex-1 basis-24 items-center gap-x-2 gap-y-0.5">
 					<span className="min-w-0 truncate text-sc-sm text-(--sc-text)" data-account-label title={accountTitle}>
 						{account}
 						{accountSuffix && (

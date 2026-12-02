@@ -2,22 +2,26 @@
  * Insights destination: a full page in the main area.
  * - Stats, with an explicit scope switch: This session (session info +
  *   context window) · All sessions (the global omp stats across projects).
- * - Usage: provider quotas.
+ * - Usage: every registered account's usage, reset schedule and history (usage/UsageDetails, its own chunk).
  * Tab and scope live in the ui store (`insightsTab`, `insightsStatsScope`,
  * `openInsights(tab, scope)`) so the title-bar status popover, palette,
  * menus and tray land on the right view. A focused tab on a paired host shows
  * that host's stats and quotas (named in a banner), or its offline notice.
  */
 
+import { Suspense } from "react";
+import { lazyChunk } from "../../lib/chunk-load";
 import { useT } from "../../lib/i18n";
 import { useFocusedHost } from "../../stores/remote";
 import { type InsightsStatsScope, type InsightsTab, useUiStore } from "../../stores/ui";
-import { Banner, PageLayout, Tabs } from "../common";
+import { Banner, PageLayout, SkeletonRows, Tabs } from "../common";
 import { DeviceChip } from "../remote/DeviceChip";
 import { HostScoped } from "../remote/HostScope";
 import { AllSessionsStats } from "../stats/AllSessionsStats";
+import { UsageRefresh } from "../usage/UsagePanel";
 import { SessionInsights } from "./SessionInsights";
-import { UsageQuotas, UsageRefresh } from "./UsageQuotas";
+
+const UsageDetails = lazyChunk(() => import("../usage/UsageDetails"));
 
 const TAB_LABEL_KEY: Record<InsightsTab, string> = {
 	stats: "insights.tabs.stats",
@@ -83,7 +87,11 @@ export function InsightsPage() {
 						<AllSessionsStats key={host?.deviceId ?? ""} />
 					)
 				) : (
-					<UsageQuotas />
+					<Suspense
+						fallback={<SkeletonRows className="py-4" label={t("common.loading")} widths={[58, 72, 44, 66]} />}
+					>
+						<UsageDetails />
+					</Suspense>
 				)}
 			</HostScoped>
 		</PageLayout>

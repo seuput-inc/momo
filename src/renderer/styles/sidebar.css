@@ -454,23 +454,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	margin-bottom: var(--sc-space-2);
 }
 
-/* In the status bar's popover the block takes the room above the bar (the popover's `--omp-popover-room`). */
-.omp-sidebar-usage[data-usage-popover] {
-	width: 20rem;
-	max-width: 100%;
-	max-height: min(32rem, var(--omp-popover-room, 60dvh));
-	margin-bottom: 0;
-}
-
-.omp-status-usage-popover:has([data-usage-credits-heading]) {
-	max-width: calc(100vw - 1rem);
-}
-
-.omp-sidebar-usage[data-usage-popover]:has([data-usage-credits-heading]) {
-	--omp-credit-column: 5rem;
-	width: calc(20rem + var(--omp-credit-column) + 4px);
-}
-
+/* The usage panel scrolls inside the block's third of the sidebar. */
 .omp-sidebar-usage-groups {
 	min-height: 0;
 	padding-bottom: 2px;
@@ -478,131 +462,33 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	overscroll-behavior: contain;
 }
 
-.omp-sidebar-usage [data-provider-row] {
-	padding-block: 0;
+/* The status bar's popover takes the room above the bar (the popover's `--omp-popover-room`) and scrolls its rows. */
+/* The usage popover is wider than the kit's 22.5rem popover: a row holds a name, a plan and a reset on one line. */
+.omp-status-usage-popover {
+	width: min(27rem, calc(100vw - 1rem));
+	max-width: min(27rem, calc(100vw - 1rem));
 }
 
-.omp-sidebar-usage [data-provider-head] {
-	min-height: 24px;
-	padding-inline: 8px;
+.omp-status-usage-popover .omp-usage-panel {
+	max-height: min(36rem, var(--omp-popover-room, 70dvh));
 }
 
-.omp-sidebar-usage-columns,
-.omp-account-compact > div {
-	display: grid;
-	grid-template-columns: var(--omp-usage-columns, 60px minmax(0, 1fr));
-	gap: 4px;
-	padding-inline: 8px;
+.omp-usage-rows {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
 }
 
-.omp-sidebar-usage-columns {
-	font-size: var(--sc-font-xs);
-	line-height: 16px;
-	color: var(--sc-text-muted);
+/* A provider mark at the status bar's text size. */
+.omp-usage-mark {
+	width: 14px;
+	height: 14px;
 }
 
-.omp-sidebar-usage-columns > div {
-	display: grid;
-	gap: 4px;
-	text-align: center;
-}
-
-[data-usage-popover] [data-provider-accounts]:has([data-usage-credits-heading]) {
-	--omp-usage-columns: 60px minmax(0, 1fr) var(--omp-credit-column);
-}
-
-.omp-sidebar-usage [data-usage-credits-heading],
-[data-usage-popover] [data-account-credits-slot] {
-	grid-column: 3;
-	text-align: end;
-	justify-content: end;
-}
-
-.omp-sidebar-usage:not([data-usage-popover]) [data-account-credits-slot] {
-	grid-column: 2;
-	grid-row: 2;
-}
-
-.omp-sidebar-usage:not([data-usage-popover]) .omp-account-compact:has([data-account-credits]) > div {
-	row-gap: 0;
-	padding-bottom: var(--sc-space-2);
-}
-
-.omp-account-compact [data-account-credits] {
-	max-width: 100%;
-	height: auto;
-	padding-inline: 0;
-	font-size: var(--sc-font-xs);
-	line-height: 16px;
-	white-space: normal;
-	overflow-wrap: anywhere;
-}
-
-.omp-account-compact {
-	padding-block: 1px;
-}
-
-.omp-account-compact > div > * {
-	min-width: 0;
-	order: initial;
-}
-
-.omp-account-compact [data-account-label] {
-	max-width: 100%;
-	font-size: var(--sc-font-xs);
-	line-height: 16px;
-}
-
-.omp-account-state {
-	white-space: nowrap;
-	font-size: var(--sc-font-xs);
-	line-height: 14px;
-}
-/* A finger folds a provider by its head: a touch row tall (the other sidebar headers' 36 px). */
-html[data-input="touch"] .omp-sidebar-usage [data-provider-head] {
-	min-height: var(--sc-row-touch);
-}
-
-.omp-sidebar-usage .omp-usage-gauges[data-compact] {
-	gap: 4px;
-}
-
-.omp-sidebar-usage .omp-usage-gauge {
-	gap: 0;
-}
-
-.omp-sidebar-usage .omp-usage-gauges[data-compact] .omp-usage-gauge-bar {
-	height: 16px;
-}
-
-.omp-sidebar-usage .omp-usage-gauges[data-compact] .omp-usage-gauge-text {
-	justify-content: center;
-	padding-inline: 0;
-	font-size: var(--sc-font-xs);
-	line-height: 16px;
-}
-
-.omp-sidebar-usage .omp-usage-gauge-reset {
-	padding-inline: 0;
-	overflow: visible;
-	text-align: center;
-	font-size: var(--sc-font-xs);
-	line-height: 16px;
-}
-
-.omp-sidebar-usage .omp-usage-gauges[data-stacked-labels] .omp-usage-gauge-bar {
-	height: auto;
-	min-height: 32px;
-}
-
-.omp-sidebar-usage .omp-usage-gauges[data-stacked-labels] .omp-usage-gauge-text {
-	height: auto;
-	min-height: 32px;
-	flex-direction: column;
-	gap: 0;
-	white-space: normal;
-	text-align: center;
-	overflow-wrap: anywhere;
+.omp-usage-mark > svg {
+	width: 12px;
+	height: 12px;
 }
 
 /* The left side's first level (Orca's app rail, `components/app-rail/AppRail.tsx`): a 40 px column of 28 px icon

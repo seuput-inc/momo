@@ -1,0 +1,70 @@
+/**
+ * Keeps the usage overview (`stores/usage-overview.ts`) current while any surface shows it: one read loop however
+ * many surfaces mount. It reads when the first surface mounts, every minute while the window is shown, when the
+ * window comes back, when the registered accounts change, and after each read of the focused tab's own usage (which
+ * the main process hands to the core's book first, so the overview read after it has it).
+ */
+import { useEffect } from "react";
+import { onWindowReturn } from "../lib/visible-poll";
+import { useAccountsStore } from "../stores/accounts";
+import { useUsageOverviewStore } from "../stores/usage-overview";
+import { useUsageReports } from "./use-usage-reports";
+
+const OVERVIEW_EVERY_MS = 60_000;
+
+let holders = 0;
+let stopLoop: (() => void) | null = null;
+let hydrated = false;
+
+function startLoop(): () => void {
+	const store = useUsageOverviewStore.getState;
+	if (!hydrated) {
+		hydrated = true;
+		void store().hydrate();
+	}
+	void store().load();
+	const timer = setInterval(() => {
+		if (typeof document === "undefined" || document.visibilityState === "visible") void store().load();
+	}, OVERVIEW_EVERY_MS);
+	const unback = onWindowReturn(() => void store().load());
+	let revision = useAccountsStore.getState().revision;
+	const unaccounts = useAccountsStore.subscribe(state => {
+		if (state.revision === revision) return;
+		revision = state.revision;
+		void store().load();
+	});
+	return () => {
+		clearInterval(timer);
+		unback();
+		unaccounts();
+	};
+}
+
+/** Mounts the read loop for as long as the calling surface is shown (`active`). */
+export function useUsageOverviewFeed(active = true): void {
+	// The focused tab's stock usage poll: each of its reads feeds the core's book through main.
+	const reports = useUsageReports(active);
+	useEffect(() => {
+		if (!active) return;
+		holders++;
+		if (holders === 1) stopLoop = startLoop();
+		return () => {
+			holders--;
+			if (holders === 0) {
+				stopLoop?.();
+				stopLoop = null;
+			}
+		};
+	}, [active]);
+	useEffect(() => {
+		if (active && reports) void useUsageOverviewStore.getState().load();
+	}, [active, reports]);
+}
+
+/** Tests: forget the loop's state. */
+export function resetUsageOverviewFeedForTest(): void {
+	stopLoop?.();
+	stopLoop = null;
+	holders = 0;
+	hydrated = false;
+}

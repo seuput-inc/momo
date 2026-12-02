@@ -1,4 +1,4 @@
-/** Real shell and paired phone geometry. SidebarUsage.test.tsx covers credit kinds and grouping. */
+/** Real shell and paired phone geometry. components/usage/UsagePanel.test.tsx covers the balance beside a sign-in. */
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,10 +8,10 @@ import { launchRemote, makeRemoteProfile } from "./remote-harness";
 import { before, shot, shots, withPhone } from "./shipped-capture";
 
 async function capture(page: Page, block: Locator, surface: "desktop-popover" | "phone-sidebar", lang: "en" | "ko") {
-	const studio = block.locator('[data-usage-account="5"]');
-	const team = block.locator('[data-usage-account="6"]');
-	await expect(studio.locator("[data-account-label]")).toContainText("studio");
-	await expect(team.locator("[data-account-label]")).toContainText("team");
+	const studio = block.locator('[data-usage-credential="studio@example.com"]');
+	const team = block.locator('[data-usage-credential="team@example.com"]');
+	await expect(studio).toContainText("studio");
+	await expect(team).toContainText("team");
 	await expect(team.locator("[data-account-credits]")).toHaveCount(0);
 	if (before) {
 		await expect(studio.locator("[data-account-credits]")).toHaveCount(0);
@@ -20,9 +20,6 @@ async function capture(page: Page, block: Locator, surface: "desktop-popover" | 
 		await expect(figure).toBeVisible();
 		await expect(figure).toContainText("$18.75");
 		await expect(figure).toHaveAccessibleName(/18\.75.*50|50.*18\.75/);
-		const heading = block.locator("[data-usage-credits-heading]");
-		if (surface === "desktop-popover") await expect(heading).toBeVisible();
-		else await expect(heading).toHaveCount(0);
 	}
 	const bars = async (row: Locator) => {
 		const gauges = row.getByRole("progressbar");
@@ -55,7 +52,7 @@ if (shots)
 			const { app, page } = await launchRemote(profile);
 			try {
 				await page.locator("[data-status-usage]").click();
-				await capture(page, page.locator("[data-usage-popover]"), "desktop-popover", lang);
+				await capture(page, page.locator('[data-usage-panel="popover"]'), "desktop-popover", lang);
 				await withPhone(
 					page,
 					profile.tailscale,

@@ -55,8 +55,6 @@ export interface SidebarFolds {
 	starterOpen: boolean;
 	/** The footer usage block is folded to its header. */
 	usageCollapsed: boolean;
-	/** A provider's id → its accounts folded in the footer usage block (`SidebarUsage`). Absent = open. */
-	usageGroups: Record<string, boolean>;
 	/** A nav row's id → hidden from the sidebar's nav (`SidebarNav`, "Hide from sidebar"). Absent = shown. */
 	navHidden: Record<string, boolean>;
 	/** A status bar item's id → hidden from the desktop status bar (its own context menu). Absent = shown. */
@@ -89,7 +87,6 @@ export const EMPTY_FOLDS: SidebarFolds = {
 	deviceArchived: {},
 	starterOpen: false,
 	usageCollapsed: false,
-	usageGroups: {},
 	navHidden: { agents: true, schedules: true, phone: true },
 	statusHidden: {},
 	knownHosts: [],
@@ -131,7 +128,6 @@ export function parseSidebarFolds(value: unknown): SidebarFolds {
 		deviceArchived: parseFlags(record.deviceArchived),
 		starterOpen: record.starterOpen === true,
 		usageCollapsed: record.usageCollapsed === true,
-		usageGroups: parseFlags(record.usageGroups),
 		navHidden,
 		statusHidden: parseFlags(record.statusHidden),
 		knownHosts: parseKnownHosts(record.knownHosts),

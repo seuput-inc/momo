@@ -221,8 +221,9 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 			{ theme: "light", lang: "en" },
 			{ landscape: true, usage: "blocked" },
 		);
-		await page.locator("[data-sidebar-usage-open]").click();
-		await expect(page.locator("#settings-models-accounts")).toBeVisible();
+		// The usage block's "Manage accounts…" opens Settings › Accounts at its list of registered accounts.
+		await page.locator("[data-rail-pin='usage'] [data-usage-manage] button").click();
+		await expect(page.locator("#settings-accounts-list")).toBeVisible();
 		await page.evaluate(
 			() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
 		);
@@ -231,7 +232,7 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 			const shell = document.querySelector<HTMLElement>(".omp-shell");
 			const sidebar = document.querySelector<HTMLElement>(".omp-session-sidebar");
 			const content = document.querySelector<HTMLElement>(".settings-content");
-			const target = document.getElementById("settings-models-accounts");
+			const target = document.getElementById("settings-accounts-list");
 			if (!root || !shell || !sidebar || !content || !target) throw new Error("settings did not mount");
 			return {
 				rootScroll: root.scrollTop,

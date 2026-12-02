@@ -12,6 +12,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
+import { DAY, HOUR, ompEntry, overviewOf, usageWindow } from "../../test-support/usage-overview";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -305,139 +306,42 @@ describe("InsightsPage", () => {
 		expect(tab("Overview")?.closest("[data-stats-nav]")).not.toBeNull();
 	});
 
-	it("lands the Usage tab on provider quotas with a way to this session's usage", async () => {
-		const omp = installOmp();
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useUiStore.getState().openInsights("usage");
-		await mount();
-		expect(omp.getUsage).toHaveBeenCalled();
-		expect(document.body.textContent).toContain("No quota reports");
-	});
-
-	it("gives every account of one provider its own quota card and marks the one in use", async () => {
-		const omp = installOmp();
-		const limit = { id: "anthropic:5h", label: "Claude 5 Hour", usedFraction: 0.25 };
-		omp.getUsage.mockResolvedValue({
-			type: "response",
-			command: "get_usage",
-			success: true,
-			data: {
-				reports: [
-					{ provider: "anthropic", fetchedAt: 1, limits: [limit], account: "work@example.com", credentialId: 7 },
-					{
-						provider: "anthropic",
-						fetchedAt: 1,
-						limits: [limit],
-						account: "home@example.com",
-						credentialId: 9,
-						active: true,
-					},
-				],
-			},
-		});
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useUiStore.getState().openInsights("usage");
-		await mount();
-		const cards = Array.from(document.querySelectorAll("section")).map(card => card.textContent ?? "");
-		const work = cards.find(card => card.includes("work@example.com") && !card.includes("home@example.com"));
-		const home = cards.find(card => card.includes("home@example.com") && !card.includes("work@example.com"));
-		expect(work).toBeDefined();
-		expect(home).toBeDefined();
-		expect(work).not.toContain("In use");
-		expect(home).toContain("In use");
-	});
-
-	it("names the provider and its windows the way stock displays them, not by id", async () => {
-		const omp = installOmp();
-		useModelStore.setState({
-			providers: [
-				{
-					id: "anthropic",
-					name: "Anthropic (Claude Pro/Max)",
-					authenticated: true,
-					modelCount: 3,
-					loginAvailable: true,
-					disabled: false,
-				},
-			],
-		});
-		omp.getUsage.mockResolvedValue({
-			type: "response",
-			command: "get_usage",
-			success: true,
-			data: {
-				reports: [
-					{
-						provider: "anthropic",
-						fetchedAt: 1,
-						account: "work@example.com",
-						limits: [
-							{
-								id: "anthropic:5h",
-								label: "Claude 5 Hour",
-								windowId: "5h",
-								windowLabel: "5 Hour",
-								usedFraction: 0.2,
-							},
-							{
-								id: "anthropic:7d",
-								label: "Claude 7 Day",
-								windowId: "7d",
-								windowLabel: "7 Day",
-								usedFraction: 0.4,
-							},
-						],
-					},
-				],
-			},
-		});
-		useSessionStore.getState().setStatus("ready", "/repo");
-		useUiStore.getState().openInsights("usage");
-		await mount();
-		const card = document.querySelector("section");
-		expect(card?.querySelector("h3")?.textContent).toBe("Anthropic (Claude Pro/Max)");
-		expect(card?.textContent).toContain("5-hour limit");
-		expect(card?.textContent).toContain("Weekly limit");
-		expect(card?.textContent).not.toContain("Claude 5 Hour");
-	});
-
-	it("shows each report's age and a readable weekly countdown, and refreshes through stock's invalidate", async () => {
+	it("lands the Usage tab on the core's overview of every registered account, loaded as its own chunk", async () => {
 		const omp = installOmp();
 		const now = Date.now();
-		omp.getUsage.mockResolvedValue({
-			type: "response",
-			command: "get_usage",
-			success: true,
-			data: {
-				reports: [
-					{
-						provider: "anthropic",
-						fetchedAt: now - 10_000,
-						account: "work@example.com",
-						limits: [
-							{
-								id: "anthropic:7d",
-								label: "Claude 7 Day",
-								windowId: "7d",
-								windowLabel: "7 Day",
-								usedFraction: 0.8,
-								resetsAt: now + 4 * 86_400_000 + 3 * 3_600_000 + 30_000,
-							},
-						],
-					},
-				],
+		Object.assign(window.omp, {
+			prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
+			usage: {
+				overview: vi.fn(async () =>
+					overviewOf([
+						ompEntry("anthropic", "work@example.com", [usageWindow("7d", 0.8, 4 * DAY + 3 * HOUR + 30_000)], {
+							fetchedAtMs: now - 10_000,
+						}),
+						ompEntry("anthropic", "home@example.com", [usageWindow("5h", 0.25)], { active: true }),
+					]),
+				),
+				history: vi.fn(async () => ({ samples: [], sinceMs: now - 7 * DAY })),
 			},
 		});
 		useSessionStore.getState().setStatus("ready", "/repo");
 		useUiStore.getState().openInsights("usage");
 		await mount();
+		for (let i = 0; i < 5 && !document.querySelector("[data-usage-details-view]"); i++) await flush();
 		expect(omp.getUsage).toHaveBeenLastCalledWith(false);
-		const card = document.querySelector("section");
-		expect(card?.querySelector("[data-usage-updated]")?.textContent).toMatch(/^Updated 1[0-2]s ago$/);
-		expect(card?.textContent).toContain("resets in 4d 3h");
-		// The refresh sits at the end of the page's tab row, not on a line of its own above the cards.
-		const refresh = () => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]');
-		await act(async () => refresh()?.click());
+		const card = (credential: string) =>
+			document.querySelector(
+				`[data-usage-card="acct_omp/anthropic/${credential}"]`,
+			) as unknown as TestElement | null;
+		expect(card("work@example.com")?.textContent).toContain("Weekly");
+		expect(card("work@example.com")?.textContent).toContain("resets in 4d 3h");
+		expect(card("work@example.com")?.textContent).toMatch(/Updated 1[0-2]s ago/);
+		expect(card("work@example.com")?.textContent).not.toContain("In use");
+		expect(card("home@example.com")?.textContent).toContain("In use");
+		// The refresh sits at the end of the page's tab row: the tab's omp probes again, then the overview is read.
+		const reads = (window.omp.usage.overview as Mock).mock.calls.length;
+		await act(async () => document.querySelector<HTMLButtonElement>("[data-usage-refresh]")?.click());
+		await flush();
 		expect(omp.getUsage).toHaveBeenLastCalledWith(true);
+		expect((window.omp.usage.overview as Mock).mock.calls.length).toBeGreaterThan(reads);
 	});
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UsageLimit } from "../../../shared/rpc-types";
 import { ko } from "../../locales/ko";
-import { limitValueText } from "./UsageQuotas";
+import { limitValueText } from "./usage-limit-text";
 
 function valueText(amount: Omit<UsageLimit, "id" | "label">): string {
 	return limitValueText({ id: "quota", label: "Quota", ...amount }, (key, params) =>

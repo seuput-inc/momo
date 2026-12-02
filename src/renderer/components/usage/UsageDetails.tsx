@@ -1,0 +1,472 @@
+/**
+ * Insights › Usage: every registered account's usage in full, from the core's overview (`stores/usage-overview.ts`)
+ * and history (`usage:history`). Its own chunk, loaded when the page shows it, so the chart and tables never weigh on
+ * the first screen.
+ *
+ * - Usage by account: a card per account (or OMP sign-in) with its plan, every window's bar, share and reset, where its
+ *   figures came from and when; an OMP sign-in also shows what its omp's own report adds (amounts in their unit, notes,
+ *   a saved rate-limit reset to spend), matched from the focused tab's report.
+ * - Reset schedule: every reset ahead, soonest first.
+ * - Usage history: the last 7 days of each shown account's leading window (all windows of one account once a chip
+ *   picks it), and the latest readings as a table.
+ */
+import { useEffect, useMemo, useState } from "react";
+import type { UsageReport } from "../../../shared/rpc-types";
+import {
+	primaryWindow,
+	type UsageEntry,
+	type UsageHistory,
+	type UsageSample,
+	usageNeedsAttention,
+} from "../../../shared/usage-overview";
+import { useUsageOverviewFeed } from "../../hooks/use-usage-overview";
+import { useUsage, useUsageRead } from "../../hooks/use-usage-reports";
+import { cx, formatClock, formatSpan } from "../../lib/format";
+import { useT } from "../../lib/i18n";
+import { useNowTick } from "../../lib/now-tick";
+import { useModelStore } from "../../stores/model";
+import { useSessionStore } from "../../stores/session";
+import { useUiStore } from "../../stores/ui";
+import { useUsageOverviewStore } from "../../stores/usage-overview";
+import { Badge, Banner, Button, Card, EmptyState, ProgressBar, SkeletonRows, Tabs } from "../common";
+import { limitValueText, NoteFacts } from "../insights/usage-limit-text";
+import { CreditsFigure } from "../settings/providers/AccountQuota";
+import { ProviderMark } from "../settings/providers/ProviderMark";
+import { ResetPassControl, resetPassSummary } from "../settings/providers/ResetPasses";
+import { entryStateText, useEntryIdentities } from "./UsagePanel";
+import { percentText, resetText, windowLabel } from "./usage-display";
+
+type Translate = ReturnType<typeof useT>;
+
+const HISTORY_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
+const LOG_ROWS = 12;
+const SERIES_COLORS = [
+	"var(--sc-accent)",
+	"var(--sc-info)",
+	"var(--sc-success)",
+	"var(--sc-warning)",
+	"var(--sc-danger)",
+];
+
+/** The focused tab's own report of an OMP sign-in, for what the overview does not carry. */
+function stockReportOf(entry: UsageEntry, reports: readonly UsageReport[] | null): UsageReport | undefined {
+	if (entry.backend.kind !== "omp" || !reports) return undefined;
+	return reports.find(
+		report => report.provider === entry.provider && (report.account ?? undefined) === entry.credential,
+	);
+}
+
+function AccountCard({
+	entry,
+	name,
+	mark,
+	report,
+	now,
+	t,
+}: {
+	entry: UsageEntry;
+	name: string;
+	mark: { id: string; name: string };
+	report: UsageReport | undefined;
+	now: number;
+	t: Translate;
+}) {
+	const state = entryStateText(entry, t);
+	// The sign-in or the account's own label, unless it only repeats the name.
+	const subtitle = [entry.credential ?? entry.accountLabel].find(text => text && text !== name) ?? null;
+	const ready = useSessionStore(s => s.status) === "ready";
+	const readUsage = useUsageRead();
+	const ui = useUiStore.getState;
+	return (
+		<Card as="section" className="flex min-w-0 flex-col gap-3" data-usage-card={entry.key} padding="lg" radius="lg">
+			<header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+				<ProviderMark provider={mark} />
+				<h3 className="min-w-0 text-sc-md font-semibold break-words text-(--sc-text)">{name}</h3>
+				{entry.plan && <Badge size="xs">{entry.plan.label}</Badge>}
+				{subtitle && <span className="min-w-0 text-sc-sm break-all text-(--sc-text-muted)">{subtitle}</span>}
+				{entry.active && <Badge variant="success">{t("usage.inUse")}</Badge>}
+				{entry.credits && <CreditsFigure credits={entry.credits} />}
+				{state && (
+					<Badge size="xs" variant={usageNeedsAttention(entry) ? "warning" : "muted"}>
+						{state}
+					</Badge>
+				)}
+				<span className="ml-auto flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
+					{entry.source && <span data-usage-source={entry.source}>{t(`usageView.source.${entry.source}`)}</span>}
+					{entry.fetchedAtMs && (
+						<span className="tabular-nums" title={formatClock(entry.fetchedAtMs)}>
+							{t("usageView.accounts.updated", { time: formatSpan(now - entry.fetchedAtMs) })}
+						</span>
+					)}
+					{report?.resetPasses &&
+						(report.credentialId !== undefined ? (
+							<ResetPassControl
+								account={report.account ?? name}
+								credentialId={report.credentialId}
+								disabled={!ready}
+								limits={report.limits}
+								onRedeemed={async () => {
+									const read = await readUsage(false);
+									return read.ok
+										? read.reports.find(
+												other =>
+													other.provider === report.provider && other.credentialId === report.credentialId,
+											)?.limits
+										: undefined;
+								}}
+								passes={report.resetPasses}
+								providerId={report.provider}
+								providerName={name}
+							/>
+						) : (
+							<Badge variant="info">{resetPassSummary(report.resetPasses, t)}</Badge>
+						))}
+				</span>
+			</header>
+			{entry.state.state === "auth_expired" && (
+				<div>
+					<Button onClick={() => ui().openAccounts()} size="sm" variant="secondary">
+						{t("usageView.signInAgain")}
+					</Button>
+				</div>
+			)}
+			{entry.state.state === "refresh_failed" && entry.state.message && (
+				<p className="text-sc-sm break-words text-(--sc-text-muted)">{entry.state.message}</p>
+			)}
+			{report && <NoteFacts notes={report.notes} t={t} />}
+			{entry.windows.length > 0 && (
+				<ul className="flex flex-col divide-y divide-(--sc-divider)">
+					{entry.windows.map(window => {
+						const label = windowLabel(window, t);
+						const reset = resetText(window.resetsAtMs, now, t);
+						const stock = report?.limits.find(limit => limit.id.slice(limit.id.indexOf(":") + 1) === window.id);
+						const amount =
+							stock?.unit && stock.unit !== "percent" && stock.unit !== "unknown"
+								? limitValueText(stock, t)
+								: null;
+						return (
+							<li
+								className="flex flex-col gap-1.5 py-2 first:pt-0 last:pb-0"
+								data-usage-card-window={window.id}
+								key={window.id}
+							>
+								<div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+									<span className="min-w-0 flex-1 basis-32 break-words">
+										<span className="text-sc-md font-medium text-(--sc-text)">{label}</span>
+										{reset && <span className="text-sc-xs text-(--sc-text-muted)"> · {reset}</span>}
+									</span>
+									<span className="ml-auto flex items-center gap-2 text-sc-sm tabular-nums text-(--sc-text-secondary)">
+										{window.status !== "ok" && (
+											<Badge size="xs" variant={window.status === "exhausted" ? "error" : "warning"}>
+												{t(
+													window.status === "exhausted"
+														? "usage.status.exhausted"
+														: "usage.status.warning",
+												)}
+											</Badge>
+										)}
+										{amount && <span>{amount}</span>}
+										<span className="font-medium text-(--sc-text)">{percentText(window.used)}</span>
+									</span>
+								</div>
+								<ProgressBar ariaLabel={label} value={Math.min(1, window.used ?? 0)} valueText="" />
+								{stock && <NoteFacts notes={stock.notes} t={t} />}
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</Card>
+	);
+}
+
+interface Series {
+	id: string;
+	label: string;
+	color: string;
+	points: UsageSample[];
+}
+
+/** Shares over the last 7 days, one line per series (0–100 %, time left to right). */
+function HistoryChart({ series, since, now, t }: { series: Series[]; since: number; now: number; t: Translate }) {
+	const width = 640;
+	const height = 160;
+	const pad = { left: 32, right: 8, top: 8, bottom: 20 };
+	const x = (at: number) => pad.left + ((at - since) / Math.max(1, now - since)) * (width - pad.left - pad.right);
+	const y = (used: number) => pad.top + (1 - Math.min(1, Math.max(0, used))) * (height - pad.top - pad.bottom);
+	const days = Array.from({ length: 8 }, (_, index) => since + index * (HISTORY_SPAN_MS / 7));
+	return (
+		<figure className="flex min-w-0 flex-col gap-2" data-usage-chart>
+			<svg
+				aria-label={t("usageView.history.chart")}
+				className="h-40 w-full"
+				preserveAspectRatio="none"
+				role="img"
+				viewBox={`0 0 ${width} ${height}`}
+			>
+				{[0, 0.5, 1].map(level => (
+					<g key={level}>
+						<line
+							stroke="var(--sc-divider)"
+							strokeDasharray={level === 0 ? undefined : "3 3"}
+							x1={pad.left}
+							x2={width - pad.right}
+							y1={y(level)}
+							y2={y(level)}
+						/>
+						<text
+							className="fill-(--sc-text-muted) text-sc-2xs"
+							dominantBaseline="middle"
+							textAnchor="end"
+							x={pad.left - 4}
+							y={y(level)}
+						>
+							{Math.round(level * 100)}%
+						</text>
+					</g>
+				))}
+				{days.map(day => (
+					<line
+						key={day}
+						stroke="var(--sc-divider)"
+						strokeOpacity={0.5}
+						x1={x(day)}
+						x2={x(day)}
+						y1={pad.top}
+						y2={height - pad.bottom}
+					/>
+				))}
+				{series.map(line => (
+					<polyline
+						data-usage-series={line.id}
+						fill="none"
+						key={line.id}
+						points={line.points.map(point => `${x(point.atMs).toFixed(1)},${y(point.used).toFixed(1)}`).join(" ")}
+						stroke={line.color}
+						strokeLinejoin="round"
+						strokeWidth={2}
+						vectorEffect="non-scaling-stroke"
+					/>
+				))}
+			</svg>
+			<figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-sc-xs text-(--sc-text-secondary)">
+				{series.map(line => (
+					<span className="inline-flex items-center gap-1.5" key={line.id}>
+						<span
+							aria-hidden
+							className="inline-block h-0.5 w-3 rounded-full"
+							style={{ background: line.color }}
+						/>
+						{line.label}
+					</span>
+				))}
+			</figcaption>
+		</figure>
+	);
+}
+
+export default function UsageDetails() {
+	const t = useT();
+	useUsageOverviewFeed();
+	const overview = useUsageOverviewStore(s => s.overview);
+	const error = useUsageOverviewStore(s => s.error);
+	const live = useUsageOverviewStore(s => s.live);
+	const focusKey = useUsageOverviewStore(s => s.focusKey);
+	const providers = useModelStore(s => s.providers);
+	const reports = useUsage(feed => feed.reports);
+	const now = useNowTick(true);
+	const rows = useEntryIdentities(overview?.entries ?? [], providers);
+	const focused = rows.find(row => row.entry.key === focusKey) ?? null;
+	const shown = focused ? [focused] : rows;
+	const [history, setHistory] = useState<UsageHistory | null>(null);
+	const generated = overview?.generatedAtMs;
+	useEffect(() => {
+		let live = true;
+		// Read again with each overview: its time is the history's end.
+		const since = (generated ?? Date.now()) - HISTORY_SPAN_MS;
+		window.omp.usage
+			.history({ sinceMs: since, ...(focusKey ? { key: focusKey } : {}) })
+			.then(answer => {
+				if (live) setHistory(answer);
+			})
+			.catch(() => {
+				if (live) setHistory({ samples: [], sinceMs: since });
+			});
+		return () => {
+			live = false;
+		};
+	}, [focusKey, generated]);
+
+	const names = useMemo(
+		() =>
+			new Map(
+				rows.map(row => [row.entry.key, row.identity.name + (row.distinction ? ` · ${row.distinction}` : "")]),
+			),
+		[rows],
+	);
+	const series = useMemo<Series[]>(() => {
+		if (!history) return [];
+		if (focused) {
+			return focused.entry.windows.map((window, index) => ({
+				id: window.id,
+				label: windowLabel(window, t),
+				color: SERIES_COLORS[index % SERIES_COLORS.length] as string,
+				points: history.samples.filter(sample => sample.key === focused.entry.key && sample.window === window.id),
+			}));
+		}
+		return rows
+			.map(row => ({ row, lead: primaryWindow(row.entry) }))
+			.filter(({ lead }) => lead)
+			.map(({ row, lead }, index) => ({
+				id: row.entry.key,
+				label: `${names.get(row.entry.key) ?? row.identity.name} · ${lead ? windowLabel(lead, t) : ""}`,
+				color: SERIES_COLORS[index % SERIES_COLORS.length] as string,
+				points: history.samples.filter(sample => sample.key === row.entry.key && sample.window === lead?.id),
+			}));
+	}, [history, focused, rows, names, t]);
+	const plotted = series.filter(line => line.points.length > 0);
+	const schedule = shown
+		.flatMap(({ entry, identity }) =>
+			entry.windows
+				.filter(window => window.resetsAtMs && window.resetsAtMs > now)
+				.map(window => ({
+					entry,
+					name: names.get(entry.key) ?? identity.name,
+					window,
+					at: window.resetsAtMs as number,
+				})),
+		)
+		.sort((a, b) => a.at - b.at);
+	const log = (history?.samples ?? []).slice(-LOG_ROWS).reverse();
+	const windowNames = new Map(
+		rows.flatMap(row => row.entry.windows.map(window => [`${row.entry.key}\n${window.id}`, windowLabel(window, t)])),
+	);
+
+	if (!overview && !error)
+		return <SkeletonRows className="py-4" label={t("common.loading")} widths={[58, 72, 44, 66]} />;
+	return (
+		<div className="flex min-w-0 flex-col gap-6" data-usage-details-view>
+			{error && !live && (
+				<Banner live title={t("usageView.loadFailed")} variant="danger">
+					{error}
+				</Banner>
+			)}
+			{overview && overview.accountCount === 0 ? (
+				<EmptyState
+					actions={
+						<Button onClick={() => useUiStore.getState().openAccounts()} size="sm" variant="secondary">
+							{t("usageView.empty.action")}
+						</Button>
+					}
+					description={t("usageView.empty.body")}
+					title={t("usageView.empty.title")}
+				/>
+			) : (
+				<>
+					<section className="flex min-w-0 flex-col gap-3">
+						<h2 className="text-sc-lg font-semibold text-(--sc-text)">{t("usageView.accounts.title")}</h2>
+						{rows.length > 1 && (
+							<Tabs
+								activeId={focusKey ?? "all"}
+								ariaLabel={t("usageView.accounts.title")}
+								onChange={id => useUsageOverviewStore.getState().focus(id === "all" ? null : id)}
+								tabs={[
+									{ id: "all", label: t("usageView.accounts.all") },
+									...rows.map(row => ({
+										id: row.entry.key,
+										label: names.get(row.entry.key) ?? row.identity.name,
+									})),
+								]}
+								variant="pills"
+							/>
+						)}
+						<div className="grid gap-4 lg:grid-cols-2">
+							{shown.map(({ entry, identity }) => (
+								<AccountCard
+									entry={entry}
+									key={entry.key}
+									mark={identity.mark}
+									name={identity.name}
+									now={now}
+									report={stockReportOf(entry, reports)}
+									t={t}
+								/>
+							))}
+						</div>
+					</section>
+					<section className="flex min-w-0 flex-col gap-3" data-usage-schedule>
+						<h2 className="text-sc-lg font-semibold text-(--sc-text)">{t("usageView.schedule.title")}</h2>
+						{schedule.length === 0 ? (
+							<p className="text-sc-sm text-(--sc-text-muted)">{t("usageView.schedule.empty")}</p>
+						) : (
+							<ul className="flex flex-col divide-y divide-(--sc-divider) rounded-(--sc-radius-lg) border border-(--sc-border-subtle)">
+								{schedule.map(({ entry, name, window, at }) => (
+									<li
+										className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-sc-sm"
+										key={`${entry.key}\n${window.id}`}
+									>
+										<span className="min-w-0 flex-1 truncate text-(--sc-text)">
+											{name} · {windowLabel(window, t)}
+										</span>
+										<span className="tabular-nums text-(--sc-text-muted)">{percentText(window.used)}</span>
+										<span className="text-(--sc-text-secondary)" title={formatClock(at)}>
+											{resetText(at, now, t)}
+										</span>
+									</li>
+								))}
+							</ul>
+						)}
+					</section>
+					<section className="flex min-w-0 flex-col gap-3" data-usage-history>
+						<div className="flex items-baseline gap-2">
+							<h2 className="text-sc-lg font-semibold text-(--sc-text)">{t("usageView.history.title")}</h2>
+							<span className="text-sc-sm text-(--sc-text-muted)">{t("usageView.history.range")}</span>
+						</div>
+						{plotted.length === 0 ? (
+							<p className="text-sc-sm text-(--sc-text-muted)" data-usage-history-empty>
+								{t("usageView.history.empty")}
+							</p>
+						) : (
+							<HistoryChart now={now} series={plotted} since={history?.sinceMs ?? now - HISTORY_SPAN_MS} t={t} />
+						)}
+						{log.length > 0 && (
+							<div className="min-w-0 overflow-x-auto">
+								<table className="w-full text-left text-sc-sm" data-usage-log>
+									<caption className="pb-2 text-left text-sc-sm font-medium text-(--sc-text-secondary)">
+										{t("usageView.history.log")}
+									</caption>
+									<thead className="text-sc-xs text-(--sc-text-muted)">
+										<tr>
+											<th className="py-1 pr-3 font-medium">{t("usageView.history.time")}</th>
+											<th className="py-1 pr-3 font-medium">{t("usageView.history.account")}</th>
+											<th className="py-1 pr-3 font-medium">{t("usageView.history.window")}</th>
+											<th className="py-1 text-right font-medium">{t("usageView.history.used")}</th>
+										</tr>
+									</thead>
+									<tbody className="divide-y divide-(--sc-divider)">
+										{log.map(sample => (
+											<tr key={`${sample.key}\n${sample.window}\n${sample.atMs}`}>
+												<td className="py-1 pr-3 whitespace-nowrap tabular-nums text-(--sc-text-secondary)">
+													{formatClock(sample.atMs)}
+												</td>
+												<td className="max-w-48 truncate py-1 pr-3 text-(--sc-text)">
+													{names.get(sample.key) ?? sample.key}
+												</td>
+												<td className={cx("py-1 pr-3 text-(--sc-text-secondary)")}>
+													{windowNames.get(`${sample.key}\n${sample.window}`) ?? sample.window}
+												</td>
+												<td className="py-1 text-right tabular-nums text-(--sc-text)">
+													{percentText(sample.used)}
+												</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+						)}
+					</section>
+				</>
+			)}
+		</div>
+	);
+}

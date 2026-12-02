@@ -237,7 +237,7 @@ test("a 30-task plan's bar stays left of its count, and the count stays in the p
 
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
-		test(`the status bar's usage block: every account grouped by provider, the session's own marked, the gear opens accounts (${language} ${theme})`, async () => {
+		test(`the status bar's usage popover: every sign-in of the registered OMP account, the session's own marked, the footer opens accounts (${language} ${theme})`, async () => {
 			test.setTimeout(180_000);
 			const { app, page, root } = await launch(language, theme);
 			try {
@@ -246,80 +246,64 @@ for (const language of variants(["en", "ko"] as const))
 				const shot = async (stage: string) => {
 					if (captures)
 						await page.screenshot({
-							path: path.join(captures, `sidebar-usage-${stage}-${language}-${theme}.png`),
+							path: path.join(captures, `status-usage-${stage}-${language}-${theme}.png`),
 							animations: "disabled",
 							scale: "css",
 						});
 				};
-				// A desktop window's usage block opens from the status bar's usage summary (the owner's decision, 25 Nov 2026).
-				const block = page.locator("[data-rail-pin='usage'][data-usage-popover]");
-				const groups = block.locator("[data-provider-row]");
-				const accounts = block.locator("[data-usage-account]");
-				// No subscription account (the fixture provider reports no windows): no summary, no block, no footer block.
-				await expect(page.locator("[data-status-usage]")).toHaveCount(0);
+				// A desktop window's usage opens from the status bar (the owner's decision, 25 Nov 2026): the core's overview of
+				// the registered accounts (the profile's one OMP account), a row per sign-in its omp reports.
+				const strip = page.locator("[data-status-usage]");
+				const panel = page.locator('[data-usage-panel="popover"]');
+				const rows = panel.locator("[data-usage-entry]");
+				// No footer usage block on a desktop window, and the strip stands with its label before anything is measured.
 				await expect(page.locator("[data-rail-pin='usage']")).toHaveCount(0);
+				await expect(strip).toContainText(language === "en" ? "Usage" : "사용");
 
-				// Providers the fixture adds with each count, and the accounts they hold in all.
+				// Providers the fixture adds with each count, and the sign-ins they hold in all.
 				const accountsOf: Record<number, number> = { 1: 1, 2: 3, 3: 5, 5: 7 };
 				for (const count of [1, 2, 3, 5]) {
 					await fixture(page, `fixture:usage-accounts:${count}`);
 					await page.reload();
 					await page.waitForFunction(() => window.omp?.rpc != null);
-					await page.locator("[data-status-usage]").click();
-					// One group per provider and a row per account, none left to Settings, the tab's own provider first.
-					await expect(groups).toHaveCount(count);
-					await expect(accounts).toHaveCount(accountsOf[count] ?? 0);
-					await expect(groups.first()).toHaveAttribute("data-provider-row", "fixture");
-					// The window names are the provider's one shared heading row (1ec1b7c54); a gauge holds its percent.
-					await expect(block.locator(".omp-sidebar-usage-columns").first()).toContainText("5H");
-					await expect(block.locator(".omp-sidebar-usage-columns").first()).toContainText("7D");
-					await expect(accounts.first().locator('[data-window="5h"] .omp-usage-gauge-text')).toContainText(/\d+%/);
-					await expect(accounts.first().locator('[data-window="7d"] .omp-usage-gauge-text')).toContainText(/\d+%/);
-					await expect(accounts.first().locator(".omp-usage-gauge-reset").first()).toContainText(/^\d/);
-					// The session's own account is marked, and only it.
-					await expect(block.locator("[data-in-use]")).toHaveCount(1);
-					await expect(accounts.first()).toHaveAttribute("data-in-use", "true");
-					await expect(accounts.first()).toContainText(language === "en" ? "In use" : "사용 중");
-					// A row names its account in four letters and its place ("me·1", shortAccountNames); the whole label,
-					// parenthetical too, is the tooltip.
-					const label = accounts.first().locator("[data-account-label]");
-					await expect(label).toHaveText("me·1");
-					await expect(label).toHaveAttribute("title", "me@example.com (me…)");
+					await expect(page.locator("[data-usage-chip]").first()).toBeVisible();
+					await strip.click();
+					await expect(rows).toHaveCount(accountsOf[count] ?? 0);
+					// Most used first (the default order): the fixture gives each later provider more.
+					await expect(panel.locator("[data-usage-sort]")).toHaveAttribute("data-usage-sort", "usage:desc");
+					// Detailed: each row's windows with their share; the reset rides the row's title.
+					const first = rows.first();
+					await expect(first.locator('[data-usage-window="5h"]')).toContainText(/\d+%/);
+					await expect(first.locator('[data-usage-window="7d"]')).toContainText(/\d+%/);
+					await expect(first.locator("[data-usage-reset]")).toBeVisible();
+					// The session's own sign-in is marked, and only it.
+					await expect(panel.locator("[data-usage-in-use]")).toHaveCount(1);
+					await expect(
+						panel.locator('[data-usage-credential="me@example.com (me…)"] [data-usage-in-use]'),
+					).toContainText(language === "en" ? "In use" : "사용 중");
 					if (count >= 2) {
-						// Both Claude accounts, in a fixed order by address, neither marked.
-						const claude = block.locator('[data-provider-row="anthropic"]');
-						const emails = claude.locator("[data-usage-account] [data-account-label]");
-						await expect(emails).toHaveText(["side·1", "work·2"]);
-						await expect(emails.nth(0)).toHaveAttribute("title", "side@example.com");
-						await expect(emails.nth(1)).toHaveAttribute("title", "work@example.com");
-						await expect(claude.locator("[data-in-use]")).toHaveCount(0);
+						// Both Claude sign-ins, each told apart by its address.
+						for (const address of ["side@example.com", "work@example.com"])
+							await expect(panel.locator(`[data-usage-credential="${address}"]`)).toContainText(
+								address.split("@")[0] ?? "",
+							);
 					}
-					// Every row's name is `truncate`-styled (so its computed `text-overflow` is always ellipsis); what must hold is
-					// that the four-letter short name fits its line, i.e. nothing is actually clipped.
-					const cut = await block
-						.locator("[data-usage-account] [data-account-label]")
-						.evaluateAll(labels => labels.filter(entry => entry.scrollWidth > entry.clientWidth + 1).length);
-					expect(cut, "no account name is cut").toBe(0);
-					// The accounts scroll, but the whole block (header too) stays inside its cap over the status bar.
-					const scroller = await block.evaluate(block => {
+					// The rows scroll, but the whole panel (header too) stays inside its cap over the status bar.
+					const scroller = await panel.evaluate(panel => {
 						const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
 						return {
-							height: block.getBoundingClientRect().height,
-							cap: Math.min(32 * rem, innerHeight),
-							overflowY: getComputedStyle(block.querySelector("[data-sidebar-usage-scroll]") as Element)
-								.overflowY,
+							height: panel.getBoundingClientRect().height,
+							cap: Math.min(36 * rem, innerHeight),
+							overflowY: getComputedStyle(panel.querySelector("[data-usage-rows]") as Element).overflowY,
 						};
 					});
 					expect(scroller.height).toBeLessThanOrEqual(scroller.cap + 1);
 					expect(scroller.overflowY).toBe("auto");
-					if (captures && count === 3)
-						await fs.writeFile(
-							path.join(captures, `sidebar-usage-tooltip-${language}-${theme}.txt`),
-							(await accounts.first().locator("[data-quota-updated]").getAttribute("title")) ?? "",
-						);
 					await shot(`${count}`);
+					await page.keyboard.press("Escape");
 				}
-				await block.locator("[data-sidebar-usage-open]").click();
+				await strip.click();
+				await panel.locator("[data-usage-manage]").click();
 				await expect(page.locator('button[data-destination="settings"]')).toHaveAttribute("aria-current", "page");
 			} finally {
 				await exitApp(app);

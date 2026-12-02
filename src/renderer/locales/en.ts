@@ -4,6 +4,7 @@ import { botAutonomyEn } from "./bot-autonomy";
 import { botItemsEn } from "./bot-items";
 import { memoryEn } from "./memory";
 import { trackersEn } from "./trackers";
+import { usageViewEn } from "./usage-view";
 export const en: Record<string, string> = {
 	"chat.history.loading": "Loading earlier messages…",
 	"chat.history.updating": "Updating…",
@@ -1289,7 +1290,6 @@ export const en: Record<string, string> = {
 	"sidebar.menu.showToAgents": "Show to other agents",
 	"sidebar.agentHiddenFailed": "Couldn't save the agent visibility",
 	"sidebar.pin.usage": "Usage limits",
-	"sidebar.pin.usageOpen": "Open accounts in Settings",
 	"sidebar.pin.unpin": "Unpin from sidebar",
 	"sidebar.pin.menu": "{name} actions",
 	"sidebar.pinned": "Pinned",
@@ -1666,9 +1666,6 @@ export const en: Record<string, string> = {
 	"subagent.steer.failed": "Couldn't steer the agent",
 
 	// Insights › Usage (+ shared usage figures)
-	"usage.noApi": "None of your providers reports quotas. This session's tokens and cost are under Stats.",
-	"usage.noApiTitle": "No quota reports",
-	"usage.viewSession": "View this session's usage",
 	"usage.status.exhausted": "Used up",
 	"usage.status.warning": "Almost used up",
 	"usage.cacheRead": "Cache read",
@@ -1680,7 +1677,6 @@ export const en: Record<string, string> = {
 	"usage.resetting": "resetting…",
 	"usage.inUse": "In use",
 	"usage.updatedAgo": "Updated {time} ago",
-	"usage.limitedShort": "Limited",
 	"usage.note.overageBalance": "Overage balance",
 	"usage.note.overageRequests": "Overage requests",
 	"usage.note.requests": "Requests",
@@ -2246,7 +2242,6 @@ export const en: Record<string, string> = {
 	"common.loadFailed": "Couldn't load this. Try again.",
 	"common.notConnected": "omp isn't connected",
 	// Inline error headings (raw cause shown underneath)
-	"usage.loadFailed": "Couldn't load quotas",
 	"workspaceDirs.loadFailed": "Couldn't load folders",
 	"security.actionFailed": "Security action failed",
 	"ssh.loadFailed": "Couldn't load SSH hosts",
@@ -6526,7 +6521,6 @@ export const en: Record<string, string> = {
 	"todoSnapshot.progress": "{done}/{total} done",
 
 	// Usage window additions
-	"usage.notConnected": "omp isn't connected",
 	"usage.valueUsed": "{value} used",
 	"usage.valueUnknown": "unknown",
 	"usage.limit.5h": "5-hour limit",
@@ -9434,4 +9428,5 @@ export const en: Record<string, string> = {
 	...botItemsEn,
 	...botAutonomyEn,
 	...accountsOrchestrationEn,
+	...usageViewEn,
 };

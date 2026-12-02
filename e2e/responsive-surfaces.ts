@@ -1890,9 +1890,9 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "sidebar-usage",
 		area: "A",
-		title: "The usage block (a desktop window's status bar popover, a phone's sidebar footer) listing four Claude and four ChatGPT accounts, the session's own marked",
+		title: "The usage panel (a desktop window's status bar popover, a phone's sidebar footer) listing four Claude and four ChatGPT sign-ins, the session's own marked",
 		open: openUsage,
-		ready: "[data-rail-pin='usage'] [data-usage-account]",
+		ready: "[data-usage-panel] [data-usage-entry]",
 		// Parity only, and only over a host whose fake omp reports those accounts (`OMP_GUI_TEST_USAGE_ACCOUNTS=many`).
 		when: () => false,
 		parity: {
@@ -1906,11 +1906,11 @@ export const SURFACES: readonly Surface[] = [
 		title: "The same usage block scrolled to its last account: the block scrolls inside its cap, the sidebar does not",
 		open: async (page, look) => {
 			await openUsage(page, look);
-			await page.locator("[data-sidebar-usage-scroll]").evaluate(list => {
+			await page.locator("[data-usage-panel] [data-usage-rows]").evaluate(list => {
 				list.scrollTop = list.scrollHeight;
 			});
 		},
-		ready: "[data-rail-pin='usage'] [data-usage-account]",
+		ready: "[data-usage-panel] [data-usage-entry]",
 		when: () => false,
 		parity: {
 			session: "work",

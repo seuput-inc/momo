@@ -1,8 +1,8 @@
 /**
- * The usage block's 0.128.0 regression (three Claude accounts, one blocked in use), now in a desktop window's status
- * bar popover (the owner's decision, 25 Nov 2026; a phone or tablet keeps the sidebar footer's). Chromium measures the
- * cap, wrapping and clipping that linkedom cannot. Account grouping and folds stay in SidebarUsage.test.tsx. The same
- * made-up reports feed the fake omp's blocked-account parity sheet.
+ * The usage popover's 0.128.0 regression (three Claude sign-ins, one blocked in use), opened from a desktop window's
+ * status bar (the owner's decision, 25 Nov 2026; a phone or tablet keeps the sidebar footer's). Chromium measures the
+ * cap, wrapping and clipping that linkedom cannot; the popover's behaviour stays in components/usage/UsagePanel.test.tsx.
+ * The same made-up reports feed the fake omp's blocked-account parity sheet.
  */
 import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
@@ -10,7 +10,7 @@ import { chromium, expect, test } from "@playwright/test";
 import { createServer } from "vite";
 
 // One test owns its server and browser, so no fixture state crosses tests or workers.
-test("the status bar's usage block shows all three accounts and resets together above the bar", async () => {
+test("the status bar's usage popover shows all three sign-ins and their windows above the bar", async () => {
 	const probe = createNetServer();
 	const listening = Promise.withResolvers<void>();
 	probe.once("error", listening.reject);
@@ -34,17 +34,19 @@ test("the status bar's usage block shows all three accounts and resets together 
 		await page.addInitScript(() => localStorage.setItem("omp.sidebarWidth", "227"));
 		await page.goto(`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=blocked&platform=darwin`);
 		await page.locator("[data-status-usage]").click();
-		const block = page.locator("[data-rail-pin='usage'][data-usage-popover]");
-		const scroller = page.locator("[data-sidebar-usage-scroll]");
-		await expect(block.locator("[data-usage-account]")).toHaveCount(3);
-		await expect(block.locator("[data-in-use]")).toHaveCount(1);
-		await expect(block.getByRole("progressbar")).toHaveCount(8);
-		await expect(block.locator(".omp-usage-gauge-reset")).toHaveCount(8);
+		const block = page.locator('[data-usage-panel="popover"]');
+		const scroller = block.locator("[data-usage-rows]");
+		const rows = block.locator("[data-usage-entry]");
+		await expect(rows).toHaveCount(3);
+		await expect(block.locator("[data-usage-in-use]")).toHaveCount(1);
+		// Detailed: every measured window of every sign-in has its bar; each row names its next reset once.
+		await expect(block.locator("[data-usage-window]")).toHaveCount(8);
+		await expect(block.locator("[data-usage-reset]")).toHaveCount(3);
 		for (const height of [860, 560]) {
 			await page.setViewportSize({ width: 1280, height });
 			const geometry = await block.evaluate(element => {
 				const box = element.getBoundingClientRect();
-				const scroller = element.querySelector("[data-sidebar-usage-scroll]")?.getBoundingClientRect();
+				const scroller = element.querySelector("[data-usage-rows]")?.getBoundingClientRect();
 				const bar = document.querySelector("[data-status-bar]")?.getBoundingClientRect();
 				return {
 					height: box.height,
@@ -52,35 +54,27 @@ test("the status bar's usage block shows all three accounts and resets together 
 					bottom: box.bottom,
 					barTop: bar?.top ?? innerHeight,
 					minimumFont: Math.min(
-						...[
-							...element.querySelectorAll("[data-account-label], .omp-usage-gauge-text, .omp-usage-gauge-reset"),
-						].map(cell => Number.parseFloat(getComputedStyle(cell).fontSize)),
+						...[...element.querySelectorAll("[data-usage-window] span, [data-usage-reset]")].map(cell =>
+							Number.parseFloat(getComputedStyle(cell).fontSize),
+						),
 					),
-					visibleAccounts: [...element.querySelectorAll("[data-usage-account]")].filter(row => {
+					visibleAccounts: [...element.querySelectorAll("[data-usage-entry]")].filter(row => {
 						const rect = row.getBoundingClientRect();
-						return scroller && rect.top >= scroller.top && rect.bottom <= scroller.bottom;
+						return scroller && rect.top >= scroller.top - 0.5 && rect.bottom <= scroller.bottom + 0.5;
 					}).length,
 				};
 			});
-			expect(geometry.top, "the block stays on screen").toBeGreaterThanOrEqual(0);
-			expect(geometry.bottom, "the block opens above the status bar").toBeLessThanOrEqual(geometry.barTop);
-			expect(geometry.visibleAccounts, "all three accounts are readable without scrolling").toBe(3);
+			expect(geometry.top, "the popover stays on screen").toBeGreaterThanOrEqual(0);
+			expect(geometry.bottom, "the popover opens above the status bar").toBeLessThanOrEqual(geometry.barTop);
+			expect(geometry.visibleAccounts, "all three sign-ins are readable without scrolling").toBe(3);
 			expect(geometry.minimumFont, "values and resets retain readable type").toBeGreaterThanOrEqual(12);
-			// Every window's label, percentage and reset remain readable at this width.
-			const cut = await block.locator(".omp-usage-gauge-text, .omp-usage-gauge-reset").evaluateAll(
+			// Every window's label and percentage remain readable at this width.
+			const cut = await block.locator("[data-usage-window] span, [data-usage-reset]").evaluateAll(
 				elements =>
 					elements.filter(element => {
-						const range = document.createRange();
-						range.selectNodeContents(element);
-						const text = range.getBoundingClientRect();
-						const box = element.getBoundingClientRect();
-						const style = getComputedStyle(element);
-						return (
-							text.left < box.left + Number.parseFloat(style.paddingLeft) - 0.5 ||
-							text.right > box.right - Number.parseFloat(style.paddingRight) + 0.5 ||
-							text.top < box.top + Number.parseFloat(style.paddingTop) - 0.5 ||
-							text.bottom > box.bottom - Number.parseFloat(style.paddingBottom) + 0.5
-						);
+						if (element.closest('[role="progressbar"]') || element.getAttribute("role") === "progressbar")
+							return false;
+						return element.scrollWidth > element.clientWidth + 1;
 					}).length,
 			);
 			expect(cut, "no window label, percentage or reset is cut").toBe(0);
@@ -89,60 +83,26 @@ test("the status bar's usage block shows all three accounts and resets together 
 				contentType: "application/json",
 			});
 			expect(await scroller.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
-			const last = block.locator("[data-usage-account]").last();
-			await expect(last).toHaveAttribute("aria-label", "taylor.r@example.com");
-			await expect(last.locator(".omp-usage-gauge-reset")).toHaveCount(3);
-			const end = await last.evaluate(element => {
-				const box = element.getBoundingClientRect();
-				const list = element.closest("[data-sidebar-usage-scroll]")?.getBoundingClientRect();
-				return { bottom: box.bottom, cap: list?.bottom ?? 0 };
-			});
-			expect(end.bottom, "the last account's reset line clears the scroller edge").toBeLessThanOrEqual(end.cap);
-			await page.screenshot({ path: test.info().outputPath(`sidebar-usage-${height}-end.png`) });
+			await page.screenshot({ path: test.info().outputPath(`status-usage-${height}.png`) });
 		}
 		await page.goto(`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=windows&platform=darwin`);
 		await page.locator("[data-status-usage]").click();
-		await expect(block.getByRole("progressbar")).toHaveCount(14);
-		await expect(block.locator(".omp-usage-gauge-reset")).toHaveCount(14);
-		const wideLast = block.locator("[data-usage-account]").last();
+		const wideLast = rows.last();
 		await wideLast.scrollIntoViewIfNeeded();
-		const identities = await wideLast.locator(".omp-usage-gauge").evaluateAll(cells =>
-			cells.map(cell => {
-				const label = cell.querySelector("[data-usage-label]");
-				const value = cell.querySelector("[data-usage-percent]");
-				const labelBox = label?.getBoundingClientRect();
-				const valueBox = value?.getBoundingClientRect();
-				const box =
-					cell.querySelector(".omp-usage-gauge-bar")?.getBoundingClientRect() ?? cell.getBoundingClientRect();
-				return {
-					label: label?.textContent,
-					value: value?.textContent,
-					connected: Boolean(
-						labelBox &&
-							valueBox &&
-							labelBox.bottom <= valueBox.top + 0.5 &&
-							labelBox.top >= box.top &&
-							valueBox.bottom <= box.bottom &&
-							labelBox.left >= box.left &&
-							labelBox.right <= box.right &&
-							valueBox.left >= box.left &&
-							valueBox.right <= box.right,
-					),
-				};
-			}),
-		);
-		expect(identities.map(({ label, value }) => [label, value])).toEqual([
-			["5H", "4%"],
-			["7D", "31%"],
+		// A sign-in with five windows keeps each window's own name beside its share, in order.
+		const identities = await wideLast
+			.locator("[data-usage-window]")
+			.evaluateAll(cells =>
+				cells.map(cell => [cell.firstElementChild?.textContent, cell.lastElementChild?.textContent]),
+			);
+		expect(identities).toEqual([
+			["5h", "4%"],
+			["주간", "31%"],
 			["Fable", "22%"],
 			["Opus", "25%"],
 			["Sonnet", "50%"],
 		]);
-		expect(
-			identities.every(cell => cell.connected),
-			"every wrapped window keeps its own title above its value",
-		).toBe(true);
-		await page.screenshot({ path: test.info().outputPath("sidebar-usage-five-windows.png") });
+		await page.screenshot({ path: test.info().outputPath("status-usage-five-windows.png") });
 
 		await page.goto(
 			`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=figures&platform=darwin&rail=all`,

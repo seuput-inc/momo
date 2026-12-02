@@ -106,6 +106,7 @@ import { readSidebarPrefs, SIDEBAR_PREFS_KEY, type SidebarChange, sidebarPatch }
 import { SIDEBAR_PROJECTS_COMMAND, type SidebarProjectsRequest } from "../../shared/sidebar-projects";
 import type { TerminalLeaseState, TerminalOperation, TerminalSnapshot } from "../../shared/terminal-types";
 import { TRACKERS_COMMAND } from "../../shared/tracker-channels";
+import { USAGE_HISTORY, USAGE_OVERVIEW, type UsageSort } from "../../shared/usage-overview";
 import {
 	ADVISOR_USAGE,
 	CONTEXT_INSPECT,
@@ -170,6 +171,7 @@ import { SESSION_TREE } from "./fixture-sheets";
 import { statsAnswer } from "./fixture-stats";
 import { artworkFixture, targetsFixture } from "./fixture-targets";
 import { blockedAccountUsage, creditAccountUsage, manyWindowUsage, usageFigureReports } from "./fixture-usage";
+import { fixtureUsageHistory, fixtureUsageOverview } from "./fixture-usage-overview";
 import { diskCareState, orphanWorktrees, savedWorktreeRestore, savedWorktrees } from "./fixture-work-tree";
 import { createHarnessSummaries, type HarnessSummaries } from "./summaries";
 
@@ -261,6 +263,8 @@ const USAGE_FIXTURES: Record<string, () => UsageReport[]> = {
 	figures: usageFigureReports,
 };
 const usageFixture = USAGE_FIXTURES[new URLSearchParams(location.search).get("usage") ?? ""];
+/** `?usageOverview=screenshot|empty`: the usage overview's own fixtures (./fixture-usage-overview.ts). */
+const USAGE_OVERVIEW_VARIANT = new URLSearchParams(location.search).get("usageOverview");
 const FIRST_RUN_PROVIDERS = [
 	["anthropic", "Anthropic (Claude Pro/Max)"],
 	["cerebras", "Cerebras"],
@@ -834,6 +838,14 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		typeof window !== "undefined" && new URLSearchParams(window.location.search).get("accounts") === "empty";
 	const nowMs = Date.now();
 	let accountsRevision = 1;
+	/** `usage:overview` as the core would answer it for this page's fixture (./fixture-usage-overview.ts). */
+	const harnessUsageOverview = (sort?: UsageSort) =>
+		fixtureUsageOverview({
+			variant: USAGE_OVERVIEW_VARIANT ?? (emptyAccountsParam ? "empty" : null),
+			reports: usageFixture ? usageFixture() : BOARD_BUSY ? boardUsage().reports : null,
+			accounts: fixtureAccounts,
+			...(sort ? { sort } : {}),
+		});
 	const fixtureAccounts: RegisteredAccount[] = emptyAccountsParam
 		? []
 		: [
@@ -1010,6 +1022,12 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			}
 			case ACCOUNTS_LIST:
 				return { accounts: fixtureAccounts.map(item => ({ ...item })), revision: accountsRevision };
+			case USAGE_OVERVIEW:
+				return harnessUsageOverview((payload as { sort?: UsageSort } | undefined)?.sort);
+			case USAGE_HISTORY: {
+				const req = (payload ?? {}) as { key?: string; sinceMs?: number };
+				return fixtureUsageHistory(harnessUsageOverview(), req.key, req.sinceMs ?? Date.now() - 7 * 86_400_000);
+			}
 			case ACCOUNTS_PROBE_HOST:
 				return {
 					clis: [

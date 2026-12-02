@@ -11,12 +11,14 @@ import type {
 	RpcResponse,
 	UsageReport,
 } from "../../../../shared/rpc-types";
+import type { UsageOverview } from "../../../../shared/usage-overview";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useToastStore } from "../../../stores/toast";
+import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { routeCommands } from "../../../test-support/route-commands";
-import { UsageQuotas } from "../../insights/UsageQuotas";
+import UsageDetails from "../../usage/UsageDetails";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { ProvidersSection } from "./ProvidersSection";
 import { ResetPassControl, resetPassSummary } from "./ResetPasses";
@@ -88,6 +90,27 @@ const getProviders = vi.fn(async () => ok("get_providers", snapshot));
 const getProviderAccounts = vi.fn(async (): Promise<RpcResponse> => ok("get_provider_accounts"));
 const redeemResetPass = vi.fn(async (): Promise<RpcResponse> => ok("redeem_reset_pass"));
 const getUsage = vi.fn(async (): Promise<RpcResponse> => ok("get_usage"));
+/** The core's overview of one OMP account whose Claude sign-in is the report below. */
+const homeOverview: UsageOverview = {
+	accountCount: 1,
+	generatedAtMs: 0,
+	sort: { key: "usage", order: "desc" },
+	entries: [
+		{
+			key: "acct_omp/anthropic/home@example.com",
+			accountId: "acct_omp",
+			accountLabel: "OMP",
+			backend: { kind: "omp" },
+			provider: "anthropic",
+			credential: "home@example.com",
+			windows: [{ id: "5h", kind: "five_hour", label: "", used: 1, status: "exhausted" }],
+			state: { state: "ok" },
+			peak: 1,
+			primary: "5h",
+			source: "omp_stock",
+		},
+	],
+};
 
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: {
@@ -102,6 +125,8 @@ Object.assign(window as unknown as Record<string, unknown>, {
 			get: vi.fn(async () => ({ enabled: false })),
 			set: vi.fn(async (enabled: boolean) => ({ enabled })),
 		},
+		prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
+		usage: { overview: vi.fn(async () => homeOverview), history: vi.fn(async () => ({ samples: [], sinceMs: 0 })) },
 	},
 });
 
@@ -454,7 +479,7 @@ describe("reset passes on provider accounts", () => {
 });
 
 describe("reset passes on the Usage page", () => {
-	it("shows the same ticket and action on the account's quota card", async () => {
+	it("shows the same ticket and action on the OMP sign-in's usage card", async () => {
 		const report: UsageReport = {
 			provider: "anthropic",
 			fetchedAt: 0,
@@ -465,7 +490,8 @@ describe("reset passes on the Usage page", () => {
 		};
 		getUsage.mockResolvedValue(ok("get_usage", { reports: [report] }));
 		useSessionStore.setState({ status: "ready" });
-		await mount(<UsageQuotas />);
+		useUsageOverviewStore.setState({ overview: homeOverview });
+		await mount(<UsageDetails />);
 		const pass = button(translate("resetPasses.useFor", { account: "home@example.com" }));
 		expect(await tooltipOf(pass)).toBe(resetPassSummary(usable, translate));
 		expect(pass?.disabled).toBe(false);
