@@ -1161,7 +1161,12 @@
    own, a reply's in one action row (--omp-actions-reserve) the turn reserves in its own bottom padding. The time
    always shows; revealing the buttons on hover or focus moves nothing. */
 .omp-transcript-editorial {
-	--omp-actions-reserve: calc(var(--sc-control-sm) + var(--sc-space-0-5));
+	/* The row is its tray (.omp-message-actions-tray): buttons inside its padding and 1 px border, 30 px. The reserve is
+	   that row and the 2 px it sits off the turn's bottom, so it never reaches into the reply above it. */
+	--omp-actions-button: 24px;
+	--omp-actions-tray-pad: 2px;
+	--omp-actions-row: calc(var(--omp-actions-button) + 2 * (var(--omp-actions-tray-pad) + 1px));
+	--omp-actions-reserve: calc(var(--omp-actions-row) + var(--sc-space-0-5));
 }
 
 /* A saved size keeps both the original UI scale and its transcript proportions. */
@@ -1329,7 +1334,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: var(--sc-space-0-5);
-	padding: 2px;
+	padding: var(--omp-actions-tray-pad, 2px);
 	border-radius: var(--sc-radius-md);
 	border: 1px solid var(--sc-code-border);
 	background: color-mix(in srgb, var(--sc-elevated) 92%, transparent);
@@ -1337,10 +1342,10 @@
 }
 
 .omp-message-actions-tray > button {
-	width: 24px;
-	height: 24px;
-	min-width: 24px;
-	min-height: 24px;
+	width: var(--omp-actions-button, 24px);
+	height: var(--omp-actions-button, 24px);
+	min-width: var(--omp-actions-button, 24px);
+	min-height: var(--omp-actions-button, 24px);
 }
 
 /* On touch, flatten the tray so buttons inherit .omp-message-actions's touch gap and hit reach. */
