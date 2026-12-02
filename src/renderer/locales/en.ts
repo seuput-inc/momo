@@ -3451,6 +3451,7 @@ export const en: Record<string, string> = {
 	"modelPicker.placeholder": "Search models…",
 	"modelPicker.notResponding": "omp isn't responding",
 	"modelPicker.notConnected": "omp isn't connected",
+	"modelPicker.retired": "{model} is no longer available. Choose another model.",
 	"modelPicker.refresh": "Refresh models",
 	"modelPicker.accountUnverified": "We haven’t confirmed which models this account can use yet.",
 	"modelPicker.notRespondingHint": "The omp process may be stuck.",

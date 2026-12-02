@@ -77,6 +77,8 @@ pub struct AccountModelDescriptor {
     pub sub_provider: Option<String>,
     #[serde(default)]
     pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// Service-tier ids the provider reported for this model (Codex `serviceTiers[].id`, an OpenAI-compatible
@@ -158,6 +160,23 @@ impl AccountStorageSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelsSource {
+    #[default]
+    Fallback,
+    Live,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogStamp {
+    #[serde(default)]
+    pub models_source: ModelsSource,
+    pub models_refreshed_at: Option<u64>,
+    pub models_cli_version: Option<String>,
+}
+
 /// Wire-facing registered account representation.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +193,8 @@ pub struct RegisteredAccount {
     pub custom_base_url: Option<String>,
     #[serde(default)]
     pub cached_models: Vec<AccountModelDescriptor>,
+    #[serde(flatten, default)]
+    pub catalog: CatalogStamp,
     pub status: AccountStatus,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -219,6 +240,8 @@ pub struct StoredAccount {
     pub custom_base_url: Option<String>,
     #[serde(default)]
     pub cached_models: Vec<AccountModelDescriptor>,
+    #[serde(flatten, default)]
+    pub catalog: CatalogStamp,
     pub status: AccountStatus,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -258,6 +281,7 @@ impl StoredAccount {
                 .custom_base_url
                 .as_deref()
                 .and_then(super::store::sanitize_stored_custom_base_url),
+            catalog: self.catalog.clone(),
             cached_models: self
                 .cached_models
                 .iter()

@@ -513,6 +513,13 @@ pub(crate) async fn open_with(
 
 async fn send_within(request: Request<'_>, body_max: usize, tls: Tls) -> Result<Response, Failure> {
     let response = exchange(&request, tls).await?;
+    collect_response(response, body_max).await
+}
+
+async fn collect_response(
+    response: hyper::Response<Incoming>,
+    body_max: usize,
+) -> Result<Response, Failure> {
     let status = response.status().as_u16();
     let body = Limited::new(response.into_body(), body_max)
         .collect()
@@ -551,17 +558,24 @@ pub async fn open(request: Request<'_>) -> Result<hyper::Response<Incoming>, Fai
 /// answer here and is not followed: Web Push's one attempt takes a push service's 3xx as a refusal, as `https.request`
 /// did (the redirect rules above are `fetch`'s).
 pub async fn status_once(request: Request<'_>) -> Result<u16, Failure> {
+    Ok(open_once(request).await?.status().as_u16())
+}
+
+pub(crate) async fn send_once(request: Request<'_>) -> Result<Response, Failure> {
+    collect_response(open_once(request).await?, BODY_MAX).await
+}
+
+async fn open_once(request: Request<'_>) -> Result<hyper::Response<Incoming>, Failure> {
     let url = Url::parse(request.url).map_err(|_| Failure::Request)?;
     let proxy = request.proxy.map(Proxy::parse).transpose()?;
-    let response = exchange_once(
+    exchange_once(
         &url,
         request.headers,
         request.body,
         machine_tls,
         proxy.as_ref(),
     )
-    .await?;
-    Ok(response.status().as_u16())
+    .await
 }
 
 /// A single GET to stock's callback server. Preserve the advertised Host, but never consult DNS or follow Location.

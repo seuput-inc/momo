@@ -3700,7 +3700,7 @@ export interface OmpApi {
 	};
 	/** Account-First 1:N multi-account registry (direct `Route::Core` after Rust merge). */
 	accounts: {
-		list(): Promise<AccountsListResponse>;
+		list(revalidateModels?: boolean): Promise<AccountsListResponse>;
 		probeHost(): Promise<AccountsProbeHostResponse>;
 		addCliStart(request: AccountsAddCliStartRequest): Promise<AccountsAddCliStartResponse>;
 		addCliCancel(request: AccountsAddCliCancelRequest): Promise<AccountsAddCliCancelResponse>;

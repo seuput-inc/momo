@@ -125,6 +125,19 @@ pub fn claude_model_offers_fast(model_id: &str) -> bool {
         || id.contains("opus-5")
 }
 
+pub(crate) fn account_claude_fast(
+    account_id: Option<&str>,
+    backend: BackendId,
+    model_id: &str,
+) -> bool {
+    let tiers = account_id
+        .and_then(crate::accounts::get_registered_account)
+        .filter(|a| a.enabled && a.backend == backend)
+        .and_then(|a| a.cached_models.into_iter().find(|m| m.id == model_id))
+        .and_then(|m| m.service_tiers);
+    speed_support(backend, model_id, None, tiers.as_deref()).fast
+}
+
 /// The tier ids a provider reported for a model (Codex `serviceTiers[].id`, an OpenAI-compatible `/models` row's
 /// `service_tiers`); `None` when the provider reported nothing.
 fn reported(tiers: Option<&[String]>, id: &str) -> Option<bool> {
@@ -154,7 +167,7 @@ pub fn speed_support(
     match backend {
         BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
         | BackendId::DirectApi(DirectApiProvider::Anthropic) => SpeedSupport {
-            fast: claude_model_offers_fast(model_id),
+            fast: reported(service_tiers, "fast").unwrap_or_else(|| claude_model_offers_fast(model_id)),
             ultrafast: false,
         },
         // codex-rs drops `priority` only when the model's tier list is non-empty and omits it; an unreported list keeps
@@ -263,9 +276,7 @@ mod tests {
                 "claude-opus-5-5",
             ] {
                 assert!(
-                    crate::accounts::curated_models_for(backend)
-                        .iter()
-                        .any(|model| model.id == id && speed_support(backend, id, None, None).fast),
+                    speed_support(backend, id, None, None).fast,
                     "{backend} {id}"
                 );
             }

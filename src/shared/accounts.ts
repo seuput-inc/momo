@@ -40,6 +40,7 @@ export const AccountModelDescriptorSchema = z.object({
 	name: z.string(),
 	provider: z.string(),
 	subProvider: z.optional(z.nullable(z.string())),
+	reasoningEfforts: z.optional(z.array(z.string())),
 	reasoning: z.optional(z.boolean()),
 	contextWindow: z.optional(z.nullable(z.number())),
 	/** Service tiers the provider's catalog reports for the model (Codex `serviceTiers`); absent = not reported. */
@@ -65,6 +66,9 @@ export const RegisteredAccountSchema = z.object({
 	identity: z.optional(z.nullable(AccountIdentitySchema)),
 	storage: AccountStorageSummarySchema,
 	customBaseUrl: z.optional(z.nullable(z.string())),
+	modelsRefreshedAt: z.optional(z.nullable(z.number())),
+	modelsSource: z.optional(z.enum(["live", "fallback"])),
+	modelsCliVersion: z.optional(z.nullable(z.string())),
 	cachedModels: z.array(AccountModelDescriptorSchema),
 	status: AccountStatusSchema,
 	createdAtMs: z.number(),
@@ -153,6 +157,7 @@ export interface AccountsUpdateRequest {
 }
 
 export interface AccountsVerifyRequest {
+	modelsOnly?: boolean;
 	id: string;
 }
 

@@ -2301,6 +2301,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 reasoning: false,
                 context_window: None,
                 service_tiers: None,
+                reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
             },
             AccountModelDescriptor {
@@ -2311,6 +2312,7 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
                 reasoning: true,
                 context_window: Some(200_000),
                 service_tiers: None,
+                reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
             },
         ])
@@ -2450,6 +2452,7 @@ async fn codex_r5_scoped_omp_sync_expanded_scrub_pre_commit_tombstone_and_cancel
                 reasoning: true,
                 context_window: Some(200_000),
                 service_tiers: None,
+                reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
             }]
         )
@@ -2686,6 +2689,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     reasoning: false,
                     context_window: Some(128_000),
                     service_tiers: None,
+                    reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
                 },
                 AccountModelDescriptor {
@@ -2696,6 +2700,7 @@ fn codex_r6_utf8_env_scrub_safe_tombstone_vs_active_account_and_openrouter_auto(
                     reasoning: true,
                     context_window: Some(200_000),
                     service_tiers: None,
+                    reasoning_efforts: Vec::new(),
                     speed_modes: Vec::new(),
                 },
             ],
@@ -3018,6 +3023,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 reasoning: true,
                 context_window: Some(200_000),
                 service_tiers: None,
+                reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
             }],
         )
@@ -3034,6 +3040,7 @@ async fn codex_r9_aws_sso_isolation_sync_omp_ok_and_cancel_residual_cleanup() {
                 reasoning: true,
                 context_window: Some(200_000),
                 service_tiers: None,
+                reasoning_efforts: Vec::new(),
                 speed_modes: Vec::new(),
             }],
         )
@@ -3703,4 +3710,192 @@ async fn v2_identity_backfill_uses_only_each_ready_accounts_profile() {
             .plan_tier
             .is_none()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn isolated_cli_catalogs_replace_seed_keep_tiers_and_survive_failure() {
+    use super::types::ModelsSource;
+    let profile = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let mut env = empty_discovery_env();
+    env.path_dirs.push(bin.path().into());
+    let registry = Arc::new(isolated_registry(profile.path()).with_discovery_env(env));
+    let fixtures = [
+        (
+            "agy",
+            "antigravity",
+            "ANTIGRAVITY_GEMINI_DIR",
+            r#"test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true && test "$ANTIGRAVITY_GEMINI_DIR" = "$HOME/.gemini" && test -s "$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token" && test "$1" = acp || exit 2
+read -r req && echo '{"id":1,"result":{"protocolVersion":1}}'
+read -r req && echo '{"id":2,"result":{"models":{"availableModels":[{"modelId":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}'"#,
+            "gemini-4-neon",
+        ),
+        (
+            "codex",
+            "codex",
+            "CODEX_HOME",
+            r#"test "$CODEX_HOME" = "$HOME" && test "$1" = app-server || exit 2
+read -r req && echo '{"id":1,"result":{}}'
+read -r notice && read -r req && echo '{"id":2,"result":{"data":[{"id":"future","model":"future","displayName":"Future","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"serviceTiers":[{"id":"priority"},{"id":"ultrafast"}]}],"nextCursor":null}}'"#,
+            "future",
+        ),
+        (
+            "claude",
+            "claude_code",
+            "CLAUDE_CONFIG_DIR",
+            r#"test "$CLAUDE_CONFIG_DIR" = "$HOME" && test "$1" = --print || exit 2
+read -r req && echo '{"type":"control_response","response":{"request_id":"catalog","response":{"models":[{"value":"next","displayName":"Next","supportedEffortLevels":["high"],"supportsFastMode":true}]}}}'"#,
+            "next",
+        ),
+    ];
+    let mut records = Vec::new();
+    for (binary, provider, var, script, _) in fixtures {
+        let rel = format!("{provider}/fixture");
+        fs::create_dir_all(profile.path().join("accounts").join(&rel)).unwrap();
+        create_fake_cli_bin(
+            bin.path(),
+            binary,
+            &format!(
+                "#!/bin/sh\ntest \"$USERPROFILE\" = \"$HOME\" || exit 1\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
+            ),
+        );
+        records.push(json!({"id":provider,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},"label":provider,"enabled":true,"storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":rel,"env_var":var,"secret_ref":provider},"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":[{"id":"retired","name":"Retired","provider":provider}]}));
+    }
+    registry
+        .vault()
+        .store("antigravity", r#"{"token":{"access_token":"fixture"}}"#)
+        .unwrap();
+    fs::write(
+        registry.accounts_file(),
+        json!({"version":2,"revision":0,"accounts":records}).to_string(),
+    )
+    .unwrap();
+    for (binary, id, _, _, expected) in fixtures {
+        let before = registry.get_account(id).unwrap();
+        registry.revalidate_catalogs(&[before]);
+        let mut rx = registry.start_catalog(id.into(), true);
+        let result = rx.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+        assert_eq!(result, Ok(()), "{binary}");
+        let account = registry.get_account(id).unwrap();
+        assert_eq!(account.catalog.models_source, ModelsSource::Live);
+        assert_eq!(
+            account.catalog.models_cli_version.as_deref(),
+            Some("1.5.21")
+        );
+        assert_eq!(account.cached_models.len(), 1);
+        let model = &account.cached_models[0];
+        assert_eq!(model.id, expected);
+        if binary != "agy" {
+            assert_eq!(model.reasoning_efforts, ["high"]);
+            assert!(
+                model
+                    .speed_modes
+                    .contains(&crate::agent::speed::SpeedMode::Fast)
+            );
+        }
+        if binary == "codex" {
+            assert!(
+                model
+                    .speed_modes
+                    .contains(&crate::agent::speed::SpeedMode::Ultrafast)
+            );
+        }
+        let dir = profile.path().join("accounts").join(id).join("fixture");
+        assert_eq!(fs::read_to_string(dir.join("counter")).unwrap(), "run\n");
+        assert!(
+            !dir.join(".gemini/antigravity-cli/antigravity-oauth-token")
+                .exists()
+        );
+        let mut fresh = registry.start_catalog(id.into(), false);
+        assert!(
+            fresh
+                .wait_for(Option::is_some)
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_ok()
+        );
+        assert_eq!(fs::read_to_string(dir.join("counter")).unwrap(), "run\n");
+        let script = fs::read_to_string(bin.path().join(binary))
+            .unwrap()
+            .replace("echo 1.5.21", "echo 1.6.0");
+        create_fake_cli_bin(bin.path(), binary, &script);
+        let mut changed = registry.start_catalog(id.into(), false);
+        assert!(
+            changed
+                .wait_for(Option::is_some)
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_ok()
+        );
+        let account = registry.get_account(id).unwrap();
+        assert_eq!(account.catalog.models_cli_version.as_deref(), Some("1.6.0"));
+        assert_eq!(
+            fs::read_to_string(dir.join("counter")).unwrap(),
+            "run\nrun\n"
+        );
+        create_fake_cli_bin(bin.path(), binary, "#!/bin/sh\nexit 1\n");
+        let mut rx = registry.start_catalog(id.into(), true);
+        assert!(
+            rx.wait_for(Option::is_some)
+                .await
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(registry.get_account(id).unwrap(), account);
+    }
+}
+
+#[tokio::test]
+async fn direct_accounts_read_their_endpoint_and_credentials() {
+    use DirectApiProvider::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for provider in [OpenAi, Anthropic, Google, OpenRouter, OpenAiCompatible] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let path = if provider == Google { "/v1beta" } else { "/v1" };
+        let base = format!("http://{}{path}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            while !data.ends_with(b"\r\n\r\n") {
+                data.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(data).unwrap().to_lowercase();
+            assert!(request.starts_with(&format!("get {path}/models ")));
+            let header = match provider {
+                Google => "x-goog-api-key: fixture",
+                Anthropic => "x-api-key: fixture",
+                _ => "authorization: bearer fixture",
+            };
+            assert!(request.contains(header));
+            let body = if provider == Google {
+                r#"{"models":[{"name":"models/new","displayName":"New","inputTokenLimit":123}]}"#
+            } else {
+                r#"{"data":[{"id":"new","context_length":123}]}"#
+            };
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let rows = super::live::direct(provider, Some(&base), Some("fixture".into()))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "new");
+        assert_eq!(rows[0].context_window, Some(123));
+    }
 }

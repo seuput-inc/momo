@@ -223,13 +223,16 @@ pub fn register(registry: &mut Registry) {
 
 // ---- direct core IPC handlers (`crates/core/src/ipc/mod.rs`) ----
 
-pub(crate) fn ipc_accounts_list(ctx: IpcContext, _args: Vec<Value>) -> Handled {
+pub(crate) fn ipc_accounts_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let reg = registry_for(ctx.user_data.as_deref());
         let list = reg
             .list()
             .map_err(|err| Fault::new("corrupt_accounts_store", err))?;
         reg.backfill_claude(&list);
+        if args.first().and_then(Value::as_bool) == Some(true) && ctx.caller.conn_id.is_none() {
+            reg.revalidate_catalogs(&list.accounts);
+        }
         to_ipc_value(&list)
     })
 }
@@ -281,7 +284,8 @@ async fn cli_sign_in(
     let request: AddCliStartRequest = serde_json::from_value(request)
         .map_err(|_| Fault::new("invalid_params", "Invalid CLI sign-in request."))?;
     let response = reg.add_cli_start_for_caller(request, owner).await;
-    if response.account.is_some() {
+    if let Some(account) = &response.account {
+        reg.revalidate_catalogs(std::slice::from_ref(account));
         notify_accounts_changed(&reg, None, None);
     }
     Ok(response)
@@ -317,7 +321,8 @@ pub(crate) fn ipc_accounts_add_api(ctx: IpcContext, args: Vec<Value>) -> Handled
         let req: AddApiRequest = parse_required_arg(&args, "accounts:add-api")?;
         let reg = registry_for(ctx.user_data.as_deref());
         let response = reg.add_api(req);
-        if response.ok {
+        if let Some(account) = &response.account {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
             notify_accounts_changed(&reg, None, None);
         }
         to_ipc_value(&response)
@@ -329,7 +334,8 @@ pub(crate) fn ipc_accounts_add_omp(ctx: IpcContext, args: Vec<Value>) -> Handled
         let req: AddOmpRequest = parse_required_arg(&args, "accounts:add-omp")?;
         let reg = registry_for(ctx.user_data.as_deref());
         let response = reg.add_omp(req);
-        if response.ok {
+        if let Some(account) = &response.account {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
             notify_accounts_changed(&reg, None, None);
         }
         to_ipc_value(&response)
@@ -349,11 +355,44 @@ pub(crate) fn ipc_accounts_update(ctx: IpcContext, args: Vec<Value>) -> Handled 
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyRequest {
+    id: String,
+    #[serde(default)]
+    models_only: bool,
+}
+
+async fn verify_request(
+    reg: &Arc<AccountRegistry>,
+    req: VerifyRequest,
+) -> super::AccountMutationResponse {
+    if req.models_only {
+        let mut rx = reg.start_catalog(req.id.clone(), true);
+        let result = rx
+            .wait_for(|r| r.is_some())
+            .await
+            .ok()
+            .and_then(|r| r.clone())
+            .unwrap_or_else(|| Err("Model discovery interrupted.".into()));
+        return super::AccountMutationResponse {
+            ok: result.is_ok(),
+            account: reg.get_account(&req.id),
+            error: result.err(),
+        };
+    }
+    let res = reg.verify(&req.id).await;
+    if res.ok {
+        reg.start_catalog(req.id, true);
+    }
+    res
+}
+
 pub(crate) fn ipc_accounts_verify(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
-        let req: AccountIdRequest = parse_required_arg(&args, "accounts:verify")?;
+        let req: VerifyRequest = parse_required_arg(&args, "accounts:verify")?;
         let reg = registry_for(ctx.user_data.as_deref());
-        let response = reg.verify(&req.id).await;
+        let response = verify_request(&reg, req).await;
         if response.account.is_some() {
             notify_accounts_changed(&reg, None, None);
         }
@@ -660,7 +699,8 @@ fn rpc_accounts_add_api(call: Call) -> Answer {
     Box::pin(async move {
         let reg = super::shared_registry();
         let res = reg.add_api(req);
-        if res.ok {
+        if let Some(account) = &res.account {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
             notify_accounts_changed(&reg, None, None);
         }
         Reply::json(&res)
@@ -675,7 +715,8 @@ fn rpc_accounts_add_omp(call: Call) -> Answer {
     Box::pin(async move {
         let reg = super::shared_registry();
         let res = reg.add_omp(req);
-        if res.ok {
+        if let Some(account) = &res.account {
+            reg.revalidate_catalogs(std::slice::from_ref(account));
             notify_accounts_changed(&reg, None, None);
         }
         Reply::json(&res)
@@ -699,13 +740,13 @@ fn rpc_accounts_update(call: Call) -> Answer {
 }
 
 fn rpc_accounts_verify(call: Call) -> Answer {
-    let req: AccountIdRequest = match call.params() {
+    let req: VerifyRequest = match call.params() {
         Ok(req) => req,
         Err(fault) => return Box::pin(async move { Err(fault) }),
     };
     Box::pin(async move {
         let reg = super::shared_registry();
-        let res = reg.verify(&req.id).await;
+        let res = verify_request(&reg, req).await;
         if res.account.is_some() {
             notify_accounts_changed(&reg, None, None);
         }
@@ -813,6 +854,7 @@ fn rpc_accounts_subscribe(call: Call) -> Answer {
                 Some(err),
             ),
         };
+        reg.revalidate_catalogs(&accounts.accounts);
         let (orchestration, orchestration_error) = match reg.orchestration_get() {
             Ok(orch) => (orch, None),
             Err(err) => (

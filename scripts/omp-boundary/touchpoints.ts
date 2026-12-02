@@ -245,6 +245,15 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 	},
 	{
+		id: "L14",
+		area: "launch",
+		contract: "public",
+		summary: "Reads an isolated registered account's available chat models and capabilities.",
+		files: ["native/momo/crates/core/src/accounts/live.rs"],
+		stock: ["omp models refresh --json --no-extensions"],
+		tests: ["native/momo/crates/core/src/accounts/tests.rs"],
+	},
+	{
 		id: "Q01",
 		area: "rpc",
 		contract: "public",

@@ -9,7 +9,7 @@
  *   the accounts API), OMP's provider/quota/rotation/custom-endpoint tools stay accessible.
  */
 
-import { Plus, UserPlus } from "lucide-react";
+import { Plus, RefreshCw, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
 	groupAccountsByRuntimeKind,
@@ -20,8 +20,9 @@ import { useT } from "../../../lib/i18n";
 import * as accountOps from "../../../stores/account-ops";
 import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
 import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
+import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { toast, toastError } from "../../../stores/toast";
-import { Banner, Button, Card, EmptyState, SkeletonRows } from "../../common";
+import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows } from "../../common";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
 import { SettingsSection } from "../SettingsLayout";
@@ -50,12 +51,13 @@ export function AccountsSection({ sub }: { sub?: string }) {
 	const removeAccount = useAccountsStore(state => state.removeAccount);
 	const reloadOrchestration = useOrchestrationStore(state => state.load);
 
+	const [refreshing, setRefreshing] = useState(false);
 	const [wizardOpen, setWizardOpen] = useState(sub === "add");
 	const [busyId, setBusyId] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (accountsApiAvailable) {
-			void load();
+			void load(true, true);
 		}
 	}, [accountsApiAvailable, load]);
 
@@ -130,15 +132,30 @@ export function AccountsSection({ sub }: { sub?: string }) {
 			{accountsApiAvailable && (
 				<SettingsSection
 					actions={
-						<Button
-							data-add-account-button
-							icon={<Plus />}
-							onClick={() => setWizardOpen(true)}
-							size="sm"
-							variant="primary"
-						>
-							{t("accounts.add")}
-						</Button>
+						<>
+							{accounts.some(a => a.enabled) && (
+								<IconButton
+									icon={<RefreshCw />}
+									label={t("modelPicker.refresh")}
+									loading={refreshing}
+									onClick={() => {
+										setRefreshing(true);
+										void refreshAccountModels()
+											.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
+											.finally(() => setRefreshing(false));
+									}}
+								/>
+							)}
+							<Button
+								data-add-account-button
+								icon={<Plus />}
+								onClick={() => setWizardOpen(true)}
+								size="sm"
+								variant="primary"
+							>
+								{t("accounts.add")}
+							</Button>
+						</>
 					}
 					description={t("accounts.section.description")}
 					id="settings-accounts-list"

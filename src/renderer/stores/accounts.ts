@@ -30,7 +30,7 @@ export interface AccountsStoreState {
 	/** Per-tab active Coordinator selection (accountId + modelId). */
 	selectionByTab: Record<string, AccountModelRef>;
 	/** Load registered accounts once (or force refresh). */
-	load(force?: boolean): Promise<RegisteredAccount[]>;
+	load(force?: boolean, revalidateModels?: boolean): Promise<RegisteredAccount[]>;
 	/** Apply a fresh snapshot pushed from main (cross-window sync), pruning selections for disabled/removed accounts. */
 	applySnapshot(snapshot: AccountsListResponse): void;
 	probeHost(): Promise<AccountsProbeHostResponse | null>;
@@ -150,7 +150,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			});
 		},
 
-		load: async (force = false) => {
+		load: async (force = false, revalidateModels = false) => {
 			const api = accountsApi();
 			if (!api) {
 				set({ loaded: true, loading: false });
@@ -163,7 +163,7 @@ export const useAccountsStore = create<AccountsStoreState>((set, get) => {
 			const instanceEpochAtStart = coreInstanceEpoch;
 			set({ loading: true, error: null });
 			try {
-				const result = await api.list();
+				const result = revalidateModels ? await api.list(true) : await api.list();
 				const current = get();
 				const resInstance = result.coreInstanceId ?? null;
 				if (resInstance && retiredCoreInstances.has(resInstance)) {

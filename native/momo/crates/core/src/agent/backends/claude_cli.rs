@@ -127,7 +127,11 @@ pub fn build_claude_command(
         args.push(model.to_owned());
         // Claude Code's own Fast mode switch, stated both ways on a model that has it so a fast mode saved in the
         // account's Claude Code settings never runs unseen; a model without it gets no flag (`agent::speed`).
-        if crate::agent::speed::claude_model_offers_fast(model) {
+        if crate::agent::speed::account_claude_fast(
+            spec.account_id.as_deref(),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            model,
+        ) {
             let fast = spec.effective_speed(turn) == crate::agent::speed::SpeedMode::Fast;
             args.push("--fast-mode".to_owned());
             args.push(if fast { "on" } else { "off" }.to_owned());

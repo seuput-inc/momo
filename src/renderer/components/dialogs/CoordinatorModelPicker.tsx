@@ -33,6 +33,7 @@ import { listboxTarget } from "../../lib/listbox-nav";
 import { useAccountsStore } from "../../stores/accounts";
 import { useModelStore } from "../../stores/model";
 import { useOrchestrationStore } from "../../stores/orchestration";
+import { refreshAccountModels } from "../../stores/refresh-account-models";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -117,7 +118,7 @@ export function CoordinatorModelPicker() {
 		setQuery("");
 		setActiveIndex(0);
 		globalThis.requestAnimationFrame?.(() => inputRef.current?.focus());
-		void loadAccounts(false);
+		void loadAccounts(true, true);
 		void loadOrchestration(false);
 	}, [open, loadAccounts, loadOrchestration]);
 
@@ -263,12 +264,22 @@ export function CoordinatorModelPicker() {
 					? highlightedBackendName
 					: null,
 				highlighted.model.id,
+				highlighted.model.reasoningEfforts?.join(" / "),
 				highlighted.model.contextWindow ? formatTokens(highlighted.model.contextWindow, { trimZero: true }) : null,
 			]
 				.filter(Boolean)
 				.join(" · ")
 		: "";
 
+	const selectedAccount = activeAccounts.find(account => account.id === currentSelection?.accountId);
+	const retiredSelection =
+		currentSelection &&
+		selectedAccount?.modelsSource === "live" &&
+		!selectedAccount.cachedModels.some(
+			model =>
+				model.id === currentSelection.modelId &&
+				(!currentSelection.subProvider || model.subProvider === currentSelection.subProvider),
+		);
 	const showBusyHint = isStreaming && activeAccounts.length > 0;
 	const waiting = loading && !loaded && activeAccounts.length === 0;
 
@@ -296,7 +307,9 @@ export function CoordinatorModelPicker() {
 						loading={refreshing}
 						onClick={() => {
 							setRefreshing(true);
-							void loadAccounts(true).finally(() => setRefreshing(false));
+							void refreshAccountModels()
+								.catch(error => toastError({ title: t("modelPicker.refresh"), error }))
+								.finally(() => setRefreshing(false));
 						}}
 						size="sm"
 						variant="ghost"
@@ -320,6 +333,9 @@ export function CoordinatorModelPicker() {
 					/>
 				</div>
 
+				{retiredSelection && (
+					<InlineNotice title={t("modelPicker.retired", { model: currentSelection.modelId })} tone="warning" />
+				)}
 				{showBusyHint && (
 					<div className="shrink-0 border-b border-(--sc-divider) px-2 py-1">
 						<InlineNotice title={t("modelPicker.busySwitchHint")} tone="warning" />

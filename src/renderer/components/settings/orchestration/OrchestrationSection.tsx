@@ -52,7 +52,7 @@ export function OrchestrationSection({ sub }: { sub?: string }) {
 
 	useEffect(() => {
 		if (accountsApiAvailable) {
-			void loadAccounts();
+			void loadAccounts(true, true);
 			void loadOrchestration();
 		}
 	}, [accountsApiAvailable, loadAccounts, loadOrchestration]);

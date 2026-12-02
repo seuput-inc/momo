@@ -34,6 +34,7 @@ fn account(id: &str, backend: BackendId, label: &str) -> RegisteredAccount {
         identity: AccountIdentity::default(),
         storage: AccountStorageSummary::EncryptedSecret,
         custom_base_url: None,
+        catalog: Default::default(),
         cached_models: Vec::new(),
         status: AccountStatus::Ready,
         created_at_ms: 1,

@@ -1441,7 +1441,7 @@ impl AntigravitySessionRuntime {
 
 // agy stores conversations beside the credential. Keep the account home stable across turns and
 // hold its credential until the last concurrent reader finishes, including a refresh by agy.
-static ACTIVE_LOGINS: std::sync::LazyLock<StdMutex<HashMap<PathBuf, usize>>> =
+static ACTIVE_LOGINS: std::sync::LazyLock<StdMutex<HashMap<PathBuf, (usize, String)>>> =
     std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 pub(crate) struct EphemeralAntigravityAuth {
@@ -1453,19 +1453,23 @@ pub(crate) struct EphemeralAntigravityAuth {
 impl Drop for EphemeralAntigravityAuth {
     fn drop(&mut self) {
         let mut active = ACTIVE_LOGINS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(count) = active.get_mut(&self.auth_path) else {
+        let Some((count, _)) = active.get_mut(&self.auth_path) else {
             return;
         };
         *count -= 1;
         if *count > 0 {
             return;
         }
-        active.remove(&self.auth_path);
+        let Some((_, original)) = active.remove(&self.auth_path) else {
+            return;
+        };
         if crate::accounts::verify_no_symlink_escape(self.registry.user_data(), &self.auth_path)
             .is_ok()
         {
             if let Some(text) = crate::accounts::store::read_agy_token(&self.auth_path) {
-                let _ = self.registry.save_agy_refresh(&self.account, &text);
+                let _ = self
+                    .registry
+                    .save_agy_refresh(&self.account, &original, &text);
             }
             let _ = std::fs::remove_file(&self.auth_path);
         }
@@ -1484,15 +1488,17 @@ pub(crate) fn materialize_antigravity_auth(
         .ok_or_else(|| invalid("Missing Antigravity account home.".into()))?;
     let path = PathBuf::from(root).join(crate::accounts::store::AGY_TOKEN);
     crate::accounts::verify_no_symlink_escape(registry.user_data(), &path).map_err(invalid)?;
-    if !active.contains_key(&path) {
+    if let Some((count, _)) = active.get_mut(&path) {
+        *count += 1;
+    } else {
         let text = registry
             .resolve_antigravity_secret(account_id)
             .map_err(invalid)?
             .ok_or_else(|| invalid("Sign in to this Antigravity account.".into()))?;
         crate::disk::tree::write_atomic_if(&path, text.as_bytes(), Some(0o600), 0o700, &|| true)
             .map_err(|e| invalid(e.message))?;
+        active.insert(path.clone(), (1, text));
     }
-    *active.entry(path.clone()).or_default() += 1;
     Ok(EphemeralAntigravityAuth {
         auth_path: path,
         registry,

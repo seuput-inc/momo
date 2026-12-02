@@ -1113,7 +1113,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		accounts: {
-			list: () => transport.invoke(ACCOUNTS_LIST) as Promise<AccountsListResponse>,
+			list: (revalidateModels?: boolean) =>
+				transport.invoke(ACCOUNTS_LIST, revalidateModels ?? false) as Promise<AccountsListResponse>,
 			probeHost: () => transport.invoke(ACCOUNTS_PROBE_HOST) as Promise<AccountsProbeHostResponse>,
 			addCliStart: (request: AccountsAddCliStartRequest) =>
 				transport.invoke(ACCOUNTS_ADD_CLI_START, request) as Promise<AccountsAddCliStartResponse>,

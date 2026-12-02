@@ -600,6 +600,9 @@ function vendoredSections(): string {
 			"and src/main/claude-accounts/sign-in/claude-login-session.ts and claude-pasted-code-login.ts.",
 			"Account display metadata also references Orca commit 8d71246c6cf974cccb06cc73fea9b121cea8b4fe,",
 			"src/main/codex-accounts/credentials/codex-auth-identity.ts and src/main/antigravity/native-credential-codec.ts.",
+			"Antigravity ACP session discovery and Codex pagination in accounts/live.rs reference commit",
+			"8d71246c6cf974cccb06cc73fea9b121cea8b4fe: src/main/antigravity/antigravity-acp-launch-spec.ts,",
+			"src/main/codex/structured/catalog/codex-structured-model-catalog.ts.",
 			"Copyright (c) 2026 Lovecast Inc. The full license is in LICENSES/MIT-orca.txt and below.",
 		].join("\n"),
 		[

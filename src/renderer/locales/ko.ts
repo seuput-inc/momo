@@ -3436,6 +3436,7 @@ export const ko: Record<string, string> = {
 	"modelPicker.placeholder": "모델 검색…",
 	"modelPicker.notResponding": "omp가 응답하지 않아요",
 	"modelPicker.notConnected": "omp가 연결되지 않았어요",
+	"modelPicker.retired": "{model} 모델을 더 이상 사용할 수 없어요. 다른 모델을 선택해 주세요.",
 	"modelPicker.refresh": "모델 목록 새로고침",
 	"modelPicker.accountUnverified": "이 계정에서 사용 가능한 모델을 아직 확인하지 못했어요",
 	"modelPicker.notRespondingHint": "omp 프로세스가 멈췄을 수 있어요.",

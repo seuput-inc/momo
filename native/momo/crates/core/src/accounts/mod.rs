@@ -3,6 +3,7 @@
 
 pub(crate) mod identity;
 pub mod ipc;
+mod live;
 pub mod models;
 pub mod secrets;
 pub mod store;

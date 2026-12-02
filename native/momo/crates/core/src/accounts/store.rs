@@ -449,12 +449,15 @@ pub struct AccountRegistry {
     vault: SecretVault,
     state: StdMutex<RegistryState>,
     claude_backfill_started: std::sync::atomic::AtomicBool,
+    catalog_jobs: StdMutex<HashMap<String, (CatalogJob, bool)>>,
     cleanup_lock: StdMutex<()>,
     pending_logins: Arc<StdMutex<HashMap<String, PendingCliLogin>>>,
     terminal_logins: Arc<StdMutex<HashMap<String, TerminalCliLogin>>>,
     discovery_env_override: Option<DiscoveryEnv>,
     host_home_override: Option<PathBuf>,
 }
+
+type CatalogJob = watch::Receiver<Option<Result<(), String>>>;
 
 struct RegistryState {
     accounts_doc: AccountsDocument,
@@ -479,6 +482,7 @@ impl AccountRegistry {
                 orchestration_loaded: false,
             }),
             claude_backfill_started: Default::default(),
+            catalog_jobs: StdMutex::new(HashMap::new()),
             cleanup_lock: StdMutex::new(()),
             pending_logins: Arc::new(StdMutex::new(HashMap::new())),
             terminal_logins: Arc::new(StdMutex::new(HashMap::new())),
@@ -668,7 +672,11 @@ impl AccountRegistry {
                 };
                 if matches_target {
                     matched = true;
-                    if acct.cached_models != normalized {
+                    if acct.cached_models != normalized
+                        || acct.catalog.models_source != super::types::ModelsSource::Live
+                    {
+                        acct.catalog.models_source = super::types::ModelsSource::Live;
+                        acct.catalog.models_refreshed_at = Some(now_unix_ms());
                         acct.cached_models = normalized.clone();
                         acct.updated_at_ms = now_unix_ms();
                         updated = true;
@@ -1040,6 +1048,159 @@ impl AccountRegistry {
         }
     }
 
+    /// A detached owner finishes a shared probe even if a requesting window closes.
+    pub(crate) fn start_catalog(self: &Arc<Self>, id: String, force: bool) -> CatalogJob {
+        let mut jobs = self.catalog_jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((job, forced)) = jobs.get_mut(&id) {
+            *forced |= force;
+            return job.clone();
+        }
+        let (tx, rx) = watch::channel(None);
+        jobs.insert(id.clone(), (rx.clone(), force));
+        let registry = self.clone();
+        tokio::spawn(async move {
+            let mut force = force;
+            loop {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    registry.discover_catalog(&id, force),
+                )
+                .await
+                .unwrap_or_else(|_| Err("Model discovery timed out.".into()));
+                let mut jobs = registry
+                    .catalog_jobs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                // A manual request joined a version check which found a fresh snapshot.
+                if result == Ok(false) && jobs.get(&id).is_some_and(|(_, forced)| *forced) {
+                    force = true;
+                    continue;
+                }
+                tx.send_replace(Some(result.map(|_| ())));
+                jobs.remove(&id);
+                break;
+            }
+        });
+        rx
+    }
+
+    pub(crate) fn revalidate_catalogs(self: &Arc<Self>, accounts: &[RegisteredAccount]) {
+        for account in accounts
+            .iter()
+            .filter(|a| a.enabled && a.status == AccountStatus::Ready)
+        {
+            self.start_catalog(account.id.clone(), false);
+        }
+    }
+
+    async fn discover_catalog(self: &Arc<Self>, id: &str, force: bool) -> Result<bool, String> {
+        use super::types::{CatalogStamp, ModelsSource};
+        let account = self.get_account(id).ok_or("Account not found.")?;
+        let session = self.resolve_session(id)?;
+        let fresh = !force
+            && account.catalog.models_source == ModelsSource::Live
+            && account
+                .catalog
+                .models_refreshed_at
+                .is_some_and(|t| now_unix_ms().saturating_sub(t) < 15 * 60 * 1000);
+        let mut version = None;
+        let mut models = match session.backend {
+            BackendId::DirectApi(p) => {
+                if fresh {
+                    return Ok(false);
+                }
+                let key = self.resolve_api_key_for(
+                    id,
+                    session.backend,
+                    session.custom_base_url.as_deref(),
+                )?;
+                super::live::direct(p, session.custom_base_url.as_deref(), key).await?
+            }
+            backend => {
+                let mut env = session.isolated_env;
+                let home = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+                    .iter()
+                    .find_map(|k| env.get(*k))
+                    .cloned()
+                    .ok_or("Model discovery needs an isolated account home.")?;
+                env.insert("HOME".into(), home.clone());
+                env.insert("USERPROFILE".into(), home.clone());
+                let mut discovery = self.effective_discovery_env();
+                crate::agent::backends::detect::with_login_shell_path(&mut env).await;
+                if self.discovery_env_override.is_none()
+                    && let Some(path) = env.get("PATH")
+                {
+                    discovery.path_dirs = std::env::split_paths(path).collect();
+                }
+                let binary = detect_cli_in(backend, &discovery)
+                    .binary_path
+                    .ok_or("Provider CLI is missing.")?;
+                let semver = probe_agy_version(&binary, discovery.is_windows, &env).await;
+                version = semver.map(|(a, b, c)| format!("{a}.{b}.{c}"));
+                if fresh && version.is_some() && version == account.catalog.models_cli_version {
+                    return Ok(false);
+                }
+                let scratch;
+                let mut cwd = Path::new(&home);
+                let _lease = if backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+                    require_file_storage(semver).map_err(|e| e.to_string())?;
+                    // session/new writes an empty conversation. Keep it and its refreshed token in
+                    // this account’s private scratch directory until the probe process exits.
+                    scratch = tempfile::tempdir_in(cwd)
+                        .map_err(|_| "Could not prepare the account catalog directory.")?;
+                    cwd = scratch.path();
+                    env.extend(agy_env(cwd));
+                    env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+                    Some(
+                        materialize_antigravity_auth(self.clone(), id, &env)
+                            .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
+                super::live::cli(&binary, backend, cwd, &env, discovery.is_windows).await?
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        models.retain(|m| seen.insert((m.sub_provider.clone(), m.id.clone())));
+        if models.is_empty() {
+            return Err("Provider returned no models.".into());
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut doc = guard.accounts_doc.clone();
+        let acct = doc
+            .accounts
+            .iter_mut()
+            .find(|a| {
+                a.id == id
+                    && a.enabled
+                    && a.updated_at_ms == account.updated_at_ms
+                    && a.custom_base_url == account.custom_base_url
+            })
+            .ok_or("Account changed during model discovery.")?;
+        if acct.backend == BackendId::ProviderCli(ProviderCliKind::Codex)
+            && let Some(cache) = self.codex_models(acct)
+        {
+            for m in &mut models {
+                if let Some(extra) = cache.iter().find(|c| c.id == m.id) {
+                    m.context_window = m.context_window.or(extra.context_window);
+                }
+            }
+        }
+        acct.cached_models = models;
+        acct.catalog = CatalogStamp {
+            models_source: ModelsSource::Live,
+            models_refreshed_at: Some(now_unix_ms()),
+            models_cli_version: version,
+        };
+        doc.revision = doc.revision.saturating_add(1);
+        self.persist_accounts(&doc)?;
+        guard.accounts_doc = doc;
+        drop(guard);
+        super::ipc::notify_accounts_changed(self, None, None);
+        Ok(true)
+    }
+
     fn codex_models(&self, account: &StoredAccount) -> Option<Vec<AccountModelDescriptor>> {
         if account.backend != BackendId::ProviderCli(ProviderCliKind::Codex) {
             return None;
@@ -1098,31 +1259,13 @@ impl AccountRegistry {
                     }
                 }
             }
+            if acct.catalog.models_source == super::types::ModelsSource::Live {
+                continue;
+            }
             if let Some(models) = self.codex_models(acct) {
                 acct.cached_models = models;
             } else if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
                 acct.cached_models = curated_models_for(BackendId::Omp);
-            } else if matches!(
-                acct.backend,
-                BackendId::ProviderCli(ProviderCliKind::Codex | ProviderCliKind::ClaudeCode)
-                    | BackendId::DirectApi(DirectApiProvider::Anthropic)
-            ) {
-                // Only upgrade the original seed. Keep discovered or customized account catalogs intact.
-                let legacy = match acct.backend {
-                    BackendId::ProviderCli(ProviderCliKind::Codex) => {
-                        ["gpt-5.4", "gpt-5.3-codex", "o3"]
-                    }
-                    _ => ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
-                };
-                if acct.cached_models.iter().all(|m| m.service_tiers.is_none())
-                    && acct.cached_models.iter().map(|m| m.id.as_str()).eq(legacy)
-                {
-                    for model in curated_models_for(acct.backend) {
-                        if !acct.cached_models.iter().any(|m| m.id == model.id) {
-                            acct.cached_models.push(model);
-                        }
-                    }
-                }
             }
         }
         // Item 14/18: If legacy `customBaseUrl` userinfo/query/fragment tokens were stripped on load,
@@ -1251,6 +1394,7 @@ impl AccountRegistry {
             let mut changed = false;
             for account in &mut guard.accounts_doc.accounts {
                 if account.enabled
+                    && account.catalog.models_source == super::types::ModelsSource::Fallback
                     && let Some(models) = self.codex_models(account)
                     && account.cached_models != models
                 {
@@ -1517,7 +1661,12 @@ impl AccountRegistry {
         self.resolve_api_key_for(account_id, expected, None)
     }
 
-    pub(crate) fn save_agy_refresh(&self, id: &str, text: &str) -> Result<(), String> {
+    pub(crate) fn save_agy_refresh(
+        &self,
+        id: &str,
+        original: &str,
+        text: &str,
+    ) -> Result<(), String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state
             .accounts_doc
@@ -1525,7 +1674,7 @@ impl AccountRegistry {
             .iter()
             .any(|a| a.id == id && a.storage_spec.secret_ref() == Some(id))
         {
-            if self.vault.load(id)?.as_deref() == Some(text) {
+            if original == text || self.vault.load(id)?.as_deref() != Some(original) {
                 return Ok(());
             }
             self.vault.store(id, text)?;
@@ -1916,6 +2065,7 @@ impl AccountRegistry {
                         secret_ref,
                     },
                     custom_base_url: None,
+                    catalog: Default::default(),
                     cached_models: curated_models_for(req.backend),
                     status: status.clone(),
                     created_at_ms: now,
@@ -2001,6 +2151,7 @@ impl AccountRegistry {
                         secret_ref: secret_ref.clone(),
                     },
                     custom_base_url: None,
+                    catalog: Default::default(),
                     cached_models: curated_models_for(req.backend),
                     status: initial_status.clone(),
                     created_at_ms: now,
@@ -2719,6 +2870,7 @@ impl AccountRegistry {
                 secret_ref: account_id,
             },
             custom_base_url,
+            catalog: Default::default(),
             cached_models: curated_models_for(req.backend),
             status: AccountStatus::Ready,
             created_at_ms: now,
@@ -2834,6 +2986,7 @@ impl AccountRegistry {
             identity: AccountIdentity::default(),
             storage_spec,
             custom_base_url: None,
+            catalog: Default::default(),
             cached_models: curated_models_for(BackendId::Omp),
             status: status.clone(),
             created_at_ms: now,
@@ -3070,7 +3223,9 @@ impl AccountRegistry {
             }
         };
 
-        if let Some(models) = self.codex_models(&acct) {
+        if acct.catalog.models_source == super::types::ModelsSource::Fallback
+            && let Some(models) = self.codex_models(&acct)
+        {
             acct.cached_models = models;
         }
         acct.status = new_status.clone();
@@ -3405,7 +3560,7 @@ impl AccountRegistry {
     }
 
     fn mark_account_status(
-        &self,
+        self: &Arc<Self>,
         account_id: &str,
         status: AccountStatus,
         identity: Option<AccountIdentity>,
@@ -3440,6 +3595,9 @@ impl AccountRegistry {
             guard.accounts_doc = next_doc;
             drop(guard);
             super::ipc::notify_accounts_changed(self, None, None);
+            if status == AccountStatus::Ready {
+                self.start_catalog(account_id.to_owned(), true);
+            }
         }
     }
 }

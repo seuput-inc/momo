@@ -521,7 +521,11 @@ pub fn build_http_request_with_sub_provider(
             );
             // Fast mode: `speed: "fast"` behind its beta, on the Claude models that serve it (`agent::speed`).
             if spec.speed == SpeedMode::Fast
-                && crate::agent::speed::claude_model_offers_fast(model)
+                && crate::agent::speed::account_claude_fast(
+                    spec.account_id.as_deref(),
+                    backend,
+                    model,
+                )
                 && let Some(obj) = body.as_object_mut()
             {
                 headers.push((

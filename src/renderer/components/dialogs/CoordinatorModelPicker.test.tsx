@@ -111,6 +111,33 @@ const ACCOUNTS: RegisteredAccount[] = [
 ];
 
 describe("CoordinatorModelPicker", () => {
+	it("refreshes live catalogs and replaces the open list", async () => {
+		const account = ACCOUNTS[0];
+		const updated = {
+			...account,
+			modelsSource: "live",
+			cachedModels: [{ id: "new", name: "New live model", provider: "anthropic" }],
+		};
+		const verify = vi.fn(async () => ({ ok: true, account: updated }));
+		const list = vi.fn(async () => ({
+			accounts: [verify.mock.calls.length ? updated : account],
+			revision: verify.mock.calls.length + 1,
+		}));
+		Reflect.set(window, "omp", { accounts: { list, verify } });
+		useAccountsStore
+			.getState()
+			.recordTabSelection("catalog-tab", { accountId: account.id, modelId: account.cachedModels[0].id });
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount("catalog-tab");
+		await act(async () => {
+			document.body.querySelector<HTMLButtonElement>("[data-model-refresh]")?.click();
+		});
+		expect(verify).toHaveBeenCalledWith({ id: account.id, modelsOnly: true });
+		expect(document.body.textContent).toContain("New live model");
+		expect(document.body.textContent).toContain("is no longer available");
+		expect(document.body.textContent).not.toContain("Claude Sonnet 4.6");
+	});
+
 	it("shows clean 0-account empty state and navigates to accounts:add", async () => {
 		Reflect.set(window, "omp", {
 			accounts: { list: vi.fn(async () => ({ accounts: [], revision: 1 })) },
