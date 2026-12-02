@@ -176,7 +176,7 @@ export function AccountsSection({ sub, device, deviceName }: AccountTargetProps)
 	const grouped = groupAccountsByRuntimeKind(accounts).filter(group => group.accounts.length > 0);
 	const hasOmpAccount = accounts.some(account => account.kind === "omp");
 	// In legacy OMP-only test harnesses where `window.omp.accounts` is absent, show the OMP ProvidersSection directly.
-	const showOmpProviders = !device && (!accountsApiAvailable || hasOmpAccount);
+	const showOmpProviders = hasOmpAccount || (!device && !accountsApiAvailable);
 
 	if (device && (!window.omp.accountTarget || error || !loaded))
 		return <AccountTargetNotice name={deviceName ?? device} error={error} retry={() => void load(true)} />;

@@ -137,7 +137,7 @@ describe("AccountsSection", () => {
 		}
 	});
 
-	it("shows omp's providers for an OMP account under the one settings-models-accounts anchor", async () => {
+	it.each([undefined, "mini"])("shows the selected device's OMP providers under one anchor (%s)", async device => {
 		const omp: RegisteredAccount = {
 			id: "acct_omp",
 			kind: "omp",
@@ -153,12 +153,16 @@ describe("AccountsSection", () => {
 			updatedAtMs: 1,
 			lastVerifiedAtMs: 1,
 		};
-		Reflect.set(window, "omp", {
+		const target = {
 			accounts: { list: vi.fn(async () => ({ accounts: [omp], revision: 1 })) },
 			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
-		});
-		await mount(<AccountsSection />);
+		};
+		const localList = vi.fn(async () => ({ accounts: [], revision: 0 }));
+		Reflect.set(window, "omp", device ? { accounts: { list: localList }, accountTarget: () => target } : target);
+		await mount(<AccountsSection device={device} />);
 		await act(async () => {});
+		expect(target.accounts.list).toHaveBeenCalled();
+		expect(localList).not.toHaveBeenCalled();
 		expect(container?.querySelector("[data-omp-providers-section] [data-providers-stub]")).not.toBeNull();
 		expect(container?.querySelectorAll('[id="settings-models-accounts"]').length).toBe(1);
 	});
