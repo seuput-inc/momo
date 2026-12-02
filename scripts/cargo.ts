@@ -54,7 +54,10 @@ export function rustcPath(cargo: string): string {
 export function cargoEnv(cargo: string): NodeJS.ProcessEnv {
 	return {
 		...process.env,
-		CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? String(workerBudget()),
+		// A hosted runner owns this job. Cargo can use its native parallelism there.
+		...(process.env.RUNNER_ENVIRONMENT !== "github-hosted" && !process.env.CARGO_BUILD_JOBS
+			? { CARGO_BUILD_JOBS: String(workerBudget()) }
+			: {}),
 		PATH: `${path.dirname(cargo)}${path.delimiter}${process.env.PATH ?? ""}`,
 	};
 }
