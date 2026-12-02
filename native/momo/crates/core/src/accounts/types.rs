@@ -367,6 +367,8 @@ impl Default for FallbackConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationConfig {
+    #[serde(default)]
+    pub rotate_on_usage_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_coordinator: Option<AccountModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

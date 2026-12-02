@@ -41,6 +41,8 @@ export type UsageEntryState =
 	| { state: "auth_expired" };
 
 export interface UsageEntry {
+	cooldownUntilMs?: number;
+	nextAccountId?: string;
 	key: string;
 	accountId: string;
 	accountLabel: string;

@@ -13,6 +13,7 @@ pub mod book;
 pub mod ipc;
 pub mod model;
 pub mod normalize;
+pub(crate) mod rotation;
 #[cfg(test)]
 mod tests;
 

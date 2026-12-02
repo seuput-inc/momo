@@ -125,6 +125,7 @@ export interface SessionTab {
 	kind: SessionKind;
 	/** Execution backend bound to this tab; absent defaults to stock OMP. */
 	backend?: IpcAgentBackendId;
+	accountId?: string;
 	/** The core's resume handle for this tab's session (`IpcTabInfo.resumeHandle`): Reopen Closed Tab hands it back. */
 	resumeHandle?: unknown;
 	/** Untargeted startup tab that may be replaced while still truly empty. */
@@ -456,6 +457,7 @@ function projectSessionTab(
 		status: info.status,
 		compacting: info.compacting ?? previous?.compacting ?? false,
 		kind: info.kind ?? previous?.kind ?? "agent",
+		accountId: info.accountId,
 		...(info.backend !== undefined
 			? { backend: info.backend }
 			: previous?.backend !== undefined

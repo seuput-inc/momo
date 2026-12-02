@@ -810,6 +810,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
         ],
     );
     let cfg = OrchestrationConfig {
+        rotate_on_usage_limit: false,
         default_coordinator: Some(AccountModelRef {
             account_id: a1.id.clone(),
             model_id: "claude-sonnet-4-6".into(),

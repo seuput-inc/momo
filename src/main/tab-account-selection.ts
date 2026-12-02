@@ -155,6 +155,7 @@ export async function applyTabAccountSelection(
 	request: TabPortSelectionPayload | undefined,
 	deps: {
 		sidecarPool: TabSelectionPool;
+		expectedBinding?: { accountId: string; version: number };
 		resolveAccountSelection?: (ref: {
 			accountId: string;
 			modelId?: string;
@@ -174,7 +175,12 @@ export async function applyTabAccountSelection(
 		return { ok: false, error: "Invalid tab selection request" };
 	}
 	return runTabSelectionSerialized(request.tabId, (_epoch, isCurrentEpoch) =>
-		applyTabAccountSelectionInner(caller, request, deps, isCurrentEpoch),
+		deps.expectedBinding &&
+		(deps.expectedBinding.version !== currentCommittedSelectionVersion(request.tabId) ||
+			!caller.win ||
+			deps.sidecarPool.sidecarForTab(caller.win, request.tabId)?.accountId !== deps.expectedBinding.accountId)
+			? { ok: false, error: "selection_changed" }
+			: applyTabAccountSelectionInner(caller, request, deps, isCurrentEpoch),
 	);
 }
 

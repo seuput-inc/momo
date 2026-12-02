@@ -6,6 +6,11 @@ import { memoryKo } from "./memory";
 import { trackersKo } from "./trackers";
 import { usageViewKo } from "./usage-view";
 export const ko: Record<string, string> = {
+	"accounts.rotation.onLimit": "사용 한도에 도달하면 잔여 한도가 가장 많은 계정으로 전환",
+	"accounts.rotation.active": "현재 탭에서 사용 중",
+	"accounts.rotation.next": "다음 계정: {label}",
+	"accounts.rotation.cooldown": "{time}까지 한도 제한",
+	"accounts.usage.limitReached": "{window} 한도 도달",
 	"chat.history.loading": "이전 메시지를 불러오고 있어요…",
 	"chat.history.updating": "갱신하는 중…",
 	"chat.history.failed": "이전 메시지를 불러오지 못했어요.",
@@ -5156,7 +5161,7 @@ export const ko: Record<string, string> = {
 	"providers.creditSpend.topUpOpen": "{provider} 사용량·결제 설정 열기",
 
 	// Settings › Models & providers: account rotation (providers/RotationModeControl.tsx)
-	"providers.rotation.label": "계정 순환",
+	"providers.rotation.label": "OMP 프로필 내 로그인 계정 순환",
 	"providers.rotation.quota": "한도 순환",
 	"providers.rotation.even": "균등 순환",
 	"providers.rotation.quotaDesc":

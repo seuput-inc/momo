@@ -3,9 +3,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
+import type { OrchestrationConfig } from "../../../../shared/orchestration";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
+import { useTabsStore } from "../../../stores/tabs";
+import { useUsageOverviewStore } from "../../../stores/usage-overview";
+import { cliEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
 import { SettingsNavigationProvider } from "../settings-navigation";
 import { AccountsSection } from "./AccountsSection";
 
@@ -25,6 +29,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 	IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+const initialTabs = useTabsStore.getState();
 let container: HTMLElement | null = null;
 let root: Root | null = null;
 
@@ -40,6 +45,8 @@ afterEach(async () => {
 	setLanguageOverride(null);
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
+	useUsageOverviewStore.getState().reset();
+	useTabsStore.setState(initialTabs);
 });
 
 function mount(node: React.ReactNode) {
@@ -197,14 +204,40 @@ describe("AccountsSection", () => {
 				lastVerifiedAtMs: 3,
 			},
 		];
+		useTabsStore.setState({
+			activeTabId: "tab",
+			tabs: [{ id: "tab", cwd: "/", status: "ready", kind: "agent", unreadDone: false, accountId: "acct_1" }],
+		});
+		const updateRotation = vi.fn(async ({ config }: { config: OrchestrationConfig }) => ({
+			ok: true,
+			revision: 2,
+			config,
+		}));
 		Reflect.set(window, "omp", {
+			usage: {
+				overview: async () =>
+					overviewOf([
+						{
+							...cliEntry("acct_1", "Claude Personal", [
+								usageWindow("7d:fable", 1),
+								usageWindow("5h", 1, -60_000),
+							]),
+							nextAccountId: "acct_2",
+							cooldownUntilMs: Date.now() + 60_000,
+						},
+						cliEntry("acct_2", "Claude Work", [usageWindow("5h", 0.4)]),
+					]),
+			},
 			accounts: {
 				list: vi.fn(async () => ({ accounts: sample, revision: 1 })),
 				update: vi.fn(async () => ({ ok: true, account: { ...sample[0], enabled: false }, error: null })),
 				verify: vi.fn(async () => ({ ok: true, account: sample[0], error: null })),
 				remove: vi.fn(async () => ({ ok: true, clearedRoles: [], error: null })),
 			},
-			orchestration: { get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })) },
+			orchestration: {
+				update: updateRotation,
+				get: vi.fn(async () => ({ config: useOrchestrationStore.getState().config, revision: 1 })),
+			},
 		});
 
 		await mount(<AccountsSection />);
@@ -219,6 +252,20 @@ describe("AccountsSection", () => {
 		expect(container?.textContent).toContain(lang === "ko" ? "연결된 계정" : "Connected accounts");
 		expect(container?.textContent).toContain("Claude Work");
 		expect(container?.textContent).toContain("Gemini API");
+		const limits = container?.querySelectorAll("[data-account-usage-limit]");
+		expect(limits?.length).toBe(1);
+		expect(container?.textContent).toContain("Active in this tab");
+		expect(container?.textContent).toContain("Limited until");
+		const toggle = container?.querySelector<HTMLButtonElement>('[aria-label^="Switch to the account"]');
+		await act(async () => toggle?.click());
+		expect(updateRotation).toHaveBeenCalledWith(
+			expect.objectContaining({ config: expect.objectContaining({ rotateOnUsageLimit: true }) }),
+		);
+		expect(container?.textContent).toContain("Next account: Claude Work");
+		expect(container?.textContent).toContain("Switch to the account with the most available quota");
+		expect(limits?.[0]?.closest("[data-account-card]")?.getAttribute("data-account-card")).toBe("acct_1");
+		expect(limits?.[0]?.textContent).toContain("Fable limit reached");
+		expect(limits?.[0]?.textContent).toContain("resets in");
 	});
 
 	it("handles pending CLI sign-in with authUrl and Cancel calling accounts:add-cli-cancel", async () => {

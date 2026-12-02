@@ -52,7 +52,7 @@ export interface BotChatSpawn {
  * `awaitingConnection` (boolean): the host holds the turn for its connection; and `scheduledRetry`
  * (IpcScheduledRetry | undefined, on this computer's clock): the host's retry of a viewed window tab's failed turn.
  */
-export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | "removeAllListeners"> {
+export interface SidecarLike extends Pick<EventEmitter, "on" | "off" | "once" | "emit" | "removeAllListeners"> {
 	readonly status: SidecarStatus;
 	readonly statusPayload: SidecarStatusPayload;
 	readonly cwd: string;

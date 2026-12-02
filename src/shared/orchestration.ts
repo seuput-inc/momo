@@ -35,6 +35,7 @@ export const FallbackConfigSchema = z.object({
 export type FallbackConfig = z.infer<typeof FallbackConfigSchema>;
 
 export const OrchestrationConfigSchema = z.object({
+	rotateOnUsageLimit: z.optional(z.boolean()),
 	defaultCoordinator: z.optional(z.nullable(AccountModelRefSchema)),
 	worker: z.optional(z.nullable(AccountModelRefSchema)),
 	review: z.optional(z.nullable(AccountModelRefSchema)),

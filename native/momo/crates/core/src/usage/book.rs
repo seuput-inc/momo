@@ -46,6 +46,8 @@ struct BookDoc {
     #[serde(default)]
     readings: BTreeMap<String, Stored>,
     #[serde(default)]
+    cooldowns: BTreeMap<String, BTreeMap<String, u64>>,
+    #[serde(default)]
     failures: BTreeMap<String, Failure>,
     #[serde(default)]
     samples: Vec<UsageSample>,
@@ -257,6 +259,18 @@ impl UsageBook {
         });
     }
 
+    pub fn cool_down(&self, account: &str, provider: &str, until: u64) {
+        self.mutate(|doc| {
+            let end = doc
+                .cooldowns
+                .entry(account.into())
+                .or_default()
+                .entry(provider.into())
+                .or_default();
+            *end = (*end).max(until);
+        });
+    }
+
     /// Every enabled registered account, measured or not, in `sort` order. Readings of accounts no longer registered
     /// are dropped from the book.
     pub fn overview(
@@ -298,6 +312,26 @@ impl UsageBook {
             for (key, stored) in own {
                 entries.push(entry(account, key, Some(&stored.reading), failure, now_ms));
             }
+        }
+        doc.cooldowns.retain(|id, scopes| {
+            scopes.retain(|_, end| *end > now_ms);
+            registered.contains_key(id.as_str()) && !scopes.is_empty()
+        });
+        for entry in &mut entries {
+            entry.cooldown_until_ms = doc
+                .cooldowns
+                .get(&entry.account_id)
+                .and_then(|p| p.get(&entry.provider))
+                .copied();
+        }
+        let next: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                super::rotation::next_account(e, &entries, accounts).map(|c| c.account_id.clone())
+            })
+            .collect();
+        for (entry, next) in entries.iter_mut().zip(next) {
+            entry.next_account_id = next;
         }
         sort_entries(&mut entries, sort);
         UsageOverview {
@@ -478,6 +512,8 @@ fn entry(
     let primary = primary.map(|window| window.id.clone());
     let provider = reading.map_or_else(|| backend_provider(account), |r| r.provider.clone());
     UsageEntry {
+        cooldown_until_ms: None,
+        next_account_id: None,
         key: key.to_owned(),
         account_id: account.id.clone(),
         account_label: account.label.clone(),

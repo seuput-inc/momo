@@ -83,6 +83,18 @@ impl ClaudeStreamParser {
             Some("assistant") => self.handle_assistant(obj, &mut events),
             Some("user") => self.handle_user(obj, &mut events),
             Some("control_request") => self.handle_control_request(obj, &mut events),
+            Some("rate_limit_event") => {
+                if let Some(window) = crate::usage::normalize::claude_rate_limit_window(&value)
+                    && window.kind != crate::usage::WindowKind::Model
+                    && window.status == crate::usage::WindowStatus::Exhausted
+                {
+                    events.push(AgentEvent::Error {
+                        code: "account_quota_exhausted".into(),
+                        message: "Account usage limit reached".into(),
+                        retryable: false,
+                    });
+                }
+            }
             Some("result") => self.handle_result(obj, &mut events),
             _ => {}
         }

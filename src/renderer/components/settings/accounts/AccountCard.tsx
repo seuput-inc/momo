@@ -11,6 +11,7 @@ import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { BackendMark } from "../../agent-backends/BackendMark";
 import { Badge, Button, ConfirmDialog, IconButton, Input, Modal, Switch } from "../../common";
+import { AccountUsageLimits } from "./AccountUsageLimits";
 
 export interface AccountCardProps {
 	account: RegisteredAccount;
@@ -113,6 +114,7 @@ export function AccountCard({
 							</Badge>
 						)}
 						<Badge variant={status.variant}>{status.label}</Badge>
+						{account.enabled && <AccountUsageLimits accountId={account.id} />}
 						{account.storage.kind !== "encrypted_secret" && account.storage.isolated && (
 							<Badge variant="default">
 								<ShieldCheck aria-hidden className="mr-0.5 inline size-3" />

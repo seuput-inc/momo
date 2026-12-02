@@ -1095,7 +1095,7 @@ impl AgentBackend {
         )
     }
 
-    fn accounts(&self) -> Arc<crate::accounts::AccountRegistry> {
+    pub(super) fn accounts(&self) -> Arc<crate::accounts::AccountRegistry> {
         self.accounts_override
             .clone()
             .unwrap_or_else(crate::accounts::shared_registry)

@@ -1125,6 +1125,16 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		return { ...page, messages: localizePromptOrigins(page.messages, ownId, hostName) };
 	};
 
+	const stopAtLimit = (reset?: number | null) =>
+		[
+			mainT("accounts.quotaStopped"),
+			reset && mainT("accounts.quotaReset", undefined, { time: new Date(reset).toLocaleString(getMainLanguage()) }),
+		]
+			.filter(Boolean)
+			.join(" ");
+	const quotaNotice = (sidecar: SidecarLike, message: string) =>
+		sidecar.emit("events", [{ type: "notice", level: "info", source: "account_rotation", message }]);
+
 	const dispatchRpcCommand = async (
 		win: ClientWindow,
 		sidecar: SidecarLike | null,
@@ -1183,6 +1193,53 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			// A tab whose omp is still starting (its place in the start queue, its first answer, a stalled start begun again)
 			// is waited for, not refused: a relaunch's restored tabs got "Sidecar not ready" for every read while they started.
 			if (sidecar && !sidecar.offline) await settledStart(sidecar);
+			if (
+				payload.command.type === "prompt" &&
+				issuerTabId &&
+				sidecar?.accountId &&
+				!sidecar.device &&
+				deps.accountsBridge.getOrchestration().config.rotateOnUsageLimit &&
+				!sidecarPool.tabInventory().some(t => t.tabId === issuerTabId && t.inFlight)
+			) {
+				const accountId = sidecar.accountId;
+				const version = currentCommittedSelectionVersion(issuerTabId);
+				const decision = await deps.accountsBridge.quotaDecision(core(), accountId, sidecar.subProvider);
+				let error: string | undefined;
+				if (decision.action === "stop") error = stopAtLimit(decision.resetAtMs);
+				if (decision.action === "switch") {
+					const next = deps.accountsBridge.resolveAccountSelection({
+						accountId: decision.accountId,
+						modelId: sidecar.model,
+						subProvider: sidecar.subProvider,
+					});
+					const applied =
+						next &&
+						(await applyTabAccountSelection(
+							{ win },
+							{
+								tabId: issuerTabId,
+								accountId: next.accountId,
+								modelId: next.modelId,
+								subProvider: next.subProvider,
+							},
+							{
+								sidecarPool,
+								resolveAccountSelection: ref => deps.accountsBridge.resolveAccountSelection(ref),
+								expectedBinding: { accountId, version },
+							},
+						));
+					if (!applied?.ok) error = applied?.error ?? stopAtLimit();
+					else quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
+				}
+				if (error)
+					return modelNotStarted({
+						id: payload.command.id,
+						type: "response",
+						command: "prompt",
+						success: false,
+						error,
+					});
+			}
 			const client = sidecar?.rpcClient;
 			if (!client || !sidecar) {
 				return modelNotStarted({
@@ -1745,6 +1802,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 		let turnEpoch = 0;
 		const handledFailoverKeys = new Set<string>();
 		interface PendingFailover {
+			error?: Record<string, unknown>;
 			trigger: NonNullable<ReturnType<typeof classifyFallbackTrigger>>;
 			key: string;
 			capturedAccountId: string | undefined;
@@ -1763,6 +1821,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			capturedAccountId: string | undefined,
 			capturedCommittedVersion: number,
 			isPromptScoped = false,
+			error?: Record<string, unknown>,
 		) => {
 			if (failoverInFlight || !sidecar.applyAccountSelection || handledFailoverKeys.has(dedupeKey)) return;
 			failoverInFlight = true;
@@ -1780,13 +1839,29 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 				if (sidecar.accountId) {
 					triedFallbacks.add(`${sidecar.accountId}:${sidecar.model ?? ""}:${sidecar.subProvider ?? ""}`);
 				}
-				const next = deps.accountsBridge.selectNextFallback({
-					currentAccountId: sidecar.accountId,
-					currentModelId: sidecar.model,
-					role: sidecar.orchestrationRole,
-					trigger,
-					triedKeys: triedFallbacks,
-				});
+				const quota = trigger === "rate_limit" || trigger === "quota_exhausted";
+				if (sidecar.device) return;
+				const decision =
+					quota && capturedAccountId
+						? await deps.accountsBridge.quotaDecision(core(), capturedAccountId, sidecar.subProvider, error)
+						: undefined;
+				if (sidecar.accountId !== capturedAccountId) return;
+				if (decision?.action === "stop") quotaNotice(sidecar, stopAtLimit(decision.resetAtMs));
+				const next = quota
+					? decision?.action === "switch"
+						? deps.accountsBridge.resolveAccountSelection({
+								accountId: decision.accountId,
+								modelId: sidecar.model,
+								subProvider: sidecar.subProvider,
+							})
+						: undefined
+					: deps.accountsBridge.selectNextFallback({
+							currentAccountId: sidecar.accountId,
+							currentModelId: sidecar.model,
+							role: sidecar.orchestrationRole,
+							trigger,
+							triedKeys: triedFallbacks,
+						});
 				if (!next) return;
 				triedFallbacks.add(`${next.accountId}:${next.modelId}:${next.subProvider ?? ""}`);
 
@@ -1818,7 +1893,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					}
 					initialHistory = snap.history;
 				}
-				if (!isCurrentEpoch()) return;
+				if (!isCurrentEpoch() || sidecar.accountId !== capturedAccountId) return;
 
 				// R6/R7/R8 P1-1 & P1-4: Serialized on the same per-tab queue as manual selection!
 				if (ownerWin) {
@@ -1833,6 +1908,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					if (!recorded) {
 						if (!afterTurnEnd) {
 							const deferred: PendingFailover = {
+								error,
 								trigger,
 								key: dedupeKey,
 								capturedAccountId,
@@ -1943,6 +2019,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							return;
 						}
 					}
+					if (decision?.action === "switch")
+						quotaNotice(sidecar, mainT("accounts.quotaSwitched", undefined, { label: decision.label }));
 					handledFailoverKeys.add(dedupeKey);
 					failoverTriggeredForTurn = true;
 					bumpCommittedSelectionVersion(tabId);
@@ -1958,9 +2036,11 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 						},
 					});
 				}
-			}).finally(() => {
-				failoverInFlight = false;
-			});
+			})
+				.catch(err => quotaNotice(sidecar, String(err)))
+				.finally(() => {
+					failoverInFlight = false;
+				});
 		};
 
 		const extractErrorFields = (raw: Record<string, unknown>): { code?: string; message?: string } => {
@@ -1992,7 +2072,9 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			settled: boolean,
 			promptKey?: string,
 			isPromptScoped = false,
+			fields?: Record<string, unknown>,
 		) => {
+			const error = { code, message, resetsAtMs: fields?.resetsAtMs, resets_at: fields?.resets_at };
 			const dedupeKey = promptKey ?? `turn:${turnEpoch}`;
 			if (failoverInFlight || failoverTriggeredForTurn || handledFailoverKeys.has(dedupeKey)) return;
 			const trigger = classifyFallbackTrigger(code, message);
@@ -2002,15 +2084,26 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			const tabInFlight = !settled || sidecarPool.tabInventory().some(t => t.tabId === tabId && t.inFlight);
 			if (tabInFlight) {
 				const pending: PendingFailover = {
+					error,
 					trigger,
 					key: dedupeKey,
 					capturedAccountId,
 					capturedCommittedVersion,
 				};
+				const previous = isPromptScoped ? pendingPromptFailovers.get(dedupeKey) : pendingTurnFailover;
+				if (previous?.trigger === "quota_exhausted" && trigger !== "quota_exhausted") return;
 				if (isPromptScoped) pendingPromptFailovers.set(dedupeKey, pending);
 				else pendingTurnFailover = pending;
 			} else {
-				executeFailover(trigger, true, dedupeKey, capturedAccountId, capturedCommittedVersion, isPromptScoped);
+				executeFailover(
+					trigger,
+					true,
+					dedupeKey,
+					capturedAccountId,
+					capturedCommittedVersion,
+					isPromptScoped,
+					error,
+				);
 			}
 		};
 
@@ -2026,6 +2119,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					pending.capturedAccountId,
 					pending.capturedCommittedVersion,
 					false,
+					pending.error,
 				);
 			}
 		};
@@ -2043,6 +2137,7 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							pending.capturedAccountId,
 							pending.capturedCommittedVersion,
 							true,
+							pending.error,
 						);
 						return;
 					}
@@ -2067,7 +2162,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					: typeof raw.id === "string" && raw.id
 						? `prompt:${raw.id}`
 						: `turn:${turnEpoch}`;
-			maybeScheduleFailover(code, message, settled, promptKey, true);
+			maybeScheduleFailover(
+				code,
+				message,
+				settled,
+				promptKey,
+				true,
+				typeof raw.error === "object" && raw.error ? (raw.error as Record<string, unknown>) : raw,
+			);
 		});
 
 		sidecar.on("sessionSettled", () => {
@@ -2094,6 +2196,15 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 					}
 					continue;
 				}
+				if (
+					ev.type === "message_end" &&
+					ev.message.role === "assistant" &&
+					ev.message.stopReason === "error" &&
+					ev.message.errorMessage
+				) {
+					maybeScheduleFailover(undefined, ev.message.errorMessage, false);
+					continue;
+				}
 				const raw = ev as unknown as Record<string, unknown>;
 				const isProviderError =
 					raw.type === "error" ||
@@ -2109,7 +2220,14 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 							: typeof raw.id === "string" && raw.id
 								? `prompt:${raw.id}`
 								: `turn:${turnEpoch}`;
-					maybeScheduleFailover(code, message, settled, promptKey, isPrompt);
+					maybeScheduleFailover(
+						code,
+						message,
+						settled,
+						promptKey,
+						isPrompt,
+						typeof raw.error === "object" && raw.error ? (raw.error as Record<string, unknown>) : raw,
+					);
 				}
 			}
 		});

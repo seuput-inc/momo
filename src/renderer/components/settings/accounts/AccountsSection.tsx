@@ -16,13 +16,14 @@ import {
 	hasMultipleAccountsForBackend,
 	type RegisteredAccount,
 } from "../../../../shared/accounts";
+import { useUsageOverviewFeed } from "../../../hooks/use-usage-overview";
 import { useT } from "../../../lib/i18n";
 import * as accountOps from "../../../stores/account-ops";
 import { hasAccountsApi, registerAccountOps, useAccountsStore } from "../../../stores/accounts";
 import { registerOrchestrationOps, useOrchestrationStore } from "../../../stores/orchestration";
 import { refreshAccountModels } from "../../../stores/refresh-account-models";
 import { toast, toastError } from "../../../stores/toast";
-import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows } from "../../common";
+import { Banner, Button, Card, EmptyState, IconButton, SkeletonRows, Switch } from "../../common";
 import { OwnedSchemaSettings } from "../OwnedSchemaSettings";
 import { ProvidersSection } from "../providers/ProvidersSection";
 import { SettingsSection } from "../SettingsLayout";
@@ -50,6 +51,10 @@ export function AccountsSection({ sub }: { sub?: string }) {
 	const verifyAccount = useAccountsStore(state => state.verifyAccount);
 	const removeAccount = useAccountsStore(state => state.removeAccount);
 	const reloadOrchestration = useOrchestrationStore(state => state.load);
+	const config = useOrchestrationStore(state => state.config);
+	const save = useOrchestrationStore(state => state.save);
+	const canSave = useOrchestrationStore(state => state.loaded && !state.saving);
+	useUsageOverviewFeed(accounts.length > 0 && Boolean(window.omp?.usage?.overview));
 
 	const [refreshing, setRefreshing] = useState(false);
 	const [wizardOpen, setWizardOpen] = useState(sub === "add");
@@ -58,8 +63,9 @@ export function AccountsSection({ sub }: { sub?: string }) {
 	useEffect(() => {
 		if (accountsApiAvailable) {
 			void load(true, true);
+			void reloadOrchestration();
 		}
-	}, [accountsApiAvailable, load]);
+	}, [accountsApiAvailable, load, reloadOrchestration]);
 
 	useEffect(() => {
 		if (sub === "add") setWizardOpen(true);
@@ -197,6 +203,24 @@ export function AccountsSection({ sub }: { sub?: string }) {
 						</Card>
 					) : (
 						<div className="flex flex-col gap-4">
+							{accounts.some(account => hasMultipleAccountsForBackend(accounts, account.backend)) && (
+								<label className="flex items-center justify-between gap-2">
+									{t("accounts.rotation.onLimit")}
+									<Switch
+										checked={config.rotateOnUsageLimit === true}
+										disabled={!canSave}
+										aria-label={t("accounts.rotation.onLimit")}
+										onCheckedChange={async rotateOnUsageLimit => {
+											const result = await save({ ...config, rotateOnUsageLimit });
+											if (!result.ok)
+												toastError({
+													title: t("orchestration.error.saveFailed"),
+													error: result.error ?? "",
+												});
+										}}
+									/>
+								</label>
+							)}
 							{grouped.map(group => (
 								<div className="flex flex-col gap-1.5" data-account-group={group.kind} key={group.kind}>
 									<h3 className="px-1 text-sc-xs font-medium text-(--sc-text-subtle)">

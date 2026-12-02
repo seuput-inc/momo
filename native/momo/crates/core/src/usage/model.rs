@@ -122,6 +122,10 @@ pub enum UsageState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_account_id: Option<String>,
     /// `<accountId>` for a single-provider account, `<accountId>/<provider>/<credential>` for an OMP sign-in.
     pub key: String,
     pub account_id: String,

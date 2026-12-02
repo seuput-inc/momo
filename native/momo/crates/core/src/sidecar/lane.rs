@@ -2052,6 +2052,45 @@ impl Lane {
                 return;
             }
         }
+        // Only a fresh lane can move without a history snapshot. Restores use the #58 switch at prompt submission.
+        if self.start_seq == 0
+            && self.is_new
+            && self.session_path.is_none()
+            && self.agent.resume_handle.is_none()
+            && self.agent.handoff_history.is_empty()
+            && self.handoff.staged().is_empty()
+            && self.enforce_explicit_account_binding()
+            && let Some(account_id) = self.agent.account_id.clone()
+        {
+            let req = crate::usage::rotation::Request {
+                account_id,
+                provider: self.agent.sub_provider.clone(),
+                error: None,
+            };
+            match crate::usage::rotation::registered(&self.agent.accounts(), &req) {
+                Ok(d) if d["action"] == "switch" => {
+                    self.agent.account_id = d["accountId"].as_str().map(String::from);
+                    self.agent.isolated_env.clear();
+                    self.agent.direct_api = None;
+                    self.emit("sidecar.agentBackend",json!({"accountId":self.agent.account_id,"backend":self.agent.backend,
+                        "model":self.agent.model,"subProvider":self.agent.sub_provider,"quotaSwitchLabel":d["label"]}));
+                }
+                Ok(d) if d["action"] == "stop" => {
+                    let mut message = "No eligible account has available quota.".to_owned();
+                    if let Some(at) = d["resetAtMs"].as_u64() {
+                        message
+                            .push_str(&format!(" Next reset: {}", crate::care::iso_of(at as f64)));
+                    }
+                    self.set_status("error", Detail::message(message));
+                    return;
+                }
+                Err(fault) => {
+                    self.set_status("error", Detail::message(fault.message));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.start_seq != 0 {
             self.revoke_bot();
         }

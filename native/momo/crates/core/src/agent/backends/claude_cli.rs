@@ -203,7 +203,7 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
         if read == 0 {
             break;
         }
-        // A `rate_limit_event` is the account's usage window (`usage` unit); the parser leaves it out of the stream.
+        // A `rate_limit_event` is the account's usage window (`usage` unit); a whole-account rejection also becomes a turn error.
         crate::usage::observe_claude_line(runtime.spec.account_id.as_deref(), &line);
         match parser.parse_line(&line) {
             Ok(events) => {

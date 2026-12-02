@@ -12,7 +12,10 @@ import {
 	type CoreAccountsClient,
 	classifyFallbackTrigger,
 } from "./accounts-bridge";
+import { CoreProcess } from "./core/process";
+import { nativeBinPath } from "./native-bin";
 import { applyTabAccountSelection, runTabSelectionSerialized, type TabSelectionPool } from "./tab-account-selection";
+import { IPC_POLICY } from "./web/ipc-policy";
 
 const tempDirs: string[] = [];
 
@@ -1676,4 +1679,65 @@ describe("applyTabAccountSelection (Rust Core tabs.ipcPort.setSelection)", () =>
 			fs.rmSync(awsTmp, { recursive: true, force: true });
 		}
 	});
+});
+
+it("selects a fresh lane's registered account before launch and publishes the label from Rust", async () => {
+	const dir = makeTempDir();
+	const fakeBin = path.join(dir, process.platform === "win32" ? "omp.cmd" : "omp");
+	fs.writeFileSync(fakeBin, "", { mode: 0o700 });
+	vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+	const core = new CoreProcess({ binary: () => nativeBinPath("momo-core") });
+	const bridge = new AccountsCoreBridge(dir);
+	try {
+		await core.call("ipc.start", { policy: IPC_POLICY, userData: dir });
+		const add = async (label: string) =>
+			(await core.call<{ account: RegisteredAccount }>("accounts.addOmp", { label, mode: "isolated" })).result
+				.account.id;
+		const current = await add("First");
+		const next = await add("Second");
+		for (const accountId of [current, next]) {
+			await core.call("usage.ingestStock", {
+				accountId,
+				reports: [
+					{
+						provider: "anthropic",
+						fetchedAt: Date.now(),
+						limits: [
+							{
+								id: "5h",
+								windowId: "5h",
+								usedFraction: accountId === current ? 1 : 0.2,
+								resetsAt: Date.now() + 3600000,
+							},
+						],
+					},
+				],
+			});
+		}
+		expect(await bridge.quotaDecision(core, current, "anthropic")).toEqual({ action: "stay" });
+		await core.call("orchestration.update", { config: { rotateOnUsageLimit: true } });
+		expect(await bridge.quotaDecision(core, current, "anthropic")).toMatchObject({
+			action: "switch",
+			accountId: next,
+		});
+		const changed = new Promise<unknown>(resolve => core.on("sidecar.agentBackend", resolve));
+		const tab = "quota-start";
+		const opened = core.call("sidecar.open", {
+			tab,
+			seq: 1,
+			cwd: dir,
+			fresh: true,
+			accountId: current,
+			subProvider: "anthropic",
+			backend: { kind: "omp" },
+		});
+		void opened.catch(() => {});
+		await core.call("sidecar.start", { tab, seq: 2 });
+		expect(await changed).toMatchObject({ accountId: next, quotaSwitchLabel: "Second" });
+		await core.call("sidecar.dispose", { tab, seq: 3 });
+		await opened;
+	} finally {
+		await core.stop();
+		vi.unstubAllEnvs();
+	}
 });

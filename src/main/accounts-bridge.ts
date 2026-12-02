@@ -32,6 +32,11 @@ import {
 } from "../shared/orchestration";
 import type { ResolvedAccountSelection } from "./tab-account-selection";
 
+export type UsageRotationDecision =
+	| { action: "stay" }
+	| { action: "stop"; resetAtMs?: number | null }
+	| { action: "switch"; accountId: string; label: string };
+
 export interface CoreAccountsClient {
 	call<T = unknown>(
 		method: string,
@@ -75,7 +80,8 @@ export interface AccountsStoreInitOptions {
 export function classifyFallbackTrigger(code?: string, message?: string): FallbackTrigger | undefined {
 	const text = `${code ?? ""} ${message ?? ""}`.toLowerCase();
 	if (/rate[_ -]?limit|429|too many requests/.test(text)) return "rate_limit";
-	if (/quota|insufficient[_ -]?quota|billing|credit/.test(text)) return "quota_exhausted";
+	if (/quota|usage[_ -]?limit|(?:plan|session|weekly) limit|insufficient[_ -]?quota|billing|credit/.test(text))
+		return "quota_exhausted";
 	if (/auth|unauthori[sz]ed|401|403|invalid[_ -]?api[_ -]?key|token expired/.test(text)) return "auth_error";
 	if (/overload|529|capacity/.test(text)) return "overloaded";
 	if (/unavailable|503|502|504|service unavailable|bad gateway/.test(text)) return "unavailable";
@@ -563,6 +569,15 @@ export class AccountsCoreBridge {
 
 	hasEnabledBackend(backend: IpcAgentBackendId): boolean {
 		return this.#accounts.some(account => account.enabled && ipcBackendsEqual(account.backend, backend));
+	}
+
+	async quotaDecision(
+		core: CoreAccountsClient,
+		accountId: string,
+		provider?: string | null,
+		error?: Record<string, unknown>,
+	): Promise<UsageRotationDecision> {
+		return (await core.call<UsageRotationDecision>("usage.rotation", { accountId, provider, error })).result;
 	}
 
 	getAccount(id: string): RegisteredAccount | undefined {

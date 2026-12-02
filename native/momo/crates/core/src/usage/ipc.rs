@@ -160,6 +160,7 @@ fn rpc_record_failure(call: Call) -> Answer {
 
 /// Registers main's feeders (`usage.ingestStock`, `usage.recordFailure`).
 pub fn register(registry: &mut Registry) {
+    registry.add("usage.rotation", super::rotation::rpc);
     registry.add("usage.ingestStock", rpc_ingest_stock);
     registry.add("usage.recordFailure", rpc_record_failure);
 }

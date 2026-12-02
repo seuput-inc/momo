@@ -469,6 +469,8 @@ fn codex_reading_keeps_the_last_known_plan() {
 
 fn sortable(key: &str, provider: &str, peak: Option<f64>, state: UsageState) -> UsageEntry {
     UsageEntry {
+        cooldown_until_ms: None,
+        next_account_id: None,
         key: key.into(),
         account_id: key.into(),
         account_label: key.into(),
@@ -859,4 +861,132 @@ fn wire_shape_is_camel_case_with_tagged_state() {
     );
     assert_eq!(entry["accountLabel"], "Claude");
     assert!(entry.get("peak").is_none());
+}
+
+#[test]
+fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
+    use super::rotation::{Request, decide};
+    let (_dir, book) = fresh_book();
+    let accounts = [
+        account("a", CODEX, "A"),
+        account("b", CODEX, "B"),
+        account("foreign", CLAUDE, "C"),
+    ];
+    let record = |id, percent, reset| {
+        let reading = codex_reading(
+            &json!({"primary":{"usedPercent":percent,"windowDurationMins":300,"resetsAt":reset}}),
+            NOW,
+        )
+        .unwrap();
+        book.record_reading(id, reading, NOW);
+    };
+    let pick = |error, enabled| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                provider: None,
+                error,
+            },
+            enabled,
+            NOW,
+        )
+    };
+    record("a", 100, NOW + HOUR);
+    record("foreign", 0, NOW + HOUR);
+    assert_eq!(pick(None, true)["action"], "stop"); // another provider and unmeasured account are ineligible
+    record("b", 25, NOW + DAY);
+    assert_eq!(pick(None, false)["action"], "stay");
+    assert_eq!(pick(None, true)["accountId"], "b");
+    record("a", 10, NOW + HOUR);
+    for message in [
+        "429 retry-after-ms=5000",
+        "All available accounts have exhausted a shared session limit",
+    ] {
+        assert_eq!(
+            pick(Some(json!({"code":"429","message":message})), true)["action"],
+            "stay"
+        );
+        assert_eq!(pick(None, true)["action"], "stay");
+    }
+    let error = json!({"code":"usageLimitExceeded","resets_at":(NOW+HOUR)/1000});
+    assert_eq!(pick(Some(error), true)["accountId"], "b");
+    assert_eq!(pick(None, true)["accountId"], "b");
+    record("b", 100, NOW + DAY);
+    assert_eq!(
+        pick(None, true),
+        json!({"action":"stop","resetAtMs":NOW+HOUR})
+    );
+    assert_eq!(
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                ..Default::default()
+            },
+            true,
+            NOW + HOUR
+        )["action"],
+        "stay"
+    );
+}
+
+#[test]
+fn registered_rotation_reads_the_saved_policy_and_the_provider_scoped_book() {
+    use super::rotation::{Request, registered};
+    let profile = tempfile::tempdir().unwrap();
+    let bins = tempfile::tempdir().unwrap();
+    let program = bins
+        .path()
+        .join(if cfg!(windows) { "omp.exe" } else { "omp" });
+    std::fs::write(&program, b"").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut env = crate::agent::backends::detect::DiscoveryEnv::from_host();
+    env.path_dirs = vec![bins.path().into()];
+    env.extra_dirs.clear();
+    env.managed_dirs.clear();
+    let reg = AccountRegistry::new(profile.path()).with_discovery_env(env);
+    let add = |label: &str| {
+        reg.add_omp(AddOmpRequest {
+            label: label.into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap()
+        .id
+    };
+    let a = add("First");
+    let b = add("Second");
+    let now = crate::clock::now_ms();
+    let book = book_for_dir(profile.path());
+    for (id, percent) in [(&a, 1.0), (&b, 0.4)] {
+        let report = json!({"provider":"anthropic","fetchedAt":now,"limits":[{"id":"5h","windowId":"5h","usedFraction":percent,"resetsAt":now+HOUR}]});
+        assert!(ingest_stock(
+            &reg,
+            &book,
+            &json!({"accountId":id,"reports":[report]})
+        ));
+    }
+    let mut req = Request {
+        account_id: a,
+        provider: Some("anthropic".into()),
+        error: None,
+    };
+    assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
+    assert!(
+        reg.orchestration_update(crate::accounts::OrchestrationConfig {
+            rotate_on_usage_limit: true,
+            ..Default::default()
+        })
+        .ok
+    );
+    assert_eq!(registered(&reg, &req).unwrap()["accountId"], b);
+    req.provider = Some("other".into());
+    assert_eq!(registered(&reg, &req).unwrap()["action"], "stay");
 }

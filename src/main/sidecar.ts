@@ -38,6 +38,7 @@ import { CoreError, core } from "./core/process";
 import { desktopExitReceipt } from "./desktop-slot-exit";
 import { EventBatcher } from "./event-batcher";
 import { withoutFrameBookkeeping } from "./frame-bookkeeping";
+import { mainT } from "./i18n";
 import { localHandlerFor, runLocalCommand } from "./local";
 import { type BridgeClient, type LocalCommandContext, LocalCommandError, type OmpRuntime } from "./local/types";
 import { nativeBinPath } from "./native-bin";
@@ -1847,6 +1848,7 @@ export class SidecarManager extends EventEmitter {
 				// Rust lane commits a backend/account switch (e.g. remote native `set_model`) so
 				// disabling or removing the new account invalidates this tab immediately!
 				const info = data as LaneEvent & {
+					quotaSwitchLabel?: string;
 					speed?: SpeedMode;
 					backend?: IpcAgentBackendId;
 					accountId?: string | null;
@@ -1867,6 +1869,18 @@ export class SidecarManager extends EventEmitter {
 				if (info.subProvider !== undefined) {
 					this.#subProvider = info.subProvider;
 					this.#options = { ...this.#options, subProvider: info.subProvider };
+				}
+				if (info.quotaSwitchLabel) {
+					this.#accountEnv = undefined;
+					this.#options = { ...this.#options, accountEnv: undefined };
+					this.emit("events", [
+						{
+							type: "notice",
+							level: "info",
+							source: "account_rotation",
+							message: mainT("accounts.quotaSwitched", undefined, { label: info.quotaSwitchLabel }),
+						},
+					]);
 				}
 				this.emit("agentBackend", data);
 				return;

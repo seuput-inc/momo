@@ -7,6 +7,16 @@ import NATIVE_LABELS from "../../native/momo/crates/tauri-shell/src/native_label
 import type { UiLanguage } from "../shared/ui-language";
 
 export const MAIN_TEXT = {
+	"accounts.quotaSwitched": {
+		en: "Usage limit reached. Switched to {label}.",
+		ko: "사용 한도에 도달해 {label} 계정으로 전환했어요.",
+	},
+	"accounts.quotaStopped": {
+		en: "No eligible account has available quota.",
+		ko: "사용 가능한 잔여 한도가 확인된 계정이 없어요.",
+	},
+	"accounts.quotaReset": { en: "Next reset: {time}", ko: "다음 초기화: {time}" },
+
 	"dialog.openProject": { en: "Open project", ko: "프로젝트 열기" },
 	"web.unknownDevice.title": { en: "An unknown device tried to connect", ko: "알 수 없는 기기가 접속을 시도했어요" },
 	"web.unknownDevice.body": {

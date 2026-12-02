@@ -6,6 +6,11 @@ import { memoryEn } from "./memory";
 import { trackersEn } from "./trackers";
 import { usageViewEn } from "./usage-view";
 export const en: Record<string, string> = {
+	"accounts.rotation.onLimit": "Switch to the account with the most available quota when a limit is reached",
+	"accounts.rotation.active": "Active in this tab",
+	"accounts.rotation.next": "Next account: {label}",
+	"accounts.rotation.cooldown": "Limited until {time}",
+	"accounts.usage.limitReached": "{window} limit reached",
 	"chat.history.loading": "Loading earlier messages…",
 	"chat.history.updating": "Updating…",
 	"chat.history.failed": "Couldn't load earlier messages.",
@@ -5172,7 +5177,7 @@ export const en: Record<string, string> = {
 	"providers.creditSpend.topUpOpen": "Open {provider}'s usage and billing settings",
 
 	// Settings › Models & providers: account rotation (providers/RotationModeControl.tsx)
-	"providers.rotation.label": "Account rotation",
+	"providers.rotation.label": "Sign-in rotation within OMP",
 	"providers.rotation.quota": "Quota-based",
 	"providers.rotation.even": "Even",
 	"providers.rotation.quotaDesc":

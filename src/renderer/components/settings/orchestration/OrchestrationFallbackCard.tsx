@@ -209,22 +209,24 @@ export function OrchestrationFallbackCard({
 						{t("orchestration.fallback.triggersTitle")}
 					</span>
 					<div className="flex flex-wrap gap-1.5">
-						{FALLBACK_TRIGGERS.map(trigger => {
-							const active = fallback.triggers.includes(trigger);
-							return (
-								<Button
-									aria-pressed={active}
-									data-fallback-trigger={trigger}
-									disabled={saving || !fallback.enabled}
-									key={trigger}
-									onClick={() => void onToggleTrigger(trigger)}
-									size="sm"
-									variant={active ? "primary" : "secondary"}
-								>
-									{t(TRIGGER_LABEL_KEYS[trigger])}
-								</Button>
-							);
-						})}
+						{FALLBACK_TRIGGERS.filter(trigger => trigger !== "quota_exhausted" && trigger !== "rate_limit").map(
+							trigger => {
+								const active = fallback.triggers.includes(trigger);
+								return (
+									<Button
+										aria-pressed={active}
+										data-fallback-trigger={trigger}
+										disabled={saving || !fallback.enabled}
+										key={trigger}
+										onClick={() => void onToggleTrigger(trigger)}
+										size="sm"
+										variant={active ? "primary" : "secondary"}
+									>
+										{t(TRIGGER_LABEL_KEYS[trigger])}
+									</Button>
+								);
+							},
+						)}
 					</div>
 				</div>
 

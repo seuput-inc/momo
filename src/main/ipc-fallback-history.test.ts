@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { transformSync } from "esbuild";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ipcBackendsEqual } from "../shared/account-channels";
 import { classifyFallbackTrigger } from "./accounts-bridge";
 import * as selection from "./tab-account-selection";
@@ -23,7 +23,26 @@ function loadFallbackHandler(inputs: Record<string, unknown>): void {
 }
 
 describe("auto-fallback history read", () => {
-	it("R14-10: a tab a 429 left in error is read (and the switch refused) before any other-account apply", async () => {
+	it.each([
+		{ code: "unavailable", message: "503 unavailable", historyOk: false, decision: "stay", snapshots: 1, swaps: 0 },
+		{ code: "429", message: "retry-after-ms=10000", historyOk: true, decision: "stay", snapshots: 0, swaps: 0 },
+		{
+			code: "usage_limit_reached",
+			message: "Account usage limit reached",
+			historyOk: true,
+			decision: "switch",
+			snapshots: 1,
+			swaps: 1,
+		},
+		{
+			code: "usage_limit_reached",
+			message: "Account usage limit reached",
+			historyOk: true,
+			decision: "stop",
+			snapshots: 0,
+			swaps: 0,
+		},
+	])("settles $code with decision $decision", async scenario => {
 		let snapshots = 0;
 		const replacements: unknown[] = [];
 		const sidecar = Object.assign(new EventEmitter(), {
@@ -34,6 +53,8 @@ describe("auto-fallback history read", () => {
 			sessionPath: "A.jsonl",
 			snapshotHistoryForSwitch: async () => {
 				snapshots++;
+				if (scenario.historyOk)
+					return { ok: true as const, history: [{ role: "user", content: "prior question" }] };
 				return { ok: false as const, error: "Cannot read existing conversation" };
 			},
 			applyAccountSelection: (selectionArg: unknown) => {
@@ -47,12 +68,20 @@ describe("auto-fallback history read", () => {
 			onAcquire: null,
 		};
 		const attach = { attachSidecar() {} };
+		const quotaNotice = vi.fn();
+		const target = { accountId: "acc_b", backend: sidecar.backend, modelId: "test", modelSpec: "test", env: {} };
 		loadFallbackHandler({
+			core: () => ({}),
+			mainT: (_key: string, _lang: unknown, args: { label: string }) => args.label,
+			quotaNotice,
+			stopAtLimit: () => "next reset",
 			sidecarPool,
 			autopilot: attach,
 			desktopSlot: attach,
 			deps: {
 				accountsBridge: {
+					quotaDecision: async () => ({ action: scenario.decision, accountId: "acc_b", label: "Next" }),
+					resolveAccountSelection: () => target,
 					selectNextFallback: () => ({
 						accountId: "acc_b",
 						backend: { kind: "direct_api", provider: "anthropic" },
@@ -77,12 +106,23 @@ describe("auto-fallback history read", () => {
 			() => new Promise<void>(resolve => (release = resolve)),
 		);
 		await new Promise(resolve => setTimeout(resolve, 1));
-		sidecar.emit("promptResult", { error: "429", sessionSettled: true, id: "prompt1" });
+		const frame = { error: { code: scenario.code, message: scenario.message }, sessionSettled: true, id: "prompt1" };
+		sidecar.emit("promptResult", frame);
+		sidecar.emit("promptResult", frame);
 		sidecar.status = "error";
 		release();
 		await blocker;
 		await selection.runTabSelectionSerialized("tab-r14-fallback", () => {});
-		expect(snapshots).toBe(1);
-		expect(replacements).toHaveLength(0);
+		expect(snapshots).toBe(scenario.snapshots);
+		expect(replacements).toHaveLength(scenario.swaps);
+		if (scenario.swaps) {
+			expect(replacements[0]).toMatchObject({
+				accountId: "acc_b",
+				preserveSession: false,
+				initialHistory: [{ role: "user", content: "prior question" }],
+			});
+			expect(quotaNotice).toHaveBeenCalledExactlyOnceWith(sidecar, "Next");
+		}
+		if (scenario.decision === "stop") expect(quotaNotice).toHaveBeenCalledExactlyOnceWith(sidecar, "next reset");
 	});
 });

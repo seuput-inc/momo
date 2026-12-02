@@ -374,6 +374,9 @@ fn codex_window(value: &Value) -> Option<UsageWindow> {
 /// `{rateLimits: {primary, secondary, planType}}`, each window `{usedPercent, windowDurationMins, resetsAt}`).
 pub fn codex_reading(value: &Value, now_ms: u64) -> Option<Reading> {
     let snapshot = value.get("rateLimits").unwrap_or(value).as_object()?;
+    if text(snapshot, &["limitId", "limit_id"]).is_some_and(|id| id != "codex") {
+        return None;
+    }
     let mut windows: Vec<UsageWindow> = ["primary", "secondary"]
         .iter()
         .filter_map(|key| snapshot.get(*key))

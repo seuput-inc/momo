@@ -189,6 +189,22 @@ impl CodexStreamParser {
                     Some("failed" | "error") => TurnFinishReason::Error,
                     _ => TurnFinishReason::Unknown,
                 };
+                if reason == TurnFinishReason::Error
+                    && let Some(error) = turn
+                        .and_then(|map| map.get("error"))
+                        .and_then(Value::as_object)
+                {
+                    events.push(AgentEvent::Error {
+                        code: non_empty_str(error, "codexErrorInfo")
+                            .or_else(|| non_empty_str(error, "code"))
+                            .unwrap_or("codex_error")
+                            .into(),
+                        message: non_empty_str(error, "message")
+                            .unwrap_or("Codex turn failed")
+                            .into(),
+                        retryable: false,
+                    });
+                }
                 let turn_id = turn
                     .and_then(|map| non_empty_str(map, "id"))
                     .map(str::to_owned)
@@ -282,7 +298,12 @@ impl CodexStreamParser {
             }
             "error" => {
                 let code = params_obj
-                    .and_then(|map| non_empty_str(map, "code"))
+                    .and_then(|map| {
+                        map.get("error")
+                            .and_then(Value::as_object)
+                            .and_then(|err| non_empty_str(err, "codexErrorInfo"))
+                            .or_else(|| non_empty_str(map, "code"))
+                    })
                     .unwrap_or("codex_error")
                     .to_owned();
                 let message = params_obj

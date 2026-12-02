@@ -111,6 +111,9 @@ export function OrchestrationSection({ sub }: { sub?: string }) {
 								id="settings-orchestration-fallback"
 								title={t("orchestration.fallback.title")}
 							>
+								<Button variant="ghost" size="sm" onClick={() => useUiStore.getState().openAccounts()}>
+									{t("accounts.rotation.onLimit")}
+								</Button>
 								<OrchestrationFallbackCard
 									accounts={accounts}
 									fallback={config.fallback}
