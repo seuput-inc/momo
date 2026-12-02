@@ -166,6 +166,16 @@ describe("main and any other ref", () => {
 	});
 });
 
+it("hands Vitest the checkout only after verifying both freshly built and cached binaries", () => {
+	const action = parse(fs.readFileSync(path.join(WORKFLOWS, "../actions/install/action.yml"), "utf8"));
+	const steps = (action.runs.steps as Step[]).filter(step => step.run?.includes("MOMO_TEST_NATIVE_CHECKOUT"));
+	expect(steps).toHaveLength(1);
+	expect(steps[0].if).toBe("(inputs.native || inputs.electron) == 'true'");
+	expect(steps[0].run).toMatch(
+		/set -euo pipefail\s+bun scripts\/build-native\.ts --check\s+echo "MOMO_TEST_NATIVE_CHECKOUT=\$GITHUB_WORKSPACE" >> "\$GITHUB_ENV"/,
+	);
+});
+
 describe("the macOS checks of a push to main", () => {
 	const mac = workflows.get("mac-checks.yml") as Workflow;
 	const main = workflows.get("mac-main.yml") as Workflow & { on: { push: { branches: string[] } } };

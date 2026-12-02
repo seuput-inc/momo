@@ -175,7 +175,10 @@ runs:
         path: resources/momo-bin
         key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
-    - name: Check the cached native binaries
-      if: (inputs.native || inputs.electron) == 'true' && steps.native-cache.outputs.cache-hit == 'true'
+    - name: Verify the staged native binaries for this checkout
+      if: (inputs.native || inputs.electron) == 'true'
       shell: bash
-      run: bun scripts/build-native.ts --check
+      run: |
+        set -euo pipefail
+        bun scripts/build-native.ts --check
+        echo "MOMO_TEST_NATIVE_CHECKOUT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
