@@ -590,6 +590,64 @@ describe("localSidecarFactory", () => {
 		expect(created.at(-1)?.accountId).toBe("acc_saved");
 	});
 
+	it("a bot's chat waits at 0 accounts and, with no OMP account, fails closed unless it names its backend", () => {
+		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
+		let hasAccounts = false;
+		const create = localSidecarFactory({
+			bridgeDir: "/bridge",
+			builtinDir: "/builtin",
+			proxyEnv: async () => ({}),
+			bridgeHealth: new BridgeHealth(() => {}),
+			sessionKinds: new SessionKindStore(path.join(os.tmpdir(), "omp-gui-factory-bot-no-omp.json")),
+			replyLanguagePref: () => undefined,
+			userProfilePref: () => undefined,
+			nextPromptPrefs: () => ({ suggestions: true, inline: true }),
+			autoTitlePrefs: () => ({ enabled: true, evolve: true, suppressed: false }),
+			judgeAssistPref: () => true,
+			delegationPref: () => undefined,
+			accountRotationPref: () => undefined,
+			accountRotationLedger: "/ledger.json",
+			launchFlags: () => [],
+			hasRegisteredAccounts: () => hasAccounts,
+			defaultCoordinatorSelection: () => ({
+				accountId: "acc_claude",
+				backend: { kind: "provider_cli" as const, provider: "claude_code" as const },
+				modelSpec: "claude-sonnet-4-6",
+				subProvider: null,
+				env: {},
+			}),
+			// Only a Direct API account is enabled: no OMP account.
+			defaultSelectionFor: backend =>
+				backend.kind === "direct_api"
+					? { accountId: "acc_direct", backend, modelSpec: "claude-sonnet-4-6", subProvider: null, env: {} }
+					: undefined,
+		});
+		const launch = { botChatId: "bot", botChatPort: 8, botChatSessionPath: "/s/home" };
+		const bot = (named?: typeof direct) => {
+			create("/w/bot", "agent", true, undefined, false, launch, undefined, undefined, undefined, named);
+			return created.at(-1);
+		};
+		// 0 enabled accounts (the Account-First gate): the chat waits for one, keeping the backend it names.
+		for (const named of [undefined, direct]) {
+			const chat = bot(named);
+			expect(chat?.deferUntilAccount).toBe(true);
+			expect(chat?.accountId).toBeUndefined();
+			expect(chat?.model).toBeUndefined();
+			expect(chat?.backend).toEqual(named);
+		}
+		hasAccounts = true;
+		// No OMP account: an OMP bot chat gets none (the core says needs_account) and never borrows the Coordinator's.
+		const omp = bot();
+		expect(omp?.deferUntilAccount).toBeUndefined();
+		expect(omp?.accountId).toBeUndefined();
+		expect(omp?.model).toBeUndefined();
+		expect(omp?.backend).toBeUndefined();
+		// A bot chat that names its backend binds that backend's account.
+		const named = bot(direct);
+		expect(named?.accountId).toBe("acc_direct");
+		expect(named?.backend).toEqual(direct);
+	});
+
 	it("R16 B4: a saved non-OMP tab from before accounts (backend and resume handle, no account) binds an account of its backend", () => {
 		const direct = { kind: "direct_api" as const, provider: "anthropic" as const };
 		const asked: unknown[] = [];
