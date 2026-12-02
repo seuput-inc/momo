@@ -273,7 +273,7 @@ test("a paired phone's Preview page is driven by the agent through stock's relay
 		await proxy?.close().catch(() => {});
 		if (app) await exitApp(app.app);
 		await fixture.close();
-		await fs.rm(parent, { recursive: true, force: true });
+		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	}
 });
 
@@ -320,7 +320,7 @@ test("a paired device's own Preview page is driven by the agent of the host's ta
 		if (computers) await exitApp(computers.client.app);
 		if (computers) await exitApp(computers.host.app);
 		await fixture.close();
-		await fs.rm(parent, { recursive: true, force: true });
+		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	}
 });
 
@@ -356,6 +356,6 @@ test("a paired phone viewing a tab of a paired host is driven through the same t
 		if (computers) await exitApp(computers.client.app);
 		if (computers) await exitApp(computers.host.app);
 		await fixture.close();
-		await fs.rm(parent, { recursive: true, force: true });
+		await fs.rm(parent, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	}
 });
