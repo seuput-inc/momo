@@ -7780,7 +7780,6 @@ export const en: Record<string, string> = {
 	"settings.search.everywhere": "Search all settings for “{query}”",
 	"settings.search.shortcuts": "Search shortcuts",
 	"settings.gui.language": "Language",
-	"settings.gui.languageSystem": "System ({language})",
 	"settings.gui.outputStyle": "Reply style",
 	"settings.gui.outputStyle.default": "Default",
 	"settings.gui.outputStyle.concise": "Concise",

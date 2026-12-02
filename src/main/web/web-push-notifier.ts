@@ -14,7 +14,7 @@
  */
 import type { IpcTabRunOutcome } from "../../shared/ipc-types";
 import { notificationSummary } from "../../shared/notification-summary";
-import type { FullUiLanguage } from "../../shared/ui-language";
+import type { UiLanguage } from "../../shared/ui-language";
 import type { WebPushPayload, WebPushSettings } from "../../shared/web-push";
 import { MAIN_TEXT } from "../i18n-text";
 import { type NoticeKind, NotificationBatcher, type ShownInfo, type ShownNotice } from "../notification-batch";
@@ -50,7 +50,7 @@ export interface WebPushNotifierDeps {
 	visible: (deviceId: string) => boolean;
 	/** A live tab's facts (`SidecarPool.tabFacts`); null once the tab is gone. */
 	tabFacts: (tabId: string) => TabFacts | null;
-	language: () => FullUiLanguage;
+	language: () => UiLanguage;
 	setTimer: (fn: () => void, ms: number) => unknown;
 	clearTimer: (handle: unknown) => void;
 	/** False while the person is at a desktop (presence.ts): nothing is pushed then. Absent or undefined: pushed. */
@@ -67,7 +67,7 @@ interface OpenAsk {
 	fedTo: Set<string>;
 }
 
-function text(key: keyof typeof MAIN_TEXT, language: FullUiLanguage, params?: Record<string, string>): string {
+function text(key: keyof typeof MAIN_TEXT, language: UiLanguage, params?: Record<string, string>): string {
 	return MAIN_TEXT[key][language].replace(/\{(\w+)\}/g, (match, name: string) => params?.[name] ?? match);
 }
 

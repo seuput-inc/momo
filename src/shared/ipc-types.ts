@@ -115,7 +115,7 @@ import type { SshToolsApi } from "./ssh-tools";
 import type { StartupMark } from "./startup-timing";
 import type { TerminalApi } from "./terminal-types";
 import type { TrackersApi } from "./trackers";
-import type { FullUiLanguage } from "./ui-language";
+import type { UiLanguage } from "./ui-language";
 
 // ============================================================================
 // IPC Channels (main → renderer events)
@@ -1125,8 +1125,7 @@ export type IpcModelSetupRunResult =
 export interface TrayState {
 	/** What the focused session needs from the person (the renderer's `sessionAttention` kinds), else its run state. */
 	status: "idle" | "streaming" | "question" | "approval" | "childWaiting" | "error";
-	/** The tray's words are English and Korean (`tauri-shell/src/labels.rs`). */
-	language: FullUiLanguage;
+	language: UiLanguage;
 	projectName: string;
 }
 

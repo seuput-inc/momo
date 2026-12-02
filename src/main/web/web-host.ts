@@ -15,7 +15,7 @@ import {
 	type WebDeviceInfo,
 	webDeviceTier,
 } from "../../shared/mobile-web";
-import type { FullUiLanguage } from "../../shared/ui-language";
+import type { UiLanguage } from "../../shared/ui-language";
 import { WEB_PERMISSIONS, type WebFeatures } from "../../shared/web-protocol";
 import { CorePort } from "../core/ports";
 import { core } from "../core/process";
@@ -88,7 +88,7 @@ export interface WebHostDeps {
 	/** Where a refused or failed push is noted. */
 	log?: ((message: string) => void) | undefined;
 	/** The host's UI language: pushes read in it. */
-	language: () => FullUiLanguage;
+	language: () => UiLanguage;
 	/** The schedule service that answers `POST /hooks/<id>` (routine webhooks); read per call, it is made after the host. */
 	hooks?: WebServerDeps["hooks"] | undefined;
 	/** False while the person is at a desktop (presence.ts): phones are not pushed then. */

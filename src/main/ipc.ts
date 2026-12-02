@@ -160,7 +160,7 @@ import type { Schedule, SchedulesRequest } from "../shared/schedules";
 import { hostedSummaries, type SummariesChanged } from "../shared/session-summary";
 import { SIDEBAR_PREFS_KEY } from "../shared/sidebar-prefs";
 import { SCRATCH_TERMINAL_TAB } from "../shared/terminal-types";
-import { isUiLanguagePreference } from "../shared/ui-language";
+import { isUiLanguage } from "../shared/ui-language";
 import { type AccountsCoreBridge, classifyFallbackTrigger } from "./accounts-bridge";
 import {
 	findChromiumBrowsers,
@@ -194,7 +194,7 @@ import { DesktopSlotHost } from "./desktop-slot-host";
 import { worktreeProvenance } from "./disk/cleanup-runner";
 import { savedWorktreesForSpawn } from "./disk/saved-worktrees";
 import { openInExternalEditor } from "./editor";
-import { getMainLanguage, mainLanguageOf, mainT } from "./i18n";
+import { getMainLanguage, mainT } from "./i18n";
 import type { MainTextKey } from "./i18n-text";
 import { ghRunner, resolveBin } from "./local/git/exec";
 import { setSetupApproval, WORKTREE_PREPARE_BUDGET_MS } from "./local/git/worktree-seed";
@@ -3271,8 +3271,8 @@ export function registerIpcHandlers(deps: IpcDeps): void {
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncJudgeAssist();
 			remoteDevices.hostJudgeAssistChanged();
 		}
-		if (payload.key === "language" && isUiLanguagePreference(payload.value)) {
-			publishLanguage(mainLanguageOf(payload.value));
+		if (payload.key === "language" && isUiLanguage(payload.value)) {
+			publishLanguage(payload.value);
 		}
 		if (payload.key === AGENT_CONTROL_PREF)
 			for (const sidecar of sidecarPool.allSidecars()) if (!sidecar.device) sidecar.syncHostTools();

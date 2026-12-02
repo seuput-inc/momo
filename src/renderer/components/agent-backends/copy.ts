@@ -13,7 +13,6 @@ import type {
 	HealthStatus,
 	InstallStatus,
 } from "../../../shared/agent-backends";
-import { type FullUiLanguage, fullUiLanguage } from "../../../shared/ui-language";
 import type { Lang } from "../../lib/i18n";
 
 export interface AgentBackendsCopy {
@@ -248,11 +247,11 @@ const KO: AgentBackendsCopy = {
 	},
 };
 
-export const AGENT_BACKENDS_COPY: Record<FullUiLanguage, AgentBackendsCopy> = {
+export const AGENT_BACKENDS_COPY: Record<Lang, AgentBackendsCopy> = {
 	en: EN,
 	ko: KO,
 };
 
 export function getAgentBackendsCopy(lang: Lang): AgentBackendsCopy {
-	return AGENT_BACKENDS_COPY[fullUiLanguage(lang)];
+	return AGENT_BACKENDS_COPY[lang] ?? EN;
 }

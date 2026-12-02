@@ -1,4 +1,4 @@
-import type { FullUiLanguage, UiLanguage } from "./ui-language";
+import type { UiLanguage } from "./ui-language";
 
 /** What's new shows the opening paragraph, or the first item if the release opens with a list. */
 export function changelogSummary(notes: string): string {
@@ -22,7 +22,7 @@ export function releaseSentence(notes: string, lang: UiLanguage): string {
 }
 
 /** release.yml publishes the Korean and English sections separated by a rule, then appends the omp requirement. */
-export function publishedReleaseSummary(notes: string): Record<FullUiLanguage, string> {
+export function publishedReleaseSummary(notes: string): Record<UiLanguage, string> {
 	const [ko = "", en = ""] = notes.replace(/^---\s*\nRequires omp \*\*[^\n]+$/m, "").split(/^---[ \t]*\r?$/m, 2);
 	return { ko: releaseSentence(ko, "ko"), en: releaseSentence(en, "en") };
 }

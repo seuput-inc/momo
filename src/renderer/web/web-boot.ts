@@ -417,8 +417,7 @@ async function boot(): Promise<void> {
 	// A pinch never zooms the app, the pairing screen included (iOS ignores the viewport meta for it).
 	blockPageZoom();
 	// The current language's strings download beside the app (main.tsx waits for them before its first render).
-	// A failed load is the build gone stale (chunk-load.ts); the language loads again where it is used.
-	loadLocale(getCurrentLanguage()).catch(() => {});
+	void loadLocale(getCurrentLanguage());
 	if (location.pathname === "/pair") {
 		const { renderPairScreen } = await import("./pair-boot");
 		renderPairScreen();

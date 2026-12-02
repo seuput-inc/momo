@@ -7751,7 +7751,6 @@ export const ko: Record<string, string> = {
 	"settings.search.everywhere": "모든 설정에서 “{query}” 찾기",
 	"settings.search.shortcuts": "단축키 검색",
 	"settings.gui.language": "언어",
-	"settings.gui.languageSystem": "시스템 설정 ({language})",
 	"settings.gui.outputStyle": "답변 스타일",
 	"settings.gui.outputStyle.default": "기본",
 	"settings.gui.outputStyle.concise": "간결",

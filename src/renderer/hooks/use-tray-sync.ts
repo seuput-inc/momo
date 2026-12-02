@@ -7,7 +7,6 @@
 
 import { useEffect } from "react";
 import type { TrayState } from "../../shared/ipc-types";
-import { fullUiLanguage } from "../../shared/ui-language";
 import type { Attention } from "../lib/attention";
 import { basename } from "../lib/format";
 import { useLang } from "../lib/i18n";
@@ -37,7 +36,7 @@ export function useTraySync(): void {
 	useEffect(() => {
 		window.omp.tray.pushState({
 			status: trayStatusOf({ failed, running }, attention),
-			language: fullUiLanguage(lang),
+			language: lang,
 			projectName: cwd ? basename(cwd) || cwd : "Momo",
 		});
 	}, [lang, cwd, failed, running, attention]);

@@ -1,7 +1,6 @@
 /**
- * Locale parity guard. The GUI's full dictionaries, en and ko, are flat key→string maps;
- * drift between them silently renders raw keys in the UI (the regional ones read English
- * for a key they lack: regional-locales.test.ts). For ko, asserts:
+ * Locale parity guard. The GUI ships en/ko locales as flat key→string maps;
+ * drift between them silently renders raw keys in the UI. For ko, asserts:
  *
  * 1. It exposes exactly en's key set (both directions).
  * 2. No empty values.

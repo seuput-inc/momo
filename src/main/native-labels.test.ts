@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import NATIVE_LABELS from "../../native/momo/crates/tauri-shell/src/native_labels.json";
 import { en } from "../renderer/locales/en";
 import { ko } from "../renderer/locales/ko";
-import { FULL_UI_LANGUAGES } from "../shared/ui-language";
+import { UI_LANGUAGES } from "../shared/ui-language";
 import { MAIN_TEXT } from "./i18n-text";
 
 const RENDERER = { en, ko };
@@ -85,7 +85,7 @@ describe("one name per place", () => {
 		["menu.debugConsole", "debug.title"],
 		["menu.reportIssue", "help.feedback"],
 	];
-	for (const language of FULL_UI_LANGUAGES) {
+	for (const language of UI_LANGUAGES) {
 		it(`names each menu item like the page it opens (${language})`, () => {
 			for (const [key, rendererKey] of menuPairs) {
 				const native = NATIVE[key]?.[language] ?? "";

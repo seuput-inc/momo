@@ -30,7 +30,6 @@ import type {
 import { KEYCHAIN_WOULD_ASK } from "../../../shared/keychain";
 import type { OmpUpdateState } from "../../../shared/omp-update";
 import type { RpcDoctorCheck, RpcOmpUpdateResult, RpcPluginDoctorResult } from "../../../shared/rpc-types";
-import { fullUiLanguage } from "../../../shared/ui-language";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { useLang, useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
@@ -273,8 +272,8 @@ export function UpdatesSection() {
 						{status.state !== "not-available" && "version" in status && status.version !== guiVersion && (
 							<p className="mt-1 text-sc-xs break-words break-keep text-(--sc-text-muted)">
 								{t("updates.latest")} <span className="font-mono text-(--sc-text)">{status.version}</span>
-								{status.summary?.[fullUiLanguage(lang)] && (
-									<span data-version-summary="available"> · {status.summary[fullUiLanguage(lang)]}</span>
+								{status.summary?.[lang] && (
+									<span data-version-summary="available"> · {status.summary[lang]}</span>
 								)}
 							</p>
 						)}
@@ -548,7 +547,7 @@ export function HostDesktopRow({ deviceId }: { deviceId: string }) {
 	const status = state?.update;
 	const latestSummary =
 		status && "summary" in status
-			? status.summary?.[fullUiLanguage(lang)]
+			? status.summary?.[lang]
 			: status?.state === "not-available" && status.version === state?.version
 				? installedSummary
 				: undefined;
