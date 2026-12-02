@@ -717,7 +717,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 45, as mac-checks.yml's `native`: on macOS the same native-check took 30.5 min in CI run 46825549544 (clippy 6.5,
+    # test build 18, tests 3.6) and ran out at 30 in release runs 46837350073 and 46843950610 (v0.5.0).
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the failure report reads this run's jobs
