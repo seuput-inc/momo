@@ -330,6 +330,25 @@ html[data-desktop-chrome="caption"] body > .omp-dialog-overlay {
 	border-end-end-radius: 0;
 }
 
+/* The closed panel's toggle carries the bot chat's Needs you count (layout/PanelToggle.tsx, Orca's
+   RightSidebarToggle): on the button's top corner, inside its box (the desktop bar's toggle meets the window's
+   edge), ringed in the bar's colour, never taking the press. */
+.omp-panel-toggle-badge {
+	position: absolute;
+	top: 0;
+	right: 0;
+	min-width: 16px;
+	justify-content: center;
+	pointer-events: none;
+	box-shadow: 0 0 0 2px var(--sc-surface-1);
+}
+
+/* Its soft wash laid over the bar's colour, so the glyph under the corner never shows through the count. */
+.omp-panel-toggle-badge.omp-panel-toggle-badge {
+	background-color: var(--sc-surface-1);
+	background-image: linear-gradient(var(--sc-attention-soft), var(--sc-attention-soft));
+}
+
 .omp-inspector [data-view-header] {
 	border-bottom: var(--sc-hairline) solid var(--sc-divider);
 }

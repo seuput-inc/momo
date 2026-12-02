@@ -1,4 +1,4 @@
-import { Menu, MoreHorizontal, PanelLeft, PanelRight } from "lucide-react";
+import { Menu, MoreHorizontal, PanelLeft } from "lucide-react";
 import { useRef, useState } from "react";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
@@ -11,6 +11,7 @@ import { useSessionStore } from "../../stores/session";
 import { useUiStore } from "../../stores/ui";
 import { useWebLinkLost } from "../../web/link-status";
 import { Button, IconButton, MenuButton, SessionTitle, Tooltip } from "../common";
+import { PanelToggle } from "./PanelToggle";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
 import { StatusPill, useSessionStatus } from "./SessionStatus";
 import { SessionUsage } from "./SessionUsage";
@@ -118,14 +119,7 @@ export function WebSessionBar() {
 					items={sessionCommands(t, startRename)}
 					label={t("titlebar.actions")}
 				/>
-				<IconButton
-					data-tour="panel"
-					icon={<PanelRight />}
-					label={t("titlebar.sidePanel")}
-					onClick={() => ui().togglePanel()}
-					pressed={panelVisible}
-					shortcut={actionKbd("panel.toggle", keymapOverrides)}
-				/>
+				<PanelToggle pressed={panelVisible} />
 			</div>
 		</header>
 	);

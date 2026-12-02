@@ -6312,6 +6312,7 @@ export const ko: Record<string, string> = {
 	"titlebar.breadcrumb": "프로젝트와 세션",
 	"titlebar.switchProject": "프로젝트 전환",
 	"titlebar.sidePanel": "사이드 패널",
+	"titlebar.sidePanelNeedsYou": "사이드 패널 · 확인할 것 {count}개",
 	// What a session needs from the person, one word set for every surface (lib/attention.ts).
 	"attention.question": "답변 필요",
 	"attention.approval": "승인 필요",

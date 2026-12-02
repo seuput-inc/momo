@@ -46,6 +46,7 @@ import {
 	lazy,
 	type ReactNode,
 	Suspense,
+	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useRef,
@@ -163,7 +164,15 @@ export function BotItemPage({
 	const overrides = useUiStore(s => s.keymapOverrides);
 	const moves = useItemMoves();
 	const root = useRef<HTMLDivElement>(null);
-	const questionRef = useRef<HTMLDivElement>(null);
+	const questionRef = useRef<HTMLDivElement | null>(null);
+	// The card the open question draws in: watched as mounted, since it moves (and remounts) from the listed row's place
+	// to its asked event's once the item's history arrives, and an observer kept on the first one would watch a
+	// detached node that never shows (Reply ↓ stuck on beside a question in view).
+	const [questionCard, setQuestionCard] = useState<HTMLDivElement | null>(null);
+	const questionCardRef = useCallback((node: HTMLDivElement | null) => {
+		questionRef.current = node;
+		setQuestionCard(node);
+	}, []);
 	const boxRef = useRef<HTMLTextAreaElement>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const anchor = useRef<{ node: Element; offset: number } | null>(null);
@@ -185,9 +194,8 @@ export function BotItemPage({
 	const question = item.status === "needs_you" ? item.question : undefined;
 
 	// Reply ↑/↓ shows only while the question's card is off screen.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: each new question mounts its own card to watch
 	useEffect(() => {
-		const card = questionRef.current;
+		const card = questionCard;
 		if (!card || typeof IntersectionObserver === "undefined") {
 			setQuestionPlace("visible");
 			return;
@@ -199,7 +207,7 @@ export function BotItemPage({
 		});
 		observer.observe(card);
 		return () => observer.disconnect();
-	}, [question?.id]);
+	}, [questionCard]);
 
 	const jumpToQuestion = () => {
 		const card = questionRef.current;
@@ -389,7 +397,7 @@ export function BotItemPage({
 							{t("fileViewer.loadMore")}
 						</Button>
 					)}
-					<Activity bot={bot} item={item} asks={asks} hasEarlier={!!earlier} questionRef={questionRef} t={t} />
+					<Activity bot={bot} item={item} asks={asks} hasEarlier={!!earlier} questionRef={questionCardRef} t={t} />
 				</section>
 			</div>
 			<CommentBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />
@@ -513,7 +521,7 @@ function Activity({
 	item: ListedItem;
 	asks?: ReadonlyMap<number, ItemEvent>;
 	hasEarlier: boolean;
-	questionRef: React.RefObject<HTMLDivElement | null>;
+	questionRef: React.Ref<HTMLDivElement>;
 	t: T;
 }) {
 	const pending = useItemsUi(s => s.pending[itemUiKey(item)]);
@@ -747,7 +755,7 @@ function QuestionCard({
 	item: ListedItem;
 	event?: ItemEvent;
 	question: ItemQuestion;
-	questionRef: React.RefObject<HTMLDivElement | null>;
+	questionRef: React.Ref<HTMLDivElement>;
 }) {
 	const t = useT();
 	const decisions = decisionsOf(question);

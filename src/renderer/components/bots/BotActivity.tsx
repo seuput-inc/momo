@@ -54,7 +54,7 @@ import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { openInboxRow } from "../../lib/question-inbox-view";
-import { listedBotItems, useBotsStore } from "../../stores/bots";
+import { itemEpoch, listedBotItems, useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -82,7 +82,11 @@ import { type BotAutomation, botAutomations, turnedOffAfterFailures, useSchedule
 import { type LaunchStep, openBotChat, retryKickoff, useBotLaunch } from "./bot-launch";
 import { botPageKey, openBotPage } from "./bot-page";
 import { botChatHome } from "./bot-view";
-import { showBotItem } from "./items/item-place";
+import { ItemInspector } from "./items/ItemInspector";
+import { ItemStatusIcon, itemLive } from "./items/ItemStatusIcon";
+import { questionLine } from "./items/item-model";
+import { itemPlace, panelItemsOwner, parseItemPlace, showBotItem } from "./items/item-place";
+import { openItem, useItemsUi } from "./items/item-store";
 import {
 	lastTidy,
 	legacyRun,
@@ -110,13 +114,55 @@ export function BotActivity({ bot }: { bot: Bot }) {
 	);
 }
 
+/**
+ * The side panel's Home for a bot chat (Orca's right sidebar `BotActivityPanel` with `BotItemsSection` and
+ * `BotItemPane`): the bot's header, its items waiting on the owner's answer under Needs you, then its other open
+ * items and its automations. A row, an item chip in the chat, the question inbox's Open in chat and a board row open
+ * the item here in the list's place (`showBotItemInPanel`), with its question, quick replies and reply box; Back
+ * returns to the list. The rows and the item come from the core's items read, the one source every view reads.
+ */
 export function BotInspectorHome({ bot }: { bot: Bot }) {
 	const t = useT();
 	const state = useBotsStore(s => s.state);
+	const owner = panelItemsOwner(bot);
+	const opened = useItemsUi(s => s.open[owner] ?? null);
+	const epoch = useBotsStore(() => itemEpoch(bot.device ?? null));
 	const open = listedBotItems(state, bot.device, bot.id).filter(item => !item.closedAt);
+	const needs = itemsNeedingYou(open, null, Date.now());
+	const rest = open.filter(item => !needs.includes(item));
+	const order = [...needs, ...rest].map(item => itemPlace(bot.id, bot.device, item.id));
 	const selected = useMemo(() => [bot], [bot]);
 	const facts = useBotFacts(selected).get(botPageKey(bot.id, bot.device));
 	const mark = bot.paused ? "paused" : facts?.needsYou ? "needsYou" : facts?.failed ? "failed" : null;
+	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
+	if (openedId != null && openedBot === botPageKey(bot.id, bot.device))
+		return (
+			<div
+				className="flex min-h-0 min-w-0 flex-1 flex-col"
+				data-inspector-bot={bot.id}
+				data-inspector-item={openedId}
+			>
+				<ItemInspector
+					key={`${epoch}:${opened}`}
+					bot={bot}
+					id={openedId}
+					order={order}
+					onBack={() => openItem(owner, null)}
+					onStep={place => openItem(owner, place)}
+				/>
+			</div>
+		);
+	const row = (item: (typeof open)[number], asking: boolean) => (
+		<ListRow
+			description={asking && item.question ? questionLine(item.question.text) : undefined}
+			key={item.id}
+			leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
+			onClick={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
+			rowProps={{ [asking ? "data-inspector-needs-you" : "data-inspector-open-item"]: item.id }}
+			size="sm"
+			title={`#${item.number} ${item.title}`}
+		/>
+	);
 	return (
 		<div className="flex min-w-0 flex-col gap-3.5 overflow-auto py-3 pr-2 pl-3.5" data-inspector-bot={bot.id}>
 			<header className="flex items-center gap-1.5 px-2 py-1">
@@ -137,17 +183,27 @@ export function BotInspectorHome({ bot }: { bot: Bot }) {
 				/>
 				<BotActionsMenu bot={bot} />
 			</header>
-			{open.length ? (
-				<ul aria-label={t("bots.pane.items")}>
-					{open.map(item => (
-						<li key={item.id}>
-							<Button onClick={() => showBotItem(bot, item.id)} size="sm" variant="ghost">
-								{item.title}
-							</Button>
-						</li>
-					))}
-				</ul>
-			) : (
+			{needs.length > 0 && (
+				<section aria-label={t("bots.needs.title")} className="flex flex-col gap-0.5" data-inspector-needs>
+					<SectionLabel count={needs.length}>{t("bots.needs.title")}</SectionLabel>
+					<ul className="flex flex-col">
+						{needs.map(item => (
+							<li key={item.id}>{row(item, true)}</li>
+						))}
+					</ul>
+				</section>
+			)}
+			{rest.length > 0 && (
+				<section aria-label={t("bots.pane.items")} className="flex flex-col gap-0.5" data-inspector-items>
+					{needs.length > 0 && <SectionLabel count={rest.length}>{t("bots.pane.items")}</SectionLabel>}
+					<ul className="flex flex-col">
+						{rest.map(item => (
+							<li key={item.id}>{row(item, false)}</li>
+						))}
+					</ul>
+				</section>
+			)}
+			{open.length === 0 && (
 				<EmptyState
 					className="mt-2 gap-2 px-6 py-8 [&>span]:size-5 [&>span]:bg-transparent [&>span>svg]:size-5"
 					size="sm"

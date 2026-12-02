@@ -117,8 +117,9 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 }
 
 /**
- * Jumps straight into the chat that owns this question, with its inline question card selected & visible.
- * Falls back to the bot's page only when an item/access question has no associated chat session yet.
+ * Jumps straight into the chat that owns this question: a bot item's question opens beside it in the side panel, on
+ * that item with its quick replies and reply box (`showBotItemInPanel`); a connector access request is selected in the
+ * chat's card above the composer. Falls back to the bot's page only when the question has no chat yet.
  */
 export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 	if (row.source === "ask" || row.source === "approval") {
@@ -133,32 +134,39 @@ export async function openQuestionInChat(row: QuestionRow): Promise<void> {
 			: row.bot
 				? botChatHome(row.bot)
 				: null;
+	if (!sessionPath) {
+		await openInboxRow(row);
+		return;
+	}
+	// Asked for before the chat shows, so the panel opens on the item as its chat becomes the one it follows.
+	if (row.source === "item") {
+		const { showBotItemInPanel } = await import("../components/bots/items/item-place");
+		showBotItemInPanel({ id: row.item.bot, device: row.device }, row.item.id);
+	}
+	const select = (tabId: string | null | undefined) => {
+		if (tabId && row.source === "access") selectInlineQuestion(tabId, row.key, true);
+	};
 	const existing = findSessionTab(tabs.tabs, sessionPath, row.device, pathOptions);
-	const registeredBot =
-		row.bot !== undefined && sessionPath !== null && isRegisteredBotSession(row.bot, sessionPath, pathOptions);
+	const registeredBot = row.bot !== undefined && isRegisteredBotSession(row.bot, sessionPath, pathOptions);
 	const registeredLocalBot = registeredBot && !row.device && !webRuntime();
 	if (existing && (!registeredLocalBot || isOwnedLocalBotTab(existing))) {
-		selectInlineQuestion(existing.id, row.key, true);
+		select(existing.id);
 		await focusSessionTab(existing.id);
 		return;
 	}
-	if (row.bot && sessionPath && (registeredBot || row.device !== undefined || webRuntime() !== null)) {
-		const tabId = await openBotChat(row.bot, sessionPath);
-		if (tabId) selectInlineQuestion(tabId, row.key, true);
+	if (row.bot && (registeredBot || row.device !== undefined || webRuntime() !== null)) {
+		select(await openBotChat(row.bot, sessionPath));
 		return;
 	}
-	if (sessionPath) {
-		useUiStore.getState().closeDestination();
-		const tabId = await tabs.openTab({
+	useUiStore.getState().closeDestination();
+	select(
+		await tabs.openTab({
 			sessionPath,
 			cwd: row.bot?.folder ?? "",
 			kind: "agent",
 			device: row.device,
-		});
-		if (tabId) selectInlineQuestion(tabId, row.key, true);
-		return;
-	}
-	await openInboxRow(row);
+		}),
+	);
 }
 
 export async function openInboxRow(row: QuestionRow): Promise<void> {

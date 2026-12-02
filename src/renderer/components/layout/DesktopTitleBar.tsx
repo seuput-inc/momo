@@ -7,7 +7,6 @@ import {
 	Minus,
 	MoreHorizontal,
 	PanelLeft,
-	PanelRight,
 	Square,
 	X,
 } from "lucide-react";
@@ -21,6 +20,7 @@ import { toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BrandMark, IconButton } from "../common";
 import "./desktop-title-bar.css";
+import { PanelToggle } from "./PanelToggle";
 
 export function DesktopTitleBar({
 	layout,
@@ -121,18 +121,7 @@ export function DesktopTitleBar({
 						tooltipSide="bottom"
 					/>
 				)}
-				{session && !panel && (
-					<IconButton
-						className="no-drag"
-						data-tour="panel"
-						icon={<PanelRight />}
-						label={t("titlebar.sidePanel")}
-						onClick={() => ui().togglePanel()}
-						shortcut={actionKbd("panel.toggle", keys)}
-						size="sm"
-						tooltipSide="bottom"
-					/>
-				)}
+				{session && !panel && <PanelToggle size="sm" tooltipSide="bottom" />}
 			</div>
 			{layout.captionWidth > 0 && (
 				<div className="no-drag" data-caption-buttons="" style={{ width: layout.captionWidth }}>

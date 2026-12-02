@@ -1,39 +1,18 @@
-import {
-	ChevronDown,
-	ChevronLeft,
-	ChevronRight,
-	ChevronUp,
-	ExternalLink,
-	Inbox,
-	MessageCircleQuestion,
-	ShieldQuestion,
-} from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+/** The connector access requests of one chat, above its composer (`SessionQuestionsCard`): one card, paged. */
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Inbox, ShieldQuestion } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ITEM_TEXT_MAX } from "../../../shared/bots";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
 import { selectInlineQuestion, useInlineQuestionsUi } from "../../stores/inline-questions";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
-import { ItemAnswerEditor } from "../bots/items/ItemAnswerEditor";
-import { answersText, type DecisionAnswer, decisionsOf, questionLine } from "../bots/items/item-model";
-import {
-	discardComment,
-	heldAnswers,
-	holdAnswers,
-	itemUiKey,
-	retryComment,
-	sendComment,
-	useItemsUi,
-} from "../bots/items/item-store";
-import { Badge, Button, IconButton, InlineNotice, StatusDot, Tabs } from "../common";
+import { Badge, Button, IconButton, StatusDot, Tabs } from "../common";
 import { PromptCard } from "./prompt/PromptCard";
 import type { SessionInlineQuestionRow } from "./SessionQuestionsCard";
 
-type ItemRow = Extract<SessionInlineQuestionRow, { source: "item" }>;
-type AccessRow = Extract<SessionInlineQuestionRow, { source: "access" }>;
+type AccessRow = SessionInlineQuestionRow;
 
 function InlineQuestionTabs({
 	rows,
@@ -48,14 +27,12 @@ function InlineQuestionTabs({
 	const tabs = useMemo(
 		() =>
 			rows.map(row => {
-				const label = row.title || questionLine(row.detail) || t("workBoard.question");
+				const label = row.title || t("workBoard.question");
 				return {
 					id: row.key,
 					label,
 					tooltip: label,
-					attrs: {
-						"data-inline-question-tab": row.source === "item" ? row.item.id : row.key,
-					},
+					attrs: { "data-inline-question-tab": row.key },
 				};
 			}),
 		[rows, t],
@@ -72,218 +49,6 @@ function InlineQuestionTabs({
 				variant="segmented"
 			/>
 		</div>
-	);
-}
-
-function InlineItemQuestion({
-	tabId,
-	row,
-	rows,
-	activeIndex,
-	totalInboxCount,
-	onSelect,
-	onCollapse,
-}: {
-	tabId: string;
-	row: ItemRow;
-	rows: readonly SessionInlineQuestionRow[];
-	activeIndex: number;
-	totalInboxCount: number;
-	onSelect: (key: string) => void;
-	onCollapse: () => void;
-}) {
-	const t = useT();
-	const titleId = useId();
-	const { item } = row;
-	const { question } = item;
-	const decisions = useMemo(() => decisionsOf(question), [question]);
-	const qid = question.id ?? 0;
-	const key = itemUiKey(item);
-	const [answers, setAnswers] = useState<DecisionAnswer[]>(() => heldAnswers(key, qid, decisions));
-	const pendingList = useItemsUi(s => s.pending[key]);
-	const pending = (pendingList ?? []).some(entry => !entry.failed && entry.question === qid);
-	const failedEntry = (pendingList ?? []).find(entry => entry.failed && entry.question === qid);
-
-	const hold = (next: DecisionAnswer[]) => {
-		setAnswers(next);
-		holdAnswers(key, qid, next);
-	};
-
-	const serialized = answersText(question, answers);
-	const tooLong = serialized !== null && serialized.length > ITEM_TEXT_MAX;
-
-	const send = (picked: readonly DecisionAnswer[] = answers) => {
-		const text = answersText(question, picked);
-		if (!text || text.length > ITEM_TEXT_MAX || question.id === undefined || pending) return;
-		sendComment(item, text, question.id);
-		hold(decisions.map(() => null));
-	};
-
-	const canSend = serialized !== null && !tooLong;
-	const answeredCount = answers.filter(answer => (Array.isArray(answer) ? answer.length > 0 : Boolean(answer))).length;
-	const singleDecision = decisions.length === 1 ? decisions[0] : undefined;
-	const digitOptions = singleDecision?.options.length ? singleDecision.options : undefined;
-	const title = row.title || questionLine(question.text) || t("workBoard.question");
-	const otherChatsCount = Math.max(0, totalInboxCount - rows.length);
-
-	const onDigit = digitOptions
-		? (n: number) => {
-				const option = digitOptions[n - 1];
-				if (option === undefined || pending || question.id === undefined) return;
-				if (singleDecision?.multi) {
-					const prior = Array.isArray(answers[0]) ? answers[0] : [];
-					const next = prior.includes(option) ? prior.filter(item => item !== option) : [...prior, option];
-					hold([next.length ? next : null]);
-				} else {
-					send([[option]]);
-				}
-			}
-		: undefined;
-
-	const headerAside = (
-		<div className="flex shrink-0 items-center gap-1">
-			{row.asker && (
-				<Badge size="xs" variant="muted">
-					{row.asker}
-				</Badge>
-			)}
-			{rows.length > 1 && (
-				<span
-					className="inline-flex items-center gap-0.5 text-sc-xs tabular-nums text-(--sc-text-muted)"
-					data-inline-question-pager
-				>
-					<IconButton
-						data-inline-question-prev
-						disabled={activeIndex <= 0}
-						icon={<ChevronLeft />}
-						label={t("inbox.inline.previous")}
-						onClick={() => {
-							const prev = rows[activeIndex - 1];
-							if (prev) onSelect(prev.key);
-						}}
-						size="sm"
-					/>
-					<span className="px-0.5">{t("inbox.inline.count", { index: activeIndex + 1, total: rows.length })}</span>
-					<IconButton
-						data-inline-question-next
-						disabled={activeIndex >= rows.length - 1}
-						icon={<ChevronRight />}
-						label={t("inbox.inline.next")}
-						onClick={() => {
-							const next = rows[activeIndex + 1];
-							if (next) onSelect(next.key);
-						}}
-						size="sm"
-					/>
-				</span>
-			)}
-			<IconButton
-				data-inline-question-collapse
-				icon={<ChevronDown />}
-				label={t("inbox.inline.collapse")}
-				onClick={onCollapse}
-				size="sm"
-			/>
-		</div>
-	);
-
-	const sendLabel =
-		decisions.length > 1
-			? answeredCount > 0 && answeredCount < decisions.length
-				? t("bots.items.ask.sendSome", { count: answeredCount, total: decisions.length })
-				: t("bots.items.ask.send")
-			: t("inbox.inline.send");
-
-	return (
-		<PromptCard
-			autoFocus={false}
-			cancelHint={t("inbox.inline.hintHide")}
-			digitCount={digitOptions?.length}
-			footer={
-				<div className="ml-auto flex flex-wrap items-center gap-1.5">
-					{otherChatsCount > 0 && (
-						<Button
-							data-inline-question-inbox
-							icon={<Inbox />}
-							onClick={() => useUiStore.getState().openDestination("questions")}
-							size="sm"
-							variant="ghost"
-						>
-							{t("inbox.inline.openInbox", { count: totalInboxCount })}
-						</Button>
-					)}
-					<Button
-						data-inline-question-send
-						disabled={!canSend || question.id === undefined || pending}
-						loading={pending}
-						onClick={() => send()}
-						size="sm"
-						variant="primary"
-					>
-						{sendLabel}
-					</Button>
-				</div>
-			}
-			headerAside={headerAside}
-			icon={MessageCircleQuestion}
-			iconClassName="text-(--sc-attention)"
-			label={title}
-			labelId={titleId}
-			onCancel={onCollapse}
-			onConfirm={canSend ? () => send() : undefined}
-			onDigit={onDigit}
-			regionLabel={t("inbox.inline.region", { title })}
-			sessionQuestion={item.id}
-		>
-			<div data-inline-question-tab-id={tabId} data-item-id={item.id}>
-				<InlineQuestionTabs activeKey={row.key} onSelect={onSelect} rows={rows} />
-				{question.id === undefined && (
-					<p className="mb-2 text-sc-sm text-(--sc-attention)">{t("inbox.missingId")}</p>
-				)}
-				<ItemAnswerEditor
-					answers={answers}
-					disabled={pending || question.id === undefined}
-					onChange={(next, quickPick) => {
-						if (quickPick) send(next);
-						else hold(next);
-					}}
-					onSubmit={() => send()}
-					question={question}
-				/>
-				{tooLong && (
-					<div className="mt-2" data-inline-question-too-long>
-						<InlineNotice live title={t("inbox.result.tooLong", { limit: ITEM_TEXT_MAX })} tone="warning" />
-					</div>
-				)}
-				{failedEntry && (
-					<div className="mt-2">
-						<InlineNotice
-							action={
-								<div className="flex items-center gap-1">
-									<Button
-										onClick={() => retryComment(item, failedEntry.requestId)}
-										size="sm"
-										variant="secondary"
-									>
-										{t("common.retry")}
-									</Button>
-									<Button
-										onClick={() => discardComment(item, failedEntry.requestId)}
-										size="sm"
-										variant="ghost"
-									>
-										{t("bots.items.comment.discard")}
-									</Button>
-								</div>
-							}
-							live
-							title={t("bots.items.comment.failed")}
-							tone="danger"
-						/>
-					</div>
-				)}
-			</div>
-		</PromptCard>
 	);
 }
 
@@ -503,29 +268,14 @@ export function SessionQuestionsCardBody({
 	const onSelect = (key: string) => selectInlineQuestion(tabId, key);
 	const onCollapse = () => setCollapsed(true);
 
-	if (active.source === "access") {
-		return (
-			<InlineAccessQuestion
-				activeIndex={activeIndex}
-				key={active.key}
-				onCollapse={onCollapse}
-				onSelect={onSelect}
-				row={active}
-				rows={rows}
-				totalInboxCount={totalInboxCount}
-			/>
-		);
-	}
-
 	return (
-		<InlineItemQuestion
+		<InlineAccessQuestion
 			activeIndex={activeIndex}
-			key={`${active.key}:${active.item.question.id ?? 0}`}
+			key={active.key}
 			onCollapse={onCollapse}
 			onSelect={onSelect}
 			row={active}
 			rows={rows}
-			tabId={tabId}
 			totalInboxCount={totalInboxCount}
 		/>
 	);

@@ -20,6 +20,13 @@ globs:
 
 The Questions destination and its badge use the same live question rows as the scoped bot and session views. This is a projection of shared bot items, session summaries and this host's access requests, not a second journal. Only item answers can be batched. Recommendations fill a review list; they never send an answer or approve a tool or access request. Each submission names the original asking event and reports its own result. A new question gets no selection from its predecessor. Ordinary sessions still use their blocking form. The two-viewer harness scenario is `e2e/question-inbox.e2e.ts`.
 
+**A bot item's question lives in the side panel, never above the composer** (the owner's decision A, 2 Dec 2026, re-implementing Orca's bot activity panel, item pane, item note row and right sidebar toggle at stablyai/orca be8d95e; it replaces #60's item card in the ask dock):
+- The ask dock (`dialogs/SessionQuestionsCard.tsx`) holds only blocking prompts (AskUserQuestion, `extension_ui_request`, a child's ask through `ChildAsks`, which keeps priority) and connector access requests.
+- The panel's bot Home (`bots/BotActivity.tsx` `BotInspectorHome`) lists the bot's questions under Needs you (`data-inspector-needs`) above its items. A row opens the item in place (`bots/items/ItemInspector.tsx`, the item page with its quick replies and reply box; Back returns to the list). Answers go through the core's `items` command. Which item is open is the item store's `open[panelItemsOwner(bot)]`.
+- The panel's toggle (`layout/PanelToggle.tsx`, title bar and session chrome) carries the count of the followed bot's questions while the panel is closed (`useInspectorNeedsYou`, the same rule as the sidebar's bot row, whose badge stays).
+- The transcript's item row (`chat/bots/BotCards.tsx`, "Asked you on #3 title") and the inbox's or board's Open in chat call `showBotItemInPanel`: the item opens in the panel, which opens on that bot's Home once the bot's chat is the one shown (`revealBotPanel` in `hooks/use-chat-inspector.ts`), leaving the panel choice of the chat it came from as it was. A phone opens the panel's sheet on the item.
+- Pinned by `BotInspectorHome.test.tsx`, `SessionQuestionsCard.test.tsx`, `WorkBoard.test.tsx` and `e2e/question-inbox.e2e.ts`; the harness's `?quiet=bot-ask` draws a bot chat with one question.
+
 A blocking request appears on its tab's board and folded strip without waiting for the host to report it. The inbox counts the same request once. When the host reports the same request ID for that device and session, the local card supplies the label and receives focus. Sign-in prompts stay out of these views.
 
 ### Work board and work card

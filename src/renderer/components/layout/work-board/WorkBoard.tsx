@@ -441,6 +441,19 @@ export function WorkBoard({ pane, inline = false }: { pane: HTMLElement; inline?
 			label,
 			kind: questionAttentionKind(row) === "approval" ? "approval" : "ask",
 			open: function open() {
+				// A bot item's question opens in the side panel beside this chat, on the item (its question and reply
+				// box); the board never draws it over the composer.
+				if (row.source === "item")
+					return void import("../../bots/items/item-place")
+						.then(place => place.showBotItemInPanel({ id: row.item.bot, device: row.device }, row.item.id))
+						.catch(error =>
+							toastError({
+								title: `${t("inbox.openFailed")}: ${row.title}`,
+								error,
+								durationMs: Infinity,
+								action: { label: t("common.retry"), run: open },
+							}),
+						);
 				if (!sessionAsk) {
 					const inline = useInlineQuestionsUi.getState();
 					if (tabId && !inline.chunkFailed && !inline.loadFailedByTab[tabId]) {

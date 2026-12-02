@@ -28,7 +28,14 @@ import { cx, resultBodyText, resultDetails } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { botNamed, botOfFolder, ensureBots, listedItemByNumber, useBotsStore } from "../../../stores/bots";
+import {
+	botNamed,
+	botOfFolder,
+	botOfSession,
+	ensureBots,
+	listedItemByNumber,
+	useBotsStore,
+} from "../../../stores/bots";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
@@ -36,7 +43,7 @@ import { BotAvatar } from "../../bots/BotAvatar";
 import { openBotDialog } from "../../bots/bot-launch";
 import { openBotPage } from "../../bots/bot-page";
 import { ItemStatusIcon, statusName } from "../../bots/items/ItemStatusIcon";
-import { showBotItem } from "../../bots/items/item-place";
+import { showBotItemInPanel } from "../../bots/items/item-place";
 import { Button, Chip, DisclosureButton, IconButton, LinkButton } from "../../common";
 import { MailNote } from "../CustomMessageCard";
 import { CardActions, CardFrame, CardStatus } from "../cards/CardFrame";
@@ -57,13 +64,20 @@ function useTabDevice(): string | undefined {
 	return useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.device);
 }
 
-/** The bot whose folder this chat runs in, on the computer the tab runs on. */
+/**
+ * The bot this chat is: one of its recorded chats (kept after a folder rename), else the bot whose folder it runs in,
+ * on the computer the tab runs on; the rule the panel (`useInspectorBot`) and `useBotChat` read.
+ */
 function useChatBot(): Bot | undefined {
 	const tabId = useRuntimeTabId();
-	const cwd = useTabsStore(s => s.tabs.find(tab => tab.id === tabId)?.cwd);
-	const device = useTabDevice();
+	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === tabId));
 	useEffect(() => ensureBots(), []);
-	return useBotsStore(s => botOfFolder(s.state.bots, cwd, device));
+	return useBotsStore(s =>
+		tab
+			? (botOfSession(s.state.bots, tab.sessionPath ?? tab.pendingSessionPath, tab.device) ??
+				botOfFolder(s.state.bots, tab.cwd, tab.device))
+			: undefined,
+	);
 }
 
 function HideButton({ kind }: { kind: BotCardKind }) {
@@ -108,7 +122,11 @@ function Row({
 
 // ---- Items (FC73) ------------------------------------------------------------------------------------------------
 
-/** An item named in a line: the live one when this chat's bot still has it. */
+/**
+ * An item named in a line: the live one when this chat's bot still has it. A press opens it in the side panel beside
+ * this chat (Orca's `NativeChatBotItemNoteRow` chip opening `BotItemPane`), the panel opening first when it was closed,
+ * so its question is answered there, never in a card over the composer.
+ */
 function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; title: string; status?: ItemStatus }) {
 	const t = useT();
 	const item = useBotsStore(s => (bot ? listedItemByNumber(s.state, bot.device, bot.id, number) : undefined));
@@ -120,7 +138,7 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 			className="max-w-64 shrink"
 			data-bot-card-item={number}
 			icon={shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-3.5" />}
-			onClick={bot && number > 0 ? () => showBotItem(bot, item?.id ?? number) : undefined}
+			onClick={bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined}
 			tooltip={shown ? `${label}, ${statusName(shown, t)}` : label}
 		>
 			{label}
@@ -231,18 +249,23 @@ function ItemToolCard({ args, result }: { args: Record<string, unknown>; result:
 	const t = useT();
 	const bot = useChatBot();
 	const answer = firstLine(resultBodyText(result));
-	// "Added item #3 “Title” (planned)." or "Item #3 [working] Title …".
-	const match = /#(\d+)\s+(?:“(.*?)”\s+\(([a-z_]+)\)|\[([a-z_]+)\]\s+(.*))/.exec(answer);
+	// "Added item #3 “Title” (planned)." or "Item #3 [needs_you] Title — asks: … [question 4]" (the core's item line:
+	// what follows the title after " — " is its question, wait or snooze, never part of the title).
+	const match = /#(\d+)\s+(?:“(.*?)”\s+\(([a-z_]+)\)|\[([a-z_]+)\]\s+(.*?)(?:\s+—\s.*)?$)/.exec(answer);
 	const number = match ? Number(match[1]) : Number(text(args.item).replace(/^#/, "")) || 0;
 	const title = match?.[2] ?? match?.[5] ?? text(args.title);
 	const rawStatus = match?.[3] ?? match?.[4] ?? "";
 	const action = text(args.action);
+	// A `set` with `ask`/`asks` put a question to the owner on the item: "Asked on #3", answered in the panel.
+	const asked = action === "set" && (!!text(args.ask) || (Array.isArray(args.asks) && args.asks.length > 0));
 	const verb = t(
 		action === "add"
 			? "chat.botCards.item.added"
 			: action === "comment"
 				? "chat.botCards.item.botCommented"
-				: "chat.botCards.item.changed",
+				: asked
+					? "chat.botCards.item.asked"
+					: "chat.botCards.item.changed",
 	);
 	return (
 		<Row

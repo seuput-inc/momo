@@ -1,9 +1,9 @@
-import type { Bot } from "../../shared/bots";
+import type { Bot, Item } from "../../shared/bots";
 
 export const quietScenario = typeof location !== "undefined" ? new URLSearchParams(location.search).get("quiet") : null;
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
-	return quietScenario === "bot" || quietScenario === "peer-request" || dockWorkers
+	return quietScenario === "bot" || quietScenario === "bot-ask" || quietScenario === "peer-request" || dockWorkers
 		? [
 				{
 					id: "fixture-quiet",
@@ -26,7 +26,97 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 		: [];
 }
 
+/** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
+export function quietItems(bot: string, session: string): Item[] {
+	if (quietScenario !== "bot-ask") return [];
+	const at = "2026-11-27T00:00:00Z";
+	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const asked = ko ? "릴리스를 언제 배포할까요?" : "When should the release go out?";
+	return [
+		{
+			bot,
+			id: "ask-3",
+			number: 3,
+			session,
+			title: ko ? "배포 시간 정하기" : "Pick the release window",
+			status: "needs_you",
+			question: {
+				id: 31,
+				text: asked,
+				options: ko ? ["오늘 오후", "내일 오전"] : ["This afternoon", "Tomorrow morning"],
+				recommended: 0,
+			},
+			links: [],
+			events: [{ id: 31, at, actor: "bot", kind: "asked", text: asked }],
+			createdAt: at,
+			updatedAt: at,
+			version: 2,
+		},
+		{
+			bot,
+			id: "work-2",
+			number: 2,
+			session,
+			title: ko ? "변경 기록 정리" : "Tidy the changelog",
+			status: "working",
+			links: [],
+			events: [],
+			createdAt: at,
+			updatedAt: at,
+			version: 1,
+		},
+	];
+}
+
+function askMessages(base: number): Record<string, unknown>[] {
+	const ko = new URLSearchParams(location.search).get("lang") === "ko";
+	const title = ko ? "배포 시간 정하기" : "Pick the release window";
+	const asked = ko ? "릴리스를 언제 배포할까요?" : "When should the release go out?";
+	return [
+		{ role: "user", content: ko ? "이번 릴리스 배포 준비해 줘" : "Get this release ready to ship" },
+		{
+			role: "assistant",
+			stopReason: "toolUse",
+			content: [
+				{
+					type: "toolCall",
+					name: "momo_item",
+					id: "ask-call",
+					arguments: {
+						action: "set",
+						item: "#3",
+						ask: asked,
+						options: ko ? ["오늘 오후", "내일 오전"] : ["This afternoon", "Tomorrow morning"],
+						recommended: 0,
+					},
+				},
+			],
+		},
+		{
+			role: "toolResult",
+			toolName: "momo_item",
+			toolCallId: "ask-call",
+			isError: false,
+			content: [{ type: "text", text: `Item #3 [needs_you] ${title} — asks: ${asked} [question 31]` }],
+		},
+		{
+			role: "assistant",
+			content: [
+				{
+					type: "text",
+					text: ko
+						? "배포 시간만 정해 주시면 바로 진행할게요. 질문은 #3에 올려 두었어요."
+						: "I'll ship as soon as you pick a time. The question is on #3.",
+				},
+			],
+			stopReason: "stop",
+			usage: { input: 23, output: 12, totalTokens: 35 },
+		},
+	].map((message, i) => ({ ...message, timestamp: base + i * 1000 }));
+}
+
 export function quietMessages(base: number): Record<string, unknown>[] {
+	if (quietScenario === "bot-ask") return askMessages(base);
 	const answer = (text: string) => ({
 		role: "assistant",
 		content: [{ type: "text", text }],

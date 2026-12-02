@@ -6329,6 +6329,7 @@ export const en: Record<string, string> = {
 	"titlebar.breadcrumb": "Project and session",
 	"titlebar.switchProject": "Switch project",
 	"titlebar.sidePanel": "Side panel",
+	"titlebar.sidePanelNeedsYou": "Side panel · {count} need you",
 	// What a session needs from the person, one word set for every surface (lib/attention.ts).
 	"attention.question": "Needs input",
 	"attention.approval": "Needs approval",

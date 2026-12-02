@@ -144,7 +144,7 @@ import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
-import { quietBots } from "./fixture-quiet-bot";
+import { quietBots, quietItems } from "./fixture-quiet-bot";
 import { autoCleanupFixture, cleanupFixture, resourceUsageFixture, spaceStateFixture } from "./fixture-resources";
 
 import {
@@ -1379,6 +1379,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 					typeof payload === "object" && payload !== null && "action" in payload ? payload.action : null;
 				if (action === "file") return { exists: false, content: "", mtimeMs: 0, topics: [], history: [] };
 				if (action === "importSources") return { sources: [] };
+				// An item's files: none kept, no worker on another computer (the item page's Files section stays empty).
+				if (action === "artifacts") return { artifacts: [], holder: null };
 				if (action === "export") return { file: "" };
 				if (channel === BOTS_COMMAND && harness.bots) return harness.bots(payload as BotsRequest);
 				const session = stateFixture("tab-1").sessionFile ?? "";
@@ -1400,7 +1402,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 								version: 1,
 							},
 						]
-					: [];
+					: quietItems(bots[0]?.id ?? "", session);
 				const fixture: BotsState = { bots, items };
 				if (channel === BOTS_COMMAND) return fixture;
 				const device = ItemsV2DeviceSchema.parse(payload);

@@ -1,12 +1,14 @@
 /**
- * Inline Question Card host for pending bot item questions and connector access requests belonging to this chat.
- * Renders directly inside the active chat's AskDockSlot above the composer so the user never has to detour into the
- * Question Inbox just to read or answer a question from the current chat.
+ * Inline card host for connector access requests belonging to this chat (someone asking the bot through Slack,
+ * GitHub or Linear without being on its list): Allow and Decline right above the composer, in the chat's
+ * AskDockSlot. A bot's item questions (Needs you) are not here: they sit in the side panel beside the bot chat
+ * (`BotInspectorHome`), opened from the chat's item chip, the panel toggle's count or the question inbox, so a
+ * question that does not block the turn never covers the composer (the owner's decision A, 2 Dec 2026, after Orca).
  *
  * Priority: yields to blocking turn-level prompts (`ExtensionDialog` and hidden children's `ChildAsks`) so a blocking
- * approval is never hidden behind a non-blocking item question. Loads its body chunk via one `loadDeferredChunk`
- * boundary only once this chat actually has pending questions, keeping the first-screen bundle lean and surfacing an
- * inline Retry notice (plus WorkBoard fallback via `loadFailedByTab`) if loading fails.
+ * approval is never hidden behind a non-blocking request. Loads its body chunk via one `loadDeferredChunk` boundary
+ * only once this chat actually has pending requests, keeping the first-screen bundle lean and surfacing an inline
+ * Retry notice (plus WorkBoard fallback via `loadFailedByTab`) if loading fails.
  */
 import { type ComponentType, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,7 +18,7 @@ import { useT } from "../../lib/i18n";
 import type { QuestionRow } from "../../lib/question-inbox";
 import { useExtensionUiStore } from "../../stores/extension-ui";
 
-export type SessionInlineQuestionRow = Extract<QuestionRow, { source: "item" | "access" }>;
+export type SessionInlineQuestionRow = Extract<QuestionRow, { source: "access" }>;
 
 import { useInlineQuestionsUi } from "../../stores/inline-questions";
 import { Button, InlineNotice } from "../common";
@@ -64,11 +66,8 @@ const defaultLoadBody = (): Promise<BodyComponent> =>
 
 let loadedBody: BodyComponent | null = null;
 
-/** Identifies one specific question revision so replacements on the same item trigger auto-expand. */
+/** Identifies one specific request so a repeated ask from the same person triggers auto-expand. */
 export function questionRevision(row: SessionInlineQuestionRow): string {
-	if (row.source === "item") {
-		return `${row.key}#${row.item.question.id ?? ""}:${row.item.question.text}`;
-	}
 	return `${row.key}#${row.askedAt ?? ""}`;
 }
 
@@ -88,8 +87,7 @@ export function SessionQuestionsCard({
 	const childAsking = useChildAsking(tabId);
 	const sessionRows = useSessionQuestions(tabId);
 	const rows = useMemo(
-		() =>
-			sessionRows.filter((row): row is SessionInlineQuestionRow => row.source === "item" || row.source === "access"),
+		() => sessionRows.filter((row): row is SessionInlineQuestionRow => row.source === "access"),
 		[sessionRows],
 	);
 	const [Body, setBody] = useState<BodyComponent | null>(() => (loadBody ? null : loadedBody));

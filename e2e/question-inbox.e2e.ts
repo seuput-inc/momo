@@ -116,7 +116,7 @@ function questions(ko: boolean): BotsState {
 }
 
 for (const lang of ["en", "ko"] as const) {
-	test(`${lang}: a failed inbox import keeps the badge; Retry opens without answering, and chat board focuses inline card`, async ({
+	test(`${lang}: a failed inbox import keeps the badge; Retry opens without answering, and the chat's board and Open in chat open the item in the side panel`, async ({
 		browser,
 	}) => {
 		const ko = lang === "ko";
@@ -136,6 +136,9 @@ for (const lang of ["en", "ko"] as const) {
 			item.session = await page.evaluate(
 				async () => (await window.omp.tabs.list()).find(tab => tab.tabId === "tab-1")!.sessionPath!,
 			);
+			// tab-1 is Maple's home chat, so the side panel follows Maple beside it.
+			state.bots[0]!.home = item.session;
+			state.bots[0]!.sessions = [item.session];
 			await page.evaluate(
 				([channel, state]) => {
 					if (!window.__harness) throw new Error("No harness");
@@ -144,21 +147,22 @@ for (const lang of ["en", "ko"] as const) {
 				},
 				[ITEMS_V2_CHANGED, state] as const,
 			);
-			// The active chat renders its own pending question inline above the composer without entering Question Inbox.
-			const inlineCard = page.locator(`[data-session-question="${item.id}"]`);
-			await expect(inlineCard).toBeVisible();
-			await expect(inlineCard).toContainText(item.question!.text);
-
-			// Collapsing the inline card and clicking the board row re-opens the inline card in place (no detour).
-			await inlineCard.locator("[data-inline-question-collapse]").click();
-			await expect(page.locator("[data-session-question-collapsed]")).toBeVisible();
+			// The chat's composer stays clear: a bot item's question is never a card above it (the owner's decision A).
+			const panelItem = page.locator(`[data-inspector-item="${item.id}"] [data-bot-item-page="${item.id}"]`);
+			await expect(page.locator(".omp-ask-dock [data-session-question]")).toHaveCount(0);
+			// Closed, the side panel's toggle carries the count; the board's row opens the panel on the item's question.
+			await page.evaluate(() => window.__stores!.ui.setState({ panelVisible: false }));
+			await expect(page.locator("[data-panel-needs-you]:visible")).toContainText("2");
 			const chip = page.locator("[data-work-chip]:visible");
 			if (await chip.isVisible()) {
 				await chip.click();
 			}
 			await page.locator(`[data-board-waiting="${item.id}"]:visible`).click();
-			await expect(inlineCard).toBeVisible();
-			await expect(page.locator(`[data-bot-item-page="${item.id}"]`)).toHaveCount(0);
+			await expect(panelItem).toBeVisible();
+			await expect(panelItem).toContainText(item.question!.text);
+			await expect(page.locator(".omp-ask-dock [data-session-question]")).toHaveCount(0);
+			await page.locator("[data-bot-item-back]:visible").click();
+			await expect(page.locator(`[data-inspector-needs-you="${item.id}"]`)).toBeVisible();
 
 			let offline = true;
 			let failures = 0;
@@ -192,10 +196,11 @@ for (const lang of ["en", "ko"] as const) {
 			offline = false;
 			await retry.press("Enter");
 			await expect(page.locator("[data-question-inbox]")).toBeVisible();
-			// Jumping from Question Inbox back to the chat via "Open in chat" closes the inbox and shows the inline card.
+			// Jumping from Question Inbox back to the chat via "Open in chat" closes the inbox and opens the item in the panel.
+			await page.evaluate(() => window.__stores!.ui.setState({ panelVisible: false }));
 			await page.locator(`[data-item-id="${item.id}"] [data-inbox-open-chat]`).click();
 			await expect(page.locator("[data-question-inbox]")).toHaveCount(0);
-			await expect(inlineCard).toBeVisible();
+			await expect(panelItem).toBeVisible();
 			expect(
 				await page.evaluate(() =>
 					window.__harness!.calls.filter(

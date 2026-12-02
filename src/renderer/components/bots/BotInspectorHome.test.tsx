@@ -1,0 +1,259 @@
+import { parseHTML } from "linkedom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
+import { useChatInspector } from "../../hooks/use-chat-inspector";
+import { I18nProvider } from "../../lib/i18n";
+import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
+import { useBotsStore } from "../../stores/bots";
+import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
+import { type SessionTab, useTabsStore } from "../../stores/tabs";
+import { useUiStore } from "../../stores/ui";
+import { BotToolCard } from "../chat/bots/BotCards";
+import { PanelToggle } from "../layout/PanelToggle";
+import { BotInspectorHome } from "./BotActivity";
+import { itemPlace, panelItemsOwner, showBotItemInPanel } from "./items/item-place";
+import { useItemsUi } from "./items/item-store";
+
+const AT = "2026-12-01T00:00:00Z";
+const bot: Bot = {
+	id: "maple",
+	name: "Maple",
+	folder: "/bots/maple",
+	home: "/s/maple-home.jsonl",
+	sessions: ["/s/maple-home.jsonl"],
+	paused: false,
+	model: null,
+	autoApprove: false,
+	reach: [],
+	staleDays: null,
+	lookAround: null,
+	tidy: null,
+	quiet: [],
+	createdAt: AT,
+};
+
+function item(id: string, number: number, extra: Partial<Item>): Item {
+	return {
+		id,
+		number,
+		bot: bot.id,
+		session: bot.home ?? "",
+		title: `Item ${number}`,
+		status: "working",
+		links: [],
+		createdAt: AT,
+		updatedAt: AT,
+		events: [],
+		version: 1,
+		...extra,
+	};
+}
+
+const asking = item("ask-3", 3, {
+	title: "Pick the release window",
+	status: "needs_you",
+	question: { id: 31, text: "When should the release go out?", options: ["Today", "Tomorrow"], recommended: 0 },
+	events: [{ id: 31, at: AT, actor: "bot", kind: "asked", text: "When should the release go out?" }],
+});
+const working = item("work-2", 2, { title: "Tidy the changelog" });
+
+const botTab: SessionTab = {
+	id: "t-bot",
+	cwd: bot.folder,
+	kind: "agent",
+	sessionPath: bot.home ?? "",
+	status: "ready",
+	unreadDone: false,
+};
+const plainTab: SessionTab = {
+	id: "t-plain",
+	cwd: "/work/other",
+	kind: "agent",
+	sessionPath: "/s/other.jsonl",
+	status: "ready",
+	unreadDone: false,
+};
+
+let root: Root;
+let command: Mock<(request: BotsRequest) => Promise<BotsState>>;
+const initialUi = useUiStore.getState();
+const initialBots = useBotsStore.getState();
+
+function click(selector: string) {
+	const element = globalThis.document.querySelector(selector);
+	if (!element) throw new Error(`Missing ${selector}`);
+	return act(async () => {
+		element.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+	});
+}
+
+beforeEach(() => {
+	const { window, document, HTMLElement, Event, Node } = parseHTML("<html><body></body></html>");
+	for (const [key, value] of Object.entries({
+		window,
+		document,
+		HTMLElement,
+		Event,
+		Node,
+		IS_REACT_ACT_ENVIRONMENT: true,
+		requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
+		cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+	})) {
+		vi.stubGlobal(key, value);
+	}
+	const state: BotsState = { bots: [bot], items: [asking, working] };
+	command = vi.fn(async (_request: BotsRequest) => state);
+	Reflect.set(window, "omp", {
+		bots: { command, onChanged: () => () => {}, onItemsV2Changed: () => () => {} },
+		schedules: {
+			command: vi.fn(async () => ({ schedules: [], paused: false, runs: [], nextRuns: {} })),
+			onState: () => () => {},
+			onHostState: () => () => {},
+		},
+		sessions: {
+			list: vi.fn(async () => []),
+			listShared: vi.fn(async () => ({ version: "1.1", sessions: [] })),
+			onChanged: () => () => {},
+		},
+		events: { onSessionsChanged: () => () => {} },
+	});
+	resetSessionListFeeds();
+	sessionListFeed("global").store.setState({ sessions: [], isLoading: false, live: true, error: null });
+	useBotsStore.setState({ state, command });
+	useTabsStore.setState({ activeTabId: botTab.id, tabs: [botTab, plainTab] });
+	useUiStore.setState({ panelVisible: false, panelTab: "files", destination: "session" });
+	root = createRoot(globalThis.document.body);
+});
+
+afterEach(async () => {
+	await act(async () => root.unmount());
+	useItemsUi.setState({ open: {}, pending: {} });
+	useUiStore.setState(initialUi);
+	useBotsStore.setState(initialBots);
+	useTabsStore.setState({ tabs: [], activeTabId: null });
+	resetSessionListFeeds();
+	vi.unstubAllGlobals();
+});
+
+describe("the side panel's bot Home", () => {
+	it("lists the bot's questions under Needs you, opens one in place with its quick replies, and answers through the core", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotInspectorHome bot={bot} />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		const needs = doc.querySelector("[data-inspector-needs]");
+		expect(needs?.textContent).toContain("#3 Pick the release window");
+		expect(needs?.textContent).toContain("When should the release go out?");
+		expect(doc.querySelector('[data-inspector-needs] [data-inspector-needs-you="work-2"]')).toBeNull();
+		expect(doc.querySelector('[data-inspector-items] [data-inspector-open-item="work-2"]')).not.toBeNull();
+
+		await click('[data-inspector-needs-you="ask-3"] button');
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
+		expect(doc.querySelector('[data-inspector-item="ask-3"] [data-bot-item-page="ask-3"]')).not.toBeNull();
+		expect(doc.querySelector("[data-bot-item-question='31']")?.textContent).toContain("Today");
+
+		await click('[data-bot-item-question="31"] [data-choice="Today"]');
+		expect(command).toHaveBeenCalledWith(
+			expect.objectContaining({ action: "item", id: "ask-3", answer: { text: "Today", question: 31 } }),
+		);
+
+		await click("[data-bot-item-back]");
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBeNull();
+		expect(doc.querySelector("[data-inspector-needs]")).not.toBeNull();
+	});
+});
+
+function Shell() {
+	useChatInspector(false);
+	return <PanelToggle />;
+}
+
+describe("the panel toggle and an item opened from the chat", () => {
+	it("counts the bot chat's questions on the closed panel's toggle, and an item chip opens the panel on that item", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<Shell />
+				</I18nProvider>,
+			),
+		);
+		const doc = globalThis.document;
+		// The bot chat's choice starts on the bot's Home; a person closed the panel.
+		expect(useUiStore.getState().panelTab).toBe("bot-home");
+		await act(async () => useUiStore.setState({ panelVisible: false }));
+		expect(doc.querySelector("[data-panel-needs-you]")?.textContent).toBe("1");
+		expect(doc.querySelector('[data-tour="panel"]')?.getAttribute("aria-label")).toContain("1");
+
+		await act(async () => showBotItemInPanel(bot, "ask-3"));
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
+		expect(doc.querySelector("[data-panel-needs-you]")).toBeNull();
+	});
+
+	it("opens the panel on the item once its bot chat shows, leaving the chat it came from as it was", async () => {
+		useTabsStore.setState({ activeTabId: plainTab.id });
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<Shell />
+				</I18nProvider>,
+			),
+		);
+		await act(async () => useUiStore.setState({ panelVisible: false, panelTab: "files" }));
+		expect(globalThis.document.querySelector("[data-panel-needs-you]")).toBeNull();
+
+		// Asked for from another chat (the question inbox): nothing moves until the bot's chat is the one shown.
+		await act(async () => showBotItemInPanel(bot, "ask-3"));
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, panelTab: "files" });
+
+		await act(async () => useTabsStore.setState({ activeTabId: botTab.id }));
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
+
+		// Back in the plain chat its own closed Files panel is restored.
+		await act(async () => useTabsStore.setState({ activeTabId: plainTab.id }));
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, panelTab: "files" });
+	});
+});
+
+describe("the bot chat's item chip", () => {
+	it("draws the bot's ask as one line naming the item, and its chip opens that item in the side panel", async () => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<Shell />
+					<TabRuntimeProvider tabId={botTab.id}>
+						<BotToolCard
+							args={{ action: "set", item: "#3", ask: "When should the release go out?", options: ["Today"] }}
+							failed={false}
+							kind="itemNotes"
+							result={{
+								content: [
+									{
+										type: "text",
+										text: "Item #3 [needs_you] Pick the release window — asks: When should the release go out? (Today) [question 31]",
+									},
+								],
+							}}
+							toolName="momo_item"
+						/>
+					</TabRuntimeProvider>
+				</I18nProvider>,
+			),
+		);
+		await act(async () => useUiStore.setState({ panelVisible: false }));
+		const doc = globalThis.document;
+		const row = doc.querySelector('[data-bot-card="itemNotes"]');
+		expect(row?.textContent).toContain("Asked you on");
+		expect(row?.textContent).toContain("#3 Pick the release window");
+		expect(row?.textContent).not.toContain("asks:");
+		await click('[data-bot-card-item="3"]');
+		expect(useUiStore.getState()).toMatchObject({ panelVisible: true, panelTab: "bot-home" });
+		expect(useItemsUi.getState().open[panelItemsOwner(bot)]).toBe(itemPlace(bot.id, undefined, "ask-3"));
+	});
+});

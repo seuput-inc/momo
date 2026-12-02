@@ -874,9 +874,10 @@ describe("WorkBoard sections", () => {
 		expect(focus).toHaveBeenCalled();
 	});
 
-	it("falls back to opening the bot item page from Needs you when the inline question card chunk failed to load", async () => {
+	it("opens a bot item's question from Needs you in the side panel beside the chat, never the bot page", async () => {
 		const { useBotsStore } = await import("../../../stores/bots");
-		const { setInlineQuestionsChunkFailed, useInlineQuestionsUi } = await import("../../../stores/inline-questions");
+		const { useItemsUi } = await import("../../bots/items/item-store");
+		const { itemPlace, panelItemsOwner } = await import("../../bots/items/item-place");
 		const { useUiStore } = await import("../../../stores/ui");
 		const prevBots = useBotsStore.getState();
 		const prevUi = useUiStore.getState();
@@ -935,19 +936,15 @@ describe("WorkBoard sections", () => {
 						],
 					},
 				});
-				setInlineQuestionsChunkFailed(true);
 			});
 			await click('[data-board-waiting="item-fallback"]');
-			await vi.waitFor(() => expect(useUiStore.getState().destination).toBe("bots"));
+			const owner = panelItemsOwner({ id: "b1" });
+			await vi.waitFor(() =>
+				expect(useItemsUi.getState().open[owner]).toBe(itemPlace("b1", undefined, "item-fallback")),
+			);
+			expect(useUiStore.getState().destination).not.toBe("bots");
 		} finally {
-			useInlineQuestionsUi.setState({
-				selectedByTab: {},
-				collapsedByTab: {},
-				focusNonceByTab: {},
-				loadFailedByTab: {},
-				seenRevisionsByTab: {},
-				chunkFailed: false,
-			});
+			useItemsUi.setState({ open: {} });
 			useBotsStore.setState(prevBots);
 			useUiStore.setState(prevUi);
 		}

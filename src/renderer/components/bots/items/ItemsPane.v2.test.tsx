@@ -3,11 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bot, Item, ItemEvent } from "../../../../shared/bots";
-import { type ItemsV2Request, projectLegacyItemsV2 } from "../../../../shared/items-v2";
+import { type ItemsV2Request, type ListedItem, projectLegacyItemsV2 } from "../../../../shared/items-v2";
 import { I18nProvider } from "../../../lib/i18n";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../../stores/bots";
 import * as itemQueries from "../../../stores/item-query";
 import { botPageKey } from "../bot-page";
+import { BotItemPage } from "./BotItemPage";
 import { ItemsPane } from "./ItemsPane";
 import { itemPlace } from "./item-place";
 import { itemUiKey, openItem, setDraft, useItemsUi } from "./item-store";
@@ -257,4 +258,39 @@ it("rebuilds the expanded archive after a reopen without losing its unread-first
 	expect(numbers()).toEqual(Array.from({ length: 50 }, (_, i) => 51 - i));
 	expect(document.querySelector('[data-bot-items-group="working"] [data-bot-item="1"]')).not.toBeNull();
 	expect(read.mock.calls.some(([, request]) => request.action === "itemDetail")).toBe(false);
+});
+
+it("watches the question's card where it lands once the history arrives, so Reply ↓ never sticks beside it", async () => {
+	const watched: Element[] = [];
+	vi.stubGlobal(
+		"IntersectionObserver",
+		class {
+			constructor(readonly report: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+			observe(node: Element) {
+				watched.push(node);
+				this.report([{ isIntersecting: node.isConnected, boundingClientRect: { top: 0 } as DOMRect }]);
+			}
+			disconnect() {}
+		},
+	);
+	const question = { id: 1, text: "Original question", options: ["Yes", "No"] };
+	const { events, ...listed } = { ...item, status: "needs_you" as const, question };
+	const page = (shown: ListedItem) =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotItemPage bot={bot} item={shown} onBack={() => {}} onStep={() => {}} order={[]} />
+				</I18nProvider>,
+			),
+		);
+	// The listed row (no history yet) draws the card after the activity; its history's asked event draws it again
+	// in that event's place.
+	await page({ ...listed, open: true, eventCount: 0 } as unknown as ListedItem);
+	const first = document.querySelector('[data-bot-item-question="1"]');
+	expect(watched.at(-1)).toBe(first);
+	await page({ ...listed, events } as ListedItem);
+	const card = document.querySelector('[data-bot-item-question="1"]');
+	expect(card).not.toBe(first);
+	expect(watched.at(-1)).toBe(card);
+	expect(document.querySelector("[data-bot-item-reply-jump]")).toBeNull();
 });
