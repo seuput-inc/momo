@@ -14,7 +14,7 @@ import { useBotsStore } from "../../../stores/bots";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
 import { SidebarRail } from "./SidebarRail";
-import { resetSidebarCustomizeForTests } from "./sidebar-customize";
+import { resetSidebarCustomizeForTests, SidebarCustomizeHost } from "./sidebar-customize";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
@@ -86,6 +86,7 @@ async function mount(): Promise<void> {
 		root?.render(
 			<I18nProvider>
 				<SidebarRail />
+				<SidebarCustomizeHost />
 			</I18nProvider>,
 		);
 	});
@@ -135,6 +136,7 @@ describe("SidebarRail", () => {
 			"schedules",
 			"stats",
 			"phone",
+			"more",
 			"settings",
 			"help",
 		]);
@@ -216,6 +218,34 @@ describe("SidebarRail", () => {
 		await press(hide ?? null);
 		expect(useSidebarFolds.getState().navHidden.stats).toBe(true);
 		expect(item("stats")).toBeNull();
+	});
+
+	it("opens hidden destinations and Customize sidebar through More, leaving Help for help actions", async () => {
+		useSidebarFolds.setState({ navHidden: { stats: true } });
+		await mount();
+		const more = item("more")!;
+		expect(more.getAttribute("aria-label")).toBe("More");
+		expect(more.getAttribute("aria-haspopup")).toBe("menu");
+		// linkedom does not implement :focus-visible.
+		const matches = more.matches.bind(more);
+		vi.spyOn(more, "matches").mockImplementation(selector => selector === ":focus-visible" || matches(selector));
+		await act(async () => more.focus());
+		expect([...document.querySelectorAll('[role="tooltip"]')].map(tooltip => tooltip.textContent)).toContain("More");
+		const entry = (label: string) =>
+			[...document.querySelectorAll('[role="menuitem"]')].find(row => row.textContent?.startsWith(label)) ?? null;
+		await press(items().at(-1)!);
+		expect(entry("Keyboard shortcuts")).toBeTruthy();
+		expect(entry("Customize sidebar…")).toBeNull();
+		await key(document.activeElement!, "Escape");
+		await press(more);
+		expect(more.getAttribute("aria-expanded")).toBe("true");
+		expect(item("stats")).toBeNull();
+		await press(entry("Stats"));
+		expect(useUiStore.getState().destination).toBe("insights");
+		await press(more);
+		await press(entry("Customize sidebar…"));
+		expect(document.querySelector('[role="menu"]')).toBeNull();
+		expect(document.querySelector('[role="dialog"] [data-sidebar-pins]')).toBeTruthy();
 	});
 
 	it("keeps the questions waiting counted on the rail, on a page and with the list hidden alike", async () => {

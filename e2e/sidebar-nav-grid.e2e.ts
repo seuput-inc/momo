@@ -175,7 +175,9 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 			if (phone) await expect(page.locator("[data-sidebar-nav-row]:visible")).toHaveText(labels);
 			else {
 				// A window: the rail's icons, named as the cells were.
-				const named = (await railItems(page)).filter(item => !["sessions", "settings", "help"].includes(item.id));
+				const named = (await railItems(page)).filter(
+					item => !["sessions", "more", "settings", "help"].includes(item.id),
+				);
 				expect(named.map(item => item.label)).toEqual(labels.map(label => expect.stringMatching(label)));
 				// The menu is ready before the board's session reads finish on a cold page.
 				const board = page.locator("[data-work-board-panel]:visible");
@@ -203,6 +205,7 @@ for (const lang of ["en", "ko"] as const)
 			"schedules",
 			"stats",
 			"phone",
+			"more",
 			"settings",
 			"help",
 		]);
@@ -219,6 +222,12 @@ for (const lang of ["en", "ko"] as const)
 		await expect(agents).toHaveAttribute("aria-keyshortcuts", /\+A$/);
 		await agents.hover();
 		await expect(page.getByRole("tooltip")).toContainText(/⌥A|Alt\+A/);
+		const more = page.locator('[data-app-rail-item="more"]');
+		await more.click();
+		const menu = page.getByRole("menu", { name: lang === "en" ? "More" : "더보기" });
+		await expect(menu.getByRole("menuitem")).toHaveText(lang === "en" ? "Customize sidebar…" : "사이드바 맞춤 설정…");
+		const box = await menu.boundingBox();
+		expect(box?.x).toBeGreaterThan((rail?.x ?? 0) + RAIL_PX);
 		await page.context().close();
 	});
 
@@ -349,7 +358,7 @@ test("an open Customize sidebar stays open with its focus across the 860 px swit
 	const page = await openTouchTablet(860);
 	const resize = (width: number) => page.setViewportSize({ width, height: 1180 });
 	const sheet = page.locator("[data-sidebar-pins]");
-	await page.locator('[data-app-rail] [aria-label="Help"]').click();
+	await page.locator('[data-app-rail] [aria-label="More"]').click();
 	await page.getByRole("menuitem", { name: "Customize sidebar…" }).click();
 	await expect(sheet).toBeVisible();
 	const focusInSheet = () =>

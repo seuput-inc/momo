@@ -200,7 +200,7 @@ test("a collapsed sidebar and two folded projects come back on the first frame a
 		.toBe(spawned);
 	await say("hello two");
 	await expect.poll(async () => await savedSessions(desktop)).toBeGreaterThanOrEqual(2);
-	await first.page.locator("[data-sidebar-destinations]").getByRole("button", { name: "Help", exact: true }).click();
+	await first.page.locator("[data-app-rail]").getByRole("button", { name: "More", exact: true }).click();
 	await first.page.getByRole("menuitem", { name: "Customize sidebar…" }).click();
 	const sheet = first.page.getByRole("dialog", { name: "Customize sidebar…" });
 	const agents = sheet.getByRole("switch", { name: "Agents", exact: true });

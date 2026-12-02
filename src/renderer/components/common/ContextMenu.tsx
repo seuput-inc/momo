@@ -79,7 +79,7 @@ export interface MenuSelectModifiers {
 }
 
 export type MenuAlign = "start" | "end";
-export type MenuSide = "above" | "below";
+export type MenuSide = "above" | "below" | "right";
 
 interface ContextMenuProps {
 	items: ContextMenuItem[];
@@ -221,7 +221,7 @@ export function ContextMenu({
 	const overlayRef = useRef<HTMLDivElement>(null);
 	// Whoever closes the menu unmounts it: it leaves a copy that plays the exit where it stood.
 	useLayoutEffect(() => () => motionPlay()?.leaveGhost(overlayRef.current ?? menuRef.current), []);
-	const sheet = useShellInput() === "touch";
+	const sheet = useShellInput() === "touch" && side !== "right";
 	// The system back gesture dismisses the sheet.
 	useBackLayer(sheet, onClose);
 	const [activeIndex, setActiveIndex] = useState(() => items.findIndex(item => !item.disabled));
@@ -322,7 +322,13 @@ export function ContextMenu({
 	const list = (
 		<MenuSurface
 			className={sheet ? "omp-action-sheet-list" : items.some(item => item.description) ? "min-w-64" : undefined}
-			style={side === "above" && !sheet ? { maxHeight: "min(60vh, calc(100dvh - 1rem))" } : undefined}
+			style={
+				side === "right"
+					? { backgroundColor: "var(--sc-elevated)" }
+					: side === "above" && !sheet
+						? { maxHeight: "min(60vh, calc(100dvh - 1rem))" }
+						: undefined
+			}
 		>
 			{items.map((item, index) => (
 				<Fragment key={item.id}>
@@ -411,6 +417,7 @@ export function anchorFromEvent(event: {
 }
 
 export interface MenuButtonProps {
+	"aria-current"?: "page";
 	items: ContextMenuItem[];
 	/** Accessible name of the trigger (and the menu). */
 	label: string;
@@ -422,7 +429,7 @@ export interface MenuButtonProps {
 	size?: ButtonSize;
 	/** Which trigger edge the menu lines up with. */
 	align?: MenuAlign;
-	/** `above` opens over the trigger (capped at 60vh) when it fits; `below` is the default. */
+	/** Right opens beside the trigger on pointer and touch. Above prefers the space over it. */
 	side?: MenuSide;
 	disabled?: boolean;
 	/** The trigger and its sheet keep focus where it is (touch): see ContextMenu `keepFocus`. */
@@ -452,13 +459,22 @@ export function MenuButton({
 	className,
 	tabIndex,
 	tooltipSide,
+	...buttonAttributes
 }: MenuButtonProps) {
-	const [anchor, setAnchor] = useState<(ContextMenuAnchor & { above: number }) | null>(null);
+	const [anchor, setAnchor] = useState<(ContextMenuAnchor & { above?: number }) | null>(null);
 	// A press on the trigger while open closes the menu (outside press); the
 	// click that follows must not reopen it.
 	const swallowClickRef = useRef(false);
 	const open = anchor !== null;
+	// A resized rail can place More in a different slot while its menu is open.
+	useEffect(() => {
+		if (!open || side !== "right") return;
+		const dismiss = () => setAnchor(null);
+		window.addEventListener("resize", dismiss);
+		return () => window.removeEventListener("resize", dismiss);
+	}, [open, side]);
 	const triggerProps = {
+		...buttonAttributes,
 		"aria-expanded": open,
 		"aria-haspopup": "menu" as const,
 		className,
@@ -474,7 +490,11 @@ export function MenuButton({
 				return;
 			}
 			const rect = event.currentTarget.getBoundingClientRect();
-			setAnchor({ x: align === "end" ? rect.right : rect.left, y: rect.bottom + 4, above: rect.top - 4 });
+			setAnchor(
+				side === "right"
+					? { x: rect.right + 8, y: rect.top }
+					: { x: align === "end" ? rect.right : rect.left, y: rect.bottom + 4, above: rect.top - 4 },
+			);
 		},
 	};
 	return (

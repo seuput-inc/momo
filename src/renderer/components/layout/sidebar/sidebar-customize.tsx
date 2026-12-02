@@ -1,6 +1,5 @@
 /**
- * Customize sidebar's sheet, opened from the Help menu or a pin's menu wherever they are (the rail, the list's footer
- * in a phone's drawer): one open state and one host, AppShell's, beside the list and the drawer alike, so the sheet
+ * Customize sidebar's sheet, opened from More on the rail, Help in a drawer or a footer pin's context menu: one open state and one host, AppShell's, beside the list and the drawer alike, so the sheet
  * outlives the list being hidden or moving between the rail and the drawer, and never opens twice.
  */
 import { useSyncExternalStore } from "react";

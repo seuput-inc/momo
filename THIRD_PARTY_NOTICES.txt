@@ -6694,7 +6694,11 @@ Left rail code adapted from the same Orca commit (d75eb51c), with changes:
   src/renderer/src/components/app-rail/AppRail.tsx, AppRailButton.tsx, ActivityRailButton.tsx,
   app-rail-navigation.ts, app-rail-roving-focus.ts and app-rail-layout.ts (Momo's pages in place of
   Orca's destinations, Settings and Help as two buttons in place of the account menu, counts in place
-  of the unread dot, no More menu)
+  of the unread dot)
+- More placement, overflow and customization in SidebarRail.tsx adapted from Orca commit
+  0f56430a6491cafaba0fb5b8683f25318506727b, src/renderer/src/components/app-rail/
+  AppRail.tsx, AppRailMoreMenu.tsx, AppRailCustomizeMenu.tsx and app-rail-overflow.ts;
+  hidden pages also remain accessible and Customize opens Momo's existing sheet.
 
 Preview inspection and navigation adapted from the same Orca commit (d75eb51c), with changes:
 

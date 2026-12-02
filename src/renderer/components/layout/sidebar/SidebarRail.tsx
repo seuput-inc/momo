@@ -2,14 +2,22 @@
  * The left side's first level: a 40 px icon rail beside the session list (Orca's app rail, stablyai/orca d75eb51,
  * `src/renderer/src/components/app-rail/AppRail.tsx`; adapted, THIRD_PARTY_NOTICES.txt). Top: Sessions (Orca's
  * Workspaces, which shows and hides the list), then the pages the list's nav cells opened (All sessions, Questions,
- * Agents, Schedules, Stats, Phone; one hidden from Customize sidebar stays hidden here too). Foot: Settings and the Help
+ * Agents, Schedules, Stats, Phone; hidden and overflow pages open from More). Foot: Settings and the Help
  * menu (Orca's account button holds both; Momo keeps Settings one press away). It stays while the list is hidden, so
  * the pages and the counts on them (the questions waiting, the sessions that need the person) are always in view.
  * One tab stop; the arrow keys, Home and End move within it (Orca's vertical toolbar). Lives in the session list's
  * chunk (sidebar-chunk.ts), never on a phone's first screen; a phone's drawer has no rail and keeps its nav cells.
  */
-import { CircleHelp, Layers, Settings } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, Suspense, useId, useRef, useState } from "react";
+import { CircleHelp, Ellipsis, Layers, Settings } from "lucide-react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	Suspense,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { actionKbd, ariaKeyShortcut } from "../../../lib/keymap";
@@ -18,7 +26,7 @@ import { useUiStore } from "../../../stores/ui";
 import { anchorFromEvent, ContextMenu, type ContextMenuAnchor, IconButton, MenuButton } from "../../common";
 import { useListFocusHandoff } from "./list-focus-handoff";
 import { SIDEBAR_NAV_ROWS, type SidebarNavRow, useOfferedNavRows } from "./SidebarNav";
-import { useHelpItems } from "./sidebar-help";
+import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { activateSessions, nextRailFocusIndex, type RailItemId, railActiveItem, SESSION_LIST_ID } from "./sidebar-rail";
 
 // The figures are their own chunk, as in the list's nav cells: the rail's first frame never waits for them.
@@ -39,23 +47,39 @@ export function SidebarRail() {
 	const listShown = useUiStore(s => s.sidebarVisible);
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const hidden = useSidebarFolds(s => s.navHidden);
-	const pages = useOfferedNavRows().filter(row => hidden[row] !== true);
+	const offered = useOfferedNavRows();
+	const [capacity, setCapacity] = useState(Infinity);
+	const pages = offered.filter(row => hidden[row] !== true).slice(0, capacity);
+	const overflow = offered.filter(row => !pages.includes(row));
+	const customize = useCustomizeSidebarItem();
 	const helpItems = useHelpItems();
 	const active = railActiveItem({ destination, settingsTab });
 	const toolbar = useRef<HTMLDivElement>(null);
+	// A 28 px button and 10 px gap per slot. Reserve Sessions, More, Settings and Help.
+	useLayoutEffect(() => {
+		if (!toolbar.current || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(([entry]) => {
+			setCapacity(Math.max(0, Math.floor((entry.contentRect.height + 10) / 38) - 4));
+		});
+		observer.observe(toolbar.current);
+		return () => observer.disconnect();
+	}, []);
 	// The focus across a switch to the drawer and back (list-focus-handoff.ts): its pages are the drawer's nav cells.
 	useListFocusHandoff(toolbar);
 	const [lastFocused, setLastFocused] = useState<RailItemId | null>(null);
 	const [menu, setMenu] = useState<{ row: SidebarNavRow; anchor: ContextMenuAnchor } | null>(null);
 	const badgeId = useId();
 
-	const rendered: RailItemId[] = ["sessions", ...pages, "settings", "help"];
+	const moreActive = overflow.some(row => row === active);
+	const rendered: RailItemId[] = ["sessions", ...pages, "more", "settings", "help"];
 	const tabStop: RailItemId =
 		lastFocused && rendered.includes(lastFocused)
 			? lastFocused
 			: active && rendered.includes(active)
 				? active
-				: "sessions";
+				: moreActive
+					? "more"
+					: "sessions";
 
 	const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
 		const items = [...(toolbar.current?.querySelectorAll<HTMLElement>(BUTTONS) ?? [])];
@@ -146,6 +170,25 @@ export function SidebarRail() {
 							) : undefined;
 						return item(row, t(labelKey), <Icon />, open, badge);
 					})}
+					<span className="omp-app-rail-slot">
+						<MenuButton
+							aria-current={moreActive ? "page" : undefined}
+							className="omp-app-rail-item"
+							data-app-rail-item="more"
+							icon={<Ellipsis />}
+							items={[
+								...overflow.map(row => {
+									const { labelKey, icon, open } = SIDEBAR_NAV_ROWS[row];
+									return { id: row, label: t(labelKey), icon, onSelect: open };
+								}),
+								customize,
+							]}
+							label={t("panel.more")}
+							side="right"
+							tabIndex={tabStop === "more" ? 0 : -1}
+							tooltipSide="right"
+						/>
+					</span>
 				</div>
 				<div className="omp-app-rail-group" data-sidebar-destinations="">
 					{item("settings", t("destination.settings"), <Settings />, () => useUiStore.getState().openSettings())}

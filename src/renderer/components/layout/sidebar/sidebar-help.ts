@@ -2,7 +2,16 @@
  * The Help menu's items (the left side's Help: the rail's foot where the list docks, the list's footer in a phone's
  * drawer), one builder for both.
  */
-import { Compass, Download, Info, Keyboard, MessageSquareWarning, PanelLeft, Search, Sparkles } from "lucide-react";
+import {
+	Compass,
+	Download,
+	Info,
+	Keyboard,
+	MessageSquareWarning,
+	Search,
+	SlidersHorizontal,
+	Sparkles,
+} from "lucide-react";
 import { useT } from "../../../lib/i18n";
 import { actionKbd } from "../../../lib/keymap";
 import { useUiStore } from "../../../stores/ui";
@@ -58,12 +67,16 @@ export function useHelpItems(): ContextMenuItem[] {
 			icon: Info,
 			onSelect: () => useUiStore.getState().openSettings("updates"),
 		},
-		{
-			id: "help-customize-sidebar",
-			label: t("help.customizeSidebar"),
-			icon: PanelLeft,
-			separatorBefore: true,
-			onSelect: openSidebarCustomize,
-		},
 	];
+}
+
+export function useCustomizeSidebarItem(): ContextMenuItem {
+	const t = useT();
+	return {
+		id: "customize-sidebar",
+		label: t("help.customizeSidebar"),
+		icon: SlidersHorizontal,
+		separatorBefore: true,
+		onSelect: openSidebarCustomize,
+	};
 }

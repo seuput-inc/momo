@@ -212,7 +212,7 @@ import {
 } from "./session-row-target";
 import { openSidebarCustomize } from "./sidebar-customize";
 import { CHILD_TOKEN, hasFamilyChip, isShownOpened, openedChildStatus, reviewKey } from "./sidebar-family";
-import { useHelpItems } from "./sidebar-help";
+import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
 import { SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
@@ -316,7 +316,7 @@ function SidebarFooter({ rail }: { rail: boolean }) {
 	const destination = useUiStore(s => s.destination);
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const [pinMenu, setPinMenu] = useState<PinMenuState | null>(null);
-	const helpItems = useHelpItems();
+	const helpItems = [...useHelpItems(), useCustomizeSidebarItem()];
 	const railPins = useSidebarPrefs(s => s.railPins);
 	const offeredPins = useOfferedFooterPins();
 	const pins = offeredPins.filter(pin => railPins.includes(pin));

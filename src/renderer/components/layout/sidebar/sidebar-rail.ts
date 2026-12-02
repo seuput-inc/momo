@@ -12,7 +12,7 @@ import type { SidebarNavRow } from "./SidebarNav";
 export const SESSION_LIST_ID = "omp-session-list";
 
 /** What the rail holds, top to bottom: Sessions, the pages, then Settings and Help pinned to its foot. */
-export type RailItemId = "sessions" | SidebarNavRow | "settings" | "help";
+export type RailItemId = "sessions" | SidebarNavRow | "more" | "settings" | "help";
 
 type RailState = { destination: string; settingsTab: string };
 

@@ -556,7 +556,7 @@ html[data-input="touch"] .omp-session-sidebar [data-device-group] > div:first-ch
 	color: var(--sc-text-secondary);
 }
 
-.omp-app-rail .omp-app-rail-item[aria-current="page"] {
+.omp-app-rail .omp-app-rail-item:is([aria-current="page"], [aria-haspopup="menu"][aria-expanded="true"]) {
 	background: var(--sc-selected);
 	color: var(--sc-text);
 }
