@@ -19,7 +19,7 @@ import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
-import { capture, cssString, exitApp, openDestination, openSettingsAdvanced, variants } from "./harness";
+import { capture, cssString, exitApp, openDestination, openPanelView, openSettingsAdvanced, variants } from "./harness";
 import {
 	connectHost,
 	type Language,
@@ -58,15 +58,6 @@ async function seedHostProject(root: string, project: string): Promise<string> {
 	git(project, "remote", "add", "origin", remote);
 	git(project, "push", "-q", "-u", "origin", "main");
 	return remote;
-}
-
-/** The docked side panel on one of its views. */
-async function panelView(page: Page, language: Language, view: "terminal" | "files" | "diff") {
-	const aside = page.locator("aside[data-docked]");
-	if (!(await aside.isVisible()))
-		await page.getByRole("button", { name: translate(language, "titlebar.sidePanel"), exact: true }).click();
-	await aside.getByRole("button", { name: translate(language, `panel.tabs.${view}`), exact: true }).click();
-	return aside;
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -108,7 +99,7 @@ for (const language of variants(["en", "ko"] as const))
 
 				await test.step("terminal and Run in terminal", async () => {
 					if (process.platform === "win32") return;
-					const aside = await panelView(a, language, "terminal");
+					const aside = await openPanelView(a, "terminal");
 					const viewport = aside.locator("[data-terminal-viewport]");
 					// Keys typed before xterm has mounted its input reach nothing: wait for it, then type.
 					await viewport.locator(".xterm-helper-textarea").focus();
@@ -132,7 +123,7 @@ for (const language of variants(["en", "ko"] as const))
 				});
 
 				await test.step("files: edit, save, file tabs, content search", async () => {
-					const aside = await panelView(a, language, "files");
+					const aside = await openPanelView(a, "files");
 					const row = (id: string) => aside.locator(`[data-tree-id="${id}"]`);
 					await row("file:notes.md").click();
 					await aside.getByRole("button", { name: t("fileViewer.edit"), exact: true }).click();
@@ -174,7 +165,7 @@ for (const language of variants(["en", "ko"] as const))
 				});
 
 				await test.step("changes: commit, push, history", async () => {
-					const aside = await panelView(a, language, "diff");
+					const aside = await openPanelView(a, "diff");
 					await expect(aside.locator("[data-scm-bar]")).toBeVisible({ timeout: 20_000 });
 					await aside.getByRole("checkbox", { name: t("scm.stageFile", { path: "notes.md" }) }).click();
 					await aside.getByRole("textbox", { name: t("scm.commit.messageLabel") }).fill("docs: edited from A");

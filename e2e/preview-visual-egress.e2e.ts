@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { exitApp, fixtureOmp, pressShortcutUntilVisible } from "./harness";
+import { exitApp, fixtureOmp, openPanelView } from "./harness";
 
 // Security #3: a visual's page (C135) reads what its folder serves and must not
 // carry it anywhere. A sentinel on 127.0.0.1 (TCP and UDP on one port) records
@@ -246,9 +246,7 @@ test("a visual's page sends nothing off its own origin; a clicked link opens onl
 			.toBe("ready");
 		// The control: the Preview tab itself opens a name nothing else asks for, so the net-log of the Preview's
 		// Chromium must hold its resolution, or an empty or unwritten log would pass for "nothing was resolved".
-		const aside = shell.locator("aside[data-docked]");
-		await pressShortcutUntilVisible(shell, "ControlOrMeta+j", aside);
-		await aside.getByRole("button", { name: "Preview", exact: true }).click();
+		const aside = await openPanelView(shell, "preview");
 		const address = shell.getByRole("combobox", { name: "Preview URL" });
 		await address.fill(`http://control.${DNS_SUFFIX}/`);
 		await address.press("Enter");

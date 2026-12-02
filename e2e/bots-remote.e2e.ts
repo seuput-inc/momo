@@ -320,7 +320,7 @@ test("paired bot chat omits quiet lookups live and after reopening, without hidi
 		await quiet();
 		await prompt("fixture transcript");
 		const error = b.locator(".omp-message-error").last();
-		await error.getByRole("button", { name: "Details" }).click();
+		await error.locator("[data-details-disclosure] > summary", { hasText: "Details" }).click();
 		await expect(error.locator("pre")).toContainText("503 Service unavailable");
 		await prompt("fixture ask");
 		await expect(b.locator("[data-prompt-card]").filter({ hasText: "Where should this deploy?" })).toBeVisible();

@@ -21,7 +21,7 @@ import { type Browser, type BrowserContext, chromium, devices, expect, type Page
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { type LinkProfile, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp, fixtureOmp, openDestination, pressShortcutUntilVisible } from "./harness";
+import { exitApp, fixtureOmp, openDestination, openPanelView } from "./harness";
 import { LOADING_PROBE, type LoadingReading, readLoading } from "./loading-probe";
 
 const OUT = process.env.OMP_GUI_LOADING_PERF;
@@ -179,17 +179,17 @@ const SURFACES: Array<{ name: string; open: (page: Page) => Promise<void> }> = [
 			await page.getByRole("tab", { name: "GitHub", exact: true }).click();
 		},
 	},
-	{ name: "terminal", open: page => panelView(page, "Terminal") },
-	{ name: "changes", open: page => panelView(page, "Changes") },
+	{ name: "terminal", open: page => panelView(page, "terminal") },
+	{ name: "changes", open: page => panelView(page, "diff") },
 	{
 		name: "commit history",
 		open: async page => {
-			await panelView(page, "Changes");
+			await panelView(page, "diff");
 			await page.locator("aside[data-docked]").getByRole("combobox", { name: "Changes" }).selectOption("commits");
 		},
 	},
-	{ name: "preview", open: page => panelView(page, "Preview") },
-	{ name: "files", open: page => panelView(page, "Files") },
+	{ name: "preview", open: page => panelView(page, "preview") },
+	{ name: "files", open: page => panelView(page, "files") },
 	{
 		name: "quick open",
 		open: async page => {
@@ -198,11 +198,9 @@ const SURFACES: Array<{ name: string; open: (page: Page) => Promise<void> }> = [
 	},
 ];
 
-/** The side panel, open on one of its views (the view buttons lead its header). */
-async function panelView(page: Page, view: string): Promise<void> {
-	const aside = page.locator("aside[data-docked]");
-	await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-	await aside.locator(".omp-panel-topbar").getByRole("button", { name: view, exact: true }).click();
+/** The side panel, open on one of its views, as a person opens it (`openPanelView`). */
+async function panelView(page: Page, view: "terminal" | "diff" | "preview" | "files"): Promise<void> {
+	await openPanelView(page, view);
 }
 
 /** Leave whatever a surface opened: a dialog closes, a page goes back to the session. */

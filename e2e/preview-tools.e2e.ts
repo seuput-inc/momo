@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { exitApp, fixtureOmp, pressShortcutUntilVisible, variants } from "./harness";
+import { exitApp, fixtureOmp, openPanelView, variants } from "./harness";
 
 // Preview page tools: a bare host in the address bar, console problems, zoom,
 // responsive frames, a refused download, Save as PDF, crash recovery and tabs.
@@ -12,7 +12,6 @@ import { exitApp, fixtureOmp, pressShortcutUntilVisible, variants } from "./harn
 
 const LABELS = {
 	en: {
-		preview: "Preview",
 		options: "Page options",
 		zoomIn: "Zoom in",
 		phone: "Phone · 390×844",
@@ -28,7 +27,6 @@ const LABELS = {
 		newTab: "New tab",
 	},
 	ko: {
-		preview: "미리보기",
 		options: "페이지 옵션",
 		zoomIn: "확대",
 		phone: "휴대폰 · 390×844",
@@ -152,9 +150,7 @@ for (const [language, theme] of variants([
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			const aside = page.locator("aside[data-docked]");
-			await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-			await aside.getByRole("button", { name: label.preview, exact: true }).click();
+			const aside = await openPanelView(page, "preview");
 			const status = page.locator("[data-preview-status]");
 			const addressBar = aside.locator("form input[inputmode=url]");
 

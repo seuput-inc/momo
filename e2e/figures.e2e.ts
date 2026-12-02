@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { leavesTheApp } from "./fixture/shell-launch";
-import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants } from "./harness";
+import { capture, exitApp, launchApp, openPanelView, variants } from "./harness";
 
 // Figures in the built app on the fake omp: a .mmd file in the Files drawer
 // renders as a Mermaid diagram with a Source switch, and an assistant ```svg
@@ -37,9 +37,7 @@ test("mermaid files and svg replies render as figures", async () => {
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");
 
-		const aside = page.locator("aside[data-docked]");
-		await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-		await aside.getByRole("button", { name: "Files", exact: true }).click();
+		const aside = await openPanelView(page, "files");
 		await aside.getByText("flow.mmd", { exact: true }).click();
 		const diagram = aside.locator("[data-mermaid-rendered] img");
 		await expect(diagram).toBeVisible({ timeout: 30_000 });

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect } from "@playwright/test";
 import { _electron as electron } from "playwright";
-import { exitApp, fixtureOmp, launchApp, pressShortcutUntilVisible, variants } from "./harness";
+import { exitApp, fixtureOmp, launchApp, openPanelView, variants } from "./harness";
 import { connectRelay, fixtureSite, type PuppeteerBrowser, stockRelayInstalled, test } from "./preview-agent-fixture";
 
 // Agent browsing in the Preview panel, end to end on stock's own pieces: the
@@ -61,9 +61,7 @@ for (const [language, theme] of variants([
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			const aside = page.locator("aside[data-docked]");
-			await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-			await aside.getByRole("button", { name: language === "ko" ? "미리보기" : "Preview", exact: true }).click();
+			const aside = await openPanelView(page, "preview");
 			const allow = aside.getByRole("button", {
 				name: language === "ko" ? "에이전트가 이 페이지를 쓰게 하기" : "Let the agent use this page",
 				exact: true,

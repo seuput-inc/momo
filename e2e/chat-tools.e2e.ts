@@ -132,8 +132,9 @@ test("a chat tab runs omp with every tool in the default workspace", async () =>
 	const aside = page.locator("aside[data-docked]");
 	await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
 	await expect(aside.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
-	for (const name of ["Terminal", "Changes", "Preview", "Files"]) {
-		await expect(aside.locator(".omp-panel-topbar").getByRole("button", { name, exact: true })).toBeVisible();
+	// The desktop panel's own buttons are the inspector views; Terminal and Preview come from the command palette.
+	for (const name of ["Explorer", "Agents", "Source Control", "Checks"]) {
+		await expect(aside.locator("[data-panel-views]").getByRole("button", { name, exact: true })).toBeVisible();
 	}
 	// The other views are modal sheets, reached from the command palette.
 	const palette = page.getByRole("dialog").getByRole("combobox");
@@ -157,7 +158,8 @@ test("reference blocks stay readable and errors retain recovery actions", async 
 	const error = page.locator(".omp-message-error");
 	await expect(error.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
 	await expect(error.getByRole("button", { name: "Change model", exact: true })).toBeVisible();
-	await error.getByRole("button", { name: "Details" }).click();
+	// The detail is a disclosure (DetailsDisclosure): its summary opens it.
+	await error.locator("[data-details-disclosure] > summary", { hasText: "Details" }).click();
 	await expect(error.locator("pre")).toContainText("503 Service unavailable");
 	await page.getByRole("button", { name: "Copy code", exact: true }).click();
 	expect(errors).toEqual([]);

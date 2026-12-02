@@ -435,6 +435,32 @@ export async function openSettingsAdvanced(section: Locator, { tap = false } = {
 }
 
 /**
+ * Show a view of the desktop's docked panel (`aside[data-docked]`), as a person reaches it. The panel's own buttons
+ * (`data-inspector-tab`) are the inspector views (Explorer for files, Agents, Source Control for diff, Checks); the
+ * Terminal and Preview have no button there, and come from their command palette commands.
+ */
+export async function openPanelView(
+	page: Page,
+	view: "files" | "agents" | "diff" | "checks" | "terminal" | "preview",
+): Promise<Locator> {
+	const aside = page.locator("aside[data-docked]");
+	if (view === "terminal" || view === "preview") {
+		const palette = page.locator('[role="dialog"]:has([data-palette-index])');
+		await pressShortcutUntilVisible(page, "ControlOrMeta+k", palette);
+		await palette.getByRole("combobox").fill(view);
+		await palette.locator(`[data-command-name="${view}"]`).click();
+		await expect(palette).toHaveCount(0);
+		await expect(aside).toBeVisible();
+	} else {
+		await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
+		const button = aside.locator(`[data-panel-views] [data-inspector-tab="${view}"]`);
+		if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+	}
+	return aside;
+}
+
+/**
  * Show the first session's family rows (its subagents and the sessions its agent opened). A family is folded until the
  * person opens it and never opens by itself, so the chip is pressed only when it says the rows are folded.
  */

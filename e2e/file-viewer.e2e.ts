@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { writeViewerSamples } from "./file-viewer-fixtures";
 import { leavesTheApp } from "./fixture/shell-launch";
-import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
+import { exitApp, launchApp, openPanelView } from "./harness";
 
 // The Files drawer viewer in the built app on the fake omp: the pdf.js worker
 // loads under the CSP and paints a page, images, tables, highlighted code,
@@ -38,9 +38,7 @@ test("file viewer renders pdf, image, csv, code, office and binary files", async
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");
 
-		const aside = page.locator("aside[data-docked]");
-		await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-		await aside.getByRole("button", { name: "Files", exact: true }).click();
+		const aside = await openPanelView(page, "files");
 		const open = async (name: string) => {
 			await aside.getByText(name, { exact: true }).click();
 			await expect(aside.locator("[data-file-meta]")).toContainText("·");
