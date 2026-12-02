@@ -318,7 +318,6 @@ function withAwayNote(frame: object, origin: PromptOriginEnv): object {
 			: [{ type: "text", text: note }, ...content];
 	return { ...frame, result: { ...result, content: noted } };
 }
-/** Session-index changes come in bursts while an agent writes; one push per burst. */
 /**
  * The key the core dedupes an item change by (`items.rs` `text_of("requestId", 200)`): trimmed of Unicode
  * White_Space (Rust's `str::trim`, not JavaScript's), its first 200 characters, none when nothing is left.
@@ -329,6 +328,7 @@ function coreRequestKey(value: unknown): string | undefined {
 	return text ? Array.from(text).slice(0, 200).join("") : undefined;
 }
 
+/** Session-index changes come in bursts while an agent writes; one push per burst. */
 const SESSIONS_CHANGED_DEBOUNCE_MS = 300;
 let nextUploadOwner = 0;
 /** The tabs a session opened on paired devices change in bursts (a spawn, its status, its title): one push per burst. */
