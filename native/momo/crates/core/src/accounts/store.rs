@@ -1137,8 +1137,12 @@ impl AccountRegistry {
                     .find_map(|k| env.get(*k))
                     .cloned()
                     .ok_or("Model discovery needs an isolated account home.")?;
-                env.insert("HOME".into(), home.clone());
-                env.insert("USERPROFILE".into(), home.clone());
+                // Claude isolates its profile with CLAUDE_CONFIG_DIR. Its macOS login
+                // keychain lookup needs the inherited home, just as in a normal session.
+                if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+                    env.insert("HOME".into(), home.clone());
+                    env.insert("USERPROFILE".into(), home.clone());
+                }
                 let mut discovery = self.effective_discovery_env();
                 crate::agent::backends::detect::with_login_shell_path(&mut env).await;
                 if self.discovery_env_override.is_none()

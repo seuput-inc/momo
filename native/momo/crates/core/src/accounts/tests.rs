@@ -3745,20 +3745,25 @@ read -r notice && read -r req && echo '{"id":2,"result":{"data":[{"id":"future",
             "claude",
             "claude_code",
             "CLAUDE_CONFIG_DIR",
-            r#"test "$CLAUDE_CONFIG_DIR" = "$HOME" && test "$1" = --print || exit 2
+            r#"test "$CLAUDE_CONFIG_DIR" -ef . && test "$1" = --print || exit 2
 read -r req && echo '{"type":"control_response","response":{"request_id":"catalog","response":{"models":[{"value":"next","displayName":"Next","supportedEffortLevels":["high"],"supportsFastMode":true}]}}}'"#,
             "next",
         ),
     ];
     let mut records = Vec::new();
     for (binary, provider, var, script, _) in fixtures {
+        let home_check = if binary == "claude" {
+            r#"test "$HOME" != "$CLAUDE_CONFIG_DIR" && test "${USERPROFILE-}" != "$CLAUDE_CONFIG_DIR""#
+        } else {
+            r#"test "$USERPROFILE" = "$HOME""#
+        };
         let rel = format!("{provider}/fixture");
         fs::create_dir_all(profile.path().join("accounts").join(&rel)).unwrap();
         create_fake_cli_bin(
             bin.path(),
             binary,
             &format!(
-                "#!/bin/sh\ntest \"$USERPROFILE\" = \"$HOME\" || exit 1\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
+                "#!/bin/sh\n{home_check} || exit 1\nif [ \"$1\" = --version ]; then echo 1.5.21; exit 0; fi\nif [ \"$1\" = acp ]; then echo run >> ../counter; else echo run >> counter; fi\n{script}\n"
             ),
         );
         records.push(json!({"id":provider,"kind":"provider_cli","backend":{"kind":"provider_cli","provider":provider},"label":provider,"enabled":true,"storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":rel,"env_var":var,"secret_ref":provider},"status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"cachedModels":[{"id":"retired","name":"Retired","provider":provider}]}));
