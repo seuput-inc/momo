@@ -3,7 +3,7 @@
  * `vite.harness.config.ts`). Registers no test unless `OMP_GUI_MOTION_SHOTS=<dir>` names where the strips go, so the
  * before and after of a motion change are the same command run into two folders:
  *
- *   OMP_GUI_MOTION_SHOTS=/tmp/motion-shots/before bun run locked -- bunx playwright test e2e/motion-captures.e2e.ts \
+ *   OMP_GUI_MOTION_SHOTS=/tmp/motion-shots/before bunx playwright test e2e/motion-captures.e2e.ts \
  *     --output /tmp/motion-captures-results
  *
  * How a step is captured. The page runs at one tenth of real speed: CDP `Animation.setPlaybackRate(0.1)` slows every

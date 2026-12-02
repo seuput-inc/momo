@@ -180,7 +180,7 @@ export const FEATURES = {
 	computerUse: "Computer use engine: agent-desktop, falling back to the built-in prelude (prompt section, notice)",
 	backgroundChecks: "Long checks run as background jobs (prompt section)",
 	scratch: "A scratch folder per session for throwaway files (prompt section)",
-	checkRuns: "Heavy commands and test suites through momo run --heavy and momo check (prompt section)",
+	checkRuns: "Reusable test suites through momo check (prompt section)",
 	ciWatch: "CI results of a session's pushes reach that session (transcript line, no new turn)",
 	checkoutPeers: "Sessions sharing a checkout (prompt section and git guard)",
 	bots: "Bot chats (who the bot is, its items and the turn note)",

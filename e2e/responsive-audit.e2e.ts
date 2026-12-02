@@ -25,7 +25,7 @@ import { type Surface, surfacesFor } from "./responsive-surfaces";
 // Registered only with OMP_GUI_RESPONSIVE=<dir> (it writes <dir>/report.json, <dir>/summary.md, <dir>/looks/*.json
 // and captures under <dir>/shots). Narrow it with OMP_GUI_RESPONSIVE_WIDTHS=390,834, _LANGS=en, _THEMES=light,
 // _ORIENT=portrait, _DEVICE=touch|web|electron, _AREA=A|B, _ONLY=<regex of surface ids>, and
-// OMP_GUI_RESPONSIVE_SHOTS=all|none (default: 390, 834 and 1280, en, light). Run it under `bun run locked`.
+// OMP_GUI_RESPONSIVE_SHOTS=all|none (default: 390, 834 and 1280, en, light).
 
 const dir = process.env.OMP_GUI_RESPONSIVE;
 const list = (name: string): string[] | undefined => process.env[name]?.split(",").filter(Boolean);

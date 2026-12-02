@@ -10,9 +10,9 @@
 //! `kern.memorystatus_level` (the "memory free percentage" `memory_pressure` prints) and `hw.memsize`, and one
 //! `ps -axo pid=,ppid=,rss=,time=`, each process this user may read then counted by its `phys_footprint` (`sys.rs`), not
 //! its rss. Windows has no pressure level: `GlobalMemoryStatusEx`'s available physical memory and
-//! the share of RAM still available decide it, and the processes come from a Toolhelp32 snapshot with each one's
+//! the OS memory resource notifications decide it, and the processes come from a Toolhelp32 snapshot with each one's
 //! working set (`sys.rs`; no WMI, which answers "call cancelled" on a loaded machine). Any other system (the Linux
-//! that runs the tests) reads `/proc/meminfo` under the Windows rule and runs `ps`.
+//! that runs the tests) reads `/proc/meminfo` as a fallback and runs `ps`.
 //!
 //! `timeoutMs` is main's (`SAMPLE_TIMEOUT_MS`): how long `sysctl` or `ps` may run. A read that fails is a fault, which
 //! main counts as no sample, never as memory being fine.
@@ -25,13 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::server::{Fault, Registry, Reply, Scope};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Pressure {
-    Normal,
-    Warn,
-    Critical,
-}
+pub use momo_checks::heavy::MemoryPressure as Pressure;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,10 +165,8 @@ fn swap_bytes(text: &str, name: &str) -> Option<u64> {
     Some((number.parse::<f64>().ok()? * unit as f64).round() as u64)
 }
 
-/// Windows: under 5 % of RAM available is critical and under 10 % a warning. Windows signals its own low-memory
-/// resource notification near those shares on a 16 GB machine, and the incident's WindowServer stall began when macOS
-/// had paged through its last tenth. In whole KB, as Electron's `process.getSystemMemoryInfo()` gave them.
-#[cfg(any(not(target_os = "macos"), test))]
+/// Historical fraction-based readings for the Linux test host.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn share_reading(total_kb: u64, free_kb: u64) -> Option<Reading> {
     if total_kb == 0 {
         return None;
@@ -338,8 +330,25 @@ pub(crate) async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Read
     Ok(mac_reading(&text))
 }
 
+#[cfg(windows)]
+async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
+    blocking(|| {
+        let (total_kb, free_kb, machine) = physical()?;
+        if total_kb == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Reading {
+            total_bytes: total_kb.saturating_mul(1024),
+            available_bytes: free_kb.saturating_mul(1024),
+            pressure: momo_checks::windows_memory_pressure()?,
+            machine,
+        }))
+    })
+    .await
+}
+
 /// The OS's reading now; none when it reports no memory at all.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
     let (total_kb, free_kb, machine) = blocking(physical).await?;
     Ok(share_reading(total_kb, free_kb).map(|reading| Reading { machine, ..reading }))

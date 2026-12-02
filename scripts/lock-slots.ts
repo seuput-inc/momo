@@ -2,16 +2,7 @@
  * The machine-wide lock: a counting semaphore per kind of heavy work, on top of the computer's heavy slots
  * (`scripts/build-lock.ts` is the command line on top of this):
  *
- *   build       1 slot   builds into out/ never overlap
- *   playwright  4 slots  concurrent Playwright runs, each on an immutable out snapshot
- *   vitest      1 slot   a full vitest run and the static checks that run with it (two at once
- *                        failed the real-stock tests that one run passes)
- *   other       1 slot   anything unclassified
- *   heavy       the product's pool (`momo heavy`, native/momo/crates/checks/src/heavy.rs): every hold of any
- *                        kind also takes one of its slots first (`acquireHold`), so a computer runs at most
- *                        `pool_size` heavy holds together, whichever project, session or script asks: one on 16 GB.
- *                        This file never sizes or locks it itself: a hold spawns `momo heavy hold` and gives the
- *                        slot back by closing its stdin; the size comes from `momo heavy status --json`.
+ * The build output has a single writer. Other kinds share the available machine capacity.
  *
  * The kinds stay this repository's own (they are about `out/` and this checkout). Layout under `root`
  * (`/tmp/momo-locks`):
@@ -32,65 +23,46 @@
  * `until mkdir /tmp/momo-build.lock`, keep working: new waiters queue behind them.
  */
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { processAlive } from "../src/main/process-alive";
 import { baseTemp } from "./run-temp";
+import { workerBudget } from "./worker-budget";
 
 export type SlotKind = "build" | "playwright" | "vitest" | "other";
 export const SLOT_KINDS: readonly SlotKind[] = ["build", "playwright", "vitest", "other"];
 /** What `inspectSlots` and `inspectHeavy` list: a kind's slots, and the product pool's under `heavy`. */
 export type LockSlot = SlotKind | "heavy";
 
-/** Slots per kind. Measured on the 15-core Mac; AGENTS.md › Build lock and gate has the numbers. */
-export const DEFAULT_SLOTS: Readonly<Record<SlotKind, number>> = { build: 1, playwright: 4, vitest: 1, other: 1 };
-
-const GiB = 1024 ** 3;
-
-/** This machine's RAM in bytes; `MOMO_LOCK_RAM_GB` stands in for it in tests. */
-export function machineRam(env: NodeJS.ProcessEnv = process.env): number {
-	const gb = Number(env.MOMO_LOCK_RAM_GB);
-	return gb > 0 ? gb * GiB : os.totalmem();
-}
-
-/** RAM in whole GB (a 16 GB Mac reports 17 179 869 184 bytes). */
-const ramGb = (totalBytes: number) => Math.round(totalBytes / GiB);
-
-/**
- * Test or browser workers one heavy hold may run: one per 8 GB of RAM (2 on 16 GB). A share of one hold, not the
- * pool's size (that is `heavyPoolSize`, from `momo heavy status`), so a config file loads this without spawning.
- */
-export function ramWorkers(totalBytes: number): number {
-	return Math.max(1, Math.floor(ramGb(totalBytes) / 8));
-}
+/** Build output needs exclusive writes. Other kinds use the logical CPUs as the stable slot namespace. */
+const cores = os.availableParallelism();
+export const DEFAULT_SLOTS: Readonly<Record<SlotKind, number>> = {
+	build: 1,
+	playwright: cores,
+	vitest: cores,
+	other: cores,
+};
 
 export const STALE_MS = 15 * 60_000;
 /** A non-gate hold longer than this is logged as a warning and flagged by `lock-stats`. */
 export const MAX_HOLD_MS = 15 * 60_000;
 const TICKET_STALE_MS = 60_000;
 
-/**
- * Workers per Playwright run when several runs share the machine: 8 workers split over the runs holding
- * a slot, at most the run's own 4, at least 1 (4 runs × 2 workers measured fastest per run); both capped
- * by RAM (`ramWorkers`).
- */
-export const WORKERS: Readonly<Partial<Record<SlotKind, { env: string; max: number; budget: number }>>> = {
-	playwright: { env: "OMP_GUI_WORKERS", max: 4, budget: 8 },
+export const WORKERS: Readonly<Partial<Record<SlotKind, { env: string }>>> = {
+	playwright: { env: "OMP_GUI_WORKERS" },
+	vitest: { env: "OMP_VITEST_WORKERS" },
 };
 
-/** The worker count for a run of `kind` that holds a slot while `busy` runs (itself included) hold one; undefined for kinds without a worker share. */
-export function workersFor(kind: SlotKind, busy: number, totalBytes = machineRam()): number | undefined {
-	const share = WORKERS[kind];
-	if (!share) return undefined;
-	const ram = ramWorkers(totalBytes);
-	const budget = Math.min(share.budget, ram);
-	return Math.max(1, Math.min(share.max, ram, Math.floor(budget / Math.max(1, busy))));
+export function workersFor(kind: SlotKind, busy: number, jobs = workerBudget()): number | undefined {
+	return WORKERS[kind] ? Math.max(1, Math.floor(jobs / Math.max(1, busy))) : undefined;
 }
 
 export interface Locks {
 	root: string;
+	buildRoot?: string;
 	/** The pre-semaphore lock directory; undefined skips the migration check. */
 	legacyDir?: string;
 	slots: Readonly<Record<SlotKind, number>>;
@@ -125,8 +97,16 @@ function slotsFromEnv(env: NodeJS.ProcessEnv): Record<SlotKind, number> {
 
 /** `MOMO_LOCK_ROOT`, `MOMO_LOCK_POLL_MS` and `MOMO_LOCK_SLOTS` move the lock for tests and measurements. */
 export function defaultLocks(env: NodeJS.ProcessEnv = process.env): Locks {
+	const root = env.MOMO_LOCK_ROOT || LOCK_ROOT;
+	const checkout = fs.realpathSync.native(process.cwd());
 	return {
-		root: env.MOMO_LOCK_ROOT || LOCK_ROOT,
+		root,
+		buildRoot: path.join(
+			root,
+			createHash("sha256")
+				.update(process.platform === "win32" ? checkout.toLowerCase() : checkout)
+				.digest("hex"),
+		),
 		legacyDir: env.MOMO_LOCK_ROOT ? `${env.MOMO_LOCK_ROOT}.legacy` : LEGACY_DIR,
 		slots: slotsFromEnv(env),
 		pollMs: Number(env.MOMO_LOCK_POLL_MS) || 2_000,
@@ -171,8 +151,10 @@ export interface SlotView {
 	stale?: boolean;
 }
 
-const slotDir = (locks: Locks, kind: SlotKind, slot: number) => path.join(locks.root, `${kind}.${slot}`);
-const queueDir = (locks: Locks, kind: SlotKind) => path.join(locks.root, `${kind}.queue`);
+const slotDir = (locks: Locks, kind: SlotKind, slot: number) =>
+	path.join(kind === "build" ? (locks.buildRoot ?? locks.root) : locks.root, `${kind}.${slot}`);
+const queueDir = (locks: Locks, kind: SlotKind) =>
+	path.join(kind === "build" ? (locks.buildRoot ?? locks.root) : locks.root, `${kind}.queue`);
 
 /** The age of `dir`'s owner file (or of `dir` itself while the owner file is not written yet). */
 function ageMs(dir: string): number | undefined {
@@ -363,19 +345,6 @@ export async function availableHeavyBinary(env: NodeJS.ProcessEnv): Promise<stri
 	return [...onPath, ...installed].find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
-/**
- * The `momo` that runs the pool: an available one (`availableHeavyBinary`), else, for `build`, the staged one built
- * by `ensureNative` (cargo, outside the pool: two fresh worktrees doing it at once swapped a 16 GB Mac, so it is the
- * last resort). Loaded on first use: the vitest and Playwright configs import this file for `ramWorkers` and must not
- * load `src/main/native-bin.ts` or `build-native.ts` for it.
- */
-async function heavyBinary(env: NodeJS.ProcessEnv, build: boolean): Promise<string | undefined> {
-	const available = await availableHeavyBinary(env);
-	if (available || env.GITHUB_ACTIONS || !build) return available;
-	(await import("./build-native")).ensureNative();
-	return (await import("../src/main/native-bin")).nativeBinPath("momo");
-}
-
 export interface HeavyStatus {
 	dir: string;
 	size: number;
@@ -391,7 +360,7 @@ export interface HeavyStatus {
 
 /** `momo heavy status --json`; undefined where no binary is staged (a GitHub runner, or before the first build). */
 export async function heavyStatus(env: NodeJS.ProcessEnv = process.env): Promise<HeavyStatus | undefined> {
-	const bin = await heavyBinary(env, false);
+	const bin = await availableHeavyBinary(env);
 	if (!bin) return undefined;
 	const result = spawnSync(bin, ["heavy", "status", "--json"], { env, encoding: "utf8", windowsHide: true });
 	if (result.status !== 0)
@@ -401,11 +370,11 @@ export async function heavyStatus(env: NodeJS.ProcessEnv = process.env): Promise
 
 /**
  * How many heavy holds the computer runs at once: the pool's size, `MOMO_HEAVY_SLOTS` included, so there is one
- * copy of the rule (`pool_size` in heavy.rs). 1 where there is no pool to ask, the safe answer for `runSteps`.
+ * copy of the product rule (`Pool::status` in heavy.rs). Before staging, use the repo worker budget.
  */
 export async function heavyPoolSize(env: NodeJS.ProcessEnv = process.env): Promise<number> {
 	const status = await heavyStatus(env);
-	return status?.admissionLimited === false ? Infinity : (status?.size ?? 1);
+	return status?.admissionLimited === false ? Infinity : (status?.size ?? workerBudget());
 }
 
 /** The pool's slots as `SlotView`s, for `lock-stats`; none where there is no pool. */
@@ -440,7 +409,7 @@ process.on("exit", () => {
  * the command, never the slot before `release`. Null when this device opted out; undefined when no binary is available.
  */
 export async function acquireHeavy(locks: Locks, who: Who): Promise<HeavyLease | null | undefined> {
-	const bin = await heavyBinary(locks.env, true);
+	const bin = await availableHeavyBinary(locks.env);
 	if (!bin) return undefined;
 	const started = performance.now();
 	const env: NodeJS.ProcessEnv = {

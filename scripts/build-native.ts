@@ -59,6 +59,7 @@ function sourceFiles(root: string): string[] {
 	const files = [
 		"scripts/build-native.ts",
 		"scripts/cargo.ts",
+		"scripts/worker-budget.ts",
 		"resources/gui-bridge/wsl/probe-tools.sh",
 		"resources/gui-bridge/modes/bot-section.json",
 		"src/shared/omp-minimum.json",

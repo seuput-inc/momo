@@ -198,7 +198,7 @@ Read 13 Nov 2026. Repos were cloned read-only with `git clone --depth 1` (github
 | # | Source | License | What was observed |
 | --- | --- | --- | --- |
 | O1 | This repo, commit `09175b6a66` (message), `git remote` of this checkout (`seuput-inc/momo`, a user account) | n/a | 71 queued, 5 at once; repo is user-owned |
-| O2 | This repo, `.omp/rules/control-tools.md` › Heavy slots and `momo check` (13 Nov 2026) | n/a | 142 min release check; digest reuse, rerun only failures |
+| O2 | This repo, `.omp/rules/control-tools.md` › Reusable checks (13 Nov 2026) | n/a | 142 min release check; digest reuse, rerun only failures |
 | O3 | Owner's session list (polled ×508, ×636) | n/a | **Reported, not re-measured.** Cited as `[R]` |
 | O4 | `github/docs` @ `6d56af0`, `content/actions/reference/limits.md` (macOS table; `queue: max` row) and the REST rate-limit page (docs.github.com, fetched) | CC-BY-4.0 (content), MIT (code) | 5 macOS jobs on Free, Pro, Team; 50 Enterprise; Pro total 40; 100 queued per concurrency group; 5 000 requests per hour authenticated, 1 000 for `GITHUB_TOKEN` |
 | O5 | `github/docs` @ `6d56af0`, `content/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue.md` and `data/reusables/gated-features/merge-queue.md` | CC-BY-4.0 | `merge_group` event, temporary branch per PR on top of those ahead, build concurrency 1 to 100, merge limits do not combine builds, availability (organization public repos, or private repos on Enterprise Cloud) |

@@ -1,8 +1,7 @@
-import { totalmem } from "node:os";
 import { defineConfig } from "@playwright/test";
-import { ramWorkers } from "./scripts/lock-slots";
 import { pinSnapshot } from "./scripts/out-snapshot";
 import { claimRunTemp } from "./scripts/run-temp";
+import { workerBudget } from "./scripts/worker-budget";
 import { dropGitSelectors } from "./src/shared/git-env";
 
 // Every suite launches the app (the Tauri host, `e2e/fixture/shell-launch.ts`) with `...process.env`; keep its
@@ -30,11 +29,7 @@ export default defineConfig({
 	testMatch: "**/*.e2e.ts",
 	// Every test launches its own app on private temp dirs (userData, agent
 	// dir, fake omp, bridge socket) and ephemeral ports, so files run side by side.
-	// GitHub's 3-core macOS and 2-core Windows runners stay at one. Keyed on
-	// GITHUB_ACTIONS, not CI: agent shells on this Mac export CI=true.
-	// OMP_GUI_WORKERS: fewer per run when several runs share the machine; RAM caps the default (2 on 16 GB,
-	// .omp/rules/e2e-ci-windows.md › Lock on a small machine › Workers).
-	workers: process.env.GITHUB_ACTIONS ? 1 : Number(process.env.OMP_GUI_WORKERS) || Math.min(4, ramWorkers(totalmem())),
+	workers: process.env.GITHUB_ACTIONS ? 1 : Number(process.env.OMP_GUI_WORKERS) || workerBudget(),
 	timeout: 60_000,
 	expect: { timeout: 10_000 },
 	reporter: [["list"], ["html", { open: "never" }]],

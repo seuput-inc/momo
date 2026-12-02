@@ -3,9 +3,9 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binaryFile, stagedDir } from "../../../scripts/build-native";
 import { type SessionStatus, TOKEN_FILE } from "../../shared/control-protocol";
 import type { ToolOutcome } from "../agent-control/service";
+import { nativeBinPath } from "../native-bin";
 import type { TabActivity } from "../sidecar-pool";
 import type { ControlBackend, OutsideCaller } from "./backend";
 import { type ControlSocketHandle, startControlSocket } from "./index";
@@ -42,7 +42,7 @@ interface Run {
 	stderr: string;
 }
 
-const binary = join(stagedDir(), binaryFile("momo"));
+const binary = nativeBinPath("momo");
 
 describe("momo CLI", () => {
 	let userData: string;

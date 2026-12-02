@@ -387,6 +387,24 @@ const RULES: Rule[] = [
 		"under the active workspace's folder in `~/.omp/agent/sessions/` (or `momo_session_read`; do not glob across other workspaces' folders, that crosses workspace boundaries and reads private chats from unrelated projects), a hosted agent's URL",
 	),
 	rule(
+		"cleanup-disk-0",
+		/^poteto-mode\/playbooks\/worktree-cleanup\.md$/,
+		"Snapshot and audit. Record `df -h /`, then run",
+		"Audit the worktrees. Run",
+	),
+	rule(
+		"cleanup-disk-1",
+		/^poteto-mode\/playbooks\/worktree-cleanup\.md$/,
+		"Confirm with `df -h /` and re-list.",
+		"Re-list the worktrees.",
+	),
+	rule(
+		"cleanup-disk-2",
+		/^poteto-mode\/playbooks\/worktree-cleanup\.md$/,
+		"`df -h /` before and after with space reclaimed, the worktrees pruned",
+		"List the worktrees pruned",
+	),
+	rule(
 		"cleanup-wt",
 		/^poteto-mode\/playbooks\/worktree-cleanup\.md$/,
 		"`.cursor/worktrees/myrepo/x`",

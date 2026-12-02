@@ -33,7 +33,7 @@ Project-wide direction for Autopilot runs on this repository, shared across sess
 
 ## Done means
 
-- `bun run check:changed` is green for every change (types, biome, surface policy, related vitest, build, touched e2e specs). Heavy steps run through `bun run locked`; Playwright runs headless (`OMP_GUI_HEADLESS=1`).
+- `bun run check:changed` is green for every change (types, biome, surface policy, related vitest, build, touched e2e specs). Playwright runs headless (`OMP_GUI_HEADLESS=1`).
 - A bug fix has a test that failed before it; a UI change is covered at unit/component level.
 - Docs follow the code: `AGENTS.md`, the README feature line, and the matching `.ko` text.
 - One small, focused commit per change, in the repo's style (`feat:`, `fix:`, `test:`, `docs:`, `ci:` ...), no AI attribution trailers.

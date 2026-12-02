@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { workerBudget } from "./worker-budget";
+
 const win = process.platform === "win32";
 
 function findExe(name: string, extra: string[] = []): string | null {
@@ -50,7 +52,11 @@ export function rustcPath(cargo: string): string {
 
 /** The environment to run `cargo` with: its own folder first on PATH, so a toolchain binary found through rustup reaches its rustc. */
 export function cargoEnv(cargo: string): NodeJS.ProcessEnv {
-	return { ...process.env, PATH: `${path.dirname(cargo)}${path.delimiter}${process.env.PATH ?? ""}` };
+	return {
+		...process.env,
+		CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? String(workerBudget()),
+		PATH: `${path.dirname(cargo)}${path.delimiter}${process.env.PATH ?? ""}`,
+	};
 }
 
 /** A gate verdict needs the pushed workspace's exact toolchain, not the build scripts' PATH fallback. */

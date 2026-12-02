@@ -151,7 +151,7 @@ pub fn start(
     #[cfg(unix)]
     crate::sys::own_group(cmd.as_std_mut());
     let (mut child, priority_error) =
-        crate::sys::spawn_low_priority(&mut cmd).map_err(|e| refused(start, &e))?;
+        crate::sys::spawn_low_priority(&mut cmd, 0).map_err(|e| refused(start, &e))?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {

@@ -3,7 +3,7 @@
  * because of what changed, in seconds. Its vitest and Playwright picks follow names and imports, so a pass is never a
  * verdict: the verdict is the branch's runner run (`bun scripts/ci-run.ts ci --ref <branch> -f batch=true`, e2e
  * `bun scripts/ci-run.ts e2e-nightly --ref <branch> -f specs=…`), and every pass line names it. It holds no lock as a whole (`scripts/build-lock.ts`):
- * the checks take a `vitest` slot, the build the `build` slot, Playwright a `playwright` slot.
+ * only full suites and builds need admission.
  *
  *   bun run check:changed [--base <ref>] [--no-e2e] [--list]
  *
@@ -41,7 +41,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { en } from "../src/renderer/locales/en";
-import { acquireLock, describeExit, type RunResult, run, runLocked, runSteps } from "./build-lock";
+import { describeExit, type RunResult, run, runLocked, runSteps } from "./build-lock";
 import { changeBase, changedPaths, changedReaders } from "./changed-readers";
 import { biomeFiles, changedScope } from "./changed-scope";
 import { specsFor } from "./changed-specs";
@@ -150,18 +150,17 @@ else if (tests.files.length > 0) {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 console.log(`[check:changed] ${changed.length} changed file(s); ${CHECKS.map(([name]) => name).join(", ")}`);
-// The static checks and vitest in one vitest slot (one after another on a one-heavy-slot machine); the build and
-// Playwright take their own slots after.
-const held = await acquireLock(["bun", "run", "check:changed"], { kind: "vitest", via: "check:changed" });
 const started = performance.now();
 const results = await runSteps(CHECKS, async ([name, command]): Promise<readonly [string, RunResult]> => {
-	const result = await run(command, { capture: true, under: held });
+	const result =
+		name === "vitest" && scope.allTests
+			? await runLocked("vitest", command, { via: "check:changed", capture: true })
+			: await run(command, { capture: true });
 	if (result.code !== 0)
 		console.log(`\n[check:changed] ✗ ${name} (${describeExit(result)})\n${result.output.trimEnd()}\n`);
 	console.log(`[check:changed] ${result.code === 0 ? "✓" : "✗"} ${name} ${seconds(result.ms)}`);
 	return [name, result];
 });
-held.release(results.some(([, result]) => result.code !== 0) ? 1 : 0);
 const failed = results.filter(([, result]) => result.code !== 0).map(([name]) => name);
 if (failed.length > 0) {
 	console.log(`[check:changed] FAILED: ${failed.join(", ")}`);

@@ -83,7 +83,7 @@ fn spawn(app: &App, port: u16) -> io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    crate::sys::spawn_low_priority(&mut command).map(|(child, _)| child)
+    crate::sys::spawn_low_priority(&mut command, 0).map(|(child, _)| child)
 }
 
 async fn child(

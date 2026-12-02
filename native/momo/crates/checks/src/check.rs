@@ -1275,51 +1275,45 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
             session: rt.run.session.clone(),
         };
         let cancel_file = rt.store.file(&rt.run.id, "cancel");
-        let taken = heavy::Pool::new(heavy::pool_dir(&lookup), heavy::machine_size(&lookup))
-            .and_then(|mut pool| {
-                pool.volumes = heavy::Volumes::of_work(&cwd, &argv, &lookup);
-                pool.volumes.paths.push(rt.store.dir.clone());
-                pool.acquire_unless(
-                    1,
-                    owner,
-                    rt.run.release,
-                    |w| {
-                        if rt.run.state != State::Waiting {
-                            rt.run.state = State::Waiting;
-                            rt.run.milestones.get_or_insert_default().queued_at = Some(queued_at);
-                            rt.save();
-                        }
-                        let line = if let Some(reason) = w.pressure {
-                            format!("waiting before starting: {}", reason.label())
-                        } else if w.low_disk.is_empty() {
-                            format!(
-                                "waiting for a heavy slot ({} ahead, {} in use)",
-                                w.ahead,
-                                w.holders.len()
-                            )
-                        } else {
-                            let disks: Vec<String> = w
-                                .low_disk
-                                .iter()
-                                .map(|d| {
-                                    format!(
-                                        "{} free on {} (needs {})",
-                                        gb(d.free),
-                                        d.path,
-                                        gb(d.need)
-                                    )
-                                })
-                                .collect();
-                            format!(
-                                "waiting for disk space before starting: {}",
-                                disks.join(", ")
-                            )
-                        };
-                        rt.say(&line);
-                    },
-                    &|| cancel_file.exists(),
-                )
-            });
+        let taken = heavy::Pool::machine(&lookup).and_then(|mut pool| {
+            pool.volumes = heavy::Volumes::of_work(&cwd, &argv, &lookup);
+            pool.volumes.paths.push(rt.store.dir.clone());
+            pool.acquire_unless(
+                1,
+                owner,
+                rt.run.release,
+                |w| {
+                    if rt.run.state != State::Waiting {
+                        rt.run.state = State::Waiting;
+                        rt.run.milestones.get_or_insert_default().queued_at = Some(queued_at);
+                        rt.save();
+                    }
+                    let line = if let Some(reason) = w.pressure {
+                        format!("waiting before starting: {}", reason.label())
+                    } else if w.low_disk.is_empty() {
+                        format!(
+                            "waiting for a heavy slot ({} ahead, {} in use)",
+                            w.ahead,
+                            w.holders.len()
+                        )
+                    } else {
+                        let disks: Vec<String> = w
+                            .low_disk
+                            .iter()
+                            .map(|d| {
+                                format!("{} free on {} (needs {})", gb(d.free), d.path, gb(d.need))
+                            })
+                            .collect();
+                        format!(
+                            "waiting for disk space before starting: {}",
+                            disks.join(", ")
+                        )
+                    };
+                    rt.say(&line);
+                },
+                &|| cancel_file.exists(),
+            )
+        });
         match taken {
             Ok(l) => {
                 if !l.has_slots() && rt.run.state != State::Waiting {

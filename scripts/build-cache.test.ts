@@ -95,6 +95,7 @@ describe("build cache", () => {
 			"node/win32-x64",
 			"shell-licenses/win32-x64",
 			"ai-memory-bin/win32-x64",
+			"momo-bin/win32-x64",
 			"agent-desktop-bin/win32-x64",
 		]) {
 			put(`resources/${dir}/staged.bin`, "bytes\n");

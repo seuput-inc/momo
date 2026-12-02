@@ -18,10 +18,10 @@ import {
 	inspectSlots,
 	type Lease,
 	type Locks,
-	ramWorkers,
 	type SlotKind,
 	workersFor,
 } from "./lock-slots";
+import { workerBudget } from "./worker-budget";
 
 let polls = 0;
 const countPoll = async () => {
@@ -37,7 +37,6 @@ const settle = () => {
 let dir: string;
 let said: string[];
 const leases: Lease[] = [];
-const GiB = 1024 ** 3;
 
 /** The test's own heavy pool (`MOMO_HEAVY_DIR`): never the computer's, whatever else is running on it. */
 function locksFor(slots: Partial<Record<SlotKind, number>> = {}, heavySlots = 1): Locks {
@@ -261,24 +260,16 @@ describe("migration from the single lock", () => {
 });
 
 describe("workers per run", () => {
-	it("splits the worker budget over the runs holding slots, within one worker and the run's own default", () => {
-		expect([1, 2, 3, 4, 8].map(busy => workersFor("playwright", busy, 64 * GiB))).toEqual([4, 4, 2, 2, 1]);
-		expect(workersFor("vitest", 1, 64 * GiB)).toBeUndefined();
-		expect(workersFor("build", 1, 64 * GiB)).toBeUndefined();
-		expect(workersFor("playwright", 0, 64 * GiB)).toBe(4);
-	});
-
-	it("gives a 16 GB machine at most 2 workers per run, whatever else holds slots", () => {
-		expect([0, 1, 2].map(busy => workersFor("playwright", busy, 16 * GiB))).toEqual([2, 2, 1]);
-		expect(ramWorkers(16 * GiB)).toBe(2);
-		expect(ramWorkers(8 * GiB)).toBe(1);
-		expect(ramWorkers(64 * GiB)).toBe(8);
+	it("shares the available CPU and memory budget among active suites", () => {
+		expect(workerBudget(16, 400, 400)).toBe(4);
+		expect(workerBudget(16, 100, 400)).toBe(2);
+		expect(workerBudget(16, 0, 400)).toBe(1);
+		expect(workersFor("playwright", 2, 4)).toBe(2);
+		expect(workersFor("vitest", 8, 2)).toBe(1);
+		expect(workersFor("build", 1, 8)).toBeUndefined();
 	});
 });
 
-// 2 Nov 2026: 11 sessions on this 16 GB Mac ran checks side by side (one of each kind fit in the per-kind slots, more
-// outside the lock) and WindowServer stalled at 29.9 GB of footprint. A small machine runs one heavy hold at a time; the
-// pool that enforces it is the product's (`momo heavy`), so these cases run the real binary on a temp pool.
 describe("the computer's heavy slots (the real momo, a temp pool)", () => {
 	const acquireHold = async (...args: Parameters<typeof acquireOptionalHold>) => {
 		const lease = await acquireOptionalHold(...args);
@@ -392,10 +383,10 @@ describe("the computer's heavy slots (the real momo, a temp pool)", () => {
 		const asked = { ...process.env, MOMO_HEAVY_DIR: path.join(dir, "heavy"), MOMO_HEAVY_SLOTS: "" };
 		const size = await heavyPoolSize(asked);
 		expect(size).toBeGreaterThanOrEqual(1);
-		expect(size).toBeLessThanOrEqual(7);
+		expect(size).toBeLessThanOrEqual(os.availableParallelism());
 	});
 
-	it("skips the pool on a GitHub runner with no staged binary, and sizes it as one", async () => {
+	it("uses the repo worker budget on a GitHub runner with no staged binary", async () => {
 		const empty = path.join(dir, "no-resources");
 		configureNativeBin({ packaged: false, resourcesPath: empty });
 		try {
@@ -405,7 +396,9 @@ describe("the computer's heavy slots (the real momo, a temp pool)", () => {
 			const lease = await acquireHold(locks, "vitest", who("runner"));
 			leases.push(lease);
 			expect(lease.heavyPid).toBeUndefined();
-			expect(await heavyPoolSize(locks.env)).toBe(1);
+			const budget = await heavyPoolSize(locks.env);
+			expect(budget).toBeGreaterThanOrEqual(1);
+			expect(budget).toBeLessThanOrEqual(Math.sqrt(os.availableParallelism()));
 			expect(await inspectHeavy(locks)).toEqual([]);
 		} finally {
 			configureNativeBin({ packaged: false, resourcesPath: path.join(import.meta.dirname, "..", "resources") });

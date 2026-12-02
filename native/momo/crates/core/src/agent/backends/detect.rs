@@ -1316,11 +1316,12 @@ pub(crate) fn spawn_managed_child(
     #[cfg(windows)]
     {
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
-            message: format!("failed to spawn {cli_name}: {error}"),
-        })?;
+        let (mut child, _) =
+            crate::sys::spawn_low_priority(cmd, CREATE_SUSPENDED).map_err(|error| {
+                AgentError::SpawnFailed {
+                    message: format!("failed to spawn {cli_name}: {error}"),
+                }
+            })?;
         match attach_and_resume_windows(&child) {
             Ok(tree) => Ok((child, ChildProcessTree { tree })),
             Err(error) => {
@@ -1336,9 +1337,10 @@ pub(crate) fn spawn_managed_child(
     }
     #[cfg(unix)]
     {
-        let child = cmd.spawn().map_err(|error| AgentError::SpawnFailed {
-            message: format!("failed to spawn {cli_name}: {error}"),
-        })?;
+        let (child, _) =
+            crate::sys::spawn_low_priority(cmd, 0).map_err(|error| AgentError::SpawnFailed {
+                message: format!("failed to spawn {cli_name}: {error}"),
+            })?;
         let pgid = child.id();
         let watchdog = pgid.and_then(|id| {
             register_active_pgid(id);

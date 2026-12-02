@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use super::backends::detect::{
     CliCommandSpec, DiscoveryEnv, build_tokio_command, detect_cli, detect_cli_in,
-    resolve_effective_cli_env,
+    resolve_effective_cli_env, spawn_managed_child,
 };
 use super::omp_contract::{OmpContractState, OmpFrameTranslation, translate_omp_raw_line};
 use super::types::{
@@ -226,9 +226,7 @@ impl OmpAdapter {
 
         let effective_env = resolve_effective_cli_env(BackendId::Omp, &spec)?;
         let mut command = build_tokio_command(&cmd_spec, Some(&spec.cwd), &effective_env, &[]);
-        let mut child = command.spawn().map_err(|error| AgentError::SpawnFailed {
-            message: format!("failed to spawn omp: {error}"),
-        })?;
+        let (mut child, mut tree) = spawn_managed_child(&mut command, "omp")?;
         let pid = child.id();
 
         let stdin = child.stdin.take();
@@ -279,10 +277,9 @@ impl OmpAdapter {
         let session_id_for_wait = spec.session_id.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = child.wait() => {}
+                _ = child.wait() => tree.mark_reaped(),
                 _ = &mut kill_rx => {
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
+                    tree.terminate_and_wait(&mut child).await;
                 }
             }
             let _ = event_tx

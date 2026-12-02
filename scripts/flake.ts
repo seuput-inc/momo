@@ -1,13 +1,13 @@
 /**
  * Run one test file many times to catch a flaky test, instead of a hand-made probe branch:
  *
- *   bun run flake <spec> [--grep <regex>] [--repeat <n>]            here, under the machine-wide lock
+ *   bun run flake <spec> [--grep <regex>] [--repeat <n>]            here
  *   bun run flake <spec> [--grep <regex>] [--repeat <n>] --ci [--os macos|windows|ubuntu|all]
  *                                                                    on GitHub's runners (flake-probe.yml)
  *
  * `<spec>` is an e2e spec (`*.e2e.ts`: Playwright `--repeat-each`, after `bun run build`) or a vitest file (vitest
  * 3 has no repeat flag, only a per-test `repeats` option, so the file runs as `n` separate `vitest run`s, each
- * taking its own `vitest` slot so a waiter gets in between). Retries are off, a failure never stops the rest, and
+ * starting a fresh runner). Retries are off, a failure never stops the rest, and
  * the end prints the passes and failures, the failures per test and the first failure's message (also to
  * `$GITHUB_STEP_SUMMARY` on a runner). Exit 1 when anything failed, 2 when nothing ran or the call was wrong.
  * `--ci` dispatches flake-probe.yml on the current branch, which must be pushed as it is, and prints the run's URL.

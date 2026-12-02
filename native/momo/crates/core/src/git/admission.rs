@@ -66,8 +66,7 @@ impl Permit {
     ) -> Result<Self, Fault> {
         read::blocking(move || {
             let env = |key: &str| std::env::var(key).ok();
-            let mut pool =
-                Pool::new(heavy::pool_dir(&env), heavy::machine_size(&env)).map_err(refused)?;
+            let mut pool = Pool::machine(&env).map_err(refused)?;
             let cwd = paths[0].display().to_string();
             pool.volumes = Volumes::for_targets(paths, writes);
             let owner = Owner {

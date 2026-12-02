@@ -12,7 +12,7 @@ import { surfacesFor } from "./responsive-surfaces";
 // with OMP_GUI_AXE=<dir> (writes <dir>/<look>.json, every violation with its nodes). Looks: OMP_GUI_AXE_LOOKS, a
 // comma list of `<width>-<theme>-<lang>` (390 and 412 are a phone, anything wider the Electron window), default
 // 1280-light-en,1280-dark-en,390-light-ko,390-dark-en; OMP_GUI_AXE_ONLY=<regex of surface ids> narrows the surfaces.
-// A violation fails the look unless ALLOWED names it with the reason. Run it under `bun run locked`.
+// A violation fails the look unless ALLOWED names it with the reason.
 // e2e/a11y-audit.e2e.ts is the real app's keyboard and axe pass over the main surfaces; this reaches the cards,
 // sheets, dialogs and board states only the harness can put on screen.
 

@@ -7,7 +7,7 @@
  *   fix-tests  scripts/lint-fix-tests.mjs on the pushed range (always; well under a second)
  *   biome      biome check on the range's changed files
  *   surfaces   scripts/lint-surfaces.mjs
- *   types      tsc --noEmit --incremental, on the cache `check:types` keeps in place; no `vitest` slot (see `tscCommand`)
+ *   types      tsc --noEmit --incremental, on the cache `check:types` keeps in place (see `tscCommand`)
  *   budget     the phone's first-screen JavaScript budget (scripts/check-main-bundle.ts), only for a renderer change and
  *              only when this checkout's `out/` was built from exactly the pushed inputs, which means the build's own
  *              check already passed; a fresh build takes minutes, so otherwise the output says it was skipped
@@ -374,11 +374,7 @@ function staticChecks(plan: Plan, dir: string, modules: string, types: string[])
 	return steps;
 }
 
-/**
- * The typecheck, one node process on its own incremental cache, with no slot of the machine's lock (`bun run check:types`
- * takes a `vitest` slot): on 14 Nov 2026 five gate runs held the slot 35 to 53 s each and waited 111 to 1,227 s for it
- * behind other sessions' full test runs, so the queue was the whole cost of a push.
- */
+/** The pushed tree has its own incremental typecheck cache. */
 function tscCommand(modules: string, buildInfo: string): string[] {
 	return [
 		"node",
@@ -470,15 +466,7 @@ async function checkRust(
 		"-D",
 		"warnings",
 	];
-	return [
-		...results,
-		await runStep(
-			`clippy (${names.join(", ")}; Rust ${tool.channel})`,
-			[process.execPath, path.join(import.meta.dirname, "build-lock.ts"), "--kind", "other", "--", ...command],
-			workspace,
-			env,
-		),
-	];
+	return [...results, await runStep(`clippy (${names.join(", ")}; Rust ${tool.channel})`, command, workspace, env)];
 }
 
 type Verdict = "passed" | "SKIPPED" | "FAILED";
@@ -550,9 +538,13 @@ async function gate(root: string, gitDir: string, ref: PushRef): Promise<Verdict
 				);
 			} else {
 				say("this working tree differs from the pushed commit: checking a copy of the commit");
-				const tree = path.join(gateDir, "tree");
+				const tree = path.join(gateDir, "static-tree");
 				results.push(
-					...(await withMutex(path.join(gateDir, "lock"), () => copyChecks(root, tree, ref.localSha, plan), wait)),
+					...(await withMutex(
+						path.join(gateDir, "static-lock"),
+						() => copyChecks(root, tree, ref.localSha, plan),
+						wait,
+					)),
 				);
 			}
 		} catch (error) {

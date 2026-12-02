@@ -22,19 +22,6 @@ pub(crate) fn child_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// This computer's physical memory in bytes, `None` when the system does not say.
-#[cfg(unix)]
-pub fn physical_memory() -> Option<u64> {
-    // SAFETY: sysconf only reads its integer argument.
-    let (pages, size) = unsafe {
-        (
-            libc::sysconf(libc::_SC_PHYS_PAGES),
-            libc::sysconf(libc::_SC_PAGESIZE),
-        )
-    };
-    (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
-}
-
 #[cfg(windows)]
 fn physical_and_available() -> Option<(u64, u64)> {
     /// `MEMORYSTATUSEX`.
@@ -64,11 +51,6 @@ fn physical_and_available() -> Option<(u64, u64)> {
     // written only during the call.
     (unsafe { GlobalMemoryStatusEx(&raw mut status) } != 0)
         .then_some((status.total_phys, status.avail_phys))
-}
-
-#[cfg(windows)]
-pub fn physical_memory() -> Option<u64> {
-    physical_and_available().map(|(total, _)| total)
 }
 
 #[cfg(target_os = "macos")]
@@ -116,7 +98,14 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
         }
         load >= std::thread::available_parallelism()?.get() as f64
     };
+    let mut available_percent = 0i32;
+    read(c"kern.memorystatus_level", &mut available_percent)?;
     Ok(Pressure {
+        jobs: crate::heavy::jobs_for_memory(
+            available_percent.max(0) as u64,
+            100,
+            crate::heavy::cores(),
+        ),
         cpu: busy,
         critical: level == 4,
         warning: match level {
@@ -154,9 +143,47 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     };
     Ok(Pressure {
         cpu: busy,
+        jobs: crate::heavy::jobs_for_memory(free, total, crate::heavy::cores()),
         critical: free < total / 20,
         warning: free < total / 10,
         swap,
+    })
+}
+
+/// Low and high notification thresholds are chosen by Windows for the host.
+#[cfg(windows)]
+pub fn windows_memory_pressure() -> std::io::Result<crate::heavy::MemoryPressure> {
+    use crate::heavy::MemoryPressure;
+    use std::ffi::c_void;
+    use std::io::Error;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMemoryResourceNotification(kind: i32) -> *mut c_void;
+        fn QueryMemoryResourceNotification(handle: *mut c_void, state: *mut i32) -> i32;
+    }
+    fn signalled(kind: i32) -> std::io::Result<bool> {
+        // SAFETY: a successful call transfers ownership of a notification handle.
+        let handle = unsafe { CreateMemoryResourceNotification(kind) };
+        if handle.is_null() {
+            return Err(Error::last_os_error());
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let mut state = 0;
+        // SAFETY: the handle stays open and the output points to a writable BOOL.
+        if unsafe { QueryMemoryResourceNotification(handle.as_raw_handle(), &mut state) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(state != 0)
+    }
+    // MEMORY_RESOURCE_NOTIFICATION_TYPE enumerates Low (0) and High (1).
+    Ok(if signalled(0)? {
+        MemoryPressure::Critical
+    } else if signalled(1)? {
+        MemoryPressure::Normal
+    } else {
+        MemoryPressure::Warn
     })
 }
 
@@ -207,6 +234,8 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     }
     let (total, free) =
         physical_and_available().ok_or_else(|| Error::other("memory pressure unknown"))?;
+    let level = windows_memory_pressure()?;
+
     let (mut idle, mut kernel, mut user) = (
         FileTime::default(),
         FileTime::default(),
@@ -221,8 +250,9 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
             idle: idle.ticks(),
             total: kernel.ticks() + user.ticks(),
         },
-        critical: free < total / 20,
-        warning: free < total / 10,
+        jobs: crate::heavy::jobs_for_memory(free, total, crate::heavy::cores()),
+        critical: level == crate::heavy::MemoryPressure::Critical,
+        warning: level != crate::heavy::MemoryPressure::Normal,
         swap,
     })
 }

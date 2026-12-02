@@ -178,9 +178,7 @@ if (import.meta.main) {
 		console.log(slotTable(entries, span));
 		const long = entries.filter(isLongHold);
 		if (long.length > 0) {
-			console.log(
-				`\n[lock-stats] ${long.length} hold(s) over the ${duration(MAX_HOLD_MS)} limit (gate exempt); split them with \`bun run locked -- --chunk <n> -- <command>\`:`,
-			);
+			console.log(`\n[lock-stats] ${long.length} hold(s) over the ${duration(MAX_HOLD_MS)} limit (gate exempt):`);
 			for (const entry of long) {
 				console.log(`  ${entry.owner}  ${entry.kind}  held ${duration(entry.heldMs)}  ${entry.command}`);
 			}

@@ -43,6 +43,7 @@ const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({
 	MOMO_LOCK_POLL_MS: "20",
 	MOMO_LOCK_REPORT_MS: "1",
 	MOMO_BUILD_LOCK_HELD: "",
+	MOMO_LOCK_SLOTS: "build=1,vitest=1,other=1",
 	// The caller's own count (an agent's OMP_GUI_WORKERS=2) would win over the share these cases measure.
 	OMP_GUI_WORKERS: "",
 	...extra,
@@ -50,10 +51,9 @@ const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({
 
 const locked = (args: string[], extra: Record<string, string> = {}) =>
 	spawnSync("bun", [LOCK, ...args], { env: env(extra), encoding: "utf8" });
+const momo = nativeBinPath("momo");
 const heavyNow = () =>
-	JSON.parse(
-		spawnSync(nativeBinPath("momo"), ["heavy", "status", "--json"], { env: env(), encoding: "utf8" }).stdout,
-	) as HeavyStatus;
+	JSON.parse(spawnSync(momo, ["heavy", "status", "--json"], { env: env(), encoding: "utf8" }).stdout) as HeavyStatus;
 const entries = (): LockLogEntry[] => readLockLog(path.join(dir, "lock.log"));
 /** `node <file>`: node takes what follows a script file as the script's own arguments, unlike after `-e`. */
 const nodeScript = (code: string) => {
@@ -117,25 +117,9 @@ describe("bun scripts/build-lock.ts", () => {
 		expect(entries()).toHaveLength(0);
 	});
 
-	it("gives a Playwright run fewer workers when others hold slots, and leaves a caller's own count alone", () => {
+	it("preserves an explicit worker count", () => {
 		const print = ["--kind", "playwright", "--", ...nodeScript("console.log(process.env.OMP_GUI_WORKERS)")];
-		expect(locked(print, { MOMO_LOCK_SLOTS: "playwright=4", MOMO_LOCK_RAM_GB: "64" }).stdout.trim()).toBe("4");
-		for (const slot of [0, 1]) {
-			const held = path.join(dir, "locks", `playwright.${slot}`);
-			fs.mkdirSync(held, { recursive: true });
-			fs.writeFileSync(path.join(held, "owner"), `other${slot}@checkout 10:00:00 pid 1\n`);
-		}
-		expect(locked(print, { MOMO_LOCK_SLOTS: "playwright=4", MOMO_LOCK_RAM_GB: "64" }).stdout.trim()).toBe("2");
-		expect(
-			locked(print, {
-				MOMO_LOCK_SLOTS: "playwright=4",
-				MOMO_LOCK_RAM_GB: "64",
-				OMP_GUI_WORKERS: "1",
-			}).stdout.trim(),
-		).toBe("1");
-		// A 16 GB machine never gives a run more than two.
-		fs.rmSync(path.join(dir, "locks"), { recursive: true });
-		expect(locked(print, { MOMO_LOCK_SLOTS: "playwright=4", MOMO_LOCK_RAM_GB: "16" }).stdout.trim()).toBe("2");
+		expect(locked(print, { OMP_GUI_WORKERS: "3" }).stdout.trim()).toBe("3");
 	});
 
 	it("runs a nested command of another kind under a heavy holder at once, on a one-heavy-slot machine", () => {
@@ -193,7 +177,18 @@ describe("bun scripts/build-lock.ts", () => {
 		expect(locked(["--chunk", "0", "--", "true"]).status).toBe(2);
 	});
 
-	it("warns once about a non-gate hold past the limit and says how to split it", () => {
+	it("runs a typecheck while the build lock is occupied", () => {
+		const legacy = path.join(dir, "locks.legacy");
+		fs.mkdirSync(legacy);
+		const result = spawnSync("bun", [LOCK, "--kind", "vitest", "--", "bunx", "tsc", "--noEmit", "--version"], {
+			env: env(),
+			timeout: 10_000,
+		});
+		expect(result.status).toBe(0);
+		expect(entries()).toEqual([]);
+	});
+
+	it("warns once about a non-gate hold past the limit", () => {
 		// `shell: true` on Windows hands cmd.exe the words unquoted: no spaces or `>` inside the script.
 		const result = locked(["--kind", "playwright", "--", "node", "-e", "setTimeout(Function.prototype,900)"], {
 			MOMO_LOCK_MAX_HOLD_MS: "100",
@@ -201,7 +196,6 @@ describe("bun scripts/build-lock.ts", () => {
 		});
 		expect(result.status).toBe(0);
 		expect(result.stderr.match(/\[lock\] WARNING/g)).toHaveLength(1);
-		expect(result.stderr).toMatch(/--chunk <n> -- node -e/);
 	});
 
 	it("waits behind a holder of the old single lock and logs the wait", async () => {

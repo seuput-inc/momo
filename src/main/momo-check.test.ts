@@ -1,13 +1,12 @@
 /**
- * `momo check` against a real Playwright run (native/momo/crates/checks; control-tools › Heavy slots and
- * `momo check`): what it runs again and what it reuses, by the results the run's own reporter recorded.
+ * `momo check` against a real Playwright run (native/momo/crates/checks; control-tools › Reusable checks): what it runs again and what it reuses, by the results the run's own reporter recorded.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { binaryFile, stagedDir } from "../../scripts/build-native";
+import { nativeBinPath } from "./native-bin";
 
 const REPO = resolve(import.meta.dirname, "../..");
 const PLAYWRIGHT = join(REPO, "node_modules", ".bin", "playwright");
@@ -35,7 +34,7 @@ afterEach(() => {
 });
 
 function momo(...args: string[]) {
-	return spawnSync(join(stagedDir(), binaryFile("momo")), args, {
+	return spawnSync(nativeBinPath("momo"), args, {
 		cwd: project,
 		encoding: "utf8",
 		timeout: 120_000,

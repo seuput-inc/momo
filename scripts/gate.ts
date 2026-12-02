@@ -6,7 +6,7 @@
  *   bun run gate
  *
  * 1. Side by side: typecheck, biome, the surface policy and the full vitest
- *    suite in one `vitest` slot, and the app build (`bun run build`, which
+ *    suite, and the app build (`bun run build`, which
  *    reuses an out/ built from the same inputs; `scripts/build-cache.ts`) in
  *    the `build` slot. None of them reads what another writes, so their order
  *    never changes a result.
@@ -16,7 +16,7 @@
  * A failed step prints its output and the gate exits non-zero; the side-by-side
  * steps always all finish, so one run reports every failing check.
  */
-import { acquireLock, describeExit, type RunResult, run, runLocked, runSteps } from "./build-lock";
+import { describeExit, type RunResult, run, runLocked, runSteps } from "./build-lock";
 
 const CHECKS: ReadonlyArray<readonly [string, string[]]> = [
 	["types", ["bun", "run", "check:types"]],
@@ -36,19 +36,19 @@ async function step(name: string, result: Promise<RunResult>): Promise<readonly 
 	return [name, done];
 }
 
-/** The static checks and vitest in one vitest slot: side by side, or one after another on a one-heavy-slot machine. */
 async function checks(): Promise<Array<readonly [string, RunResult]>> {
-	const held = await acquireLock(["bun", "run", "gate"], { kind: "vitest", via: "gate" });
-	const results = await runSteps(CHECKS, ([name, command]) =>
-		step(name, run(command, { capture: true, under: held })),
+	return runSteps(CHECKS, ([name, command]) =>
+		step(
+			name,
+			name === "vitest"
+				? runLocked("vitest", command, { via: "gate", capture: true })
+				: run(command, { capture: true }),
+		),
 	);
-	held.release(results.some(([, result]) => result.code !== 0) ? 1 : 0);
-	return results;
 }
 
 const started = performance.now();
 console.log(`[gate] ${[...CHECKS.map(([name]) => name), "build"].join(", ")}`);
-// The build's own slot waits for the checks' heavy slot where the machine has only one.
 const results = await Promise.all([
 	checks(),
 	step("build", runLocked("build", BUILD, { via: "gate", capture: true })).then(result => [result]),

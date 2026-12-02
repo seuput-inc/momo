@@ -552,17 +552,20 @@ async fn exec_run_command(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(error) => return tool_err(format!("failed to spawn command: {error}")),
-    };
+    #[cfg(unix)]
+    crate::sys::own_group(cmd.as_std_mut());
+    let (mut child, mut tree) =
+        match crate::agent::backends::detect::spawn_managed_child(&mut cmd, "run_command") {
+            Ok(started) => started,
+            Err(error) => return tool_err(format!("failed to spawn command: {error}")),
+        };
 
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill().await;
+        tree.terminate_and_wait(&mut child).await;
         return tool_err("command stdout pipe unavailable".to_owned());
     };
     let Some(stderr) = child.stderr.take() else {
-        let _ = child.kill().await;
+        tree.terminate_and_wait(&mut child).await;
         return tool_err("command stderr pipe unavailable".to_owned());
     };
 
@@ -579,8 +582,7 @@ async fn exec_run_command(
     let (out_res, err_res, status_res) = match tokio::time::timeout(timeout, wait_all).await {
         Ok(done) => done,
         Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            tree.terminate_and_wait(&mut child).await;
             return tool_err(format!(
                 "command timed out after {} ms",
                 timeout.as_millis()
@@ -589,7 +591,10 @@ async fn exec_run_command(
     };
 
     let status = match status_res {
-        Ok(status) => status,
+        Ok(status) => {
+            tree.mark_reaped();
+            status
+        }
         Err(error) => return tool_err(format!("failed waiting for command: {error}")),
     };
     let (stdout_bytes, stdout_trunc) = out_res.unwrap_or_default();

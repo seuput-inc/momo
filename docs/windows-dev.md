@@ -23,7 +23,7 @@ Momo is built mostly on macOS. This page lists what a developer (or an agent) ne
 
 | Script | Windows behaviour |
 |---|---|
-| `bun run locked`, `gate`, `check:changed` | Lock root is `%TEMP%\momo-locks`, log `%TEMP%\momo-build.log`. Commands run through cmd.exe where needed (so `bunx`/`npx` shims start) with arguments quoted by `spawnArgs` (`src/main/spawn.ts`); interrupting kills the tree with `taskkill /T /F`. |
+| `bun run build`, `gate`, `check:changed` | Lock root is `%TEMP%\momo-locks`, log `%TEMP%\momo-build.log`. Commands run through cmd.exe where needed (so `bunx`/`npx` shims start) with arguments quoted by `spawnArgs` (`src/main/spawn.ts`); interrupting kills the tree with `taskkill /T /F`. |
 | `bun run build` | The `out-<hash>/` snapshot is a plain copy (no APFS clone), about 17 MB per build; old ones are deleted 30 min after last use. |
 | `bun run gen:icons` | Skips `icon.icns` and `dmg-background.tiff` (`iconutil`/`tiffutil` are macOS only). Commit only the files it changed. |
 | `bun run package:win` | Builds the NSIS setup locally. `package:mac` cannot run. |

@@ -10,9 +10,7 @@
 //! the admitted release protects those tickets from every subsequent release. Legacy FIFO tickets are barriers.
 //! A ticket whose lock is free belongs to a waiter that died.
 //!
-//! Size (`pool_size`): one slot per 8 GB of RAM over the first 8 GB (which stay for the system, Momo and its
-//! sessions), at least 1, at most half the cores and at most 7: a 16 GB computer runs one heavy command at a time, a
-//! 24 GB one two, 64 GB with 16 cores seven. `MOMO_HEAVY_SLOTS` sets it for measuring.
+//! Lock identities stay stable while admission follows the current memory sample.
 //!
 //! Nesting: a holder puts `MOMO_HEAVY_HELD` (its own pid) in its command's environment; a heavy command started
 //! under it (a check script that wraps each step) runs inside its holder's place instead of waiting on itself.
@@ -38,29 +36,25 @@ pub const WRITES_ENV: &str = "MOMO_WRITE_BYTES";
 pub const DANGER_ENV: &str = "MOMO_HEAVY_DANGER_GB";
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const MAX_SLOTS: usize = 7;
 const POLL: Duration = Duration::from_millis(250);
 /// A ticket still being made (`.tmp`, locked before it is renamed into the queue) older than this was left by a
 /// waiter that died in between.
 const TMP_STALE: Duration = Duration::from_secs(60);
 
-/// Slots for a computer with `ram` bytes and `cores` cores.
-pub fn pool_size(ram: u64, cores: usize) -> usize {
-    let gb = (ram as f64 / GIB as f64).round() as u64;
-    let by_ram = (gb.saturating_sub(8) / 8) as usize;
-    by_ram.min((cores / 2).max(1)).clamp(1, MAX_SLOTS)
+/// Use the available fraction of logical CPU capacity. Split it between concurrent
+/// commands and their own worker threads to avoid multiplying those two limits.
+pub(crate) fn jobs_for_memory(available: u64, total: u64, cores: usize) -> usize {
+    let share = (available.min(total) as u128 * cores as u128) / u128::from(total.max(1));
+    (share.isqrt() as usize).max(1)
 }
 
-/// This computer's pool size, or `MOMO_HEAVY_SLOTS`.
-pub fn machine_size(env: &dyn Fn(&str) -> Option<String>) -> usize {
-    if let Some(n) = env(SLOTS_ENV)
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|n| *n > 0)
-    {
-        return n;
-    }
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    pool_size(crate::sys::physical_memory().unwrap_or(16 * GIB), cores)
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// A new agent's build subprocesses inherit this default. Missing telemetry is conservative.
+pub fn build_jobs() -> usize {
+    crate::sys::pressure(false).map_or(1, |p| if p.warning || p.critical { 1 } else { p.jobs })
 }
 
 /// The pool's folder: `MOMO_HEAVY_DIR`, else `~/.cache/momo/heavy` (`$XDG_CACHE_HOME` when set) on macOS and
@@ -130,8 +124,17 @@ pub(crate) struct Cpu {
     pub total: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryPressure {
+    Normal,
+    Warn,
+    Critical,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Pressure {
+    pub jobs: usize,
     pub cpu: Cpu,
     pub critical: bool,
     pub warning: bool,
@@ -197,7 +200,7 @@ struct Reservations {
 }
 
 struct LiveReservations {
-    occupied: bool,
+    occupied: usize,
     claims: Option<BTreeMap<u64, Claim>>,
 }
 
@@ -387,6 +390,7 @@ impl Volumes {
         self.probe = probe;
         self.pressure = |_| {
             Ok(Pressure {
+                jobs: usize::MAX,
                 cpu: Cpu::default(),
                 critical: false,
                 warning: false,
@@ -502,6 +506,7 @@ impl Volumes {
 }
 
 pub struct Pool {
+    adaptive: bool,
     pub dir: PathBuf,
     pub size: usize,
     pub volumes: Volumes,
@@ -680,10 +685,20 @@ fn admission_order(turns: &mut [Turn], protected: u64) {
 }
 
 impl Pool {
+    pub fn machine(env: &dyn Fn(&str) -> Option<String>) -> io::Result<Self> {
+        let configured = env(SLOTS_ENV)
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0);
+        let mut pool = Self::new(pool_dir(env), configured.unwrap_or_else(cores))?;
+        pool.adaptive = configured.is_none();
+        Ok(pool)
+    }
+
     pub fn new(dir: PathBuf, size: usize) -> io::Result<Pool> {
         fs::create_dir_all(dir.join("queue"))?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
         Ok(Pool {
+            adaptive: false,
             dir,
             size: size.max(1),
             volumes: Volumes::of_work(&cwd, &[], &|k| std::env::var(k).ok()),
@@ -833,7 +848,7 @@ impl Pool {
     }
 
     fn reservations(&self) -> io::Result<LiveReservations> {
-        let mut occupied = false;
+        let mut occupied = 0;
         let mut totals = BTreeMap::<u64, Claim>::new();
         for i in 0..self.size {
             let slot = open_rw(&self.slot_path(i))?;
@@ -849,12 +864,12 @@ impl Pool {
                 // A legacy holder, or a lease between unlink and unlock. Both stop competing on unlock.
                 Err(_) => {
                     return Ok(LiveReservations {
-                        occupied: true,
+                        occupied: occupied + 1,
                         claims: None,
                     });
                 }
             };
-            occupied = true;
+            occupied += 1;
             for (id, claim) in record.remaining {
                 let combined = match (totals.get(&id).copied(), claim) {
                     (None, c) => c,
@@ -966,7 +981,15 @@ impl Pool {
                 .ok_or_else(|| io::Error::other("heavy queue ticket disappeared"))?;
             let mut low_disk = Vec::new();
             let live = self.reservations()?;
-            let mut pressure = now.hold(before, self.volumes.wait_for_host_load && live.occupied);
+            let mut pressure =
+                now.hold(before, self.volumes.wait_for_host_load && live.occupied > 0);
+            if self.adaptive
+                && live.occupied > 0
+                && live.occupied.saturating_add(want) > now.jobs
+                && pressure.is_none()
+            {
+                pressure = Some(WaitReason::Slots);
+            }
             before = now;
             let reserved = live.claims;
             // FIFO except for an older request still blocked by a live, disjoint volume reservation.
@@ -1121,7 +1144,11 @@ impl Pool {
         .unwrap_or_default();
         Status {
             dir: self.dir.display().to_string(),
-            size: self.size,
+            size: if self.adaptive {
+                (self.volumes.pressure)(false).map_or(1, |p| p.jobs.min(self.size))
+            } else {
+                self.size
+            },
             admission_limited: self.admission_limited().unwrap_or(true),
             slots: self.slots(),
             queue,
@@ -1248,15 +1275,11 @@ mod tests {
     }
 
     #[test]
-    fn sizes_from_ram_and_cores() {
-        assert_eq!(pool_size(16 * GIB, 10), 1);
-        assert_eq!(pool_size(17_179_869_184, 10), 1);
-        assert_eq!(pool_size(24 * GIB, 15), 2);
-        assert_eq!(pool_size(32 * GIB, 16), 3);
-        assert_eq!(pool_size(64 * GIB, 16), 7);
-        assert_eq!(pool_size(64 * GIB, 4), 2);
-        assert_eq!(pool_size(128 * GIB, 64), 7);
-        assert_eq!(pool_size(8 * GIB, 8), 1);
+    fn splits_cpu_capacity_between_parallel_builds_and_their_workers() {
+        assert_eq!(jobs_for_memory(100, 100, 16), 4);
+        assert_eq!(jobs_for_memory(25, 100, 16), 2);
+        assert_eq!(jobs_for_memory(0, 100, 16), 1);
+        assert_eq!(jobs_for_memory(100, 0, 16), 1);
     }
 
     #[test]
@@ -1266,6 +1289,7 @@ mod tests {
             #[cfg(windows)]
             static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             Ok(Pressure {
+                jobs: usize::MAX,
                 critical: false,
                 warning: false,
                 swap: 0,
@@ -1321,6 +1345,7 @@ mod tests {
         pool.volumes.pressure = |load| {
             assert!(!load);
             Ok(Pressure {
+                jobs: usize::MAX,
                 cpu: Cpu::default(),
                 critical: STAGE.get() == 0,
                 warning: false,
@@ -1359,9 +1384,12 @@ mod tests {
     #[test]
     fn critical_memory_holds_even_the_first_request_and_recovery_admits_a_fourth() {
         thread_local! { static CRITICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+        thread_local! { static JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(2) }; }
         let (dir, mut pool) = temp_pool(4);
+        pool.adaptive = true;
         pool.volumes.pressure = |_| {
             Ok(Pressure {
+                jobs: JOBS.get(),
                 critical: CRITICAL.get(),
                 warning: false,
                 cpu: Cpu::default(),
@@ -1377,6 +1405,12 @@ mod tests {
                     owner(name),
                     false,
                     |w| {
+                        if name == "three" {
+                            assert_eq!(w.pressure, Some(WaitReason::Slots));
+                            assert_eq!(w.holders.len(), 2);
+                            JOBS.set(4);
+                            return;
+                        }
                         assert_eq!(name, "one");
                         assert_eq!(w.pressure, Some(WaitReason::CriticalMemory));
                         assert!(w.holders.is_empty());
@@ -1658,6 +1692,7 @@ mod tests {
     #[test]
     fn warning_alone_does_not_hold_work_but_growing_swap_or_saturation_does() {
         let base = Pressure {
+            jobs: usize::MAX,
             cpu: Cpu::default(),
             critical: false,
             warning: true,

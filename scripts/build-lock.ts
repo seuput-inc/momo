@@ -1,10 +1,10 @@
 /**
  * The machine-wide lock, split by kind of work (`scripts/lock-slots.ts` has the layout):
  *
- *   build       one at a time; builds into out/ never overlap
+ *   build       one writer per checkout; builds into out/ never overlap
  *   playwright  a few runs at once (counting semaphore), each on its own immutable out snapshot
- *   vitest      one run at a time, the static checks included
- *   other       one at a time
+ *   vitest      full suites
+ *   other       other resource-intensive commands
  *
  *   bun scripts/build-lock.ts [--kind <kind>] [--chunk <n>] [--] <command> [args…]   (`bun run locked -- …`)
  *
@@ -75,8 +75,12 @@ const ownerId = () => process.env.MOMO_LOCK_OWNER || `${os.userInfo().username}@
 
 /** Kinds an ancestor holds: `1` (the single lock's marker) means all of them. */
 const inherited = new Set((process.env[HELD_ENV] ?? "").split(",").filter(Boolean));
+const buildRootEnv = "MOMO_BUILD_LOCK_OUTPUT";
+const parentBuildRoot = process.env[buildRootEnv];
 const covered = (kind: SlotKind) =>
-	inherited.has("1") || inherited.has(kind) || [...holds].some(h => h.lease.kind === kind);
+	inherited.has("1") ||
+	(inherited.has(kind) && (kind !== "build" || !parentBuildRoot || parentBuildRoot === locks.buildRoot)) ||
+	[...holds].some(h => h.lease.kind === kind);
 /** The heavy holder an ancestor named when this process started (`momo run --heavy` or another locked command). */
 const inheritedHeavy = Number(process.env[HEAVY_HELD_ENV]);
 /**
@@ -94,6 +98,9 @@ const heavyInherited = () =>
  * `momo run --heavy` would then wait for a slot its own parent keeps.
  */
 function syncEnv(): void {
+	if ([...holds].some(h => h.lease.kind === "build") && locks.buildRoot) process.env[buildRootEnv] = locks.buildRoot;
+	else if (parentBuildRoot) process.env[buildRootEnv] = parentBuildRoot;
+	else delete process.env[buildRootEnv];
 	const kinds = new Set([...inherited, ...[...holds].map(h => h.lease.kind)]);
 	if (kinds.size === 0) delete process.env[HELD_ENV];
 	else process.env[HELD_ENV] = [...kinds].join(",");
@@ -111,13 +118,7 @@ function beat(): void {
 		hold.warned = true;
 		const { kind, slot } = hold.lease;
 		const minutes = Math.round((performance.now() - hold.acquiredAt) / 60_000);
-		const chunkable = kind === "playwright" || kind === "vitest";
-		console.error(
-			`[lock] WARNING: ${kind} slot ${slot} held ${minutes} min by ${ownerId()} (one hold is limited to ${MAX_HOLD / 60_000} min; the gate is exempt). ` +
-				(chunkable
-					? `Split it so waiters get a turn between chunks: bun run locked -- --chunk <n> -- ${hold.command}`
-					: "Split it into several shorter `bun run locked --` calls."),
-		);
+		console.error(`[lock] WARNING: ${kind} slot ${slot} held ${minutes} min by ${ownerId()}`);
 	}
 	const pinned = process.env.OMP_GUI_E2E_OUT;
 	if (pinned) touchSnapshot(pinned);
@@ -207,6 +208,17 @@ export function slotKindOf(command: string): SlotKind | undefined {
  * inside it), so no cycle of waits can close.
  */
 export async function acquireLock(command: readonly string[], options: AcquireOptions = {}): Promise<Held> {
+	const [bin, ...args] = command;
+	const tool = bin === "bunx" || bin === "npx" ? args.shift() : bin;
+	if (
+		(tool === "tsc" && args.includes("--noEmit")) ||
+		tool === "biome" ||
+		(bin === "node" && args[0]?.endsWith("lint-surfaces.mjs")) ||
+		(bin === "bun" && args[0] === "run" && ["check", "check:types"].includes(args[1])) ||
+		(tool === "vitest" &&
+			(args[0] === "related" || /\.test\.[cm]?[jt]sx?$/.test(args[0] === "run" ? (args[1] ?? "") : (args[0] ?? ""))))
+	)
+		return { release() {} };
 	const text = command.join(" ");
 	const kind = options.kind ?? slotKindOf(text) ?? "other";
 	if (covered(kind) || (heavyInherited() && kind !== "build")) return { release() {} };
@@ -326,15 +338,13 @@ export async function runLocked(
 	}
 }
 
-/**
- * Run `each` over `items` side by side when the computer's pool has room for more than one heavy hold, else one after
- * another (`heavyPoolSize`): on 16 GB a typecheck beside a vitest run is two heavy jobs in one hold
- * (e2e-ci-windows.md › Lock on a small machine).
- */
+/** Run at most the current capacity of independent checks at a time. */
 export async function runSteps<T, R>(items: readonly T[], each: (item: T) => Promise<R>): Promise<R[]> {
-	if ((await heavyPoolSize()) > 1) return Promise.all(items.map(each));
+	const capacity = await heavyPoolSize();
 	const results: R[] = [];
-	for (const item of items) results.push(await each(item));
+	for (let start = 0; start < items.length; start += capacity) {
+		results.push(...(await Promise.all(items.slice(start, start + capacity).map(each))));
+	}
 	return results;
 }
 

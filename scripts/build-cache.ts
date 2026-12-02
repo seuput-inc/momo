@@ -50,6 +50,7 @@ const RENDERER_DIR = `src${path.sep}renderer${path.sep}`;
  */
 const PACKAGED_BINS = [
 	path.join("resources", "ai-memory-bin"),
+	path.join("resources", "momo-bin"),
 	path.join("resources", "agent-desktop-bin"),
 	path.join("resources", "node"),
 	path.join("resources", "momo-shell"),

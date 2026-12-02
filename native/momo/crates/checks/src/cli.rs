@@ -172,7 +172,7 @@ fn usage(message: &str) -> i32 {
 
 /// The pool, judging the disk by the volumes `command` writes to (none: this folder and the temp folder).
 fn pool(command: &[String]) -> io::Result<Pool> {
-    let mut pool = Pool::new(heavy::pool_dir(&env), heavy::machine_size(&env))?;
+    let mut pool = Pool::machine(&env)?;
     let here = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
     pool.volumes = if command.is_empty() {
         heavy::Volumes::of_hold(&here, &env)?

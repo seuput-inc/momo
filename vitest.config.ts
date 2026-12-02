@@ -1,8 +1,8 @@
-import { availableParallelism, totalmem } from "node:os";
+import { availableParallelism } from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
-import { ramWorkers } from "./scripts/lock-slots";
 import { claimRunTemp } from "./scripts/run-temp";
 import { CostSequencer } from "./scripts/vitest-sequencer";
+import { workerBudget } from "./scripts/worker-budget";
 import { dropGitSelectors } from "./src/shared/git-env";
 
 // Tests make temp repositories with `git init` and `git config`: under `git bisect run` or a hook those would
@@ -20,18 +20,9 @@ export default defineConfig({
 		// Tests assert English UI text; pin the inferred UI language so a Korean or
 		// Chinese host locale (navigator.language follows the OS) cannot flip it.
 		setupFiles: ["./vitest.setup.ts"],
-		// vitest leaves one core for itself by default: a single worker on GitHub's
-		// 2-core runners. Two took test:platform on Windows from 94 s to 63 s;
-		// more workers than cores timed out the heavier component tests.
-		// Keyed on GITHUB_ACTIONS, not CI: agent shells on this Mac export CI=true.
-		// Locally the full suite takes as long on 8 workers as on 14 (21 s on the
-		// maintainer's 15-core Mac; 4 took 28 s), so it stops at 8 and leaves the
-		// rest of the machine to whatever else runs.
-		// OMP_VITEST_WORKERS: fewer per run when several runs share the machine; RAM caps the default (2 on 16 GB,
-		// .omp/rules/e2e-ci-windows.md › Lock and gate).
 		maxWorkers: process.env.GITHUB_ACTIONS
 			? availableParallelism()
-			: Number(process.env.OMP_VITEST_WORKERS) || Math.min(8, availableParallelism() - 1, ramWorkers(totalmem())),
+			: Number(process.env.OMP_VITEST_WORKERS) || workerBudget(),
 		// `--shard` deals files by measured cost, not by count, and a run starts its longest files first
 		// (scripts/vitest-sequencer.ts).
 		sequence: { sequencer: CostSequencer },
@@ -73,6 +64,7 @@ export default defineConfig({
 					// Main process, bridge and scripts: real subprocesses, sockets, PATH and
 					// env edits, so each file keeps its own process (`forks`).
 					name: "node",
+					setupFiles: ["./scripts/vitest-native.ts"],
 					sequence: { groupOrder: 1 },
 					// Starting a process costs several times more on Windows, and the git-driven tests
 					// (autopilot audit/ship, workspace walk) spawn dozens: 5 s timed them out on windows-latest.
@@ -81,8 +73,6 @@ export default defineConfig({
 					hookTimeout: process.platform === "win32" ? 20_000 : 10_000,
 					// `tmp/` is gitignored scratch (captures, a clone of another repository): never this repository's tests.
 					exclude: [...configDefaults.exclude, RENDERER, "tmp/**"],
-					// The native binaries the core process and the CLI tests run.
-					globalSetup: ["./scripts/vitest-native.ts"],
 				},
 			},
 		],

@@ -13,19 +13,34 @@ pub(crate) mod wsl;
 /// Set the child's priority before publishing its PID. A denied adjustment does not prevent a launch.
 pub(crate) fn spawn_low_priority(
     command: &mut tokio::process::Command,
+    #[cfg_attr(not(windows), allow(unused_variables))] windows_flags: u32,
 ) -> std::io::Result<(tokio::process::Child, Option<std::io::Error>)> {
+    // Respect an explicit child override/removal and an inherited Cargo configuration.
+    if std::env::var_os("CARGO_BUILD_JOBS").is_none()
+        && !command
+            .as_std()
+            .get_envs()
+            .any(|(k, _)| k.eq_ignore_ascii_case("CARGO_BUILD_JOBS"))
+    {
+        command.env(
+            "CARGO_BUILD_JOBS",
+            momo_checks::heavy::build_jobs().to_string(),
+        );
+    }
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         // A .cmd shim may start Bun immediately; set the class on creation.
         match command
-            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
+            .creation_flags(windows_flags | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
             .spawn()
         {
             Ok(child) => Ok((child, None)),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok((
-                command.creation_flags(CREATE_NO_WINDOW).spawn()?,
+                command
+                    .creation_flags(windows_flags | CREATE_NO_WINDOW)
+                    .spawn()?,
                 Some(error),
             )),
             Err(error) => Err(error),
@@ -3844,11 +3859,19 @@ mod priority_tests {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let parent = priority(None);
-        let (mut child, warning) = super::spawn_low_priority(&mut command).unwrap();
+        let (mut child, warning) = super::spawn_low_priority(&mut command, 0).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert_eq!(priority(Some(&child)), expected);
         assert_eq!(priority(None), parent);
         drop(child.stdin.take());
         child.wait().await.unwrap();
+
+        #[cfg(unix)]
+        super::own_group(command.as_std_mut());
+        let (mut agent, mut tree) =
+            crate::agent::backends::detect::spawn_managed_child(&mut command, "test agent")
+                .unwrap();
+        assert_eq!(priority(Some(&agent)), expected);
+        tree.terminate_and_wait(&mut agent).await;
     }
 }

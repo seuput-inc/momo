@@ -818,7 +818,7 @@ mod tests {
             Kind::Command
         );
         for command in [
-            "bun scripts/build-lock.ts --kind vitest -- tsc --noEmit",
+            "bun scripts/check-types.ts -- tsc --noEmit",
             "node wrapper.cjs -- playwright test",
             "echo jest",
         ] {
