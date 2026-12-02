@@ -2112,6 +2112,9 @@ export class LocalHostServices implements HostServices {
 					change,
 					answer => typeof answer === "object" && answer !== null && "refused" in answer,
 					kept,
+					// A resent item answer (its reply was lost) is already counted: the core applies a request id once
+					// (`items.rs` `has_request`), so it goes through again for the copy after it, uncharged.
+					request.action === "item" && typeof logicalId === "string" && logicalId !== "",
 				);
 			}
 			case "host.projects.command":
@@ -3897,13 +3900,14 @@ export class LocalHostServices implements HostServices {
 		work: () => Promise<T>,
 		notStarted: (result: T) => boolean,
 		kept?: () => Promise<boolean>,
-		replayMail = false,
+		replayCharged = false,
 	): Promise<T> {
 		let reservation: QuotaReservation | undefined;
 		try {
 			reservation = this.#quota?.reserve(deviceId, requests, reservationId);
 		} catch (error) {
-			if (replayMail && error instanceof DuplicateReservation && error.charged) return work();
+			// `replayCharged`: the work is idempotent under `reservationId`, so a resend of a counted one runs again free.
+			if (replayCharged && error instanceof DuplicateReservation && error.charged) return work();
 			throw error;
 		}
 		if (reservation && !reservation.ok) {

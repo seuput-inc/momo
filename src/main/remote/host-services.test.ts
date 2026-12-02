@@ -1972,6 +1972,45 @@ describe("LocalHostServices", () => {
 			expect(used(stored)).toBe(1);
 		});
 
+		it("passes a resent item answer (same request id) to the core again, charged once, on either route", async () => {
+			const from = vi.fn().mockResolvedValue({});
+			const itemsChange = vi.fn().mockResolvedValue({});
+			const bots = { ...fakeBots(), from, itemsChange };
+			const { services } = setup(60_000, { bots: () => bots });
+			const x = new FakeConnection(peer("device-x"));
+			const { quota, stored } = quotaOver({ ...x.peer, limits: { requestsPerDay: 2 } });
+			services.attachQuota(quota);
+			const answer = { action: "item", id: "i", requestId: "b-answer-1", answer: { choice: 1, question: 1 } };
+			const command = (request: object) => services.call(x.peer, "host.bots.command", { request }, x);
+			const compact = (request: object) => services.call(x.peer, "host.bots.itemsChange", request, x);
+			for (let attempt = 0; attempt < 2; attempt++) await command(answer);
+			expect(from).toHaveBeenCalledTimes(2);
+			expect(used(stored)).toBe(1);
+			for (let attempt = 0; attempt < 2; attempt++) await compact({ ...answer, requestId: "b-answer-2" });
+			expect(itemsChange).toHaveBeenCalledTimes(2);
+			expect(used(stored)).toBe(2);
+			// A new request id is a new answer: it still counts, and past the limit it is refused before the core.
+			const refused = await command({ ...answer, requestId: "b-answer-3" }).catch((error: unknown) => error);
+			expect(ipcErrorCode(refused)).toBe("remote_limit_reached");
+			expect(from).toHaveBeenCalledTimes(2);
+		});
+
+		it("still refuses a resent group question whose mail id was already counted", async () => {
+			const from = vi.fn().mockResolvedValue({ asked: true });
+			const bots = { ...fakeBots(), from };
+			const { services } = setup(60_000, { bots: () => bots });
+			const x = new FakeConnection(peer("device-x"));
+			const { quota } = quotaOver({ ...x.peer, limits: { requestsPerDay: 5 } });
+			services.attachQuota(quota);
+			const ask = { action: "roomAsk", id: "Ada", room: "r", mailId: "m-1", text: "hi" };
+			await services.call(x.peer, "host.bots.command", { request: ask }, x);
+			const again = await services
+				.call(x.peer, "host.bots.command", { request: ask }, x)
+				.catch((error: unknown) => error);
+			expect(ipcErrorCode(again)).toBe("quota_duplicate");
+			expect(from).toHaveBeenCalledTimes(1);
+		});
+
 		it.each(["written", "unreadable"])("retains a lost create's request when its host record is %s", async state => {
 			const from = vi.fn().mockRejectedValue(new Error("answer lost"));
 			const created = vi.fn();
