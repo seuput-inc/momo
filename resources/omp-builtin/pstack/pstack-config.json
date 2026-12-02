@@ -1,6 +1,6 @@
 {
 	"repo": "cursor/plugins",
-	"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+	"commit": "eb55343ae3a4756eb49fee9367d1e870992414b4",
 	"path": "pstack",
-	"version": "0.15.49"
+	"version": "0.15.50"
 }

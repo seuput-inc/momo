@@ -1,13 +1,13 @@
 {
-	"commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
-	"version": "0.15.49",
+	"commit": "eb55343ae3a4756eb49fee9367d1e870992414b4",
+	"version": "0.15.50",
 	"files": {
 		"README.md": "f4addfbbf599115221c0786fecae7d4105fcc204bfc84eeda701d6bc98a54466",
 		"UPSTREAM-LICENSE": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
 		"adapter.md": "c82c578bdcd2e52e3590a2140684b2541f3aa3d592827b8efed83a06d371626d",
 		"agents/comment-sicko.md": "960d94fd8099a83d22c267c19d04871850d45cf75154da67cf9d9855005c0ee9",
 		"agents/pstack-agent.md": "69659328d6a05732a350f4b9187afad508fe39f4d5ba1bcc699675d1d83d7b93",
-		"pstack-config.json": "6a0dcbeacc1eeab6328d351fa0dab510c57824d546e096505523c04d1b4bf2d0",
+		"pstack-config.json": "b8c40c9e8e8de65ef662f4d189df2bc007767338615580e2807d84d043f2d60e",
 		"skills/architect/SKILL.md": "ec157ad1067f93302c3f8e8378015be68a89361467e4dddabe807fe941764647",
 		"skills/arena/SKILL.md": "3b4454a8b15376bd424c7f88e309af3d474e52ac7676a0a1495275d16451f301",
 		"skills/automate-me/SKILL.md": "53ff03d244b125dd3f1d491767c36e45b8523734bb80cccce6c5e5426dd1ca10",
