@@ -146,7 +146,8 @@ if (shots) {
 						await blank.click();
 						await expect(name).toHaveValue("");
 						await expect(purpose).toHaveValue("");
-						await expect(model).toHaveText(strings["bots.new.modelDefault"]);
+						if (before) await expect(model).toHaveText(strings["bots.new.modelDefault"]);
+						else await expect(model).toHaveCount(0);
 						await expect(create).toBeEnabled();
 						const remote = computer.locator(`option[value=${cssString(device)}]`);
 						if (before) {
@@ -176,20 +177,7 @@ if (shots) {
 						if (phone) expect(size.viewportCssPx.width).toBe(390);
 						const jsonStem = path.join(out, `${before ? "before" : "after"}-${stem}`);
 						await fs.writeFile(`${jsonStem}-empty.json`, `${JSON.stringify(size, null, 2)}\n`);
-						if (!before) {
-							const list = page.getByRole("listbox");
-							const opus = list.getByRole("option", { name: /Opus 4\.1/ });
-							await model.click();
-							await expect(list.getByRole("option", { name: /Local fixture/ })).toBeVisible(wait);
-							await expect(opus).toHaveCount(0);
-							await shot(page, `${stem}-local-models`);
-							await page.keyboard.press("Escape");
-							await computer.selectOption(device);
-							await model.click();
-							await expect(opus).toBeVisible(wait);
-							await shot(page, `${stem}-host-models`);
-							await opus.click();
-						}
+						if (!before) await computer.selectOption(device);
 						await dialog.getByRole("button", { name: strings["bots.new.templates"], exact: true }).click();
 						await page.locator('[data-bot-template="dependency-updates"]').click();
 						await page.locator("[data-bot-template-use]").click();
@@ -197,7 +185,6 @@ if (shots) {
 						await expect(form.getByRole("checkbox", { name: "dependency-upgrade" })).toBeChecked();
 						if (!before) {
 							await expect(computer).toHaveValue(device);
-							await expect(model).toContainText(/opus[ -]4[.-]1/i);
 							const routineNote = strings["bots.new.activateRoutines"].replace("{host}", "Studio");
 							await expect(form.getByText(routineNote)).toBeVisible();
 							await expect(form.locator("[data-new-bot-folder]")).toContainText("Studio");
@@ -223,7 +210,6 @@ if (shots) {
 							await expect(remote).toBeDisabled();
 							await expect(computer).toHaveValue(device);
 							await expect(create).toBeDisabled();
-							await expect(model).toBeDisabled();
 							await expect(computer.locator('option[value=""]')).toBeEnabled(wait);
 						}
 						const groups = await optionGroups(computer);
