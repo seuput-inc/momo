@@ -134,6 +134,7 @@ src/main/github-auth/test-fake-gh.ts	exception	Writes a fake gh executable and s
 src/main/interfaces/interfaces-stock.test.ts	exception	Test coverage for stock SDK discovery, visibility and prompt cost of the interface skills.
 src/main/interfaces/pack-drift.test.ts	exception	Test coverage for the interface skills pack pin, file integrity and sync refusals.
 src/main/local/agent-control.ts	mixed	sidecar.guiBridge reads checkout peers on the requesting spawn. Stock reads attachments and journals mail. Zod enforces path XOR image index and the shared encoded image limit before sending; agent_control_turn projects person === true (§1.3b,d).
+src/main/local/agent-control.test.ts	tooling	Tests that main's agent_control_bot handler keeps the bot payload's host MCP scope and question decisions.
 src/main/local/agent-files.test.ts	exception	Tests creating, overwriting, renaming and protecting agent definition files in test directories.
 src/main/local/agent-files.ts	mixed	fs.agentFile authorizes direct paths and owns file mutations. Stock supplies the directories and validates Markdown. Main reads existing regular files without a size cap or a second whole-file wire buffer; the page shares template and name rules (§1.3d).
 src/main/local/autopilot.test.ts	exception	Tests read-only ahead/behind counts and refusals for invalid roots and option-like refs.
