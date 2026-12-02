@@ -298,7 +298,9 @@ export function localSidecarFactory(deps: LocalSidecarDeps): LocalSidecarFactory
 		const savedBackend = backend ?? { kind: "omp" };
 		const isWorkerTab = restoredAccount?.role === "worker" || Boolean(parent);
 		const requestedRole = restoredAccount?.role ?? (isWorkerTab ? "worker" : "defaultCoordinator");
-		const existingChat = Boolean(botChat || backend || (!fresh && !web && !origin && !isWorkerTab));
+		const existingChat = Boolean(
+			backend || botChat?.botChatSessionPath || (!fresh && !web && !origin && !isWorkerTab),
+		);
 		const selectAccount = () => {
 			if (hasRegisteredAccounts === false) return undefined;
 			if (restoredAccount?.accountId) {

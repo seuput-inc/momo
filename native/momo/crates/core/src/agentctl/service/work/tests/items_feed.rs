@@ -540,7 +540,7 @@ async fn notification_routing_follows_the_registry_without_a_legacy_subscriber()
         bots_main(Mails::default(), |_, _| None),
     );
     host.tell_quiet_folders();
-    let bot = host.create_bot("New", None).unwrap();
+    let bot = host.create_bot("New", None, None).unwrap();
     host.bots_command(json!({"action":"update","id":bot.id,"quiet":["failed"]}))
         .await
         .unwrap();

@@ -37,7 +37,6 @@ export interface NewBotDraft {
 	name: string;
 	device?: string;
 	purpose?: string;
-	model?: string | null;
 	template?: { template: BotTemplate; line: string };
 	importFrom?: BotImportPick;
 	handOver?: BotHandOver;
@@ -175,7 +174,6 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 		action: "create",
 		name,
 		...where,
-		...(draft.model ? { model: draft.model } : {}),
 		...(template && words
 			? {
 					soul: words.templateSoul(template.template, name, draft.purpose?.trim() || template.line),

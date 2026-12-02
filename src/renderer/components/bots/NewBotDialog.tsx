@@ -7,7 +7,6 @@ import { botTemplateWords } from "../../locales/bot-templates";
 import { useBotsStore } from "../../stores/bots";
 import { usePairedHosts, useRemoteStore } from "../../stores/remote";
 import { Banner, BotFace, Button, Checkbox, FieldLabel, Input, Modal, Select, TextArea } from "../common";
-import { ModelValueSelect } from "../settings/ModelValueSelect";
 import { createBot, type NewBotDraft, openBotDialog } from "./bot-launch";
 import { freeBotName } from "./bot-view";
 import { botCreateFailure, botHostRows, failedHostProbe, type HostState } from "./new-bot-hosts";
@@ -90,7 +89,6 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 		() => draft?.name ?? (template ? freeBotName(botTemplateWords(lang, template.template.id).name, bots) : ""),
 	);
 	const [purpose, setPurpose] = useState(draft?.purpose ?? template?.line ?? "");
-	const [model, setModel] = useState<string | null>(draft?.model ?? null);
 	const [skills, setSkills] = useState<readonly string[]>(template?.template.skills ?? []);
 	const [error, setError] = useState<string | null>(null);
 	const [nameError, setNameError] = useState<string | null>(null);
@@ -171,7 +169,6 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 				device,
 				name,
 				purpose,
-				model,
 				...(template
 					? {
 							template: {
@@ -212,7 +209,7 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 							onClick={() =>
 								openBotDialog({
 									kind: "templates",
-									draft: { ...draft, device, model, name: name || undefined, purpose: purpose || undefined },
+									draft: { ...draft, device, name: name || undefined, purpose: purpose || undefined },
 								})
 							}
 							type="button"
@@ -315,75 +312,53 @@ export function NewBotDialog({ draft, onClose }: { draft?: Partial<NewBotDraft>;
 					rows={2}
 					value={purpose}
 				/>
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-					<Select
-						className="truncate"
-						label={t("bots.new.computer")}
-						disabled={busy || !!draft?.handOver || !!draft?.importFrom}
-						value={device ?? ""}
-						onChange={event => {
-							const next = event.target.value || undefined;
-							if (template && name === freeBotName(botTemplateWords(lang, template.template.id).name, bots)) {
-								setName(
-									freeBotName(
-										botTemplateWords(lang, template.template.id).name,
-										allBots.filter(bot => (bot.device ?? undefined) === next),
-									),
-								);
-							}
-							setDevice(next);
-							setModel(null);
-							setNameError(null);
-							setError(null);
-						}}
-					>
-						{(["ready", "unavailable"] as const).map(group => {
-							const choices = rows.filter(row => (row.state === "ready") === (group === "ready"));
-							return (
-								choices.length > 0 && (
-									<optgroup key={group} label={t(`bots.new.group.${group}`)}>
-										{choices.map(row => (
-											<option
-												key={row.device ?? ""}
-												value={row.device ?? ""}
-												disabled={row.state !== "ready"}
-											>
-												{[
-													row.name,
-													row.platform === "darwin"
-														? "macOS"
-														: row.platform === "win32"
-															? "Windows"
-															: row.platform === "linux"
-																? "Linux"
-																: row.platform,
-													t(`bots.new.host.${row.reason}`),
-												]
-													.filter(Boolean)
-													.join(" · ")}
-											</option>
-										))}
-									</optgroup>
-								)
+				<Select
+					className="truncate"
+					label={t("bots.new.computer")}
+					disabled={busy || !!draft?.handOver || !!draft?.importFrom}
+					value={device ?? ""}
+					onChange={event => {
+						const next = event.target.value || undefined;
+						if (template && name === freeBotName(botTemplateWords(lang, template.template.id).name, bots)) {
+							setName(
+								freeBotName(
+									botTemplateWords(lang, template.template.id).name,
+									allBots.filter(bot => (bot.device ?? undefined) === next),
+								),
 							);
-						})}
-					</Select>
-					<div className="min-w-0">
-						<FieldLabel as="label" htmlFor={`${formId}-model`}>
-							{t("bots.new.model")}
-						</FieldLabel>
-						<ModelValueSelect
-							key={device ?? ""}
-							device={device ?? null}
-							disabled={busy || host?.state !== "ready"}
-							id={`${formId}-model`}
-							kind="model"
-							onCommit={value => setModel(value || null)}
-							placeholder={t("bots.new.modelDefault")}
-							value={model ?? ""}
-						/>
-					</div>
-				</div>
+						}
+						setDevice(next);
+						setNameError(null);
+						setError(null);
+					}}
+				>
+					{(["ready", "unavailable"] as const).map(group => {
+						const choices = rows.filter(row => (row.state === "ready") === (group === "ready"));
+						return (
+							choices.length > 0 && (
+								<optgroup key={group} label={t(`bots.new.group.${group}`)}>
+									{choices.map(row => (
+										<option key={row.device ?? ""} value={row.device ?? ""} disabled={row.state !== "ready"}>
+											{[
+												row.name,
+												row.platform === "darwin"
+													? "macOS"
+													: row.platform === "win32"
+														? "Windows"
+														: row.platform === "linux"
+															? "Linux"
+															: row.platform,
+												t(`bots.new.host.${row.reason}`),
+											]
+												.filter(Boolean)
+												.join(" · ")}
+										</option>
+									))}
+								</optgroup>
+							)
+						);
+					})}
+				</Select>
 				{folder && host && (
 					<p
 						className="min-w-0 wrap-anywhere font-mono text-sc-xs text-(--sc-text-muted)"

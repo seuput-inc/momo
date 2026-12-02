@@ -42,7 +42,7 @@ async fn simultaneous_bot_creates_claim_one_name_and_folder() {
     let create = || {
         let _entered = runtime.enter();
         start.wait();
-        host.create_bot("Concurrent", None).is_ok()
+        host.create_bot("Concurrent", None, None).is_ok()
     };
     let (a, b) = std::thread::scope(|scope| {
         let other = scope.spawn(create);
@@ -3410,6 +3410,37 @@ async fn a_session_handed_to_a_bot_gets_its_home_chat_as_opener_and_the_text_fro
         Some(crate::agentctl::journal::bots::WorkerOrigin::Handed)
     );
     assert!(!restored.worker_opened_by_bot(&ada, &ada.workers[0]));
+}
+
+#[tokio::test]
+async fn bot_creation_persists_only_the_model_requested_by_the_caller() {
+    let root = Scratch::new();
+    let journal = root.0.join("bots.json");
+    let mut files = bot_files(&root);
+    files.bots = Some(journal.clone());
+    let (control, _) = rig_files(
+        bot_world("/empty"),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), |_, _| None),
+    );
+    control
+        .bots_command(json!({"action":"create", "name":"Inherited"}))
+        .await
+        .unwrap();
+    let (text, failed) = run(
+        &control,
+        "momo_bot",
+        json!({"action":"create", "name":"Pinned", "model":"host/pinned"}),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let restored = crate::agentctl::journal::bots::Bots::new(Some(journal));
+    assert_eq!(restored.find("Inherited").unwrap().model, None);
+    assert_eq!(
+        restored.find("Pinned").unwrap().model.as_deref(),
+        Some("host/pinned")
+    );
 }
 
 #[tokio::test]

@@ -522,7 +522,7 @@ describe("localSidecarFactory", () => {
 		expect(created.at(-1)?.accountId).toBe("acc_claude");
 	});
 
-	it("a bot's chat binds the account of its own backend, never the Coordinator's, and keeps a saved one", () => {
+	it("a new bot chat inherits the Coordinator while restored chats keep their backend and saved account", () => {
 		const ompSel = {
 			accountId: "acc_omp",
 			backend: { kind: "omp" as const },
@@ -561,15 +561,15 @@ describe("localSidecarFactory", () => {
 			resolveAccountSelection: ref => ({ ...ompSel, accountId: ref.accountId }),
 		});
 		const launch = { botChatId: "bot", botChatPort: 8, botChatSessionPath: "/s/home" };
-		for (const fresh of [true, false]) {
-			create("/w/bot", "agent", fresh, undefined, false, launch);
-			const chat = created.at(-1);
-			expect(chat?.accountId).toBe("acc_omp");
-			// The bot keeps its own model, and runs on omp.
-			expect(chat?.model).toBeUndefined();
-			expect(chat?.backend).toEqual({ kind: "omp" });
-			expect(chat?.deferUntilAccount).toBeUndefined();
-		}
+		create("/w/bot", "agent", true, undefined, false, { botChatId: "bot", botChatPort: 8 });
+		expect(created.at(-1)).toMatchObject({
+			accountId: "acc_claude",
+			backend: { kind: "provider_cli", provider: "claude_code" },
+			model: "claude-sonnet-4-6",
+		});
+		create("/w/bot", "agent", false, undefined, false, launch);
+		expect(created.at(-1)?.accountId).toBe("acc_omp");
+		expect(created.at(-1)?.model).toBeUndefined();
 		create("/w/bot", "agent", false, undefined, false, launch, undefined, undefined, undefined, direct);
 		expect(created.at(-1)?.accountId).toBe("acc_direct");
 		const saved = { accountId: "acc_saved" };

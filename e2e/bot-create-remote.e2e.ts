@@ -76,6 +76,7 @@ test("creating a template bot writes only to the selected loopback profile (desk
 		await client.locator('[data-bot-template="dependency-updates"]').click();
 		await client.locator("[data-bot-template-use]").click();
 		await expect(computer).toHaveValue(device);
+		await expect(form.getByRole("button", { name: "Model", exact: true })).toHaveCount(0);
 		await expect(form.getByText("Routines start off. Turn them on at Studio.")).toBeVisible();
 		const input = form.getByRole("textbox", { name: "Name", exact: true });
 		await input.fill(name);

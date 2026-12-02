@@ -511,7 +511,7 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
     one_of(Some(action), BOT_ACTIONS, "action")?;
     let shape = match action {
-        "create" => action_shape(p, "bot", &["NAME"], &["folder"]),
+        "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
         "list" => action_shape(p, "bot", &[], &[]),
         "set" => action_shape(
             p,
@@ -543,6 +543,7 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
         a.insert(key.into(), first.into());
     }
     match action {
+        "create" => p.args_into(&mut a, &["folder", "model"]),
         "set" => {
             if p.bool("auto-approve") && p.bool("no-auto-approve") {
                 return Err("--auto-approve and --no-auto-approve exclude each other".into());
@@ -573,7 +574,7 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
         }
         _ => {}
     }
-    p.args_into(&mut a, &["folder"]);
+
     Ok(tool("momo_bot", a))
 }
 
@@ -925,7 +926,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-",
+        usage: "bot ACTION [ARGS]; ACTION is create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | look-around BOT on|off [--every every-4h|every-2h|twice-daily|mornings] [--every-day] [--focus TEXT] | hand BOT SESSION TEXT|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("folder", S),
@@ -1428,6 +1429,13 @@ mod tests {
                 tool(
                     "momo_bot",
                     json!({ "action": "create", "name": "Ops", "folder": "/b" }),
+                ),
+            ),
+            (
+                &["bot", "create", "Ops", "--model", "host/pinned"],
+                tool(
+                    "momo_bot",
+                    json!({"action":"create","name":"Ops","model":"host/pinned"}),
                 ),
             ),
             (

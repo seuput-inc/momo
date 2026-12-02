@@ -564,9 +564,18 @@ impl AgentControl {
 
     /// Makes a bot: its folder (`~/.omp/bots/<slug>`, made unique, unless one is named) exists afterwards. Its first run
     /// starts: once its home chat exists, Momo speaks first there (`bot_first_run.rs`).
-    pub(crate) fn create_bot(&self, name: &str, folder: Option<&str>) -> R<BotRecord> {
+    pub(crate) fn create_bot(
+        &self,
+        name: &str,
+        folder: Option<&str>,
+        model: Option<&str>,
+    ) -> R<BotRecord> {
         let mut bots = self.bots();
-        let bot = self.prepare_bot(&bots, name, folder)?;
+        let mut bot = self.prepare_bot(&bots, name, folder)?;
+        bot.model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
         bots.add(bot.clone());
         drop(bots);
         self.items().new_board(&bot.id);
@@ -1108,7 +1117,7 @@ impl AgentControl {
                         );
                     }
                 }
-                let bot = self.create_bot(&name, args.folder.as_deref())?;
+                let bot = self.create_bot(&name, args.folder.as_deref(), args.model.as_deref())?;
                 Ok(format!(
                     "Made the bot {} in {} (id {}). It has no chat yet: a session opened in that folder is its home chat, and the owner writes first.",
                     bot.name, bot.folder, bot.id
@@ -2286,7 +2295,7 @@ impl AgentControl {
                     name = format!("{base} {n}");
                     n += 1;
                 }
-                let bot = self.create_bot(&name, None)?;
+                let bot = self.create_bot(&name, None, None)?;
                 if let Err(error) = bot_package::seed(Path::new(&bot.folder), &bot.name, &package) {
                     self.bots().remove(&bot.id);
                     self.tell_quiet_folders();

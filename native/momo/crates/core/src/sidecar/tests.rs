@@ -2469,6 +2469,57 @@ async fn explicit_host_omp_account_starts_a_lane() {
 }
 
 #[tokio::test]
+async fn fresh_bot_chat_starts_on_its_registered_account_and_switches_models() {
+    let profile = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(profile.path());
+    let account = reg
+        .add_api(crate::accounts::AddApiRequest {
+            backend: crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Google),
+            label: "Bot chat".into(),
+            api_key: "local-test-credential".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let (mut rig, port, mut params) = prepare_bot_open("new-bot-account", "ok+bridge", false).await;
+    params["accountsDir"] = json!(profile.path());
+    params["accountId"] = json!(account.id);
+    params["backend"] = json!(account.backend);
+    params["model"] = json!("gemini-2.5-flash");
+    let _open = rig.post("sidecar.openBot", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    super::set_tab_selection(
+        &rig.tab,
+        account.id.clone(),
+        account.backend,
+        "gemini-2.5-pro".into(),
+        None,
+        reg.resolve_session(&account.id).unwrap().isolated_env,
+        None,
+    )
+    .await
+    .unwrap();
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    let data = &state["response"]["data"];
+    assert_eq!(data["model"]["id"], "gemini-2.5-pro");
+    assert_eq!(data["accountId"], account.id);
+    assert_eq!(
+        rig.tab_call("sidecar.currentBotChat", json!({}))
+            .await
+            .unwrap(),
+        BOT
+    );
+    rig.call("agentControl.close", json!({"port":port}))
+        .await
+        .unwrap();
+    finish(rig).await;
+}
+
+#[tokio::test]
 async fn pinned_stock_bot_starts_on_its_registered_direct_account_with_history() {
     let profile = tempfile::tempdir().unwrap();
     let account = crate::accounts::registry_for_dir(profile.path())

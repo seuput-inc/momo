@@ -27,17 +27,7 @@ const folder = vi.fn(
 		peerCreate: true,
 	}),
 );
-const models = vi.fn(async (device?: string) => ({
-	roles: [
-		{
-			id: "writer",
-			name: device ? "Studio writer" : "Desk writer",
-			section: "chat",
-			candidates: [],
-			effective: { model: "sample/writer" },
-		},
-	],
-}));
+const models = vi.fn();
 let root: Root;
 const close = vi.fn();
 
@@ -104,17 +94,17 @@ describe("NewBotDialog", () => {
 		await mount({ device: "studio", template: { template, line: "Watch changes" } });
 		expect(document.body.textContent).toContain("Routines start off. Turn them on at Studio.");
 	});
-	it("changes the model list and name availability to the selected computer", async () => {
+	it("creates on the selected computer without choosing or fetching a model", async () => {
 		await mount({ name: "Courier" });
 		expect(field("input").getAttribute("aria-invalid")).toBe("true");
-		await send('button[id$="-model"]', "click");
-		expect(document.body.textContent).toContain("Desk writer");
 		Object.defineProperty(field("select"), "value", { configurable: true, value: "studio" });
 		await send("select", "change");
 		expect(field("input").hasAttribute("aria-invalid")).toBe(false);
-		await send('button[id$="-model"]', "click");
-		expect(document.body.textContent).toContain("Studio writer");
-		expect(document.body.textContent).not.toContain("Desk writer");
+		expect(document.querySelector('[id$="-model"]')).toBeNull();
+		await send("form", "submit");
+		expect(create).toHaveBeenCalledWith({ device: "studio", name: "Courier", purpose: "" });
+		expect(models).not.toHaveBeenCalled();
+		expect(close).toHaveBeenCalled();
 	});
 	it.each([
 		{ draft: { name: "" }, selector: "input" },
@@ -146,7 +136,7 @@ describe("NewBotDialog", () => {
 	});
 	it("retains the remote draft when creation is refused", async () => {
 		create.mockRejectedValueOnce(new Error("Studio refused the request"));
-		const draft = { device: "studio", name: "Courier", purpose: "Deliver notes", model: "@writer" };
+		const draft = { device: "studio", name: "Courier", purpose: "Deliver notes" };
 		await mount(draft);
 		await send("form", "submit");
 		expect(create).toHaveBeenCalledWith(expect.objectContaining(draft));
