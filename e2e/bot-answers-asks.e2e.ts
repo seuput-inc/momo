@@ -108,7 +108,8 @@ async function lastAnswer(tabId: string): Promise<string> {
 async function ownerSeesNoCard(worker: string): Promise<void> {
 	const open = await page.evaluate(() => window.omp.ui.openRequests());
 	expect(open.filter(item => item.tabId === worker)).toEqual([]);
-	await page.getByRole("button", { name: /^Pick the badge color fixture:bot-form/ }).click();
+	// The worker's session tab in the title bar's strip (a tab, not a button).
+	await page.getByRole("tab", { name: /^Pick the badge color fixture:bot-form/ }).click();
 	const pane = page.locator(`.omp-session-pane[data-tab-id="${worker}"][data-active="true"]`);
 	await expect(pane).toBeVisible();
 	await expect(pane.locator("[data-prompt-card]")).toHaveCount(0);

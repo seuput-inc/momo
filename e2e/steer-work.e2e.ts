@@ -176,8 +176,9 @@ test("a steer sent mid-run is the person's message in the chat between the turn'
 			`[steer-answer offset] streaming ${streamedOffset} live ${live.offset} finished ${finished.offset} reloaded ${reloaded.offset}`,
 		);
 		expect([live.offset, finished.offset, reloaded.offset]).toEqual([streamedOffset, streamedOffset, streamedOffset]);
+		// A finished turn says how long it worked (the fixture's turn takes under a second).
 		await expect(page.locator(".omp-work-head [data-incoming] > .omp-work-narrative").last()).toHaveText(
-			"Work complete",
+			/^Worked for \d+s$/,
 		);
 		expect(await summaries()).toEqual(finishedSummaries);
 		await expect(lanes).toHaveText(finishedLanes);

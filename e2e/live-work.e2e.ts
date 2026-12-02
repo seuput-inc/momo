@@ -128,8 +128,9 @@ test("the live work surface never stretches the transcript below its rows", asyn
 		await input.press("Enter");
 		const surface = page.locator(".omp-work-stage > .omp-work-crossfade > [data-incoming] .omp-live-step-scroll");
 		await expect(surface).toContainText("step 7 output 8", { timeout: 30_000 });
+		// A running group says what its steps do (the fixture's four commands and three edits), not a step count.
 		await expect(page.locator('.omp-execution-group[data-state="running"] .omp-execution-group-summary')).toHaveText(
-			"7 steps",
+			"Running 4 commands and editing 3 files",
 		);
 
 		const layout = () =>

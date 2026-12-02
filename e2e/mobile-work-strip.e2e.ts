@@ -103,6 +103,9 @@ for (const engine of ENGINES)
 			}
 			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
 			const strip = phone.locator("[data-work-strip] [data-work-chip]");
+			// A phone's strip says each running thing (a subagent's task, a session the agent opened) as a line of its own,
+			// not as counts; its screen-reader list holds every line, the chip shows the first ones.
+			const lines = phone.locator("[data-work-strip]").getByRole("list", { name: "Work board" });
 
 			// (a) The phone's own tab: a running turn sent from its composer, then its todos and subagents.
 			await phone.locator("[data-composer-input]").first().fill("fixture steer work");
@@ -123,7 +126,7 @@ for (const engine of ENGINES)
 			await fixture(phone, own, "fixture:todo");
 			await fixture(phone, own, "fixture:subagents");
 			await expect(strip).toContainText("0/6");
-			await expect(strip.locator('[data-count="agents"]')).toBeVisible();
+			await expect(lines).toContainText("Map the settings code");
 			await phone.evaluate(
 				id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:steer-finish" }),
 				own,
@@ -168,9 +171,9 @@ for (const engine of ENGINES)
 			await fixture(desk, deskTab, "fixture:todo");
 			await fixture(desk, deskTab, "fixture:subagents");
 			await expect(strip).toContainText("0/6");
-			await expect(strip.locator('[data-count="agents"]')).toBeVisible();
+			await expect(lines).toContainText("Map the settings code");
 
-			// (c) An idle desktop session whose agent opened a session that still works: the strip counts it.
+			// (c) An idle desktop session whose agent opened a session that still works: the strip says it.
 			const opener = await desk.evaluate(
 				async cwd => (await window.omp.tabs.spawn({ cwd, kind: "agent" }))?.tabId,
 				project,
@@ -241,7 +244,7 @@ for (const engine of ENGINES)
 					]);
 					throw new Error(`${JSON.stringify({ active, opener, open: open.text, review, deskTabs })} ${error}`);
 				});
-			await expect(strip.locator('[data-count="sessions"]')).toHaveText("1");
+			await expect(lines).toContainText("Fix the upload");
 		} finally {
 			await closeBrowser(browser).catch(() => undefined);
 			await proxy?.close().catch(() => undefined);

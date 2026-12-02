@@ -216,7 +216,8 @@ test("a collapsed sidebar and two folded projects come back on the first frame a
 		await toggle(first.page, cwd).click();
 		await expect(toggle(first.page, cwd)).toHaveAttribute("aria-expanded", "false");
 	}
-	await first.page.getByRole("button", { name: "Hide sidebar" }).click();
+	// The desktop title bar's toggle hides it (the sidebar's own "Hide sidebar" is for a window without that bar).
+	await first.page.getByRole("button", { name: "Toggle sidebar" }).first().click();
 	await expect(first.page.locator('.omp-shell[data-sidebar="hidden"]')).toBeVisible();
 	await expect
 		.poll(async () => {

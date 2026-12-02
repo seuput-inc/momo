@@ -1,6 +1,6 @@
 /**
- * One form per idea on a phone: a live Autopilot run's state ("Autopilot · Cycle N · area") is said once, by the work
- * strip under the header. The dock row and the Run chip's label, which said it again, give way where the strip shows;
+ * One form per idea on a phone: a live Autopilot run's state (its rocket, then "Cycle N · area") is said once, by the
+ * work strip under the header. The dock row and the Run chip's label, which said it again, give way where the strip shows;
  * the dock row's stops stay in the strip's panel and the Run sheet. A paired phone page (Pixel 7 at 390) on the fake
  * omp (fixture/autopilot.ts) through fixture/phone-serve.ts's stand-in for `tailscale serve`.
  */
@@ -60,7 +60,9 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 		await phone.locator("[data-tab-id='autopilot']").click();
 		await phone.locator("[data-autopilot-start]").click();
 		const strip = phone.locator("[data-work-strip] [data-work-chip]");
-		await expect(strip).toContainText(/Autopilot · Cycle \d+/, { timeout: 60_000 });
+		// A run is its rocket, then its state; the word "Autopilot" is for screen readers (WorkBoardChip).
+		await expect(strip).toContainText(/Cycle \d+/, { timeout: 60_000 });
+		await expect(strip.locator("[data-work-chip-run]")).toBeVisible();
 		// The dock row is in the DOM (the desktop shows it) but gives way beside the strip.
 		await expect(phone.locator("[data-autopilot-dock]")).toBeHidden();
 		// The Run chip keeps its glyph; its label no longer repeats the state.

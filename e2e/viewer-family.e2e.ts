@@ -134,11 +134,11 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 		await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
 		const phoneTabs = () => phone.evaluate(() => window.omp.tabs.list());
 		expect((await phoneTabs()).some(tab => children.includes(tab.tabId))).toBe(false);
-		// The work strip counting both (52ed702f) says the page settled on the opener with main's list in hand; a drawer
-		// opened before that is closed again by the page's own switch to the tab.
-		await expect(phone.locator('[data-work-strip] [data-work-chip] [data-count="sessions"]')).toHaveText("2", {
-			timeout: 20_000,
-		});
+		// The work strip saying both (52ed702f; a phone's strip has a line per session, not a count) says the page settled
+		// on the opener with main's list in hand; a drawer opened before that is closed again by the page's own switch.
+		const lines = phone.locator("[data-work-strip]").getByRole("list", { name: "Work board" });
+		for (const title of ["Fix the upload", "Tidy the docs"])
+			await expect(lines).toContainText(title, { timeout: 20_000 });
 		await phone.locator("header button:has(svg.lucide-menu)").click();
 		const sidebar = phone.locator("[data-drawer] .omp-session-sidebar");
 		const openerRow = sidebar.locator(`.omp-sidebar-session-row[data-session-path=${cssString(openerSession)}]`);

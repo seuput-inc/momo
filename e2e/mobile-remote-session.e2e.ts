@@ -537,7 +537,10 @@ test("the phone's work strip shows a host session's running turn, its todos and 
 				command,
 			] as const);
 		await expect(strip).toContainText("0/6", { timeout: 20_000 });
-		await expect(strip.locator('[data-count="agents"]')).toBeVisible();
+		// A phone's strip says each running thing as a line of its own (the subagents' tasks too), not as counts.
+		await expect(phone.locator("[data-work-strip]").getByRole("list", { name: "Work board" })).toContainText(
+			"Map the settings code",
+		);
 		expect(setup.phoneErrors).toEqual([]);
 	} finally {
 		await teardown(setup);
