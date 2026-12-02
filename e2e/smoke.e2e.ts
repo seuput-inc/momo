@@ -25,7 +25,6 @@ test("@smoke app boots on omp, connects the bridge, opens a tab, answers a promp
 		const page = await app.firstWindow();
 		const errors: string[] = [];
 		page.on("pageerror", error => errors.push(error.message));
-		await page.waitForFunction(() => window.omp?.rpc != null);
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 			.toBe("ready");
@@ -42,6 +41,11 @@ test("@smoke app boots on omp, connects the bridge, opens a tab, answers a promp
 		// The start tab was never written to, so the new tab takes its place: exactly one new tab, and the empty one left
 		// behind is closed (TabHousekeeping's `unstarted` rule).
 		await expect(page.locator("textarea").first()).toBeVisible();
+		const startupEvents = await page.evaluate(() => {
+			const diagnostics = Reflect.get(window, "__ompDiagnostics") as { events: string[] };
+			return diagnostics.events.filter(event => event.includes("CSP refused: script-src eval"));
+		});
+		expect(startupEvents).toEqual([]);
 		const startTab = (await page.evaluate(() => window.omp.tabs.list()))[0]?.tabId;
 		await page.keyboard.press("ControlOrMeta+t");
 		await expect

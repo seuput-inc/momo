@@ -39,25 +39,25 @@ export interface SessionRun {
  * No summary yet (the computer has not said): nothing at all.
  */
 export function sessionRun(facts: RunFacts | undefined, unreadDone = false): SessionRun {
-	const signal = facts
-		? tabSignalPresentation({
-				status: facts.status,
-				compacting: facts.compacting === true,
-				awaitingInput: facts.ask,
-				awaitingConnection: facts.awaitingConnection === true,
-				...(facts.sessionHeld ? { sessionHeld: true as const } : {}),
-				...(facts.queued ? { queued: true as const } : {}),
-				unreadDone,
-			})
-		: null;
+	const tab = facts && {
+		status: facts.status,
+		compacting: facts.compacting === true,
+		awaitingInput: facts.ask,
+		awaitingConnection: facts.awaitingConnection === true,
+		...(facts.sessionHeld ? { sessionHeld: true as const } : {}),
+		...(facts.queued ? { queued: true as const } : {}),
+		needsAccount: facts.failure?.code === "needs_account",
+		unreadDone,
+	};
+	const signal = tab ? tabSignalPresentation(tab) : null;
 	const down = facts ? isSessionDown(facts) : false;
 	const ask: AskKind | undefined =
 		down || !facts?.ask ? undefined : facts.ask === "approval" ? "approval" : "question";
 	const waiting = ask !== undefined;
 	const running = !waiting && (facts?.status === "running" || facts?.compacting === true);
 	const settling = running && facts?.status === "running" && facts.settling === true;
-	const failed = facts ? isTabFailed(facts) : false;
+	const failed = tab ? isTabFailed(tab) : false;
 	const done = !waiting && !running && signal?.labelKey === "tabs.done";
-	const reason = down && !facts?.sessionHeld ? facts?.failure?.message : undefined;
+	const reason = down && !facts?.sessionHeld && !tab?.needsAccount ? facts?.failure?.message : undefined;
 	return { signal, down, ask, waiting, running, settling, failed, done, reason };
 }

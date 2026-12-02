@@ -7,6 +7,7 @@ import type {
 	ProviderDiscoveryState,
 	ProviderInfo,
 	ProvidersResult,
+	RpcCommand,
 	RpcSessionState,
 	ThinkingLevel,
 } from "../../shared/rpc-types";
@@ -177,6 +178,18 @@ const initialState = {
 
 export const createModelStore = (command: TabCommand = activeTabCommand) =>
 	createStore<ModelStore>()((set, get) => {
+		const changeSpeed = async (cmd: RpcCommand, title: string) => {
+			let failure: unknown;
+			try {
+				const response = await command(cmd);
+				if (response.success) return response;
+				failure = response;
+			} catch (error) {
+				failure = error;
+			}
+			toastError({ title: translate(title), error: failure });
+			return undefined;
+		};
 		/** Commit one catalog read, dropping anything older than what is already applied. */
 		const applyCatalog = (snapshot: CatalogSnapshot): void => {
 			set(state =>
@@ -255,33 +268,30 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 				}),
 			toggleFastMode: () => get().setSpeedMode(get().fastModeEnabled ? "standard" : "fast"),
 			toggleSlowMode: async () => {
-				const res = await command({ type: "set_slow_mode", enabled: !get().slowModeEnabled });
-				if (res.success) {
+				const res = await changeSpeed(
+					{ type: "set_slow_mode", enabled: !get().slowModeEnabled },
+					"input.runSettings.slow",
+				);
+				if (res) {
 					const data = res.data as { enabled?: boolean } | undefined;
 					set({ slowModeEnabled: data?.enabled ?? false });
-				} else {
-					toastError({ title: translate("input.runSettings.slow"), error: res });
 				}
 			},
 			toggleUltrafastMode: () => get().setSpeedMode(get().ultrafastEnabled ? "standard" : "ultrafast"),
 			setSpeedMode: async mode => {
-				const res = await command(
+				const res = await changeSpeed(
 					mode === "ultrafast"
 						? { type: "set_ultrafast_mode", enabled: true }
 						: { type: "set_fast_mode", enabled: mode === "fast" },
+					mode === "ultrafast" ? "input.runSettings.ultrafast" : "model.fastMode",
 				);
-				if (res.success) {
+				if (res) {
 					const data = res.data as { enabled?: boolean; active?: boolean; ultrafast?: boolean } | undefined;
 					// Stock's `/fast on` is the priority tier and its off clears ultrafast too.
 					set({
 						fastModeEnabled: data?.enabled ?? false,
 						fastModeActive: data?.active ?? false,
 						ultrafastEnabled: data?.ultrafast ?? false,
-					});
-				} else {
-					toastError({
-						title: translate(mode === "ultrafast" ? "input.runSettings.ultrafast" : "model.fastMode"),
-						error: res,
 					});
 				}
 			},

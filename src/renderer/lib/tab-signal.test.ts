@@ -7,11 +7,21 @@
 
 import { describe, expect, it } from "vitest";
 import type { SessionTab } from "../stores/tabs";
+import { sessionRun } from "./session-run";
 import { isSessionHeld, isTabFailed, tabSignalPresentation } from "./tab-signal";
 
 function tab(overrides: Partial<SessionTab>): SessionTab {
 	return { kind: "agent", id: "a", cwd: "/work/a", status: "ready", unreadDone: false, ...overrides };
 }
+
+it("presents a session awaiting an account the same way in the tab list and the host summary", () => {
+	const waiting = tab({ status: "error", needsAccount: true });
+	const run = sessionRun({ status: "error", failure: { code: "needs_account", message: "No account configured." } });
+	expect(isTabFailed(waiting)).toBe(false);
+	expect(run).toMatchObject({ failed: false, down: true, reason: undefined });
+	expect(run.signal).toEqual(tabSignalPresentation(waiting));
+	expect(run.signal).toMatchObject({ active: false, color: "var(--omp-dim)", labelKey: "input.connectAccount" });
+});
 
 describe("tabSignalPresentation", () => {
 	it("pulses only for work that is actually in flight", () => {

@@ -17,19 +17,29 @@ export function isSessionHeld(tab: { status: string; sessionHeld?: boolean }): b
 	return tab.status === "error" && tab.sessionHeld === true;
 }
 
-/** The tab failed: an `error` that is no held session. */
-export function isTabFailed(tab: { status: string; sessionHeld?: boolean }): boolean {
-	return tab.status === "error" && !isSessionHeld(tab);
+/** The pool also uses `error` while a session waits for a file lock or an account. */
+export function isTabFailed(tab: { status: string; sessionHeld?: boolean; needsAccount?: boolean }): boolean {
+	return tab.status === "error" && !isSessionHeld(tab) && !tab.needsAccount;
 }
 
 /** A tab's signal; any tab-shaped state works (the sidebar's row of a paired device's tab on this computer too). */
 export function tabSignalPresentation(
 	tab: Pick<
 		SessionTab,
-		"status" | "compacting" | "awaitingInput" | "awaitingConnection" | "unreadDone" | "sessionHeld" | "queued"
+		| "status"
+		| "compacting"
+		| "awaitingInput"
+		| "awaitingConnection"
+		| "unreadDone"
+		| "sessionHeld"
+		| "needsAccount"
+		| "queued"
 	>,
 	activeRuntime = false,
 ): TabSignalPresentation {
+	if (tab.needsAccount && (tab.status === "error" || tab.status === "waiting")) {
+		return { active: false, color: "var(--omp-dim)", labelKey: "input.connectAccount", running: false };
+	}
 	const running = tab.status === "running" || tab.compacting === true || activeRuntime;
 	// A session blocked on the user outranks "running": it needs the user, not just time.
 	if (tab.awaitingInput && !isSessionDown(tab)) {

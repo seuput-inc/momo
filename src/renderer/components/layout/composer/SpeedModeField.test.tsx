@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
+import { useToastStore } from "../../../stores/toast";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -138,6 +139,20 @@ describe("SpeedModeField", () => {
 		expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: false, ultrafastEnabled: false });
 		expect(command).toHaveBeenCalledTimes(3);
 	});
+
+	it.each(["fast", "slow"] as const)(
+		"reports a dropped link while selecting %s and keeps the last confirmed mode",
+		async mode => {
+			command.mockRejectedValueOnce(new Error("The link to the computer dropped"));
+			const model = useModelStore.getState();
+			await (mode === "slow" ? model.toggleSlowMode() : model.setSpeedMode("fast"));
+			expect(useModelStore.getState()).toMatchObject({ fastModeEnabled: false, slowModeEnabled: false });
+			expect(useToastStore.getState().toasts.at(-1)).toMatchObject({
+				variant: "error",
+				detail: "The link to the computer dropped",
+			});
+		},
+	);
 
 	it("says when the chosen tier is not realized on this model", async () => {
 		useModelStore.setState({ fastModeSupported: true, fastModeEnabled: true, fastModeActive: false });

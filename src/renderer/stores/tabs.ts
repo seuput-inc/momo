@@ -170,6 +170,7 @@ export interface SessionTab {
 	awaitingConnection?: boolean;
 	/** `status` is `error` only because another omp still holds the session: a wait that ends by itself, not a failure. */
 	sessionHeld?: true;
+	needsAccount?: boolean;
 	/** `status` is `starting` and the tab waits its turn in its computer's start queue (main's `queued`). */
 	queued?: true;
 	/** A relaunch continues the tab's interrupted work and its turn has not started yet (main's turn-resume). */
@@ -403,7 +404,7 @@ function applyTabFailure(session: { getState(): SessionStore }, info: IpcTabInfo
 	const state = session.getState();
 	const failure = failureOf(info);
 	const slow = info.status === "starting" && info.slow === true;
-	const needsAccount = info.needsAccount || info.message === "needs_account";
+	const needsAccount = tabNeedsAccount(info);
 	if (!failure && !slow && !needsAccount) {
 		if ((previous !== undefined && failureOf({ status: previous })) || state.sidecarSlow || state.sidecarNeedsAccount)
 			state.clearSidecarError();
@@ -426,6 +427,10 @@ function applyTabFailure(session: { getState(): SessionStore }, info: IpcTabInfo
 	)
 		return;
 	state.setSidecarError(reason, restart, held, slow, needsAccount);
+}
+
+function tabNeedsAccount(info: IpcTabInfo): boolean {
+	return info.needsAccount === true || info.message === "needs_account";
 }
 
 /** The tab's automatic title: what a push says (null clears), else the previous one while the same session keeps its title. */
@@ -476,6 +481,7 @@ function projectSessionTab(
 		awaitingInput: sessionChanged ? undefined : previous?.awaitingInput,
 		...(info.awaitingConnection === true ? { awaitingConnection: true } : {}),
 		...(isSessionHeld(info) ? { sessionHeld: true as const } : {}),
+		...(tabNeedsAccount(info) ? { needsAccount: true } : {}),
 		...(info.status === "starting" && info.queued === true ? { queued: true as const } : {}),
 		...(info.resuming === true ? { resuming: true } : {}),
 		...(info.cutOff ? { cutOff: info.cutOff } : {}),

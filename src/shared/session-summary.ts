@@ -132,6 +132,7 @@ export interface SessionSummary {
 
 /** Why a session's omp failed, exited or restarts (`failureOf`). */
 export interface SummaryFailure {
+	code?: string;
 	message?: string;
 	restart?: SidecarRestartProgress;
 }

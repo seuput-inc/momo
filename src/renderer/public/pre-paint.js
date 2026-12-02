@@ -14,6 +14,9 @@
  * from theme-dark.css / theme-light.css.
  */
 (function () {
+	// Shared schemas initialize while ES modules load. Set Zod's global config before the first
+	// schema so its optional code-generation probe never trips the page's script-src policy.
+	(globalThis.__zod_globalConfig ??= {}).jitless = true;
 	try {
 		var scheme = localStorage.getItem("omp.themeScheme");
 		if (scheme !== "dark" && scheme !== "light") {
